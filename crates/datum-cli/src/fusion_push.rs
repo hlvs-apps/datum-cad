@@ -81,6 +81,8 @@ pub struct PushArgs<'a> {
     pub folder: Option<&'a str>,
     /// A documents export: only these parts (none: every part and the assembly).
     pub only: &'a [String],
+    /// A documents export: save a part whose datum check fails and go on (E0926 at the end).
+    pub keep_going: bool,
 }
 
 /// A push failure: one line, printed as `[E0925] Error: …`.
@@ -384,7 +386,12 @@ fn execute(mcp: &mut Mcp, session: &str, code: &str) -> Result<Value, PushError>
         }),
     )?;
     let mut retries = 0;
+    let t0 = std::time::Instant::now();
     while r.get("status").and_then(Value::as_str) == Some("working") {
+        // Fusion ends a call after 300 s and the engine with it: a call this old is stuck.
+        if t0.elapsed() > Duration::from_secs(STUCK_SECS) {
+            return Err(PushError(format!("{STUCK}: the call ran over {STUCK_SECS} s")));
+        }
         let call = r
             .get("callId")
             .and_then(Value::as_str)
@@ -403,11 +410,16 @@ fn execute(mcp: &mut Mcp, session: &str, code: &str) -> Result<Value, PushError>
                 eprintln!("note: waiting for call {call} again after: {m}");
                 std::thread::sleep(Duration::from_secs(5));
             }
-            Err(e) => return Err(e),
+            Err(PushError(m)) => return Err(PushError(format!("{STUCK}: {m}"))),
         }
     }
     Ok(r)
 }
+
+/// What a call error starts with when the engine is stuck or gone (a fresh session may do).
+const STUCK: &str = "the Fusion session is stuck";
+/// How long one call may run before the session counts as stuck.
+const STUCK_SECS: u64 = 240;
 
 /// The script reply's failure, if it reports one.
 fn script_failure(r: &Value) -> Option<String> {
@@ -635,7 +647,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
         .to_string();
     let mut mcp = Mcp::connect()?;
     let started = args.session.is_none();
-    let session = match args.session {
+    let mut session = match args.session {
         Some(s) => s.to_string(),
         None => start(&mut mcp)?,
     };
@@ -661,13 +673,48 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 println!("library: {} script(s)", lib.len());
             }
             let n = parts.len();
+            let mut failed: Vec<String> = Vec::new();
+            let failures = |failed: &[String]| {
+                if failed.is_empty() {
+                    Ok(())
+                } else {
+                    Err(PushError(format!(
+                        "{CHECK_MARK}{} part(s) do not match datum's geometry (saved anyway, \
+                         --keep-going): {}",
+                        failed.len(),
+                        failed.join(", ")
+                    )))
+                }
+            };
             for (k, (name, main)) in parts.iter().enumerate() {
                 if k + 1 < args.start_at || !(args.only.is_empty() || args.only.contains(name)) {
                     continue;
                 }
                 println!("part {}/{n} `{name}`", k + 1);
                 let order = run_order(main)?;
-                let built = run_scripts(&mut mcp, &session, &order, 1, None)?;
+                let built = match run_scripts(&mut mcp, &session, &order, 1, None) {
+                    // `--keep-going`: a part that is built but not datum's geometry is saved
+                    // anyway (the assembly needs every document) and named at the end.
+                    Err(PushError(m)) if args.keep_going && m.contains(CHECK_MARK) => {
+                        eprintln!("[E0926] Error: fusion-push: part `{name}`: {m}");
+                        failed.push(name.clone());
+                        Value::Null
+                    }
+                    // A session this command started that got stuck (a call over the
+                    // engine's limit, a lost engine) is replaced ONCE per part: a fresh one,
+                    // the library again, the part from its first script.
+                    Err(PushError(m)) if started && m.contains(STUCK) => {
+                        eprintln!("note: {m} — restarting it for part `{name}`");
+                        let _ = mcp.tool("stop_fusion", json!({ "engine_session_id": session }));
+                        session = start(&mut mcp)?;
+                        println!("fusion session {session}");
+                        if !lib.is_empty() {
+                            run_scripts(&mut mcp, &session, lib, 1, None)?;
+                        }
+                        run_scripts(&mut mcp, &session, &order, 1, None)?
+                    }
+                    r => r?,
+                };
                 print_checks(&built);
                 save_as(&mut mcp, &session, name, &folder)?;
                 small(
@@ -682,7 +729,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             if !args.only.is_empty() {
                 close_library(&mut mcp, &session, !lib.is_empty())?;
                 println!("--only: the assembly is not built");
-                return Ok(());
+                return failures(&failed);
             }
             let last = run_scripts(
                 &mut mcp,
@@ -698,7 +745,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             let saved = save_as(&mut mcp, &session, &doc, &folder)?;
             println!("saved `{doc}`: {saved}");
             close_library(&mut mcp, &session, !lib.is_empty())?;
-            return Ok(());
+            return failures(&failed);
         }
         let last = run_scripts(&mut mcp, &session, &order, args.start_at, None)?;
         print_checks(&last);

@@ -470,7 +470,7 @@ features is one frozen body.
 | `fuse` / `cut` / `intersect` | `Combine` join / cut / intersect | parametric; an operand that must be one body but is a group (a pattern, a union) → that shape is frozen |
 | `cut_opt` | decided as datum decides it (`lower_cut_opt`: the tool's removed volume / common volume): a hit is a cut; a miss is the base alone + a `FixedNumber` note | parametric |
 | `linear_pattern` / `circular_pattern` | body `Pattern` along +Z / about Z over a full turn (the circular base first moved +X by the radius); the count a parametric integer | parametric |
-| `spur_gear` / `helical_gear`, `import_*`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`, `fillet_in` / `chamfer_in`, a joint's mover / receiver, a printed thread | — | frozen (`W0910` gives the reason) |
+| `spur_gear` / `helical_gear`, `import_*`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`, `fillet_in` / `chamfer_in`, a joint's mover / receiver, a printed thread | — | frozen (`W0910` gives the reason; `--explain-frozen` too, also without an ignored parameter). A printed thread: Fusion's booleans on helical faces are ~1e-5 off; a helix sweep: Fusion's sweep along a helix misses a large section (FUSION.md §1, §13.1) |
 
 Profiles (closed sketch curves):
 

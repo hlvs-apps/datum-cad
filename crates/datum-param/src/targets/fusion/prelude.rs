@@ -327,52 +327,6 @@ function spline(f: Frame, pts: number[][]): SketchCurve[] {
   for (const p of pts) oc.add(f.sk.modelToSketchSpace(P(p[0], p[1], p[2])));
   return [f.sk.sketchCurves.sketchFittedSplines.add(oc)!];
 }
-// datum's helix_path(r, p, turns) (axis +Z through (-r, 0, 0), from the origin, right-
-// handed) as fixed NURBS curves, and the helix through the profile point (ru, rv) (axial
-// section: ru radially outward, rv along the axis) — the guide rail that turns a swept axial
-// section with the screw. Returns [path curves, rail curves], one curve per HALF TURN: a
-// multi-turn helicoidal face loses its crossings with a cylinder in a boolean (a rod cut by
-// a 8-turn groove kept 0.08 mm³ too much, measured 2026-12-02; datum's kernel splits the
-// same way). Each 1/16 turn is a degree-9 Bezier piece of the exact helix (Taylor
-// coefficients: off by < 1e-10 of the radius), its ends exactly on the helix.
-function helix(f: Frame, r: number, p: number, turns: number, ru: number, rv: number): SketchCurve[][] {
-  const D = 9, n = Math.max(1, Math.ceil(turns * 2 - 1e-9)), per = 8, h = turns * 2 * Math.PI / (n * per);
-  const C = (a: number, k: number) => { let v = 1; for (let i = 1; i <= k; i++) v = v * (a - k + i) / i; return v; };
-  const bern = (a: number[]) => a.map((_x, i) => { let s = 0; for (let k = 0; k <= i; k++) s += C(i, k) / C(D, k) * a[k]; return s; });
-  const at3 = (R: number, z: number, c: number, s: number, t: number) => f.sk.modelToSketchSpace(P(R * c - r, R * s, z + p * t / (2 * Math.PI)));
-  const curves = (R: number, z: number) => {
-    const out: SketchCurve[] = [];
-    for (let q = 0; q < n; q++) {
-      const pts: any[] = [], kn: number[] = [];
-      for (let j = 0; j < per; j++) {
-        const a0 = (q * per + j) * h, c: number[] = [], s: number[] = [], t: number[] = [];
-        let fk = 1;
-        for (let k = 0; k <= D; k++) {
-          if (k > 0) fk *= k;
-          const w = Math.pow(h, k) / fk, m = k % 4;
-          c.push(w * [Math.cos(a0), -Math.sin(a0), -Math.cos(a0), Math.sin(a0)][m]);
-          s.push(w * [Math.sin(a0), Math.cos(a0), -Math.sin(a0), -Math.cos(a0)][m]);
-          t.push(k === 0 ? a0 : k === 1 ? h : 0);
-        }
-        const bc = bern(c), bs = bern(s), bt = bern(t), a1 = a0 + h;
-        for (let i = j === 0 ? 0 : 1; i < D; i++) pts.push(at3(R, z, bc[i], bs[i], bt[i]));
-        pts.push(at3(R, z, Math.cos(a1), Math.sin(a1), a1));
-      }
-      for (let i = 0; i <= D; i++) kn.push(0);
-      for (let j = 1; j < per; j++) for (let i = 0; i < D; i++) kn.push(j);
-      for (let i = 0; i <= D; i++) kn.push(per);
-      out.push(f.sk.sketchCurves.sketchFixedSplines.addByNurbsCurve(adsk.core.NurbsCurve3D.createNonRational(pts, D, kn, false)!)!);
-    }
-    return out;
-  };
-  return [curves(r, 0), curves(r + ru, rv)];
-}
-// A path through every curve of `cs`, in order.
-function pathOf(c: Component, cs: SketchCurve[]) {
-  const oc = adsk.core.ObjectCollection.create();
-  for (const x of cs) oc.add(x);
-  return c.features.createPath(oc, false);
-}
 // sphere(d): a half disc on XZ (04 recipe, sketch coordinates; sketch x = model X).
 function halfDisc(f: Frame, d: number, re: string) {
   const sk = f.sk;
@@ -423,9 +377,8 @@ function revolve(c: Component, prof: Profile, axis: number, t: string, op: numbe
   if (target) ri.participantBodies = target;
   return c.features.revolveFeatures.add(ri)!;
 }
-function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null, rail: SketchCurve[] | null) {
+function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null) {
   const si = c.features.sweepFeatures.createInput(prof, path, OP(op));
-  if (rail) { si.orientation = adsk.fusion.SweepOrientationTypes.PerpendicularOrientationType; si.guideRail = pathOf(c, rail); }
   if (target) si.participantBodies = target;
   return c.features.sweepFeatures.add(si)!;
 }

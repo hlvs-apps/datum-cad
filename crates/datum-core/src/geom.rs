@@ -4312,18 +4312,6 @@ pub fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>,
     }
 }
 
-/// The [`PathSpec`] datum's lowering hands the backend for a `helix_path` of `radius`
-/// and `pitch` (mm) over `turns` turns: the exact helix and its fixed-resolution sampling,
-/// what a replay of a sweep along a helix must build to be datum's own sweep.
-pub fn helix_path_spec(radius: f64, pitch: f64, turns: f64) -> Result<PathSpec, Diagnostic> {
-    let path = crate::ir::Path::Helix {
-        radius: Quantity::mm(radius),
-        pitch: Quantity::mm(pitch),
-        turns: Quantity::count(turns),
-    };
-    path_wire(&path, Span::new(0, 0))
-}
-
 /// Discretize a sweep [`Path`] into a polyline of `(x, y, z)` mm points — the spine
 /// wire a profile is dragged along. This is the DETERMINISM-CRITICAL step (§3): it
 /// lives here in `datum-core`, NOT the backend, with a FIXED segment count (never a

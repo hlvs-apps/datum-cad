@@ -349,6 +349,11 @@ enum Command {
         /// script's list; repeatable), and no assembly.
         #[arg(long = "only")]
         only: Vec<String>,
+        /// A documents export: a part whose datum check fails (E0926) is still SAVED (so the
+        /// assembly is complete) and the run goes on; the command ends E0926 naming every such
+        /// part.
+        #[arg(long = "keep-going")]
+        keep_going: bool,
     },
 
     Assembly {
@@ -674,6 +679,7 @@ fn main() -> ExitCode {
             start_at,
             folder,
             only,
+            keep_going,
         } => fusion_push::run(&fusion_push::PushArgs {
             script: &script,
             session: session.as_deref(),
@@ -683,6 +689,7 @@ fn main() -> ExitCode {
             start_at,
             folder: folder.as_deref(),
             only: &only,
+            keep_going,
         }),
         Command::Optimize {
             file,

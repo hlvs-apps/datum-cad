@@ -29,7 +29,7 @@
 //! thread's generated geometry, and every construct whose operand is a body group the
 //! target cannot treat as one body. Nothing is approximated silently.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use datum_core::diag::Diagnostic;
@@ -115,6 +115,27 @@ pub fn lower_part<B: GeometryBackend>(
         }
         Err(Fail::Error(d)) => Err(d),
     }
+}
+
+/// The rotation by `angle` (rad) about the axis through the origin along `axis` (any
+/// length), row-major (Rodrigues).
+fn rotation_rows(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
+    let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    let k = axis.map(|v| if n > 0.0 { v / n } else { 0.0 });
+    let (sn, c) = angle.sin_cos();
+    let mut r = [[0.0; 3]; 3];
+    for (i, row) in r.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = c * f64::from(u8::from(i == j)) + (1.0 - c) * k[i] * k[j];
+        }
+    }
+    r[0][1] -= sn * k[2];
+    r[0][2] += sn * k[1];
+    r[1][0] += sn * k[2];
+    r[1][2] -= sn * k[0];
+    r[2][0] -= sn * k[1];
+    r[2][1] += sn * k[0];
+    r
 }
 
 /// One edge of the box edge catalog, symbolically: its midpoint expressions, its
@@ -384,34 +405,11 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             }
             ShapeKind::Sweep { profile, path } => {
                 let design = self.cx.design();
-                if let Some(Path::Helix { .. }) = design.paths.get(path.0) {
-                    // datum's helix sweep: the profile is the helix's AXIAL section, drawn
-                    // on XZ (u = x radially outward, v = y along the axis), swept by the
-                    // screw motion about the axis through (-radius, 0, 0).
-                    let helix = Curve::Helix {
-                        radius: self.pathf(*path, PathField::Radius)?,
-                        pitch: self.pathf(*path, PathField::Pitch)?,
-                        turns: self.pathf(*path, PathField::Turns)?,
-                    };
-                    let curve = self.profile_curve(*profile, span)?;
-                    let ps = self.sketch(id, " profile", SketchPlane::Base(BasePlane::XZ), curve);
-                    let pa = self.sketch(id, " path", SketchPlane::Base(BasePlane::XY), helix);
-                    let b = self.new_body(id);
-                    self.feat(
-                        id,
-                        "",
-                        FeatureKind::Sweep {
-                            profile: ps,
-                            path: pa,
-                            op: BodyOp::New(b),
-                        },
-                    );
-                    return Ok(vec![b]);
-                }
                 let Some(Path::Arc { .. }) = design.paths.get(path.0) else {
                     return Err(Fail::Freeze(
-                        "a point-path sweep has no exact parametric sweep (the target's \
-                         spline through the points is another curve than datum's)"
+                        "a point-path or helix sweep has no exact parametric sweep (a fitted \
+                         spline is another curve than datum's point path; Fusion's sweep along a \
+                         helix misses a large or steep section — measured 2026-12-02)"
                             .to_string(),
                     ));
                 };
@@ -586,6 +584,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             }
             ShapeKind::Fuse => {
                 self.identity_members(id, "fuse")?;
+                self.thread_crossing(&shape.inputs, span)?;
                 let mut all = Vec::new();
                 for &m in &shape.inputs {
                     all.extend(self.lower(m)?);
@@ -604,6 +603,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 Ok(vec![target])
             }
             ShapeKind::Cut => {
+                self.thread_crossing(&shape.inputs, span)?;
                 let target = self.lower_one(input(0)?, "base")?;
                 let tools = self.lower(input(1)?)?;
                 self.combine(id, target, tools, CombineOp::Cut);
@@ -611,6 +611,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             }
             ShapeKind::CutOpt => {
                 let (base, tool) = (input(0)?, input(1)?);
+                self.thread_crossing(&[base, tool], span)?;
                 if !self.cut_opt_hits(base, tool, span)? {
                     // datum keeps the base unchanged (W0491): the tool is not built. Whether
                     // it misses moves with the base's parameters as much as the tool's (a
@@ -632,6 +633,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 Ok(vec![target])
             }
             ShapeKind::Intersect => {
+                self.thread_crossing(&shape.inputs, span)?;
                 let target = self.lower_one(input(0)?, "first operand")?;
                 let tool = self.lower_one(input(1)?, "second operand")?;
                 self.combine(id, target, vec![tool], CombineOp::Intersect);
@@ -940,6 +942,199 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
 
     /// Whether `cut_opt(base, tool)`'s tool removes material — decided exactly as
     /// datum's lowering decides it (`lower_cut_opt`).
+    /// The printed threads in shape `id`'s subtree with the rigid motion (`[r | t]`, mm)
+    /// that places each in `id`'s frame — followed through `move` / `rotate` and into the
+    /// members of booleans and unions; not through a pattern or a mirror (`None`: a thread
+    /// sits where it cannot be followed).
+    fn thread_places(&self, id: ShapeId) -> Option<Vec<(ShapeId, [[f64; 4]; 3])>> {
+        let design = self.cx.design();
+        let id_m = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let mut out = Vec::new();
+        let mut todo = vec![(id, id_m)];
+        let mut steps = 0;
+        while let Some((s, m)) = todo.pop() {
+            steps += 1;
+            if steps > 100_000 {
+                return None;
+            }
+            if self.threads.contains(&s) {
+                out.push((s, m));
+                continue;
+            }
+            let Some(shape) = design.shapes.get(s.0) else { continue };
+            let then = |m: &[[f64; 4]; 3], n: [[f64; 4]; 3]| {
+                // m after n: m · n
+                let mut o = [[0.0; 4]; 3];
+                for (i, row) in o.iter_mut().enumerate() {
+                    for (j, v) in row.iter_mut().enumerate() {
+                        *v = (0..3).map(|k| m[i][k] * n[k][j]).sum::<f64>() + if j == 3 { m[i][3] } else { 0.0 };
+                    }
+                }
+                o
+            };
+            match &shape.kind {
+                ShapeKind::Translate { dx, dy, dz } => {
+                    let n = [[1.0, 0.0, 0.0, dx.value], [0.0, 1.0, 0.0, dy.value], [0.0, 0.0, 1.0, dz.value]];
+                    todo.extend(shape.inputs.first().map(|&i| (i, then(&m, n))));
+                }
+                ShapeKind::Rotate { ax, ay, az, angle } => {
+                    let r = rotation_rows([ax.value, ay.value, az.value], angle.value);
+                    let n = [
+                        [r[0][0], r[0][1], r[0][2], 0.0],
+                        [r[1][0], r[1][1], r[1][2], 0.0],
+                        [r[2][0], r[2][1], r[2][2], 0.0],
+                    ];
+                    todo.extend(shape.inputs.first().map(|&i| (i, then(&m, n))));
+                }
+                ShapeKind::Union | ShapeKind::Fuse | ShapeKind::Cut | ShapeKind::CutOpt | ShapeKind::Intersect => {
+                    todo.extend(shape.inputs.iter().map(|&i| (i, m)));
+                }
+                _ => {
+                    if self.holds_thread(s) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether shape `id`'s subtree holds a printed thread.
+    fn holds_thread(&self, id: ShapeId) -> bool {
+        let design = self.cx.design();
+        let mut todo = vec![id];
+        let mut seen = BTreeSet::new();
+        while let Some(s) = todo.pop() {
+            if !seen.insert(s) {
+                continue;
+            }
+            if self.threads.contains(&s) {
+                return true;
+            }
+            if let Some(shape) = design.shapes.get(s.0) {
+                todo.extend(shape.inputs.iter().copied());
+            }
+        }
+        false
+    }
+
+    /// A boolean of these operands where a printed thread's helical faces CROSS another
+    /// operand's outer boundary is frozen whole when the part is small for it: Fusion's own
+    /// intersections of helical faces are ~1e-5 of the thread's volume off (a through-threaded
+    /// nut 4.7e-5, a screw through its flange 2e-5, a board 8e-6; FUSION.md §13.1), so a
+    /// crossing whose threads hold more than a tenth of the part's volume could fail the 1e-6
+    /// check. A blind threaded hole crosses nothing: its helical faces lie inside the material,
+    /// only the entry cone crosses.
+    /// Measured on datum's build: a helical (B-spline) face of a thread, placed where the
+    /// operand holds it, with vertices strictly inside another operand and others outside
+    /// that operand's box by 0.05 mm or more — the thread runs out of the part (a through
+    /// hole, a screw out of its head). A helical face that only reaches into a pocket inside
+    /// the part is not counted (the posts and the head of the Verschalung check at ≤ 3e-7 so),
+    /// nor one that meets the entry cone a few µm above the face it enters. A thread that
+    /// cannot be followed into place freezes.
+    fn thread_crossing(&mut self, operands: &[ShapeId], span: Span) -> R<()> {
+        if operands.len() < 2 || !operands.iter().any(|&o| self.holds_thread(o)) {
+            return Ok(());
+        }
+        let freeze = || {
+            Err(Fail::Freeze(
+                "a printed thread's helical faces cross another operand here: Fusion's \
+                 booleans on helical faces come out ~1e-5 off"
+                    .to_string(),
+            ))
+        };
+        let mut places = Vec::new();
+        for (k, &o) in operands.iter().enumerate() {
+            match self.thread_places(o) {
+                Some(p) => places.extend(p.into_iter().map(|(t, m)| (k, t, m))),
+                None => return freeze(),
+            }
+        }
+        let design = self.cx.design();
+        let backend = &mut *self.cx.backend;
+        let mut handles = Vec::with_capacity(operands.len());
+        for &o in operands {
+            handles.push(geom::lower_shape_to(design, backend, o)?.0);
+        }
+        let mut helical: BTreeMap<ShapeId, Vec<Vec<[f64; 3]>>> = BTreeMap::new();
+        // The volume of the threads that cross.
+        let mut crossing = 0.0;
+        'places: for &(k, t, m) in &places {
+            if let std::collections::btree_map::Entry::Vacant(slot) = helical.entry(t) {
+                let (h, _) = geom::lower_shape_to(design, backend, t)?;
+                let desc = backend.describe_brep(h).map_err(|e| e.into_diagnostic(span))?;
+                let faces = desc
+                    .faces
+                    .iter()
+                    .filter(|f| matches!(f.surface, geom::BrepSurface::BSpline(_)))
+                    .map(|f| {
+                        f.loops
+                            .iter()
+                            .flat_map(|l| &l.coedges)
+                            .filter_map(|c| desc.edges.get(c.edge))
+                            .flat_map(|e| [e.start, e.end])
+                            .filter_map(|v| desc.vertices.get(v).map(|p| p.point))
+                            .collect()
+                    })
+                    .collect();
+                slot.insert(faces);
+            }
+            let faces: Vec<Vec<[f64; 3]>> = helical[&t]
+                .iter()
+                .map(|f| {
+                    f.iter()
+                        .map(|p| {
+                            let mut q = [0.0; 3];
+                            for (i, v) in q.iter_mut().enumerate() {
+                                *v = m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2] + m[i][3];
+                            }
+                            q
+                        })
+                        .collect()
+                })
+                .collect();
+            let all: Vec<[f64; 3]> = faces.iter().flatten().copied().collect();
+            if all.is_empty() {
+                continue;
+            }
+            for (j, &h) in handles.iter().enumerate() {
+                if j == k {
+                    continue;
+                }
+                let classes = backend.classify_points(h, &all, 1e-6).map_err(|e| e.into_diagnostic(span))?;
+                let bb = backend.measure_bbox_tight(h).map_err(|e| e.into_diagnostic(span))?;
+                let off_box = |p: &[f64; 3]| {
+                    (0..3).map(|i| (bb.min[i] - p[i]).max(p[i] - bb.max[i])).fold(f64::NEG_INFINITY, f64::max)
+                };
+                let mut at = 0;
+                for f in &faces {
+                    let c = &classes[at..at + f.len()];
+                    at += f.len();
+                    let inside = c.contains(&geom::PointClass::Inside);
+                    let outside = f.iter().zip(c).any(|(p, cl)| {
+                        *cl == geom::PointClass::Outside && off_box(p) >= 0.05
+                    });
+                    if inside && outside {
+                        let (th, _) = geom::lower_shape_to(design, backend, t)?;
+                        crossing += backend.volume(th).map_err(|e| e.into_diagnostic(span))?.abs();
+                        continue 'places;
+                    }
+                }
+            }
+        }
+        if crossing == 0.0 {
+            return Ok(());
+        }
+        // Fusion's error there is ~1e-5 of the crossing threads' volume (measured: 3.5e-6 to
+        // 4.7e-5): frozen when that could pass the check's 1e-6 of the whole part.
+        let (whole, _) = geom::lower_shape_to(design, backend, self.root)?;
+        let part = backend.volume(whole).map_err(|e| e.into_diagnostic(span))?.abs();
+        if 1e-5 * crossing > 1e-6 * part {
+            return freeze();
+        }
+        Ok(())
+    }
+
     fn cut_opt_hits(&mut self, base: ShapeId, tool: ShapeId, span: Span) -> R<bool> {
         const EMPTY_EPS: f64 = 1e-6;
         let design = self.cx.design();
@@ -1800,7 +1995,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 let (u, r) = (self.val(center.u), self.val(*diameter) / 2.0);
                 us.extend([u - r, u + r]);
             }
-            Curve::Spline { .. } | Curve::Helix { .. } => {}
+            Curve::Spline { .. } => {}
         }
         let lo = us.iter().copied().fold(f64::INFINITY, f64::min);
         let hi = us.iter().copied().fold(f64::NEG_INFINITY, f64::max);

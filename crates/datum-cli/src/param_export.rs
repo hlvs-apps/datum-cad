@@ -136,10 +136,16 @@ fn explain_frozen(model: &datum_param::model::ParamModel) {
             let cost = match fz.geometry.brep.as_deref() {
                 Some(d) => {
                     let faces = d.faces.len();
+                    let tol = d
+                        .edges
+                        .iter()
+                        .map(|e| e.tolerance)
+                        .chain(d.faces.iter().map(|f| f.tolerance))
+                        .fold(0.0_f64, f64::max);
                     let bytes = datum_param::targets::fusion::brep::frozen_body_ts(d, "x")
                         .map(|t| format!("{} bytes of script data", t.len()))
                         .unwrap_or_else(|e| format!("not writable: {e}"));
-                    format!("{faces} faces, {bytes}")
+                    format!("{faces} faces (tolerance up to {tol:.1e} mm), {bytes}")
                 }
                 None => "no B-rep".to_string(),
             };

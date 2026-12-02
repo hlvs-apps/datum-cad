@@ -230,9 +230,6 @@ struct Writer<'m> {
     planes: BTreeMap<(usize, String), String>,
     /// Per (component, path sketch): the path start, model mm.
     path_start: BTreeMap<(usize, usize), Vec3>,
-    /// The guide rail of each helix path sketch `(component, feature)`: the profile-plane
-    /// point `(u, v)` (mm) whose helix guides the sweep along it.
-    helix_rails: BTreeMap<(usize, usize), (f64, f64)>,
     /// The script id of every occurrence ([`occurrence_ids`]): its variable `o<id>` and its
     /// `tag` (what the report finds it by).
     occ_ids: OccIds,
@@ -661,28 +658,6 @@ impl<'m> Writer<'m> {
                         self.path_start.insert((ci, fi), p);
                     }
                 }
-                Curve::Helix { radius, pitch, turns } => {
-                    if self.varies(&[*radius, *pitch, *turns]) {
-                        self.note(format!(
-                            "{site}: the helix path is a NURBS curve FIXED at export (its radius, pitch and turns do not follow)"
-                        ));
-                    }
-                    let (r, p, t) = (self.val(*radius), self.val(*pitch), self.val(*turns));
-                    // The guide rail: the helix the profile's outermost point runs on (the
-                    // same screw motion), so the sweep turns the profile with the screw.
-                    let (ru, rv) = self.helix_rails.get(&(ci, fi)).copied().unwrap_or((r, 0.0));
-                    self.line(&format!(
-                        "const k{ci}_{fi} = helix({fv}, {}, {}, {}, {}, {});",
-                        number(r),
-                        number(p),
-                        number(t),
-                        number(ru),
-                        number(rv)
-                    ));
-                    self.line(&format!(
-                        "const pa{ci}_{fi} = pathOf({cv}, k{ci}_{fi}[0]);"
-                    ));
-                }
                 Curve::Spline { points } => {
                     let pts: Vec<String> = points.iter().map(|p| nums(&self.v3(*p))).collect();
                     if self.varies(&points.iter().flatten().copied().collect::<Vec<_>>()) {
@@ -871,15 +846,8 @@ impl<'m> Writer<'m> {
                     }
                 }
                 let (o, t) = self.op_args(ci, *op);
-                let helix = matches!(comp.features.get(path.0).map(|f| &f.kind),
-                    Some(FeatureKind::Sketch(s)) if matches!(s.curves.first(), Some(Curve::Helix { .. })));
-                let rail = if helix {
-                    format!("k{ci}_{}[1]", path.0)
-                } else {
-                    "null".to_string()
-                };
                 let l = format!(
-                    "const {fv} = sweep({cv}, {}, pa{ci}_{}, {o}, {t}, {rail});",
+                    "const {fv} = sweep({cv}, {}, pa{ci}_{}, {o}, {t});",
                     self.profile(ci, *profile),
                     path.0
                 );
@@ -2351,71 +2319,6 @@ fn rigid_ts(m: &super::fold::Rigid) -> String {
     nums(&v)
 }
 
-/// For every helix path sketch `(component, feature)` a sweep runs along: the radial
-/// offset (mm, at the export values) of the outermost point of the swept profile — where
-/// the guide rail runs that turns the profile with the screw motion.
-fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
-    let val = |id: ExprId| model.arena.value(id).map_or(0.0, |q| q.value);
-    let mut out = BTreeMap::new();
-    for (ci, comp) in model.components.iter().enumerate() {
-        for f in &comp.features {
-            let FeatureKind::Sweep { profile, path, .. } = &f.kind else {
-                continue;
-            };
-            let sketch = |id: FeatureId| match comp.features.get(id.0).map(|f| &f.kind) {
-                Some(FeatureKind::Sketch(s)) => Some(s),
-                _ => None,
-            };
-            if !matches!(sketch(*path).and_then(|s| s.curves.first()), Some(Curve::Helix { .. })) {
-                continue;
-            }
-            // The profile's points that bound it (vertices, arc points, a circle's extremes).
-            let mut pts: Vec<(f64, f64)> = Vec::new();
-            for c in sketch(*profile).map(|s| s.curves.as_slice()).unwrap_or(&[]) {
-                let p = |q: &P2| (val(q.u), val(q.v));
-                match c {
-                    Curve::Polygon { vertices } => pts.extend(vertices.iter().map(p)),
-                    Curve::Outline { start, segments } | Curve::Chain { start, segments } => {
-                        pts.push(p(start));
-                        for g in segments {
-                            match g {
-                                Segment::Line { to } => pts.push(p(to)),
-                                Segment::Arc { mid, to, .. } => pts.extend([p(mid), p(to)]),
-                            }
-                        }
-                    }
-                    Curve::Rect { corner, width, height } => {
-                        let (u, v) = p(corner);
-                        pts.extend([(u, v), (u + val(*width), v + val(*height))]);
-                    }
-                    Curve::Circle { center, diameter } => {
-                        let ((u, v), r) = (p(center), val(*diameter) / 2.0);
-                        pts.extend([(u - r, v - r), (u + r, v + r)]);
-                    }
-                    Curve::Ellipse { center, width, height } => {
-                        let ((u, v), a, b) = (p(center), val(*width) / 2.0, val(*height) / 2.0);
-                        pts.extend([(u - a, v - b), (u + a, v + b)]);
-                    }
-                    Curve::Spline { .. } | Curve::Helix { .. } => {}
-                }
-            }
-            // The rail runs through the centre of the profile's box: through a vertex
-            // Fusion's sweep fails (ASM_SWEEP_INTERNAL_ERROR, measured 2026-12-02); inside
-            // or outside the section it turns the profile the same.
-            let pts: Vec<(f64, f64)> = pts.into_iter().filter(|q| q.0.is_finite() && q.1.is_finite()).collect();
-            if !pts.is_empty() {
-                let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
-                for q in pts {
-                    lo = (lo.0.min(q.0), lo.1.min(q.1));
-                    hi = (hi.0.max(q.0), hi.1.max(q.1));
-                }
-                out.insert((ci, path.0), ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0));
-            }
-        }
-    }
-    out
-}
-
 fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, EmitError> {
     build_script_mode(model, options, None, None).map(|(s, _)| s)
 }
@@ -2444,7 +2347,6 @@ fn build_script_mode(
         comp_var: BTreeMap::new(),
         planes: BTreeMap::new(),
         path_start: BTreeMap::new(),
-        helix_rails: helix_rails(model),
         occ_ids: occurrence_ids(model, flatten),
         frozen_names: Vec::new(),
         frozen_fns: Vec::new(),

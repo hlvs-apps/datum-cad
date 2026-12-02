@@ -302,23 +302,12 @@ pub enum Curve {
     /// An open smooth spline through model-space points (a free 3D sweep path); the
     /// sketch plane is irrelevant for it.
     Spline { points: Vec<V3> },
-    /// An open right-handed HELIX in model space, datum's `helix_path` frame: about the
-    /// axis parallel to `+Z` through `(-radius, 0, 0)`, from the origin (where it heads
-    /// `+Y`), rising `pitch` per turn for `turns` turns. The sketch plane is irrelevant for
-    /// it. A sweep along it carries its profile as the helix's AXIAL section: the profile
-    /// lies on the `XZ` plane (`u` radially outward, `v` along the axis), and every
-    /// section is that profile turned and raised by the screw motion (Pappus).
-    Helix {
-        radius: ExprId,
-        pitch: ExprId,
-        turns: ExprId,
-    },
 }
 
 impl Curve {
     /// Whether the curve is closed (a profile loop) rather than a path.
     pub fn is_closed(&self) -> bool {
-        !matches!(self, Curve::Chain { .. } | Curve::Spline { .. } | Curve::Helix { .. })
+        !matches!(self, Curve::Chain { .. } | Curve::Spline { .. })
     }
 }
 
@@ -1062,11 +1051,6 @@ impl<'f> Walk<'f> {
                 for (i, p) in points.iter().enumerate() {
                     self.v3(&format!("points[{i}]"), *p, ValueKind::Length);
                 }
-            }
-            Curve::Helix { radius, pitch, turns } => {
-                self.at("radius", *radius, ValueKind::Length);
-                self.at("pitch", *pitch, ValueKind::Length);
-                self.at("turns", *turns, ValueKind::Scalar);
             }
         }
     }

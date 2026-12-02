@@ -211,12 +211,6 @@ impl<'m> Check<'m> {
                 Curve::Outline { segments, .. } => segments.len() < 2,
                 Curve::Chain { segments, .. } => segments.is_empty(),
                 Curve::Spline { points } => points.len() < 2,
-                Curve::Helix { radius, pitch, turns } => {
-                    if [radius, pitch, turns].iter().any(|id| self.model.default_value(**id).is_some_and(|q| q.value <= 0.0)) {
-                        self.err(format!("{site}.curves[{i}]"), "a helix needs a positive radius, pitch and turn count");
-                    }
-                    false
-                }
                 Curve::Ellipse { width, height, .. } => {
                     if [width, height].iter().any(|id| self.model.default_value(**id).is_some_and(|q| q.value <= 0.0)) {
                         self.err(format!("{site}.curves[{i}]"), "an ellipse needs positive diameters");
@@ -288,13 +282,6 @@ impl<'m> Check<'m> {
                 } => {
                     self.profile(comp, at, *profile, &site);
                     self.path(comp, at, *path, &site);
-                    let helix = matches!(comp.features.get(path.0).map(|f| &f.kind),
-                        Some(FeatureKind::Sketch(Sketch { curves, .. })) if matches!(curves.as_slice(), [Curve::Helix { .. }]));
-                    let on_xz = matches!(comp.features.get(profile.0).map(|f| &f.kind),
-                        Some(FeatureKind::Sketch(Sketch { plane: SketchPlane::Base(BasePlane::XZ), .. })));
-                    if helix && !on_xz {
-                        self.err(&site, "a sweep along a helix takes its profile on the XZ plane (the helix's axial section)");
-                    }
                     op(*o, &mut uses, &mut defines);
                 }
                 FeatureKind::Loft { sections, op: o } => {

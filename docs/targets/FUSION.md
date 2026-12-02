@@ -44,7 +44,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `revolve(profile, angle[, offset])` / `revolve(w, h, angle, axis)` | sketch on XZ + `revolveFeatures` about `zConstructionAxis` | **works** |
 | `sweep(profile, arc_path)` | path sketch + profile on `setByDistanceOnPath` plane + `sweepFeatures` | **works** |
 | `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** (spline through the points; not expression-driven) |
-| `sweep(…, helix_path)` | — | **not possible parametrically**: `coilFeatures` has no `createInput`/`add`; freeze |
+| `sweep(…, helix_path)` | — | **freeze**. Measured 2026-12-02: the profile on XZ (the helix's axial section) swept along the helix as fixed NURBS curves (one per half turn, degree-9 Bézier pieces of the exact helix) with a GUIDE RAIL (a helix through the profile), `PerpendicularOrientationType`, is exact for a thread-sized groove (a 10-turn M6 groove 113.40553877 mm³ vs Pappus 113.40553869, area to 1e-11) but WRONG for a large, steep section (the funnel ramp, 11.6 × 21 mm at 76 mm pitch: 9120 vs 13469 mm³); a rail through a profile vertex fails (`ASM_SWEEP_INTERNAL_ERROR`), no rail self-intersects; `coilFeatures.createInput` exists now but makes circle / square / triangle sections only |
 | `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works** |
 | `ellipse_profile(w,h)` | pinned center, axis-aligned major-axis construction line, two driving radius dimensions; equal diameters give a circle | live revolve and parameter update verified on Fusion 2707.1.7; extrude, revolve, arc sweep and ordinary loft verified by kernel replay |
 | `rect/circle/polygon_profile` | sketch lines/circles pinned by dimensions | **works** (pinning recipe §4.2 — with the perturbation caveat) |
@@ -62,7 +62,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `bore_hole` / through holes | `holeFeatures` at a pinned sketch point | **works** (`tipAngle = 180 deg` for flat bottoms) |
 | `linear_pattern` / `circular_pattern` | `rectangularPatternFeatures` / `circularPatternFeatures` on bodies | **works-with-caveat** (rect pattern needs an explicit direction two) |
 | `assembly` + connectors | components + occurrences + joints on joint origins (rigid / revolute / slider / cylindrical / planar / ball) | **works** — the writer's joints (§6.1, `docs/targets/JOINTS.md`): poses follow the parameters, limits from datum's ranges |
-| `spur_gear`, `helical_gear`, `printed_thread*`, `import_geometry`, `helix_path` sweeps | — | **freeze** (§7) |
+| `spur_gear`, `helical_gear`, `printed_thread*`, `import_geometry` | — | **freeze** (§7); a printed thread although Fusion sweeps its groove exactly: §13.1 |
 | frozen geometry | exact `BRepBodyDefinition` in a `BaseFeature` (`datum-param` `targets::fusion::brep`) | **works** for every surface kind datum builds — plane, cylinder, cone, sphere, torus, NURBS — round trip exact (§7.1); STEP file import: **not possible on 2706** (§7) |
 
 An ellipse binds its full X and Y diameters to the corresponding major and minor
@@ -580,6 +580,15 @@ added once a desktop run is verified.
     of cutters lost every member but the first: the members stayed loose bodies, unmoved by
     the group's later moves, and were never cut away (the `joch`, `kopf`, `fadenfuehrung`, the
     posts of the Verschalung).
+17. Fusion's own BOOLEANS on helical (helicoid) faces are ~1e-5 off: an exactly swept groove
+    cut from a rod measured 92.24913 mm³ against the exact 92.24610 (`body.volume` and
+    `getPhysicalProperties` even disagree by 1e-3 mm³; every accuracy level gives the same).
+    A threaded part built that way fails the 1e-6 check — keep threads frozen (§13.1).
+18. The script is TYPE-CHECKED with the full `@adsk/fusion` declarations (a type error is a
+    compile failure; implicit `any` is allowed): never strip types, never alias a `const enum`.
+    There is no `eval` / `Function`, and nothing defined in one call (a global, a function) is
+    there in the next: every script carries its own helpers. `atob`, `Uint8Array` and
+    `Float64Array` exist. Documents opened by one call stay open for the next.
 16. A chain's / polygon's vertices are drawn a FIXED tiny offset (0.1 µm · k) off their targets,
     never an offset that grows with the coordinate and the index: `c · (1 + 0.001 k)` drew the
     35th vertex of a 66 mm arc 5 mm off while its neighbours were 1.4 mm apart, and the solver
@@ -653,3 +662,74 @@ DOCUMENTS assemblies of `glued_assembly` and `sub_assembly`; the Verschalung's o
 rows of those five parts (two at 45°) passed, and the same rows with one translation moved
 0.01 mm failed with `E0926` naming the occurrence.
 
+## 13. Fewer, smaller scripts (measured 2026-12-02)
+
+The Verschalung (`hardware/hochhaus-verschalung`, 27 part documents + assembly) went from
+**656 scripts / 19 MB to 64 scripts / 1.5 MB** (`--documents --no-references`). Where the
+bytes went before: 90 % frozen B-rep data — every printed thread hole of every part carried
+datum's exact B-rep again (an M6 × 6 hole cutter: 14 278 numbers, 222 KB of text; a post with
+seven of them 1.7 MB) — and 10 KB of helpers in every one of ~650 calls.
+
+| step | scripts | bytes |
+| --- | --- | --- |
+| before | 656 | 18.3 MB |
+| equal frozen data once per script (`D_<key>()`), packed (below) | — | — |
+| frozen data in a LIBRARY document, once per session (§13.2) | 111 | 2.8 MB |
+| constant moves folded, operation codes, minified (§13.3, §13.4) | 81 | 1.97 MB |
+| rigidly moved NURBS copies, straight degree-1 edges as lines (§13.2) | **64** | **1.5 MB** |
+
+`datum export … --target fusion --explain-frozen` prints, per frozen body, why it is frozen
+and its faces and bytes.
+
+### 13.1 What stays frozen, and why
+
+- **Printed threads** (`printed_thread`, `printed_thread_hole`): built in Fusion from a groove
+  swept along the exact helix (§1, exact) and Fusion's own cut / fuse / intersect, a thread is
+  off by ~1e-5 of its volume (§11 item 17): `plattenschraube` 441.38423 mm³ against datum's
+  441.36033 (5e-5), `einsatzmutter` 1.2e-5, `brett_a` 3.3e-6, `fadenfuehrung` 1e-5 — the big
+  parts (`kopf` 2.8e-7, `bein` 4.6e-7, `pfosten_a_1` 3.4e-7) pass only because the threads are
+  a small share. Frozen, the cutter is datum's exact B-rep and Fusion's cut of it into the part
+  touches no helical face (the helix lies inside the material): checks pass at ≤ 3e-7.
+- **Point-path sweeps** (`point_path`): Fusion's fitted spline is another curve than datum's.
+- **Helix sweeps** (`helix_path`): Fusion's sweep along a helix is right only for a small
+  section (§1); the funnel's ramps came out 32 % short. Frozen, the funnel checks at 4e-7.
+- Gears, imports, `pocket_to_fit`, insertion bevels / channels, `fillet_in`, joint geometry (§1).
+
+### 13.2 The frozen-data LIBRARY and packed data
+
+A documents export writes `<design>.fusion.lib-NN.ts`: the first opens a library document
+(attribute `datum` / `library` = the export's identity), each stores slices of the distinct
+frozen data as attributes (`datum_lib`, `<key>#k`, `<key>#n` the count). The main script's
+header lists them as `//   LIBRARY k: <file>`; `datum fusion-push` runs them FIRST, keeps the
+document open (unsaved) while it builds the parts and closes it at the end. A part's
+`D_<key>()` reads its data from there (`datumLib`) — an M6 hole cutter is shipped once for the
+16 parts that cut it. Without the library (a single export), equal data is still carried once
+per script and read by every body that uses it.
+
+PACKED data (`brep::pack`, read by `datumUnpack`): `<tokens>|<base64>` — a number whose
+shortest decimal form is at most 10 characters is that token, every other one an empty token
+and its little-endian float64 in the base64 blob (exact both ways). The layout starts with a
+table of rigid motions: a NURBS curve or surface whose poles are an earlier one's moved
+rigidly (1e-9 mm, equal weights, multiplicities and normalized knots — a thread's turns) is
+`(5 | 7, original, motion)`; a degree-1 two-pole curve between its own vertices is a line.
+The M6 cutter: 14 278 numbers → 6 053 (68 of 75 NURBS faces and 32 of 77 NURBS edges copies);
+what remains is mostly the intersection curves of the groove with the rod, which are not
+congruent. Built in Fusion: a frozen M6 hole cut into a block, volume 1.3e-7, area 3e-7.
+
+### 13.3 Fewer, larger features (`targets::fusion::fold`)
+
+Where no number follows a parameter, the writer folds: a `box` / `cylinder` and the moves
+after it that keep its axis vertical become ONE sketch at the final footprint and ONE
+extrude from the final bottom (`prismAt`, the start an `OffsetStartDefinition`); a frozen body
+is read at its final pose (`datumFrozenBody(…, m)`: every point and direction of the data
+moved, the copy motions conjugated); any other run of constant moves of the same bodies is
+ONE free move (`moveM`, `defineAsFreeMove`). A move is absorbed only across features that touch
+none of its bodies. Operations are codes (`OP(k)`: 0 new, 1 join, 2 cut, 3 intersect), so the
+`const enum` member is spelled once.
+
+### 13.4 Minified
+
+Every written script is minified with oxc (`oxc_parser` + `oxc_codegen`, whitespace and
+comments only — nothing is renamed and no type is stripped, §11 item 18); the leading `//`
+lines (the mark, the run order) stay. The split into stages measures the MINIFIED size.
+`--readable` writes the scripts as generated, for debugging (they may need more calls).
