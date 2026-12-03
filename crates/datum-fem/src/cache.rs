@@ -45,7 +45,7 @@ use crate::tools::Toolchain;
 
 /// Bump when the stored format changes (the source hash below already
 /// covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 3;
+pub const CACHE_FORMAT_VERSION: u32 = 4;
 
 /// Default size cap of a cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -88,6 +88,7 @@ struct KeyMaterial<'a> {
     element_cap: u64,
     convergence: &'a crate::analysis::ConvergencePolicy,
     exclusion: &'a crate::solve::FixtureExclusion,
+    reentrant_turn: u64,
     gmsh_version: &'a str,
     ccx_version: &'a str,
 }
@@ -117,6 +118,7 @@ struct AssemblyKeyMaterial<'a> {
     element_cap: u64,
     convergence: &'a crate::analysis::ConvergencePolicy,
     exclusion: &'a crate::solve::FixtureExclusion,
+    reentrant_turn: u64,
     gmsh_version: &'a str,
     ccx_version: &'a str,
 }
@@ -195,6 +197,7 @@ pub fn assembly_cache_key(
         element_cap: settings.limits.element_cap,
         convergence: &settings.convergence,
         exclusion: &settings.exclusion,
+        reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
         gmsh_version: &tools.gmsh.version,
         ccx_version: &tools.ccx.version,
     };
@@ -284,6 +287,7 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
         element_cap: settings.limits.element_cap,
         convergence: &settings.convergence,
         exclusion: &settings.exclusion,
+        reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
         gmsh_version: &tools.gmsh.version,
         ccx_version: &tools.ccx.version,
     };
@@ -535,6 +539,7 @@ mod tests {
             element_cap: 1,
             convergence: &crate::analysis::ConvergencePolicy::default(),
             exclusion: &crate::solve::FixtureExclusion::MeshSize,
+            reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
             gmsh_version: "g",
             ccx_version: "c",
         };

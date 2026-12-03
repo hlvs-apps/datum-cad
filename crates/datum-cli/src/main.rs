@@ -5011,11 +5011,12 @@ fn discharge_obligations(
     } else {
         // A screwed part the obligations' CHECK VIEW could not turn (W0771) is no warning of
         // the export (which builds the real parts): reported here, with the obligations it
-        // leaves indeterminate.
+        // leaves indeterminate. So are the FEM cases' singular edge peaks (W0816), which
+        // only `--fem` measures.
         let turns: Vec<datum_core::Diagnostic> = report
             .warnings
             .iter()
-            .filter(|w| w.code.as_deref() == Some("W0771"))
+            .filter(|w| matches!(w.code.as_deref(), Some("W0771" | "W0816")))
             .cloned()
             .collect();
         render_warnings(&turns, source);

@@ -59,12 +59,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use datum_core::geom::{
-    BBox, FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemExtremum,
-    FemFastenerKind, FemFastenerReport, FemFixtureReport, FemForceReport, FemIndeterminate,
-    FemInterfaceModel, FemInvalid, FemJointReport, FemLayerPeak, FemLevel, FemMemberReport,
-    FemOutcome, FemPeakSurface, FemQuantity, FemRegionKind, FemReport, FemRun, FemSafetyFactor,
-    FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone, GeometryBackend, GeometryError,
-    GeometryResult, Handle, PointClass,
+    BBox, FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind,
+    FemEdgePeak, FemExtremum, FemFastenerKind, FemFastenerReport, FemFixtureReport, FemForceReport,
+    FemGoverningEdge, FemIndeterminate, FemInterfaceModel, FemInvalid, FemJointReport,
+    FemLayerPeak, FemLevel, FemMemberReport, FemOutcome, FemPeakSurface, FemQuantity,
+    FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings,
+    FemTool, FemVtu, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
 };
 use datum_fem::assembly::{
     AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, AssemblyReported, AssemblySolution,
@@ -73,9 +73,9 @@ use datum_fem::assembly::{
 use datum_fem::{
     Analysis, Bound, Convergence, ConvergencePolicy, CurvatureRefinement, Engine, Extremum,
     FacetClassifier, FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry, LayerPeak,
-    Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind, ResultCache,
-    SafetyFactor, Settings, Solution, Stage, StressDirection, ToolKind, Toolchain, Zone,
-    DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE, INSTALL_HINT,
+    Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind, Reported,
+    ResultCache, SafetyFactor, Settings, Solution, Stage, StressDirection, ToolKind, Toolchain,
+    Zone, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE, INSTALL_HINT,
 };
 use sha2::{Digest, Sha256};
 
@@ -704,7 +704,8 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
                 interlayer: r.changes.interlayer,
                 deflection: r.changes.deflection,
             },
-            fixture_rim_governs: r.fixture_rim_governs,
+            governing_edge: governing_edge(r.governing_edge),
+            edge_peaks: edge_peaks(r, None),
             run,
             assembly: None,
         })),
@@ -1244,6 +1245,7 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
             max_von_mises: extremum(&r.max_von_mises),
             max_interlayer: layer_peak(&r.max_interlayer),
             safety_factor: safety_factor(&r.safety_factor),
+            governing_edge: governing_edge(r.governing_edge),
             max_deflection: extremum(&r.max_deflection),
             bound: bound(r.bound),
         })
@@ -1327,7 +1329,13 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
             interlayer: g.changes.interlayer,
             deflection: g.changes.deflection,
         },
-        fixture_rim_governs: g.fixture_rim_governs,
+        governing_edge: governing_edge(g.governing_edge),
+        edge_peaks: rep
+            .bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(i, r)| edge_peaks(r, Some(a.bodies.get(i).map_or("?", String::as_str))))
+            .collect(),
         run,
         assembly: Some(Box::new(FemAssemblyReport {
             members,
@@ -1404,8 +1412,35 @@ fn safety_factor(s: &SafetyFactor) -> FemSafetyFactor {
         mode: mode(s.direction),
         stress: s.stress,
         strength: s.strength,
-        at_fixture_rim: s.at_fixture_rim,
     }
+}
+
+fn edge_kind(e: datum_fem::SingularEdge) -> FemEdgeKind {
+    match e {
+        datum_fem::SingularEdge::FixtureRim => FemEdgeKind::FixtureRim,
+        datum_fem::SingularEdge::JointRim => FemEdgeKind::JointRim,
+        datum_fem::SingularEdge::ReentrantCorner => FemEdgeKind::ReentrantCorner,
+    }
+}
+
+fn governing_edge(g: Option<datum_fem::GoverningEdge>) -> Option<FemGoverningEdge> {
+    g.map(|g| FemGoverningEdge {
+        edge: edge_kind(g.edge),
+        hot_spot: g.hot_spot,
+    })
+}
+
+/// The singular edge peaks of one part / member (`member`: its name in an assembly).
+fn edge_peaks(r: &Reported, member: Option<&str>) -> Vec<FemEdgePeak> {
+    r.edge_peaks
+        .iter()
+        .map(|p| FemEdgePeak {
+            member: member.map(str::to_string),
+            edge: edge_kind(p.edge),
+            safety_factor: safety_factor(&p.safety_factor),
+            growth: p.growth,
+        })
+        .collect()
 }
 
 fn level(s: &Solution) -> FemLevel {

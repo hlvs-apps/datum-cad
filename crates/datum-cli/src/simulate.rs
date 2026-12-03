@@ -33,8 +33,8 @@ use std::process::ExitCode;
 
 use datum_core::diag::{render_all_mapped, SourceMap};
 use datum_core::discharge::{
-    discharge_fem, fem_indeterminate_code, fem_indeterminate_detail, fem_indeterminate_span,
-    fem_invalid_code, fem_invalid_span, fem_null_response, Status,
+    discharge_fem, fem_edge_peak_warning, fem_indeterminate_code, fem_indeterminate_detail,
+    fem_indeterminate_span, fem_invalid_code, fem_invalid_span, fem_null_response, Status,
 };
 use datum_core::fem_run::{run_fem_cases, FemCaseRun, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{FemBound, FemOutcome, FemReport, FemZone};
@@ -98,8 +98,11 @@ fn measured_status(r: &FemReport) -> String {
             parts.push(format!("upper bound ({})", which.join(", ")));
         }
     }
-    if r.fixture_rim_governs {
-        parts.push("rim".to_string());
+    if let Some(g) = r.governing_edge {
+        parts.push(if g.hot_spot { "hot spot" } else { "edge" }.to_string());
+    }
+    if !r.edge_peaks.is_empty() {
+        parts.push(format!("{} edge peak(s) W0816", r.edge_peaks.len()));
     }
     parts.join(", ")
 }
@@ -210,14 +213,19 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         sf.mode.label(),
         point(&sf.location),
         zone(sf.zone),
-        if r.fixture_rim_governs && r.assembly.is_some() {
-            " — governed at a fixture / joint edge (an idealized clamp or bond edge)"
-        } else if r.fixture_rim_governs {
-            " — governed at fixture edge (idealized clamp)"
-        } else {
-            ""
-        }
+        r.governing_edge.map_or(
+            String::new(),
+            datum_core::discharge::fem_governing_edge_text
+        )
     )];
+    // The singular edge peaks the safety factor does not count (W0816), each with its
+    // location and the safety factor it would imply.
+    for p in &r.edge_peaks {
+        v.push(format!(
+            "{who}: singular edge peak (W0816, not counted): {}",
+            datum_core::discharge::fem_edge_peak_text(p)
+        ));
+    }
     v.push(format!(
         "{who}: max deflection {} mm at {}; max von Mises {} MPa at {}",
         sig(r.max_deflection.value),
@@ -299,11 +307,8 @@ fn assembly_notes(who: &str, a: &datum_core::geom::FemAssemblyReport) -> Vec<Str
             if i == a.governing { " (governs)" } else { "" },
             sig(m.max_von_mises.value),
             sig(m.max_deflection.value),
-            if m.safety_factor.at_fixture_rim {
-                " — governed at a fixture / joint edge"
-            } else {
-                ""
-            }
+            m.governing_edge
+                .map_or(String::new(), datum_core::discharge::fem_governing_edge_text)
         ));
     }
     for j in &a.joints {
@@ -487,10 +492,12 @@ pub fn simulate(
         }
     }
 
-    // Defective / unmeasurable cases, with carets.
+    // Defective / unmeasurable cases, with carets; then the measured cases' singular
+    // edge peaks (W0816: reported, never a status — the exit code ignores them).
     let case_diags: Vec<Diagnostic> = runs
         .iter()
         .filter_map(|r| run_diagnostic(design, r))
+        .chain(runs.iter().filter_map(|r| fem_edge_peak_warning(design, r)))
         .collect();
     if !case_diags.is_empty() {
         eprint!("{}", render_all_mapped(&case_diags, source));

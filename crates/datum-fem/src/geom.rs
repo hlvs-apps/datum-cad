@@ -131,6 +131,12 @@ impl TriangleIndex {
 
 /// Squared distance from `p` to segment `(a, b)`.
 pub(crate) fn point_segment_dist2(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let d = sub(p, closest_on_segment(p, a, b));
+    dot(d, d)
+}
+
+/// The point of segment `(a, b)` closest to `p`.
+pub(crate) fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     let ab = sub(b, a);
     let len2 = dot(ab, ab);
     let t = if len2 > 0.0 {
@@ -138,8 +144,7 @@ pub(crate) fn point_segment_dist2(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     } else {
         0.0
     };
-    let d = sub(p, add(a, scale(ab, t)));
-    dot(d, d)
+    add(a, scale(ab, t))
 }
 
 struct Seg {
@@ -187,6 +192,27 @@ impl SegmentIndex {
         self.tree
             .locate_in_envelope_intersecting(env)
             .any(|s| point_segment_dist2(p, s.a, s.b) <= d2)
+    }
+
+    /// The distance from `p` to the nearest segment and the nearest point on it,
+    /// when it is at most `d` (ties: the first in tree order — deterministic for
+    /// identical input).
+    pub(crate) fn nearest_within(&self, p: Vec3, d: f64) -> Option<(f64, Vec3)> {
+        let env = AABB::from_corners(
+            [p[0] - d, p[1] - d, p[2] - d],
+            [p[0] + d, p[1] + d, p[2] + d],
+        );
+        let d2 = d * d;
+        self.tree
+            .locate_in_envelope_intersecting(env)
+            .map(|s| {
+                let q = closest_on_segment(p, s.a, s.b);
+                let v = sub(p, q);
+                (dot(v, v), q)
+            })
+            .filter(|&(q2, _)| q2 <= d2)
+            .reduce(|a, b| if b.0 < a.0 { b } else { a })
+            .map(|(q2, q)| (q2.sqrt(), q))
     }
 }
 

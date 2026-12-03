@@ -1055,9 +1055,19 @@ fn beam() -> Solid {
 
 A region that misses the part is `E0806` (never a ~0 MPa pass); `safety_factor` outside an
 `obligation` is `E0313`. `INDETERMINATE` (exit 3) from `simulate` means "not measured" (tools
-missing `W0801`, not converged `W0802` — fillet the sharp corner it names, or, when its hint
+missing `W0801`, not converged `W0802` — fillet the corner it names, or, when its hint
 names a small curved face, give the case the smaller mesh size it suggests (small fillets are
 already refined automatically), element cap / timeout `W0803`), never "passed".
+
+**Singular edges (`W0816`).** At a fixture's edge, a joint edge (assemblies) or a sharp
+re-entrant edge (an unfilleted step, > 60°) the FE stress can grow without bound under mesh
+refinement — a singularity of the model. Such a peak does NOT count in `safety_factor` (it is
+evaluated away from it; the edge contributes its hot-spot stress, the field nearby extrapolated
+to it) and is listed as `W0816` with its location, stress and the safety factor it would imply —
+a warning, the exit code is unchanged. A peak there that SETTLES under refinement (a cantilever's
+root at its clamp) is a real stress and counts. Read `W0816` on a support or joint edge as "the
+idealization's edge"; on a sharp corner that carries load, fillet it — its finite peak then
+counts (a sharp corner can read better than a filleted one, because its real peak is unknown).
 
 A part loaded THROUGH its joints (a chain link: held by the link behind, pulled by the link
 ahead) needs no hand-drawn regions: `joint_tension(link, rear, front, 42N)` takes the two PLACED
@@ -1065,8 +1075,8 @@ joint features of the link (the bindings you fused in — `let rear = move(j.bal
 where the partner presses on `rear` and pulls it toward `front` where the partner presses on
 `front` — the builder knows those bearing patches (a socket's far wall, a ball's near side, on the
 rigid seat). Pull ACROSS the joints' opening axes (a snap joint's hooks hold only its `hold`:
-`E0814` otherwise). Fillet where a neck meets its bar (`fillet_in`), or the sharp corner is
-`W0802`; keep the fillet above `j.mover_top − 2 × running_clearance` so the joint proofs still
+`E0814` otherwise). Fillet where a neck meets its bar (`fillet_in`), or the sharp corner's peak
+is an uncounted `W0816` (or `W0802` when its influence reaches past one mesh size); keep the fillet above `j.mover_top − 2 × running_clearance` so the joint proofs still
 decide the bar analytically. The whole chain: `examples/stand_in_gate.datum`.
 
 **Proving a SPLIT part is rigid** (a part too big for the printer, cut in two and joined by
@@ -1102,6 +1112,14 @@ joint the gap / slip / pressure, per screw the preload and the force under load.
 that fails, contact will too), then prove it with the default `contact()`. Contact is slow on
 big parts (minutes to hours); a contact solve that finds no equilibrium is `W0807` (a member
 held only by contact: add a screw).
+
+"Strong" is judged away from the joint's idealized edges: where a printed screw's tied thread
+zone starts, where a contact pair (split plane, dovetail flank, screw head) ends, and at a
+dovetail's sharp root, the FE stress is a singularity that grows with every mesh refinement — it
+does NOT count in `safety_factor(head, split)` and is listed as `W0816` per member (location,
+stress, the safety factor it would imply). So a split part's safety factor is no longer dragged
+to ~0.5 by those edge values; read the `W0816` list to see where the real joint needs care
+(a fillet at a loaded dovetail root, a longer thread engagement).
 
 ### 6.11 A joint that must never fall apart — `ball_joint` + `joint`
 
@@ -1543,7 +1561,7 @@ region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusi
 `E0811` `simulate -o` output; INDETERMINATE `W0800` not run (no `--fem`), `W0801` tools missing,
 `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a
 mesh-limited upper bound, `W0806` a region the mesh cannot resolve (smaller mesh size / wider
-region).
+region); `W0816` singular edge peaks not counted in the safety factor (a warning, exit unchanged).
 
 ---
 

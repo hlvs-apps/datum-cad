@@ -2080,9 +2080,10 @@ fn main() {
   a part made by any other declared process (`cnc_mill`, `casting`, …) is analysed as fully solid.
 - **Mesh size.** Omitted, it is automatic (about two quadratic elements through the thinnest wall,
   capped at 1,000,000 tetrahedra); `load_case(…, 0.8mm)` sets the base size (`> 0`, else
-  `E0803`). Every case is solved at `h` and `0.6 h`; a quantity that GROWS under refinement (a sharp
-  re-entrant corner, a point load) is NOT CONVERGED (INDETERMINATE `W0802`, the location named);
-  one that shrinks is reported at its larger value, flagged as a **mesh-limited upper bound**.
+  `E0803`). Every case is solved at `h` and `0.6 h`; a quantity that GROWS under refinement away
+  from the edges below (a point load, an unresolved concentration) is NOT CONVERGED (INDETERMINATE
+  `W0802`, the location named); one that shrinks is reported at its larger value, flagged as a
+  **mesh-limited upper bound**.
   **Small fillets are refined automatically:** a curved face of radius `R` (a fillet, a hole, a
   round) gets elements of about `2πR / 12` (12 per full turn — three across a quarter-round
   fillet), never larger than `h` and never smaller than `h / 4`; the refined solve uses 20 per
@@ -2090,8 +2091,36 @@ fn main() {
   tests the fillet. A 1.4 mm fillet at `h = 2 mm` is meshed at ≈ 0.73 mm, so normal printed parts
   need no hand-tuned `mesh_size`. A face below the floor (`R` under about `0.48 h`) is meshed at
   `h / 4` only; if its stress then grows, the `W0802` hint names the face's radius and the mesh
-  size that lets the refinement reach it. Sharp edges have no curvature to refine: a sharp
-  re-entrant corner stays NOT CONVERGED — fillet it.
+  size that lets the refinement reach it.
+- **Singular edges — peaks that keep rising never govern.** Some edges are stress singularities
+  of the MODEL: there the FE stress grows without bound as the mesh is refined, so its value is
+  the mesh's, not the part's. datum knows three kinds: a **fixture's edge** (an idealized all-DOF
+  clamp), an assembly's **joint edge** (where a contact / tied face, a screw's tied thread zone
+  or a head's bearing ends) and a **sharp re-entrant edge** (a concave edge whose faces turn by
+  more than 60°: an unfilleted step, a dovetail root — a meshed fillet never turns that much
+  between two elements, so a fillet is never one). The nodes within ONE base mesh size `h` of
+  such an edge form its **edge zone**; the convergence check judges only the stresses outside
+  the zones, and each kind's zone is then judged on its own by the same rule — does its peak
+  GROW from `h` to `0.6 h` by more than the 10 % stress tolerance?
+  - **No (it settles):** a finite stress next to the edge — a cantilever's root bending stress at
+    its clamp. It counts like any stress, flagged `governed at a fixture edge (its peak settled
+    under mesh refinement)`.
+  - **Yes (it grows): a singular peak.** It does NOT count in `safety_factor` (the usual
+    engineering practice of evaluating stresses away from singularities). In its place the zone
+    contributes its **hot-spot stress**: the stress field one to three zone widths away,
+    linearly extrapolated back to the edge (as in the IIW structural hot-spot method), so the
+    nominal stress gradient toward the edge still counts and only the singular rise is dropped
+    (flagged `governed at a … edge (hot-spot stress …)` when it governs). The peak never
+    vanishes: when the safety factor it implies is below the governing one it is reported as
+    warning **`W0816`** with the member, location, stress and the safety factor it would imply
+    — a warning only: it never changes a verdict or the exit code.
+
+  So a sharp re-entrant corner is no longer NOT CONVERGED: its singular peak is a `W0816`, the
+  part is judged by the stresses around it. Its real peak depends on the corner's actual
+  radius, which the model does not know — a sharp corner can read BETTER than the same corner
+  filleted (the fillet's finite concentration counts). Fillet a corner that carries load and
+  read `W0816` as "this edge has an unquantified peak". `load_case` regions far from edges, and
+  a fillet that the mesh resolves, are judged exactly as before.
 - **Names.** A load case is named by the first `let` that binds it (`let bend = load_case(…)` →
   `bend`; else `case-<n>`); a fixture / force by its region's binding (`fixture(root)` → `root`;
   else `fixture-<k>` / `force-<k>`). The names appear in every report.
@@ -2110,9 +2139,10 @@ fn main() {
   plain `build` / `verify` of a design with FEM obligations reports each INDETERMINATE —
   `FEM obligations not run (datum simulate or --fem)` (`W0800`) — and exits **3**, never 0. A
   FAIL whose value is a mesh-limited bound is INDETERMINATE (`W0805`: refine the mesh), a numerically
-  zero response under a nonzero load is INDETERMINATE (`W0804`, never a pass), and
-  a governing stress at a fixture's edge is flagged `governed at fixture edge (idealized clamp)`
-  (an all-DOF clamp concentrates stress at its rim; read it as a conservative value).
+  zero response under a nonzero load is INDETERMINATE (`W0804`, never a pass), a governing
+  stress next to an edge says so (`; governed at a fixture edge (…)`), and singular edge peaks
+  that were not counted are `W0816` (`; 1 singular edge peak not counted (W0816), the lowest
+  implying 0.56` on the obligation, the full list as the warning).
 - **Joint-derived loads — `joint_tension(part, a, b, tension)`.** A chain link is loaded
   THROUGH its joints: the link behind holds it at one joint, the link ahead pulls it at the
   other. `a` and `b` are the PLACED joint features fused into `part` (`let rear =
@@ -2211,8 +2241,11 @@ fn main() {
   the members, `max_deflection(assembly, case)` the whole's, `joint_gap(assembly, case)` the
   largest opening (mm) over every interface of faces that TOUCH in the design (a modelled play
   is no opening; a tied interface never opens) — `joint_gap` only on an assembly case
-  (`E0816`), and only `<=` / `<` (an upper bound). The joint rims (where an interface ends) are
-  excluded from the stress GATE like a fixture's rim — an idealized edge — and still reported.
+  (`E0816`), and only `<=` / `<` (an upper bound). The joint rims (where an interface, a tied
+  thread zone or a head's bearing ends) and each member's sharp re-entrant edges are edge zones
+  like a fixture's rim (above): a singular peak there (the start of a thread's tie, a contact
+  pair's boundary, a dovetail root, a screw head's edge) does not count in the member's safety
+  factor and is a `W0816` naming the member.
   Both mesh levels are solved; each member is gated like a part, the joint gap like a
   deflection.
 
@@ -3325,7 +3358,8 @@ fixture, `E0809` an unconstrained piece, `E0810` the fixture exclusion covering 
 `simulate -o` output problem; INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`
 tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline
 failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot
-resolve. Full entries: `docs/ERRORS.md` §4c.
+resolve; a warning that changes no verdict and no exit code: `W0816` singular edge peaks not
+counted in the safety factor. Full entries: `docs/ERRORS.md` §4c.
 
 ---
 
@@ -3370,7 +3404,8 @@ Subcommands (each accepts a `.datum` file or a module directory):
   `--motion` to run it after their own work.
 - `datum simulate FILE [-o DIR]` — run every FEM load case (§9.2): a deterministic table (part,
   case, material, max von Mises, max interlayer stress + its mode, safety factor + its check, max
-  deflection, mesh, status: settled / mesh-limited upper bound / `rim`), per-case notes, the FEM
+  deflection, mesh, status: settled / mesh-limited upper bound / `edge` or `hot spot` when the
+  safety factor governs next to an edge / `N edge peak(s) W0816`), per-case notes, the FEM
   obligations' PASS / FAIL / INDETERMINATE, one `<part>-<case>.vtu` per case into `DIR` (ParaView),
   and LAST a `timings` block — the only non-deterministic lines (wall clock; whether the result
   came from the cache). Exit `1` on a defective case / failed FEM obligation, `3` when something

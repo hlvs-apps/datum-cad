@@ -416,9 +416,57 @@ pub struct FemSafetyFactor {
     pub stress: f64,
     /// The strength used (XY or Z), MPa.
     pub strength: f64,
-    /// The governing node is in the fixture-rim zone (an idealized-clamp value the
-    /// convergence gate did not judge; reported, never hidden).
-    pub at_fixture_rim: bool,
+}
+
+/// A kind of edge whose stress may be a singularity of the model (`datum_fem::solve`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+pub enum FemEdgeKind {
+    /// Where a fixture ends (an idealized clamp's edge).
+    FixtureRim,
+    /// Where an assembly's contact / tied face or a fastener's thread zone / head
+    /// bearing ends.
+    JointRim,
+    /// A sharp re-entrant (concave, unfilleted) edge.
+    ReentrantCorner,
+}
+
+impl FemEdgeKind {
+    /// Human-readable name (`fixture edge`, `joint edge`, `sharp re-entrant edge`).
+    pub fn label(self) -> &'static str {
+        match self {
+            FemEdgeKind::FixtureRim => "fixture edge",
+            FemEdgeKind::JointRim => "joint edge",
+            FemEdgeKind::ReentrantCorner => "sharp re-entrant edge",
+        }
+    }
+}
+
+/// The governing value lies next to an edge (display it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct FemGoverningEdge {
+    /// The kind of edge.
+    pub edge: FemEdgeKind,
+    /// `false`: the edge zone's own peak, which SETTLED under refinement (a finite
+    /// stress next to the edge); `true`: the zone's peak is singular and this is its
+    /// hot-spot stress (the field outside extrapolated linearly to the edge).
+    pub hot_spot: bool,
+}
+
+/// A singular edge peak: an edge zone whose peak GREW under mesh refinement (a stress
+/// singularity of the model — an idealized clamp / tie edge, a sharp re-entrant corner).
+/// It does not govern the safety factor but is reported (`W0816`) whenever it implies a
+/// lower safety factor than the governing one.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemEdgePeak {
+    /// The assembly member it lies on (`None` for a single-part case).
+    pub member: Option<String>,
+    /// The kind of edge.
+    pub edge: FemEdgeKind,
+    /// The safety factor the peak would imply, with its stress, strength, mode and
+    /// location (the lower of the two mesh levels).
+    pub safety_factor: FemSafetyFactor,
+    /// Its growth from the base to the refined mesh (relative utilization change).
+    pub growth: f64,
 }
 
 /// How exact the reported values are.
@@ -581,23 +629,26 @@ pub struct FemRun {
     pub cache_warning: Option<String>,
 }
 
-/// A gated FEM measurement: the envelope (maximum) of both mesh levels over the whole
-/// part (the fixture-rim zone included).
+/// A gated FEM measurement: the envelope (maximum) of both mesh levels, stresses
+/// evaluated away from SINGULAR edge peaks (`datum_fem::analysis`: an edge zone whose
+/// peak grows under refinement contributes its hot-spot stress instead and is listed in
+/// [`FemReport::edge_peaks`]).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct FemReport {
     /// The case name.
     pub case: String,
-    /// Max von Mises material stress, MPa.
+    /// Max von Mises material stress, MPa (never a singular edge peak).
     pub max_von_mises: FemExtremum,
-    /// Max interlayer equivalent stress, with its layer-plane components.
+    /// Max interlayer equivalent stress, with its layer-plane components (never a
+    /// singular edge peak).
     pub max_interlayer: FemLayerPeak,
-    /// Max layer-normal stress outside the rim zone, MPa (informational; `≤ 0`: no
+    /// Max layer-normal stress outside the edge zones, MPa (informational; `≤ 0`: no
     /// tension across the layers).
     pub max_layer_normal: FemExtremum,
-    /// Max layer-plane shear outside the rim zone, MPa (informational).
+    /// Max layer-plane shear outside the edge zones, MPa (informational).
     pub max_layer_shear: FemExtremum,
     /// The governing safety factor `min(S_xy / σ_vm, S_z / σ_interlayer)` — what
-    /// `safety_factor(part, case)` measures.
+    /// `safety_factor(part, case)` measures (singular edge peaks excluded).
     pub safety_factor: FemSafetyFactor,
     /// Max displacement magnitude, mm — what `max_deflection(part, case)` measures.
     pub max_deflection: FemExtremum,
@@ -605,8 +656,11 @@ pub struct FemReport {
     pub bound: FemBound,
     /// The measured base → refined changes.
     pub changes: FemChanges,
-    /// The governing stress is an idealized-clamp rim value (display it).
-    pub fixture_rim_governs: bool,
+    /// The governing stress lies next to an edge (display it): `None` away from edges.
+    pub governing_edge: Option<FemGoverningEdge>,
+    /// Singular edge peaks implying a LOWER safety factor than the governing one (every
+    /// member's for an assembly): they do not govern, they are reported (`W0816`).
+    pub edge_peaks: Vec<FemEdgePeak>,
     /// Mesh levels, region resolution, tool versions, timings, cache, VTU.
     pub run: FemRun,
     /// The per-member / per-joint results of an ASSEMBLY case ([`FemAssemblyCase`]);
@@ -782,8 +836,10 @@ pub struct FemMemberReport {
     pub max_von_mises: FemExtremum,
     /// Max interlayer equivalent stress.
     pub max_interlayer: FemLayerPeak,
-    /// The member's governing safety factor.
+    /// The member's governing safety factor (singular edge peaks excluded).
     pub safety_factor: FemSafetyFactor,
+    /// The member's governing stress lies next to an edge.
+    pub governing_edge: Option<FemGoverningEdge>,
     /// The member's max deflection under the load (after the preload), mm.
     pub max_deflection: FemExtremum,
     /// Settled or a mesh-limited upper bound.

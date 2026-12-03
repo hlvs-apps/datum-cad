@@ -17,8 +17,9 @@
 //!         ring on the clamped body and the thread engagement in the base body; preload =
 //!         a force pair on the reference nodes (step 1); force = F0 + k·elongation
 //!   → step 1 (preload, when any) → step 2 (+ the external forces); one ccx run, bounded
-//!   → per body: the single-part stress recovery (strength checks, rim exclusion at
-//!     fixture AND interface rims), deflection = step 2 − step 1 (the LOAD's deflection)
+//!   → per body: the single-part stress recovery (strength checks, singular-edge zone at
+//!     fixture, interface and fastener rims and sharp re-entrant edges, out of the safety
+//!     factor), deflection = step 2 − step 1 (the LOAD's deflection)
 //!   → per interface: largest opening of faces that touched in the design (joint gap),
 //!     largest slip, largest contact pressure
 //! analysis = both mesh levels + the per-body convergence gate (+ the joint gap's)
@@ -46,18 +47,20 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use crate::analysis::{
-    convergence, Bound, Convergence, Engine, NonConvergence, Quantity, Reported, Settings,
+    convergence_scaled, governing_utilization, Bound, Convergence, Engine, NonConvergence,
+    Quantity, Reported, Settings,
 };
 use crate::case::{resolve_with, FacetClassifier, FixtureReport, ForceReport, LoadCase};
 use crate::ccx::{ccx_real, parse_dat_steps, run_ccx, StepResults};
 use crate::error::FemError;
-use crate::geom::{add, dot, norm, scale, sub, NearestTriangles, SegmentIndex, Vec3};
+use crate::geom::{add, dot, norm, scale, sub, NearestTriangles, Vec3};
 use crate::material::{check as check_material, level_fraction, Material, PrintModel};
 use crate::mesh::{
     mesh_geometry, BoundaryFacet, CurvatureSizing, Geometry, LocalSize, MeshOptions, TetMesh,
 };
 use crate::solve::{
-    fixture_rim_edges, post_process, shell_levels, Extremum, PostInput, Solution, Timings,
+    classify_edge_zone, fixture_rim_edges, post_process, reentrant_edges, shell_levels, Extremum,
+    PostInput, SingularEdge, Solution, Timings,
 };
 use crate::tools::Toolchain;
 
@@ -394,12 +397,21 @@ pub fn assembly_convergence(
     policy: &crate::analysis::ConvergencePolicy,
     materials: &[&Material],
 ) -> AssemblyConvergence {
+    // The assembly's governing utilization: every member's stress changes are relative
+    // to at least this (see `crate::analysis`).
+    let floor = coarse
+        .bodies
+        .iter()
+        .zip(&refined.bodies)
+        .zip(materials)
+        .map(|((c, r), m)| governing_utilization(c, r, m))
+        .fold(0.0, f64::max);
     let mut bodies = Vec::with_capacity(coarse.bodies.len());
     for (b, (c, r)) in coarse.bodies.iter().zip(&refined.bodies).enumerate() {
         let Some(m) = materials.get(b) else {
             continue;
         };
-        match convergence(c, r, policy, m) {
+        match convergence_scaled(c, r, policy, m, floor) {
             Convergence::Converged(rep) => bodies.push(*rep),
             Convergence::NonConverged(nc) => {
                 return AssemblyConvergence::NonConverged {
@@ -771,12 +783,15 @@ pub(crate) fn solve_assembly_level(
         None => last.displacement.clone(),
     };
 
-    // Per body: the single-part recovery, its rims = fixture + interface + fastener facets.
-    // The RIMS each body's stress gate skips: where a fixture, an interface side or a
-    // fastener's thread zone ENDS — each group's own boundary (a tied thread zone that
-    // borders a contact face still has its start edge), like a fixture's rim.
-    let mut groups: Vec<Vec<Vec<usize>>> = vec![Vec::new(); model.bodies.len()];
-    let mut add_group = |facets: &[usize]| {
+    // Per body: the single-part recovery with its EDGE ZONES (see `crate::solve`): the
+    // RIMS where a fixture (fixture rim), an interface side or a fastener's thread zone /
+    // bearing (joint rim) ENDS — each group's own boundary (a tied thread zone that
+    // borders a contact face still has its start edge) — and the body's sharp
+    // re-entrant edges.
+    let n_bodies = model.bodies.len();
+    let mut fixture_groups: Vec<Vec<Vec<usize>>> = vec![Vec::new(); n_bodies];
+    let mut joint_groups: Vec<Vec<Vec<usize>>> = vec![Vec::new(); n_bodies];
+    let add_group = |groups: &mut Vec<Vec<Vec<usize>>>, facets: &[usize]| {
         let mut per: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for &f in facets {
             per.entry(model.facet_body[f]).or_default().push(f);
@@ -787,39 +802,45 @@ pub(crate) fn solve_assembly_level(
             groups[b].push(fs);
         }
     };
-    add_group(&resolved.fixture_facets);
+    add_group(&mut fixture_groups, &resolved.fixture_facets);
     for i in &model.interfaces {
-        add_group(&i.master);
-        add_group(&i.slave);
+        add_group(&mut joint_groups, &i.master);
+        add_group(&mut joint_groups, &i.slave);
     }
     for p in &model.fasteners {
-        add_group(&p.zone_a);
-        add_group(&p.zone_b);
+        add_group(&mut joint_groups, &p.zone_a);
+        add_group(&mut joint_groups, &p.zone_b);
     }
-    let mut body_solutions = Vec::with_capacity(model.bodies.len());
+    let mut body_solutions = Vec::with_capacity(n_bodies);
     for (b, bm) in model.bodies.iter().enumerate() {
         let n0 = bm.node_off;
         let n1 = n0 + bm.mesh.nodes.len();
         let e0 = bm.elem_off;
         let e1 = e0 + bm.mesh.elements.len();
-        let edges: Vec<[u32; 2]> = groups[b]
-            .iter()
-            .flat_map(|g| fixture_rim_edges(&model.facets, g))
-            .collect();
-        let excluded: Vec<bool> = if exclusion_distance > 0.0 && !edges.is_empty() {
-            let idx = SegmentIndex::new(
-                edges
-                    .into_iter()
-                    .map(|[a, c]| [model.mesh.nodes[a as usize], model.mesh.nodes[c as usize]]),
-            );
-            bm.mesh
-                .nodes
+        let seg = |[a, c]: [u32; 2]| [model.mesh.nodes[a as usize], model.mesh.nodes[c as usize]];
+        let rims = |groups: &[Vec<usize>]| -> Vec<[Vec3; 2]> {
+            groups
                 .iter()
-                .map(|&p| idx.within(p, exclusion_distance))
+                .flat_map(|g| fixture_rim_edges(&model.facets, g))
+                .map(seg)
                 .collect()
-        } else {
-            vec![false; bm.mesh.nodes.len()]
         };
+        // The body's own sharp re-entrant edges (a dovetail root, a screw head's
+        // underside meeting its shank).
+        let own = (0..model.facets.len()).filter(|&f| model.facet_body[f] == b);
+        let corners: Vec<[Vec3; 2]> = reentrant_edges(&model.mesh.nodes, &model.facets, own)
+            .into_iter()
+            .map(seg)
+            .collect();
+        let edges = classify_edge_zone(
+            &bm.mesh.nodes,
+            &[
+                (SingularEdge::FixtureRim, rims(&fixture_groups[b])),
+                (SingularEdge::JointRim, rims(&joint_groups[b])),
+                (SingularEdge::ReentrantCorner, corners),
+            ],
+            exclusion_distance,
+        );
         let body = &problem.bodies[b];
         let sol = post_process(
             PostInput {
@@ -827,7 +848,7 @@ pub(crate) fn solve_assembly_level(
                 levels: bm.levels.clone(),
                 ip_stress: last.ip_stress[e0..e1].to_vec(),
                 displacement: load_disp[n0..n1].to_vec(),
-                excluded,
+                edges,
                 exclusion_distance,
                 h,
                 fixtures: Vec::new(),
