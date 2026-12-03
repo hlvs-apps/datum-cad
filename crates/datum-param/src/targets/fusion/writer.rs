@@ -1661,6 +1661,35 @@ impl Writer<'_> {
         Some(expr)
     }
 
+    /// The coordinates of the point `origin` (mm expressions) along each of the unit `axes`
+    /// (numbers): expression templates, `0 mm` where every term is structurally zero.
+    fn axis_offsets(&mut self, site: &str, origin: V3, axes: [Vec3; 3]) -> [String; 3] {
+        let mut off: [String; 3] = Default::default();
+        for (k, axis) in axes.into_iter().enumerate() {
+            let mut terms: Vec<String> = Vec::new();
+            for (i, &c) in axis.iter().enumerate() {
+                let c = if c.abs() < 1e-15 { 0.0 } else { c };
+                if c == 0.0 || (self.is_const(origin[i]) && self.val(origin[i]) == 0.0) {
+                    continue;
+                }
+                let e = self.ex(&format!("{site}.offset[{k}]"), origin[i]);
+                terms.push(if c == 1.0 {
+                    format!("({e})")
+                } else if c == -1.0 {
+                    format!("-({e})")
+                } else {
+                    format!("{} * ({e})", super::expr::number(c))
+                });
+            }
+            off[k] = if terms.is_empty() {
+                "0 mm".to_string()
+            } else {
+                terms.join(" + ")
+            };
+        }
+        off
+    }
+
     /// The joint origin of `frame` in component `ci` (declared once per distinct frame): at
     /// the component origin, turned onto the frame's axes (fixed at export) and moved by the
     /// origin's coordinates IN those axes (expressions — FUSION.md §6.1).
@@ -1732,30 +1761,7 @@ impl Writer<'_> {
             None => (format!("AXL({cv}, {})", nums(&xf)), false),
         };
         // The offsets: the origin's coordinates along the frame's own x, y, z.
-        let mut off = Vec::with_capacity(3);
-        for (k, axis) in [x, y, z].into_iter().enumerate() {
-            let mut terms: Vec<String> = Vec::new();
-            for (i, &c) in axis.iter().enumerate() {
-                let c = if c.abs() < 1e-15 { 0.0 } else { c };
-                if c == 0.0 || (self.is_const(frame.origin[i]) && self.val(frame.origin[i]) == 0.0)
-                {
-                    continue;
-                }
-                let e = self.ex(&format!("{site}.offset[{k}]"), frame.origin[i]);
-                terms.push(if c == 1.0 {
-                    format!("({e})")
-                } else if c == -1.0 {
-                    format!("-({e})")
-                } else {
-                    format!("{} * ({e})", super::expr::number(c))
-                });
-            }
-            off.push(if terms.is_empty() {
-                "0 mm".to_string()
-            } else {
-                terms.join(" + ")
-            });
-        }
+        let off = self.axis_offsets(site, frame.origin, [x, y, z]);
         let v = format!("jo{}", origins.len());
         self.line(&format!(
             "const {v} = JO({cv}, {}, {}, {}, {}, {}, {}, {});",
@@ -2595,7 +2601,9 @@ fn build_script_mode(
         // The part's joint origins on its own geometry, where the assembly's joints attach
         // (docs/targets/JOINTS.md §5): after the check, on the finished (upright) bodies.
         let sites = super::documents::joint_sites(model);
-        let rows = super::documents::site_rows(&sites, ci);
+        let rows = super::documents::site_rows(&sites, ci, |s, axes| {
+            w.axis_offsets(&format!("joint origin {}", s.name), s.origin, axes)
+        });
         if !rows.is_empty() {
             w.line("// ---- the joint origins of the assembly's joints, on this part's geometry (JOINTS.md §5)");
             w.line(&format!("jointOrigins(root, [{}]);", rows.join(", ")));

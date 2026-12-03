@@ -103,8 +103,9 @@ bare screw uses the full clamped part's extent above the mating plane. The panel
 comes from geometry. The lowering keeps them as constants at export, and the pose check reports
 the pose as soon as a parameter moves it (`panel_mount_nut`: `nut_t` → `W0920` for `socket
 nut`). In the DOCUMENTS export every joint frame — a measured one too — is ANCHORED on its
-part's geometry (§5): the face at the measured extent, the rim of the hole, which Fusion's
-topological naming then follows when a parameter moves it. The model's own evaluation (and so
+part's geometry (§5): the face at the measured extent (its height; in the plane the frame's
+expressions), the rim of the hole, which Fusion's topological naming then follows when a
+parameter moves it. The model's own evaluation (and so
 `W0920`) still holds the measured number: the replay does not re-measure.
 
 **Every joint is checked.** `F_base`, `K` and `F_placed` at the default point must reproduce
@@ -154,20 +155,33 @@ named `JointOrigin`s that each PART document carries on its own B-rep:
   prefers the face, every other kind the circle. No match: the frame's numbers (below).
 - **One `JointOrigin` per distinct frame of a part** (`documents::joint_sites`, named
   `datum:<k>`), created by the part script after its datum check, on the finished (upright)
-  bodies: Fusion's `JointGeometry.createByCurve(edge, CenterKeyPoint)` /
-  `createByPlanarFace(face, null, CenterKeyPoint)`, then flipped / turned / offset so that its
-  frame IS datum's (Fusion's frame of an entity: `z` = primary, `x` = secondary axis;
-  `isFlipped` gives `(x, −y, −z)`, `angle` turns `x` toward `y` about that `z`, the offsets act
-  along the turned axes — measured 2026-12-02). The script then reads the joint origin's
-  `transform` back and fails (`E0926`) unless it is datum's frame to 1e-4 mm. The offsets are
-  constants (the entity's key point to datum's origin: `0` on a rim at the marker); the ENTITY
-  is what follows a parameter change, by Fusion's topological naming.
+  bodies. The script then reads the joint origin's `transform` back and fails (`E0926`) unless
+  it is datum's frame to 1e-4 mm.
+  - **On a rim**: Fusion's `JointGeometry.createByCurve(edge, CenterKeyPoint)`, then flipped /
+    turned / offset so that its frame IS datum's (Fusion's frame of an entity: `z` = primary,
+    `x` = secondary axis; `isFlipped` gives `(x, −y, −z)`, `angle` turns `x` toward `y` about
+    that `z`, the offsets act along the turned axes — measured 2026-12-02). The offsets are
+    constants (`0` on a rim at the marker): the RIM is what follows a parameter change, by
+    Fusion's topological naming — its centre is the frame's axis.
+  - **On a face**: a face fixes only the frame's height along its normal. Its centre (the
+    `CenterKeyPoint`) does not move with the frame: a post plate's mount point moves with the
+    post while the plate's top face stays where it is (the Verschalung's `pfostenplatte_b`,
+    v4: 0.25 / 0.495 mm off at `c.tb` / `c.ll`). So the joint origin sits at the component
+    origin PROJECTED onto the face (a sketch on the face, `project(originConstructionPoint)`:
+    it follows the face along its normal, it stays on the normal through the component origin
+    in the plane), its axes datum's (construction lines along `z`, `x`), its offsets in the
+    plane the frame origin's coordinates along `x`, `y` as EXPRESSIONS in the part's parameters
+    (`writer::axis_offsets`, the single-timeline `JO`'s), along the normal a constant (`0` on the
+    face).
+  - **On nothing** (no rim, no face): the component origin, the same axes, all three offsets
+    the expressions.
 - **Found in Fusion by geometry, not by datum's edge list**: Fusion merges coplanar faces an
   OCCT boolean leaves split, so an edge of datum's build can be gone (the head's Ø30 seam round a
   leg hole). The script takes datum's circle when Fusion has it, else any circular edge centred
   on the frame's axis (nearest along it, then the larger), else the planar face through the
   origin, else the component origin with construction-line axes and the origin's coordinates as
-  offsets (named in the push output: `joint origins: … on the component origin (…)`).
+  offsets (expressions; named in the push output: `joint origins: … on the component origin
+  (…)`).
 - **The joints** (`documents::assembly_scripts`): the INSERT scripts place every occurrence as a
   referenced component at datum's solved pose (the ground — and every occurrence no joint
   places — grounded); the JOINTS scripts create every placing joint and then every loop joint
@@ -183,9 +197,9 @@ named `JointOrigin`s that each PART document carries on its own B-rep:
 | `pivot` | revolute (z) | the rim of the hole / the end of the shoulder on the pivot axis |
 | `slide` | slider (z), limits `lo … hi` relative to the exported pose | the rim of the guide / bushing on the slide axis |
 | `rail` | slider (z) with its limits | a rim on the rail axis, else the face |
-| `rest` | planar (z) | the contact face through the marker |
+| `rest` | planar (z) | the contact face through the marker (in the plane: the marker's expressions) |
 | `screw` (printed thread) | rigid | the thread hole's / thread's rim on its axis |
-| `panel_mount`, `attach`, located `bolt` / `glue` / `nest` | rigid | the hole's rim on the axis, else the contact face |
+| `panel_mount`, `attach`, located `bolt` / `glue` / `nest` | rigid | the hole's rim on the axis, else the contact face (in the plane: the marker's expressions) |
 | a loop-closing connector of a moving loop (`W0940`) | its own kind, a LOOP joint | as above |
 
 ## 6. Loops and motion in Fusion (measured 2026-12-02)

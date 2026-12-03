@@ -834,7 +834,9 @@ the part documents DERIVE from:
 **The parameter check** (`datum export … --documents --param-check name=value`, repeatable,
 `documents::parameter_check_scripts`): datum lowers the design again at that value (its own
 build of every part and its solve of every occurrence there) and writes the steps — `set`, `part
-<name>` for every part datum builds differently there (`checkPart` against datum's build at the
+<name>` for every part that reads the parameter (a feature's or a joint origin's expression —
+a part whose holes only MOVE keeps its volume and box, but its rims carry joints) or that datum
+builds differently there (`checkPart` against datum's build at the
 value, 1e-4 mm surface tolerance; a part whose derived parameter has not caught up yet is
 `datum: reference not updated` and retried by the runner), `assembly` (every occurrence against
 datum's solve, 1e-4 mm / rotation entries 1e-6; not saved), `reset`, the parts `back`,

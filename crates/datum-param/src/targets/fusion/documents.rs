@@ -84,6 +84,10 @@ pub struct JointSite {
     pub name: String,
     /// The frame in the component's own (datum) frame, at the export values: origin, z, x.
     pub frame: [[f64; 3]; 3],
+    /// The frame origin's expressions (the component's own frame): what a joint origin's
+    /// position follows where no rim carries it (on a face, in the plane; on the component
+    /// origin, entirely).
+    pub origin: crate::model::V3,
     /// The entity it sits on.
     pub anchor: Option<crate::model::Anchor>,
 }
@@ -111,6 +115,7 @@ pub fn joint_sites(model: &ParamModel) -> Vec<JointSite> {
                 component: c,
                 name: format!("datum:{k}"),
                 frame,
+                origin: f.origin,
                 anchor: j.anchors[side],
             });
         }
@@ -145,8 +150,17 @@ fn unit(v: [f64; 3]) -> [f64; 3] {
 }
 
 /// The `jointOrigins` rows of component `c` (the prelude's helper): `[name, kind, point(3),
-/// normal(3), radius, origin(3), z(3), x(3)]` in Fusion's frame (`writer::up`; mm).
-pub fn site_rows(sites: &[JointSite], c: usize) -> Vec<String> {
+/// normal(3), radius, origin(3), z(3), x(3), ox, oy, oz]` in Fusion's frame (`writer::up`;
+/// mm), `ox` / `oy` / `oz` the frame origin's coordinates along the frame's own x, y, z as
+/// expression templates (`offsets`, the writer's printer): a joint origin on a FACE takes
+/// its in-plane position from them (the face fixes only the height along its normal, its
+/// centre does not move with the frame), one on the component origin all three
+/// (docs/targets/JOINTS.md §5).
+pub fn site_rows(
+    sites: &[JointSite],
+    c: usize,
+    mut offsets: impl FnMut(&JointSite, [[f64; 3]; 3]) -> [String; 3],
+) -> Vec<String> {
     use crate::model::AnchorKind;
     let up = super::writer::up;
     sites
@@ -160,16 +174,31 @@ pub fn site_rows(sites: &[JointSite], c: usize) -> Vec<String> {
                 },
                 None => (0, [0.0; 3], [0.0; 3], 0.0),
             };
+            let (z, x) = (unit(s.frame[1]), unit(s.frame[2]));
+            let y = [
+                z[1] * x[2] - z[2] * x[1],
+                z[2] * x[0] - z[0] * x[2],
+                z[0] * x[1] - z[1] * x[0],
+            ];
             let nums: Vec<String> = p
                 .iter()
                 .chain(&n)
                 .chain(&[r])
                 .chain(&up(s.frame[0]))
-                .chain(&up(unit(s.frame[1])))
-                .chain(&up(unit(s.frame[2])))
+                .chain(&up(z))
+                .chain(&up(x))
                 .map(|&v| num(v))
                 .collect();
-            format!("[{}, {k}, {}]", super::writer::js(&s.name), nums.join(", "))
+            let ex: Vec<String> = offsets(s, [x, y, z])
+                .iter()
+                .map(|e| super::writer::js(e))
+                .collect();
+            format!(
+                "[{}, {k}, {}, {}]",
+                super::writer::js(&s.name),
+                nums.join(", "),
+                ex.join(", ")
+            )
         })
         .collect()
 }
@@ -602,6 +631,46 @@ pub fn parameters_script(model: &ParamModel, identity: &str) -> Option<String> {
     ))
 }
 
+/// Whether part document `c` reads parameter `param`: one of its features' expressions or one
+/// of its joint sites' origins ([`joint_sites`]) depends on it, directly or through a derived
+/// parameter.
+fn component_reads(model: &ParamModel, sites: &[JointSite], c: usize, param: &str) -> bool {
+    let Some(comp) = model.components.get(c) else {
+        return false;
+    };
+    let mut ids: Vec<crate::model::ExprId> = comp
+        .features
+        .iter()
+        .flat_map(|f| crate::model::feature_exprs(&f.kind))
+        .map(|(_, id, _)| id)
+        .collect();
+    ids.extend(
+        sites
+            .iter()
+            .filter(|s| s.component == c)
+            .flat_map(|s| s.origin),
+    );
+    let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for id in ids {
+        names.extend(model.arena.reads(id));
+    }
+    // Through the derived parameters (each reads only free ones, or earlier derived ones).
+    let mut todo: Vec<String> = names.iter().cloned().collect();
+    while let Some(n) = todo.pop() {
+        let Some(p) = model.params.iter().find(|p| p.name == n) else {
+            continue;
+        };
+        if let crate::model::ParamRole::Derived { expr } = p.role {
+            for r in model.arena.reads(expr) {
+                if names.insert(r.clone()) {
+                    todo.push(r);
+                }
+            }
+        }
+    }
+    names.contains(param)
+}
+
 /// One step of a PARAMETER CHECK ([`parameter_check_scripts`]): a label (`set`, `part
 /// <name>`, `assembly`, `reset`, `part <name> back`, `assembly back`) and its script.
 pub type CheckStep = (String, String);
@@ -611,7 +680,9 @@ pub type CheckStep = (String, String);
 /// and solve there). The steps, in order:
 ///
 /// 1. `set`: the parameter set in the PARAMETERS document, saved, closed;
-/// 2. `part <name>`, for every part whose geometry datum builds differently there: the part
+/// 2. `part <name>`, for every part that reads the parameter (a feature's or a joint
+///    origin's expression: a part whose holes only move keeps its volume and box) or whose
+///    geometry datum builds differently there: the part
 ///    document opened, its references updated (the derived `<name>_Ref` must carry the new
 ///    value — `datum: reference not updated` otherwise, the runner retries), recomputed,
 ///    checked against datum's build there (`checkPart`, the 1e-4 mm surface tolerance),
@@ -674,9 +745,13 @@ pub fn parameter_check_scripts(
         .cloned()
         .unwrap_or_else(|| param.to_string());
     let what = format!("{param} = {v1}");
-    // The parts datum builds differently at the moved value, by document name.
+    // The parts datum builds differently at the moved value, and every part that READS the
+    // parameter (a feature's or a joint origin's expression): a hole that only moves leaves
+    // its part's volume and box as they were, but the joint origin on its rim must move.
+    let sites = joint_sites(model);
     let mut changed: Vec<(String, String, String)> = Vec::new();
     for (c, name) in parts {
+        let reads = component_reads(model, &sites, c.0, param);
         let (Some(a), Some(b)) = (
             model.components.get(c.0).and_then(|c| c.expect.as_ref()),
             moved
@@ -688,7 +763,7 @@ pub fn parameter_check_scripts(
             continue;
         };
         let (ra, rb) = (expect_row(a), expect_row(b));
-        if ra != rb {
+        if reads || ra != rb {
             changed.push((name.clone(), rb, ra));
         }
     }
@@ -1147,16 +1222,26 @@ mod tests {
             .map(|s| (s.component, s.name.as_str()))
             .collect();
         assert_eq!(names, [(0, "datum:0"), (1, "datum:0")]);
-        let plate = site_rows(&sites, 0);
+        // The offsets' expressions: here the origin's ids and the axes they are taken along.
+        let mut seen = Vec::new();
+        let mut offsets = |s: &JointSite, axes: [[f64; 3]; 3]| {
+            seen.push((s.origin, axes));
+            ["ox".to_string(), "oy".to_string(), "oz".to_string()]
+        };
+        let plate = site_rows(&sites, 0, &mut offsets);
         // A circle (1) at datum (5, 5, 2) → Fusion (5, 2, −5), normal +Y, radius 1.5; the frame
-        // origin the same, z +Y, x +X.
+        // origin the same, z +Y, x +X; then the offsets along datum's x, y, z.
         assert_eq!(
             plate,
-            ["['datum:0', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0]"]
+            ["['datum:0', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, 'ox', 'oy', 'oz']"]
         );
-        // No anchor: on the component origin (0), the frame's numbers carry it.
-        assert!(
-            site_rows(&sites, 1)[0].starts_with("['datum:0', 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, -5,")
+        // No anchor: on the component origin (0), the frame's expressions carry it.
+        assert!(site_rows(&sites, 1, &mut offsets)[0]
+            .starts_with("['datum:0', 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, -5,"));
+        assert_eq!(seen[0].0, m.joints[0].frame_base.origin);
+        assert_eq!(
+            seen[0].1,
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         );
     }
 

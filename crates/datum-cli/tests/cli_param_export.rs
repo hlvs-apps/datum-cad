@@ -1176,3 +1176,99 @@ fn a_documents_export_shares_its_parameters_and_writes_the_parameter_checks() {
     let back = read(&out.join("board.fusion.pcheck-01-06.ts"));
     assert!(back.contains("@datum-assembly-doc@") && back.contains("doc.save("), "{back}");
 }
+
+/// A plate panel-mounted to two posts whose spacing `s` is a parameter (the Verschalung's
+/// post plate, `pfostenplatte_b`): the yoke's holes move with `s` (its volume and box do
+/// not), the plate's frames sit on its top face off every hole axis.
+const POST_PLATE: &str = r#"struct Platte { d: Length, t: Length }
+
+fn main() { process fdm; emit rig(); }
+
+fn bx(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid {
+    return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0);
+}
+fn marke(d: Length) -> Solid { return cylinder(d, 0.2mm, datum_z()); }
+fn unten(x: Length, z: Length) -> Solid { return move(rotate(marke(6.5mm), 1, 0, 0, 180deg), x, 0mm, z); }
+fn oben(x: Length, z: Length) -> Solid { return move(marke(6.5mm), x, 0mm, z); }
+fn pfosten() -> Solid { return fuse(bx(-4mm, 4mm, -4mm, 4mm, 0mm, 50mm), bx(4mm, 9mm, -4mm, 4mm, 23mm, 26mm)); }
+
+pub fn rig(s: Length = 30mm) -> Part {
+    let z: Axis = datum_z();
+    let sitz = Platte { d: 6.5mm, t: 3mm };
+    let joch = cut(bx(-50mm, 50mm, -10mm, 10mm, 50mm, 53mm),
+                   fuse(move(cylinder(6.5mm, 5mm, z), -s, 0mm, 49mm), move(cylinder(6.5mm, 5mm, z), s, 0mm, 49mm)));
+    let p1 = pfosten();
+    let p2 = pfosten();
+    let platte = cut(bx(-50mm, 50mm, -10mm, 10mm, 20mm, 23mm),
+                     fuse(bx(-s - 4.3mm, -s + 4.3mm, -4.3mm, 4.3mm, 19mm, 24mm), bx(s - 4.3mm, s + 4.3mm, -4.3mm, 4.3mm, 19mm, 24mm)));
+    let ps = [p1, p2];
+    let xs = [-s, s];
+    for i in 0..2 {
+        let p = ps[i];
+        panel_mount(provide(joch.sockel, sitz, unten(xs[i], 50mm)), provide(p.schulter, sitz, unten(0mm, 50mm)));
+        panel_mount(provide(platte.halt, sitz, oben(xs[i], 23mm)), provide(p.halt, sitz, oben(0mm, 23mm)));
+    }
+    return assembly(joch, p1, p2, platte);
+}
+"#;
+
+// Value: protects=a joint origin on a FACE follows its frame when a parameter moves the
+// frame within the face (the in-plane offsets are the frame origin's expressions, not
+// constants from the face's centre), and the parameter check updates every part that READS
+// the parameter, not only those whose volume / box change; fails_when=the plate's mount point
+// stays at the face centre + a number (the Verschalung's `pfostenplatte_b`, 0.495 mm off at
+// `c.ll` 14 → 15 mm), or the yoke whose holes only move is never updated (its posts stay);
+// why_new=v4 parameter check, 197/198; seam=the binary; no_claim=Fusion runs them (measured:
+// this rig at s = 33 mm, every occurrence within 1.1e-14 mm, 2026-12-03)
+#[test]
+fn a_plate_on_moving_posts_follows_on_its_face_and_the_moved_holes_part_is_updated() {
+    let dir = tmp("post_plate");
+    let src = write(&dir, "rig.datum", POST_PLATE);
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(
+        &src,
+        &out,
+        &["--documents", "--param", "s", "--param-check", "s=33mm"],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("joint `platte` (rigid): panel mount `p1` → `platte`"),
+        "{stdout}"
+    );
+    // The plate's frame at (−s, 0, 23) sits on its top face (kind 2): in the plane its x
+    // offset is the expression −s, along the normal the face carries it.
+    let plate = read(&out.join("rig.platte.fusion.ts"));
+    assert!(
+        plate.contains(
+            "jointOrigins(root, [['datum:0', 2, -30, 23, 0, 0, 1, 0, 0, -30, 23, 0, 0, 1, 0, 1, 0, \
+             0, '(-{s})', '0 mm', '(23 mm)']]);"
+        ),
+        "{plate}"
+    );
+    // On a face the joint origin is the component origin projected onto it, not the face's
+    // centre key point.
+    assert!(
+        plate.contains("sk.project(c.originConstructionPoint)"),
+        "{plate}"
+    );
+    assert!(!plate.contains("createByPlanarFace"), "{plate}");
+    // The yoke's holes move with s (volume and box stay): it is updated and checked too.
+    let params = read(&out.join("rig.fusion.parameters.ts"));
+    let steps: Vec<&str> = params
+        .lines()
+        .filter(|l| l.starts_with("//   PCHECK"))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "//   PCHECK 1 s=33mm set: rig.fusion.pcheck-01-01.ts",
+            "//   PCHECK 1 s=33mm part joch: rig.fusion.pcheck-01-02.ts",
+            "//   PCHECK 1 s=33mm part platte: rig.fusion.pcheck-01-03.ts",
+            "//   PCHECK 1 s=33mm assembly: rig.fusion.pcheck-01-04.ts",
+            "//   PCHECK 1 s=33mm reset: rig.fusion.pcheck-01-05.ts",
+            "//   PCHECK 1 s=33mm part joch back: rig.fusion.pcheck-01-06.ts",
+            "//   PCHECK 1 s=33mm part platte back: rig.fusion.pcheck-01-07.ts",
+            "//   PCHECK 1 s=33mm assembly back: rig.fusion.pcheck-01-08.ts",
+        ]
+    );
+}

@@ -11,7 +11,9 @@
 //!   slide, a screw or a seat; nearest along the axis first (`along = 0`: the frame's origin
 //!   is the circle's centre), then the larger radius, then the edge order;
 //! - a PLANE through the frame's origin whose normal is along `±Z` — a contact face: a
-//!   rest's support, a panel's face; the frame's origin gives the point on it.
+//!   rest's support, a panel's face. It fixes only the frame's height along its normal: in
+//!   the plane the target places the frame by its origin's EXPRESSIONS (the face's centre
+//!   does not move with the frame — a post plate's mount point moves with its post).
 //!
 //! A planar joint (a `rest`) prefers the plane, every other kind the circle. No match is
 //! `None`: the target places that frame by its numbers.
