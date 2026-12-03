@@ -1684,9 +1684,13 @@ fn bed_proof(
         let Some(shape) = graph.parts.get(member).map(|p| p.shape) else {
             continue;
         };
+        // The TIGHT box: the bed is the part's real lowest point. The conservative box
+        // (`measure_bbox`) boxes B-spline control poles, so a printed thread cut from the
+        // bed face (a leg screwed in from below) put the "bed" below the part and every
+        // flush tail "above the bed".
         let bb = crate::geom::lower_shape_to(design, backend, shape)
             .ok()
-            .and_then(|(h, _)| backend.measure_bbox(h).ok());
+            .and_then(|(h, _)| backend.measure_bbox_tight(h).ok());
         let Some(bb) = bb else {
             return ProofLine::indeterminate(
                 format!("`{who}` could not be measured"),

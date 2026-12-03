@@ -178,6 +178,26 @@ fn a_tail_floating_above_the_bed_is_e0798() {
 }
 
 #[test]
+fn a_threaded_hole_on_the_bed_face_keeps_the_tail_on_the_bed() {
+    // A printed M6 thread cut UP into the tail half from its bed face (a leg screwed in from
+    // below): its helical B-spline faces start on the bed plane, so OCCT's CONSERVATIVE box
+    // (control poles) reaches below the part. The bed is the part's real lowest point — the
+    // tail's flat bottom, flush with the plate's, still lies on it (the regression: a measured
+    // E0798 "0.8 mm above the bed" on the split Verschalung head).
+    let src = variant(
+        "let tail_half = fuse(cut(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm), pilot), t1, t2);",
+        "let thread = move(printed_thread_hole(6mm, 1mm, 6mm), -20mm, 0mm, 0mm);\n    \
+         let tail_half = fuse(cut(cut(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm), pilot), thread), t1, t2);",
+    );
+    let d = design(&src);
+    let r = report(&d);
+    let table = r.render_table();
+    for row in &r.rows {
+        assert_eq!(row.kernel.bed.status, Status::Pass, "{table}");
+    }
+}
+
+#[test]
 fn the_stub_backend_never_passes_a_measured_proof() {
     let d = design(SPLIT);
     let graph = build_graph(&d);
