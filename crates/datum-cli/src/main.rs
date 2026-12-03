@@ -242,6 +242,14 @@ enum Command {
         /// parameter not named is a constant at its value. Default: every parameter.
         #[arg(long = "param", requires = "target")]
         param: Vec<String>,
+
+        /// With `--documents`: a PARAMETER check, `--param-check name=value` (`--set`'s
+        /// syntax) — datum builds and solves the design at that value; `datum fusion-push`
+        /// sets it in the PARAMETERS document, updates the parts it changes and the assembly,
+        /// checks each part against datum's build and every occurrence against datum's solve
+        /// there, then sets it back (docs/targets/FUSION.md §13.6). Repeatable.
+        #[arg(long = "param-check", requires = "documents")]
+        param_check: Vec<String>,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -367,6 +375,11 @@ enum Command {
         /// part.
         #[arg(long = "keep-going")]
         keep_going: bool,
+        /// A documents export already saved in `--folder` (its parameters document and its
+        /// assembly named after `--name`): run only its PARAMETER checks, from the
+        /// `--start-at`-th step on.
+        #[arg(long = "checks-only", requires = "folder")]
+        checks_only: bool,
     },
 
     Assembly {
@@ -660,6 +673,7 @@ fn main() -> ExitCode {
             readable,
             motion,
             param,
+            param_check,
             ..
         } => run_target_export(&param_export::TargetArgs {
             target,
@@ -677,6 +691,7 @@ fn main() -> ExitCode {
             readable,
             motions: &motion,
             params: &param,
+            param_checks: &param_check,
         }),
         Command::Export {
             file,
@@ -697,6 +712,7 @@ fn main() -> ExitCode {
             folder,
             only,
             keep_going,
+            checks_only,
         } => fusion_push::run(&fusion_push::PushArgs {
             script: &script,
             session: session.as_deref(),
@@ -707,6 +723,7 @@ fn main() -> ExitCode {
             folder: folder.as_deref(),
             only: &only,
             keep_going,
+            checks_only,
         }),
         Command::Optimize {
             file,

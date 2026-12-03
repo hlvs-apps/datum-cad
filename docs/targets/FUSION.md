@@ -805,23 +805,63 @@ The v3 push (2026-12-02, folder `Hochhaus-Verschalung v3`, `--motion` at `lift()
 198 occurrences placed by 233 joints at datum's poses (worst 7e-15 mm) and both motion checks
 within 5.3e-8 mm of datum's solve.
 
-### 13.6 One parameter for several part documents (measured 2026-12-02, not built yet)
+### 13.6 One parameter for several part documents (built 2026-12-03)
 
 With one document per part, a parameter several parts use must be changeable in ONE place.
-Fusion has no expression across documents; the headless way that works is a PARAMETER document
-the part documents DERIVE from — measured end to end in the cloud session:
+Fusion has no expression across documents; the headless way that works is a PARAMETERS document
+the part documents DERIVE from:
 
-1. a parameter document holds the shared parameters as FAVORITE user parameters
-   (`userParameters.add(…).isFavorite = true`), saved;
-2. each part document derives them: `deriveFeatures.createInput(paramsDesign)` with
-   `isIncludeFavoriteParameters = true` — each appears as a `DerivedParameter` `<name>_Ref` that
-   the part's own expressions (or a user parameter `<name>` = `<name>_Ref`) read;
-3. a change: set the parameter in the parameter document and save it; open each part document,
-   `updateAllReferences()` (the derived value follows: 20 → 25 mm), `computeAll()`, save; then in
-   the assembly document `updateAllReferences()` and `computeAll()` — a joint whose origin sits on
-   a part's geometry follows the moved geometry (a pin jointed to a hole's rim followed the hole
-   from x = 10 to 15 mm).
+1. `<design>.fusion.parameters.ts` (a documents export with free parameters,
+   `documents::parameters_script`) opens a document stamped `datum` / `parameters` = the export's
+   identity and adds every free, non-structural parameter as a FAVOURITE user parameter (the
+   writer's Fusion name: `c.tb` → `c_tb`, comment `datum: c.tb`). `datum fusion-push` runs it
+   after the library, saves it as `<name> parameters` into the folder and keeps it open while
+   the parts build; it closes it before the assembly.
+2. Every part script derives it first (`deriveParams(identity)`: `deriveFeatures.createInput(
+   paramsDesign)`, `isIncludeFavoriteParameters = true`) — each favourite appears as a
+   `DerivedParameter` `<name>_Ref` — and declares each free parameter as `<name>` = `<name>_Ref`
+   (`paramRef`; `EmitOptions::parameters`). The part's own expressions read `<name>` as before.
+3. A change: set the parameter in the parameters document, save and CLOSE it (a part reads a
+   derived value only from the saved version, and only while the source is not open — measured:
+   with the parameters document still open `updateAllReferences()` keeps `3 mm`, after closing it
+   the part reads `4 mm`); open each part document, `updateAllReferences()`, `computeAll()`, save;
+   then the assembly: bring every reference to its latest version ONE BY ONE
+   (`documentReferences.item(i).getLatestVersion()` — the assembly's `updateAllReferences()`
+   throws `An API Object refers to a deleted Object` once a referenced part was reloaded), take
+   the document and its design again, `computeAll()`; the joints, which sit on the parts'
+   geometry, carry every occurrence along.
 
-It is not wired into the export: the Verschalung has no parameter that changes a part — its
-dimensions are constants of `lib/params.datum` (`cfg()`), and only the part function's
-arguments become export parameters (`hub`, which drives a joint value, not a part; JOINTS.md §6).
+**The parameter check** (`datum export … --documents --param-check name=value`, repeatable,
+`documents::parameter_check_scripts`): datum lowers the design again at that value (its own
+build of every part and its solve of every occurrence there) and writes the steps — `set`, `part
+<name>` for every part datum builds differently there (`checkPart` against datum's build at the
+value, 1e-4 mm surface tolerance; a part whose derived parameter has not caught up yet is
+`datum: reference not updated` and retried by the runner), `assembly` (every occurrence against
+datum's solve, 1e-4 mm / rotation entries 1e-6; not saved), `reset`, the parts `back`,
+`assembly back` (saved at the exported value). The steps are listed in the parameters script's
+header (`//   PCHECK k name=value <step>: <file>`; the main script's call has no room). `datum
+fusion-push` runs them after the assembly is saved; `--checks-only --folder <id> --name <doc>
+[--start-at k]` runs them (again) on a saved export. Every step runs even when one does not
+follow; the run then ends `E0926` naming the steps that did not.
+
+**Measured: the Verschalung v4 push** (2026-12-03, folder `Hochhaus-Verschalung v4`, `Latest`):
+`datum export montage.datum --target fusion --documents --no-references --fn lib::maschine --set
+hub=0mm --param hub --param c.tb --param c.ty --param c.ll --param c.travel --motion
+hub=9.278670439mm --motion hub=4.6mm --param-check c.tb=3.5mm --param-check c.ty=4mm
+--param-check c.ll=15mm --param-check c.travel=6mm` — `c` is `lib`'s module context
+(LANGUAGE.md §3.7), every other field of it a constant. 27 parts, every one saved and checked,
+the assembly 198 occurrences / 233 joints at datum's poses (worst 7e-15 mm), the motion checks
+`hub = 9.278670439mm` (5.3e-8 mm) and `4.6mm` (3.6e-10 mm) as in v3. The parameter checks:
+
+| parameter | parts updated | every part = datum's build there (worst ΔV, of its bound) | assembly at the value | back |
+| --- | --- | --- | --- | --- |
+| `c.tb` 3 → 3.5 mm (board thickness) | 15 | yes (0.069 mm³, 4 %; boxes 4e-7 mm) | 197 of 198 at datum's solve; `pfostenplatte_b` 0.25 mm off | yes, 7e-15 mm |
+| `c.ty` 3 → 4 mm (yoke plate) | 14 | yes (0.068 mm³, 59 %; 5e-7 mm) | all 198 (worst 5.2e-10 mm) | yes |
+| `c.ll` 14 → 15 mm (link length) | 16 | yes (0.054 mm³, 4 %; 5e-7 mm) | 197 of 198; `pfostenplatte_b` 0.495 mm off | yes |
+| `c.travel` 5.5 → 6 mm (board travel) | 16 | yes (0.084 mm³, 4 %; 4e-7 mm) | all 198 (datum's guide pose does not change) | yes |
+
+`pfostenplatte_b` (the building-B post plate) is the one occurrence whose joint does not follow
+a change of the post pivot radius `r_pp` (`c.tb`, `c.ll`): its placing joint's frame is not on
+geometry that moves with it (the export warns `W0920` for many poses; through the joint origins on
+part geometry all others follow). Each check took 8–11 minutes (one engine restart, resumed with
+`--checks-only --start-at`).

@@ -15,6 +15,9 @@
 //!   no other slot of its component uses the name;
 //! - a joint origin (`const j = JO(c, …)`) by the name its own stage gives it;
 //! - a local helper function (`  function f(…) { … }`) by repeating it;
+//! - a constant TABLE that reads nothing of the run (`const GUARDS: any[][] = […];`, datum's
+//!   conditions checked at the end) by repeating it — never an accumulator a later statement
+//!   fills (`CHECKS.push(…)`);
 //! - the parameter-name map from the parameters' `datum: <name>` comments.
 //!
 //! Anything else an earlier statement defines (a sketch frame, a feature, a joint origin)
@@ -337,6 +340,26 @@ pub fn split_stages_measured(
         }
         if s.starts_with("function ") && !u.defines.is_empty() {
             recover.insert(u.defines[0].clone(), Recover::Copy(u.text.clone()));
+        }
+        // A constant table that reads nothing of the run (`const GUARDS: any[][] = […];`,
+        // datum's conditions, checked at the end) is repeated where it is used.
+        let table = u.defines.len() == 1
+            && u.defines[0]
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_');
+        if s.starts_with("const ") && table && !recover.contains_key(&u.defines[0]) {
+            let reads_run = u.uses.iter().any(|n| {
+                n != &u.defines[0] && (def_unit.contains_key(n) || setup_names.contains(n))
+            });
+            // Never an accumulator (`const CHECKS: any[] = [];` filled by later statements):
+            // a copy would start empty.
+            let name = &u.defines[0];
+            let filled = units.iter().any(|v| {
+                v.text.contains(&format!("{name}.push(")) || v.text.contains(&format!("{name}["))
+            });
+            if !reads_run && !filled {
+                recover.insert(u.defines[0].clone(), Recover::Copy(u.text.clone()));
+            }
         }
         if s.starts_with("let ") {
             for d in &u.defines {

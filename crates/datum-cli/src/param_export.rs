@@ -97,6 +97,8 @@ pub struct TargetArgs<'a> {
     pub motions: &'a [String],
     /// `--param name`: export only these parameters (empty: every one).
     pub params: &'a [String],
+    /// `--param-check name=value`: the parameter checks of a documents export.
+    pub param_checks: &'a [String],
 }
 
 /// The warning codes of a FALLBACK — what `--strict` refuses (see the module docs).
@@ -277,6 +279,13 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     for m in args.motions {
         match pins(file, args.fn_name, std::slice::from_ref(m)) {
             Ok(p) => motions.extend(p),
+            Err(code) => return code,
+        }
+    }
+    let mut checks: Vec<(String, Quantity)> = Vec::new();
+    for m in args.param_checks {
+        match pins(file, args.fn_name, std::slice::from_ref(m)) {
+            Ok(p) => checks.extend(p),
             Err(code) => return code,
         }
     }
@@ -467,6 +476,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         stem: file_stem.clone(),
         scope: Scope::Assembly,
         report: true,
+        parameters: None,
     };
     let target = datum_param::targets::fusion::FusionCallsTarget {
         max_call_bytes: call_bytes(),
@@ -507,8 +517,40 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             return exit_of(&diags);
         }
     };
+    // The parameter checks: the design lowered again at each value (datum's own build and
+    // solve there), compared part by part and occurrence by occurrence in Fusion.
+    let mut moved: Vec<(String, Quantity, datum_param::model::ParamModel)> = Vec::new();
+    for (p, v) in &checks {
+        let mut pins2 = pinned.clone();
+        pins2.insert(p.clone(), *v);
+        let lowered2 = prepare_only(input, args.fn_name, &pins2, only.as_ref()).and_then(|p2| {
+            datum_param::export::lower(
+                &p2,
+                &mut backend,
+                &LowerOptions {
+                    drop_references: args.no_references,
+                    check_poses: false,
+                    ..LowerOptions::default()
+                },
+            )
+        });
+        match lowered2 {
+            Ok(l) => {
+                eprintln!(
+                    "note: parameter check {p} = {}: datum's build and solve there recorded",
+                    datum_core::ir::format_quantity(v)
+                );
+                moved.push((p.clone(), *v, l.model));
+            }
+            Err(diags) => {
+                eprint!("{}", render_all_mapped(&diags, &source));
+                eprintln!("error: the design does not build at {p} = {} — nothing was written", datum_core::ir::format_quantity(v));
+                return exit_of(&diags);
+            }
+        }
+    }
     let mut out: Vec<(String, String)> = if args.documents {
-        match documents_files(model, &stem, tag, &target) {
+        match documents_files(model, &stem, tag, &target, &moved) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("[E0922] Error: the documents export could not be written: {e} — nothing was written");
@@ -685,6 +727,7 @@ fn documents_files(
     stem: &str,
     tag: &str,
     target: &datum_param::targets::fusion::FusionCallsTarget,
+    checks: &[(String, Quantity, datum_param::model::ParamModel)],
 ) -> Result<Vec<(String, String)>, String> {
     use datum_param::target::{EmitOptions, Scope};
     use datum_param::targets::fusion::documents::{assembly_scripts, part_documents};
@@ -713,6 +756,17 @@ fn documents_files(
             out.push((name, contents));
         }
     }
+    // The PARAMETERS document every part derives its free parameters from (FUSION.md §13.6).
+    let parameters = datum_param::targets::fusion::documents::parameters_script(model, &identity);
+    if let Some(mut sc) = parameters.clone() {
+        if target.minify {
+            sc = datum_param::targets::fusion::minify::minify(&sc);
+        }
+        let name = format!("{file_stem}.parameters.ts");
+        index.push_str(&format!("//   PARAMETERS: {name}\n"));
+        out.push((name, sc));
+    }
+    let params_at = out.len().checked_sub(1).filter(|_| parameters.is_some());
     for (id, name) in &parts {
         let part_stem = format!("{stem}.{}.{tag}", datum_core::part_plan::sanitize(name));
         let files = datum_param::targets::fusion::emit_calls_with(
@@ -721,6 +775,7 @@ fn documents_files(
                 stem: part_stem.clone(),
                 scope: Scope::Component(*id),
                 report: true,
+                parameters: parameters.as_ref().map(|_| identity.clone()),
             },
             target.max_call_bytes,
             library.then_some(identity.as_str()),
@@ -755,6 +810,28 @@ fn documents_files(
     for k in 0..motion.len() {
         index.push_str(&format!("//   MOTION {}: {file_stem}.motion-{:02}.ts\n", k + 1, k + 1));
     }
+    // The parameter checks, run on the saved documents (after the assembly is saved).
+    let mut check_files: Vec<(String, String)> = Vec::new();
+    // The check steps are listed in the PARAMETERS script's header (the main script's call
+    // has no room for them), else in the main index.
+    let mut check_index = String::new();
+    for (k, (p, v, moved)) in checks.iter().enumerate() {
+        let steps = datum_param::targets::fusion::documents::parameter_check_scripts(
+            model, moved, &parts, p, *v,
+        )?;
+        for (j, (label, mut sc)) in steps.into_iter().enumerate() {
+            if target.minify {
+                sc = datum_param::targets::fusion::minify::minify(&sc);
+            }
+            let name = format!("{file_stem}.pcheck-{:02}-{:02}.ts", k + 1, j + 1);
+            check_index.push_str(&format!(
+                "//   PCHECK {} {p}={} {label}: {name}\n",
+                k + 1,
+                datum_core::ir::format_quantity(v).replace(' ', "")
+            ));
+            check_files.push((name, sc));
+        }
+    }
     if target.minify {
         for sc in &mut scripts {
             *sc = datum_param::targets::fusion::minify::minify(sc);
@@ -770,6 +847,18 @@ fn documents_files(
         }
         out.push((format!("{file_stem}.motion-{:02}.ts", k + 1), sc));
     }
+    match params_at {
+        Some(i) => {
+            let sc = &mut out[i].1;
+            *sc = format!("{check_index}{sc}");
+        }
+        None => {
+            if let Some((_, last)) = out.iter_mut().rev().find(|(n, _)| n == &format!("{file_stem}.ts")) {
+                *last = format!("{check_index}{last}");
+            }
+        }
+    }
+    out.extend(check_files);
     Ok(out)
 }
 
@@ -843,8 +932,19 @@ fn is_export_file(name: &str, stem: &str) -> bool {
             .and_then(|r| r.strip_suffix(".ts"))
             .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
     };
+    let pcheck = rest
+        .strip_prefix("pcheck-")
+        .and_then(|r| r.strip_suffix(".ts"))
+        .and_then(|r| r.split_once('-'))
+        .is_some_and(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        });
     rest == "ts"
         || rest == "params.ts"
+        || rest == "parameters.ts"
+        || pcheck
         || numbered("data-")
         || numbered("stage-")
         || numbered("lib-")

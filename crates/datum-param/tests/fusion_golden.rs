@@ -47,6 +47,7 @@ fn emit(model: &ParamModel, stem: &str, scope: Scope) -> String {
                 stem: stem.to_string(),
                 scope,
                 report: true,
+                parameters: None,
             },
         )
         .unwrap_or_else(|e| panic!("{stem}: {e}"));
@@ -493,6 +494,7 @@ fn a_split_export_checks_its_own_data_scripts_and_identities_name_the_scope() {
         stem: "fj".to_string(),
         scope: Scope::Assembly,
         report: true,
+        parameters: None,
     };
     let files = emit_calls_with(&m, &options, 2000, None, false).expect("split");
     assert!(

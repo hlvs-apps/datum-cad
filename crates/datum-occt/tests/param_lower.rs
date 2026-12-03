@@ -670,6 +670,7 @@ fn write_the_lowered_fusion_acceptance_scripts() {
             stem: case.to_string(),
             scope: scope.clone(),
             report: true,
+            parameters: None,
         };
         let files = datum_param::targets::fusion::FusionTarget
             .emit(&low.model, &options)

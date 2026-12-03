@@ -649,6 +649,7 @@ fn fusion_script(params: &str, body: &str) -> String {
         stem: "p".into(),
         scope: crate::target::Scope::Component(ComponentId(0)),
         report: true,
+        parameters: None,
     };
     let files = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false).expect("emitted");
     files.into_iter().map(|f| f.contents).collect()
@@ -734,6 +735,7 @@ fn a_group_that_crosses_a_stage_boundary_is_taken_back_whole() {
         stem: "p".into(),
         scope: crate::target::Scope::Component(ComponentId(0)),
         report: true,
+        parameters: None,
     };
     let one = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false).expect("one")[0]
         .contents

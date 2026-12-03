@@ -133,6 +133,31 @@ pub(super) fn up_rot(r: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     out
 }
 
+/// The rows of the shared PARAMETERS document (FUSION.md §13.6): every free,
+/// non-structural parameter of `model` the Fusion writer can declare — `(datum name, Fusion
+/// name, value expression, unit, expected internal value)`, in declaration order.
+pub(crate) fn free_param_rows(model: &ParamModel) -> Vec<(String, String, String, String, f64)> {
+    let fusion = fusion_names(model.params.iter().map(|p| p.name.as_str()));
+    let mut out = Vec::new();
+    for p in &model.params {
+        if p.structural || !matches!(p.role, ParamRole::Free { .. }) {
+            continue;
+        }
+        let (Some((unit, factor)), Ok((text, _))) = (param_unit(p.dim), literal(p.default)) else {
+            continue;
+        };
+        let fname = fusion.get(&p.name).cloned().unwrap_or_else(|| p.name.clone());
+        out.push((
+            p.name.clone(),
+            fname,
+            text,
+            unit.to_string(),
+            p.default.value * factor,
+        ));
+    }
+    out
+}
+
 /// A part's [`PartExpect`] as the `checkPart` row, in Fusion's frame ([`up`]): `[solids,
 /// volume, area, min x y z, max x y z, |ΔV|, |ΔA|]` — the last two the volume and area
 /// bounds of a surface within [`SURFACE_TOL_MM`] of datum's ([`PartExpect::tolerances`]).
@@ -332,7 +357,7 @@ impl<'m> Writer<'m> {
 
     // ---- parameters ------------------------------------------------------------
 
-    fn params(&mut self, fusion: &BTreeMap<String, String>) {
+    fn params(&mut self, fusion: &BTreeMap<String, String>, derived: bool) {
         self.line("// ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)");
         let model = self.model;
         for (i, p) in model.params.iter().enumerate() {
@@ -400,8 +425,14 @@ impl<'m> Writer<'m> {
                 .cloned()
                 .unwrap_or_else(|| p.name.clone());
             let expect = p.default.value * factor;
+            // A free parameter of a part document follows the parameters document.
+            let call = if derived && matches!(p.role, ParamRole::Free { .. }) {
+                "paramRef"
+            } else {
+                "param"
+            };
             let l = format!(
-                "param({}, {}, {}, {}, {}, {});",
+                "{call}({}, {}, {}, {}, {}, {});",
                 js(&p.name),
                 js(&fname),
                 js(&text),
@@ -2288,10 +2319,17 @@ const HEADER: &str =
 // item's health and reports (adsk.result) the parameters and every body's measures.
 ";
 
-fn header(model: &ParamModel, notes: &[String]) -> String {
+fn header(model: &ParamModel, notes: &[String], assembly: bool) -> String {
     let mut h = String::from(HEADER);
     let _ = writeln!(h, "// Model: {}", comment(&model.name));
-    if !model.connectors.is_empty() {
+    if !assembly && !model.connectors.is_empty() {
+        let _ = writeln!(
+            h,
+            "// {} connector(s): the assembly script lists them",
+            model.connectors.len()
+        );
+    }
+    if assembly && !model.connectors.is_empty() {
         h.push_str(
             "// Connectors (the one that places a part is its joint; the others close loops):\n",
         );
@@ -2487,7 +2525,11 @@ fn build_script_mode(
         "DESIGN.attributes.add('datum', 'export', {identity});"
     ));
     w.line("const root = DESIGN.rootComponent;");
-    w.params(&fusion);
+    if let Some(id) = &options.parameters {
+        // The free parameters follow the shared PARAMETERS document (FUSION.md §13.6).
+        w.line(&format!("deriveParams({});", js(id)));
+    }
+    w.params(&fusion, options.parameters.is_some());
     let (guard_rows, unchecked) = guard_table(model, flatten);
     let guards = guards_ts(&guard_rows);
     if let Some(g) = &guards {
@@ -2497,12 +2539,28 @@ fn build_script_mode(
     for (u, _) in &unchecked {
         w.note(format!("condition {u} is NOT checked in Fusion"));
     }
+    // A part built alone lists only its own fixed numbers (the others are the assembly's).
+    let own = match &options.scope {
+        Scope::Component(c) => model.components.get(c.0).map(|c| format!("{}/", c.name)),
+        _ => None,
+    };
+    let mut elsewhere = 0usize;
     for f in &model.fixed {
+        if own.as_ref().is_some_and(|o| !f.site.starts_with(o.as_str())) {
+            elsewhere += 1;
+            continue;
+        }
         w.note(format!(
             "{}: held at its value at export although it depends on {} ({})",
             f.site,
             f.depends_on.join(", "),
             f.note
+        ));
+    }
+    if elsewhere > 0 {
+        w.note(format!(
+            "{elsewhere} number(s) of other parts / of the assembly are held at their values at \
+             export (the assembly script lists them)"
         ));
     }
     match flatten {
@@ -2557,7 +2615,7 @@ fn build_script_mode(
         members_ts(&members(model, flatten)),
         w.out
     );
-    let mut s = header(model, &w.notes);
+    let mut s = header(model, &w.notes, options.scope == Scope::Assembly);
     if data_mode.is_some() {
         s.push_str(
             "// SPLIT for the size of one call: this script builds in the ACTIVE document. Run \

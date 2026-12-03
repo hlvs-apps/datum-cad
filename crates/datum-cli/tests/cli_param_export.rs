@@ -1105,3 +1105,74 @@ fn a_module_context_exports_its_fields_and_param_selects() {
     assert!(stderr.contains("E0477") && stderr.contains("c.nope"), "{stderr}");
     assert!(!dir.join("bad").exists());
 }
+
+// Value: protects=a documents export with free parameters writes the PARAMETERS document
+// every part derives (`deriveParams`, `paramRef`) and each `--param-check` as its steps
+// (set, the parts that change, the assembly, reset, back), listed for `datum fusion-push`;
+// fails_when=a part sets its own values again (one parameter per document) or a check
+// step is missing; why_new=FUSION.md §13.6 wired; seam=the binary; no_claim=Fusion runs
+// them (measured with `datum fusion-push`)
+#[test]
+fn a_documents_export_shares_its_parameters_and_writes_the_parameter_checks() {
+    let dir = tmp("shared");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    write(
+        &dir.join("lib"),
+        "params.datum",
+        "pub struct Cfg { tb: Length, wb: Length }\n\
+         pub fn cfg(tb: Length = 3mm, wb: Length = 16mm) -> Cfg { return Cfg { tb: tb, wb: wb }; }\n\
+         context c: Cfg = cfg();\n\
+         pub fn board(len: Length) -> Solid { return box(c.wb, len, c.tb); }\n",
+    );
+    let src = write(
+        &dir,
+        "main.datum",
+        "import \"lib\";\nfn main() { process fdm; emit lib::board(40mm); }\n",
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(
+        &src,
+        &out,
+        &["--documents", "--param", "c.tb", "--param-check", "c.tb=4mm"],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let main = read(&out.join("board.fusion.ts"));
+    let params = read(&out.join("board.fusion.parameters.ts"));
+    let listed: Vec<&str> = main
+        .lines()
+        .chain(params.lines())
+        .filter(|l| l.starts_with("//   PARAMETERS") || l.starts_with("//   PCHECK"))
+        .collect();
+    // the check steps in the parameters script's header (the main script's call is full)
+    assert!(!main.contains("//   PCHECK"));
+    assert_eq!(
+        listed,
+        [
+            "//   PARAMETERS: board.fusion.parameters.ts",
+            "//   PCHECK 1 c.tb=4mm set: board.fusion.pcheck-01-01.ts",
+            "//   PCHECK 1 c.tb=4mm part board: board.fusion.pcheck-01-02.ts",
+            "//   PCHECK 1 c.tb=4mm assembly: board.fusion.pcheck-01-03.ts",
+            "//   PCHECK 1 c.tb=4mm reset: board.fusion.pcheck-01-04.ts",
+            "//   PCHECK 1 c.tb=4mm part board back: board.fusion.pcheck-01-05.ts",
+            "//   PCHECK 1 c.tb=4mm assembly back: board.fusion.pcheck-01-06.ts",
+        ]
+    );
+    assert!(params.contains("['c.tb', 'c_tb', '3 mm', 'mm', 0.3"), "{params}");
+    assert!(params.contains("isFavorite = true"), "{params}");
+    let part = read(&out.join("board.board.fusion.ts"));
+    assert!(part.contains("deriveParams('"), "{part}");
+    assert!(part.contains("paramRef('c.tb', 'c_tb', '3 mm'"), "{part}");
+    // the moved part is checked against datum's build at 4 mm (16 × 40 × 4 = 2560 mm³)
+    let moved = read(&out.join("board.fusion.pcheck-01-02.ts"));
+    // (box ..max 16 × 4: the board stands 4 mm high in Fusion's Y-up frame)
+    assert!(
+        moved.contains("checkPart('board', d.rootComponent, [1, 2559.99")
+            && moved.contains(", 0, 0, -40, 16, 4, 0,"),
+        "{moved}"
+    );
+    assert!(moved.contains("@datum-target-folder@"), "{moved}");
+    let set = read(&out.join("board.fusion.pcheck-01-01.ts"));
+    assert!(set.contains("p.expression = '4 mm'") && set.contains("@datum-parameters-doc@"), "{set}");
+    let back = read(&out.join("board.fusion.pcheck-01-06.ts"));
+    assert!(back.contains("@datum-assembly-doc@") && back.contains("doc.save("), "{back}");
+}

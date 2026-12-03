@@ -3020,7 +3020,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
   [--part <name>] [--strict]` — PARAMETRIC export to Autodesk Fusion: the part function (default
   the first `emit`), pinned like `datum configure` (its defaults, `--set`; a struct argument or
   module context through its constructor's fields, `--set c.tb=4mm`; `--param` exports only the
-  named parameters, every other one a constant), as `<design>.fusion.ts` (a
+  named parameters, every other one a constant; with `--documents` the free parameters live in
+  ONE parameters document every part document derives, and `--param-check name=value` writes a
+  check `datum fusion-push` runs: the parameter changed there, every part and occurrence against
+  datum's build and solve at that value — `docs/targets/FUSION.md` §13.6), as `<design>.fusion.ts` (a
   script that rebuilds it with the parameters as Fusion user parameters) +
   `<design>.fusion.params.ts`. An assembly becomes one component per distinct part, its copies
   occurrences at the solved poses, each placed by a joint that follows the parameters

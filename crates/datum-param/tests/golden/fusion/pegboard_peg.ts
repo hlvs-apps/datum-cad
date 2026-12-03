@@ -3,9 +3,7 @@
 // declares the user parameters, builds the timeline, recomputes, checks every timeline
 // item's health and reports (adsk.result) the parameters and every body's measures.
 // Model: pegboard
-// Connectors (the one that places a part is its joint; the others close loops):
-//   [0] glued b <-> p1 (free: none)
-//   [1] glued b <-> p2 (free: none)
+// 2 connector(s): the assembly script lists them
 // Not parametric in Fusion (fixed at export):
 //   - component peg: NOT checked against datum's geometry (the export has no measurement of it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;

@@ -106,6 +106,8 @@ pub struct PushArgs<'a> {
     pub only: &'a [String],
     /// A documents export: save a part whose datum check fails and go on (E0926 at the end).
     pub keep_going: bool,
+    /// A documents export saved in `folder`: only its parameter checks, from `start_at`.
+    pub checks_only: bool,
 }
 
 /// A push failure: one line, printed as `[E0925] Error: …`.
@@ -588,6 +590,24 @@ fn close_library(mcp: &mut Mcp, session: &str, has: bool) -> Result<(), PushErro
     Ok(())
 }
 
+/// Close every open document stamped `datum` / `attr` (unsaved changes dropped).
+fn close_marked(mcp: &mut Mcp, session: &str, attr: &str) -> Result<(), PushError> {
+    small(
+        mcp,
+        session,
+        "could not close a document",
+        &format!(
+            "function run() {{ const ds = adsk.core.Application.get().documents; let n = 0; for \
+             (let i = ds.count - 1; i >= 0; i--) {{ const d = ds.item(i); const p: any = \
+             d.products.itemByProductType('DesignProductType'); if (p && \
+             p.attributes.itemByName('datum', {a})) {{ d.close(false); n++; }} }} adsk.result = \
+             JSON.stringify({{ ok: true, closed: n }}); }} run();",
+            a = js_str(attr)
+        ),
+    )?;
+    Ok(())
+}
+
 /// Save the active document as `name` into `folder`.
 fn save_as(mcp: &mut Mcp, session: &str, name: &str, folder: &str) -> Result<Value, PushError> {
     mcp.tool(
@@ -604,6 +624,115 @@ fn save_as(mcp: &mut Mcp, session: &str, name: &str, folder: &str) -> Result<Val
 /// DOCUMENTS export's main script lists (`//   LIBRARY <k>: <file>`, `//   PART <name>:
 /// <file>`, `//   ASSEMBLY <k>: <file>`, `//   MOTION <k>: <file>`), or `None`.
 type Documents = (Vec<PathBuf>, Vec<(String, PathBuf)>, Vec<PathBuf>, Vec<PathBuf>);
+
+/// The PARAMETERS script (`//   PARAMETERS: <file>`) and the parameter-check steps
+/// (`//   PCHECK <k> <what> <step>: <file>`) a DOCUMENTS export's main script lists.
+struct Shared {
+    parameters: Option<PathBuf>,
+    checks: Vec<(String, PathBuf)>,
+}
+
+fn shared(script: &Path) -> Result<Shared, PushError> {
+    let text = std::fs::read_to_string(script)?;
+    let dir = script.parent().unwrap_or(Path::new("."));
+    let mut out = Shared {
+        parameters: None,
+        checks: Vec::new(),
+    };
+    // The check steps are listed in the PARAMETERS script's header (or the main one's).
+    let read = |text: &str, out: &mut Shared| {
+        for l in text.lines().take_while(|l| l.starts_with("//")) {
+            let r = l.trim_start_matches('/').trim();
+            if let Some(file) = r.strip_prefix("PARAMETERS: ") {
+                out.parameters = Some(dir.join(file.trim()));
+            } else if let Some(r) = r.strip_prefix("PCHECK ") {
+                if let Some((what, file)) = r.rsplit_once(": ") {
+                    out.checks.push((what.to_string(), dir.join(file.trim())));
+                }
+            }
+        }
+    };
+    read(&text, &mut out);
+    if let Some(p) = out.parameters.clone() {
+        if let Ok(t) = std::fs::read_to_string(&p) {
+            read(&t, &mut out);
+        }
+    }
+    for p in out.parameters.iter().chain(out.checks.iter().map(|(_, p)| p)) {
+        if !p.is_file() {
+            return Err(PushError(format!("`{}` (listed) does not exist", p.display())));
+        }
+    }
+    Ok(out)
+}
+
+/// Run the parameter-check steps (`shared.checks`) on the saved documents: each script with
+/// the folder and the document names put in; a part whose derived parameter has not caught
+/// up with the saved PARAMETERS document yet (`datum: reference not updated`) is tried again
+/// after a pause. Prints every step's result; the first failure ends the run.
+fn run_checks(
+    mcp: &mut Mcp,
+    session: &str,
+    checks: &[(String, PathBuf)],
+    marks: &[(&str, &str)],
+    start_at: usize,
+) -> Result<(), PushError> {
+    let n = checks.len();
+    let mut missed: Vec<String> = Vec::new();
+    for (k, (what, path)) in checks.iter().enumerate() {
+        if k + 1 < start_at {
+            continue;
+        }
+        let mut code = std::fs::read_to_string(path)?;
+        for (from, to) in marks {
+            code = code.replace(from, to);
+        }
+        let t = std::time::Instant::now();
+        let mut tries = 0;
+        let r = loop {
+            let r = execute(mcp, session, &code)?;
+            match script_failure(&r) {
+                Some(f) if f.contains("reference not updated") && tries < 12 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+                Some(f) => {
+                    return Err(PushError(format!(
+                        "parameter check {what} failed in Fusion: {}",
+                        f.chars().take(4000).collect::<String>()
+                    )))
+                }
+                None => break r,
+            }
+        };
+        println!(
+            "check {}/{n} {what} ({:.1} s{}): {}",
+            k + 1,
+            t.elapsed().as_secs_f64(),
+            if tries > 0 {
+                format!(", {tries} retries")
+            } else {
+                String::new()
+            },
+            r.get("result").unwrap_or(&Value::Null)
+        );
+        print_checks(&r);
+        if r.pointer("/result/followed").and_then(Value::as_bool) == Some(false) {
+            missed.push(what.clone());
+        }
+    }
+    if missed.is_empty() {
+        Ok(())
+    } else {
+        Err(PushError(format!(
+            "{CHECK_MARK}{} parameter-check step(s) did not follow datum (every step ran, the \
+             documents are back at the exported values): {}",
+            missed.len(),
+            missed.join("; ")
+        )))
+    }
+}
+
 fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
     let text = std::fs::read_to_string(script)?;
     if !text.lines().any(|l| l.starts_with("// DOCUMENTS:")) {
@@ -681,6 +810,29 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
     println!("fusion session {session}");
     let result = (|| -> Result<(), PushError> {
         let doc = args.name.unwrap_or(&design).to_string();
+        if args.checks_only {
+            let (Some(folder), Some(_)) = (args.folder, &docs) else {
+                return Err(PushError(
+                    "--checks-only needs a documents export and its --folder".into(),
+                ));
+            };
+            let shared = shared(args.script)?;
+            let params_doc = format!("{doc} parameters");
+            return run_checks(
+                &mut mcp,
+                &session,
+                &shared.checks,
+                &[
+                    (datum_param::targets::fusion::documents::FOLDER_MARK, folder),
+                    (
+                        datum_param::targets::fusion::documents::PARAMETERS_DOC_MARK,
+                        params_doc.as_str(),
+                    ),
+                    (datum_param::targets::fusion::documents::ASSEMBLY_DOC_MARK, doc.as_str()),
+                ],
+                args.start_at,
+            );
+        }
         if let Some((lib, parts, asm, motion)) = &docs {
             // Every part in its own document, saved into one new folder; then the assembly.
             let folder = match (args.folder, args.project) {
@@ -698,6 +850,41 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             if !lib.is_empty() {
                 run_scripts(&mut mcp, &session, lib, 1, None)?;
                 println!("library: {} script(s)", lib.len());
+            }
+            // The PARAMETERS document every part derives its free parameters from: saved
+            // first, open while the parts build (FUSION.md §13.6).
+            let shared = shared(args.script)?;
+            let params_doc = format!("{doc} parameters");
+            let run_parameters = |mcp: &mut Mcp, session: &str| -> Result<(), PushError> {
+                if let Some(p) = &shared.parameters {
+                    let r = run_scripts(mcp, session, std::slice::from_ref(p), 1, None)?;
+                    println!("parameters: {}", r.get("result").unwrap_or(&Value::Null));
+                }
+                Ok(())
+            };
+            if shared.parameters.is_some() && args.start_at <= 1 && args.only.is_empty() {
+                run_parameters(&mut mcp, &session)?;
+                save_as(&mut mcp, &session, &params_doc, &folder)?;
+                println!("saved `{params_doc}`");
+            } else if shared.parameters.is_some() {
+                // Resuming: open the saved one again.
+                small(
+                    &mut mcp,
+                    &session,
+                    "could not open the parameters document",
+                    &format!(
+                        "function run() {{ const app = adsk.core.Application.get(); const f = \
+                         app.data.findFolderById({folder}); if (!f) throw new Error('no folder'); \
+                         let file: any = null; for (let i = 0; i < f.dataFiles.count; i++) if \
+                         (f.dataFiles.item(i).name === {name}) file = f.dataFiles.item(i); if \
+                         (!file) throw new Error('no parameters document'); \
+                         app.documents.open(file, true); adsk.result = JSON.stringify({{ ok: true \
+                         }}); }} run();",
+                        folder = js_str(&folder),
+                        name = js_str(&params_doc)
+                    ),
+                )?;
+                println!("opened `{params_doc}`");
             }
             let n = parts.len();
             let mut failed: Vec<String> = Vec::new();
@@ -738,6 +925,12 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                         if !lib.is_empty() {
                             run_scripts(&mut mcp, &session, lib, 1, None)?;
                         }
+                        if shared.parameters.is_some() {
+                            return Err(PushError(format!(
+                                "{m} — part `{name}`: restart with --session and --start-at \
+                                 (the parameters document is saved)"
+                            )));
+                        }
                         run_scripts(&mut mcp, &session, &order, 1, None)?
                     }
                     r => r?,
@@ -753,6 +946,9 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 )?;
                 println!("saved part `{name}`");
             }
+            // The parameters document closes before the assembly (a document whose references
+            // are updated later reads it from its saved version).
+            close_marked(&mut mcp, &session, "parameters")?;
             if !args.only.is_empty() {
                 close_library(&mut mcp, &session, !lib.is_empty())?;
                 println!("--only: the assembly is not built");
@@ -784,7 +980,33 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             let saved = save_as(&mut mcp, &session, &doc, &folder)?;
             println!("saved `{doc}`: {saved}");
             close_library(&mut mcp, &session, !lib.is_empty())?;
-            return failures(&failed);
+            failures(&failed)?;
+            // The parameter checks, on the saved documents: each parameter changed in the
+            // parameters document, the parts and the assembly updated and checked, set back.
+            if !shared.checks.is_empty() {
+                small(
+                    &mut mcp,
+                    &session,
+                    "could not close the assembly",
+                    "function run() { adsk.core.Application.get().activeDocument.close(false); \
+                     adsk.result = JSON.stringify({ ok: true }); } run();",
+                )?;
+                run_checks(
+                    &mut mcp,
+                    &session,
+                    &shared.checks,
+                    &[
+                        (datum_param::targets::fusion::documents::FOLDER_MARK, folder.as_str()),
+                        (
+                            datum_param::targets::fusion::documents::PARAMETERS_DOC_MARK,
+                            params_doc.as_str(),
+                        ),
+                        (datum_param::targets::fusion::documents::ASSEMBLY_DOC_MARK, doc.as_str()),
+                    ],
+                    1,
+                )?;
+            }
+            return Ok(());
         }
         let last = run_scripts(&mut mcp, &session, &order, args.start_at, None)?;
         print_checks(&last);
@@ -839,6 +1061,32 @@ mod tests {
             names,
             ["m.fusion.data-01.ts", "m.fusion.data-02.ts", "m.fusion.ts"]
         );
+    }
+
+    #[test]
+    fn the_parameters_document_and_the_checks_are_read_from_the_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("m.fusion.ts");
+        std::fs::write(
+            &main,
+            "// datum export m.fusion 0123\n// DOCUMENTS: …\n//   PARAMETERS: \
+             m.fusion.parameters.ts\n//   PART a: m.a.fusion.ts\n//   PCHECK 1 c.tb=4mm set: \
+             m.fusion.pcheck-01-01.ts\n//   PCHECK 1 c.tb=4mm part a: \
+             m.fusion.pcheck-01-02.ts\nfunction run() {}\n",
+        )
+        .unwrap();
+        for f in ["m.fusion.parameters.ts", "m.fusion.pcheck-01-01.ts", "m.fusion.pcheck-01-02.ts"] {
+            std::fs::write(dir.path().join(f), "// datum export m.fusion 0123\n").unwrap();
+        }
+        let s = shared(&main).ok().unwrap();
+        assert_eq!(
+            s.parameters.unwrap().file_name().unwrap(),
+            "m.fusion.parameters.ts"
+        );
+        let checks: Vec<&str> = s.checks.iter().map(|(w, _)| w.as_str()).collect();
+        assert_eq!(checks, ["1 c.tb=4mm set", "1 c.tb=4mm part a"]);
+        std::fs::remove_file(dir.path().join("m.fusion.pcheck-01-02.ts")).unwrap();
+        assert!(shared(&main).is_err(), "a listed script that is missing is refused");
     }
 
     #[test]

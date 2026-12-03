@@ -65,6 +65,30 @@ function param(datum: string, fusion: string, t: string, unit: string, note: str
   }
   throw new Error('parameter ' + datum + ': no valid Fusion name');
 }
+// A free parameter of a PART document that follows the shared parameters document
+// (FUSION.md §13.6): its expression is the derived copy `<name>_Ref` deriveParams made.
+function paramRef(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
+  for (const cand of [fusion, fusion + '_', fusion + '__']) {
+    if (DESIGN.allParameters.itemByName(cand + '_Ref')) return param(datum, cand, cand + '_Ref', unit, note + '; from the parameters document', expect);
+  }
+  throw new Error('parameter ' + datum + ' is not in the parameters document');
+}
+// Derive the favourite user parameters of the open PARAMETERS document of export `id` (its
+// `datum` / `parameters` attribute): each appears here as `<name>_Ref`.
+function deriveParams(id: string) {
+  const ds = adsk.core.Application.get().documents;
+  let src: any = null;
+  for (let i = 0; i < ds.count; i++) {
+    const p: any = ds.item(i).products.itemByProductType('DesignProductType');
+    const a = p ? p.attributes.itemByName('datum', 'parameters') : null;
+    if (a && a.value === id) src = p;
+  }
+  if (!src) throw new Error('the parameters document of this export is not open: run its PARAMETERS script first');
+  const inp = DESIGN.rootComponent.features.deriveFeatures.createInput(src);
+  if (!inp) throw new Error('cannot derive from the parameters document');
+  inp.isIncludeFavoriteParameters = true;
+  DESIGN.rootComponent.features.deriveFeatures.add(inp);
+}
 // Fusion expression text `e` with every parameter `sub` names (Fusion name -> its expression)
 // replaced by that expression in parentheses, until none is left: the conditions are decided
 // on the values about to be set, a value that refers to another parameter seeing ITS new value.
