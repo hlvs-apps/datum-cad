@@ -77,12 +77,17 @@ function paramRef(datum: string, fusion: string, t: string, unit: string, note: 
 // `datum` / `parameters` attribute): each appears here as `<name>_Ref`.
 function deriveParams(id: string) {
   const ds = adsk.core.Application.get().documents;
-  let src: any = null;
+  let src: any = null, kept: any = null;
   for (let i = 0; i < ds.count; i++) {
     const p: any = ds.item(i).products.itemByProductType('DesignProductType');
     const a = p ? p.attributes.itemByName('datum', 'parameters') : null;
     if (a && a.value === id) src = p;
+    // an existing folder's parameters document (datum fusion-push, FUSION.md §14): stamped
+    // with its datum identity, its values those of an earlier export when they did not change
+    const k = p ? p.attributes.itemByName('datum', 'key') : null;
+    if (a && k && k.value === 'parameters') kept = p;
   }
+  if (!src) src = kept;
   if (!src) throw new Error('the parameters document of this export is not open: run its PARAMETERS script first');
   const inp = DESIGN.rootComponent.features.deriveFeatures.createInput(src);
   if (!inp) throw new Error('cannot derive from the parameters document');
@@ -138,6 +143,7 @@ function checkData(id: string, n: number) {
 function checkHealth() {
   for (let i = 0; i < DESIGN.timeline.count; i++) {
     const it = DESIGN.timeline.item(i);
+    if (it.isRolledBack) continue;
     if (it.healthState !== adsk.fusion.FeatureHealthStates.HealthyFeatureHealthState)
       throw new Error('timeline item ' + it.name + ' is not healthy: ' + it.errorOrWarningMessage);
   }
@@ -768,7 +774,7 @@ function measureParts() {
 }
 // ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
 // What the part's joint origins sit on (the script's report: `joint_origins`).
-const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[] };
+const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[], kept: 0, removed: [] as string[] };
 // The edge / face a joint frame sits on (mm, Fusion frame): k 1 = the circular edge datum's
 // build has there (centre p, normal ±n, radius r), else any circular edge centred on the
 // frame's axis (o, z) — nearest along it, then the larger; k 2 (or no circle) = a planar face
@@ -811,67 +817,100 @@ function anchorEntity(c: Component, k: number, p: number[], n: number[], r: numb
   }
   return best;
 }
-// One joint origin per row [name, k, p(3), n(3), r, o(3), z(3), x(3), ox, oy, oz] (mm, Fusion
-// frame; ox / oy / oz the origin's coordinates along x, y, z as expression templates), its frame
-// datum's (o, z, x) — checked to 1e-4 mm:
-// - on a circular edge (k 1): Fusion's frame of the edge (z = primary, x = secondary axis;
-//   isFlipped gives (x, −y, −z), angle turns x toward y about that z, the offsets act along the
-//   turned axes), the offsets constants: the RIM carries the frame when a parameter moves it;
-// - on a planar face (k 2, or no circle): at the projection of the component origin onto the
-//   face (a sketch on the face, the origin projected: it follows the face along its normal), its
-//   axes datum's (construction lines), its offsets in the plane the EXPRESSIONS ox, oy — the face
-//   fixes only the height; its centre does not move with the frame (a post plate's mount point
-//   moves with the post, the plate's face stays where it is);
-// - on no entity: the component origin, the axes as above, all three offsets the expressions.
+// Kept joint origins (FUSION.md §14.3).
+let JO_EXIST: any[] = [];
+function joSnapshot(c: Component) {
+  DESIGN.timeline.moveToEnd();
+  JO_EXIST = [];
+  for (let i = 0; i < c.jointOrigins.count; i++) {
+    const j: any = c.jointOrigins.item(i)!, a = j.attributes.itemByName('datum', 'site');
+    JO_EXIST.push({ tmp: 'datum-kept ' + i, key: a ? a.value : null, name: j.name, used: false });
+  }
+  for (let i = 0; i < JO_EXIST.length; i++) c.jointOrigins.item(i)!.name = JO_EXIST[i].tmp;
+}
+// A row's kept joint origin: by site key, else by name.
+function joExisting(name: string, key: string): string | null {
+  let hit: any = null;
+  for (const e of JO_EXIST) {
+    if (e.used) continue;
+    if (e.key !== null && key && e.key === key) { hit = e; break; }
+    if (e.key === null && e.name === name && !hit) hit = e;
+  }
+  if (hit) hit.used = true;
+  return hit ? hit.tmp : null;
+}
+// Rows [name, k, p, n, r, o, z, x, ox, oy, oz, key]: joint origins on datum's frames (JOINTS.md §5).
 function jointOrigins(c: Component, rows: any[]) {
   const dt = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const cr = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const sc = (a: number[], s: number) => a.map((v) => v * s);
   const bad = (name: string, jo: any) => { throw new Error('datum check: joint origin ' + name + ' of ' + c.name + ' is not datum\'s frame: ' + JSON.stringify(jo.transform.asArray())); };
-  let lines: any = null;
-  // A joint origin at `g` (a point) with datum's axes; offsets along them: `off[q]` an
-  // expression template, or a number (mm) added to the point.
-  const onPoint = (name: string, g: any, o: number[], z: number[], x: number[], off: any[]) => {
+  joSnapshot(c);
+  let lines: any = null, exN: string | null = null;
+  const EX = (): any => (exN === null ? null : c.jointOrigins.itemByName(exN));
+  const roll = (b: boolean) => { const j = EX(); if (j) j.timelineObject.rollTo(b); return EX(); };
+  const off0 = (jo: any, a: string, f: boolean, off: string[]) => {
+    if (jo.isFlipped !== f) jo.isFlipped = f;
+    jo.angle.expression = a; jo.offsetX.expression = off[0]; jo.offsetY.expression = off[1]; jo.offsetZ.expression = off[2];
+  };
+  const done = (jo: any, name: string, key: string) => {
+    if (exN !== null) { jo = roll(false); exN = name; }
+    jo.name = name;
+    if (key) jo.attributes.add('datum', 'site', key);
+    return jo;
+  };
+  const onPoint = (name: string, key: string, mk: () => any, o: number[], z: number[], x: number[], off: any[]) => {
     if (!lines) lines = c.sketches.add(c.xYConstructionPlane)!;
     const L = (v: number[]) => { const l = lines.sketchCurves.sketchLines.addByTwoPoints(P(0, 0, 0), P(10 * v[0], 10 * v[1], 10 * v[2])); l.isConstruction = true; return l; };
-    const i = c.jointOrigins.createInput(g);
-    i.zAxisEntity = L(z); i.xAxisEntity = L(x);
-    const jo = c.jointOrigins.add(i)!;
-    jo.name = name;
+    let jo: any;
+    if (exN !== null) {
+      const lz = L(z), lx = L(x), gm = mk();
+      try { EX().geometry = gm; } catch (err) { const now = EX().geometry; if (!now || now.geometryType !== gm.geometryType) throw err; }
+      EX().zAxisEntity = lz; EX().xAxisEntity = lx;
+      off0(EX(), '0 deg', false, ['0 mm', '0 mm', '0 mm']);
+      jo = roll(false);
+    } else {
+      const i = c.jointOrigins.createInput(mk());
+      i.zAxisEntity = L(z); i.xAxisEntity = L(x);
+      jo = c.jointOrigins.add(i)!;
+    }
     const t0 = jo.transform.asArray(), axs = [0, 1, 2].map((q) => [t0[q], t0[4 + q], t0[8 + q]]), p0 = [t0[3] * 10, t0[7] * 10, t0[11] * 10];
     const want = [x, cr(z, x), z];
+    if (exN !== null) jo = roll(true);
     for (let q = 0; q < 3; q++) {
       const s = dt(axs[q], want[q]);
       if (Math.abs(Math.abs(s) - 1) > 1e-9) bad(name, jo);
-      // the point's own coordinate along the axis (0 on the component origin and, in the
-      // plane, on its projection) taken off
       const v = off[q], at = dt(p0, axs[q]), fix = Math.abs(at) > 1e-9 ? ' - (' + at + ' mm)' : '';
       const e = typeof v === 'number' ? (s * v - at) + ' mm' : (s > 0 ? X(v, 'mm') : neg(X(v, 'mm'))) + fix;
       (q === 0 ? jo.offsetX : q === 1 ? jo.offsetY : jo.offsetZ).expression = e;
     }
+    jo = done(jo, name, key);
     const t = jo.transform.asArray(), to = [t[3] * 10, t[7] * 10, t[11] * 10];
     if (Math.hypot(to[0] - o[0], to[1] - o[1], to[2] - o[2]) > 1e-4 || dt([t[0], t[4], t[8]], x) < 1 - 1e-9 || dt([t[2], t[6], t[10]], z) < 1 - 1e-9) bad(name, jo);
   };
   for (const r of rows) {
-    const name: string = r[0], k: number = r[1], p = r.slice(2, 5), n = r.slice(5, 8), o = r.slice(9, 12), z = r.slice(12, 15), x = r.slice(15, 18), ex = r.slice(18, 21);
-    const e = k ? anchorEntity(c, k, p, n, r[8], o, z) : null;
+    const name: string = r[0], k: number = r[1], p = r.slice(2, 5), n = r.slice(5, 8), o = r.slice(9, 12), z = r.slice(12, 15), x = r.slice(15, 18), exs = r.slice(18, 21), key: string = r[21] || '';
+    exN = joExisting(name, key);
+    if (exN !== null) { JO_REPORT.kept++; roll(true); lines = c.sketches.add(c.xYConstructionPlane)!; }
+    const ent = () => anchorEntity(c, k, p, n, r[8], o, z);
+    const e = k ? ent() : null;
     if (!e) {
-      // No entity: the component origin.
       JO_REPORT.origin.push(name);
-      onPoint(name, adsk.fusion.JointGeometry.createByPoint(c.originConstructionPoint)!, o, z, x, ex);
+      onPoint(name, key, () => adsk.fusion.JointGeometry.createByPoint(c.originConstructionPoint)!, o, z, x, exs);
       continue;
     }
     if (e.objectType !== adsk.fusion.BRepEdge.classType()) {
-      // A face: the component origin projected onto it, the height along z measured there.
       JO_REPORT.plane++;
-      const sk = c.sketches.add(e)!, pts = sk.project(c.originConstructionPoint)!;
-      onPoint(name, adsk.fusion.JointGeometry.createByPoint(pts.item(0) as any)!, o, z, x, [ex[0], ex[1], dt(o, z)]);
+      const onFace = () => {
+        const sk = c.sketches.add(exN === null ? e : ent())!, pts = sk.project(c.originConstructionPoint)!;
+        return adsk.fusion.JointGeometry.createByPoint(pts.item(0) as any)!;
+      };
+      onPoint(name, key, onFace, o, z, x, [exs[0], exs[1], dt(o, z)]);
       continue;
     }
     const g: any = adsk.fusion.JointGeometry.createByCurve(e, adsk.fusion.JointKeyPointTypes.CenterKeyPoint);
     JO_REPORT.circle++;
     const go = g.origin.asArray().map((v: number) => v * 10), gz = g.primaryAxisVector.asArray(), gx = g.secondaryAxisVector.asArray(), gy = cr(gz, gx);
-    // datum's z along the entity's ±z: flipped when opposite (an origin: turned by its axes).
     let ax = [gx, gy, gz];
     if (Math.abs(Math.abs(dt(z, gz)) - 1) <= 1e-6) {
       if (dt(z, gz) < 0) ax = [gx, sc(gy, -1), sc(gz, -1)];
@@ -880,21 +919,28 @@ function jointOrigins(c: Component, rows: any[]) {
     const ang = Math.atan2(dt(x, ax[1]), dt(x, ax[0])), cs = Math.cos(ang), sn = Math.sin(ang);
     const X1 = [0, 1, 2].map((q) => cs * ax[0][q] + sn * ax[1][q]), Y1 = [0, 1, 2].map((q) => -sn * ax[0][q] + cs * ax[1][q]);
     const d = [o[0] - go[0], o[1] - go[1], o[2] - go[2]];
-    // Made, measured and — where Fusion turned it otherwise (its flip of some entities turns
-    // the frame the other way round z: the head's motor groove, 2026-12-02) — made again with
-    // the flip, the angle and the offsets corrected from the measured frame.
-    const make = (fl: boolean, a: number, off: number[]) => {
-      const i = c.jointOrigins.createInput(g);
-      i.isFlipped = fl;
-      i.angle = adsk.core.ValueInput.createByString((a * 180 / Math.PI) + ' deg');
-      i.offsetX = adsk.core.ValueInput.createByString(off[0] + ' mm');
-      i.offsetY = adsk.core.ValueInput.createByString(off[1] + ' mm');
-      i.offsetZ = adsk.core.ValueInput.createByString(off[2] + ' mm');
-      const jo = c.jointOrigins.add(i)!, t = jo.transform.asArray();
+    const make = (fl: boolean, a: number, off: number[], prev: any) => {
+      let jo: any;
+      const as = (a * 180 / Math.PI) + ' deg', os = off.map((v) => v + ' mm');
+      if (exN !== null) {
+        roll(true);
+        const e2 = ent();
+        if (!e2) bad(name, EX());
+        EX().geometry = adsk.fusion.JointGeometry.createByCurve(e2, adsk.fusion.JointKeyPointTypes.CenterKeyPoint);
+        try { EX().zAxisEntity = null; EX().xAxisEntity = null; } catch (err) { /* none set */ }
+        off0(EX(), as, fl, os);
+        jo = roll(false);
+      } else {
+        if (prev) prev.deleteMe();
+        const i = c.jointOrigins.createInput(g), V = adsk.core.ValueInput.createByString;
+        i.isFlipped = fl; i.angle = V(as); i.offsetX = V(os[0]); i.offsetY = V(os[1]); i.offsetZ = V(os[2]);
+        jo = c.jointOrigins.add(i)!;
+      }
+      const t = jo.transform.asArray();
       return { jo, fl, a, off, o: [t[3] * 10, t[7] * 10, t[11] * 10], x: [t[0], t[4], t[8]], y: [t[1], t[5], t[9]], z: [t[2], t[6], t[10]] };
     };
-    const again = (m: any, fl: boolean, a: number, off: number[]) => { m.jo.deleteMe(); return make(fl, a, off); };
-    let m = make(flip, ang, [dt(d, X1), dt(d, Y1), dt(d, ax[2])]);
+    const again = (m: any, fl: boolean, a: number, off: number[]) => make(fl, a, off, m.jo);
+    let m = make(flip, ang, [dt(d, X1), dt(d, Y1), dt(d, ax[2])], null);
     if (dt(m.z, z) < 0) m = again(m, !m.fl, m.a, m.off);
     if (dt(m.x, x) < 1 - 1e-12) {
       const da = Math.atan2(dt(x, m.y), dt(x, m.x)), a0 = m.a;
@@ -903,9 +949,28 @@ function jointOrigins(c: Component, rows: any[]) {
     }
     const dd = [o[0] - m.o[0], o[1] - m.o[1], o[2] - m.o[2]];
     if (Math.hypot(dd[0], dd[1], dd[2]) > 1e-6) m = again(m, m.fl, m.a, [m.off[0] + dt(dd, m.x), m.off[1] + dt(dd, m.y), m.off[2] + dt(dd, m.z)]);
-    m.jo.name = name;
-    if (Math.hypot(m.o[0] - o[0], m.o[1] - o[1], m.o[2] - o[2]) > 1e-4 || dt(m.x, x) < 1 - 1e-9 || dt(m.z, z) < 1 - 1e-9) bad(name, m.jo);
+    const jo = done(m.jo, name, key);
+    if (Math.hypot(m.o[0] - o[0], m.o[1] - o[1], m.o[2] - o[2]) > 1e-4 || dt(m.x, x) < 1 - 1e-9 || dt(m.z, z) < 1 - 1e-9) bad(name, jo);
   }
+  DESIGN.timeline.moveToEnd();
+  for (const e of JO_EXIST) if (!e.used) { JO_REPORT.removed.push(e.name); c.jointOrigins.itemByName(e.tmp)!.deleteMe(); }
+}
+// An UPDATE (FUSION.md §14): every joint origin of `rows` there (key, else name) at datum's frame.
+function checkJointOrigins(c: Component, rows: any[]) {
+  joSnapshot(c);
+  const dt = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const r of rows) {
+    const name: string = r[0], o = r.slice(9, 12), z = r.slice(12, 15), x = r.slice(15, 18), key: string = r[21] || '';
+    const tmp = joExisting(name, key), jo = tmp === null ? null : c.jointOrigins.itemByName(tmp);
+    if (!jo) throw new Error('datum check: joint origin ' + name + ' of ' + c.name + ' is missing');
+    const t = jo.transform.asArray(), to = [t[3] * 10, t[7] * 10, t[11] * 10];
+    if (Math.hypot(to[0] - o[0], to[1] - o[1], to[2] - o[2]) > 1e-4 || dt([t[0], t[4], t[8]], x) < 1 - 1e-9 || dt([t[2], t[6], t[10]], z) < 1 - 1e-9)
+      throw new Error('datum check: joint origin ' + name + ' of ' + c.name + ' is not datum\'s frame: ' + JSON.stringify(t));
+    jo.name = name;
+    if (key) jo.attributes.add('datum', 'site', key);
+    JO_REPORT.kept++;
+  }
+  for (const e of JO_EXIST) if (!e.used) c.jointOrigins.itemByName(e.tmp)!.name = e.name;
 }
 function paramReport() {
   const r: any[] = [];

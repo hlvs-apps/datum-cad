@@ -90,6 +90,11 @@ pub struct JointSite {
     pub origin: crate::model::V3,
     /// The entity it sits on.
     pub anchor: Option<crate::model::Anchor>,
+    /// Its STABLE key: the first joint that uses it and the side (`<joint>#base` /
+    /// `<joint>#placed`), stamped on the joint origin (`datum` / `site`). A rebuild in place
+    /// (`datum fusion-push` into an existing folder) re-points the joint origin with this key —
+    /// never one of another frame that now has its index.
+    pub key: String,
 }
 
 /// The joint frames of every joint (placing, then loop joints; base then placed side), one
@@ -117,6 +122,7 @@ pub fn joint_sites(model: &ParamModel) -> Vec<JointSite> {
                 frame,
                 origin: f.origin,
                 anchor: j.anchors[side],
+                key: format!("{}#{}", j.name, if side == 0 { "base" } else { "placed" }),
             });
         }
     }
@@ -150,7 +156,7 @@ fn unit(v: [f64; 3]) -> [f64; 3] {
 }
 
 /// The `jointOrigins` rows of component `c` (the prelude's helper): `[name, kind, point(3),
-/// normal(3), radius, origin(3), z(3), x(3), ox, oy, oz]` in Fusion's frame (`writer::up`;
+/// normal(3), radius, origin(3), z(3), x(3), ox, oy, oz, key]` in Fusion's frame (`writer::up`;
 /// mm), `ox` / `oy` / `oz` the frame origin's coordinates along the frame's own x, y, z as
 /// expression templates (`offsets`, the writer's printer): a joint origin on a FACE takes
 /// its in-plane position from them (the face fixes only the height along its normal, its
@@ -194,10 +200,11 @@ pub fn site_rows(
                 .map(|e| super::writer::js(e))
                 .collect();
             format!(
-                "[{}, {k}, {}, {}]",
+                "[{}, {k}, {}, {}, {}]",
                 super::writer::js(&s.name),
                 nums.join(", "),
-                ex.join(", ")
+                ex.join(", "),
+                super::writer::js(&s.key)
             )
         })
         .collect()
@@ -634,7 +641,12 @@ pub fn parameters_script(model: &ParamModel, identity: &str) -> Option<String> {
 /// Whether part document `c` reads parameter `param`: one of its features' expressions or one
 /// of its joint sites' origins ([`joint_sites`]) depends on it, directly or through a derived
 /// parameter.
-fn component_reads(model: &ParamModel, sites: &[JointSite], c: usize, param: &str) -> bool {
+pub(crate) fn component_reads(
+    model: &ParamModel,
+    sites: &[JointSite],
+    c: usize,
+    param: &str,
+) -> bool {
     let Some(comp) = model.components.get(c) else {
         return false;
     };
@@ -1233,7 +1245,7 @@ mod tests {
         // origin the same, z +Y, x +X; then the offsets along datum's x, y, z.
         assert_eq!(
             plate,
-            ["['datum:0', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, 'ox', 'oy', 'oz']"]
+            ["['datum:0', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, 'ox', 'oy', 'oz', 'lever#base']"]
         );
         // No anchor: on the component origin (0), the frame's expressions carry it.
         assert!(site_rows(&sites, 1, &mut offsets)[0]

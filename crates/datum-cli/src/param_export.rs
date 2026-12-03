@@ -547,13 +547,28 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             }
             Err(diags) => {
                 eprint!("{}", render_all_mapped(&diags, &source));
-                eprintln!("error: the design does not build at {p} = {} — nothing was written", datum_core::ir::format_quantity(v));
+                eprintln!(
+                    "error: the design does not build at {p} = {} — nothing was written",
+                    datum_core::ir::format_quantity(v)
+                );
                 return exit_of(&diags);
             }
         }
     }
     let mut out: Vec<(String, String)> = if args.documents {
-        match documents_files(model, &stem, tag, &target, &moved) {
+        // Each named part's identity: its naming site (LANGUAGE.md §7.5) — what a rename
+        // keeps, so `fusion-push` renames its document instead of making another.
+        let sites: BTreeMap<String, String> = result
+            .design
+            .as_ref()
+            .map(|d| {
+                datum_core::naming::named_parts(d, &result.program, result.project.as_ref())
+                    .into_iter()
+                    .map(|n| (n.name, n.site))
+                    .collect()
+            })
+            .unwrap_or_default();
+        match documents_files(model, &stem, tag, &target, &moved, &sites) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("[E0922] Error: the documents export could not be written: {e} — nothing was written");
@@ -731,10 +746,13 @@ fn documents_files(
     tag: &str,
     target: &datum_param::targets::fusion::FusionCallsTarget,
     checks: &[(String, Quantity, datum_param::model::ParamModel)],
+    sites: &BTreeMap<String, String>,
 ) -> Result<Vec<(String, String)>, String> {
     use datum_param::target::{EmitOptions, Scope};
     use datum_param::targets::fusion::documents::{assembly_scripts, part_documents};
+    use datum_param::targets::fusion::sync::{self, DocManifest};
     let parts = part_documents(model);
+    let keys = part_keys(model, &parts, sites);
     let mut out: Vec<(String, String)> = Vec::new();
     let mut index = String::from(
         "// DOCUMENTS: run the LIBRARY scripts first (they open the frozen-data library document, \
@@ -743,7 +761,8 @@ fn documents_files(
          runner puts the folder in):\n",
     );
     let file_stem = format!("{stem}.{tag}");
-    let identity = datum_param::targets::fusion::export_identity(model, &file_stem, &Scope::Assembly);
+    let identity =
+        datum_param::targets::fusion::export_identity(model, &file_stem, &Scope::Assembly);
     // The frozen data every part shares, stored ONCE per session in the library document.
     let budget = target.max_call_bytes.saturating_sub(1024).max(1024);
     let lib = datum_param::targets::fusion::documents::library_data(model, &parts);
@@ -770,7 +789,16 @@ fn documents_files(
         out.push((name, sc));
     }
     let params_at = out.len().checked_sub(1).filter(|_| parameters.is_some());
-    for (id, name) in &parts {
+    // The update of the PARAMETERS document in an existing folder (`fusion-push`, FUSION.md §14).
+    if let Some(mut sc) = sync::parameters_update_script(model, &identity) {
+        if target.minify {
+            sc = datum_param::targets::fusion::minify::minify(&sc);
+        }
+        let name = format!("{file_stem}.parameters-update.ts");
+        index.push_str(&format!("//   PARAMETERS-UPDATE: {name}\n"));
+        out.push((name, sc));
+    }
+    for (k, (id, name)) in parts.iter().enumerate() {
         let part_stem = format!("{stem}.{}.{tag}", datum_core::part_plan::sanitize(name));
         let files = datum_param::targets::fusion::emit_calls_with(
             model,
@@ -786,10 +814,65 @@ fn documents_files(
         )
         .map_err(|e| format!("part `{name}`: {e:?}"))?;
         index.push_str(&format!("//   PART {name}: {part_stem}.ts\n"));
-        out.extend(files.into_iter().map(|f| (f.path, f.contents)));
+        // Its identity and fingerprints, in its main script's header (FUSION.md §14).
+        let part_identity = datum_param::targets::fusion::export_identity(
+            model,
+            &part_stem,
+            &Scope::Component(*id),
+        );
+        let volatile = [part_identity.as_str(), identity.as_str()];
+        let texts: Vec<&str> = files.iter().map(|f| f.contents.as_str()).collect();
+        let reads: Vec<String> = sync::part_reads(model, *id)
+            .iter()
+            .map(|(d, _, v)| format!("{d}={v}"))
+            .collect();
+        let (key, legacy) = keys[k].clone();
+        let manifest = sync::manifest_line(&DocManifest {
+            kind: "part".into(),
+            key,
+            name: name.clone(),
+            legacy: Some(legacy),
+            identity: part_identity.clone(),
+            fp: sync::fingerprint(&texts, &volatile, &reads),
+            // its own name (a string literal) out of the structure: a rename alone is an
+            // update (checked, stamped, renamed), never a rebuild
+            structure: {
+                let quoted = [
+                    format!("`{name}`"),
+                    format!("'{name}'"),
+                    format!("\"{name}\""),
+                ];
+                let mut v: Vec<&str> = volatile.to_vec();
+                v.extend(quoted.iter().map(String::as_str));
+                sync::structure(&texts, &v)
+            },
+            counts: None,
+        });
+        let main = format!("{part_stem}.ts");
+        for f in files {
+            let contents = if f.path == main {
+                format!("{manifest}{}", f.contents)
+            } else {
+                f.contents
+            };
+            out.push((f.path, contents));
+        }
+        // Its UPDATE script (only its parameters moved): refresh, check, stamp.
+        let mut up = sync::part_update_script(model, *id, name, &part_identity);
+        if target.minify {
+            up = datum_param::targets::fusion::minify::minify(&up);
+        }
+        let up_name = format!("{part_stem}.update.ts");
+        index.push_str(&format!("//   UPDATE {name}: {up_name}\n"));
+        out.push((up_name, up));
     }
-    let mut scripts = assembly_scripts(model, &identity, &parts, target.max_call_bytes.saturating_sub(4096))
-        .map_err(|e| format!("{e:?}"))?;
+    let mut scripts = assembly_scripts(
+        model,
+        &identity,
+        &parts,
+        target.max_call_bytes.saturating_sub(4096),
+    )
+    .map_err(|e| format!("{e:?}"))?;
     let n = scripts.len();
     let names: Vec<String> = (1..=n)
         .map(|k| {
@@ -811,7 +894,11 @@ fn documents_files(
         target.max_call_bytes.saturating_sub(4096),
     );
     for k in 0..motion.len() {
-        index.push_str(&format!("//   MOTION {}: {file_stem}.motion-{:02}.ts\n", k + 1, k + 1));
+        index.push_str(&format!(
+            "//   MOTION {}: {file_stem}.motion-{:02}.ts\n",
+            k + 1,
+            k + 1
+        ));
     }
     // The parameter checks, run on the saved documents (after the assembly is saved).
     let mut check_files: Vec<(String, String)> = Vec::new();
@@ -840,8 +927,39 @@ fn documents_files(
             *sc = datum_param::targets::fusion::minify::minify(sc);
         }
     }
+    // The assembly's identity and fingerprint (its scripts and motion checks).
+    let counts = {
+        let kind = |sc: &str| {
+            if sc.contains("addByInsert") {
+                0
+            } else if sc.contains("joints.createInput") {
+                1
+            } else {
+                2
+            }
+        };
+        let mut c = [0usize; 3];
+        for sc in &scripts {
+            c[kind(sc)] += 1;
+        }
+        c
+    };
+    let assembly_manifest = {
+        let mut texts: Vec<&str> = scripts.iter().map(String::as_str).collect();
+        texts.extend(motion.iter().map(String::as_str));
+        sync::manifest_line(&DocManifest {
+            kind: "assembly".into(),
+            key: "assembly".into(),
+            name: String::new(),
+            legacy: None,
+            identity: identity.clone(),
+            fp: sync::fingerprint(&texts, &[identity.as_str()], &[]),
+            structure: sync::structure(&texts, &[identity.as_str()]),
+            counts: Some(counts),
+        })
+    };
     if let Some(last) = scripts.last_mut() {
-        *last = index + last;
+        *last = assembly_manifest + &index + last;
     }
     out.extend(names.into_iter().zip(scripts));
     for (k, mut sc) in motion.into_iter().enumerate() {
@@ -853,16 +971,72 @@ fn documents_files(
     match params_at {
         Some(i) => {
             let sc = &mut out[i].1;
-            *sc = format!("{check_index}{sc}");
+            let manifest = sync::manifest_line(&DocManifest {
+                kind: "parameters".into(),
+                key: "parameters".into(),
+                name: String::new(),
+                legacy: None,
+                identity: identity.clone(),
+                fp: sync::fingerprint(&[sc.as_str()], &[identity.as_str()], &[]),
+                structure: sync::structure(&[sc.as_str()], &[identity.as_str()]),
+                counts: None,
+            });
+            *sc = format!("{manifest}{check_index}{sc}");
         }
         None => {
-            if let Some((_, last)) = out.iter_mut().rev().find(|(n, _)| n == &format!("{file_stem}.ts")) {
+            if let Some((_, last)) = out
+                .iter_mut()
+                .rev()
+                .find(|(n, _)| n == &format!("{file_stem}.ts"))
+            {
                 *last = format!("{check_index}{last}");
             }
         }
     }
     out.extend(check_files);
     Ok(out)
+}
+
+/// Each part document's datum IDENTITY and its LEGACY name (`parts` order): a named part's
+/// naming site `name:<file>:<fn>:<binding>` (`sites`: name → site; LANGUAGE.md §7.5 — a rename
+/// keeps it), else its first occurrence's member path `member:<path>`; the legacy name is the
+/// component name an export before part names gave it (the member's base name, made unique in
+/// component order) — how `fusion-push` recognises the documents of such an export.
+#[cfg(feature = "occt")]
+fn part_keys(
+    model: &datum_param::model::ParamModel,
+    parts: &[(datum_param::model::ComponentId, String)],
+    sites: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    let walked = datum_param::model::walk_occurrences(model, datum_param::model::MAX_OCCURRENCES);
+    let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for (c, name) in parts {
+        let member = walked
+            .iter()
+            .find(|(_, _, o)| o.component == *c)
+            .map(|(_, n, _)| n.clone())
+            .unwrap_or_else(|| name.clone());
+        let key = match sites.get(name) {
+            Some(site) => format!("name:{site}"),
+            None => format!("member:{member}"),
+        };
+        let base = datum_core::part_plan::base_name(&member);
+        let base = if base.is_empty() {
+            "part".to_string()
+        } else {
+            base
+        };
+        let mut legacy = base.clone();
+        let mut k = 2;
+        while taken.contains(&legacy) {
+            legacy = format!("{base}_{k}");
+            k += 1;
+        }
+        taken.insert(legacy.clone());
+        out.push((key, legacy));
+    }
+    out
 }
 
 /// The `E0923` refusal of a `--part` name that names nothing (`names`: the components).

@@ -49,6 +49,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod fusion_push;
+mod fusion_sync;
 mod gate_cache;
 mod inspect;
 mod laser;
@@ -363,10 +364,25 @@ enum Command {
         /// order); use with `--session` (they ran in its active document).
         #[arg(long, default_value_t = 1)]
         start_at: usize,
-        /// A documents export: save the parts and the assembly into this folder (a Fusion
-        /// folder id) instead of a new folder in `--project` (to resume with `--start-at`).
+        /// A documents export: bring this EXISTING folder (a Fusion folder id) up to date
+        /// instead of pushing into a new folder — unchanged documents untouched, changed ones a
+        /// new version of the same document, new parts new documents, removed ones reported
+        /// (docs/targets/FUSION.md §14). Run it again to resume after a failure.
         #[arg(long)]
         folder: Option<String>,
+        /// A documents export: like `--folder`, the existing folder of this name in the root
+        /// folder of `--project`.
+        #[arg(long, requires = "project", conflicts_with = "folder")]
+        into: Option<String>,
+        /// Update into an existing folder even where a datum document was edited in Fusion
+        /// since datum saved it (E0929 otherwise): it is rebuilt — the edit stays in its version
+        /// history.
+        #[arg(long)]
+        force: bool,
+        /// Update into an existing folder: print what would change (the plan) and change
+        /// nothing.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
         /// A documents export: build and save ONLY this part (a `PART` name of the main
         /// script's list; repeatable), and no assembly.
         #[arg(long = "only")]
@@ -721,6 +737,9 @@ fn main() -> ExitCode {
             only,
             keep_going,
             checks_only,
+            into,
+            force,
+            dry_run,
         } => fusion_push::run(&fusion_push::PushArgs {
             script: &script,
             session: session.as_deref(),
@@ -732,6 +751,9 @@ fn main() -> ExitCode {
             only: &only,
             keep_going,
             checks_only,
+            into: into.as_deref(),
+            force,
+            dry_run,
         }),
         Command::Optimize {
             file,

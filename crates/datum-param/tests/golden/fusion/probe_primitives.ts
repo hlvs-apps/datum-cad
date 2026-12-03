@@ -102,6 +102,7 @@ function checkGuards(gs: any[][], sub: any, when: string) {
 function checkHealth() {
   for (let i = 0; i < DESIGN.timeline.count; i++) {
     const it = DESIGN.timeline.item(i);
+    if (it.isRolledBack) continue;
     if (it.healthState !== adsk.fusion.FeatureHealthStates.HealthyFeatureHealthState)
       throw new Error('timeline item ' + it.name + ' is not healthy: ' + it.errorOrWarningMessage);
   }
@@ -343,7 +344,9 @@ function measureParts() {
 }
 // ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
 // What the part's joint origins sit on (the script's report: `joint_origins`).
-const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[] };
+const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[], kept: 0, removed: [] as string[] };
+// Kept joint origins (FUSION.md §14.3).
+let JO_EXIST: any[] = [];
 function paramReport() {
   const r: any[] = [];
   for (const k of Object.keys(NAMES)) {

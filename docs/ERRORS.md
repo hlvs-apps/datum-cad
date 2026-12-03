@@ -2305,7 +2305,8 @@ another HTTP error or no reply; a tool call failed; a script reported a failure 
 error and logs are printed — `Ran out of stack space trying to match the regular expression` at
 stage `transport` is a script over the Fusion MCP's ~30 KB per call: re-export with the default
 `DATUM_FUSION_CALL_BYTES`); the project could not be found or created. `--start-at <k>` (with
-`--session`) resumes at the `k`-th script after a failure; `--only <part>` (repeatable) builds and
+`--session`) resumes a single export at the `k`-th script after a failure (a documents export:
+run the same command again with `--folder` / `--into` — it skips what is up to date); `--only <part>` (repeatable) builds and
 saves only those parts of a documents export, and no assembly; `--only` on another export, or
 naming no part of it, is this error. A session the command started is stopped
 again unless `--keep-session`. **Fix:** the one the message names; a fresh token for an expired
@@ -2350,6 +2351,33 @@ part, the assembly, `<name> parameters`) and checks for datum's stamp (the desig
 stops before saving anything, exit 1. Message: `` name taken: the target folder already holds a
 document not made by datum: `3-BS-A-2001_Kopf` … ``. **Fix:** rename or move that document in
 Fusion, or push into another folder (a push without `--folder` makes a new one).
+
+#### E0929 — `fusion-push` will not update the folder as it is
+`datum fusion-push` of a documents export into an EXISTING folder (`--folder <id>` / `--into
+<name>`, docs/targets/FUSION.md §14) first reads every document there and plans what to do; it
+refuses before changing anything (exit 1) when:
+- a document datum saved was EDITED in Fusion since: its signature now — its timeline items, its
+  user and model parameters' expressions, its counts — is not the one datum stamped when it saved
+  it (`` `kopf` was edited in Fusion since datum saved it (its timeline or parameters differ) … ``).
+  datum never overwrites someone's work silently;
+- two documents carry the same datum identity (`` 2 documents carry the datum identity
+  `name:lib/m.datum:kopf_t:teil` … ``: a copy made in Fusion), or several documents of an older
+  export could be the same part (`` 2 documents of an older datum export could be `kopf` … ``);
+- a NEW part's name is that of a datum document of another part (one the design no longer has).
+
+**Fix:** an edit: undo it in Fusion (restore the version datum saved — the version history has it),
+or pass `--force` — the document is rebuilt from the export and the edit stays in its version
+history. Duplicates: keep one document per identity (move or rename the copies out of the folder).
+`--dry-run` prints the plan without changing anything.
+
+#### E0930 — the Fusion login expired
+`datum fusion-push` got HTTP 401 from the Fusion MCP server and could not get a fresh login: no
+`DATUM_FUSION_TOKEN_CMD` is set, or it printed no new token within 15 minutes. Exit 1; what was
+saved stays saved. **Fix:** log in to the Fusion MCP server again (an MCP client's call to it
+refreshes the login), set `DATUM_FUSION_TOKEN` to the fresh token — or `DATUM_FUSION_TOKEN_CMD` to
+a command that prints it, then the push refreshes it itself — and run the same command again:
+an update into a folder (every documents push is one) skips what is already up to date and goes
+on where it stopped.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
@@ -3277,7 +3305,10 @@ measured failure — not a false alarm.
   `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
   `--strict` each is an `E0920` refusal.
 - **`datum fusion-push SCRIPT`** — runs an export's scripts in cloud Fusion: **0** every script ran
-  (and, with `--project`, the document was saved), **1** the first failure (`E0925`; a build that does not match datum's geometry: `E0926`).
+  (and, with `--project`, the document was saved; a documents export: the folder is up to date),
+  **1** the first failure (`E0925`; a build that does not match datum's geometry: `E0926`; a
+  foreign document under a wanted name `E0928`; a datum document edited in Fusion or an
+  ambiguous folder `E0929`; an expired login `E0930`).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.

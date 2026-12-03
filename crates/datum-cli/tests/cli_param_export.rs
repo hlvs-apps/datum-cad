@@ -1149,6 +1149,7 @@ fn a_documents_export_shares_its_parameters_and_writes_the_parameter_checks() {
         listed,
         [
             "//   PARAMETERS: board.fusion.parameters.ts",
+            "//   PARAMETERS-UPDATE: board.fusion.parameters-update.ts",
             "//   PCHECK 1 c.tb=4mm set: board.fusion.pcheck-01-01.ts",
             "//   PCHECK 1 c.tb=4mm part board: board.fusion.pcheck-01-02.ts",
             "//   PCHECK 1 c.tb=4mm assembly: board.fusion.pcheck-01-03.ts",
@@ -1241,7 +1242,7 @@ fn a_plate_on_moving_posts_follows_on_its_face_and_the_moved_holes_part_is_updat
     assert!(
         plate.contains(
             "jointOrigins(root, [['datum:0', 2, -30, 23, 0, 0, 1, 0, 0, -30, 23, 0, 0, 1, 0, 1, 0, \
-             0, '(-{s})', '0 mm', '(23 mm)']]);"
+             0, '(-{s})', '0 mm', '(23 mm)', 'platte#placed']]);"
         ),
         "{plate}"
     );

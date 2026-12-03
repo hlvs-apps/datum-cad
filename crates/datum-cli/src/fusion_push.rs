@@ -37,6 +37,13 @@ const CHECK_MARK: &str = "datum check: ";
 /// under a name the push would save (`E0928`).
 const FOREIGN_MARK: &str = "name taken: ";
 
+/// What a refusal of an update into an existing folder starts with (`E0929`): a datum document
+/// there was edited in Fusion, or the folder's datum documents are ambiguous.
+const SYNC_MARK: &str = "folder not updated: ";
+
+/// What an expired login starts with (`E0930`).
+const LOGIN_MARK: &str = "login expired: ";
+
 /// The script that lists which of `names` a document in folder `folder` already has that is
 /// NOT a datum document (its design carries no `datum` / `export` or `datum` / `parameters`
 /// attribute, the stamps every datum build script writes): each such file is opened
@@ -61,7 +68,12 @@ fn foreign_script(folder: &str, names: &[String]) -> String {
 
 /// Refuse (`E0928`) when folder `folder` holds a non-datum document named like one of
 /// `names` (LANGUAGE.md §7.5: a part name never replaces a document datum did not make).
-fn refuse_foreign(mcp: &mut Mcp, session: &str, folder: &str, names: &[String]) -> Result<(), PushError> {
+fn refuse_foreign(
+    mcp: &mut Mcp,
+    session: &str,
+    folder: &str,
+    names: &[String],
+) -> Result<(), PushError> {
     if names.is_empty() {
         return Ok(());
     }
@@ -74,7 +86,12 @@ fn refuse_foreign(mcp: &mut Mcp, session: &str, folder: &str, names: &[String]) 
     let foreign: Vec<String> = res
         .get("foreign")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
     if foreign.is_empty() {
         return Ok(());
@@ -83,8 +100,16 @@ fn refuse_foreign(mcp: &mut Mcp, session: &str, folder: &str, names: &[String]) 
         "{FOREIGN_MARK}the target folder already holds {} not made by datum: {} — datum never \
          saves over a document it did not make; rename or move {} in Fusion (or push into \
          another folder)",
-        if foreign.len() == 1 { "a document" } else { "documents" },
-        foreign.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", "),
+        if foreign.len() == 1 {
+            "a document"
+        } else {
+            "documents"
+        },
+        foreign
+            .iter()
+            .map(|n| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
         if foreign.len() == 1 { "it" } else { "them" }
     )))
 }
@@ -120,7 +145,11 @@ fn print_checks(reply: &Value) {
     };
     for c in checks {
         let g = |k: &str| c.get(k).cloned().unwrap_or(Value::Null);
-        let d = |k: &str| c.pointer(&format!("/datum/{k}")).cloned().unwrap_or(Value::Null);
+        let d = |k: &str| {
+            c.pointer(&format!("/datum/{k}"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
         println!(
             "check `{}`: OK — {} solid(s) in {} bod(ies) (datum {}), volume {} mm³ (datum {}), \
              area {} mm² (datum {}), box {} .. {} mm (datum {} .. {})",
@@ -164,6 +193,12 @@ pub struct PushArgs<'a> {
     pub keep_going: bool,
     /// A documents export saved in `folder`: only its parameter checks, from `start_at`.
     pub checks_only: bool,
+    /// A documents export: update the existing folder of this name in `project`'s root.
+    pub into: Option<&'a str>,
+    /// Update a datum document edited in Fusion anyway (rebuilt).
+    pub force: bool,
+    /// Update into an existing folder: only print the plan.
+    pub dry_run: bool,
 }
 
 /// A push failure: one line, printed as `[E0925] Error: …`.
@@ -182,10 +217,14 @@ pub fn run(args: &PushArgs<'_>) -> ExitCode {
             // A build that ran but does not match datum's own geometry (the scripts' `datum
             // check`, docs/targets/FUSION.md §12) is its own code: the export is wrong, not
             // the transport.
-            let code = if m.contains(CHECK_MARK) {
+            let code = if m.contains(LOGIN_MARK) {
+                "E0930"
+            } else if m.contains(CHECK_MARK) {
                 "E0926"
             } else if m.contains(FOREIGN_MARK) {
                 "E0928"
+            } else if m.contains(SYNC_MARK) {
+                "E0929"
             } else {
                 "E0925"
             };
@@ -296,7 +335,10 @@ impl Mcp {
                 "clientInfo": { "name": "datum", "version": env!("CARGO_PKG_VERSION") },
             }),
         )?;
-        mcp.post(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), None)?;
+        mcp.post(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            None,
+        )?;
         Ok(mcp)
     }
 
@@ -309,7 +351,13 @@ impl Mcp {
             match self.post_once(msg, id) {
                 Err(PushError(m)) if m.contains("refused the login (HTTP 401)") => {
                     let Ok(cmd) = std::env::var("DATUM_FUSION_TOKEN_CMD") else {
-                        return Err(PushError(m));
+                        return Err(PushError(format!(
+                            "{LOGIN_MARK}{m} — log in to the Fusion MCP server again (an MCP \
+                             client's call to it refreshes the login), set `DATUM_FUSION_TOKEN` \
+                             to the fresh token (or `DATUM_FUSION_TOKEN_CMD` to a command printing \
+                             it) and run the same command again: an update into the folder \
+                             goes on where it stopped"
+                        )));
                     };
                     let fresh = std::process::Command::new("sh")
                         .arg("-c")
@@ -323,7 +371,11 @@ impl Mcp {
                         continue;
                     }
                     if waited >= 45 {
-                        return Err(PushError(m));
+                        return Err(PushError(format!(
+                            "{LOGIN_MARK}{m} — `DATUM_FUSION_TOKEN_CMD` printed no fresh token in \
+                             15 minutes: log in to the Fusion MCP server again and run the same \
+                             command again"
+                        )));
                     }
                     if waited == 0 {
                         eprintln!("note: the login expired; waiting for a fresh token …");
@@ -349,7 +401,11 @@ impl Mcp {
         }
         let mut resp = req.send(msg.to_string())?;
         let status = resp.status().as_u16();
-        if let Some(s) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+        if let Some(s) = resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+        {
             self.session = Some(s.to_string());
         }
         let ctype = resp
@@ -477,7 +533,9 @@ fn execute(mcp: &mut Mcp, session: &str, code: &str) -> Result<Value, PushError>
     while r.get("status").and_then(Value::as_str) == Some("working") {
         // Fusion ends a call after 300 s and the engine with it: a call this old is stuck.
         if t0.elapsed() > Duration::from_secs(STUCK_SECS) {
-            return Err(PushError(format!("{STUCK}: the call ran over {STUCK_SECS} s")));
+            return Err(PushError(format!(
+                "{STUCK}: the call ran over {STUCK_SECS} s"
+            )));
         }
         let call = r
             .get("callId")
@@ -512,7 +570,10 @@ const STUCK_SECS: u64 = 240;
 fn script_failure(r: &Value) -> Option<String> {
     if r.get("ok").and_then(Value::as_bool) == Some(false) {
         let e = r.get("error").map(|e| e.to_string()).unwrap_or_default();
-        return Some(format!("{e} {}", r.get("logs").map(|l| l.to_string()).unwrap_or_default()));
+        return Some(format!(
+            "{e} {}",
+            r.get("logs").map(|l| l.to_string()).unwrap_or_default()
+        ));
     }
     if let Some(res) = r.get("result") {
         if res.get("ok").and_then(Value::as_bool) == Some(false) {
@@ -534,7 +595,7 @@ fn run_scripts(
     session: &str,
     order: &[PathBuf],
     start_at: usize,
-    subst: Option<(&str, &str)>,
+    subst: &[(&str, &str)],
 ) -> Result<Value, PushError> {
     let n = order.len();
     if start_at > n {
@@ -548,7 +609,7 @@ fn run_scripts(
             continue;
         }
         let mut code = std::fs::read_to_string(path)?;
-        if let Some((from, to)) = subst {
+        for (from, to) in subst {
             code = code.replace(from, to);
         }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
@@ -685,7 +746,12 @@ fn save_as(mcp: &mut Mcp, session: &str, name: &str, folder: &str) -> Result<Val
 /// The library scripts, parts (`name`, main script), assembly scripts and motion checks a
 /// DOCUMENTS export's main script lists (`//   LIBRARY <k>: <file>`, `//   PART <name>:
 /// <file>`, `//   ASSEMBLY <k>: <file>`, `//   MOTION <k>: <file>`), or `None`.
-type Documents = (Vec<PathBuf>, Vec<(String, PathBuf)>, Vec<PathBuf>, Vec<PathBuf>);
+type Documents = (
+    Vec<PathBuf>,
+    Vec<(String, PathBuf)>,
+    Vec<PathBuf>,
+    Vec<PathBuf>,
+);
 
 /// The PARAMETERS script (`//   PARAMETERS: <file>`) and the parameter-check steps
 /// (`//   PCHECK <k> <what> <step>: <file>`) a DOCUMENTS export's main script lists.
@@ -720,9 +786,16 @@ fn shared(script: &Path) -> Result<Shared, PushError> {
             read(&t, &mut out);
         }
     }
-    for p in out.parameters.iter().chain(out.checks.iter().map(|(_, p)| p)) {
+    for p in out
+        .parameters
+        .iter()
+        .chain(out.checks.iter().map(|(_, p)| p))
+    {
         if !p.is_file() {
-            return Err(PushError(format!("`{}` (listed) does not exist", p.display())));
+            return Err(PushError(format!(
+                "`{}` (listed) does not exist",
+                p.display()
+            )));
         }
     }
     Ok(out)
@@ -801,7 +874,8 @@ fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
         return Ok(None);
     }
     let dir = script.parent().unwrap_or(Path::new("."));
-    let (mut lib, mut parts, mut asm, mut motion) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut lib, mut parts, mut asm, mut motion) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for l in text.lines().take_while(|l| l.starts_with("//")) {
         let r = l.trim_start_matches('/').trim();
         if let Some(r) = r.strip_prefix("LIBRARY ") {
@@ -822,9 +896,17 @@ fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
             }
         }
     }
-    for p in lib.iter().chain(parts.iter().map(|(_, p)| p)).chain(&asm).chain(&motion) {
+    for p in lib
+        .iter()
+        .chain(parts.iter().map(|(_, p)| p))
+        .chain(&asm)
+        .chain(&motion)
+    {
         if !p.is_file() {
-            return Err(PushError(format!("`{}` (listed) does not exist", p.display())));
+            return Err(PushError(format!(
+                "`{}` (listed) does not exist",
+                p.display()
+            )));
         }
     }
     Ok(Some((lib, parts, asm, motion)))
@@ -843,7 +925,11 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
         ));
     }
     if let Some((_, parts, _, _)) = &docs {
-        if let Some(bad) = args.only.iter().find(|o| !parts.iter().any(|(n, _)| n == *o)) {
+        if let Some(bad) = args
+            .only
+            .iter()
+            .find(|o| !parts.iter().any(|(n, _)| n == *o))
+        {
             let names: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
             return Err(PushError(format!(
                 "--only `{bad}` is no part of this export (its parts: {})",
@@ -890,204 +976,64 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                         datum_param::targets::fusion::documents::PARAMETERS_DOC_MARK,
                         params_doc.as_str(),
                     ),
-                    (datum_param::targets::fusion::documents::ASSEMBLY_DOC_MARK, doc.as_str()),
+                    (
+                        datum_param::targets::fusion::documents::ASSEMBLY_DOC_MARK,
+                        doc.as_str(),
+                    ),
                 ],
                 args.start_at,
             );
         }
-        if let Some((lib, parts, asm, motion)) = &docs {
-            // Every part in its own document, saved into one new folder; then the assembly.
-            let folder = match (args.folder, args.project) {
-                (Some(f), _) => f.to_string(),
-                (None, Some(project)) => {
-                    let root = project_folder(&mut mcp, &session, project)?;
-                    let (id, name) = new_folder(&mut mcp, &session, &root, &doc)?;
-                    println!("folder `{name}` ({id})");
-                    id
-                }
-                (None, None) => unreachable!("checked above"),
+        if let Some(d) = &docs {
+            if args.start_at > 1 {
+                return Err(PushError(
+                    "--start-at applies to a documents export only with --checks-only: run the same \
+                     command with --folder (or --into) again — an update goes on where it stopped"
+                        .into(),
+                ));
+            }
+            // An existing folder is brought up to date; else every document goes into a new
+            // folder — the same run, every document new (FUSION.md §14).
+            let mut conn = Conn {
+                mcp: std::mem::replace(&mut mcp, Mcp::placeholder()),
+                session: session.clone(),
+                started,
+                lib: d.0.clone(),
+                lib_open: false,
+                params_open: None,
             };
-            // An existing folder (`--folder`): no name this push saves may be a document
-            // datum did not make (E0928). A new folder is empty.
-            if args.folder.is_some() {
-                let shared = shared(args.script)?;
-                let mut names: Vec<String> = parts
-                    .iter()
-                    .filter(|(n, _)| args.only.is_empty() || args.only.contains(n))
-                    .map(|(n, _)| n.clone())
-                    .collect();
-                if args.only.is_empty() {
-                    names.push(doc.clone());
-                    if shared.parameters.is_some() {
-                        names.push(format!("{doc} parameters"));
-                    }
+            let folder = match (args.folder, args.into, args.project) {
+                (Some(f), _, _) => Ok(f.to_string()),
+                (None, Some(into), Some(project)) => retry(&mut conn, "finding the folder", |c| {
+                    let root = project_folder(&mut c.mcp, &c.session, project)?;
+                    find_folder(&mut c.mcp, &c.session, &root, into)
+                }),
+                (None, None, Some(_)) if args.dry_run => {
+                    println!("--dry-run: a new folder — every document new; nothing changed");
+                    Err(PushError(String::new()))
                 }
-                refuse_foreign(&mut mcp, &session, &folder, &names)?;
-            }
-            // The frozen-data library first: one document the part scripts read, open until
-            // the end (unsaved).
-            if !lib.is_empty() {
-                run_scripts(&mut mcp, &session, lib, 1, None)?;
-                println!("library: {} script(s)", lib.len());
-            }
-            // The PARAMETERS document every part derives its free parameters from: saved
-            // first, open while the parts build (FUSION.md §13.6).
-            let shared = shared(args.script)?;
-            let params_doc = format!("{doc} parameters");
-            let run_parameters = |mcp: &mut Mcp, session: &str| -> Result<(), PushError> {
-                if let Some(p) = &shared.parameters {
-                    let r = run_scripts(mcp, session, std::slice::from_ref(p), 1, None)?;
-                    println!("parameters: {}", r.get("result").unwrap_or(&Value::Null));
+                (None, None, Some(project)) => {
+                    let root = retry(&mut conn, "finding the project", |c| {
+                        project_folder(&mut c.mcp, &c.session, project)
+                    });
+                    root.and_then(|root| {
+                        let (id, name) = new_folder(&mut conn.mcp, &conn.session, &root, &doc)?;
+                        println!("folder `{name}` ({id})");
+                        Ok(id)
+                    })
                 }
-                Ok(())
+                _ => unreachable!("checked above"),
             };
-            if shared.parameters.is_some() && args.start_at <= 1 && args.only.is_empty() {
-                run_parameters(&mut mcp, &session)?;
-                save_as(&mut mcp, &session, &params_doc, &folder)?;
-                println!("saved `{params_doc}`");
-            } else if shared.parameters.is_some() {
-                // Resuming: open the saved one again.
-                small(
-                    &mut mcp,
-                    &session,
-                    "could not open the parameters document",
-                    &format!(
-                        "function run() {{ const app = adsk.core.Application.get(); const f = \
-                         app.data.findFolderById({folder}); if (!f) throw new Error('no folder'); \
-                         let file: any = null; for (let i = 0; i < f.dataFiles.count; i++) if \
-                         (f.dataFiles.item(i).name === {name}) file = f.dataFiles.item(i); if \
-                         (!file) throw new Error('no parameters document'); \
-                         app.documents.open(file, true); adsk.result = JSON.stringify({{ ok: true \
-                         }}); }} run();",
-                        folder = js_str(&folder),
-                        name = js_str(&params_doc)
-                    ),
-                )?;
-                println!("opened `{params_doc}`");
-            }
-            let n = parts.len();
-            let mut failed: Vec<String> = Vec::new();
-            let failures = |failed: &[String]| {
-                if failed.is_empty() {
-                    Ok(())
-                } else {
-                    Err(PushError(format!(
-                        "{CHECK_MARK}{} part(s) do not match datum's geometry (saved anyway, \
-                         --keep-going): {}",
-                        failed.len(),
-                        failed.join(", ")
-                    )))
-                }
+            let r = match folder {
+                Ok(folder) => incremental(&mut conn, args, d, &folder, &doc),
+                Err(PushError(m)) if m.is_empty() => Ok(()),
+                Err(e) => Err(e),
             };
-            for (k, (name, main)) in parts.iter().enumerate() {
-                if k + 1 < args.start_at || !(args.only.is_empty() || args.only.contains(name)) {
-                    continue;
-                }
-                println!("part {}/{n} `{name}`", k + 1);
-                let order = run_order(main)?;
-                let built = match run_scripts(&mut mcp, &session, &order, 1, None) {
-                    // `--keep-going`: a part that is built but not datum's geometry is saved
-                    // anyway (the assembly needs every document) and named at the end.
-                    Err(PushError(m)) if args.keep_going && m.contains(CHECK_MARK) => {
-                        eprintln!("[E0926] Error: fusion-push: part `{name}`: {m}");
-                        failed.push(name.clone());
-                        Value::Null
-                    }
-                    // A session this command started that got stuck (a call over the
-                    // engine's limit, a lost engine) is replaced ONCE per part: a fresh one,
-                    // the library again, the part from its first script.
-                    Err(PushError(m)) if started && m.contains(STUCK) => {
-                        eprintln!("note: {m} — restarting it for part `{name}`");
-                        let _ = mcp.tool("stop_fusion", json!({ "engine_session_id": session }));
-                        session = start(&mut mcp)?;
-                        println!("fusion session {session}");
-                        if !lib.is_empty() {
-                            run_scripts(&mut mcp, &session, lib, 1, None)?;
-                        }
-                        if shared.parameters.is_some() {
-                            return Err(PushError(format!(
-                                "{m} — part `{name}`: restart with --session and --start-at \
-                                 (the parameters document is saved)"
-                            )));
-                        }
-                        run_scripts(&mut mcp, &session, &order, 1, None)?
-                    }
-                    r => r?,
-                };
-                print_checks(&built);
-                save_as(&mut mcp, &session, name, &folder)?;
-                small(
-                    &mut mcp,
-                    &session,
-                    "could not close the part document",
-                    "function run() { adsk.core.Application.get().activeDocument.close(false); \
-                     adsk.result = JSON.stringify({ ok: true }); } run();",
-                )?;
-                println!("saved part `{name}`");
-            }
-            // The parameters document closes before the assembly (a document whose references
-            // are updated later reads it from its saved version).
-            close_marked(&mut mcp, &session, "parameters")?;
-            if !args.only.is_empty() {
-                close_library(&mut mcp, &session, !lib.is_empty())?;
-                println!("--only: the assembly is not built");
-                return failures(&failed);
-            }
-            let last = run_scripts(
-                &mut mcp,
-                &session,
-                asm,
-                1,
-                Some((
-                    datum_param::targets::fusion::documents::FOLDER_MARK,
-                    folder.as_str(),
-                )),
-            )?;
-            println!("assembly: {}", last.get("result").unwrap_or(&Value::Null));
-            // The motion checks: the mechanism moved by its driving joints, every occurrence
-            // against datum's solve there; each sets the joints back (the document is saved
-            // at the exported pose).
-            for (k, m) in motion.iter().enumerate() {
-                let r = run_scripts(&mut mcp, &session, std::slice::from_ref(m), 1, None)?;
-                println!(
-                    "motion {}/{}: {}",
-                    k + 1,
-                    motion.len(),
-                    r.get("result").unwrap_or(&Value::Null)
-                );
-            }
-            let saved = save_as(&mut mcp, &session, &doc, &folder)?;
-            println!("saved `{doc}`: {saved}");
-            close_library(&mut mcp, &session, !lib.is_empty())?;
-            failures(&failed)?;
-            // The parameter checks, on the saved documents: each parameter changed in the
-            // parameters document, the parts and the assembly updated and checked, set back.
-            if !shared.checks.is_empty() {
-                small(
-                    &mut mcp,
-                    &session,
-                    "could not close the assembly",
-                    "function run() { adsk.core.Application.get().activeDocument.close(false); \
-                     adsk.result = JSON.stringify({ ok: true }); } run();",
-                )?;
-                run_checks(
-                    &mut mcp,
-                    &session,
-                    &shared.checks,
-                    &[
-                        (datum_param::targets::fusion::documents::FOLDER_MARK, folder.as_str()),
-                        (
-                            datum_param::targets::fusion::documents::PARAMETERS_DOC_MARK,
-                            params_doc.as_str(),
-                        ),
-                        (datum_param::targets::fusion::documents::ASSEMBLY_DOC_MARK, doc.as_str()),
-                    ],
-                    1,
-                )?;
-            }
-            return Ok(());
+            mcp = conn.mcp;
+            session = conn.session;
+            return r;
         }
-        let last = run_scripts(&mut mcp, &session, &order, args.start_at, None)?;
+        let last = run_scripts(&mut mcp, &session, &order, args.start_at, &[])?;
         print_checks(&last);
         if let Some(res) = last.get("result") {
             let summary = json!({
@@ -1111,6 +1057,1110 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
         }
     }
     result
+}
+
+// ---------------------------------------------------------------------------------------
+// INCREMENTAL push: an existing folder brought up to date (docs/targets/FUSION.md §14)
+// ---------------------------------------------------------------------------------------
+
+impl Mcp {
+    /// A client that is never used (taken out while a `Conn` holds the real one).
+    fn placeholder() -> Mcp {
+        Mcp {
+            agent: ureq::Agent::config_builder().build().into(),
+            url: String::new(),
+            token: String::new(),
+            session: None,
+            next_id: 1,
+        }
+    }
+}
+
+/// The connection of an incremental push and what a fresh engine session must restore.
+struct Conn {
+    mcp: Mcp,
+    session: String,
+    /// The command started the session (it may replace a stuck one).
+    started: bool,
+    /// The frozen-data library scripts, and whether the library is open.
+    lib: Vec<PathBuf>,
+    lib_open: bool,
+    /// The parameters document kept open (its id) while parts are rebuilt.
+    params_open: Option<String>,
+}
+
+impl Conn {
+    /// A fresh engine session in place of a stuck / lost one: the library and the parameters
+    /// document opened again.
+    fn restart(&mut self) -> Result<(), PushError> {
+        let _ = self
+            .mcp
+            .tool("stop_fusion", json!({ "engine_session_id": self.session }));
+        self.session = start(&mut self.mcp)?;
+        println!("fusion session {} (a fresh one)", self.session);
+        if self.lib_open {
+            run_scripts(&mut self.mcp, &self.session, &self.lib, 1, &[])?;
+        }
+        if let Some(id) = self.params_open.clone() {
+            open_by_id(self, &id)?;
+        }
+        Ok(())
+    }
+
+    fn small(&mut self, what: &str, code: &str) -> Result<Value, PushError> {
+        small(&mut self.mcp, &self.session, what, code)
+    }
+}
+
+/// A failure that is worth trying again (the transient cloud errors measured in the v5 push,
+/// FUSION.md §13.6): never a datum check, a refusal or a lost login.
+fn transient(m: &str) -> bool {
+    if m.contains(CHECK_MARK) || m.contains(LOGIN_MARK) || m.contains(SYNC_MARK) {
+        return false;
+    }
+    [
+        "refers to a deleted Object",
+        "InternalValidationError : status.isOk()",
+        "Peer disconnected",
+        "disconnected",
+        "transport",
+        "timed out",
+        "Timeout",
+        "onnection",
+        "HTTP 50",
+        "HTTP 429",
+        "no reply to request",
+        "engine exited",
+        "No active Fusion",
+        STUCK,
+        "io:",
+    ]
+    .iter()
+    .any(|k| m.contains(k))
+}
+
+/// The engine is gone: only a fresh session helps.
+fn engine_lost(m: &str) -> bool {
+    m.contains(STUCK) || m.contains("engine exited") || m.contains("No active Fusion")
+}
+
+/// `f` run again after a transient failure — at most 3 more times (5, 20, 45 s apart; a lost
+/// engine of a session the command started replaced first). Every step it runs must be
+/// idempotent: it opens what it works on afresh.
+fn retry<T>(
+    c: &mut Conn,
+    what: &str,
+    mut f: impl FnMut(&mut Conn) -> Result<T, PushError>,
+) -> Result<T, PushError> {
+    let mut tries: u64 = 0;
+    loop {
+        match f(c) {
+            Ok(v) => return Ok(v),
+            Err(PushError(m)) if tries < 3 && transient(&m) => {
+                tries += 1;
+                let short: String = m.chars().take(300).collect();
+                eprintln!("note: {what}: {short} — trying again ({tries}/3)");
+                if engine_lost(&m) {
+                    if !c.started {
+                        return Err(PushError(m));
+                    }
+                    c.restart()?;
+                } else {
+                    std::thread::sleep(Duration::from_secs(5 * tries * tries));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The datum signature of a design (JavaScript): its timeline items (name, kind, suppressed;
+/// a derive feature by kind only — its name carries the source's version —, an occurrence's
+/// name without the referenced version `<doc> v<n>:<k>`), its user and model
+/// parameters' expressions and its counts. Equal to the one datum stamped when it saved the
+/// document = nobody edited it in Fusion since.
+const SIG_JS: &str = "function datumSig(d: any): string { const s: string[] = []; const tl = \
+     d.timeline; for (let i = 0; i < tl.count; i++) { const t = tl.item(i); const e: any = t.entity; \
+     const ty = e ? e.objectType : ''; s.push((ty.indexOf('DeriveFeature') >= 0 ? '' : \
+     t.name.replace(/ v[0-9]+(?=:[0-9]+$)/, '')) + '|' \
+     + ty + '|' + (t.isSuppressed ? 1 : 0)); } const ups = d.userParameters; for (let i = 0; i < \
+     ups.count; i++) { const p = ups.item(i); s.push('u ' + p.name + '=' + p.expression); } const mps = \
+     d.rootComponent.modelParameters; for (let i = 0; i < mps.count; i++) { const p = mps.item(i); \
+     s.push('m ' + p.name + '=' + p.expression); } const r = d.rootComponent; s.push('o' + \
+     r.occurrences.count + ' j' + r.joints.count + ' b' + r.bRepBodies.count + ' jo' + \
+     r.jointOrigins.count); const t = s.join('\\n'); let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i \
+     = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0; h2 \
+     = Math.imul(h2 ^ c, 0x5bd1e995) >>> 0; } return ('0000000' + h1.toString(16)).slice(-8) + \
+     ('0000000' + h2.toString(16)).slice(-8); }";
+
+/// Close every open copy of document `id` (JavaScript statement).
+fn close_copies_js(id: &str) -> String {
+    format!(
+        "for (let i = app.documents.count - 1; i >= 0; i--) {{ if (i >= app.documents.count) \
+         continue; const x = app.documents.item(i); if (x.dataFile && x.dataFile.id === {id}) \
+         x.close(false); }}",
+        id = js_str(id)
+    )
+}
+
+/// The folder `name` in folder `parent` (the one of that name; none or several refused).
+fn find_folder(
+    mcp: &mut Mcp,
+    session: &str,
+    parent: &str,
+    name: &str,
+) -> Result<String, PushError> {
+    let code = format!(
+        "function run() {{ const app = adsk.core.Application.get(); const p = \
+         app.data.findFolderById({parent}); if (!p) throw new Error('no folder'); const ids: \
+         string[] = []; for (let i = 0; i < p.dataFolders.count; i++) if (p.dataFolders.item(i).name \
+         === {name}) ids.push(p.dataFolders.item(i).id); adsk.result = JSON.stringify({{ ok: true, \
+         ids }}); }} run();",
+        parent = js_str(parent),
+        name = js_str(name)
+    );
+    let r = small(mcp, session, "could not read the project's folders", &code)?;
+    let ids: Vec<String> = r
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    match ids.as_slice() {
+        [id] => {
+            println!("folder `{name}` ({id})");
+            Ok(id.clone())
+        }
+        [] => Err(PushError(format!(
+            "the project has no folder `{name}` (--into names an existing folder; a push without \
+             it makes a new one)"
+        ))),
+        _ => Err(PushError(format!(
+            "the project has {} folders named `{name}` — pass the one to update with --folder <id>",
+            ids.len()
+        ))),
+    }
+}
+
+/// Read what folder `folder` holds: every document's name, id and version, and — opened
+/// invisibly, a few per call — its datum attributes and its signature now.
+fn scan(c: &mut Conn, folder: &str) -> Result<Vec<crate::fusion_sync::Found>, PushError> {
+    use crate::fusion_sync::Found;
+    let list = retry(c, "reading the folder", |c| {
+        c.small(
+            "could not read the target folder",
+            &format!(
+                "function run() {{ const app = adsk.core.Application.get(); const f = \
+                 app.data.findFolderById({folder}); if (!f) throw new Error('no folder'); const out: \
+                 any[] = []; for (let i = 0; i < f.dataFiles.count; i++) {{ const x = \
+                 f.dataFiles.item(i); out.push([x.id, x.name, x.latestVersionNumber, \
+                 x.fileExtension]); }} adsk.result = JSON.stringify({{ ok: true, files: out }}); }} \
+                 run();",
+                folder = js_str(folder)
+            ),
+        )
+    })?;
+    let mut found: Vec<Found> = Vec::new();
+    for f in list
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let g = |k: usize| f.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        if g(3) != "f3d" {
+            continue; // a drawing, a STEP upload: no design
+        }
+        found.push(Found {
+            id: g(0),
+            name: g(1),
+            version: f.get(2).and_then(Value::as_u64).unwrap_or(0),
+            ..Found::default()
+        });
+    }
+    // Deterministic: by name, then id.
+    found.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    // An open copy with unsaved changes (an earlier run in this session that stopped) is not
+    // what the folder holds: closed first — in a call of its own (closing and opening in one
+    // call can hang the engine).
+    let all: Vec<String> = found.iter().map(|f| js_str(&f.id)).collect();
+    retry(c, "closing changed copies", |c| {
+        c.small(
+            "could not close a document",
+            &format!(
+                "function run() {{ const app = adsk.core.Application.get(); const IDS: string[] = \
+                 [{}]; let n = 0; for (let i = app.documents.count - 1; i >= 0; i--) {{ if (i >= \
+                 app.documents.count) continue; const x = app.documents.item(i); if (x.dataFile && \
+                 IDS.indexOf(x.dataFile.id) >= 0 && x.isModified) {{ x.close(false); n++; }} }} \
+                 adsk.result = JSON.stringify({{ ok: true, closed: n }}); }} run();",
+                all.join(", ")
+            ),
+        )
+    })?;
+    let mut next = 0;
+    while next < found.len() {
+        let ids: Vec<String> = found[next..].iter().map(|f| js_str(&f.id)).collect();
+        let code = format!(
+            "{SIG_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const IDS: \
+             string[] = [{ids}]; const t0 = Date.now(); const rows: any[] = []; for (const id of \
+             IDS) {{ if (rows.length && Date.now() - t0 > 60000) break; const file = \
+             app.data.findFileById(id); if (!file) throw new Error('no document ' + id); let open: any \
+             = null; for (let i = 0; i < app.documents.count; i++) {{ const x = app.documents.item(i); \
+             if (x.dataFile && x.dataFile.id === id) open = x; }} const doc = open || \
+             app.documents.open(file, false); if (!doc) throw new Error('cannot open ' + file.name); \
+             const d: any = doc.products.itemByProductType('DesignProductType'); const g = (n: \
+             string) => {{ const a = d ? d.attributes.itemByName('datum', n) : null; return a ? \
+             a.value : null; }}; const row: any = {{ id, key: g('key'), fp: g('fp'), structure: \
+             g('structure'), sig: g('sig'), parts: g('parts'), export: g('export'), parameters: \
+             g('parameters') }}; if (d && row.sig) row.sig_now = datumSig(d); let old = false; for (let i = 0; i < \
+             doc.documentReferences.count; i++) if (doc.documentReferences.item(i).isOutOfDate) old = \
+             true; row.outdated = old; rows.push(row); if \
+             (!open) doc.close(false); }} adsk.result = JSON.stringify({{ ok: true, rows }}); }} \
+             run();",
+            ids = ids.join(", ")
+        );
+        let r = retry(c, "reading the folder's documents", |c| {
+            c.small("could not read a document of the folder", &code)
+        })?;
+        let rows = r
+            .get("rows")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if rows.is_empty() {
+            return Err(PushError(
+                "reading the folder's documents made no progress".into(),
+            ));
+        }
+        for row in &rows {
+            let s = |k: &str| row.get(k).and_then(Value::as_str).map(str::to_string);
+            let Some(f) = found.iter_mut().find(|f| Some(&f.id) == s("id").as_ref()) else {
+                continue;
+            };
+            f.key = s("key");
+            f.fp = s("fp");
+            f.structure = s("structure");
+            f.sig = s("sig");
+            f.sig_now = s("sig_now");
+            f.parts = s("parts");
+            f.export = s("export");
+            f.parameters = s("parameters");
+            f.outdated = row
+                .get("outdated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        }
+        next += rows.len();
+    }
+    Ok(found)
+}
+
+/// Open document `id` (visible, active).
+fn open_by_id(c: &mut Conn, id: &str) -> Result<(), PushError> {
+    c.small(
+        "could not open a document",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); let doc: any = null; for \
+             (let i = 0; i < app.documents.count; i++) {{ const x = app.documents.item(i); if \
+             (x.dataFile && x.dataFile.id === {id}) doc = x; }} if (!doc) {{ const file = \
+             app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); doc = \
+             app.documents.open(file, true); }} if (!doc) throw new Error('cannot open ' + {id}); \
+             doc.activate(); adsk.result = JSON.stringify({{ ok: true }}); }} run();",
+            id = js_str(id)
+        ),
+    )?;
+    Ok(())
+}
+
+/// Close every open copy of document `id` (unsaved changes dropped).
+fn close_by_id(c: &mut Conn, id: &str) -> Result<(), PushError> {
+    c.small(
+        "could not close a document",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); {} adsk.result = \
+             JSON.stringify({{ ok: true }}); }} run();",
+            close_copies_js(id)
+        ),
+    )?;
+    Ok(())
+}
+
+/// Stamp the ACTIVE document with its datum identity, fingerprints (`parts`: an assembly's
+/// parts hash) and its signature now, and give its file `name`: its id and latest version.
+fn stamp(
+    c: &mut Conn,
+    w: &crate::fusion_sync::Wanted,
+    parts: Option<&str>,
+) -> Result<(Option<String>, u64), PushError> {
+    let opt = |v: Option<&str>| v.map_or("null".to_string(), js_str);
+    let r = c.small(
+        "could not stamp the document",
+        &format!(
+            "{SIG_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const doc = \
+             app.activeDocument; const d: any = doc.products.itemByProductType('DesignProductType'); \
+             if (!d) throw new Error('the active document is no design'); const set = (k: string, v: \
+             any) => {{ if (v === null) {{ const a = d.attributes.itemByName('datum', k); if (a) \
+             a.deleteMe(); }} else d.attributes.add('datum', k, v); }}; set('key', {key}); set('fp', \
+             {fp}); set('structure', {st}); set('parts', {parts}); d.attributes.add('datum', 'sig', \
+             datumSig(d)); const N = {name}; let renamed = false; if (doc.dataFile && N && \
+             doc.dataFile.name !== N) {{ doc.dataFile.name = N; renamed = true; }} adsk.result = \
+             JSON.stringify({{ ok: true, id: doc.dataFile ? doc.dataFile.id : null, version: \
+             doc.dataFile ? doc.dataFile.latestVersionNumber : 0, renamed }}); }} run();",
+            key = js_str(&w.key),
+            fp = js_str(&w.fp),
+            st = js_str(&w.structure),
+            parts = opt(parts),
+            name = js_str(&w.name),
+        ),
+    )?;
+    Ok((
+        r.get("id").and_then(Value::as_str).map(str::to_string),
+        r.get("version").and_then(Value::as_u64).unwrap_or(0),
+    ))
+}
+
+/// The latest version number of document `id` (0: unknown).
+fn version_of(c: &mut Conn, id: &str) -> u64 {
+    c.small(
+        "could not read a document's version",
+        &format!(
+            "function run() {{ const f = adsk.core.Application.get().data.findFileById({id}); \
+             adsk.result = JSON.stringify({{ ok: true, v: f ? f.latestVersionNumber : 0 }}); }} \
+             run();",
+            id = js_str(id)
+        ),
+    )
+    .ok()
+    .and_then(|r| r.get("v").and_then(Value::as_u64))
+    .unwrap_or(0)
+}
+
+/// Save the ACTIVE document (document `id`, at version `before`) as a new version, described
+/// `what` — idempotent: a save whose reply was lost but that made the version counts, a lost
+/// save is sent once more.
+fn save_version(c: &mut Conn, id: &str, before: u64, what: &str) -> Result<u64, PushError> {
+    for attempt in 0..3 {
+        let r = c.mcp.tool(
+            "invoke_fusion",
+            json!({
+                "engine_session_id": c.session,
+                "tool": "MCP.Documents",
+                "arguments": { "mode": "save", "description": what },
+            }),
+        );
+        // Whatever the reply: the version decides.
+        for _ in 0..6 {
+            let v = version_of(c, id);
+            if v > before {
+                return Ok(v);
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        match r {
+            Err(PushError(m)) if !transient(&m) => return Err(PushError(m)),
+            Err(PushError(m)) => eprintln!("note: saving: {m} — saving again ({})", attempt + 1),
+            Ok(_) => eprintln!(
+                "note: the save made no new version — saving again ({})",
+                attempt + 1
+            ),
+        }
+    }
+    Err(PushError(format!(
+        "the document {id} was not saved (still at version {before})"
+    )))
+}
+
+/// Save the ACTIVE (new) document as `name` into `folder` — idempotent: when the reply was
+/// lost, a file of that name in the folder that the active document is saved as counts.
+fn save_new(c: &mut Conn, name: &str, folder: &str) -> Result<String, PushError> {
+    for attempt in 0..3 {
+        let r = save_as(&mut c.mcp, &c.session, name, folder);
+        let saved = c
+            .small(
+                "could not read the saved document",
+                "function run() { const d = adsk.core.Application.get().activeDocument; \
+                 adsk.result = JSON.stringify({ ok: true, id: d.dataFile ? d.dataFile.id : null, \
+                 name: d.dataFile ? d.dataFile.name : null }); } run();",
+            )
+            .ok();
+        if let Some(id) = saved
+            .as_ref()
+            .filter(|v| v.get("name").and_then(Value::as_str) == Some(name))
+            .and_then(|v| v.get("id").and_then(Value::as_str))
+        {
+            return Ok(id.to_string());
+        }
+        match r {
+            Err(PushError(m)) if !transient(&m) => return Err(PushError(m)),
+            Err(PushError(m)) => eprintln!("note: saving `{name}`: {m} — again ({})", attempt + 1),
+            Ok(_) => eprintln!("note: `{name}` is not saved yet — again ({})", attempt + 1),
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    Err(PushError(format!(
+        "`{name}` could not be saved into the folder"
+    )))
+}
+
+/// Close the ACTIVE document (unsaved changes dropped).
+fn close_active(c: &mut Conn) -> Result<(), PushError> {
+    c.small(
+        "could not close the document",
+        "function run() { adsk.core.Application.get().activeDocument.close(false); adsk.result = \
+         JSON.stringify({ ok: true }); } run();",
+    )?;
+    Ok(())
+}
+
+/// Wipe part document `id` for a REBUILD in place (open, active): every joint origin kept
+/// but detached (at the component origin), every other timeline item, user parameter and
+/// datum data attribute deleted, the marker at the start — the build then inserts before the
+/// joint origins and re-points them. Stamped `datum` / `rebuild` (the build checks it).
+fn wipe_part(c: &mut Conn, id: &str) -> Result<Value, PushError> {
+    // closed in a call of its own: closing and opening in one call can hang the engine
+    close_by_id(c, id)?;
+    let wiped = c.small(
+        "could not clear the document for its rebuild",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); const file = \
+             app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
+             = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
+             doc.activate(); doc.updateAllReferences(); const d: any = \
+             app.activeDocument.products.itemByProductType('DesignProductType'); \
+             const root = d.rootComponent, tl = d.timeline; tl.moveToEnd(); let kept = 0; for (let i = \
+             0; i < root.jointOrigins.count; i++) {{ const j: any = root.jointOrigins.item(i); \
+             j.timelineObject.rollTo(true); j.geometry = \
+             adsk.fusion.JointGeometry.createByPoint(root.originConstructionPoint); try {{ \
+             j.zAxisEntity = null; }} catch (e) {{}} try {{ j.xAxisEntity = null; }} catch (e) {{}} \
+             j.isFlipped = false; j.angle.expression = '0 deg'; j.offsetX.expression = '0 mm'; \
+             j.offsetY.expression = '0 mm'; j.offsetZ.expression = '0 mm'; tl.moveToEnd(); kept++; }} \
+             let removed = 0; for (let i = tl.count - 1; i >= 0; i--) {{ const t = tl.item(i); const e: \
+             any = t.entity; if (e && e.objectType === adsk.fusion.JointOrigin.classType()) continue; \
+             if (!e || !e.deleteMe()) throw new Error('cannot delete timeline item ' + t.name); \
+             removed++; }} if (root.bRepBodies.count) throw new Error('bodies left after clearing the timeline'); \
+             adsk.result = JSON.stringify({{ ok: true, kept, removed }}); }} run();",
+            id = js_str(id)
+        ),
+    )?;
+    // Then — in a call of its own: a deleted derive's parameters turn into plain ones only
+    // after the call — every parameter (the part's and those copies), datum's data
+    // attributes; the marker to the start; stamped.
+    c.small(
+        "could not clear the document's parameters for its rebuild",
+        "function run() { const app = adsk.core.Application.get(); const d: any = \
+         app.activeProduct; for (let pass = 0; pass < 6; pass++) { let left = 0, gone = 0; for \
+         (let i = d.allParameters.count - 1; i >= 0; i--) { const p = d.allParameters.item(i); if \
+         (p.objectType === adsk.fusion.ModelParameter.classType()) continue; left++; if \
+         (p.deleteMe()) gone++; } if (!left) break; if (!gone || pass === 5) throw new \
+         Error('cannot delete the parameters of the part document'); } for (let i = d.attributes.count \
+         - 1; i >= 0; i--) { const a = d.attributes.item(i); if (a.groupName === 'datum_data' || \
+         (a.groupName === 'datum' && ['export', 'stage', 'rebuild'].indexOf(a.name) >= 0)) \
+         a.deleteMe(); } d.timeline.markerPosition = 0; d.attributes.add('datum', 'rebuild', '1'); \
+         adsk.result = JSON.stringify({ ok: true }); } run();",
+    )?;
+    Ok(wiped)
+}
+
+/// Wipe assembly document `id` for a REBUILD in place: every joint and occurrence and every
+/// other timeline item deleted; stamped `datum` / `rebuild`.
+fn wipe_assembly(c: &mut Conn, id: &str) -> Result<Value, PushError> {
+    // closed in a call of its own: closing and opening in one call can hang the engine
+    close_by_id(c, id)?;
+    c.small(
+        "could not clear the assembly for its rebuild",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); const file = \
+             app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
+             = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
+             doc.activate(); const d: any = doc.products.itemByProductType('DesignProductType'); \
+             const root = d.rootComponent; d.timeline.moveToEnd(); for (const col of [root.joints, \
+             root.asBuiltJoints, root.rigidGroups]) for (let i = col.count - 1; i >= 0; i--) \
+             col.item(i).deleteMe(); for (let i = root.occurrences.count - 1; i >= 0; i--) \
+             root.occurrences.item(i).deleteMe(); const tl = d.timeline; for (let i = tl.count - 1; i \
+             >= 0; i--) {{ const e: any = tl.item(i).entity; if (e) e.deleteMe(); }} for (let i = \
+             d.attributes.count - 1; i >= 0; i--) {{ const a = d.attributes.item(i); if (a.groupName \
+             === 'datum' && ['export', 'rebuild'].indexOf(a.name) >= 0) a.deleteMe(); }} if \
+             (root.occurrences.count) throw new Error('occurrences left after clearing the \
+             assembly'); d.attributes.add('datum', 'rebuild', '1'); adsk.result = JSON.stringify({{ \
+             ok: true }}); }} run();",
+            id = js_str(id)
+        ),
+    )
+}
+
+/// The ASSEMBLY of an existing folder opened (document `id`), every reference brought to its
+/// latest version one by one, stamped with the export's `identity`, recomputed — then the
+/// export's CHECK and MOTION scripts run on it.
+fn open_assembly_updated(c: &mut Conn, id: &str, identity: &str) -> Result<Value, PushError> {
+    // closed in a call of its own: closing and opening in one call can hang the engine
+    close_by_id(c, id)?;
+    c.small(
+        "could not update the assembly's references",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); const file = \
+             app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const \
+             doc0 = app.documents.open(file, true); if (!doc0) throw new Error('cannot open ' + \
+             file.name); doc0.activate(); let n = 0; for (let pass = 0; pass < 4; pass++) {{ let left \
+             = 0; const doc = app.activeDocument; for (let i = 0; i < doc.documentReferences.count; \
+             i++) {{ const r = doc.documentReferences.item(i); if (!r.isOutOfDate) continue; left++; \
+             try {{ r.getLatestVersion(); n++; }} catch (err) {{ /* again in the next pass */ }} }} if \
+             (!left) break; if (pass === 3) throw new Error('datum: reference not updated: ' + \
+             doc.name); }} const d: any = \
+             app.activeDocument.products.itemByProductType('DesignProductType'); \
+             d.attributes.add('datum', 'export', {identity}); d.computeAll(); adsk.result = \
+             JSON.stringify({{ ok: true, updated: n }}); }} run();",
+            id = js_str(id),
+            identity = js_str(identity)
+        ),
+    )
+}
+
+/// Rename document `id` to `name` (no new version).
+fn rename_file(c: &mut Conn, id: &str, name: &str) -> Result<(), PushError> {
+    c.small(
+        "could not rename a document",
+        &format!(
+            "function run() {{ const f = adsk.core.Application.get().data.findFileById({id}); if \
+             (!f) throw new Error('no document ' + {id}); f.name = {name}; adsk.result = \
+             JSON.stringify({{ ok: true }}); }} run();",
+            id = js_str(id),
+            name = js_str(name)
+        ),
+    )?;
+    Ok(())
+}
+
+/// The manifest (`// DATUM-DOC`) of `script`'s header.
+fn manifest_of(script: &Path) -> Result<crate::fusion_sync::Wanted, PushError> {
+    let text = std::fs::read_to_string(script)?;
+    text.lines()
+        .take_while(|l| l.starts_with("//"))
+        .find_map(crate::fusion_sync::Wanted::parse)
+        .ok_or_else(|| {
+            PushError(format!(
+                "`{}` has no datum identity (`// DATUM-DOC`): re-export with this datum to \
+                 update an existing folder",
+                script.display()
+            ))
+        })
+}
+
+/// The `//   <tag> <name>: <file>` lines of the main script's header, by name.
+fn header_files(script: &Path, tag: &str) -> Result<Vec<(String, PathBuf)>, PushError> {
+    let text = std::fs::read_to_string(script)?;
+    let dir = script.parent().unwrap_or(Path::new("."));
+    let mut out = Vec::new();
+    for l in text.lines().take_while(|l| l.starts_with("//")) {
+        let r = l.trim_start_matches('/').trim();
+        if let Some(r) = r.strip_prefix(tag) {
+            if let Some((name, file)) = r.rsplit_once(": ") {
+                out.push((name.trim().to_string(), dir.join(file.trim())));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Bring existing folder `folder` up to date with the documents export `args.script`
+/// (docs/targets/FUSION.md §14); `doc` is the assembly document's name.
+fn incremental(
+    c: &mut Conn,
+    args: &PushArgs<'_>,
+    docs: &Documents,
+    folder: &str,
+    doc: &str,
+) -> Result<(), PushError> {
+    use crate::fusion_sync::{plan, Action, Wanted};
+    use datum_param::targets::fusion::documents::FOLDER_MARK;
+    use datum_param::targets::fusion::sync::{DOC_ID_MARK, IN_PLACE, NEW_DOC};
+    let (lib, parts, asm, motion) = docs;
+    let shared = shared(args.script)?;
+    let params_doc = format!("{doc} parameters");
+    let updates = header_files(args.script, "UPDATE ")?;
+    let params_update = header_files(args.script, "PARAMETERS-UPDATE")?
+        .into_iter()
+        .next()
+        .map(|(_, p)| p);
+    // What the export holds, each document with its manifest.
+    let mut wanted: Vec<Wanted> = Vec::new();
+    if let Some(p) = &shared.parameters {
+        let mut w = manifest_of(p)?;
+        w.name = params_doc.clone();
+        wanted.push(w);
+    }
+    let first_part = wanted.len();
+    for (name, main) in parts {
+        if !(args.only.is_empty() || args.only.contains(name)) {
+            continue;
+        }
+        let mut w = manifest_of(main)?;
+        w.name = name.clone();
+        wanted.push(w);
+    }
+    if args.only.is_empty() {
+        let mut w = manifest_of(args.script)?;
+        w.name = doc.to_string();
+        wanted.push(w);
+    }
+    let identity = wanted
+        .last()
+        .map(|w| w.identity.clone())
+        .unwrap_or_default();
+    let hash = crate::fusion_sync::parts_hash(&wanted);
+    let found = scan(c, folder)?;
+    let p = plan(&wanted, &found, args.force);
+    println!(
+        "update of folder {folder}: {} document(s) of the export, {} in the folder",
+        wanted.len(),
+        found.len()
+    );
+    for st in &p.steps {
+        let w = &wanted[st.wanted];
+        let f = st.found.map(|i| &found[i]);
+        println!(
+            "  {:<9} {:<10} `{}`{}{} — {}",
+            st.action.label(),
+            w.kind,
+            w.name,
+            st.rename
+                .as_ref()
+                .and_then(|_| f.map(|f| format!(" (renamed from `{}`)", f.name)))
+                .unwrap_or_default(),
+            f.map(|f| format!(" v{}", f.version)).unwrap_or_default(),
+            st.why
+        );
+    }
+    for &i in &p.removed {
+        println!(
+            "note: `{}` ({}) is no longer part of the export — kept in Fusion (datum never deletes a \
+             document); delete it yourself if nothing uses it",
+            found[i].name,
+            found[i].key.as_deref().unwrap_or("an older export's document")
+        );
+    }
+    if !p.refusals.is_empty() {
+        let mark = if p.foreign { FOREIGN_MARK } else { SYNC_MARK };
+        return Err(PushError(format!("{mark}{}", p.refusals.join("; "))));
+    }
+    if args.dry_run {
+        println!("--dry-run: nothing changed");
+        return Ok(());
+    }
+    let step_of = |k: usize| p.steps.iter().find(|s| s.wanted == k);
+    let id_of = |k: usize| {
+        step_of(k)
+            .and_then(|s| s.found)
+            .map(|i| found[i].id.clone())
+    };
+    let ver_of = |k: usize| {
+        step_of(k)
+            .and_then(|s| s.found)
+            .map_or(0, |i| found[i].version)
+    };
+    let mut new_versions: Vec<String> = Vec::new();
+
+    // 1. The parameters document.
+    let mut params_id: Option<String> = None;
+    if let (Some(pp), Some(st)) = (&shared.parameters, step_of(0).filter(|_| first_part == 1)) {
+        let w = &wanted[0];
+        match st.action {
+            Action::Create => {
+                retry(c, "the parameters document", |c| {
+                    run_scripts(&mut c.mcp, &c.session, std::slice::from_ref(pp), 1, &[])
+                        .map(|_| ())
+                })?;
+                stamp(c, w, None)?;
+                let id = save_new(c, &w.name, folder)?;
+                close_active(c)?;
+                println!("saved `{}` (new)", w.name);
+                new_versions.push(w.name.clone());
+                params_id = Some(id);
+            }
+            Action::Update | Action::Rebuild => {
+                let id = id_of(0).unwrap_or_default();
+                let script = params_update.clone().ok_or_else(|| {
+                    PushError("the export has no PARAMETERS-UPDATE script: re-export".into())
+                })?;
+                let r = retry(c, "updating the parameters document", |c| {
+                    close_by_id(c, &id)?;
+                    run_scripts(
+                        &mut c.mcp,
+                        &c.session,
+                        std::slice::from_ref(&script),
+                        1,
+                        &[(DOC_ID_MARK, id.as_str())],
+                    )
+                })?;
+                println!("parameters: {}", r.get("result").unwrap_or(&Value::Null));
+                stamp(c, w, None)?;
+                let v = save_version(c, &id, ver_of(0), "datum: parameters updated")?;
+                close_active(c)?;
+                println!("saved `{}` v{v}", w.name);
+                new_versions.push(w.name.clone());
+                params_id = Some(id);
+            }
+            Action::Unchanged => {
+                let id = id_of(0).unwrap_or_default();
+                if let Some(n) = &st.rename {
+                    retry(c, "renaming", |c| rename_file(c, &id, n))?;
+                    println!("renamed the parameters document to `{n}`");
+                }
+                params_id = Some(id);
+            }
+        }
+    }
+    // 2. Parts whose parameters moved: updated (the parameters document closed — a part reads a
+    // derived value only from the saved version of a closed source, FUSION.md §13.6); one that
+    // does not follow is rebuilt.
+    let mut rebuild: Vec<usize> = Vec::new();
+    // (also a copy an earlier run in this session left open)
+    close_marked(&mut c.mcp, &c.session, "parameters")?;
+    let part_files = |k: usize| -> Option<(&String, &PathBuf)> {
+        let name = &wanted[k].name;
+        parts.iter().find(|(n, _)| n == name).map(|(n, p)| (n, p))
+    };
+    for st in p.steps.iter().filter(|s| wanted[s.wanted].kind == "part") {
+        let k = st.wanted;
+        let w = &wanted[k];
+        match st.action {
+            Action::Update => {}
+            Action::Rebuild | Action::Create => {
+                rebuild.push(k);
+                continue;
+            }
+            Action::Unchanged => {
+                if let Some(n) = &st.rename {
+                    let id = id_of(k).unwrap_or_default();
+                    retry(c, "renaming", |c| rename_file(c, &id, n))?;
+                    println!(
+                        "renamed `{}` to `{n}` (unchanged)",
+                        found[st.found.unwrap_or(0)].name
+                    );
+                }
+                continue;
+            }
+        }
+        let id = id_of(k).unwrap_or_default();
+        let Some(script) = updates
+            .iter()
+            .find(|(n, _)| *n == w.name)
+            .map(|(_, p)| p.clone())
+        else {
+            return Err(PushError(format!(
+                "the export lists no UPDATE script for `{}`",
+                w.name
+            )));
+        };
+        println!("part `{}`: update", w.name);
+        let mut tries = 0;
+        let r = loop {
+            let r = retry(c, &format!("updating `{}`", w.name), |c| {
+                close_by_id(c, &id)?;
+                run_scripts(
+                    &mut c.mcp,
+                    &c.session,
+                    std::slice::from_ref(&script),
+                    1,
+                    &[(DOC_ID_MARK, id.as_str())],
+                )
+            });
+            match r {
+                Err(PushError(m)) if m.contains("reference not updated") && tries < 12 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+                other => break other,
+            }
+        };
+        match r {
+            Ok(r) => {
+                print_checks(&r);
+                stamp(c, w, None)?;
+                let v = save_version(c, &id, ver_of(k), "datum: updated")?;
+                close_active(c)?;
+                println!("saved part `{}` v{v} (updated)", w.name);
+                new_versions.push(w.name.clone());
+            }
+            Err(PushError(m)) if m.contains(CHECK_MARK) || m.contains("reference not updated") => {
+                let short: String = m.chars().take(400).collect();
+                println!(
+                    "part `{}` does not follow by an update ({short}) — rebuilt",
+                    w.name
+                );
+                let _ = close_by_id(c, &id);
+                rebuild.push(k);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    // 3. Changed and new parts: built — a changed one in its own document (a new version, its
+    // joint origins kept) — with the library and the parameters document open.
+    let mut failed: Vec<String> = Vec::new();
+    if !rebuild.is_empty() && !lib.is_empty() {
+        retry(c, "the library", |c| {
+            run_scripts(&mut c.mcp, &c.session, &c.lib.clone(), 1, &[]).map(|_| ())
+        })?;
+        c.lib_open = true;
+        println!("library: {} script(s)", lib.len());
+    }
+    for &k in &rebuild {
+        let w = &wanted[k];
+        let Some((name, main)) = part_files(k) else {
+            continue;
+        };
+        let order = run_order(main)?;
+        let existing = id_of(k);
+        println!(
+            "part `{name}`: {}",
+            if existing.is_some() {
+                "rebuild in its document"
+            } else {
+                "new"
+            }
+        );
+        let params = params_id.clone();
+        let built = retry(c, &format!("building `{name}`"), |c| {
+            // The part's references to the parameters document brought up to date while that
+            // is closed (a derive made later reuses the reference — an old version's values),
+            // then the parameters document opened for the build's derive.
+            if c.params_open.take().is_some() {
+                close_marked(&mut c.mcp, &c.session, "parameters")?;
+            }
+            let wiped = match &existing {
+                Some(id) => Some(wipe_part(c, id)?),
+                None => None,
+            };
+            if let Some(pid) = &params {
+                open_by_id(c, pid)?;
+                c.params_open = Some(pid.clone());
+            }
+            if let Some(id) = &existing {
+                // the part's document active again (opening the parameters one activated it)
+                open_by_id(c, id)?;
+            }
+            match &existing {
+                Some(_) => {
+                    let r = wiped.unwrap_or(Value::Null);
+                    println!("  cleared: {}", r);
+                    let first = std::fs::read_to_string(&order[0])?;
+                    if !first.contains(NEW_DOC) {
+                        return Err(PushError(format!(
+                            "`{}` does not open the part's document: re-export with this datum",
+                            order[0].display()
+                        )));
+                    }
+                    run_scripts(&mut c.mcp, &c.session, &order, 1, &[(NEW_DOC, IN_PLACE)])
+                }
+                None => run_scripts(&mut c.mcp, &c.session, &order, 1, &[]),
+            }
+        });
+        let built = match built {
+            Err(PushError(m)) if args.keep_going && m.contains(CHECK_MARK) => {
+                eprintln!("[E0926] Error: fusion-push: part `{name}`: {m}");
+                failed.push(name.clone());
+                Value::Null
+            }
+            r => r?,
+        };
+        print_checks(&built);
+        if let Some(jo) = built.pointer("/result/joint_origins") {
+            let kept = jo.get("kept").and_then(Value::as_u64).unwrap_or(0);
+            let removed: Vec<&str> = jo
+                .get("removed")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if kept > 0 || !removed.is_empty() {
+                println!(
+                    "joint origins kept (re-pointed): {kept}{}",
+                    if removed.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "; removed (no joint frame of datum's any more — an outside joint on one \
+                             needs another target): {}",
+                            removed.join(", ")
+                        )
+                    }
+                );
+            }
+        }
+        stamp(c, w, None)?;
+        match &existing {
+            Some(id) => {
+                let v = save_version(c, id, ver_of(k), "datum: rebuilt")?;
+                println!("saved part `{name}` v{v} (rebuilt)");
+            }
+            None => {
+                save_new(c, name, folder)?;
+                println!("saved part `{name}` (new)");
+            }
+        }
+        close_active(c)?;
+        new_versions.push(name.clone());
+    }
+    if c.params_open.take().is_some() || !rebuild.is_empty() {
+        close_marked(&mut c.mcp, &c.session, "parameters")?;
+    }
+    if !args.only.is_empty() {
+        close_library(&mut c.mcp, &c.session, c.lib_open)?;
+        println!("--only: the assembly is not updated");
+        return report_failed(&failed, &new_versions);
+    }
+    // 4. The assembly: updated (references, poses checked) or rebuilt in its document.
+    let k = wanted.len() - 1;
+    let w = &wanted[k];
+    let st = step_of(k).cloned();
+    let counts = w.counts.unwrap_or([0, 0, asm.len()]);
+    let checks: Vec<PathBuf> = asm[asm.len().saturating_sub(counts[2])..].to_vec();
+    let mut action = st.as_ref().map_or(Action::Create, |s| s.action);
+    let asm_id = id_of(k);
+    // A part got a new version in this run (a forced rebuild of a document edited in Fusion,
+    // its fingerprint unchanged): the assembly's references follow it.
+    if action == Action::Unchanged && !new_versions.is_empty() {
+        action = Action::Update;
+    }
+    let marks = [(FOLDER_MARK, folder)];
+    if action == Action::Update {
+        let id = asm_id.clone().unwrap_or_default();
+        println!("assembly `{}`: update", w.name);
+        let r = retry(c, "updating the assembly", |c| {
+            let u = open_assembly_updated(c, &id, &identity)?;
+            println!(
+                "  references updated: {}",
+                u.get("updated").unwrap_or(&Value::Null)
+            );
+            let last = run_scripts(&mut c.mcp, &c.session, &checks, 1, &marks)?;
+            for m in motion.iter() {
+                let r = run_scripts(&mut c.mcp, &c.session, std::slice::from_ref(m), 1, &[])?;
+                println!("  motion: {}", r.get("result").unwrap_or(&Value::Null));
+            }
+            Ok(last)
+        });
+        match r {
+            Ok(last) => println!("assembly: {}", last.get("result").unwrap_or(&Value::Null)),
+            Err(PushError(m)) if m.contains(CHECK_MARK) => {
+                let short: String = m.chars().take(400).collect();
+                println!("the assembly does not follow by an update ({short}) — rebuilt");
+                action = Action::Rebuild;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    match action {
+        Action::Unchanged => {
+            if let (Some(n), Some(id)) =
+                (st.as_ref().and_then(|s| s.rename.clone()), asm_id.clone())
+            {
+                retry(c, "renaming", |c| rename_file(c, &id, &n))?;
+                println!("renamed the assembly to `{n}` (unchanged)");
+            }
+        }
+        Action::Rebuild | Action::Create => {
+            let existing = if action == Action::Rebuild {
+                asm_id.clone()
+            } else {
+                None
+            };
+            println!(
+                "assembly `{}`: {}",
+                w.name,
+                if existing.is_some() {
+                    "rebuild in its document"
+                } else {
+                    "new"
+                }
+            );
+            let last = retry(c, "building the assembly", |c| {
+                if let Some(id) = &existing {
+                    wipe_assembly(c, id)?;
+                }
+                let subst: Vec<(&str, &str)> = if existing.is_some() {
+                    vec![(FOLDER_MARK, folder), (NEW_DOC, IN_PLACE)]
+                } else {
+                    vec![(FOLDER_MARK, folder)]
+                };
+                let last = run_scripts(&mut c.mcp, &c.session, asm, 1, &subst)?;
+                for m in motion.iter() {
+                    let r = run_scripts(&mut c.mcp, &c.session, std::slice::from_ref(m), 1, &[])?;
+                    println!("  motion: {}", r.get("result").unwrap_or(&Value::Null));
+                }
+                Ok(last)
+            })?;
+            println!("assembly: {}", last.get("result").unwrap_or(&Value::Null));
+        }
+        Action::Update => {}
+    }
+    if action != Action::Unchanged {
+        stamp(c, w, Some(&hash))?;
+        match (&asm_id, action) {
+            (Some(id), Action::Update | Action::Rebuild) => {
+                let v = save_version(c, id, ver_of(k), "datum: assembly updated")?;
+                println!("saved `{}` v{v}", w.name);
+            }
+            _ => {
+                save_new(c, &w.name, folder)?;
+                println!("saved `{}` (new)", w.name);
+            }
+        }
+        close_active(c)?;
+        new_versions.push(w.name.clone());
+    }
+    close_library(&mut c.mcp, &c.session, c.lib_open)?;
+    c.lib_open = false;
+    report_failed(&failed, &new_versions)?;
+    // The parameter checks, on the updated documents.
+    if !shared.checks.is_empty() && !new_versions.is_empty() {
+        run_checks(
+            &mut c.mcp,
+            &c.session,
+            &shared.checks,
+            &[
+                (FOLDER_MARK, folder),
+                (
+                    datum_param::targets::fusion::documents::PARAMETERS_DOC_MARK,
+                    params_doc.as_str(),
+                ),
+                (
+                    datum_param::targets::fusion::documents::ASSEMBLY_DOC_MARK,
+                    doc,
+                ),
+            ],
+            1,
+        )?;
+    }
+    Ok(())
+}
+
+/// The end of an incremental push: which documents got a new version, then `E0926` for
+/// parts saved although their check failed (`--keep-going`).
+fn report_failed(failed: &[String], versions: &[String]) -> Result<(), PushError> {
+    if versions.is_empty() {
+        println!("up to date: no document changed");
+    } else {
+        println!(
+            "new versions: {} — {}",
+            versions.len(),
+            versions
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(PushError(format!(
+            "{CHECK_MARK}{} part(s) do not match datum's geometry (saved anyway, --keep-going): {}",
+            failed.len(),
+            failed.join(", ")
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -1155,7 +2205,11 @@ mod tests {
              m.fusion.pcheck-01-02.ts\nfunction run() {}\n",
         )
         .unwrap();
-        for f in ["m.fusion.parameters.ts", "m.fusion.pcheck-01-01.ts", "m.fusion.pcheck-01-02.ts"] {
+        for f in [
+            "m.fusion.parameters.ts",
+            "m.fusion.pcheck-01-01.ts",
+            "m.fusion.pcheck-01-02.ts",
+        ] {
             std::fs::write(dir.path().join(f), "// datum export m.fusion 0123\n").unwrap();
         }
         let s = shared(&main).ok().unwrap();
@@ -1166,7 +2220,10 @@ mod tests {
         let checks: Vec<&str> = s.checks.iter().map(|(w, _)| w.as_str()).collect();
         assert_eq!(checks, ["1 c.tb=4mm set", "1 c.tb=4mm part a"]);
         std::fs::remove_file(dir.path().join("m.fusion.pcheck-01-02.ts")).unwrap();
-        assert!(shared(&main).is_err(), "a listed script that is missing is refused");
+        assert!(
+            shared(&main).is_err(),
+            "a listed script that is missing is refused"
+        );
     }
 
     #[test]
@@ -1180,7 +2237,11 @@ mod tests {
              m.fusion.stage-01.ts … m.fusion.stage-01.ts\nfunction run() {}\n",
         )
         .unwrap();
-        for f in ["m.fusion.data-01.ts", "m.fusion.data-02.ts", "m.fusion.stage-01.ts"] {
+        for f in [
+            "m.fusion.data-01.ts",
+            "m.fusion.data-02.ts",
+            "m.fusion.stage-01.ts",
+        ] {
             std::fs::write(dir.path().join(f), "// datum export m.fusion 0123\n").unwrap();
         }
         let names: Vec<String> = run_order(&main)
@@ -1202,7 +2263,10 @@ mod tests {
 
     #[test]
     fn the_foreign_name_check_reads_only_the_named_files_and_the_datum_stamps() {
-        let s = super::foreign_script("urn:f", &["3-BS-A-2001_Kopf".to_string(), "a'b".to_string()]);
+        let s = super::foreign_script(
+            "urn:f",
+            &["3-BS-A-2001_Kopf".to_string(), "a'b".to_string()],
+        );
         assert!(s.contains("findFolderById(\"urn:f\")"), "{s}");
         assert!(s.contains("[\"3-BS-A-2001_Kopf\", \"a'b\"]"), "{s}");
         assert!(s.contains("itemByName('datum', 'export')"));

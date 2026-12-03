@@ -793,10 +793,13 @@ lines (the mark, the run order) stay. The split into stages measures the MINIFIE
 closed), then the assembly; ~2 s per call, the whole Verschalung in ~15 minutes. Twice a
 call hung inside Fusion (a frozen body that builds in 2 s in a fresh session ran past 250 s
 late in a long one); a session the command started and that gets stuck (a call over 240 s, a
-lost engine) is replaced once per part — a fresh session, the library again, the part from
-its first script. The MCP transport drops long polls now and then (`io: Peer disconnected`);
-the wait is retried. `--keep-going` saves a part whose datum check fails (the assembly needs
-every document) and ends `E0926` naming it.
+lost engine) is replaced — a fresh session, the library (and the parameters document) open
+again, the step from its start (§14.5). The MCP transport drops long polls now and then (`io: Peer
+disconnected`); the wait is retried. `--keep-going` saves a part whose datum check fails (the
+assembly needs every document) and ends `E0926` naming it. Since §14 every documents push runs
+as an update of its folder (a new folder: every document new), so a push that stopped is resumed
+by running the same command with `--folder <id>` / `--into <name>`: what is saved already is
+skipped.
 
 The v3 push (2026-12-02, folder `Hochhaus-Verschalung v3`, `--motion` at `lift()` and 4.6 mm):
 59 scripts (1 library, 27 parts, 3 assembly, 2 motion), every part's check OK (the closest:
@@ -891,3 +894,160 @@ Five runs needed `--checks-only --start-at` again: the first part step after a `
 twice failed `An API Object refers to a deleted Object`, twice `openDoc` failed
 `InternalValidationError : status.isOk() && files` (cloud data), once the transport dropped
 (`io: Peer disconnected`) — each step passed when run again.
+
+## 14. Updating a pushed folder: incremental `fusion-push` (built 2026-12-03)
+
+For a larger project where only part of the machine is designed in datum and other documents in
+Fusion insert datum's parts: when the datum source changes, the SAME Fusion documents are brought
+up to date — never deleted and pushed again — so an assembly outside datum that inserts one keeps
+its reference and just shows "a newer version is available".
+
+```sh
+datum export montage.datum --target fusion --documents … -o export/
+datum fusion-push export/<design>.fusion.ts --project "<project>" --into "<folder>"   # by name
+datum fusion-push export/<design>.fusion.ts --folder <folder id>                       # by id
+datum fusion-push … --dry-run      # print the plan, change nothing
+datum fusion-push … --force        # also rebuild documents edited in Fusion (E0929 otherwise)
+```
+
+Every documents push is such an update: without `--folder` / `--into` it makes a new folder in
+`--project` and every document is new. A push that stopped (an error, a lost engine, an expired
+login) is resumed by running the same command again — what is saved and stamped already is
+`unchanged` the second time. (`--start-at` applies only to `--checks-only`.)
+
+### 14.1 Identity and fingerprints
+
+The export writes one manifest line per document into its main script's header
+(`// DATUM-DOC {json}`, `targets::fusion::sync::manifest_line`), and `fusion-push` stamps the same
+values as design attributes (group `datum`) on every document it saves:
+
+| attribute | what |
+| --- | --- |
+| `key` | the datum IDENTITY: a named part's naming site `name:<file>:<fn>:<binding>` (LANGUAGE.md §7.5 — a rename via `datum names rename` keeps it), else its first occurrence's member path `member:<path>`; `parameters`; `assembly` |
+| `fp` | the FINGERPRINT: FNV-1a 64 of the document's scripts in run order, comment lines and the export identities left out (they hash the whole model), the values every parameter is declared with masked — plus `name=value` of the parameters the part actually reads (a feature's or a joint origin's expression) |
+| `structure` | the same scripts with every number outside a string and the part's own name masked (`sync::structure_text`): equal while only VALUES moved — placement defaults, datum's measured build, joint frames at the export values |
+| `sig` | the document's SIGNATURE when datum saved it: its timeline items (name, kind, suppressed; a derive by kind only, an occurrence's name without `v<n>`), its user and model parameters' expressions, its counts — the hand-edit check |
+| `parts` | the assembly: the hash of every part's and the parameters document's `fp` it was saved with |
+
+Each joint origin `datum:<k>` also carries `datum` / `site` = its STABLE key (`<joint>#base` /
+`<joint>#placed`, `JointSite::key`): a rebuild re-points the joint origin with that key — never one
+that merely has its index now.
+
+### 14.2 What happens to each document
+
+`fusion-push` reads the folder first (every design opened invisibly, a few per call: its datum
+attributes, its signature now, whether a reference is out of date), then plans
+(`src/fusion_sync.rs`, pure and deterministic, unit-tested) and prints the plan:
+
+| the folder holds … | action | Fusion |
+| --- | --- | --- |
+| the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
+| a part, `structure` equal, `fp` not (parameter values it reads, or a rename) | `update` | its references brought to the latest PARAMETERS document, recomputed, checked (`checkPart` 1e-4 mm, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` |
+| a part, `structure` differs (its geometry changed) | `rebuild` | the SAME document rebuilt in place (§14.3): a NEW VERSION |
+| the parameters document, `fp` differs | `update` | every free parameter set to its value (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |
+| the assembly, `fp` and `parts` equal, no reference out of date | `unchanged` | untouched |
+| the assembly, `structure` equal | `update` | references to the latest versions one by one, recomputed, its CHECK and MOTION scripts run on it (every occurrence at datum's pose), saved; a check that fails → `rebuild` |
+| the assembly, `structure` differs (parts added / removed, other joints) | `rebuild` | every joint and occurrence deleted, the INSERT / JOINTS / CHECK / MOTION scripts run in it, saved: a new version |
+| no document of that identity | `new` | a new document (its name must be free, else `E0928` / `E0929`) |
+| a datum document the export no longer has | — | NEVER deleted: a `note:` names it |
+| a datum document whose signature differs from the stamped one | refused | `E0929` (nothing changed) — `--force`: rebuilt, the edit stays in its version history |
+| a document of an older export (no `key`) | `update` | adopted: matched by its stamp (`datum` / `export` = `<stem>.<comp>.fusion (component #<i> <comp>) …`, the component name the export gave before part names — `legacy` in the manifest), checked, stamped, renamed; does not follow → `rebuild` |
+
+Order: the parameters document; the updates (the parameters document CLOSED — a part reads a
+derived value only from the saved version of a closed source, §13.6); the rebuilds and new parts
+(the parameters document open for the derive); the assembly; the parameter checks of the export
+(§13.6) when anything changed. A run ends `new versions: n — <documents>` or `up to date: no
+document changed`.
+
+### 14.3 Rebuilding a part in its own document
+
+A rebuild keeps the JointOrigin ENTITIES, so every outside joint on a `datum:<k>` survives
+(measured, §14.4):
+
+1. the document opened; its references brought up to date (with the parameters document closed);
+   every joint origin detached — rolled to, its geometry set to the component origin, axes,
+   flip, angle and offsets cleared — and every other timeline item deleted (one call);
+2. every parameter deleted — in a call of its own: the derive's parameters turn into plain
+   parameters only after the call that deleted the derive, and a copy left behind takes the name
+   `<p>_Ref` the new derive needs (the derive then makes `<p>_Ref1` and the part follows a
+   constant: found by the update check, 2026-12-03); datum's data attributes removed, the
+   timeline marker to the START, the design stamped `datum` / `rebuild`;
+3. the part's scripts run with their `app.documents.add(…)` replaced by `sync::IN_PLACE` (the
+   stamp must be there, it is consumed): everything is built BEFORE the kept joint origins;
+4. `jointOrigins` (the prelude) re-points each kept joint origin found by its site key (an older
+   document's by its name): rolled to just before it, the helper sketches made there, its
+   geometry (rim, the projected component origin on a face, or the component origin), axes,
+   flip, angle and offsets set, rolled past it and checked to 1e-4 mm; a new frame gets a new
+   joint origin; a joint origin no frame uses any more is deleted and reported (`joint origins
+   kept (re-pointed): n; removed …`);
+5. the datum check (§12), stamped, saved with `MCP.Documents save` — a NEW VERSION of the same
+   file.
+
+Measured Fusion facts this rests on (cloud `Latest`, 2026-12-03): a `JointOrigin`'s `geometry`,
+`xAxisEntity`, `zAxisEntity` and `isFlipped` are settable, its angle and offsets are model
+parameters; it can only be edited with the timeline rolled to just before it
+(`timelineObject.rollTo(true)`, "Cannot be edited before rolling back" otherwise); a rolled-back
+entity cannot be read (`entityToken` throws), and an API object held across a roll goes stale
+(`InternalValidationError : entity`) — so the kept joint origins are renamed `datum-kept <i>` and
+looked up again by name after every roll, and every `JointGeometry` is made right where it is
+assigned; assigning a sketch point on a face can report `InternalValidationError : entity` although
+it took — what the joint origin then holds decides, and the frame check catches anything else;
+`checkHealth` skips rolled-back items. `doc.save()` returns `true` at once and a version can be
+lost when the document is closed soon after (two of three saves of the probe never became
+versions) — `fusion-push` saves with `MCP.Documents save`, which waits, and then checks the
+file's `latestVersionNumber`. Closing a document and opening (or adding) one in the SAME script
+call hung or crashed the engine three times — every close is a call of its own.
+`DataFile.name` is settable (a rename makes no version); `attributes.add` of an existing name
+replaces its value.
+
+### 14.4 Attach outside parts to `datum:<k>` joint origins
+
+**For users: in an assembly OUTSIDE datum that inserts datum's part documents, joint your parts to
+the part's named joint origins `datum:0`, `datum:1`, … — never to its faces or edges.** They are
+datum's documented attach points (the frames of its connectors, on the part's own geometry,
+JOINTS.md §5); `fusion-push` keeps them through every update.
+
+Measured 2026-12-03 (fixture `rig`: a plate with a pocket, a pin glued into it, a block glued on
+top; an outside assembly `Outside` in the same folder inserting the three parts, the pin joined
+REVOLUTE joint origin to joint origin — pin `datum:0` on plate `datum:0`, the pocket's rim — and
+the block joined RIGID by its raw bottom face to the plate's raw top face; after each push the
+outside assembly opened afresh, every reference brought to its latest version, recomputed):
+
+| change in datum | plate document | reference | joint on `datum:0` | joint on a raw face |
+| --- | --- | --- | --- | --- |
+| a dimension (plate 30 → 34 mm deep: a constant) | rebuilt, v1 → v2 | kept | kept, healthy | broken ("Face missing", cached position) |
+| parameter values only (`hx` 25 → 35 mm, `w` 60 → 70 mm) | updated, v4 → v5; parameters v3 → v4 | kept | kept, the pin FOLLOWED the rim to x = 35 mm | kept, the block followed the face centre (25 → 30 mm) |
+| topology (a second hole through the plate) | rebuilt, v5 → v6 (pin and block rebuilt too: new datum) | kept | kept, healthy | broken |
+| a part added (`top` on the block) | unchanged; block rebuilt (it got a joint origin), `top` new | kept | kept | — |
+| a part removed (`top` again) | unchanged; `top` reported, kept in Fusion; the block's unused joint origin deleted | kept | kept | — |
+| a rename (`datum names rename P-001_Plate P-002_Plate`) | the SAME document renamed and updated, v7 → v8 | kept (the outside assembly shows `P-002_Plate v8`) | kept | (a rename is an update: as for values) |
+
+The same probe, done by hand before the implementation (an outside joint on a joint origin, the
+part rebuilt by wiping its timeline but keeping the joint origin and re-pointing it): the joint
+followed the moved hole to its new place; a joint on a raw face lost its reference. A JOINT ORIGIN
+deleted and made again under the same name is a NEW entity — an outside joint on it would break;
+that is why the rebuild keeps the entity. A raw-face joint survives only an UPDATE (values that
+move geometry along, the timeline untouched); a rebuild makes new faces.
+
+Each push of the series also ran datum's own checks: every rebuilt or updated part's
+`checkPart` (1e-4 mm surface tolerance) and joint origins (1e-4 mm), and the datum assembly's
+pose check (every occurrence at datum's solved pose: worst 3.6e-15 mm). A hand edit (the block's
+height in Fusion 8 → 9 mm, saved) was refused with `E0929` naming only `cube`; `--force` rebuilt it
+(v8 → v9) and the next push brought the assembly's reference up to it.
+
+### 14.5 Retries and the login
+
+`fusion-push` repeats a step that failed for a transient reason — at most 3 more times, 5 / 20 /
+45 s apart: `An API Object refers to a deleted Object`, cloud data `InternalValidationError :
+status.isOk() && files` when opening a document, a dropped connection (`Peer disconnected`,
+transport errors, HTTP 5xx / 429, no reply), a lost engine (a call over 240 s, `engine exited`) —
+a session the command started is then replaced (a fresh one, the library and the parameters
+document open again). Every step is idempotent: it opens what it works on afresh (an open copy
+closed in a call of its own), a rebuild starts from the wipe; a save counts by the file's version
+(a reply lost after the version was made is no failure, a lost save is sent again), a new
+document by its name in the folder (`saveAs` whose reply was lost makes no duplicate). A datum
+check failure (`E0926`), a refusal and a lost login are never repeated. The login: an HTTP 401 runs
+`DATUM_FUSION_TOKEN_CMD` for a fresh token (waiting up to 15 minutes, 20 s steps, while it still
+prints the old one — the MCP client's token refreshes only when the client uses the server again);
+without it, or when none comes, `E0930` says what to do — then the same command again goes on
+where it stopped.

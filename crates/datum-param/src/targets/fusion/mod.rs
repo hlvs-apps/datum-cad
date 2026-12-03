@@ -13,6 +13,7 @@ pub mod minify;
 mod names;
 mod prelude;
 pub mod stages;
+pub mod sync;
 pub mod writer;
 
 pub use writer::{
