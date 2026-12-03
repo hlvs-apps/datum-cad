@@ -926,7 +926,7 @@ values as design attributes (group `datum`) on every document it saves:
 | `key` | the datum IDENTITY: a named part's naming site `name:<file>:<fn>:<binding>` (LANGUAGE.md §7.5 — a rename via `datum names rename` keeps it), else its first occurrence's member path `member:<path>`; `parameters`; `assembly` |
 | `fp` | the FINGERPRINT: FNV-1a 64 of the document's scripts in run order, comment lines and the export identities left out (they hash the whole model), the values every parameter is declared with masked — plus `name=value` of the parameters the part actually reads (a feature's or a joint origin's expression) |
 | `structure` | the same scripts with every number outside a string and the part's own name masked (`sync::structure_text`): equal while only VALUES moved — placement defaults, datum's measured build, joint frames at the export values |
-| `sig` | the document's SIGNATURE when datum saved it: its timeline items (name, kind, suppressed; a derive by kind only, an occurrence's name without `v<n>`), its user and model parameters' expressions, its counts — the hand-edit check |
+| `sig` | the document's SIGNATURE when datum saved it, `2:<hash>`: its timeline items (name, kind, suppressed; a derive and an occurrence by kind only — their names carry the referenced document's name and version, which a rename or a new version of a part changes), its user and model parameters' expressions, its counts — the hand-edit check; a signature by another recipe (`2:` is the version) is not compared |
 | `parts` | the assembly: the hash of every part's and the parameters document's `fp` it was saved with |
 
 Each joint origin `datum:<k>` also carries `datum` / `site` = its STABLE key (`<joint>#base` /
@@ -1051,3 +1051,33 @@ check failure (`E0926`), a refusal and a lost login are never repeated. The logi
 prints the old one — the MCP client's token refreshes only when the client uses the server again);
 without it, or when none comes, `E0930` says what to do — then the same command again goes on
 where it stopped.
+
+### 14.6 The Verschalung: v5 adopted, one parameter changed and back (2026-12-03)
+
+The folder `Hochhaus-Verschalung v5` (§13.6, pushed before identities and part names) was
+adopted — no fresh push: `datum export montage.datum --target fusion --documents
+--no-references --fn lib::maschine --set hub=0mm --param hub --param c.tb --param c.ty --param c.ll
+--param c.travel --motion hub=9.278670439mm --motion hub=4.6mm` (the design now with its part names,
+LANGUAGE.md §7.5), then `fusion-push … --project "datum Hochhaus-Verschalung" --into
+"Hochhaus-Verschalung v5"`. Every v5 document was recognised by its stamp and component name and
+RENAMED to its part name (`kopf` → `3-BS-A-2001_Kopf`, …; the assembly `Hochhaus-Verschalung v5`
+→ `1-BS-D-2000_Verschalung`, its parameters document → `1-BS-D-2000_Verschalung parameters`) —
+no duplicate, no new document:
+
+| push | parameters | parts updated | parts rebuilt | parts untouched | assembly | checks |
+| --- | --- | --- | --- | --- | --- | --- |
+| adoption (same values) | update (stamped, renamed) | 27 (checked, stamped, renamed) | 0 | 0 | update: 27 references, 198 occurrences at datum's poses (worst 7e-15 mm), motion `hub = 9.278670439mm` 5.3e-8 mm, `4.6mm` 3.6e-10 mm | 27 part checks OK (closest `kopf`, ΔV 0.084 mm³) |
+| `--set c.tb=3.5mm` (board thickness) | update | 7: `Bodenplatte`, `Unterjoch`, `Pfostenplatte_B`, the four boards | 8: the posts (`Pfosten_*`) | 12 | update: 15 references, 198 at datum's solve there (worst 6.8e-13 mm), both motion checks | 15 part checks OK (closest `Pfosten_Mitte_2`, ΔV 0.071 mm³) |
+| the original values back | update | the same 7 | the same 8 | 12 | update, 198 at datum's poses (7e-15 mm), both motion checks | 15 OK |
+| again, `--dry-run` | — | — | — | all 29 `unchanged` | `unchanged` | — |
+
+The 15 parts that read `c.tb` are the ones the v5 parameter check updated (§13.6); the other 12
+got no new version. The posts are REBUILT, not updated: their joint origins' in-plane offsets are
+numbers datum held at their export value (`-(-11.136247037618013 mm)` at 3 mm, `-(-10.636…)` at
+3.5 mm — a frame no parameter expression follows), so their structure differs and a parameter
+update alone would leave the joint origins behind. Every rebuilt post kept its joint origins (5–9
+each, re-pointed); the assembly's 233 joints, which sit on them, held every occurrence at datum's
+pose. Transient failures met on the way and absorbed: dropped polls (`io: Peer disconnected`,
+waited again) in every run, one expired login (refreshed by `DATUM_FUSION_TOKEN_CMD` once the MCP
+client's token was renewed).
+

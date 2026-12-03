@@ -1201,7 +1201,9 @@ points at the entry); a name not registered yet is `W0200` — the design is acc
 new name (OLD stays, `retired`, `renamed_to = NEW` — a same-number rename keeps the number, a new
 number burns the old), `datum names retire <path> NAME [--note …]` retires a part's name for good
 — a retired number is never given to another part. `datum fusion-push` never saves over a document
-datum did not make (`E0928`).
+datum did not make (`E0928`), and a part's Fusion document carries its naming site as its identity:
+after a rename the next push renames that document (a new version), never makes another
+(docs/targets/FUSION.md §14).
 
 ---
 

@@ -154,8 +154,11 @@ named `JointOrigin`s that each PART document carries on its own B-rep:
   `±z` (a contact face; `o` is the point the marker gives on it). A `rest` (planar joint)
   prefers the face, every other kind the circle. No match: the frame's numbers (below).
 - **One `JointOrigin` per distinct frame of a part** (`documents::joint_sites`, named
-  `datum:<k>`), created by the part script after its datum check, on the finished (upright)
-  bodies. The script then reads the joint origin's `transform` back and fails (`E0926`) unless
+  `datum:<k>`, stamped `datum` / `site` with the frame's stable key `<joint>#base` /
+  `<joint>#placed`), created by the part script after its datum check, on the finished (upright)
+  bodies. A part rebuilt in its existing document (`fusion-push` into a folder, FUSION.md §14)
+  keeps these joint origins and re-points them — outside assemblies attach to them (FUSION.md
+  §14.4). The script then reads the joint origin's `transform` back and fails (`E0926`) unless
   it is datum's frame to 1e-4 mm.
   - **On a rim**: Fusion's `JointGeometry.createByCurve(edge, CenterKeyPoint)`, then flipped /
     turned / offset so that its frame IS datum's (Fusion's frame of an entity: `z` = primary,

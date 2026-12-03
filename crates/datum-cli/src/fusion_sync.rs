@@ -106,9 +106,12 @@ impl Found {
         Some(("part", Some(name.to_string())))
     }
 
-    /// Edited in Fusion since datum saved it: its signature now is not the one datum stored.
+    /// Edited in Fusion since datum saved it: its signature now is not the one datum stored
+    /// (both by the same recipe, `<version>:<hash>`; one by another recipe is not compared).
     pub fn hand_edited(&self) -> bool {
-        matches!((&self.sig, &self.sig_now), (Some(a), Some(b)) if a != b)
+        let recipe = |s: &str| s.split_once(':').map(|(v, _)| v.to_string());
+        matches!((&self.sig, &self.sig_now), (Some(a), Some(b))
+            if recipe(a).is_some() && recipe(a) == recipe(b) && a != b)
     }
 }
 
@@ -406,8 +409,8 @@ mod tests {
                 key: Some(w.key.clone()),
                 fp: Some(w.fp.clone()),
                 structure: Some(w.structure.clone()),
-                sig: Some("sig".into()),
-                sig_now: Some("sig".into()),
+                sig: Some("2:sig".into()),
+                sig_now: Some("2:sig".into()),
                 parts: (w.kind == "assembly").then(|| hash.clone()),
                 export: Some("x".into()),
                 parameters: None,
@@ -513,7 +516,7 @@ mod tests {
     fn a_hand_edited_document_is_refused_unless_forced() {
         let w = base();
         let mut f = saved(&w);
-        f[2].sig_now = Some("other".into());
+        f[2].sig_now = Some("2:other".into());
         let p = plan(&w, &f, false);
         assert_eq!(p.refusals.len(), 1, "{:?}", p.refusals);
         assert!(p.refusals[0].contains("`b` was edited in Fusion"));
@@ -523,6 +526,9 @@ mod tests {
             actions(&p),
             ["unchanged", "unchanged", "rebuild", "unchanged"]
         );
+        // A signature by an earlier recipe is not compared.
+        f[2].sig = Some("0123abcd".into());
+        assert!(plan(&w, &f, false).refusals.is_empty());
     }
 
     #[test]

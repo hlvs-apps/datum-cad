@@ -1174,24 +1174,24 @@ fn retry<T>(
     }
 }
 
-/// The datum signature of a design (JavaScript): its timeline items (name, kind, suppressed;
-/// a derive feature by kind only — its name carries the source's version —, an occurrence's
-/// name without the referenced version `<doc> v<n>:<k>`), its user and model
+/// The datum signature of a design (JavaScript), `2:<hash>` (the version of this recipe: a
+/// signature of another recipe is not compared): its timeline items (name, kind, suppressed; a
+/// derive feature and an occurrence by kind only — their names carry the referenced document's
+/// name and version), its user and model
 /// parameters' expressions and its counts. Equal to the one datum stamped when it saved the
 /// document = nobody edited it in Fusion since.
 const SIG_JS: &str = "function datumSig(d: any): string { const s: string[] = []; const tl = \
      d.timeline; for (let i = 0; i < tl.count; i++) { const t = tl.item(i); const e: any = t.entity; \
-     const ty = e ? e.objectType : ''; s.push((ty.indexOf('DeriveFeature') >= 0 ? '' : \
-     t.name.replace(/ v[0-9]+(?=:[0-9]+$)/, '')) + '|' \
-     + ty + '|' + (t.isSuppressed ? 1 : 0)); } const ups = d.userParameters; for (let i = 0; i < \
+     const ty = e ? e.objectType : ''; s.push((ty.indexOf('DeriveFeature') >= 0 || \
+     ty.indexOf('Occurrence') >= 0 ? '' : t.name) + '|' + ty + '|' + (t.isSuppressed ? 1 : 0)); } const ups = d.userParameters; for (let i = 0; i < \
      ups.count; i++) { const p = ups.item(i); s.push('u ' + p.name + '=' + p.expression); } const mps = \
      d.rootComponent.modelParameters; for (let i = 0; i < mps.count; i++) { const p = mps.item(i); \
      s.push('m ' + p.name + '=' + p.expression); } const r = d.rootComponent; s.push('o' + \
      r.occurrences.count + ' j' + r.joints.count + ' b' + r.bRepBodies.count + ' jo' + \
      r.jointOrigins.count); const t = s.join('\\n'); let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i \
      = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0; h2 \
-     = Math.imul(h2 ^ c, 0x5bd1e995) >>> 0; } return ('0000000' + h1.toString(16)).slice(-8) + \
-     ('0000000' + h2.toString(16)).slice(-8); }";
+     = Math.imul(h2 ^ c, 0x5bd1e995) >>> 0; } return SIG_V + ('0000000' + h1.toString(16)).slice(-8) + \
+     ('0000000' + h2.toString(16)).slice(-8); } const SIG_V = '2:';";
 
 /// Close every open copy of document `id` (JavaScript statement).
 fn close_copies_js(id: &str) -> String {
