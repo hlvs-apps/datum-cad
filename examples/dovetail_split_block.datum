@@ -1,0 +1,52 @@
+// dovetail_split_block.datum — a part too big for the printer, split in two and joined
+// rigidly again: TWO DOVETAILS and ONE screw.
+//
+// The SOCKET half (ground) and the TAIL half meet on the seam plane x = 0. One
+// `dovetail_joint` is built once and placed twice along the seam (y = ±15 mm): its tail
+// fused into the tail half, its socket cut from the socket half. The tails slide in from
+// above (−Z) onto the socket's 45° stop ledge; an ISO 4762 M3 cap screw across the seam
+// (through the socket half into a pilot hole of the tail half) holds the one direction a
+// dovetail leaves free — the slide back out (+Z).
+//
+// `datum check` proves each dovetail analytically (it cannot be pulled apart, a sliding
+// fit from the process' tolerances, the tail carries 80 N with the safety factor, both
+// halves print +Z up); `datum assembly` measures the same on the built halves, finds the
+// halves fully constrained (zero DOF) and the order "slide the tails in, then screw".
+//
+//   datum check    examples/dovetail_split_block.datum
+//   datum assembly examples/dovetail_split_block.datum
+
+struct Hole { d: Length }
+
+// A hole MARKER on the seam (its frame on the contact plane, +Z across the seam toward
+// the socket half). Only its frame matters; it is never built into a part.
+fn seam_marker(z: Length) -> Solid {
+    return move(rotate(cylinder(2.0mm, 1.0mm, datum_z()), 0, 1, 0, 90deg), 0mm, 0mm, z);
+}
+
+fn main() {
+    process fdm;
+    let d = dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N);
+    let t1 = move(d.tail, 0mm, -15mm, 0mm);
+    let t2 = move(d.tail, 0mm, 15mm, 0mm);
+    let s1 = move(d.socket, 0mm, -15mm, 0mm);
+    let s2 = move(d.socket, 0mm, 15mm, 0mm);
+
+    // The tail half: x −30..0, with an M3 pilot hole across the seam.
+    let pilot = move(rotate(cylinder(2.5mm, 9mm, datum_z()), 0, 1, 0, 90deg), -8mm, 0mm, 5mm);
+    let tail_half = fuse(cut(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm), pilot), t1, t2);
+    tail_half.material = pla;
+
+    // The socket half: x 0..14, the M3 clearance hole through it, both sockets cut LAST.
+    let clear = move(rotate(cylinder(3.4mm, 16mm, datum_z()), 0, 1, 0, 90deg), -1mm, 0mm, 5mm);
+    let socket_half = cut(cut(cut(move(box(14mm, 60mm, 10mm), 0mm, -30mm, 0mm), clear), s1), s2);
+    socket_half.material = pla;
+
+    provide(tail_half.screw_hole, Hole { d: 3mm }, seam_marker(5mm));
+    provide(socket_half.screw_hole, Hole { d: 3mm }, seam_marker(5mm));
+
+    joint(s1, t1);
+    joint(s2, t2);
+    bolt(tail_half.screw_hole, socket_half.screw_hole, cap_screw(M3, 20));
+    emit assembly(socket_half, tail_half);
+}

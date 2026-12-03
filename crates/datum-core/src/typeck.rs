@@ -1555,6 +1555,25 @@ impl Checker {
                     }
                 }
             }
+            // A dovetail's two features and its sizes.
+            Type::Dovetail => match field_name {
+                "tail" | "socket" => Type::Solid,
+                "neck" | "tip" | "depth" | "height" | "fit" | "ledge" | "root_radius"
+                | "root_width" => Type::length(),
+                "angle" => Type::angle(),
+                _ => {
+                    self.error_code(
+                        format!(
+                            "a dovetail has no field `{field_name}` (its features are `tail` and \
+                             `socket`; its sizes `neck`, `tip`, `depth`, `height`, `angle`, \
+                             `fit`, `ledge`, `root_radius`, `root_width`)"
+                        ),
+                        span,
+                        "E0793",
+                    );
+                    Type::Error
+                }
+            },
             // A retained joint's features and attachment dimensions (W5).
             Type::Joint => match field_name {
                 "ball" | "socket" | "pin" | "barrel" | "peg" | "lock" | "tongue" | "seat"
@@ -1829,6 +1848,11 @@ impl Checker {
         // Standard-part builders take a norm DESIGNATION as bare tokens.
         if is_standard_builder(&name) {
             return self.check_standard_builder(&name, args, span, scope);
+        }
+
+        // `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` -> Dovetail.
+        if name == "dovetail_joint" {
+            return self.check_dovetail_builder(args, span, scope);
         }
 
         // Retained-joint builders take a bare STYLE ident (`keyed` / `snap` / …).
@@ -2767,6 +2791,49 @@ impl Checker {
     /// is a BARE ident (`keyed` / `snap` / `snap_repeated`, `E0721`); every other
     /// argument is an ordinary typed expression. Range checks are the evaluator's
     /// (`E0720` / `E0722`). Positional only.
+    fn check_dovetail_builder(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let usage = "dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])";
+        if args.iter().any(|a| a.is_named()) {
+            self.error_code(
+                format!("`dovetail_joint` takes positional arguments only: {usage}"),
+                span,
+                "E0793",
+            );
+        }
+        if !(3..=6).contains(&args.len()) {
+            self.error_code(
+                format!("`dovetail_joint` takes 3 to 6 arguments: {usage}"),
+                span,
+                "E0793",
+            );
+        }
+        let want = [
+            Type::length(),
+            Type::length(),
+            Type::length(),
+            Type::angle(),
+            Type::Scalar(crate::units::Dimension::Force),
+            Type::length(),
+        ];
+        for (i, a) in args.iter().enumerate() {
+            let t = self.infer_expr(&a.value, scope);
+            let Some(w) = want.get(i) else { continue };
+            if !t.assignable_to(w) {
+                self.error_code(
+                    format!(
+                        "argument {} of `dovetail_joint` must be a `{}`, found `{}` ({usage})",
+                        i + 1,
+                        w.display(),
+                        t.display()
+                    ),
+                    a.value.span(),
+                    "E0793",
+                );
+            }
+        }
+        Type::Dovetail
+    }
+
     fn check_joint_builder(
         &mut self,
         name: &str,
@@ -3382,7 +3449,15 @@ impl Scope {
 pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
-        "screw" | "turning" | "pivot" | "slide" | "rail" | "rest" | "attach" | "reference"
+        "screw"
+            | "turning"
+            | "pivot"
+            | "slide"
+            | "rail"
+            | "rest"
+            | "attach"
+            | "reference"
+            | "dovetail_joint"
     )
 }
 

@@ -811,6 +811,8 @@ enum Value {
     Material(&'static crate::material::Material),
     /// A retained-joint spec (W5), by index into [`Design::joints`].
     Joint(usize),
+    /// A dovetail spec, by index into [`Design::dovetails`].
+    Dovetail(usize),
     /// A norm-referenced, PURCHASED standard part, by index into
     /// [`Design::standard_parts`].
     StandardPart(usize),
@@ -870,6 +872,7 @@ impl Value {
             Value::ProcessSettings { .. } => "process settings",
             Value::Material(_) => "material",
             Value::Joint(_) => "joint",
+            Value::Dovetail(_) => "dovetail",
             Value::StandardPart(_) => "standard part",
             Value::FemFixture { .. } => "fixture",
             Value::FemForce { .. } => "force load",
@@ -3537,6 +3540,9 @@ impl<'a> Evaluator<'a> {
         if let Value::Joint(k) = &base_v {
             return self.eval_joint_field(*k, field, span);
         }
+        if let Value::Dovetail(k) = &base_v {
+            return self.eval_dovetail_field(*k, field, span);
+        }
         // W7 B6: a struct value's field. The base was copied (and charged) when it was
         // read; the field is moved out of that copy.
         if let Value::Signature(sig, mut fields) = base_v {
@@ -4077,6 +4083,7 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             "tongue_joint" => (Some(self.eval_tongue_builder(args, span, scope)), untracked),
+            "dovetail_joint" => (Some(self.eval_dovetail_builder(args, span, scope)), untracked),
             "panel_mount" => (
                 Some(self.eval_frame_connector(
                     "panel_mount",
@@ -7909,6 +7916,239 @@ impl<'a> Evaluator<'a> {
 
     /// `j.<field>` on a joint: the two features (`ball`/`socket`, `pin`/`barrel`) and
     /// the attachment dimensions. A feature of the other kind is `E0724`.
+    /// `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` (see
+    /// [`crate::dovetail`]): validate (`E0793`), derive the geometry from the design-level
+    /// FDM settings, build the tail and the socket cutter and record the
+    /// [`crate::dovetail::DovetailSpec`]. Returns a `Value::Dovetail`.
+    fn eval_dovetail_builder(
+        &mut self,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::units::Dimension;
+        let name = "dovetail_joint";
+        let exprs = self.positional_exprs(name, args)?;
+        if !(3..=6).contains(&exprs.len()) {
+            self.fatal(
+                format!(
+                    "`{name}` takes 3 to 6 arguments (neck, depth, height [, angle [, hold [, \
+                     fit]]]), found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0793",
+            );
+            return Err(Abort);
+        }
+        self.spend_n(64, span)?;
+        let what = [
+            ("the neck width", Dimension::Length),
+            ("the depth", Dimension::Length),
+            ("the height", Dimension::Length),
+            ("the flank angle", Dimension::Angle),
+            ("the pull-apart force `hold`", Dimension::Force),
+            ("the per-side fit", Dimension::Length),
+        ];
+        let mut vals: Vec<f64> = Vec::new();
+        for (i, e) in exprs.iter().enumerate() {
+            let (label, dim) = what[i];
+            match self.eval_expr(e, scope)? {
+                Value::Number(q, _) if q.dim == dim => vals.push(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` ({label}) must be {}, found {}",
+                            i + 1,
+                            match dim {
+                                Dimension::Angle => "an angle (`14deg`)",
+                                Dimension::Force => "a force (`80N`)",
+                                _ => "a length",
+                            },
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0793",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let request = crate::dovetail::DovetailRequest {
+            neck: vals[0],
+            depth: vals[1],
+            height: vals[2],
+            angle: vals.get(3).copied(),
+            hold: vals.get(4).copied(),
+            fit: vals.get(5).copied(),
+        };
+        let sizing = crate::dovetail::sizing_settings(&self.design);
+        let dims = match crate::dovetail::size(&request, &sizing) {
+            Ok(d) => d,
+            Err(msg) => {
+                self.fatal(msg, span, "E0793");
+                return Err(Abort);
+            }
+        };
+        let (tail, socket) = crate::dovetail::build(&mut self.design, &dims, span);
+        let k = self.design.dovetails.len();
+        self.design.dovetails.push(crate::dovetail::DovetailSpec {
+            dims,
+            hold: request.hold.unwrap_or(crate::dovetail::DEFAULT_HOLD_N),
+            hold_set: request.hold.is_some(),
+            fit_set: request.fit.is_some(),
+            tail,
+            socket,
+            span,
+        });
+        Ok(Value::Dovetail(k))
+    }
+
+    /// `d.<field>` on a dovetail: its two features and its sizes.
+    fn eval_dovetail_field(&mut self, k: usize, field: &str, span: Span) -> EvalOut<Value> {
+        let Some(spec) = self.design.dovetails.get(k) else {
+            self.fatal("internal: a dovetail value without its spec", span, "E0793");
+            return Err(Abort);
+        };
+        let d = spec.dims;
+        let mm = |v: f64| Value::opaque(Quantity::mm(v));
+        let v = match field {
+            "tail" => Value::Shape(spec.tail),
+            "socket" => Value::Shape(spec.socket),
+            "neck" => mm(d.neck),
+            "tip" => mm(2.0 * d.tip_half()),
+            "depth" => mm(d.depth),
+            "height" => mm(d.height),
+            "fit" => mm(d.fit),
+            "ledge" => mm(d.ledge),
+            "root_radius" => mm(d.root_r),
+            "root_width" => mm(2.0 * d.root_half()),
+            "angle" => Value::opaque(Quantity::rad(d.angle)),
+            _ => {
+                self.fatal(
+                    format!(
+                        "a dovetail has no field `{field}`: its features are `tail` (fuse it into \
+                         the tail half) and `socket` (cut it from the other half); its sizes \
+                         `neck`, `tip`, `depth`, `height`, `angle`, `fit`, `ledge`, \
+                         `root_radius`, `root_width`"
+                    ),
+                    span,
+                    "E0793",
+                );
+                return Err(Abort);
+            }
+        };
+        Ok(v)
+    }
+
+    /// `joint(socket, tail)` over one `dovetail_joint`'s two placed features: a located
+    /// interface on each (its frame the placed builder frame) and a
+    /// [`ConnectorKind::Dovetail`] (socket first). `E0794` for anything else.
+    fn eval_dovetail_connector(&mut self, ops: &[(ShapeId, Span)], span: Span) -> EvalOut<Value> {
+        if ops.len() != 2 {
+            self.fatal(
+                format!(
+                    "a dovetail is joined with 2 operands — `joint(socket, tail)`, the placed \
+                     `d.socket` and `d.tail` — found {}",
+                    ops.len()
+                ),
+                span,
+                "E0794",
+            );
+            return Err(Abort);
+        }
+        let mut traced = Vec::new();
+        for &(shape, sp) in ops {
+            match crate::dovetail::trace_feature(&self.design, shape) {
+                Some((k, is_tail)) => traced.push((shape, k, is_tail, sp)),
+                None => {
+                    self.fatal(
+                        "both `joint` operands of a dovetail are its features: the placed \
+                         `d.socket` and `d.tail` (placed with `move` / `rotate` only — pass the \
+                         placed feature, not the part it is fused into / cut from)",
+                        sp,
+                        "E0794",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let (a, b) = (traced[0], traced[1]);
+        if a.1 != b.1 {
+            self.fatal(
+                "the two operands come from different `dovetail_joint`s; join the tail and the \
+                 socket of ONE dovetail",
+                span,
+                "E0794",
+            );
+            return Err(Abort);
+        }
+        if a.2 == b.2 {
+            self.fatal(
+                format!(
+                    "a dovetail joins one socket and one tail; both operands are {}",
+                    if a.2 { "tails" } else { "sockets" }
+                ),
+                span,
+                "E0794",
+            );
+            return Err(Abort);
+        }
+        let (sock, tail) = if a.2 { (b, a) } else { (a, b) };
+        let k = sock.1;
+        let n = self.design.connectors.len();
+        let mut ifaces = [0usize; 2];
+        for (slot, (shape, _, is_tail, sp)) in [(0usize, sock), (1, tail)] {
+            let base = if is_tail {
+                self.design.dovetails[k].tail
+            } else {
+                self.design.dovetails[k].socket
+            };
+            let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
+                Ok(tf) => tf.to_frame(),
+                Err(why) => {
+                    self.fatal(format!("cannot derive this feature's frame: {why}"), sp, "E0794");
+                    return Err(Abort);
+                }
+            };
+            if self
+                .design
+                .interfaces
+                .iter()
+                .any(|i| i.face.shape == shape && i.locator == Some(shape))
+            {
+                self.fatal(
+                    "this placed dovetail feature is already joined; place a fresh `d.tail` / \
+                     `d.socket` for each tail",
+                    sp,
+                    "E0794",
+                );
+                return Err(Abort);
+            }
+            self.design.interfaces.push(Interface {
+                face: FaceRef {
+                    shape,
+                    name: format!("dovetail{n}_{}", if is_tail { "tail" } else { "socket" }),
+                },
+                signature: Signature::Generic {
+                    struct_name: "Dovetail".into(),
+                    fields: BTreeMap::new(),
+                },
+                span,
+                frame: Some(frame),
+                locator: Some(shape),
+            });
+            ifaces[slot] = self.design.interfaces.len() - 1;
+        }
+        self.design.add_connector(Connector::new(
+            ConnectorKind::Dovetail { dovetail: k },
+            ifaces[0],
+            ifaces[1],
+            span,
+        ));
+        Ok(Value::Unit)
+    }
+
     fn eval_joint_field(&mut self, k: usize, field: &str, span: Span) -> EvalOut<Value> {
         let Some(spec) = self.design.joints.get(k) else {
             self.fatal("internal: a joint value without its spec", span, "E0724");
@@ -7994,7 +8234,7 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let mut traced = Vec::new();
+        let mut ops: Vec<(ShapeId, Span)> = Vec::new();
         for e in &exprs {
             let v = self.eval_expr(e, scope)?;
             let shape = match v {
@@ -8016,15 +8256,26 @@ impl<'a> Evaluator<'a> {
                     return Err(Abort);
                 }
             };
+            ops.push((shape, e.span()));
+        }
+        // A dovetail's features: `joint(socket, tail)`.
+        if ops
+            .iter()
+            .any(|&(s, _)| crate::dovetail::trace_feature(&self.design, s).is_some())
+        {
+            return self.eval_dovetail_connector(&ops, span);
+        }
+        let mut traced = Vec::new();
+        for &(shape, op_span) in &ops {
             match crate::joint::trace_feature(&self.design, shape) {
-                Some((k, side)) => traced.push((shape, k, side, e.span())),
+                Some((k, side)) => traced.push((shape, k, side, op_span)),
                 None => {
                     self.fatal(
                         "`joint` operands must be the features of a `ball_joint` / \
                          `hinge_joint` (`j.socket`, `j.ball`, `j.barrel`, `j.pin`), placed with \
                          `move` / `rotate` only — pass the placed feature, not the part it is \
                          fused into",
-                        e.span(),
+                        op_span,
                         "E0723",
                     );
                     return Err(Abort);

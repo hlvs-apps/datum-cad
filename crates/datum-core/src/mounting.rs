@@ -149,10 +149,44 @@ pub fn instructions(
         let mut parts: Vec<String> = Vec::new();
         // The primary action: the strongest connector to a placed part.
         now.sort_by_key(|&(c, o)| (rank(design, c), c, o));
+        let is_dovetail = |c: usize| {
+            design
+                .connectors
+                .get(c)
+                .is_some_and(|k| matches!(k.kind, ConnectorKind::Dovetail { .. }))
+        };
+        // A part slid into dovetail sockets: one sentence for all its tails into one part, then
+        // the screws / bolts that hold the slide.
+        let dovetail_onto = now.first().filter(|&&(c, _)| is_dovetail(c)).map(|&(_, o)| o);
         for (i, &(c, o)) in now.iter().enumerate() {
             if i == 0 {
                 let text = action(design, graph, c, m, o, &name);
                 parts.push(format!("{text}{moving}."));
+            } else if dovetail_onto == Some(o) && is_dovetail(c) {
+                continue;
+            } else if dovetail_onto.is_some()
+                && design.connectors.get(c).is_some_and(|k| {
+                    matches!(
+                        k.kind,
+                        ConnectorKind::Bolted { .. }
+                            | ConnectorKind::BoltedWithWasher { .. }
+                            | ConnectorKind::Screw { .. }
+                    )
+                })
+            {
+                let fix = if matches!(
+                    design.connectors.get(c).map(|k| k.kind),
+                    Some(ConnectorKind::Screw { .. })
+                ) {
+                    "screw"
+                } else {
+                    "bolt"
+                };
+                parts.push(format!(
+                    "Then {fix} `{}` to `{}`: that holds the tail in its socket.",
+                    name(m),
+                    name(o)
+                ));
             } else {
                 parts.push(format!("{}.", also(design, graph, c, m, o, &name)));
             }
@@ -255,7 +289,9 @@ fn offset_words(u: [f64; 3]) -> String {
 fn rank(design: &Design, c: usize) -> u8 {
     match design.connectors.get(c).map(|c| c.kind) {
         Some(ConnectorKind::Screw { .. }) => 0,
-        Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }) => 1,
+        Some(
+            ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } | ConnectorKind::Dovetail { .. },
+        ) => 1,
         Some(ConnectorKind::Pivot { .. }) => 2,
         Some(ConnectorKind::Rest { .. }) => 3,
         _ => 4,
@@ -377,6 +413,37 @@ fn action(
         }
         ConnectorKind::Glued => format!("Bond `{who}` to `{onto}` with adhesive"),
         ConnectorKind::Nested => format!("Seat `{who}` in its pocket in `{onto}`"),
+        ConnectorKind::Dovetail { .. } => {
+            let tails = graph
+                .edges
+                .iter()
+                .filter(|e| (e.a == m && e.b == o) || (e.a == o && e.b == m))
+                .filter(|e| {
+                    design
+                        .connectors
+                        .get(e.connector)
+                        .is_some_and(|k| matches!(k.kind, ConnectorKind::Dovetail { .. }))
+                })
+                .count();
+            match (tails, m_is_second) {
+                (1, true) => format!(
+                    "Slide the dovetail tail of `{who}` into its socket in `{onto}` until it \
+                     sits on the stop ledge"
+                ),
+                (n, true) => format!(
+                    "Slide the {n} dovetail tails of `{who}` into their sockets in `{onto}` until \
+                     they sit on the stop ledges"
+                ),
+                (1, false) => format!(
+                    "Slide the dovetail socket of `{who}` over the tail of `{onto}` until the \
+                     tail sits on the stop ledge"
+                ),
+                (n, false) => format!(
+                    "Slide the {n} dovetail sockets of `{who}` over the tails of `{onto}` until \
+                     the tails sit on the stop ledges"
+                ),
+            }
+        }
         ConnectorKind::PanelMount => {
             format!("Mount `{who}` through `{onto}` and tighten its panel nut from behind")
         }

@@ -1891,7 +1891,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener[, washer])` | 3–4 | `Face`, `Face`, `StandardPart`[, `StandardPart`] | joins two provided interfaces. With four arguments, use a cap screw and matching plain washer. |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
-| `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands) |
+| `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third — or a `dovetail_joint`'s `socket` and `tail`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands); a DOVETAIL: a split part's tail slid into its socket onto a 45° stop (§9.3, `E0794`) |
 | `ride(track, path, links, phase [, tensioner])` | 4–5 | `Solid`, `Path` (a `closed_point_path`), `[Solid]`, `Length`, optional `Tensioner` | a CLOSED CHAIN of `links` riding the track path, its loop closed by the tensioner (§9.4) — the links' poses are SOLVED, never stated |
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
@@ -2399,6 +2399,89 @@ orientation):
 | free | rigid within its fit play (the slot and the grooves; the axial play to the ceilings); the hooks clear the hole's sides and each other over it | `E0733` |
 | lock | locked by its own geometry; the hooks click in with room under the ceilings, which stop an upward push before the hole's edge reaches the hooks' lead-ins; printable (seat `+z` up, tongue flat — else INDETERMINATE `W0721`) | `E0744` |
 | kernel | the features intact, nothing in the passage / the arms' flex room / above the mounting face (`E0739`), both attached, extraction blocked, the bodies free over the fit play; the order: the receiving part, then the tongue's | `E0736`–`E0741` / `E0734` / `E0737` |
+
+#### Dovetails — `dovetail_joint` (a split part joined again)
+
+A part too big for the printer is split in two and joined again RIGIDLY: TAILS on one half
+slide into SOCKETS of the other, onto a printable 45° stop, and a screw / bolt between the
+halves holds the one direction a dovetail leaves free. Several tails along one seam are the
+same builder placed several times.
+
+| Builder | Signature | Returns |
+|---|---|---|
+| `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | `(Length, Length, Length[, Angle[, Force[, Length]]])` | `Dovetail` |
+
+- `neck` — the tail's width at the seam; `depth` — how far it reaches across the seam;
+  `height` — the plate's thickness at the seam (the tail is that tall); `angle` — each flank's
+  angle from the seam normal, `[5°, 30°]`, default **14° ≈ 1:4** (an FDM tail 8–12 mm deep
+  undercuts by 2–3 mm per side, far beyond the printed tolerances, while the wedge force on the
+  flanks stays `hold / (2 sin 14°) ≈ 2.1 × hold`; the woodworker's 1:6–1:8 needs fits a printer
+  does not hold); `hold` — the pull-apart force ONE tail must carry (default `50N`, NOT derived
+  from any load: `W0787` says so); `fit` — the per-side sliding fit, default the design-level
+  size tolerance + 0.05 mm (`max(xy_tolerance, z_tolerance)`; 0.25 mm with the defaults). Bad
+  arguments, a plate lower than 3 × its stop ledge or a tail too short for a straight flank:
+  `E0793`. Positional only.
+- **The builder frame** (`d.tail` / `d.socket` are modelled in it; place both with the SAME
+  `move` / `rotate`): origin on the SEAM at the plate's BOTTOM, `+x` across the seam into the
+  socket half (the tail sticks out along `+x`), `y` along the seam, `+z` up through the plate.
+  The tail goes in along `−z` and comes out along `+z`. Put the two halves' seam faces on
+  `x = 0` and the plate's bottom on `z = 0`.
+- **`d.tail`** — fuse it into the tail half: the trapezoid (root fillets at the neck, reaching
+  1 mm back into the half), its bottom edge along both flanks and the tip chamfered 45° by the
+  ledge size (`d.ledge` = tolerance + 2 line widths, ≥ 1 mm).
+- **`d.socket`** — cut it from the other half, LAST: the tail grown by the fit (exact on the
+  fillets, mitred at the tip), through the plate, minus a 45° LEDGE along both flanks and the end
+  at the bottom — the STOP the chamfer lands on. Both 45° faces print without support with the
+  halves `+z` up (or down).
+- **Fields** (`E0793` otherwise): `tail`, `socket` (`Solid`); `neck`, `tip`, `depth`, `height`,
+  `fit`, `ledge`, `root_radius`, `root_width` (`Length`); `angle`.
+- **Joining**: `joint(socket, tail)` with the PLACED features (either order; `E0794` for two
+  tails, features of different dovetails, or a socket / tail that is not in two different
+  members of one emitted assembly). It records a located `dovetail` connector: the frames
+  coincide, the tail SEATED on the ledge.
+- **DOF**: a dovetail holds the pull apart across the seam (`x`), the slide along it (`y`), both
+  tilts and the spin, and the push further in — everything but the slide back OUT along `+z`.
+  A screw or bolt between the halves (`bolt(…)` / `screw(…)`, any axis) removes that one, so
+  the DOF check finds zero; without one the tail half is pending a lift-out proof like a nest's
+  (`E0366` "not held in its dovetail" when nothing else holds it). The insertion search slides
+  the tail half in along `−z`; the mounting instructions read "Slide the 2 dovetail tails of
+  `a` into their sockets in `b` until they sit on the stop ledges, moving down (−Z). Then bolt
+  `a` to `b`".
+
+```datum
+// examples/dovetail_split_block.datum (excerpt): two tails + one M3 screw across the seam.
+let d = dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N);
+let t1 = move(d.tail, 0mm, -15mm, 0mm);
+let s1 = move(d.socket, 0mm, -15mm, 0mm);
+let t2 = move(d.tail, 0mm, 15mm, 0mm);
+let s2 = move(d.socket, 0mm, 15mm, 0mm);
+let tail_half = fuse(cut(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm), pilot), t1, t2);
+let socket_half = cut(cut(cut(move(box(14mm, 60mm, 10mm), 0mm, -30mm, 0mm), clear), s1), s2);
+joint(s1, t1);
+joint(s2, t2);
+bolt(tail_half.screw_hole, socket_half.screw_hole, cap_screw(M3, 20));
+emit assembly(socket_half, tail_half);
+```
+
+**Dovetail proofs** (worst case, each half's resolved tolerance `tm` / `tr`, material and
+`print_up`; analytic in `datum check`, measured on the built halves in `datum assembly`):
+
+| proof | what is shown | code |
+|---|---|---|
+| retained | the tip (−`tm`) overlaps the socket's narrowest section (where the root relief ends, +`tr`, + the fit) by the retention margin (2 line widths) per side — it cannot be pulled out across the seam; MEASURED: the tail pulled apart past its worst-case play meets the socket half | `E0795` |
+| fit | tightest gap `fit − (tm + tr)/2 ≥ 0.05 mm` (not jammed); the fit at most the process' `running_clearance` (its own sliding fit — not loose beyond it); the chamfer overlaps the ledge by a line width (it cannot drop past its stop); reports the play before the screws (apart / along the seam / twist, one tail alone); MEASURED: seated it clears, lifted off the ledge it slides 0.8 × fit sideways freely, pushed half a ledge further it meets the ledge | `E0796` |
+| strength | the pull-apart `hold` at `1.25 ×`, 70 % of the tabulated strength (the joints' rule): the neck in tension with the root fillet's `K_t` (in the layer plane when the pull is, else across layers), the ears in interlayer shear, the flanks' bearing under the wedge force | `E0797` |
+| printable | in each half's `print_up` no face of the tail / socket overhangs beyond the process' `max_overhang` (45° FDM: the chamfer and the ledge are exactly at it); a flat face looking down only on the bed — MEASURED: at the part's lowest point along `print_up` | `E0798` |
+| intact | MEASURED: the tail is material of its half; nothing of the socket half is left in the socket | `E0799` |
+
+The fixture's numbers (PLA, defaults): undercut 1.48 mm ≥ 0.9 mm; gap 0.05–0.45 mm; play
+before the screw 1.86 mm apart, ±0.46 mm along the seam, ±6.4° twist per tail; capacity 1224 N
+(the flanks' bearing; neck 1495 N with `K_t` 2.12) ≥ 1.25 × 80 N; measured: pulled 4.4 mm apart
+the tail overlaps the socket half by 70.9 mm³, pushed 0.55 mm further it meets the ledge.
+`datum assembly` prints a table of every dovetail; a measured FAIL is exit 1, an unmeasured
+proof (no kernel) `W0789` and exit 3. A dovetail built but never joined is `W0788`. The
+measured proofs run in `datum assembly` only (like a nest's retention), not in the pre-write
+gate of `build -o` / `export`.
 
 ---
 
@@ -3122,6 +3205,14 @@ direction `(ax, ay, az)` is zero (no rotation axis).
 material, `E0727`–`E0729` not assembleable, `E0730`–`E0732` not retained / too weak, `E0733` not
 free); the kernel proofs before any write (`E0734` collision in range, `E0735` the real geometry
 lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeterminate.
+
+**Dovetails (`E0793`–`E0799`, `W0787`–`W0789`, §9.3)** — `E0793` a bad `dovetail_joint` argument
+or field, `E0794` bad `joint(socket, tail)` operands / a dovetail that joins nothing; the proofs
+(analytic at check, measured in `datum assembly`): `E0795` the tail can be pulled out across the
+seam, `E0796` the fit jams / is too loose / cannot stop on its ledge, `E0797` the tail is too
+weak for its `hold`, `E0798` a half does not print in its `print_up`, `E0799` the built halves
+do not carry the features (tail not fused whole, material left in the socket). `W0787` proven
+on the default hold, `W0788` never joined, `W0789` a measured proof not decided.
 
 **Rides (`E0750`–`E0767`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
 typeck); at check: `E0751` a ride's members (track, links, idler) are not usable, `E0752`

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/dovetail__e0794_two_tails.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1709 bytes, sha256 2c1ad1b034ca68cf1471b39919fa95bac8361f19ebae3eb732e7c7efb9eb7c86
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0794] Error: a dovetail joins one socket and one tail; both operands are tails
+    ╭─[ crates/datum-cli/tests/golden/negative/dovetail__e0794_two_tails.datum:11:5 ]
+    │
+ 11 │     joint(t, move(d.tail, 0mm, 1mm, 0mm));
+    │     ──────────────────┬──────────────────  
+    │                       ╰──────────────────── a dovetail joins one socket and one tail; both operands are tails
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/dovetail__e0794_two_tails.datum` rejected with 1 error
+----- end -----

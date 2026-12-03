@@ -894,7 +894,9 @@ pub(crate) fn relative_transform(
         | ConnectorKind::Slide { .. }
         | ConnectorKind::Rail { .. }
         | ConnectorKind::Rest { .. }
-        | ConnectorKind::Attach => Transform::IDENTITY,
+        | ConnectorKind::Attach
+        // A dovetail's two features are always located (eval builds both frames).
+        | ConnectorKind::Dovetail { .. } => Transform::IDENTITY,
     }
     .also_finite()
 }
@@ -2134,7 +2136,9 @@ fn holding_edges<'g>(
         design
             .connectors
             .get(e.connector)
-            .is_some_and(|c| c.kind == ConnectorKind::Nested)
+            .is_some_and(|c| {
+                matches!(c.kind, ConnectorKind::Nested | ConnectorKind::Dovetail { .. })
+            })
     };
     let reach = reach_avoiding(graph, member);
     let partner_of = |e: &AssemblyEdge| if e.a == member { e.b } else { e.a };
@@ -2341,6 +2345,26 @@ fn located_dof_held(
                 row_r(w, 2),
             ));
         }
+        // A dovetail holds everything but the slide back OUT along its +Z (the tail half,
+        // its second operand, leaves along +Z): a lift-out claim, like a nest's.
+        if matches!(conn.kind, ConnectorKind::Dovetail { .. }) {
+            let z = w.z_axis();
+            let lift = if *member_is_b {
+                z
+            } else {
+                [-z[0], -z[1], -z[2]]
+            };
+            claims.push((
+                RetentionClaim {
+                    connector: *ci,
+                    kind: ClaimKind::Lift,
+                    axis: lift,
+                    point: w.trans,
+                    partner: *partner,
+                },
+                row_t(w, 2),
+            ));
+        }
     }
     let hard_rank = twist_rank(&hard);
     if hard_rank == 6 {
@@ -2419,6 +2443,9 @@ fn located_dof_held(
     let mut what: Vec<&str> = needed
         .iter()
         .map(|c| match c.kind {
+            ClaimKind::Lift if claim_is_dovetail(design, c) => {
+                "sliding back out of its dovetail (no screw holds it)"
+            }
             ClaimKind::Lift => "lifting out of its nest",
             ClaimKind::Spin => "spinning in its nest",
             ClaimKind::Axial => "sliding off its pin / guide",
@@ -2428,17 +2455,31 @@ fn located_dof_held(
         what.push("sliding off its pin / guide");
         needed.extend(mandatory);
     }
+    let held_by = if needed.iter().all(|c| claim_is_dovetail(design, c)) {
+        "held by a dovetail"
+    } else {
+        "held by a form-fit nest"
+    };
     Some(Some(LoosePart {
         member,
         shape,
         reason: LooseReason::PendingRetention,
         residual: DofSet::EMPTY,
         detail: Some(format!(
-            "held by a form-fit nest; geometry must prove it is retained against {}",
+            "{held_by}; geometry must prove it is retained against {}",
             what.join(" and ")
         )),
         claims: needed,
     }))
+}
+
+/// Whether a retention claim is a dovetail's slide back out (its connector a
+/// [`ConnectorKind::Dovetail`]).
+pub fn claim_is_dovetail(design: &Design, claim: &RetentionClaim) -> bool {
+    design
+        .connectors
+        .get(claim.connector)
+        .is_some_and(|c| matches!(c.kind, ConnectorKind::Dovetail { .. }))
 }
 
 /// Members reachable from ground (member 0) through the connector graph without

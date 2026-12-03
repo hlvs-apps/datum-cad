@@ -1511,6 +1511,18 @@ pub enum ConnectorKind {
     /// space-claim geometry (`reference(…)` — a plug's room, a placeholder) that moves
     /// with `a`'s part. Rigid; never a mounting step, never in the BOM.
     Attach,
+    /// A DOVETAIL (`joint(socket, tail)` over a `dovetail_joint(...)`'s two placed
+    /// features; `dovetail` indexes [`Design::dovetails`]). Interface `a` is the socket
+    /// cutter on the receiving half, `b` the tail on the other; their builder frames
+    /// coincide (the tail seated on the socket's stop ledge). The flanks hold the pull
+    /// apart and the slide across (`Tx`, `Ty`), the long contact both tilts and the spin
+    /// (`Rx Ry Rz`), the ledge the push further in (`−Z`); the slide back OUT along `+Z`
+    /// is free — another connector (a screw, a bolt) must hold it, else the DOF check
+    /// leaves the tail half pending a lift-out proof like a nest's ([`crate::retention`]).
+    Dovetail {
+        /// Index into [`Design::dovetails`].
+        dovetail: usize,
+    },
 }
 
 impl ConnectorKind {
@@ -1536,6 +1548,7 @@ impl ConnectorKind {
             ConnectorKind::Rail { .. } => "rail",
             ConnectorKind::Rest { .. } => "rest",
             ConnectorKind::Attach => "attached reference",
+            ConnectorKind::Dovetail { .. } => "dovetail",
         }
     }
 
@@ -1607,6 +1620,7 @@ impl ConnectorKind {
     /// | slide     | Tx Ty Rx Ry             | Tz — the travel; Rz spin (held by others) |
     /// | rail      | Tx Ty Rx Ry Rz          | Tz — the travel              |
     /// | rest      | Tz Rx Ry                | Tx Ty Rz — set down, in-plane |
+    /// | dovetail  | Tx Ty Rx Ry Rz          | Tz OUT along the slide — another connector must hold it |
     pub fn removed_dof(self) -> DofSet {
         match self {
             ConnectorKind::Coaxial => {
@@ -1659,6 +1673,11 @@ impl ConnectorKind {
             }
             // A rest holds the part ON its support: no sinking, no tilt.
             ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
+            // A dovetail holds everything but the slide back out along its axis (+Z):
+            // that is another connector's job, or a lift-out claim (like a nest's).
+            ConnectorKind::Dovetail { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
+            }
         }
     }
 }
@@ -1759,7 +1778,8 @@ impl Connector {
             | ConnectorKind::Peg { .. }
             | ConnectorKind::Lock { .. }
             | ConnectorKind::Screw { .. }
-            | ConnectorKind::Attach => DofSet::EMPTY,
+            | ConnectorKind::Attach
+            | ConnectorKind::Dovetail { .. } => DofSet::EMPTY,
         }
     }
 
@@ -2540,6 +2560,9 @@ pub struct Design {
     /// Every mechanism joint (`pivot` / `slide` / `rail` / `rest`): its range and pose.
     /// Rendered only when non-empty.
     pub mech_joints: Vec<MechJoint>,
+    /// Every `dovetail_joint(...)` built, in evaluation order (index of
+    /// [`ConnectorKind::Dovetail`]; see [`crate::dovetail`]). Rendered only when non-empty.
+    pub dovetails: Vec<crate::dovetail::DovetailSpec>,
     /// Set only on the assembly CHECK VIEW ([`crate::mechanism::check_view`]): printed
     /// threads are conservative cylinders and screwed parts their turn envelopes. Never
     /// set by the compiler; not rendered.
@@ -2710,6 +2733,7 @@ impl std::fmt::Debug for Design {
             threads,
             screws,
             mech_joints,
+            dovetails,
             check_view: _,
             view_subset: _,
             references,
@@ -2769,6 +2793,9 @@ impl std::fmt::Debug for Design {
         }
         if !mech_joints.is_empty() {
             d.field("mech_joints", mech_joints);
+        }
+        if !dovetails.is_empty() {
+            d.field("dovetails", dovetails);
         }
         if !references.is_empty() {
             d.field("references", references);

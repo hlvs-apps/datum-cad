@@ -524,6 +524,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `bolt(a: Face, b: Face, fastener: StandardPart[, washer: StandardPart])` | join two interfaces through a fastener, optionally seating a matching washer beneath a cap screw head | `bolt(plate_a.inner, plate_b.inner, cap_screw(M8, 20), plain_washer(M8));` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 | `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` / `tongue_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
+| `joint(socket: Solid, tail: Solid)` over a `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | a DOVETAIL: a split part's tail slid down into its socket onto a 45° stop; a screw / bolt must hold the slide back out (idiom 6.14) | `joint(move(d.socket, 0mm, 15mm, 0mm), move(d.tail, 0mm, 15mm, 0mm));` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
 
 Notes:
@@ -1226,6 +1227,34 @@ For a loose COLLECTION of solids that is not mounted (a print bed, a kit of sepa
 0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
 imports one product of a supplied STEP.
 
+### 6.14 Splitting a part that is too big for the printer — `dovetail_joint`
+
+Split the part at a seam plane into two halves (each fits the bed), join them with 2–3
+DOVETAILS along the seam and ONE screw / bolt (the dovetails hold everything but the slide back
+out; the screw holds that). Recipe:
+
+1. Build each half in the SAME frame as the whole part, cut at the seam: the tail half ends on
+   the seam plane, the socket half starts there. Put the seam on a plane you can name.
+2. `let d = dovetail_joint(neck, depth, plate, 14deg, hold);` — `plate` = the thickness AT the
+   seam (a raised rib: the rib's height there, or move the seam off the rib), `hold` = the
+   pull-apart force ONE tail must carry. Leave the fit out: it comes from the process tolerance.
+3. Place the builder frame on the seam: origin on the seam at the plate's BOTTOM, `+x` into the
+   socket half, `+z` up through the plate (a seam along `y` needs no rotation; along `x`:
+   `rotate(…, 0, 0, 1, 90deg)` first). Place `d.tail` and `d.socket` with the SAME `move` /
+   `rotate` for each tail position; fuse every tail into the tail half; cut every socket from the
+   socket half LAST.
+4. `joint(socket_k, tail_k);` per tail; add the screw: a located `bolt(…)` across the seam (the
+   socket half's far face takes the head) or a printed `screw(…)`.
+5. Print both halves with the plate's normal along `print_up` (the default `+Z` when the plate
+   lies flat in its frame).
+6. `datum check` (undercut / fit / strength / printable, analytic); `datum assembly` (zero DOF,
+   the measured proofs per tail, "Slide the 2 dovetail tails … moving down (−Z). Then bolt …").
+
+`examples/dovetail_split_block.datum` is the complete program (two tails + one M3 cap screw).
+Without the screw `datum assembly` reports the tail half loose (`E0366`, "not held in its
+dovetail"); a fit looser than the process' running clearance is `E0796`; a neck too thin for
+`hold` is `E0797` (the message names the width that carries it).
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
@@ -1446,6 +1475,8 @@ condition on the parameters Fusion cannot check, `W0923` a script larger than on
 model, `E0923` an unknown `--part`, `E0924` the parametric compile does not build what datum
 builds (exit 1); datum's own geometry build of the design at the exported values runs first
 (its `E04xx`, exit 1, nothing written).
+
+Dovetails (`dovetail_joint`, LANGUAGE.md §9.3): `E0793` a builder argument / field, `E0794` bad `joint(socket, tail)` operands or a dovetail joining nothing, `E0795` the tail pulls out across the seam, `E0796` the fit jams / is too loose / misses its ledge, `E0797` the tail too weak for `hold`, `E0798` not printable in `print_up`, `E0799` (`datum assembly`) the built halves lack the features; `W0787` default hold, `W0788` never joined, `W0789` a measured proof undecided.
 
 Retained joints (`ball_joint` / `hinge_joint` / `joint`, LANGUAGE.md §9.3): `E0720` a builder
 argument, `E0721` an unknown style (`keyed` / `snap` / `snap_repeated`), `E0722` no printable

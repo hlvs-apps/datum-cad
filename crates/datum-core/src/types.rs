@@ -90,6 +90,10 @@ pub enum Type {
     /// (`j.mover_top`, `j.receiver_bottom`, `j.receiver_width` — `Length`s).
     /// Annotatable as `Joint` (`fn link(j: Joint) -> Solid`).
     Joint,
+    /// A DOVETAIL spec: the result of `dovetail_joint(...)` — its fields are the two
+    /// features (`d.tail`, `d.socket`: `Solid`s in the builder frame) and its sizes.
+    /// Annotatable as `Dovetail` (`fn half(d: Dovetail) -> Solid`).
+    Dovetail,
     /// A norm-referenced, PURCHASED standard part (the result of a standard-part
     /// builder: `cap_screw`, `hex_nut`, `ball_bearing`). Distinct from `Solid`: a
     /// standard part is bought (it carries mounting interfaces + an envelope, not
@@ -185,6 +189,8 @@ impl Type {
             "Material" => Some(Type::Material),
             // A retained-joint spec (`fn link(j: Joint)`).
             "Joint" => Some(Type::Joint),
+            // A dovetail spec (`fn half(d: Dovetail)`).
+            "Dovetail" => Some(Type::Dovetail),
             // FEM load cases (W4b), annotatable so a helper can build one.
             "Fixture" => Some(Type::Fixture),
             "ForceLoad" => Some(Type::ForceLoad),
@@ -265,6 +271,7 @@ impl Type {
             Type::ProcessSettings => "ProcessSettings".to_string(),
             Type::Material => "Material".to_string(),
             Type::Joint => "Joint".to_string(),
+            Type::Dovetail => "Dovetail".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
             Type::Fixture => "Fixture".to_string(),
             Type::ForceLoad => "ForceLoad".to_string(),

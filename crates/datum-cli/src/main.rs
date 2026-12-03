@@ -2681,6 +2681,8 @@ fn assemble_deliverable(
         };
         let on = if r.claim.kind == datum_core::assembly::ClaimKind::Axial {
             "on its pin / guide"
+        } else if datum_core::assembly::claim_is_dovetail(design, &r.claim) {
+            "dovetail"
         } else {
             "nest"
         };
@@ -2703,10 +2705,19 @@ fn assemble_deliverable(
                 .as_ref()
                 .map(|d| format!(": {d}"))
                 .unwrap_or_default();
+            let dovetail_only = l.reason == datum_core::assembly::LooseReason::Unretained
+                && !l.claims.is_empty()
+                && l.claims
+                    .iter()
+                    .all(|c| datum_core::assembly::claim_is_dovetail(design, c));
             eprintln!(
                 "LOOSE: part #{} ({}){residual}{detail}",
                 l.member,
-                l.reason.label(),
+                if dovetail_only {
+                    "not held in its dovetail: nothing holds the slide back out"
+                } else {
+                    l.reason.label()
+                },
             );
         }
     } else {
@@ -2825,7 +2836,7 @@ fn assemble_deliverable(
         println!("insertion order: {}", render_insertion_order(&order.order));
         // Printed screws / mechanism joints: the mounting instructions are written from
         // the VERIFIED order (each step was swept along its recorded direction).
-        if datum_core::mounting::applies(design) {
+        if datum_core::mounting::applies(design) || !design.dovetails.is_empty() {
             let m = datum_core::mounting::instructions(design, &graph, &solved, &order);
             println!("Mounting instructions (verified order):");
             print!("{}", m.render());
@@ -2854,6 +2865,23 @@ fn assemble_deliverable(
     // (W5) RETAINED JOINTS: every joint's analytic + kernel proofs, as a table.
     if !joints.is_empty() {
         print!("{}", joints.render_table());
+    }
+    // DOVETAILS: every dovetail's proofs (the analytic ones again, and the measured ones on
+    // the built halves), as a table; the measured failures as localized diagnostics.
+    let dovetails = if design.dovetails.is_empty() {
+        datum_core::dovetail::DovetailReport::default()
+    } else {
+        let t_phase = std::time::Instant::now();
+        let r = dovetail_report(design, &graph, &solved);
+        datum_core::ride_assembly::note("assembly: dovetails", t_phase);
+        r
+    };
+    if !dovetails.is_empty() {
+        print!("{}", dovetails.render_table());
+        let diags = dovetails.kernel_diagnostics(design);
+        if !diags.is_empty() {
+            eprint!("{}", render_all_mapped(&diags, source));
+        }
     }
 
     // (Insertion channels are design-wide nodes: verified once, with the first
@@ -2920,6 +2948,9 @@ fn assemble_deliverable(
     } else if joints.status() == datum_core::discharge::Status::Fail {
         eprintln!("error: a retained joint failed its proofs");
         ExitCode::FAILURE
+    } else if dovetails.status() == datum_core::discharge::Status::Fail {
+        eprintln!("error: a dovetail failed its proofs");
+        ExitCode::FAILURE
     } else if collision.has_collision() {
         eprintln!("error: the assembly has colliding part(s)");
         ExitCode::FAILURE
@@ -2953,8 +2984,12 @@ fn assemble_deliverable(
             || motion
                 .as_ref()
                 .is_some_and(|m| m.status() == datum_core::discharge::Status::Indeterminate)
-            || joints.status() == datum_core::discharge::Status::Indeterminate;
+            || joints.status() == datum_core::discharge::Status::Indeterminate
+            || dovetails.status() == datum_core::discharge::Status::Indeterminate;
         if indeterminate {
+            if dovetails.status() == datum_core::discharge::Status::Indeterminate {
+                eprintln!("warning: a dovetail's proof could not be decided (indeterminate)");
+            }
             if loose.has_pending() {
                 eprintln!(
                     "warning: a nested part's retention could not be confidently proven \
@@ -4659,6 +4694,28 @@ fn retention_report(
     loose: &datum_core::assembly::LooseReport,
 ) -> datum_core::retention::RetentionReport {
     with_check_backend(|backend| datum_core::retention::prove_retention(design, graph, solved, loose, backend))
+}
+
+/// RUN every dovetail's proofs (analytic + measured) against the best available backend:
+/// the real OCCT kernel under the `occt` feature, else the stub (every measured proof
+/// indeterminate — never a silent pass).
+#[cfg(feature = "occt")]
+fn dovetail_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+) -> datum_core::dovetail::DovetailReport {
+    with_check_backend(|backend| datum_core::dovetail::report(design, graph, solved, backend))
+}
+
+#[cfg(not(feature = "occt"))]
+fn dovetail_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+) -> datum_core::dovetail::DovetailReport {
+    let mut backend = datum_core::geom::StubBackend::new();
+    datum_core::dovetail::report(design, graph, solved, &mut backend)
 }
 
 /// Without OCCT a nest retention claim cannot be measured: indeterminate, never a pass.

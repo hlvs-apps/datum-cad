@@ -277,6 +277,15 @@ fn run_semantic_phases(
                 .diagnostics
                 .extend(crate::joint::analytic_diagnostics(&eval.design, &graphs));
         }
+        // Dovetails: the analytic proofs (cannot pull apart, the fit, the tail's strength,
+        // printable) with each half's resolved tolerance, material and print orientation;
+        // the measured ones run in `datum assembly`.
+        if !eval.design.dovetails.is_empty() {
+            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
+            result
+                .diagnostics
+                .extend(crate::dovetail::analytic_diagnostics(&eval.design, &graphs));
+        }
     }
 
     // --- Phase: Check / part names ---

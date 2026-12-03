@@ -3631,6 +3631,7 @@ fn both_ways_kind(kind: ConnectorKind) -> bool {
             | ConnectorKind::Rail { .. }
             | ConnectorKind::Rest { .. }
             | ConnectorKind::Attach
+            | ConnectorKind::Dovetail { .. }
     )
 }
 

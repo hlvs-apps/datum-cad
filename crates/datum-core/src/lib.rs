@@ -193,6 +193,9 @@ pub mod joint;
 // snap locked by a captive collar, retained by the hooks' strength.
 pub mod joint_lock;
 pub mod joint_tongue;
+// DOVETAILS: `dovetail_joint` — a split part's halves joined by a tail sliding into a
+// socket onto a 45° stop ledge; the undercut / fit / strength / printability proofs.
+pub mod dovetail;
 // `channel` is the build-time INSERTION-CHANNEL verification check: for every
 // `insertion_channel` node it rebuilds the carved body + seated insert via the SAME
 // `geom::build_channel` derivation the lowering uses, then VERIFIES (not hopes) the

@@ -1577,6 +1577,89 @@ proofs reuse the joint codes, with these meanings:
   arms' flex room / the moving body above the mounting face;
 - `E0813` — `joint_tension` on a tongue's feature (it is no chain joint).
 
+### Dovetails — `dovetail_joint` (`E0793`–`E0799`, `W0787`–`W0789`)
+
+A `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` joins the two halves of a
+split part: its tail slides down into the socket onto a 45° stop ledge, a screw / bolt holds the
+slide back out (LANGUAGE.md §9.3, "Dovetails"). The analytic proofs run in `datum check` (each
+half's resolved tolerance, material and `print_up`); the measured ones on the built halves in
+`datum assembly`, which prints a proof table per dovetail.
+
+#### E0793 — a bad `dovetail_joint` argument or field
+
+A wrong number / kind of arguments (`neck`, `depth`, `height` lengths, `angle` an angle,
+`hold` a force, `fit` a length; positional only), a value out of range (lengths in
+`(0, 500mm]`, the angle in `[5°, 30°]`, `hold` in `(0, 10kN]`, `fit` in `[0, 2mm]`), a plate
+lower than 3 × the stop ledge (`d.ledge` ≈ tolerance + 2 line widths), a tail too short for a
+straight flank after its root fillets, or a field a dovetail does not have (it has `tail`,
+`socket`, `neck`, `tip`, `depth`, `height`, `angle`, `fit`, `ledge`, `root_radius`,
+`root_width`). **Fix:** what the message names.
+
+#### E0794 — bad `joint(socket, tail)` operands, or a dovetail that joins nothing
+
+`joint` of a dovetail takes exactly its two PLACED features (`move` / `rotate` of `d.socket` and
+`d.tail`): two tails, two sockets, features of different `dovetail_joint`s, an operand that is
+not one of them, a placed feature joined twice — or (at check) a socket / tail that is not in
+two DIFFERENT members of one emitted assembly (the socket never cut from a part, both in one
+part, the halves emitted separately). **Fix:** fuse the placed tail into one half, cut the
+placed socket from the other, join them, emit both in one `assembly(…)`.
+
+#### E0795 — the tail can be pulled out across the seam
+
+At worst case (tail −`tm`, socket +`tr`, the fit) the tail's tip overlaps the socket's narrowest
+section (where the root relief ends) by less than the retention margin (2 line widths) per side;
+or MEASURED: pulled apart past its worst-case play, the placed tail meets no material of the
+socket half (the socket not inside the half's material). **Fix:** a deeper tail or a steeper
+flank angle (the message names the depth that passes); keep the socket's flanks in material.
+
+#### E0796 — the fit jams, is too loose, or the tail cannot stop on its ledge
+
+The tightest gap `fit − (tm + tr)/2` is below 0.05 mm (JAMS); the fit exceeds the process'
+`running_clearance` (TOO LOOSE — a printer whose tolerance needs more than that cannot make the
+fit at all: tighten `xy_tolerance` / `z_tolerance` or raise `running_clearance`); the chamfer
+overlaps the stop ledge by less than a line width at worst case (DROPS PAST its stop). MEASURED:
+seated the tail overlaps the socket half (jams), lifted off the ledge it cannot slide 0.8 × the
+fit sideways, or pushed past its seat it meets no ledge (the half's bottom not on the builder's
+`z = 0`). **Fix:** leave `fit` out (it is derived from the process) or use the range the message
+names; cut the socket from the half with the same dovetail at the tail's place.
+
+#### E0797 — the tail is too weak for its pull-apart `hold`
+
+The governing capacity — the neck in tension (root fillet `K_t`), the ears in interlayer shear,
+the flanks' bearing under `hold / (2 sin angle)` — at 70 % of the half's tabulated strength is
+below `1.25 × hold`. **Fix:** a wider neck (the message names the width that carries it), a
+taller plate, more tails (each carries its own `hold`) or a stronger material.
+
+#### E0798 — a half does not print in its stated orientation
+
+In the half's `print_up` a face of the tail / socket overhangs more than the process'
+`max_overhang` (45° for FDM: the chamfer and the ledge sit exactly at it, every flank and wall is
+vertical when the dovetail's `+z` is along `print_up`); or MEASURED: a flat face looking straight
+down (the tail's bottom) is not on the bed — above the part's lowest point along `print_up`.
+**Fix:** print both halves with the plate's normal (the builder's `z`) along `print_up`, either
+way up; put the plate's bottom on the builder's `z = 0`.
+
+#### E0799 — the built halves do not carry the dovetail's features (`datum assembly`)
+
+MEASURED: part of the placed tail is not material of its half (not fused whole, or cut away
+later), or material of the socket half is left inside the socket (something fused over it after
+the cut). **Fix:** fuse `d.tail` into the tail half; cut `d.socket` from the socket half LAST.
+
+#### W0787 — a dovetail proven on the default pull-apart force
+
+`hold` was not given, so the strength proof used 50 N, which is not derived from any load.
+**Fix:** pass the real force one tail must carry (5th argument).
+
+#### W0788 — a dovetail never joined
+
+A `dovetail_joint` whose features no `joint(socket, tail)` joins: none of its proofs run.
+**Fix:** join each placed tail with its placed socket.
+
+#### W0789 — a measured dovetail proof not decided (`datum assembly`; exit 3)
+
+The kernel could not build or measure the halves / features (or no kernel: the stub backend).
+Never a pass. **Fix:** the detail names what was not measured.
+
 ---
 
 ## 4c. FEM load cases and obligations — the `E08xx` / `W08xx` band (W4b)
