@@ -343,11 +343,30 @@ pub fn discharge_with(
         let result = match (fem_case, &opts.fem) {
             (Some((pred, _)), None) => fem_not_run(obligation, pred),
             (Some((pred, id)), Some(fem)) => {
-                let run = fem_runs.entry(id).or_insert_with(|| {
-                    let names = fem_names.get(id.0).cloned().unwrap_or_default();
-                    crate::fem_run::run_fem_case(design, backend, &resolver, id, &names, fem)
-                });
-                fem_obligation_result(design, obligation, pred, run)
+                let reference = pred.reference.and_then(|r| r.metric.fem_case());
+                for case in std::iter::once(id).chain(reference) {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = fem_runs.entry(case) {
+                        let names = fem_names.get(case.0).cloned().unwrap_or_default();
+                        slot.insert(crate::fem_run::run_fem_case(
+                            design, backend, &resolver, case, &names, fem,
+                        ));
+                    }
+                }
+                match fem_runs.get(&id) {
+                    Some(run) => fem_obligation_result(
+                        design,
+                        obligation,
+                        pred,
+                        run,
+                        reference.and_then(|r| fem_runs.get(&r)),
+                    ),
+                    None => fem_indeterminate(
+                        obligation,
+                        pred,
+                        "W0804",
+                        "internal: the load case was not run".to_string(),
+                    ),
+                }
             }
             (None, _) => match (obligation.predicate.as_ref(), poses.as_mut()) {
                 (Some(pred), Some(poses)) => poses.discharge(design, obligation, pred, backend),
@@ -1245,8 +1264,12 @@ pub fn discharge_fem(design: &Design, runs: &[FemCaseRun]) -> DischargeReport {
         .filter_map(|o| {
             let pred = o.predicate.as_ref()?;
             let id = pred.metric.fem_case()?;
+            let reference = pred
+                .reference
+                .and_then(|r| r.metric.fem_case())
+                .and_then(|rid| runs.iter().find(|r| r.id == rid));
             Some(match runs.iter().find(|r| r.id == id) {
-                Some(run) => fem_obligation_result(design, o, pred, run),
+                Some(run) => fem_obligation_result(design, o, pred, run, reference),
                 None => fem_indeterminate(
                     o,
                     pred,
@@ -1311,6 +1334,8 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         // A real region (positive exact overlap) the mesh cannot resolve: the mesh
         // size, not the case, is at fault.
         FemIndeterminate::RegionUnderResolved { .. } => "W0806",
+        // An assembly's contact solve that never settled: not a source defect.
+        FemIndeterminate::ContactNotConverged { .. } => "W0807",
     }
 }
 
@@ -1336,6 +1361,7 @@ pub fn fem_invalid_code(e: &FemInvalid) -> &'static str {
         FemInvalid::LoadAbsorbedByFixture { .. } => "E0808",
         FemInvalid::Unconstrained { .. } => "E0809",
         FemInvalid::ExclusionCoversModel { .. } => "E0810",
+        FemInvalid::Fastener { .. } => "E0817",
     }
 }
 
@@ -1395,7 +1421,9 @@ pub fn fem_indeterminate_span(
 pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
     match metric {
         Metric::SafetyFactor(_) => matches!(op, CompareOp::Ge | CompareOp::Gt),
-        Metric::MaxDeflection(_) => matches!(op, CompareOp::Le | CompareOp::Lt),
+        Metric::MaxDeflection(_) | Metric::JointGap(_) => {
+            matches!(op, CompareOp::Le | CompareOp::Lt)
+        }
         Metric::Clearance | Metric::Interference | Metric::InterferenceWithin => true,
         // (Physical properties are judged per part at discharge: a sparse-infill FDM
         // part's solid mass is only an upper bound — see `discharge_physical`.)
@@ -1451,8 +1479,81 @@ pub fn fem_obligation_result(
     obligation: &Obligation,
     pred: &ObligationPredicate,
     run: &FemCaseRun,
+    reference: Option<&FemCaseRun>,
 ) -> ObligationResult {
     let case = &run.case;
+    // A FEM COMPARISON: the threshold is `scale ×` the reference case's measurement —
+    // its SMALLER mesh level (a lower estimate of its deflection), so a compared value
+    // the mesh overstates can never pass against a reference the mesh understates.
+    let resolved;
+    let pred = match pred.reference {
+        None => pred,
+        Some(r) => {
+            let why = |detail: String| fem_indeterminate(obligation, pred, "W0804", detail);
+            let Some(ref_run) = reference else {
+                return why("internal: the reference load case was not run".to_string());
+            };
+            // The reference needs only its DEFLECTION: a stress that did not converge
+            // (a sharp corner of the one-piece part) does not stop a stiffness comparison.
+            let levels = match &ref_run.outcome {
+                FemRunOutcome::Outcome(FemOutcome::Measured(rep)) => &rep.run,
+                FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
+                    FemIndeterminate::NonConverged { quantity, run, .. }
+                        if *quantity != crate::geom::FemQuantity::MaxDeflection =>
+                    {
+                        run.as_ref()
+                    }
+                    other => {
+                        return fem_indeterminate(
+                            obligation,
+                            pred,
+                            fem_indeterminate_code(other),
+                            format!(
+                                "the reference load case `{}`: {}; left indeterminate",
+                                ref_run.case,
+                                fem_indeterminate_detail(other)
+                            ),
+                        );
+                    }
+                },
+                FemRunOutcome::Outcome(FemOutcome::Invalid(e)) => {
+                    return why(format!(
+                        "the reference load case `{}` is defective: {e} ({})",
+                        ref_run.case,
+                        fem_invalid_code(e)
+                    ))
+                }
+                FemRunOutcome::Failed(msg) => {
+                    return why(format!(
+                        "the reference load case `{}` could not run: {msg}",
+                        ref_run.case
+                    ))
+                }
+            };
+            let (c, f) = (levels.coarse.max_deflection, levels.refined.max_deflection);
+            // The reference's deflection must have converged (it grows ≤ 5 %).
+            if !(c > 0.0 && f <= c * (1.0 + crate::geom::FEM_DEFLECTION_TOLERANCE)) {
+                return fem_indeterminate(
+                    obligation,
+                    pred,
+                    "W0802",
+                    format!(
+                        "the reference load case `{}`: its max deflection grows under mesh \
+                         refinement ({} -> {} mm); give it a smaller mesh size",
+                        ref_run.case,
+                        trim(c),
+                        trim(f)
+                    ),
+                );
+            }
+            let base = c.min(f);
+            let mut p = pred.clone();
+            p.threshold = crate::units::Quantity::mm(r.scale * base);
+            p.reference = None;
+            resolved = p;
+            &resolved
+        }
+    };
     if !fem_op_is_sound(pred.metric, pred.op) {
         // The evaluator rejects these (E0805); never decide one here.
         return fem_indeterminate(
@@ -1521,6 +1622,30 @@ pub fn fem_obligation_result(
         );
     }
     let (measured, upper, at) = match pred.metric {
+        Metric::JointGap(_) => {
+            let Some(asm) = report.assembly.as_ref() else {
+                return fem_indeterminate(
+                    obligation,
+                    pred,
+                    "W0804",
+                    format!(
+                        "load case `{case}` is not an assembly case: it has no joint (E0816)"
+                    ),
+                );
+            };
+            let g = &asm.joint_gap;
+            (
+                g.value,
+                matches!(
+                    report.bound,
+                    FemBound::MeshLimitedUpperBound {
+                        deflection: true,
+                        ..
+                    }
+                ),
+                format!("at {}", fmt_point(&g.location)),
+            )
+        }
         Metric::MaxDeflection(_) => (
             report.max_deflection.value,
             matches!(
@@ -1587,7 +1712,11 @@ pub fn fem_obligation_result(
         notes.push_str("; mesh-limited upper bound");
     }
     if report.fixture_rim_governs && matches!(pred.metric, Metric::SafetyFactor(_)) {
-        notes.push_str("; governed at fixture edge (idealized clamp)");
+        notes.push_str(if report.assembly.is_some() {
+            "; governed at a fixture / joint edge (an idealized clamp or bond edge)"
+        } else {
+            "; governed at fixture edge (idealized clamp)"
+        });
     }
     notes.push(')');
     detail.push_str(&notes);
@@ -1815,7 +1944,7 @@ fn measure(
             .map(|pairs| pairs.iter().map(|p| p.volume).sum()),
         // FEM metrics never reach here: `discharge_with` routes them to the load-case
         // run. Defensive, never a number.
-        Metric::SafetyFactor(_) | Metric::MaxDeflection(_) => {
+        Metric::SafetyFactor(_) | Metric::MaxDeflection(_) | Metric::JointGap(_) => {
             return Err("a FEM metric is measured by its load case, not here".to_string())
         }
         // Physical properties never reach here: `discharge_with` measures each leaf
@@ -2475,6 +2604,7 @@ mod tests {
             op: CompareOp::Le,
             threshold: Quantity::mm(0.0),
             span: Span::new(0, 0),
+            reference: None,
         };
         for sliver in [1e-10, 1e-6, 5e-5] {
             assert_eq!(
@@ -2573,6 +2703,7 @@ mod tests {
             op: CompareOp::Ge,
             threshold: Quantity::mm(0.2),
             span: Span::new(0, 0),
+            reference: None,
         };
         // Just inside the band (0.2 + half-epsilon): indeterminate.
         assert_eq!(

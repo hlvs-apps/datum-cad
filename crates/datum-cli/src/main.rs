@@ -4932,7 +4932,7 @@ fn discharge_obligations(
     // FEM obligations run only with `--fem` (decision D5); otherwise each is
     // INDETERMINATE "FEM obligations not run (datum simulate or --fem)".
     let opts = datum_core::discharge::DischargeOptions {
-        fem: fem.then(datum_core::fem_run::FemRunOptions::default),
+        fem: fem.then(simulate::fem_run_options),
         roots: roots.to_vec(),
     };
     // A mechanism design measures only the forms that are CONSERVATIVE on its check view

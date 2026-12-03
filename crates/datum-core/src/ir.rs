@@ -2105,7 +2105,7 @@ pub struct Obligation {
 /// The two parts are named by their [`ShapeId`]s, resolved at `obligation(...)`
 /// time, so the discharge engine can build and measure exactly the referenced
 /// geometry.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ObligationPredicate {
     /// Which measurement discharges this predicate.
     pub metric: Metric,
@@ -2120,6 +2120,41 @@ pub struct ObligationPredicate {
     pub threshold: Quantity,
     /// The source span of the predicate expression (for a localized caret).
     pub span: Span,
+    /// A FEM COMPARISON: the threshold is `scale ×` ANOTHER FEM measurement
+    /// (`max_deflection(split, c) <= 1.2 * max_deflection(whole, d)`), measured at
+    /// discharge; `threshold` then holds `scale` (dimensionless). `None` for a
+    /// constant threshold.
+    pub reference: Option<FemReference>,
+}
+
+// (By hand: `reference` is shown only when set, so every dump of a design without a
+// FEM comparison is unchanged.)
+impl std::fmt::Debug for ObligationPredicate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("ObligationPredicate");
+        d.field("metric", &self.metric)
+            .field("a", &self.a)
+            .field("b", &self.b)
+            .field("op", &self.op)
+            .field("threshold", &self.threshold)
+            .field("span", &self.span);
+        if let Some(r) = &self.reference {
+            d.field("reference", r);
+        }
+        d.finish()
+    }
+}
+
+/// The other side of a FEM comparison ([`ObligationPredicate::reference`]): the same
+/// metric of another part / load case, scaled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemReference {
+    /// The reference measurement (`MaxDeflection(case)`).
+    pub metric: Metric,
+    /// The reference part (the case's own part).
+    pub part: ShapeId,
+    /// The factor, `> 0`.
+    pub scale: f64,
 }
 
 /// A geometric measurement an obligation can be discharged by. Each maps to one
@@ -2150,6 +2185,10 @@ pub enum Metric {
     /// of `part` under the load case. A single-part predicate like
     /// [`Metric::SafetyFactor`].
     MaxDeflection(FemCaseId),
+    /// `joint_gap(assembly, case)` — the largest OPENING (mm) of faces that touch in
+    /// the design, over every interface of an ASSEMBLY load case (contact model; a tied
+    /// interface never opens). Single-part like [`Metric::SafetyFactor`].
+    JointGap(FemCaseId),
     /// `volume(part)` (B14) — the exact kernel volume (mm³) of the part, or the SUM over
     /// an assembly's leaf members ([`crate::geom::GeometryBackend::volume`], each member
     /// lowered on its own). A single-part predicate: `a` and `b` are both the part.
@@ -2171,6 +2210,7 @@ impl Metric {
             Metric::Interference | Metric::InterferenceWithin => "interference",
             Metric::SafetyFactor(_) => "safety factor",
             Metric::MaxDeflection(_) => "max deflection",
+            Metric::JointGap(_) => "joint gap",
             Metric::Volume => "volume",
             Metric::Mass => "mass",
             Metric::Weight => "weight",
@@ -2187,7 +2227,7 @@ impl Metric {
     /// mm³ for a volume, nothing for a safety factor), for human-readable reports.
     pub fn unit(self) -> &'static str {
         match self {
-            Metric::Clearance | Metric::MaxDeflection(_) => "mm",
+            Metric::Clearance | Metric::MaxDeflection(_) | Metric::JointGap(_) => "mm",
             Metric::Interference | Metric::InterferenceWithin | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
             Metric::Mass => "t",
@@ -2200,7 +2240,7 @@ impl Metric {
     /// discharged only by `datum simulate` and `--fem`).
     pub fn fem_case(self) -> Option<FemCaseId> {
         match self {
-            Metric::SafetyFactor(c) | Metric::MaxDeflection(c) => Some(c),
+            Metric::SafetyFactor(c) | Metric::MaxDeflection(c) | Metric::JointGap(c) => Some(c),
             Metric::Clearance
             | Metric::Interference
             | Metric::InterferenceWithin
@@ -2319,8 +2359,9 @@ pub struct FemCaseId(pub usize);
 /// ([`crate::geom::FemCase`]) is built from it at discharge time together with the
 /// part's resolved material and print settings. Every region and the part are in the
 /// part's OWN (unplaced) modeling frame — the frame its function built it in — whose
-/// `+Z` is the build direction.
-#[derive(Clone, Debug, PartialEq)]
+/// `+Z` is the build direction. An ASSEMBLY case ([`FemLoadCase::assembly`]) is in
+/// the assembly's frame (its ground member's own frame) instead.
+#[derive(Clone, PartialEq)]
 pub struct FemLoadCase {
     /// The case name: the first `let` binding the case value (`let bend =
     /// load_case(...)` → `bend`), else `case-<n>` (its 1-based index).
@@ -2340,6 +2381,49 @@ pub struct FemLoadCase {
     pub mesh_size: Option<f64>,
     /// The `load_case(...)` call.
     pub span: Span,
+    /// `Some` when [`FemLoadCase::part`] is an ASSEMBLY: its members are meshed
+    /// separately and joined by the interface model (LANGUAGE.md §9.2, assemblies).
+    pub assembly: Option<FemAssemblyOptions>,
+}
+
+// (By hand: `assembly` is shown only when set, so every dump of a design without an
+// assembly load case is unchanged.)
+impl std::fmt::Debug for FemLoadCase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("FemLoadCase");
+        d.field("name", &self.name)
+            .field("part", &self.part)
+            .field("part_label", &self.part_label)
+            .field("fixtures", &self.fixtures)
+            .field("forces", &self.forces)
+            .field("mesh_size", &self.mesh_size)
+            .field("span", &self.span);
+        if let Some(a) = &self.assembly {
+            d.field("assembly", a);
+        }
+        d.finish()
+    }
+}
+
+/// How an assembly load case joins its members (the optional `contact(…)` / `tied()`
+/// argument of `load_case`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FemInterface {
+    /// Surface-to-surface contact; `friction` `None` = the default
+    /// (`datum_fem::assembly::DEFAULT_FRICTION`).
+    Contact {
+        /// The Coulomb friction coefficient, `>= 0`.
+        friction: Option<f64>,
+    },
+    /// Every interface tied: the stiffness upper bound.
+    Tied,
+}
+
+/// The assembly part of a [`FemLoadCase`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemAssemblyOptions {
+    /// Contact (default) or tied.
+    pub interface: FemInterface,
 }
 
 /// A fixture of a [`FemLoadCase`]: the part's surface inside `region` is clamped.

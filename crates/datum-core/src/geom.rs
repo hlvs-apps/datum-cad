@@ -70,10 +70,13 @@ pub use brep::{
 };
 
 pub use fem::{
-    FemBound, FemCase, FemChanges, FemExtremum, FemFixture, FemFixtureReport, FemForce,
+    FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemExtremum, FemFastener,
+    FemFastenerKind, FemFastenerReport, FemFixture, FemFixtureReport, FemForce, FemInterfaceModel,
+    FemJointReport, FemMember, FemMemberReport,
     FemForceReport, FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemLimits, FemMaterial,
     FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint, FemQuantity, FemRegionKind, FemReport,
     FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
+    FEM_DEFLECTION_TOLERANCE,
 };
 pub use memo::{GeomMemo, MemoSlot, MemoStats, StructId, GEOM_MEMO_ENV};
 
@@ -2109,6 +2112,22 @@ pub trait GeometryBackend {
     /// ([`FemCase::precheck`] → `Invalid`) and otherwise answers
     /// [`FemIndeterminate::NoKernel`] — never a panic, never a number.
     fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
+        if let Err(invalid) = case.precheck() {
+            return Ok(FemOutcome::Invalid(invalid));
+        }
+        Ok(FemOutcome::Indeterminate(Box::new(
+            FemIndeterminate::NoKernel {
+                detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
+            },
+        )))
+    }
+
+    /// Run an ASSEMBLY load case ([`FemAssemblyCase`]): the members meshed separately
+    /// and joined by contact / tied interfaces and fasteners. The same outcome lattice as
+    /// [`GeometryBackend::structural`]; a measured report carries
+    /// [`FemReport::assembly`]. The default (no FEM): the case data checked, else
+    /// [`FemIndeterminate::NoKernel`].
+    fn structural_assembly(&mut self, case: &FemAssemblyCase) -> GeometryResult<FemOutcome> {
         if let Err(invalid) = case.precheck() {
             return Ok(FemOutcome::Invalid(invalid));
         }

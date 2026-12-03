@@ -190,9 +190,139 @@ impl SegmentIndex {
     }
 }
 
+/// The closest point of triangle `(a, b, c)` to `p` and its barycentric coordinates
+/// `(1 − v − w, v, w)` (Ericson §5.1.5, the same regions as [`point_triangle_dist2`]).
+pub(crate) fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64; 3]) {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0]);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (add(a, scale(ab, v)), [1.0 - v, v, 0.0]);
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0]);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (add(a, scale(ac, w)), [1.0 - w, 0.0, w]);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (add(b, scale(sub(c, b), w)), [0.0, 1.0 - w, w]);
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * denom, vc * denom);
+    (add(a, add(scale(ab, v), scale(ac, w))), [1.0 - v - w, v, w])
+}
+
+struct IdTri {
+    id: usize,
+    tri: Tri,
+}
+
+impl RTreeObject for IdTri {
+    type Envelope = AABB<[f64; 3]>;
+    fn envelope(&self) -> Self::Envelope {
+        self.tri.envelope()
+    }
+}
+
+/// The nearest of a set of numbered triangles to a point, within a search distance.
+pub(crate) struct NearestTriangles {
+    tree: RTree<IdTri>,
+}
+
+/// One answer of [`NearestTriangles::nearest`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Nearest {
+    /// The triangle's number.
+    pub id: usize,
+    /// The distance, mm.
+    pub distance: f64,
+    /// The closest point on it.
+    pub point: Vec3,
+    /// Its barycentric coordinates there.
+    pub bary: [f64; 3],
+}
+
+impl NearestTriangles {
+    pub(crate) fn new(tris: impl IntoIterator<Item = (usize, [Vec3; 3])>) -> NearestTriangles {
+        let tris: Vec<IdTri> = tris
+            .into_iter()
+            .map(|(id, [a, b, c])| IdTri {
+                id,
+                tri: Tri { a, b, c },
+            })
+            .collect();
+        NearestTriangles {
+            tree: RTree::bulk_load(tris),
+        }
+    }
+
+    /// The triangle nearest to `p` within `d` (inclusive); ties go to the lower number,
+    /// so the answer is a pure function of the set (deterministic).
+    pub(crate) fn nearest(&self, p: Vec3, d: f64) -> Option<Nearest> {
+        let env = AABB::from_corners(
+            [p[0] - d, p[1] - d, p[2] - d],
+            [p[0] + d, p[1] + d, p[2] + d],
+        );
+        let mut best: Option<Nearest> = None;
+        for t in self.tree.locate_in_envelope_intersecting(env) {
+            let (q, bary) = closest_on_triangle(p, t.tri.a, t.tri.b, t.tri.c);
+            let dist = norm(sub(p, q));
+            if dist > d {
+                continue;
+            }
+            let better = match &best {
+                None => true,
+                Some(b) => dist < b.distance || (dist == b.distance && t.id < b.id),
+            };
+            if better {
+                best = Some(Nearest {
+                    id: t.id,
+                    distance: dist,
+                    point: q,
+                    bary,
+                });
+            }
+        }
+        best
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closest_point_and_barycentrics() {
+        let (a, b, c) = ([0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]);
+        let (q, w) = closest_on_triangle([0.5, 0.5, 3.0], a, b, c);
+        assert_eq!(q, [0.5, 0.5, 0.0]);
+        assert!((w[0] - 0.5).abs() < 1e-12 && (w[1] - 0.25).abs() < 1e-12);
+        let (q, w) = closest_on_triangle([3.0, -1.0, 0.0], a, b, c);
+        assert_eq!((q, w), (b, [0.0, 1.0, 0.0]));
+        let idx = NearestTriangles::new([(7, [a, b, c]), (3, [a, b, c])]);
+        let n = idx.nearest([0.5, 0.5, 1.0], 2.0).unwrap();
+        assert_eq!(n.id, 3);
+        assert!((n.distance - 1.0).abs() < 1e-12);
+        assert!(idx.nearest([0.5, 0.5, 5.0], 2.0).is_none());
+    }
 
     #[test]
     fn point_triangle_regions() {

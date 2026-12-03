@@ -551,6 +551,64 @@ pub(crate) fn solve_level(
         vec![false; mesh.nodes.len()]
     };
 
+    post_process(
+        PostInput {
+            mesh,
+            levels,
+            ip_stress: raw.ip_stress,
+            displacement: raw.displacement,
+            excluded,
+            exclusion_distance,
+            h,
+            fixtures: resolved.fixtures,
+            forces: resolved.forces,
+        },
+        problem.material,
+        problem.print,
+        build_axis,
+        t3,
+        (t_mesh, t_setup, t_solve),
+    )
+}
+
+/// What [`post_process`] turns into a [`Solution`]: one body's mesh, its shell levels,
+/// the solver's integration-point stresses and nodal displacements (the body's own
+/// slices, local node / element numbering) and its rim-exclusion flags.
+pub(crate) struct PostInput {
+    pub mesh: TetMesh,
+    pub levels: Vec<u8>,
+    pub ip_stress: Vec<[[f64; 6]; 4]>,
+    pub displacement: Vec<Vec3>,
+    pub excluded: Vec<bool>,
+    pub exclusion_distance: f64,
+    pub h: f64,
+    pub fixtures: Vec<FixtureReport>,
+    pub forces: Vec<ForceReport>,
+}
+
+/// Stress recovery and extrema of one body (see the module docs): the nodal material
+/// stress, the three strength checks, the gated / rim maxima, the safety factor over all
+/// nodes and the maximum displacement.
+pub(crate) fn post_process(
+    input: PostInput,
+    material: &Material,
+    print: &PrintModel,
+    build_axis: Vec3,
+    t3: Instant,
+    (t_mesh, t_setup, t_solve): (Duration, Duration, Duration),
+) -> Result<Solution, FemError> {
+    let PostInput {
+        mesh,
+        levels,
+        ip_stress,
+        displacement,
+        excluded,
+        exclusion_distance,
+        h,
+        fixtures,
+        forces,
+    } = input;
+
     // Element-extrapolated stress → nodal material stress: the
     // stiffness-weighted mean of the elements' material stresses,
     // Σ ratio_e·σ*_e / Σ ratio_e = Σ σ_e / Σ ratio_e (σ_e smeared stress).
@@ -562,8 +620,8 @@ pub(crate) fn solve_level(
     const EDGES: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)];
     for (e, el) in mesh.elements.iter().enumerate() {
         let phi = level_fraction(levels[e]);
-        let ratio = problem.print.stiffness_ratio(phi);
-        let ips = &raw.ip_stress[e];
+        let ratio = print.stiffness_ratio(phi);
+        let ips = &ip_stress[e];
         let mut corner = [[0.0f64; 6]; 4];
         for k in 0..6 {
             let sum: f64 = ips.iter().map(|s| s[k]).sum();
@@ -592,10 +650,7 @@ pub(crate) fn solve_level(
         }
     }
 
-    let (s_xy, s_z) = (
-        problem.material.tensile_strength_xy,
-        problem.material.tensile_strength_z,
-    );
+    let (s_xy, s_z) = (material.tensile_strength_xy, material.tensile_strength_z);
     let mut stress = vec![[0.0f64; 6]; n];
     let mut vm_field = vec![0.0f64; n];
     let mut ln_field = vec![0.0f64; n];
@@ -678,7 +733,7 @@ pub(crate) fn solve_level(
         location: mesh.nodes[0],
         zone: None,
     };
-    for (i, u) in raw.displacement.iter().enumerate() {
+    for (i, u) in displacement.iter().enumerate() {
         let d = norm(*u);
         if d > max_deflection.value {
             max_deflection = Extremum {
@@ -711,8 +766,8 @@ pub(crate) fn solve_level(
         rim_max_interlayer: rim.layer,
         safety_factor,
         max_deflection,
-        fixtures: resolved.fixtures,
-        forces: resolved.forces,
+        fixtures,
+        forces,
         timings: Timings {
             mesh: t_mesh,
             setup: t_setup,
@@ -723,7 +778,7 @@ pub(crate) fn solve_level(
             mesh,
             shell_level: levels,
             zones,
-            displacement: raw.displacement,
+            displacement,
             stress,
             von_mises: vm_field,
             layer_normal: ln_field,

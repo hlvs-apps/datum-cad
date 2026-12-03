@@ -1769,7 +1769,12 @@ impl Checker {
 
         // FEM load cases (W4b): `fixture` / `force` / `load_case` and the obligation
         // metrics `safety_factor` / `max_deflection` (see `check_fem_builtin`).
-        if is_fem_builtin(&name) {
+        // (`contact` / `tied` / `joint_gap` came later: a user function of that name
+        // wins, like the other yielding builtins.)
+        let user_fem = is_yielding_builtin(&name)
+            && !self.in_imported_module
+            && self.fns.contains_key(&name);
+        if is_fem_builtin(&name) && !user_fem {
             return self.check_fem_builtin(&name, args, span, scope);
         }
 
@@ -3034,14 +3039,27 @@ impl Checker {
                 0,
                 Type::ForceLoad,
             ),
+            // `load_case(part, fixtures, forces [, mesh_size] [, joint model])`: a
+            // 4-argument call whose last is a joint model skips the mesh size.
+            "load_case" if arg_types.len() == 4 && arg_types[3].0 == Type::JointModel => (
+                vec![
+                    (Type::Part, "the part"),
+                    (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
+                    (list(Type::ForceLoad), "the forces `[force(…), …]`"),
+                    (Type::JointModel, "the joint model `contact(…)` / `tied()`"),
+                ],
+                0,
+                Type::LoadCase,
+            ),
             "load_case" => (
                 vec![
                     (Type::Part, "the part"),
                     (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
                     (list(Type::ForceLoad), "the forces `[force(…), …]`"),
                     (Type::length(), "the mesh size"),
+                    (Type::JointModel, "the joint model `contact(…)` / `tied()`"),
                 ],
-                1,
+                2,
                 Type::LoadCase,
             ),
             "joint_tension" => (
@@ -3060,6 +3078,17 @@ impl Checker {
                 0,
                 Type::dimensionless(),
             ),
+            "joint_gap" => (
+                vec![(Type::Part, "the assembly"), (Type::LoadCase, "the load case")],
+                0,
+                Type::length(),
+            ),
+            "contact" => (
+                vec![(Type::dimensionless(), "the friction coefficient")],
+                1,
+                Type::JointModel,
+            ),
+            "tied" => (Vec::new(), 0, Type::JointModel),
             // `max_deflection`
             _ => (
                 vec![(Type::Part, "the part"), (Type::LoadCase, "the load case")],
@@ -3338,7 +3367,15 @@ impl Checker {
 pub(crate) fn is_fem_builtin(name: &str) -> bool {
     matches!(
         name,
-        "fixture" | "force" | "load_case" | "joint_tension" | "safety_factor" | "max_deflection"
+        "fixture"
+            | "force"
+            | "load_case"
+            | "joint_tension"
+            | "safety_factor"
+            | "max_deflection"
+            | "joint_gap"
+            | "contact"
+            | "tied"
     )
 }
 
@@ -3382,7 +3419,17 @@ impl Scope {
 pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
-        "screw" | "turning" | "pivot" | "slide" | "rail" | "rest" | "attach" | "reference"
+        "screw"
+            | "turning"
+            | "pivot"
+            | "slide"
+            | "rail"
+            | "rest"
+            | "attach"
+            | "reference"
+            | "contact"
+            | "tied"
+            | "joint_gap"
     )
 }
 

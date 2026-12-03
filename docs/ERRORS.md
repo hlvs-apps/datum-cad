@@ -1585,11 +1585,11 @@ proofs reuse the joint codes, with these meanings:
 [, mesh_size])` and the obligation metrics `safety_factor(part, case)` /
 `max_deflection(part, case)` (LANGUAGE.md §9.2). Three moments report them:
 
-- **`datum check`** (no tools run): `E0800`–`E0805`, `E0812`–`E0814` — the source is rejected (exit 1).
-- **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810` (exit 1, at the region
-  or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
+- **`datum check`** (no tools run): `E0800`–`E0805`, `E0812`–`E0816` — the source is rejected (exit 1).
+- **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810`, `E0817` (exit 1, at the
+  region or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
   geometry before any tool runs, the others on the mesh. A case that cannot be measured is
-  `W0801`–`W0806` (exit 3, INDETERMINATE).
+  `W0801`–`W0807` (exit 3, INDETERMINATE).
 - **plain `build` / `verify` / `export`**: every FEM obligation is `W0800` (exit 3) — FEM runs
   only in `datum simulate` and with `--fem` (decision D5).
 
@@ -1598,16 +1598,17 @@ Only `W0802` / `W0803` / `W0805` / `W0806` suggest a source change (a fillet, a 
 mesh, a larger region).
 
 #### E0800 — bad `fixture` / `force` / `load_case` argument (eval)
-The part of a `load_case` is an assembly (FEM analyses ONE solid), a region is not a solid, the
+The part of a `joint_tension` is an assembly (it analyses ONE solid — a `load_case` takes an
+assembly, LANGUAGE.md §9.2), a region is not a solid, the
 force vector is not three forces, a list holds the wrong kind of value, or the mesh size is not
 a `Length` (most shape errors are pre-empted by typeck `E0100`). Messages: `` FEM analyses ONE
-solid part, but this is an assembly; give each member its own `load_case(member, …)` `` / `` the
+solid part, but this is an assembly; give each member its own `joint_tension(member, …)` `` / `` the
 force vector of `force` takes three forces `(Fx, Fy, Fz)` like `(0N, 0N, -50N)`; component 3 is a
 Length ``.
 ```
-let c = load_case(assembly(a, b), [fixture(r)], [force(t, (0N, 0N, -5N))]);   // [E0800]
+let c = joint_tension(assembly(a, b), a, b, 10N);   // [E0800]
 ```
-**Fix:** one load case per solid part; regions are solids (`move(box(…), …)`); forces are
+**Fix:** one `joint_tension` per solid part; regions are solids (`move(box(…), …)`); forces are
 `(Fx, Fy, Fz)` with `N` / `kN` units.
 
 #### E0801 — load case without a fixture
@@ -1739,6 +1740,53 @@ let up = joint_tension(column, low, high, 40N);              // [E0814] pulls `h
 ```
 **Fix:** orient the joints so the chain pulls ACROSS their opening axes (a chain of hanging balls:
 openings up, the pull horizontal — `examples/stand_in_gate.datum`), or into the seat.
+
+#### E0815 — a bad assembly load case / joint model
+`contact(…)` / `tied()` model the joints between an ASSEMBLY's members (LANGUAGE.md §9.2,
+*Assemblies*): the friction of `contact(mu)` must be a plain number `>= 0` (`0` = frictionless),
+`tied()` takes no argument, and the joint model goes LAST in `load_case` — only on an assembly.
+An assembly load case needs at least two structural members (`reference(…)` members are
+environment and never analysed). Messages: `` the friction coefficient of `contact` must be >= 0
+… `` / `` `contact(…)` / `tied()` model the joints between an ASSEMBLY's members; this load case is
+on one part … `` / `` an assembly load case needs at least two structural members … ``.
+```
+let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -5N))], tied());   // [E0815] one part
+let d = load_case(head, [fixture(root)], [force(tip, (0N, 0N, -5N))], contact(-0.2)); // [E0815]
+```
+**Fix:** pass the assembly (`load_case(head, …, contact(0.3))`), drop the joint model for a single
+part, or give `contact` a friction `>= 0`.
+
+#### E0816 — `joint_gap` on a single-part load case
+`joint_gap(assembly, case)` measures how far the faces of an ASSEMBLY's members that touch in the
+design open under the load; a single-part load case has no joint. Message: `` `joint_gap(…)`
+measures the joints of an ASSEMBLY load case, but load case `bend` is on the single part `body` …
+``.
+```
+let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -5N))]);
+obligation(joint_gap(body, bend) <= 0.05mm, fdm);   // [E0816]
+```
+**Fix:** give `load_case` the assembly (`load_case(head, …)`) and measure that case.
+
+#### E0817 — a fastener of an assembly load case cannot be modelled (`simulate` / `--fem`)
+A `screw(hole, thread)` / `bolt(a, b, fastener)` of the assembly becomes a fastener model
+(LANGUAGE.md §9.2, *Assemblies*): a printed screw's thread zone must hold the screw's and the
+hole's thread surfaces (the screw sits in its hole where the connector says); a bolt needs its
+mate frame (an un-located bolt has none), the clamped member's face under its head and the base
+member's hole wall along its shank. Exit 1, at the `load_case(...)`. Messages: `` fastener
+`screw-1` cannot be modelled: its thread zone holds no hole surface … `` / `` fastener `bolt-1`
+cannot be modelled: an un-located bolt has no mate frame … `` / `` … no head-bearing (the clamped
+part's face under the head) surface found ``. **Fix:** locate the bolt's interfaces (§9.1), make
+the head bear on the clamped member and the shank reach into the base member, or seat the
+printed screw in its hole.
+
+#### W0807 — an assembly's contact solve did not converge
+CalculiX cut the contact increment back until it gave up (`too many cutbacks`): a member held only
+by contact can slide or lift off (a frictionless face, a gap that never closes, a load that pulls
+a joint apart with nothing holding it), so there is no static answer. Exit 3, INDETERMINATE at the
+`load_case(...)` — never a number. A run that only takes long is `W0803` (the timeout).
+**Fix:** hold every member by a screw / bolt or a bond, check the contact faces' fit play (they
+are found within 1.5 × the process's `running_clearance`), or analyse the stiffness upper bound
+with `tied()`.
 
 #### E0811 — `datum simulate -o` output problem
 `-o` names an existing non-directory (exit 2, before anything runs), or a VTU file could not be

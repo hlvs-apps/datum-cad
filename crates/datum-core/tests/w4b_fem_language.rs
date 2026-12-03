@@ -200,21 +200,138 @@ fn no_fixture_no_load_and_a_bad_mesh_size_are_e_codes() {
     rejected_with(&src, "E0803");
 }
 
-#[test]
-fn an_assembly_as_the_part_is_e0800() {
-    let src = r#"
-fn main() {
+/// Two blocks stacked by a `rest` connector, one load case on the assembly; `tail` is
+/// spliced after the load case's forces (`, 2mm, tied()`), `extra` before the emit.
+fn two_block_src(tail: &str, extra: &str) -> String {
+    format!(
+        r#"
+struct Seat {{ w: Length }}
+fn main() {{
     process fdm;
-    let a = box(10mm, 10mm, 10mm);
-    let b = box(10mm, 10mm, 10mm);
-    let both = assembly(a, b);
+    let low = box(40mm, 10mm, 10mm);
+    provide(low.top, Seat {{ w: 10mm }}, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm));
+    let up = box(40mm, 10mm, 10mm);
+    provide(up.bottom, Seat {{ w: 10mm }}, up);
+    rest(low.top, up.bottom);
+    let both = assembly(low, up);
     both.material = petg;
-    let r = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);
-    let c = load_case(both, [fixture(r)], [force(r, (1N, 0N, 0N))]);
+    let whole = box(40mm, 10mm, 20mm);
+    whole.material = petg;
+    let r = move(box(1mm, 20mm, 30mm), -1mm, -5mm, -5mm);
+    let t = move(box(1mm, 20mm, 30mm), 40mm, -5mm, -5mm);
+    let c = load_case(both, [fixture(r)], [force(t, (0N, 0N, -5N))]{tail});
+    let one = load_case(whole, [fixture(r)], [force(t, (0N, 0N, -5N))]);
+    {extra}
     emit both;
+}}
+"#
+    )
 }
-"#;
-    rejected_with(src, "E0800");
+
+#[test]
+fn an_assembly_load_case_records_its_joint_model() {
+    use datum_core::ir::FemInterface;
+    // The default: contact with the default friction.
+    let d = accepted(&two_block_src("", ""));
+    let c = &d.fem_cases[0];
+    assert_eq!(
+        c.assembly.map(|a| a.interface),
+        Some(FemInterface::Contact { friction: None })
+    );
+    assert!(
+        d.fem_cases[1].assembly.is_none(),
+        "the one-piece case is a part's"
+    );
+    assert!(format!("{:?}", d.fem_cases[1]).find("assembly").is_none());
+    // tied(), a mesh size and a friction.
+    let d = accepted(&two_block_src(", 2mm, tied()", ""));
+    assert_eq!(d.fem_cases[0].mesh_size, Some(2.0));
+    assert_eq!(
+        d.fem_cases[0].assembly.map(|a| a.interface),
+        Some(FemInterface::Tied)
+    );
+    let d = accepted(&two_block_src(", contact(0.2)", ""));
+    assert_eq!(
+        d.fem_cases[0].assembly.map(|a| a.interface),
+        Some(FemInterface::Contact {
+            friction: Some(0.2)
+        })
+    );
+    // joint_gap and a stiffness comparison against the one-piece part.
+    let d = accepted(&two_block_src(
+        "",
+        "obligation(joint_gap(both, c) <= 0.05mm, fdm);\n    \
+         obligation(max_deflection(both, c) <= 1.2 * max_deflection(whole, one), fdm);",
+    ));
+    let preds: Vec<_> = d
+        .obligations
+        .iter()
+        .filter_map(|o| o.predicate.as_ref())
+        .collect();
+    assert_eq!(preds[0].metric, Metric::JointGap(FemCaseId(0)));
+    let r = preds[1].reference.expect("a FEM comparison");
+    assert_eq!(r.metric, Metric::MaxDeflection(FemCaseId(1)));
+    assert_eq!(r.scale, 1.2);
+    assert!(has_fem_obligations(&d));
+}
+
+#[test]
+fn bad_joint_models_and_a_single_part_joint_gap_are_e0815_e0816() {
+    // A joint model on a single part.
+    let src = beam_src("", "").replace(
+        "[force(tip, (0N, 0N, -50N))]);",
+        "[force(tip, (0N, 0N, -50N))], tied());",
+    );
+    rejected_with(&src, "E0815");
+    // A negative friction.
+    rejected_with(&two_block_src(", contact(-0.2)", ""), "E0815");
+    // joint_gap on a single-part case.
+    rejected_with(
+        &beam_src("obligation(joint_gap(body, bend) <= 0.05mm, fdm);", ""),
+        "E0816",
+    );
+    // joint_gap is an upper bound: only `<=` proves anything.
+    rejected_with(
+        &two_block_src("", "obligation(joint_gap(both, c) >= 0.05mm, fdm);"),
+        "E0805",
+    );
+    // A comparison must compare two deflections.
+    rejected_with(
+        &two_block_src(
+            "",
+            "obligation(safety_factor(both, c) >= 0.8 * safety_factor(whole, one), fdm);",
+        ),
+        "E0805",
+    );
+}
+
+#[test]
+fn a_stiffness_comparison_reads_the_reference_s_smaller_level() {
+    let d = accepted(&two_block_src(
+        "",
+        "obligation(max_deflection(both, c) <= 1.2 * max_deflection(whole, one), fdm);",
+    ));
+    // The reference's levels are 1.0 (base) and 0.95 mm (refined): the threshold is
+    // 1.2 × its smaller level = 1.14 mm, so 1.0 passes and 1.2 fails.
+    let with_levels = |defl: f64, base: f64, refined: f64| {
+        let mut out = report(3.0, defl, FemBound::Settled, false);
+        if let FemOutcome::Measured(r) = &mut out {
+            r.run.coarse.max_deflection = base;
+            r.run.refined.max_deflection = refined;
+        }
+        let mut b = Scripted::new(out);
+        discharge_with(&d, &mut b, &fem_opts())
+    };
+    let r = with_levels(1.0, 1.0, 0.95);
+    assert!(r.is_all_pass(), "{:#?}", r.results);
+    assert!((r.results[0].threshold.unwrap() - 1.14).abs() < 1e-12);
+    let r = with_levels(1.2, 1.0, 0.95);
+    assert_eq!(r.failed(), 1, "{:#?}", r.results);
+    // A reference whose deflection GROWS under refinement (0.9 → 1.0 mm, 11 %) is no
+    // measurement: INDETERMINATE W0802, never a threshold.
+    let r = with_levels(1.0, 0.9, 1.0);
+    assert_eq!(r.results[0].status, Status::Indeterminate);
+    assert_eq!(r.results[0].code, Some("W0802"));
 }
 
 #[test]
@@ -338,6 +455,13 @@ impl GeometryBackend for Scripted {
         self.seen.push(case.clone());
         Ok(self.outcome.clone())
     }
+    fn structural_assembly(
+        &mut self,
+        _case: &datum_core::geom::FemAssemblyCase,
+    ) -> GeometryResult<FemOutcome> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(self.outcome.clone())
+    }
 }
 
 fn level() -> FemLevel {
@@ -349,6 +473,7 @@ fn level() -> FemLevel {
         infill_elements: 150,
         mixed_elements: 50,
         excluded_nodes: 4,
+        max_deflection: 1.0,
         timings: FemTimings {
             mesh: Duration::ZERO,
             setup: Duration::ZERO,
@@ -398,6 +523,7 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
             deflection: 0.0,
         },
         fixture_rim_governs: rim,
+        assembly: None,
         run: FemRun {
             coarse: level(),
             refined: level(),

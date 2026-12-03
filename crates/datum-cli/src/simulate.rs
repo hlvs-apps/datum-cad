@@ -210,7 +210,9 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         sf.mode.label(),
         point(&sf.location),
         zone(sf.zone),
-        if r.fixture_rim_governs {
+        if r.fixture_rim_governs && r.assembly.is_some() {
+            " — governed at a fixture / joint edge (an idealized clamp or bond edge)"
+        } else if r.fixture_rim_governs {
             " — governed at fixture edge (idealized clamp)"
         } else {
             ""
@@ -232,9 +234,14 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         point(&r.max_interlayer.location)
     ));
     v.push(format!(
-        "{who}: {} {}; mesh h {} mm ({} tets) → {} mm ({} tets); gmsh {}, ccx {}",
-        run.material,
-        run.print,
+        "{who}: {}; mesh h {} mm ({} tets) → {} mm ({} tets); gmsh {}, ccx {}",
+        match &r.assembly {
+            Some(a) => format!(
+                "{} members, each its own material and print model",
+                a.members.len()
+            ),
+            None => format!("{} {}", run.material, run.print),
+        },
         sig(r.run.coarse.mesh_size),
         r.run.coarse.elements,
         sig(r.run.refined.mesh_size),
@@ -273,6 +280,72 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
             measured_status(r)
         ));
     }
+    if let Some(a) = &r.assembly {
+        v.extend(assembly_notes(&who, a));
+    }
+    v
+}
+
+/// The per-member / per-joint / per-fastener lines of an assembly case.
+fn assembly_notes(who: &str, a: &datum_core::geom::FemAssemblyReport) -> Vec<String> {
+    let mut v = Vec::new();
+    let name = |i: usize| a.members.get(i).map_or("?", |m| m.name.as_str());
+    for (i, m) in a.members.iter().enumerate() {
+        v.push(format!(
+            "{who}: member `{}`: safety factor {} {}{}, max von Mises {} MPa, max deflection {} mm{}",
+            m.name,
+            sig(m.safety_factor.value),
+            m.safety_factor.mode.label(),
+            if i == a.governing { " (governs)" } else { "" },
+            sig(m.max_von_mises.value),
+            sig(m.max_deflection.value),
+            if m.safety_factor.at_fixture_rim {
+                " — governed at a fixture / joint edge"
+            } else {
+                ""
+            }
+        ));
+    }
+    for j in &a.joints {
+        if j.tied {
+            v.push(format!(
+                "{who}: joint `{}`–`{}`: tied, {} mm² ({} mm² touching)",
+                name(j.a),
+                name(j.b),
+                sig(j.area),
+                sig(j.closed_area)
+            ));
+        } else {
+            v.push(format!(
+                "{who}: joint `{}`–`{}`: contact, {} mm² ({} mm² touching), gap {} mm at {}, \
+                 slip {} mm, pressure {} MPa",
+                name(j.a),
+                name(j.b),
+                sig(j.area),
+                sig(j.closed_area),
+                sig(j.max_gap.value),
+                point(&j.max_gap.location),
+                sig(j.max_slip),
+                sig(j.max_pressure)
+            ));
+        }
+    }
+    v.push(format!(
+        "{who}: joint gap {} mm at {} (the largest opening of faces that touch in the design)",
+        sig(a.joint_gap.value),
+        point(&a.joint_gap.location)
+    ));
+    for f in &a.fasteners {
+        let n = |x: Option<f64>| x.map_or("-".to_string(), |x| format!("{} N", sig(x)));
+        v.push(format!(
+            "{who}: fastener `{}`: preload {} (target {} N), under load {}{}",
+            f.name,
+            n(f.preload),
+            sig(f.preload_target),
+            n(f.force),
+            f.note.as_ref().map_or(String::new(), |s| format!(" — {s}"))
+        ));
+    }
     v
 }
 
@@ -283,6 +356,21 @@ fn newtons(x: f64) -> String {
     } else {
         sig(x)
     }
+}
+
+/// The FEM run options from the environment: `DATUM_FEM_TIMEOUT` (seconds, > 0) raises or
+/// lowers the wall-clock limit of every gmsh / ccx run (default 600 s) — an assembly's
+/// contact solve on a big part can need more. An unparsable value keeps the default.
+pub fn fem_run_options() -> FemRunOptions {
+    let mut opts = FemRunOptions::default();
+    if let Some(secs) = std::env::var("DATUM_FEM_TIMEOUT")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0)
+    {
+        opts.limits.timeout = std::time::Duration::from_secs_f64(secs);
+    }
+    opts
 }
 
 /// The result-cache warning of a run, if any (best effort: never a failure).
@@ -377,7 +465,7 @@ pub fn simulate(
     }
     let opts = FemRunOptions {
         vtu_dir: output.map(Path::to_path_buf),
-        ..FemRunOptions::default()
+        ..fem_run_options()
     };
     let runs = run_fem_cases(design, backend, emits, &opts);
 

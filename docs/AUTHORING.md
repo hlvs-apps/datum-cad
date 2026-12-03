@@ -1068,6 +1068,40 @@ rigid seat). Pull ACROSS the joints' opening axes (a snap joint's hooks hold onl
 `W0802`; keep the fillet above `j.mover_top − 2 × running_clearance` so the joint proofs still
 decide the bar analytically. The whole chain: `examples/stand_in_gate.datum`.
 
+**Proving a SPLIT part is rigid** (a part too big for the printer, cut in two and joined by
+dovetails + screws): give the ASSEMBLY the load case — never fuse the halves, never clamp
+each half at the joint. The members are meshed separately; the faces that touch (a split plane,
+dovetail flanks, a screw head on its plate) become CONTACT pairs found geometrically, a printed
+`screw(hole, thread)` is tied in its thread and preloaded, a bought `bolt` is a preloaded
+spring. Then state the three things "rigid" means — stiff, closed, strong — and compare with
+the one-piece part under the SAME supports, loads and mesh size:
+
+```datum
+fn main() {
+    process fdm { infill: 0.4 };
+    let head = assembly(left, right, s1, s2);   // the halves + their printed screws, placed
+    head.material = petg;                       // by the dovetail / screw connectors
+    let kopf = whole();                          // the one-piece reference part
+    kopf.material = petg;
+    let base = move(box(300mm, 2mm, 300mm), -10mm, -2mm, -10mm);   // assembly frame
+    let tip = move(box(300mm, 300mm, 2mm), -10mm, -10mm, 120mm);
+    let split = load_case(head, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm);
+    let one = load_case(kopf, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm);
+    obligation(max_deflection(head, split) <= 1.2 * max_deflection(kopf, one), fdm);  // stiff
+    obligation(joint_gap(head, split) <= 0.05mm, fdm);                                // closed
+    obligation(safety_factor(head, split) >= 2, fdm);                                 // strong
+    emit head;
+}
+```
+
+The regions are in the assembly's frame (the ground member's own, where `datum assembly`
+places everything). `datum simulate` prints per member the safety factor and deflection, per
+joint the gap / slip / pressure, per screw the preload and the force under load. Iterate on
+`tied()` first (`load_case(…, 4mm, tied())`: linear and fast, the stiffness UPPER bound — if
+that fails, contact will too), then prove it with the default `contact()`. Contact is slow on
+big parts (minutes to hours); a contact solve that finds no equilibrium is `W0807` (a member
+held only by contact: add a screw).
+
 ### 6.11 A joint that must never fall apart — `ball_joint` + `joint`
 
 Two parts that move against each other (a chain link's ball, a lid's hinge) are joined ONLY
