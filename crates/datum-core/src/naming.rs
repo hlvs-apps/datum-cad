@@ -1237,14 +1237,32 @@ pub fn registry_path(project_file: &Path, spec: Option<&ProjectSpec>) -> PathBuf
     )
 }
 
-/// `path` (absolute) relative to the working directory when it lies under it.
+/// `path` (absolute) relative to the working directory when it lies under it or in one of
+/// its ancestors (`../datum.toml`); else as it is.
 pub fn display_path(path: &Path) -> PathBuf {
-    std::env::current_dir()
+    let Some(cwd) = std::env::current_dir()
         .ok()
         .and_then(|cwd| std::fs::canonicalize(cwd).ok())
-        .and_then(|cwd| path.strip_prefix(&cwd).ok().map(Path::to_path_buf))
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| path.to_path_buf())
+    else {
+        return path.to_path_buf();
+    };
+    if let Ok(rel) = path.strip_prefix(&cwd) {
+        if !rel.as_os_str().is_empty() {
+            return rel.to_path_buf();
+        }
+    }
+    // A project file ABOVE the working directory: `../../datum.toml`.
+    if let (Some(dir), Some(file)) = (path.parent(), path.file_name()) {
+        if let Ok(up) = cwd.strip_prefix(dir) {
+            let mut p = PathBuf::new();
+            for _ in up.components() {
+                p.push("..");
+            }
+            p.push(file);
+            return p;
+        }
+    }
+    path.to_path_buf()
 }
 
 /// A path relative to `dir` with forward slashes (the canonical path when outside it).
