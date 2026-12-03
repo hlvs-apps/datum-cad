@@ -111,6 +111,7 @@
 #![warn(missing_docs)]
 
 pub mod analysis;
+pub mod assembly;
 pub mod cache;
 pub mod case;
 mod ccx;

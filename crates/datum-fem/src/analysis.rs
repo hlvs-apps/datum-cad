@@ -153,6 +153,8 @@ pub enum Quantity {
     MaxInterlayer,
     /// Maximum deflection.
     MaxDeflection,
+    /// An assembly's largest joint opening ([`crate::assembly`]).
+    JointGap,
 }
 
 /// Why an analysis did not converge: a quantity GREW beyond its tolerance
@@ -483,6 +485,28 @@ fn envelope_safety_factor(
     }
 }
 
+/// Validate analysis settings (the convergence policy, the curvature refinement, the
+/// mesh options at the base level, the exclusion distance).
+pub(crate) fn check_settings(settings: &Settings) -> Result<(), FemError> {
+    check_policy(&settings.convergence)?;
+    settings.curvature.check()?;
+    crate::mesh::check_options(&crate::mesh::MeshOptions {
+        size: settings.mesh_size,
+        local: settings.local_sizes.clone(),
+        curvature: settings.curvature.at(settings.mesh_size, 1.0),
+        element_cap: settings.limits.element_cap,
+        timeout: settings.limits.timeout,
+    })?;
+    if let FixtureExclusion::Distance(d) = settings.exclusion {
+        if !(d.is_finite() && d >= 0.0) {
+            return Err(FemError::invalid(format!(
+                "fixture exclusion distance must be ≥ 0 mm, got {d}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn check_policy(p: &ConvergencePolicy) -> Result<(), FemError> {
     if !(p.refinement.is_finite() && p.refinement > 0.0 && p.refinement < 1.0) {
         return Err(FemError::invalid(format!(
@@ -507,11 +531,11 @@ fn check_policy(p: &ConvergencePolicy) -> Result<(), FemError> {
 /// optional result cache.
 #[derive(Debug, Clone)]
 pub struct Engine {
-    tools: Toolchain,
-    work_root: Option<PathBuf>,
-    keep_work_dirs: bool,
-    cache: Option<ResultCache>,
-    cache_fields: bool,
+    pub(crate) tools: Toolchain,
+    pub(crate) work_root: Option<PathBuf>,
+    pub(crate) keep_work_dirs: bool,
+    pub(crate) cache: Option<ResultCache>,
+    pub(crate) cache_fields: bool,
 }
 
 impl Engine {
@@ -560,7 +584,7 @@ impl Engine {
         &self.tools
     }
 
-    fn scratch(&self) -> Result<Scratch, FemError> {
+    pub(crate) fn scratch(&self) -> Result<Scratch, FemError> {
         let root = self.work_root.clone().unwrap_or_else(std::env::temp_dir);
         std::fs::create_dir_all(&root)
             .map_err(|e| FemError::io(format!("create {}", root.display()), e))?;
@@ -642,22 +666,7 @@ impl Engine {
         settings: &Settings,
         classifier: &mut dyn FacetClassifier,
     ) -> Result<Analysis, FemError> {
-        check_policy(&settings.convergence)?;
-        settings.curvature.check()?;
-        crate::mesh::check_options(&crate::mesh::MeshOptions {
-            size: settings.mesh_size,
-            local: settings.local_sizes.clone(),
-            curvature: settings.curvature.at(settings.mesh_size, 1.0),
-            element_cap: settings.limits.element_cap,
-            timeout: settings.limits.timeout,
-        })?;
-        if let FixtureExclusion::Distance(d) = settings.exclusion {
-            if !(d.is_finite() && d >= 0.0) {
-                return Err(FemError::invalid(format!(
-                    "fixture exclusion distance must be ≥ 0 mm, got {d}"
-                )));
-            }
-        }
+        check_settings(settings)?;
         let key = self
             .cache
             .as_ref()
@@ -759,13 +768,13 @@ fn level(
 }
 
 /// A scratch directory that is deleted on drop unless `keep`.
-struct Scratch {
+pub(crate) struct Scratch {
     dir: Option<tempfile::TempDir>,
     keep: bool,
 }
 
 impl Scratch {
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         match &self.dir {
             Some(d) => d.path(),
             None => Path::new("."),

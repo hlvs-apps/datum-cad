@@ -341,6 +341,23 @@ impl TetMesh {
         out
     }
 
+    /// The CalculiX face number (`1..=4`, the `S1`..`S4` of a `C3D10`) of boundary facet
+    /// `f` on its element: the face whose three corners are the facet's corners. `None`
+    /// when the facet is not a face of its element.
+    pub fn facet_face_number(&self, f: &BoundaryFacet) -> Option<u8> {
+        let el = self.elements.get(f.element as usize)?;
+        let mut want = [f.nodes[0], f.nodes[1], f.nodes[2]];
+        want.sort_unstable();
+        FACES
+            .iter()
+            .position(|(c, _, _)| {
+                let mut have = [el[c[0]], el[c[1]], el[c[2]]];
+                have.sort_unstable();
+                have == want
+            })
+            .map(|i| i as u8 + 1)
+    }
+
     fn facet(&self, e: usize, f: usize) -> BoundaryFacet {
         let el = &self.elements[e];
         let (corners, mids, opposite) = FACES[f];

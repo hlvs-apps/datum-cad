@@ -1788,7 +1788,12 @@ impl Checker {
 
         // FEM load cases (W4b): `fixture` / `force` / `load_case` and the obligation
         // metrics `safety_factor` / `max_deflection` (see `check_fem_builtin`).
-        if is_fem_builtin(&name) {
+        // (`contact` / `tied` / `joint_gap` came later: a user function of that name
+        // wins, like the other yielding builtins.)
+        let user_fem = is_yielding_builtin(&name)
+            && !self.in_imported_module
+            && self.fns.contains_key(&name);
+        if is_fem_builtin(&name) && !user_fem {
             return self.check_fem_builtin(&name, args, span, scope);
         }
 
@@ -1850,9 +1855,10 @@ impl Checker {
             return self.check_standard_builder(&name, args, span, scope);
         }
 
-        // `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` -> Dovetail.
-        if name == "dovetail_joint" {
-            return self.check_dovetail_builder(args, span, scope);
+        // `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` -> Dovetail, and
+        // its lap variant `lap_dovetail(… [, supported])`.
+        if name == "dovetail_joint" || name == "lap_dovetail" {
+            return self.check_dovetail_builder(&name, args, span, scope);
         }
 
         // Retained-joint builders take a bare STYLE ident (`keyed` / `snap` / …).
@@ -2791,18 +2797,41 @@ impl Checker {
     /// is a BARE ident (`keyed` / `snap` / `snap_repeated`, `E0721`); every other
     /// argument is an ordinary typed expression. Range checks are the evaluator's
     /// (`E0720` / `E0722`). Positional only.
-    fn check_dovetail_builder(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
-        let usage = "dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])";
+    fn check_dovetail_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let lap = name == "lap_dovetail";
+        let usage = if lap {
+            "lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])"
+        } else {
+            "dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])"
+        };
         if args.iter().any(|a| a.is_named()) {
             self.error_code(
-                format!("`dovetail_joint` takes positional arguments only: {usage}"),
+                format!("`{name}` takes positional arguments only: {usage}"),
                 span,
                 "E0793",
             );
         }
+        // `lap_dovetail(…, supported)`: a trailing bare word (not a binding).
+        let supported = lap
+            && args.len() > 3
+            && args.last().is_some_and(|a| {
+                matches!(&a.value, Expr::Ident { name: n, .. }
+                    if n == "supported" && scope.lookup(n).is_none())
+            });
+        let args = if supported {
+            &args[..args.len() - 1]
+        } else {
+            args
+        };
         if !(3..=6).contains(&args.len()) {
             self.error_code(
-                format!("`dovetail_joint` takes 3 to 6 arguments: {usage}"),
+                format!("`{name}` takes 3 to 6 arguments: {usage}"),
                 span,
                 "E0793",
             );
@@ -2821,7 +2850,7 @@ impl Checker {
             if !t.assignable_to(w) {
                 self.error_code(
                     format!(
-                        "argument {} of `dovetail_joint` must be a `{}`, found `{}` ({usage})",
+                        "argument {} of `{name}` must be a `{}`, found `{}` ({usage})",
                         i + 1,
                         w.display(),
                         t.display()
@@ -3101,14 +3130,27 @@ impl Checker {
                 0,
                 Type::ForceLoad,
             ),
+            // `load_case(part, fixtures, forces [, mesh_size] [, joint model])`: a
+            // 4-argument call whose last is a joint model skips the mesh size.
+            "load_case" if arg_types.len() == 4 && arg_types[3].0 == Type::JointModel => (
+                vec![
+                    (Type::Part, "the part"),
+                    (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
+                    (list(Type::ForceLoad), "the forces `[force(…), …]`"),
+                    (Type::JointModel, "the joint model `contact(…)` / `tied()`"),
+                ],
+                0,
+                Type::LoadCase,
+            ),
             "load_case" => (
                 vec![
                     (Type::Part, "the part"),
                     (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
                     (list(Type::ForceLoad), "the forces `[force(…), …]`"),
                     (Type::length(), "the mesh size"),
+                    (Type::JointModel, "the joint model `contact(…)` / `tied()`"),
                 ],
-                1,
+                2,
                 Type::LoadCase,
             ),
             "joint_tension" => (
@@ -3127,6 +3169,17 @@ impl Checker {
                 0,
                 Type::dimensionless(),
             ),
+            "joint_gap" => (
+                vec![(Type::Part, "the assembly"), (Type::LoadCase, "the load case")],
+                0,
+                Type::length(),
+            ),
+            "contact" => (
+                vec![(Type::dimensionless(), "the friction coefficient")],
+                1,
+                Type::JointModel,
+            ),
+            "tied" => (Vec::new(), 0, Type::JointModel),
             // `max_deflection`
             _ => (
                 vec![(Type::Part, "the part"), (Type::LoadCase, "the load case")],
@@ -3405,7 +3458,15 @@ impl Checker {
 pub(crate) fn is_fem_builtin(name: &str) -> bool {
     matches!(
         name,
-        "fixture" | "force" | "load_case" | "joint_tension" | "safety_factor" | "max_deflection"
+        "fixture"
+            | "force"
+            | "load_case"
+            | "joint_tension"
+            | "safety_factor"
+            | "max_deflection"
+            | "joint_gap"
+            | "contact"
+            | "tied"
     )
 }
 
@@ -3458,6 +3519,10 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "attach"
             | "reference"
             | "dovetail_joint"
+            | "lap_dovetail"
+            | "contact"
+            | "tied"
+            | "joint_gap"
     )
 }
 

@@ -237,6 +237,23 @@ pub enum FemError {
         /// What failed.
         detail: String,
     },
+    /// An assembly's fastener cannot be modelled on the mesh: no thread surface in its
+    /// thread zone, no head-bearing or thread-engagement face for a bolt. A defect of
+    /// the supplied case (the fastener's geometry), not a measurement failure.
+    Fastener {
+        /// The fastener's name.
+        name: String,
+        /// What is missing.
+        detail: String,
+    },
+    /// An assembly's CONTACT solve did not converge (CalculiX cut the increment back
+    /// until it gave up): a member held only by frictionless / open contact, a gap that
+    /// never closes, a load that slides a joint apart. Could not be measured
+    /// (INDETERMINATE), never a number.
+    ContactNotConverged {
+        /// CalculiX's last messages.
+        detail: String,
+    },
     /// VTU export failed.
     Export {
         /// What failed.
@@ -261,6 +278,7 @@ impl FemError {
                 | FemError::Cache { .. }
                 | FemError::Export { .. }
                 | FemError::SelectorFailed { .. }
+                | FemError::ContactNotConverged { .. }
         )
     }
 
@@ -373,6 +391,15 @@ impl fmt::Display for FemError {
             ),
             FemError::Cache { detail } => write!(f, "FEM result cache: {detail}"),
             FemError::Export { detail } => write!(f, "VTU export failed: {detail}"),
+            FemError::Fastener { name, detail } => {
+                write!(f, "fastener `{name}` cannot be modelled: {detail}")
+            }
+            FemError::ContactNotConverged { detail } => write!(
+                f,
+                "the assembly's contact solve did not converge ({detail}): a member held only \
+                 by contact can slide or lift off; hold it by a screw / bolt, or analyse the \
+                 tied upper bound (`tied()`)"
+            ),
         }
     }
 }

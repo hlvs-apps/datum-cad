@@ -832,6 +832,8 @@ enum Value {
     },
     /// A FEM load case (W4b), by id into [`Design::fem_cases`].
     LoadCase(crate::ir::FemCaseId),
+    /// How an assembly load case joins its members: `contact(…)` / `tied()`.
+    FemInterface(crate::ir::FemInterface),
     /// A ride tensioner `tensioner(points, direction, lo, hi [, idler])` (W6b), validated.
     /// Consumed by `ride(...)`.
     Tensioner(crate::ir::RideTensioner),
@@ -877,6 +879,7 @@ impl Value {
             Value::FemFixture { .. } => "fixture",
             Value::FemForce { .. } => "force load",
             Value::LoadCase(_) => "load case",
+            Value::FemInterface(_) => "interface model",
             Value::Tensioner(_) => "tensioner",
             Value::Wheel(_) => "wheel",
             Value::RideAssembly(_) => "ride assembly",
@@ -6649,6 +6652,7 @@ impl<'a> Evaluator<'a> {
                 op: CompareOp::Le,
                 threshold: Quantity::count(0.0),
                 span,
+                reference: None,
             }),
             span,
         });
@@ -6665,6 +6669,7 @@ impl<'a> Evaluator<'a> {
                 op: CompareOp::Ge,
                 threshold: Quantity::mm(0.0),
                 span,
+                reference: None,
             }),
             span,
         });
@@ -6732,6 +6737,24 @@ impl<'a> Evaluator<'a> {
         };
         for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, flip(cmp))] {
             if let Some((metric, a, b)) = self.match_metric_call(side, scope) {
+                // A FEM COMPARISON: `max_deflection(a, c) <= k * max_deflection(b, d)`.
+                if metric.fem_case().is_some() {
+                    if let Some((reference, scale)) = self.match_fem_reference(other, scope)? {
+                        return Ok(Some(ObligationPredicate {
+                            metric,
+                            a,
+                            b,
+                            op,
+                            threshold: Quantity::count(scale),
+                            span: *span,
+                            reference: Some(crate::ir::FemReference {
+                                metric: reference.0,
+                                part: reference.1,
+                                scale,
+                            }),
+                        }));
+                    }
+                }
                 let Some(threshold) = self.obligation_constant(other, scope)? else {
                     return Ok(None);
                 };
@@ -6742,6 +6765,7 @@ impl<'a> Evaluator<'a> {
                     op,
                     threshold,
                     span: *span,
+                    reference: None,
                 }));
             }
         }
@@ -6775,6 +6799,7 @@ impl<'a> Evaluator<'a> {
                     op,
                     threshold,
                     span: *span,
+                    reference: None,
                 }));
             }
         }
@@ -6799,6 +6824,43 @@ impl<'a> Evaluator<'a> {
             Value::Number(q, _) => Some(q),
             _ => None,
         })
+    }
+
+    /// The other side of a FEM comparison: `k * fem_metric(part, case)`,
+    /// `fem_metric(part, case) * k`, `fem_metric(part, case) / k` or the bare call (k =
+    /// 1): `((metric, part), k)`. `None` when the side holds no FEM measurement.
+    fn match_fem_reference(
+        &mut self,
+        expr: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<Option<((Metric, ShapeId), f64)>> {
+        if let Some((m, a, _)) = self.match_metric_call(expr, scope) {
+            return Ok(m.fem_case().map(|_| ((m, a), 1.0)));
+        }
+        let Expr::Binary { op, lhs, rhs, .. } = expr else {
+            return Ok(None);
+        };
+        let (metric_side, factor, divide) = match op {
+            BinOp::Mul if mentions_fem_metric(rhs) => (rhs, lhs, false),
+            BinOp::Mul => (lhs, rhs, false),
+            BinOp::Div => (lhs, rhs, true),
+            _ => return Ok(None),
+        };
+        if !mentions_fem_metric(metric_side) {
+            return Ok(None);
+        }
+        let Some((r, k)) = self.match_fem_reference(metric_side, scope)? else {
+            return Ok(None);
+        };
+        let Some(c) = self.obligation_constant(factor, scope)? else {
+            return Ok(None);
+        };
+        let plain = c.dim == crate::units::Dimension::Dimensionless
+            || c.dim == crate::units::Dimension::Count;
+        if !plain || !c.value.is_finite() || c.value == 0.0 {
+            return Ok(None);
+        }
+        Ok(Some((r, if divide { k / c.value } else { k * c.value })))
     }
 
     /// `k · metric(part)` / `metric(part) · k` / `metric(part) / k` (nested) for a
@@ -6855,16 +6917,16 @@ impl<'a> Evaluator<'a> {
             "interference" => Metric::Interference,
             // W4b: a SINGLE-PART FEM metric `safety_factor(part, case)` /
             // `max_deflection(part, case)` — `a` and `b` are both the part.
-            "safety_factor" | "max_deflection" => {
+            "safety_factor" | "max_deflection" | "joint_gap" => {
                 if args.len() != 2 {
                     return None;
                 }
                 let part = self.const_shape(&args[0].value, scope)?;
                 let case = self.const_load_case(&args[1].value, scope)?;
-                let metric = if name == "safety_factor" {
-                    Metric::SafetyFactor(case)
-                } else {
-                    Metric::MaxDeflection(case)
+                let metric = match name.as_str() {
+                    "safety_factor" => Metric::SafetyFactor(case),
+                    "joint_gap" => Metric::JointGap(case),
+                    _ => Metric::MaxDeflection(case),
                 };
                 return Some((metric, part, part));
             }
@@ -10754,13 +10816,18 @@ impl<'a> Evaluator<'a> {
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
-        if matches!(name, "safety_factor" | "max_deflection") {
+        if matches!(name, "contact" | "tied") {
+            return self.eval_fem_interface(name, args, span, scope);
+        }
+        if matches!(name, "safety_factor" | "max_deflection" | "joint_gap") {
             self.fatal(
                 format!(
                     "{name}(...) is a FEM measurement; it may only appear inside \
                      obligation(...) (e.g. `obligation({name}(part, case) {} , fdm);`)",
                     if name == "safety_factor" {
                         ">= 2.0"
+                    } else if name == "joint_gap" {
+                        "<= 0.05mm"
                     } else {
                         "<= 0.5mm"
                     }
@@ -10869,6 +10936,76 @@ impl<'a> Evaluator<'a> {
             "joint_tension" => self.eval_joint_tension(args, &argv, first_name, span),
             // `load_case`
             _ => self.eval_load_case(&argv, first_name, span),
+        }
+    }
+
+    /// `contact()` / `contact(friction)` / `tied()`: the interface model of an assembly
+    /// load case (its last argument). A friction that is no finite dimensionless number
+    /// `>= 0` is `E0815`.
+    fn eval_fem_interface(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        _span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let argv = self.eval_positional_args(name, args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0815");
+            Err(Abort)
+        };
+        if name == "tied" {
+            if let Some((_, at)) = argv.first() {
+                return bad(self, "`tied()` takes no arguments".to_string(), *at);
+            }
+            return Ok(Value::FemInterface(crate::ir::FemInterface::Tied));
+        }
+        match argv.as_slice() {
+            [] => Ok(Value::FemInterface(crate::ir::FemInterface::Contact {
+                friction: None,
+            })),
+            [(Value::Number(q, _), at)] => {
+                if q.dim != crate::units::Dimension::Dimensionless
+                    && q.dim != crate::units::Dimension::Count
+                {
+                    return bad(
+                        self,
+                        format!(
+                            "the friction coefficient of `contact` is a plain number like 0.3, \
+                             found a {}",
+                            q.dim.type_name()
+                        ),
+                        *at,
+                    );
+                }
+                if !(q.value.is_finite() && q.value >= 0.0) {
+                    return bad(
+                        self,
+                        format!(
+                            "the friction coefficient of `contact` must be >= 0 (0 = \
+                             frictionless), found {}",
+                            q.value
+                        ),
+                        *at,
+                    );
+                }
+                Ok(Value::FemInterface(crate::ir::FemInterface::Contact {
+                    friction: Some(q.value),
+                }))
+            }
+            [(other, at)] => bad(
+                self,
+                format!(
+                    "the argument of `contact` is the friction coefficient (a number), found {}",
+                    other.kind_name()
+                ),
+                *at,
+            ),
+            [_, (_, at), ..] => bad(
+                self,
+                format!("`contact` takes 0 or 1 arguments, found {}", argv.len()),
+                *at,
+            ),
         }
     }
 
@@ -11038,6 +11175,7 @@ impl<'a> Evaluator<'a> {
             }],
             mesh_size,
             span,
+            assembly: None,
         });
         Ok(Value::LoadCase(id))
     }
@@ -11050,7 +11188,19 @@ impl<'a> Evaluator<'a> {
         part_name: Option<String>,
         span: Span,
     ) -> EvalOut<Value> {
-        let part = self.fem_part(argv.first(), "load_case", span)?;
+        // An ASSEMBLY (LANGUAGE.md §9.2, assemblies): its members meshed separately and
+        // joined by the interface model; anything else is the single-part case.
+        let assembly_root = match argv.first() {
+            Some((Value::Part { shape, part: Some(_), .. }, _)) => Some(*shape),
+            Some((v, _)) => v
+                .as_shape()
+                .filter(|id| self.design.manufacturing.assemblies.contains(id)),
+            None => None,
+        };
+        let part = match assembly_root {
+            Some(root) => root,
+            None => self.fem_part(argv.first(), "load_case", span)?,
+        };
         let list = |me: &mut Self, i: usize, what: &str| -> EvalOut<Vec<Value>> {
             match argv.get(i) {
                 Some((Value::List(xs), _)) => Ok(xs.clone()),
@@ -11113,24 +11263,46 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let mesh_size = match argv.get(3) {
-            None => None,
-            Some((Value::Number(q, _), _)) if q.dim == crate::units::Dimension::Length => {
-                Some(q.value)
+        // The optional tail: `[mesh_size] [, contact(…) | tied()]`.
+        let mut mesh_size = None;
+        let mut interface = None;
+        for (i, (v, at)) in argv.iter().enumerate().skip(3) {
+            match v {
+                Value::Number(q, _)
+                    if i == 3 && q.dim == crate::units::Dimension::Length =>
+                {
+                    mesh_size = Some(q.value)
+                }
+                Value::FemInterface(m) if interface.is_none() && i + 1 == argv.len() => {
+                    if assembly_root.is_none() {
+                        self.fatal(
+                            "`contact(…)` / `tied()` model the joints between an ASSEMBLY's \
+                             members; this load case is on one part — drop the argument, or \
+                             pass the assembly"
+                                .to_string(),
+                            *at,
+                            "E0815",
+                        );
+                        return Err(Abort);
+                    }
+                    interface = Some(*m)
+                }
+                other => {
+                    return self.fem_bad(
+                        format!(
+                            "argument {} of `load_case` is the mesh size (a Length) or, last, \
+                             the joint model `contact(…)` / `tied()`, found {}",
+                            i + 1,
+                            other.kind_name()
+                        ),
+                        *at,
+                    )
+                }
             }
-            Some((other, at)) => {
-                return self.fem_bad(
-                    format!(
-                        "the 4th argument of `load_case` is the mesh size (a Length), found {}",
-                        other.kind_name()
-                    ),
-                    *at,
-                )
-            }
-        };
-        if argv.len() > 4 {
+        }
+        if argv.len() > 5 {
             return self.fem_bad(
-                format!("`load_case` takes 3 or 4 arguments, found {}", argv.len()),
+                format!("`load_case` takes 3 to 5 arguments, found {}", argv.len()),
                 span,
             );
         }
@@ -11161,6 +11333,9 @@ impl<'a> Evaluator<'a> {
             forces,
             mesh_size,
             span,
+            assembly: assembly_root.map(|_| crate::ir::FemAssemblyOptions {
+                interface: interface.unwrap_or(crate::ir::FemInterface::Contact { friction: None }),
+            }),
         });
         Ok(Value::LoadCase(id))
     }
@@ -11215,6 +11390,12 @@ impl<'a> Evaluator<'a> {
                              bounds), so only `safety_factor(part, case) >= x` (or `>`) can \
                              be proven",
                         )
+                    } else if matches!(p.metric, Metric::JointGap(_)) {
+                        (
+                            "joint_gap",
+                            "an UPPER bound of the joint's opening, so only \
+                             `joint_gap(assembly, case) <= y` (or `<`) can be proven",
+                        )
                     } else {
                         (
                             "max_deflection",
@@ -11237,6 +11418,42 @@ impl<'a> Evaluator<'a> {
                 let Some(lc) = self.design.fem_cases.get(case.0) else {
                     return Ok(());
                 };
+                if matches!(p.metric, Metric::JointGap(_)) && lc.assembly.is_none() {
+                    let (case_name, label) = (lc.name.clone(), lc.part_label.clone());
+                    self.fatal(
+                        format!(
+                            "`joint_gap(…)` measures the joints of an ASSEMBLY load case, but \
+                             load case `{}` is on the single part `{label}` (it has no joint); \
+                             give `load_case` the assembly",
+                            if case_name.is_empty() { "<unnamed>" } else { &case_name }
+                        ),
+                        p.span,
+                        "E0816",
+                    );
+                    return Err(Abort);
+                }
+                if let Some(r) = p.reference {
+                    let sound = matches!(
+                        (p.metric, r.metric),
+                        (Metric::MaxDeflection(_), Metric::MaxDeflection(_))
+                    ) && r.scale > 0.0;
+                    let own = r
+                        .metric
+                        .fem_case()
+                        .and_then(|c| self.design.fem_cases.get(c.0))
+                        .is_some_and(|rc| rc.part == r.part);
+                    if !sound || !own {
+                        self.fatal(
+                            "a FEM comparison compares two DEFLECTIONS: \
+                             `max_deflection(part, case) <= k * max_deflection(other, \
+                             other_case)` with k > 0, each part its own load case's"
+                                .to_string(),
+                            p.span,
+                            "E0805",
+                        );
+                        return Err(Abort);
+                    }
+                }
                 if lc.part != p.a {
                     let (case_name, label) = (lc.name.clone(), lc.part_label.clone());
                     let case_span = lc.span;
@@ -11251,10 +11468,10 @@ impl<'a> Evaluator<'a> {
                                 } else {
                                     &case_name
                                 },
-                                if matches!(p.metric, Metric::SafetyFactor(_)) {
-                                    "safety_factor"
-                                } else {
-                                    "max_deflection"
+                                match p.metric {
+                                    Metric::SafetyFactor(_) => "safety_factor",
+                                    Metric::JointGap(_) => "joint_gap",
+                                    _ => "max_deflection",
                                 },
                                 if case_name.is_empty() {
                                     "case"
@@ -11309,6 +11526,34 @@ impl<'a> Evaluator<'a> {
             for e in crate::fem_run::precheck_case(&self.design, &resolver, crate::ir::FemCaseId(i))
             {
                 let (msg, code) = match e {
+                    crate::fem_run::FemPrecheckError::MemberNoMaterial { member } => (
+                        format!(
+                            "load case `{}`: member `{member}` of assembly `{}` has no \
+                             material, and FEM never assumes one; give it (or the assembly) a \
+                             material: `{member}.material = petg;`",
+                            lc.name, lc.part_label
+                        ),
+                        "E0804",
+                    ),
+                    crate::fem_run::FemPrecheckError::MemberNoProcess { member } => (
+                        format!(
+                            "load case `{}`: member `{member}` of assembly `{}` has no \
+                             process, and FEM never assumes one; declare the build's process \
+                             in `fn main` (`process fdm;`) or give the member one",
+                            lc.name, lc.part_label
+                        ),
+                        "E0812",
+                    ),
+                    crate::fem_run::FemPrecheckError::TooFewMembers { found } => (
+                        format!(
+                            "load case `{}`: an assembly load case needs at least two \
+                             structural members, `{}` has {found} (`reference(…)` members \
+                             are environment, never analysed); analyse a single part with a \
+                             plain `load_case(part, …)`",
+                            lc.name, lc.part_label
+                        ),
+                        "E0815",
+                    ),
                     crate::fem_run::FemPrecheckError::NoMaterial => (
                         format!(
                             "load case `{}`: part `{}` has no material, and FEM never assumes \
@@ -11439,7 +11684,7 @@ fn metric_argument(description: &str, metric: &str) -> Option<String> {
 }
 
 /// The measurement calls an obligation predicate may contain (they never evaluate).
-const MEASUREMENTS: [&str; 7] = [
+const MEASUREMENTS: [&str; 8] = [
     "clearance",
     "interference",
     "volume",
@@ -11447,6 +11692,7 @@ const MEASUREMENTS: [&str; 7] = [
     "weight",
     "safety_factor",
     "max_deflection",
+    "joint_gap",
 ];
 
 /// Whether `e` calls a measurement ([`MEASUREMENTS`]) anywhere — such a side is never
@@ -11475,7 +11721,7 @@ fn mentions_fem_metric(e: &Expr) -> bool {
     match e {
         Expr::Call { callee, args, .. } => {
             matches!(callee.as_ref(), Expr::Ident { name, .. }
-                if name == "safety_factor" || name == "max_deflection")
+                if name == "safety_factor" || name == "max_deflection" || name == "joint_gap")
                 || args.iter().any(|a| mentions_fem_metric(&a.value))
         }
         Expr::Binary { lhs, rhs, .. } => mentions_fem_metric(lhs) || mentions_fem_metric(rhs),

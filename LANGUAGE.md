@@ -1886,7 +1886,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`) compared, on either side, with ANY expression that evaluates to a number — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener[, washer])` | 3–4 | `Face`, `Face`, `StandardPart`[, `StandardPart`] | joins two provided interfaces. With four arguments, use a cap screw and matching plain washer. |
@@ -2028,9 +2028,12 @@ two-zone model reads the part's FDM settings and material) — and they gate the
 | `fixture(region)` | `Solid` | `Fixture` — the part's surface inside `region` is clamped (every DOF) |
 | `force(region, (Fx, Fy, Fz))` | `Solid`, `(Force, Force, Force)` | `ForceLoad` — the TOTAL force, spread evenly over the part's surface inside `region` |
 | `load_case(part, fixtures, forces)` / `load_case(part, fixtures, forces, mesh_size)` | `Part` (one solid), `[Fixture]`, `[ForceLoad]`, optional `Length` | `LoadCase`, recorded on the design |
+| `load_case(assembly, fixtures, forces [, mesh_size] [, joints])` | an `assembly(...)`, …, optional `Length`, optional `JointModel` (`contact(…)` / `tied()`, last) | `LoadCase` on the ASSEMBLY: members meshed separately, joined by contact / ties / fasteners (*Assemblies* below) |
+| `contact()` / `contact(friction)` / `tied()` | optional plain number `>= 0` | `JointModel` — how an assembly case's touching faces behave (default `contact()`, friction 0.3) |
 | `joint_tension(part, a, b, tension)` / `joint_tension(part, a, b, tension, mesh_size)` | `Part` (one solid), `Solid`, `Solid` (two placed joint features of the part, §9.3), `Force`, optional `Length` | `LoadCase` — a chain tension through the part's two joints (below) |
 | `safety_factor(part, case)` | `Part`, `LoadCase` | `Dimensionless` — **only inside `obligation(...)`** |
 | `max_deflection(part, case)` | `Part`, `LoadCase` | `Length` — **only inside `obligation(...)`** |
+| `joint_gap(assembly, case)` | `Part` (the assembly), `LoadCase` (an assembly case) | `Length` — the largest opening of faces that touch in the design; **only inside `obligation(...)`** |
 
 ```datum
 fn beam() -> Solid {
@@ -2068,7 +2071,8 @@ fn main() {
   and the forces on ONE region solid must not cancel (`E0802`; opposite forces on different regions
   are fine). At least one fixture is required (`E0801`). A force region overlapping a fixture is
   `E0808`; a piece of the part with no fixture is `E0809`.
-- **The part** is ONE solid (an `assembly(...)` is `E0800`: give each member its own case). Its
+- **The part** is ONE solid — or an `assembly(...)`, analysed as an assembly (*Assemblies*
+  below; `joint_tension` stays single-part, `E0800`). Its
   **material is required** — `part.material = petg;` on the part or an enclosing assembly
   (`E0804`) — and so is its **process** — `process fdm;` in `fn main` or `part.process = fdm;`
   (`E0812`): FEM assumes neither. An `fdm` part's print model is its resolved `fdm { … }`
@@ -2141,6 +2145,91 @@ fn main() {
   let tension = joint_tension(b1, b1r, b1f, 42N);     // held at b1r, pulled toward b1f
   obligation(safety_factor(b1, tension) >= 2, fdm);
   ```
+- **Assemblies — joints under load.** `load_case(assembly, fixtures, forces [, mesh_size]
+  [, joints])` analyses the members of an `assembly(...)` TOGETHER, each meshed on its own and
+  joined the way the real parts are — never fused, never clamped at the joint. Regions and
+  forces are in the ASSEMBLY's frame (its ground member's own frame: where `datum assembly`
+  places everything) and act on every member's surface inside them; every member needs its
+  material and process (`E0804` / `E0812` name the member; set them on the assembly to cover
+  all); `reference(…)` members are environment and are left out (fewer than two structural
+  members: `E0815`).
+
+  ```datum
+  let head = assembly(left, right, s1, s2);
+  head.material = petg;
+  let bend  = load_case(head, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm);            // contact()
+  let upper = load_case(head, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm, tied());
+  let whole = load_case(kopf, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm);            // the one-piece part
+  obligation(max_deflection(head, bend) <= 1.2 * max_deflection(kopf, whole), fdm);           // stiffness
+  obligation(joint_gap(head, bend) <= 0.05mm, fdm);                                            // stays closed
+  obligation(safety_factor(head, bend) >= 2, fdm);                                             // every member
+  ```
+
+  *Which faces are joints* is found geometrically, whatever connector placed the parts: every
+  pair of member faces that face each other (normals opposed within ~45°) closer than the
+  CONTACT DISTANCE — 1.5 × the members' largest `running_clearance` (0.45 mm with the FDM
+  defaults; 0.05 mm without an FDM member) — is an interface. A dovetail's flanks, a split
+  plane, a screw head on its plate, a part resting on another are all just that. The initial
+  gap is the MODELLED gap (builders model the process's fit play in the geometry: a printed
+  thread, a dovetail).
+
+  *The joint model* (the last argument):
+  - `contact()` (the default) / `contact(friction)`: CalculiX surface-to-surface contact —
+    compression only, faces may open and slide; Coulomb friction 0.3 by default (printed PLA /
+    PETG on itself is 0.3–0.5: the lower value slips more, the compliant side), `contact(0)`
+    frictionless. Penalty stiffness `10 · E / h`.
+  - `tied()`: every interface bonded — the stiffness UPPER bound (the halves act as one
+    piece). A tied split part matches the one-piece part (the datum-fem test: 0.002 %).
+  - `glue(…)` / `panel_mount(…)` pairs are always tied; `attach(…)` references are not
+    analysed.
+
+  *Fasteners* — what geometry cannot show comes from the connector:
+  - `screw(hole, thread)` (a PRINTED screw, a member of its own): its thread zone (the
+    `printed_thread`'s engaged length, the hole's radius) is TIED to the hole's thread over the
+    engaged length; its head contacts the clamped member like any interface. Preload (contact
+    only): the free shank (between the head's bearing face and the hole entry) is pre-strained
+    thermally in a first step — a target of 15 % of the screw core's tensile capacity
+    (`min(S_xy, S_z) · π/4 · d3²`, hand-tight after creep, ≈ 0.15 · 30 MPa · 15 mm² ≈ 65 N for
+    a PETG M6); the force actually reached is MEASURED (the shank's axial stress integrated
+    over its volume / length) and reported.
+  - `bolt(a, b, cap_screw(…))` (bought, located, §9.1): not meshed — an axial spring of the
+    steel bolt's stiffness (`E · A_s / (grip + 0.4 d)`) between the mean of the clamped
+    member's face under the head and the mean of the base member's hole wall along the shank.
+    Preload (contact only): exactly the target in a first step (the bolt's length node is
+    loaded, then frozen) — 25 % of the clamped member's in-plane strength over the head's
+    bearing ring (the plastic under the head, not the steel, limits a bolt in a printed
+    part). The force under load is `preload + k · elongation`.
+  - A fastener the mesh cannot place (no thread surface in the zone, an un-located bolt, no
+    face under the head) is `E0817`.
+
+  *Results* (the `datum simulate` notes, the obligations): per member the safety factor,
+  max von Mises and deflection; per joint its area (and the part touching in the design), the
+  largest GAP opening, slip and contact pressure; per fastener the preload reached and the force
+  under load. The headline row is the assembly's: the GOVERNING member's safety factor, the
+  whole's max deflection — the deflection the LOAD causes (after the preload step: preloading
+  squeezes the parts but is no deflection). `safety_factor(assembly, case)` is the minimum over
+  the members, `max_deflection(assembly, case)` the whole's, `joint_gap(assembly, case)` the
+  largest opening (mm) over every interface of faces that TOUCH in the design (a modelled play
+  is no opening; a tied interface never opens) — `joint_gap` only on an assembly case
+  (`E0816`), and only `<=` / `<` (an upper bound). The joint rims (where an interface ends) are
+  excluded from the stress GATE like a fixture's rim — an idealized edge — and still reported.
+  Both mesh levels are solved; each member is gated like a part, the joint gap like a
+  deflection.
+
+  *Stiffness comparison:* a FEM obligation may compare two deflections —
+  `max_deflection(a, c) <= k * max_deflection(b, d)` (`k > 0`, a plain number; each part its own
+  case's; anything else `E0805`). The compared side is its envelope (upper bound), the
+  reference its SMALLER mesh level (a lower estimate), so a pass is never the mesh's doing.
+  Give both cases the same supports, loads and mesh size.
+
+  *Cost:* contact is nonlinear (a Newton solve per increment, a few to a few dozen
+  iterations, one thread): minutes for a few 10 000 tetrahedra, far more for 100 000s. Give a
+  large part an explicit mesh size (3–5 mm), compare against `tied()` first (linear, fast), and
+  raise the per-tool timeout if needed; a run over it is `W0803`, a contact solve that cannot
+  find equilibrium (a member held only by frictionless contact, a joint pulled apart with
+  nothing holding it) is `W0807` — never a number, never a hang. The cache key covers every
+  member's geometry and pose, material and print model, the joint model, the fasteners and the
+  contact distance.
 - **Tools.** gmsh and CalculiX `ccx` must be installed (`apt install gmsh calculix-ccx`; or pin
   `DATUM_GMSH` / `DATUM_CCX`). A missing tool is INDETERMINATE `W0801` with the install hint, exit
   3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables; capped at

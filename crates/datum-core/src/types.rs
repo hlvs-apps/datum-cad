@@ -110,6 +110,9 @@ pub enum Type {
     /// in the IR ([`crate::ir::FemLoadCase`]) and read by the `safety_factor` /
     /// `max_deflection` obligation metrics. Annotatable as `LoadCase`.
     LoadCase,
+    /// How an assembly load case joins its members (`contact(…)` / `tied()`).
+    /// Annotatable as `JointModel`; consumed by `load_case(...)` as its last argument.
+    JointModel,
     /// A ride TENSIONER (W6b): `tensioner(points, direction, lo, hi [, idler])` — which
     /// track-path points slide, along which direction, over which travel, and the idler
     /// part it moves. Annotatable as `Tensioner`; consumed by `ride(...)`.
@@ -195,6 +198,7 @@ impl Type {
             "Fixture" => Some(Type::Fixture),
             "ForceLoad" => Some(Type::ForceLoad),
             "LoadCase" => Some(Type::LoadCase),
+            "JointModel" => Some(Type::JointModel),
             // A ride tensioner (W6b), annotatable so a helper can build one.
             "Tensioner" => Some(Type::Tensioner),
             "Wheel" => Some(Type::Wheel),
@@ -276,6 +280,7 @@ impl Type {
             Type::Fixture => "Fixture".to_string(),
             Type::ForceLoad => "ForceLoad".to_string(),
             Type::LoadCase => "LoadCase".to_string(),
+            Type::JointModel => "JointModel".to_string(),
             Type::Tensioner => "Tensioner".to_string(),
             Type::Wheel => "Wheel".to_string(),
             Type::RideAssembly => "RideAssembly".to_string(),

@@ -1815,6 +1815,13 @@ impl GeometryBackend for OcctBackend {
         fem::structural(self, case)
     }
 
+    fn structural_assembly(
+        &mut self,
+        case: &datum_core::geom::FemAssemblyCase,
+    ) -> GeometryResult<FemOutcome> {
+        fem::structural_assembly(self, case)
+    }
+
     fn arena_mark(&self) -> ArenaMark {
         ArenaMark {
             len: self.ctx.arena_len(),
