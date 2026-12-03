@@ -1647,6 +1647,9 @@ impl<'a> Evaluator<'a> {
                 } => {
                     self.eval_assign_stmt(target, value, *span, scope)?;
                 }
+                Stmt::Name { target, name, span } => {
+                    self.eval_name_stmt(target, name, *span, scope)?;
+                }
                 Stmt::If {
                     cond,
                     then_block,
@@ -2709,6 +2712,14 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         };
+        if field.node == "name" {
+            self.fatal(
+                "`part.name` must be a string literal (`part.name = \"3-BS-A-2001_Kopf\";`)",
+                value.span(),
+                "E0200",
+            );
+            return Err(Abort);
+        }
         if field.node != "process" && field.node != "material" && field.node != "print_up" {
             self.fatal(
                 format!(
@@ -2886,6 +2897,121 @@ impl<'a> Evaluator<'a> {
         let spec = self.design.manufacturing.parts.entry(shape).or_default();
         spec.material = Some(material.ident.to_string());
         spec.material_span = Some(value.span());
+        Ok(())
+    }
+
+    /// `part.name = "…";` (LANGUAGE.md §7.5): record the NAME of the part bound to `name`
+    /// — or of every part of a bound LIST of parts — in [`Design::part_names`], keyed by
+    /// its geometry (like `.material`). The value is a string literal (the parser admits
+    /// one only here); it must be a plain name (`E0201`). A shape named twice differently
+    /// is `E0202`. The project's convention, the uniqueness over the design's distinct
+    /// parts and the registry are checked after evaluation ([`crate::naming`]).
+    fn eval_name_stmt(
+        &mut self,
+        target: &Expr,
+        name: &Spanned<String>,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let field = match target {
+            Expr::Field { field, .. } => Some(field.node.as_str()),
+            _ => None,
+        };
+        if field != Some("name") {
+            let what = match field {
+                Some(f) => format!("`part.{f}` does not take a string"),
+                None => "this is no part field".to_string(),
+            };
+            self.fatal(
+                format!(
+                    "a string literal is only a part's name (`part.name = \"…\";`): {what}"
+                ),
+                name.span,
+                "E0200",
+            );
+            return Err(Abort);
+        }
+        let Expr::Field { base, .. } = target else {
+            return Err(Abort);
+        };
+        let Expr::Ident { name: binding, .. } = base.as_ref() else {
+            self.fatal(
+                "`part.name = \"…\"` requires a named part (or list of parts) on the left",
+                base.span(),
+                "E0373",
+            );
+            return Err(Abort);
+        };
+        if let Err(why) = crate::naming::check_plain(&name.node) {
+            self.fatal(why, name.span, "E0201");
+            return Err(Abort);
+        }
+        let Some(current) = scope.lookup(binding).cloned() else {
+            self.fatal(format!("unbound name `{}`", binding), base.span(), "E0302");
+            return Err(Abort);
+        };
+        let not_a_part = |v: &Value| {
+            format!(
+                "`.name` may only be assigned on a part, an assembly or a list of them, found {}",
+                v.kind_name()
+            )
+        };
+        let mut shapes: Vec<ShapeId> = Vec::new();
+        match &current {
+            Value::Shape(shape) | Value::Part { shape, .. } => shapes.push(*shape),
+            Value::List(xs) => {
+                for x in xs {
+                    self.spend(name.span)?;
+                    match x {
+                        Value::Shape(shape) | Value::Part { shape, .. } => shapes.push(*shape),
+                        other => {
+                            let msg = not_a_part(other);
+                            self.fatal(msg, base.span(), "E0375");
+                            return Err(Abort);
+                        }
+                    }
+                }
+            }
+            other => {
+                let msg = not_a_part(other);
+                self.fatal(msg, base.span(), "E0375");
+                return Err(Abort);
+            }
+        }
+        let site = crate::ir::NameSite {
+            literal: name.span,
+            stmt: span,
+            binding: binding.clone(),
+        };
+        for shape in shapes {
+            self.spend(name.span)?;
+            let entry = self
+                .design
+                .part_names
+                .entry(shape)
+                .or_insert_with(|| crate::ir::PartName {
+                    name: name.node.clone(),
+                    sites: Vec::new(),
+                });
+            if entry.name != name.node {
+                let first = entry.sites.first().map(|s| s.literal);
+                let msg = format!(
+                    "this part is named `{}` here, but the same part was already named `{}`; \
+                     a part has one name — name each part once (or build a separate part)",
+                    name.node, entry.name
+                );
+                let mut d = Diagnostic::error(msg, name.span).with_code("E0202");
+                if let Some(first) = first {
+                    d = d.with_label(crate::diag::Label::new(first, "named here first"));
+                }
+                self.diagnostics.push(d);
+                self.aborted = true;
+                return Err(Abort);
+            }
+            if !entry.sites.iter().any(|s| s.literal == site.literal) {
+                entry.sites.push(site.clone());
+            }
+        }
         Ok(())
     }
 

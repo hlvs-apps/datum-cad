@@ -363,6 +363,16 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    /// `target.name = "3-BS-A-2001_Kopf";` — a part's NAME (LANGUAGE.md §7.5): the one
+    /// assignment whose value is a string literal (the second legal place for one, after
+    /// an `import` path). The parser accepts any target; typeck / eval require
+    /// `<part>.name` (or `<list of parts>.name`).
+    Name {
+        target: Expr,
+        /// The literal's text (quotes stripped) and the literal's span.
+        name: Spanned<String>,
+        span: Span,
+    },
     /// A bare expression statement, e.g. `require(...);`, `connect(...);`.
     Expr { expr: Expr, span: Span },
     /// `if cond { .. } else { .. }` — a statement (NOT an expression; mirrors how
@@ -402,6 +412,7 @@ impl Stmt {
             Stmt::Process { span, .. } => *span,
             Stmt::Emit { span, .. } => *span,
             Stmt::Assign { span, .. } => *span,
+            Stmt::Name { span, .. } => *span,
             Stmt::Expr { span, .. } => *span,
             Stmt::If { span, .. } => *span,
             Stmt::For { span, .. } => *span,

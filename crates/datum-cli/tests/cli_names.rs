@@ -1,0 +1,398 @@
+//! CLI tests for PART NAMES (LANGUAGE.md §7.5): `part.name = "…";`, the project file
+//! `datum.toml`, the name registry and `datum names`; where the names appear (the per-part
+//! export's files, the assembled STEP's products, `datum assembly`, `datum bom`) and the
+//! writing commands' refusal of an unregistered name (`E0209`). Requires the default `occt`
+//! feature (the export and the assembled STEP build geometry).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A process-unique scratch directory (pid + counter), created empty.
+fn scratch(stem: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("datum_cli_names_{stem}_{}_{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("scratch dir");
+    d
+}
+
+/// Run `datum <args...>` in `dir`: (exit code, stdout, stderr without ANSI styling).
+fn run(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(args)
+        .current_dir(dir)
+        .env("DATUM_GATE_CACHE", "off")
+        .output()
+        .expect("run datum");
+    let strip = |b: &[u8]| {
+        let s = String::from_utf8_lossy(b).into_owned();
+        let mut out = String::new();
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            if c == '\u{1b}' {
+                for d in it.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    (out.status.code(), strip(&out.stdout), strip(&out.stderr))
+}
+
+const PROJECT: &str = r#"[project]
+name = "Testprojekt"
+
+[naming]
+pattern = "{rang}-{gruppe}-{verfahren}-{person}{nummer}_{beschreibung}"
+key = ["person", "nummer"]
+
+[field.rang]
+title = "Rang"
+choices = [
+  { code = "1", meaning = "Subsystem", kind = "assembly" },
+  { code = "3", meaning = "Einzelteil", kind = "part" },
+]
+
+[field.gruppe]
+title = "Gruppe"
+choices = ["EX", "BS"]
+
+[field.verfahren]
+title = "Fertigungsverfahren"
+choices = [
+  { code = "A", meaning = "Additiv", processes = ["fdm", "sla"] },
+  { code = "D", meaning = "Divers" },
+]
+
+[field.person]
+title = "Person"
+choices = ["1", "2"]
+
+[field.nummer]
+title = "Laufnummer"
+digits = 3
+
+[field.beschreibung]
+title = "Beschreibung"
+text = true
+"#;
+
+/// The glued example with names: a tray, two copies of one disc builder (named inside it),
+/// a cover and the assembly.
+fn named_design() -> String {
+    let src = std::fs::read_to_string(format!(
+        "{}/../../examples/glued_assembly.datum",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("read the example");
+    src.replace(
+        "    return assembly(base, disc, board, cover, pad);",
+        "    base.name = \"3-BS-A-2001_Schale\";\n    cover.name = \"3-BS-A-2002_Deckel\";\n    \
+         let g = assembly(base, disc, board, cover, pad);\n    g.name = \"1-BS-D-2000_Kiste\";\n    \
+         return g;",
+    )
+}
+
+fn project_with(design: &str) -> PathBuf {
+    let d = scratch("proj");
+    std::fs::write(d.join("datum.toml"), PROJECT).unwrap();
+    std::fs::write(d.join("main.datum"), design).unwrap();
+    d
+}
+
+#[test]
+fn register_then_export_names_the_files_and_the_step_products() {
+    let d = project_with(&named_design());
+    // Unregistered: check warns (exit 0) …
+    let (code, out, err) = run(&d, &["check", "main.datum"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(err.matches("[W0200]").count(), 3, "{err}");
+    assert!(
+        out.contains("glued_assembly «1-BS-D-2000_Kiste» [fdm]"),
+        "{out}"
+    );
+    // … every writing command refuses (E0209), nothing written.
+    let (code, _, err) = run(&d, &["export", "main.datum", "-o", "out"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("[E0209]"), "{err}");
+    assert!(!d.join("out").exists());
+    let (code, _, err) = run(&d, &["assembly", "main.datum", "-o", "a.step"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("[E0209]") && !d.join("a.step").exists(),
+        "{err}"
+    );
+
+    // Register: the registry lists each name with its naming site, sorted.
+    let (code, out, err) = run(&d, &["names", "register", "main.datum"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let reg = std::fs::read_to_string(d.join("datum-names.toml")).unwrap();
+    let names: Vec<&str> = reg.lines().filter(|l| l.starts_with("name = ")).collect();
+    assert_eq!(
+        names,
+        [
+            "name = \"1-BS-D-2000_Kiste\"",
+            "name = \"3-BS-A-2001_Schale\"",
+            "name = \"3-BS-A-2002_Deckel\""
+        ]
+    );
+    assert!(
+        reg.contains("part = \"main.datum:glued_assembly:base\""),
+        "{reg}"
+    );
+    // A second register finds nothing new and leaves the file byte-identical.
+    let (code, out, _) = run(&d, &["names", "register", "main.datum"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("nothing to register"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(d.join("datum-names.toml")).unwrap(),
+        reg
+    );
+    let (code, _, err) = run(&d, &["check", "main.datum"]);
+    assert_eq!(code, Some(0));
+    assert!(!err.contains("W0200"), "{err}");
+
+    // The per-part export: a named part's files are its name, the member beside it.
+    let (code, out, err) = run(&d, &["export", "main.datum", "-o", "out"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    for f in [
+        "3-BS-A-2001_Schale.step",
+        "3-BS-A-2002_Deckel.stl",
+        "disc.step",
+        "pad.stl",
+    ] {
+        assert!(d.join("out").join(f).is_file(), "{f}: {out}");
+    }
+    assert!(
+        out.contains("part `3-BS-A-2001_Schale` (member `base`)"),
+        "{out}"
+    );
+    let step = std::fs::read_to_string(d.join("out/3-BS-A-2002_Deckel.step")).unwrap();
+    assert!(
+        step.contains("'3-BS-A-2002_Deckel'"),
+        "the part's STEP product is its name"
+    );
+
+    // The assembled STEP: a named member's product is its name, its instance the member.
+    let (code, out, err) = run(&d, &["assembly", "main.datum", "-o", "a.step"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("part #0 `base` «3-BS-A-2001_Schale»"), "{out}");
+    let step = std::fs::read_to_string(d.join("a.step")).unwrap();
+    assert!(
+        step.contains("PRODUCT('3-BS-A-2001_Schale'"),
+        "product named by the part name"
+    );
+    assert!(
+        step.contains("PRODUCT('1-BS-D-2000_Kiste'"),
+        "top product named by the assembly"
+    );
+    assert!(
+        step.contains("'base'"),
+        "the instance keeps the member name"
+    );
+    assert!(
+        step.contains("PRODUCT('disc'"),
+        "an unnamed member is unchanged"
+    );
+
+    // The BOM's named parts list.
+    let (code, out, _) = run(&d, &["bom", "main.datum"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("named parts:"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.contains("1  3-BS-A-2001_Schale") && l.contains("base")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.contains("1-BS-D-2000_Kiste") && l.contains("assembly")),
+        "{out}"
+    );
+}
+
+#[test]
+fn rename_retire_and_rebind_keep_every_name() {
+    let d = project_with(&named_design());
+    assert_eq!(run(&d, &["names", "register", "main.datum"]).0, Some(0));
+
+    // Rename (same number, new description): the old name stays retired → the new one.
+    let (code, out, err) = run(
+        &d,
+        &[
+            "names",
+            "rename",
+            ".",
+            "3-BS-A-2002_Deckel",
+            "3-BS-A-2002_Lid",
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    let reg = std::fs::read_to_string(d.join("datum-names.toml")).unwrap();
+    assert!(reg.contains("name = \"3-BS-A-2002_Deckel\"\npart = \"main.datum:glued_assembly:cover\"\nstatus = \"retired\"\nrenamed_to = \"3-BS-A-2002_Lid\""), "{reg}");
+    // The source still says the old name: E0208 (renamed), until it is changed.
+    let (code, _, err) = run(&d, &["check", "main.datum"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("[E0208]") && err.contains("renamed to `3-BS-A-2002_Lid`"),
+        "{err}"
+    );
+    let src = std::fs::read_to_string(d.join("main.datum")).unwrap();
+    std::fs::write(
+        d.join("main.datum"),
+        src.replace("3-BS-A-2002_Deckel", "3-BS-A-2002_Lid"),
+    )
+    .unwrap();
+    assert_eq!(run(&d, &["check", "main.datum"]).0, Some(0));
+
+    // A rename onto another part's number, or breaking the convention, is refused.
+    let (code, _, err) = run(
+        &d,
+        &["names", "rename", ".", "3-BS-A-2002_Lid", "3-BS-A-2001_Lid"],
+    );
+    assert_eq!(code, Some(2));
+    assert!(
+        err.contains("[E0210]") && err.contains("belongs to `3-BS-A-2001_Schale`"),
+        "{err}"
+    );
+    let (code, _, err) = run(
+        &d,
+        &["names", "rename", ".", "3-BS-A-2002_Lid", "3-BS-Q-2002_Lid"],
+    );
+    assert_eq!(code, Some(2));
+    assert!(err.contains("Fertigungsverfahren"), "{err}");
+
+    // A second rename of the same number (a chain) is fine.
+    let (code, _, err) = run(
+        &d,
+        &["names", "rename", ".", "3-BS-A-2002_Lid", "3-BS-A-2002_Lid2"],
+    );
+    assert_eq!(code, Some(0), "{err}");
+    let (code, _, err) = run(
+        &d,
+        &["names", "rename", ".", "3-BS-A-2002_Lid2", "3-BS-A-2002_Lid"],
+    );
+    assert_eq!(code, Some(2), "a retired name is never given again: {err}");
+    let src = std::fs::read_to_string(d.join("main.datum")).unwrap();
+    std::fs::write(
+        d.join("main.datum"),
+        src.replace("3-BS-A-2002_Lid", "3-BS-A-2002_Lid2"),
+    )
+    .unwrap();
+    assert_eq!(run(&d, &["check", "main.datum"]).0, Some(0));
+
+    // Retire: the number is never given again — not even to a new description.
+    let (code, _, _) = run(
+        &d,
+        &[
+            "names",
+            "retire",
+            ".",
+            "3-BS-A-2002_Lid2",
+            "--note",
+            "zu dünn",
+        ],
+    );
+    assert_eq!(code, Some(0));
+    let src = std::fs::read_to_string(d.join("main.datum")).unwrap();
+    std::fs::write(
+        d.join("main.datum"),
+        src.replace("3-BS-A-2002_Lid2", "3-BS-A-2002_Deckel2"),
+    )
+    .unwrap();
+    let (code, _, err) = run(&d, &["check", "main.datum"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("[E0208]") && err.contains("was retired"),
+        "{err}"
+    );
+
+    // Rebind: the `.name` assignment moved (another binding): E0208 until rebound.
+    let src = std::fs::read_to_string(d.join("main.datum")).unwrap();
+    let src = src
+        .replace("3-BS-A-2002_Deckel2", "3-BS-A-2003_Deckel")
+        .replace(
+            "    base.name = \"3-BS-A-2001_Schale\";\n",
+            "    let schale = base;\n    schale.name = \"3-BS-A-2001_Schale\";\n",
+        );
+    std::fs::write(d.join("main.datum"), src).unwrap();
+    let (code, _, err) = run(&d, &["check", "main.datum"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("[E0208]") && err.contains("datum names rebind"),
+        "{err}"
+    );
+    let (code, out, err) = run(&d, &["names", "rebind", "main.datum", "3-BS-A-2001_Schale"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("main.datum:glued_assembly:base` → `main.datum:glued_assembly:schale"),
+        "{out}"
+    );
+    assert_eq!(run(&d, &["names", "register", "main.datum"]).0, Some(0));
+    let (code, out, err) = run(&d, &["names", "list", "main.datum"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        out.contains("3-BS-A-2003_Deckel  part ×1  main.datum:glued_assembly:cover  [registered]"),
+        "{out}"
+    );
+    // Nothing is ever deleted: 6 entries (3 first, the two renames' new ones, the new deckel).
+    let reg = std::fs::read_to_string(d.join("datum-names.toml")).unwrap();
+    assert_eq!(reg.matches("[[name]]").count(), 6, "{reg}");
+}
+
+#[test]
+fn names_refuses_without_a_project_and_unknown_names() {
+    let d = scratch("noproj");
+    std::fs::write(
+        d.join("main.datum"),
+        "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.name = \"a\"; emit a; }\n",
+    )
+    .unwrap();
+    // Without a project file a plain name is fine, and nothing is registered.
+    let (code, out, err) = run(&d, &["check", "main.datum"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("OK: a «a» [fdm]"), "{out}");
+    let (code, _, err) = run(&d, &["names", "register", "main.datum"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        err.contains("[E0210]") && err.contains("no project file"),
+        "{err}"
+    );
+    // An export writes `a.step` / `a.stl` (no registry, no refusal).
+    let (code, _, err) = run(&d, &["export", "main.datum", "-o", "out"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(d.join("out/a.step").is_file());
+
+    let p = project_with("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }\n");
+    let (code, _, err) = run(&p, &["names", "retire", ".", "3-BS-A-2001_X"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("not in the registry"), "{err}");
+}
+
+#[test]
+fn a_named_mechanism_part_is_one_file_with_its_copy_count() {
+    // Copies named inside their builder (every call names its copy) are one file.
+    let d = scratch("copies");
+    std::fs::write(
+        d.join("main.datum"),
+        "fn platte() -> Solid { let t = box(10mm, 10mm, 2mm); t.name = \"platte\"; return t; }\n\
+         fn main() { process fdm; let a = platte(); let b = platte(); emit assembly(a, b); }\n",
+    )
+    .unwrap();
+    let (code, out, err) = run(&d, &["export", "main.datum", "-o", "out"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("part `platte` (member `a`) × 2"), "{out}");
+    let mut files: Vec<String> = std::fs::read_dir(d.join("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["platte.step", "platte.stl"]);
+}

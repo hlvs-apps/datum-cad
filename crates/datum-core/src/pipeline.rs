@@ -74,6 +74,11 @@ pub struct CompileResult {
     pub files: Vec<crate::diag::SourceFile>,
     /// Every module `context` and the functions that read it ([`crate::context`]).
     pub contexts: Vec<crate::context::ContextInfo>,
+    /// The PROJECT governing a module compile (`datum.toml`, found walking up from the
+    /// entry, LANGUAGE.md §7.5): its naming convention and name registry, both appended to
+    /// [`CompileResult::source`] / [`CompileResult::files`] so their diagnostics render
+    /// under their own paths. `None` for a single-source compile or without a project file.
+    pub project: Option<crate::naming::LoadedProject>,
 }
 
 impl CompileResult {
@@ -274,6 +279,15 @@ fn run_semantic_phases(
         }
     }
 
+    // --- Phase: Check / part names ---
+    // LANGUAGE.md §7.5: every name names one distinct part, follows the project's
+    // convention and agrees with its registry (kernel-free).
+    result.diagnostics.extend(crate::naming::check_design(
+        &eval.design,
+        &result.program,
+        result.project.as_ref(),
+    ));
+
     // --- Phase: Check / DFM ---
     // Design-for-manufacture obligations (buildability pillar): measure each
     // emitted deliverable against its DECLARED process and reject an
@@ -352,7 +366,20 @@ pub fn compile_path_up_to_with_overrides(
     if up_to == Phase::Lex || up_to == Phase::Parse || result.has_errors() {
         return result;
     }
+    // The project file + name registry (LANGUAGE.md §7.5), for the full pipeline only.
+    // Their own errors are reported AFTER the design's, so a broken project file never
+    // hides the design's diagnostics.
+    let mut project_diags = Vec::new();
+    if up_to == Phase::Check {
+        if let Some((project, diags)) =
+            crate::naming::load_project(entry, &mut result.source, &mut result.files)
+        {
+            result.project = Some(project);
+            project_diags = diags;
+        }
+    }
     run_semantic_phases(&mut result, up_to, overrides);
+    result.diagnostics.extend(project_diags);
     result
 }
 

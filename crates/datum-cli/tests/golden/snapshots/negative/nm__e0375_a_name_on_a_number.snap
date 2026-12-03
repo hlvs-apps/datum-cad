@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/nm__e0375_a_name_on_a_number.datum
+exit: 1
+stdout: 0 bytes
+stderr: 976 bytes, sha256 87dd3cffe98d63a1edc1c78c240a4ef6311dec4b6b0d0e560c8c6419e59f1747
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0375] Error: `.name` may only be assigned on a part, an assembly or a list of them, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/nm__e0375_a_name_on_a_number.datum:5:5 ]
+   │
+ 5 │     w.name = "breite";
+   │     ┬  
+   │     ╰── `.name` may only be assigned on a part, an assembly or a list of them, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/nm__e0375_a_name_on_a_number.datum` rejected with 1 error
+----- end -----

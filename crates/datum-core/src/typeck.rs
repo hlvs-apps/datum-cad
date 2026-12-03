@@ -660,6 +660,7 @@ impl Checker {
             } => {
                 self.check_assign(target, value, *span, scope);
             }
+            Stmt::Name { target, name, .. } => self.check_name(target, name, scope),
             Stmt::Expr { expr, .. } => {
                 let _ = self.infer_expr(expr, scope);
             }
@@ -852,6 +853,16 @@ impl Checker {
                     );
                 }
             }
+            // LANGUAGE.md §7.5: a part's name is a string literal (a `Stmt::Name`).
+            Expr::Field { base, field, .. } if field.node == "name" => {
+                let _ = self.infer_expr(base, scope);
+                let _ = self.infer_expr(value, scope);
+                self.error_code(
+                    "`part.name` must be a string literal (`part.name = \"3-BS-A-2001_Kopf\";`)",
+                    value.span(),
+                    "E0200",
+                );
+            }
             // W7 B7: the print orientation, a direction of three unit-less numbers.
             Expr::Field { base, field, .. } if field.node == "print_up" => {
                 let base_ty = self.infer_expr(base, scope);
@@ -883,10 +894,56 @@ impl Checker {
                 let _ = self.infer_expr(target, scope);
                 let _ = self.infer_expr(value, scope);
                 self.error(
-                    "the only assignable fields are a part's `process`, `material` and \
-                     `print_up` (`part.process = ...;`, `part.material = ...;`, \
-                     `part.print_up = (0, 0, -1);`)",
+                    "the only assignable fields are a part's `process`, `material`, \
+                     `print_up` and `name` (`part.process = ...;`, `part.material = ...;`, \
+                     `part.print_up = (0, 0, -1);`, `part.name = \"…\";`)",
                     span,
+                );
+            }
+        }
+    }
+
+    /// `x.name = "…";` (LANGUAGE.md §7.5): the target must be `<part>.name` on a part, an
+    /// assembly or a list of them; any other field given a string literal is `E0200`.
+    fn check_name(&mut self, target: &Expr, name: &Spanned<String>, scope: &mut Scope) {
+        match target {
+            Expr::Field { base, field, .. } if field.node == "name" => {
+                let base_ty = self.infer_expr(base, scope);
+                let ok = |t: &Type| matches!(t, Type::Solid | Type::Part | Type::Error);
+                let fine = match &base_ty {
+                    Type::List(e) => ok(e),
+                    t => ok(t),
+                };
+                if !fine {
+                    self.error_code(
+                        format!(
+                            "`.name` may only be assigned on a part, an assembly or a list of \
+                             them, found `{}`",
+                            base_ty.display()
+                        ),
+                        base.span(),
+                        "E0375",
+                    );
+                }
+            }
+            Expr::Field { base, field, .. } => {
+                let _ = self.infer_expr(base, scope);
+                self.error_code(
+                    format!(
+                        "a string literal is only a part's name (`part.name = \"…\";`): \
+                         `part.{}` does not take a string",
+                        field.node
+                    ),
+                    name.span,
+                    "E0200",
+                );
+            }
+            other => {
+                let _ = self.infer_expr(other, scope);
+                self.error_code(
+                    "a string literal is only a part's name (`part.name = \"…\";`)",
+                    name.span,
+                    "E0200",
                 );
             }
         }

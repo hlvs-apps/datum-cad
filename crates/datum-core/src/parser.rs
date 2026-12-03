@@ -633,13 +633,24 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
         // `part.process = cnc_mill;` becomes a Stmt::Assign; `require(...);` (no
         // `=`) stays a Stmt::Expr. This keeps `=` out of the expression grammar
         // (assignment is a statement, not an expression).
+        // `part.name = "…";` (LANGUAGE.md §7.5): the right-hand side may be a STRING
+        // LITERAL — the only place outside an `import` path; typeck / eval accept it on
+        // `.name` alone.
+        let rhs = expr_parser()
+            .map(Ok)
+            .or(string_lit().map(Err));
         let expr_or_assign = expr_parser()
-            .then(just(Token::Eq).ignore_then(expr_parser()).or_not())
+            .then(just(Token::Eq).ignore_then(rhs).or_not())
             .then_ignore(just(Token::Semi))
             .map_with_span(|(lhs, rhs), span: std::ops::Range<usize>| match rhs {
-                Some(value) => Stmt::Assign {
+                Some(Ok(value)) => Stmt::Assign {
                     target: lhs,
                     value,
+                    span: span.into(),
+                },
+                Some(Err(name)) => Stmt::Name {
+                    target: lhs,
+                    name,
                     span: span.into(),
                 },
                 None => Stmt::Expr {

@@ -270,6 +270,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    if let Err(code) = crate::names_gate(&result, &source) {
+        return code;
+    }
     let pinned = match pins(file, args.fn_name, args.sets) {
         Ok(p) => p,
         Err(code) => return code,

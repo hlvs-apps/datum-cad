@@ -33,6 +33,62 @@ const PROTOCOL: &str = "2025-06-18";
 /// What a script's error starts with when its build does not match datum's geometry.
 const CHECK_MARK: &str = "datum check: ";
 
+/// What a refusal starts with when the target folder holds a document datum did not make
+/// under a name the push would save (`E0928`).
+const FOREIGN_MARK: &str = "name taken: ";
+
+/// The script that lists which of `names` a document in folder `folder` already has that is
+/// NOT a datum document (its design carries no `datum` / `export` or `datum` / `parameters`
+/// attribute, the stamps every datum build script writes): each such file is opened
+/// invisibly, read and closed. `adsk.result` = `{ ok, foreign: [names] }`.
+fn foreign_script(folder: &str, names: &[String]) -> String {
+    let list: Vec<String> = names.iter().map(|n| js_str(n)).collect();
+    format!(
+        "function run() {{ const app = adsk.core.Application.get(); const f = \
+         app.data.findFolderById({folder}); if (!f) throw new Error('no folder'); const want: \
+         string[] = [{names}]; const foreign: string[] = []; for (let i = 0; i < \
+         f.dataFiles.count; i++) {{ const file = f.dataFiles.item(i); if (want.indexOf(file.name) \
+         < 0) continue; let datum = false; const doc = app.documents.open(file, false); if (doc) \
+         {{ const d = doc.products.itemByProductType('DesignProductType') as adsk.fusion.Design; \
+         if (d && (d.attributes.itemByName('datum', 'export') || d.attributes.itemByName('datum', \
+         'parameters'))) datum = true; doc.close(false); }} if (!datum && foreign.indexOf(file.name) \
+         < 0) foreign.push(file.name); }} adsk.result = JSON.stringify({{ ok: true, foreign }}); }} \
+         run();",
+        folder = js_str(folder),
+        names = list.join(", ")
+    )
+}
+
+/// Refuse (`E0928`) when folder `folder` holds a non-datum document named like one of
+/// `names` (LANGUAGE.md §7.5: a part name never replaces a document datum did not make).
+fn refuse_foreign(mcp: &mut Mcp, session: &str, folder: &str, names: &[String]) -> Result<(), PushError> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let res = small(
+        mcp,
+        session,
+        "could not read the target folder",
+        &foreign_script(folder, names),
+    )?;
+    let foreign: Vec<String> = res
+        .get("foreign")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    if foreign.is_empty() {
+        return Ok(());
+    }
+    Err(PushError(format!(
+        "{FOREIGN_MARK}the target folder already holds {} not made by datum: {} — datum never \
+         saves over a document it did not make; rename or move {} in Fusion (or push into \
+         another folder)",
+        if foreign.len() == 1 { "a document" } else { "documents" },
+        foreign.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", "),
+        if foreign.len() == 1 { "it" } else { "them" }
+    )))
+}
+
 /// One line per part check a script's reply reports (`result.checks`): the measured values
 /// next to datum's.
 fn print_checks(reply: &Value) {
@@ -126,7 +182,13 @@ pub fn run(args: &PushArgs<'_>) -> ExitCode {
             // A build that ran but does not match datum's own geometry (the scripts' `datum
             // check`, docs/targets/FUSION.md §12) is its own code: the export is wrong, not
             // the transport.
-            let code = if m.contains(CHECK_MARK) { "E0926" } else { "E0925" };
+            let code = if m.contains(CHECK_MARK) {
+                "E0926"
+            } else if m.contains(FOREIGN_MARK) {
+                "E0928"
+            } else {
+                "E0925"
+            };
             eprintln!("[{code}] Error: fusion-push: {m}");
             ExitCode::FAILURE
         }
@@ -845,6 +907,23 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 }
                 (None, None) => unreachable!("checked above"),
             };
+            // An existing folder (`--folder`): no name this push saves may be a document
+            // datum did not make (E0928). A new folder is empty.
+            if args.folder.is_some() {
+                let shared = shared(args.script)?;
+                let mut names: Vec<String> = parts
+                    .iter()
+                    .filter(|(n, _)| args.only.is_empty() || args.only.contains(n))
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                if args.only.is_empty() {
+                    names.push(doc.clone());
+                    if shared.parameters.is_some() {
+                        names.push(format!("{doc} parameters"));
+                    }
+                }
+                refuse_foreign(&mut mcp, &session, &folder, &names)?;
+            }
             // The frozen-data library first: one document the part scripts read, open until
             // the end (unsaved).
             if !lib.is_empty() {
@@ -1019,6 +1098,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
         }
         if let Some(project) = args.project {
             let folder = project_folder(&mut mcp, &session, project)?;
+            refuse_foreign(&mut mcp, &session, &folder, std::slice::from_ref(&doc))?;
             let saved = save_as(&mut mcp, &session, &doc, &folder)?;
             println!("saved `{doc}`: {saved}");
         }
@@ -1118,6 +1198,16 @@ mod tests {
                 "m.fusion.ts"
             ]
         );
+    }
+
+    #[test]
+    fn the_foreign_name_check_reads_only_the_named_files_and_the_datum_stamps() {
+        let s = super::foreign_script("urn:f", &["3-BS-A-2001_Kopf".to_string(), "a'b".to_string()]);
+        assert!(s.contains("findFolderById(\"urn:f\")"), "{s}");
+        assert!(s.contains("[\"3-BS-A-2001_Kopf\", \"a'b\"]"), "{s}");
+        assert!(s.contains("itemByName('datum', 'export')"));
+        assert!(s.contains("itemByName('datum', 'parameters')"));
+        assert!(s.contains("doc.close(false)"));
     }
 
     #[test]

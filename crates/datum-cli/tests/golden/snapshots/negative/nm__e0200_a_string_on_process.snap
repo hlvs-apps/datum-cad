@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/nm__e0200_a_string_on_process.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1083 bytes, sha256 2b773137c11776952f9c6bde205c198fb57b9f107c263fe33ae80bc7eb2fe065
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0200] Error: a string literal is only a part's name (`part.name = "…";`): `part.process` does not take a string
+   ╭─[ crates/datum-cli/tests/golden/negative/nm__e0200_a_string_on_process.datum:5:17 ]
+   │
+ 5 │     a.process = "fdm";
+   │                 ──┬──  
+   │                   ╰──── a string literal is only a part's name (`part.name = "…";`): `part.process` does not take a string
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/nm__e0200_a_string_on_process.datum` rejected with 1 error
+----- end -----

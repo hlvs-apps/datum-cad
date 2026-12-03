@@ -1,0 +1,564 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/positive/nm_registered_names
+exit: 0
+stdout: 241 bytes, sha256 c910485ec86404b5816b6076e9723ae4f41a893badea548ce49aec2d53434d32
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: g «1-BS-D-2000_Gruppe» [fdm] {assembly: 6 parts joined by 0 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for g (fdm)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "g",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                6,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                6,
+            ),
+        ),
+        span: 712..719,
+    },
+]
+args of `g`: Err(
+    FnNotFound {
+        name: "g",
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                0,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                1,
+            ),
+            index: 1,
+        },
+        SubPart {
+            shape: ShapeId(
+                2,
+            ),
+            index: 2,
+        },
+        SubPart {
+            shape: ShapeId(
+                3,
+            ),
+            index: 3,
+        },
+        SubPart {
+            shape: ShapeId(
+                4,
+            ),
+            index: 4,
+        },
+        SubPart {
+            shape: ShapeId(
+                5,
+            ),
+            index: 5,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        None,
+        None,
+        None,
+        None,
+        None,
+    ],
+    disconnected: [
+        1,
+        2,
+        3,
+        4,
+        5,
+    ],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 854..874,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 854..874,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 976..992,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 976..992,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 976..992,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 529..549,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Union,
+            span: 635..671,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+                ShapeId(
+                    1,
+                ),
+                ShapeId(
+                    2,
+                ),
+                ShapeId(
+                    3,
+                ),
+                ShapeId(
+                    4,
+                ),
+                ShapeId(
+                    5,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    0,
+                ),
+            ),
+            process: None,
+            span: 644..645,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    1,
+                ),
+            ),
+            process: None,
+            span: 647..648,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Solid(
+                ShapeId(
+                    2,
+                ),
+            ),
+            process: None,
+            span: 650..656,
+        },
+        Part {
+            id: PartId(
+                3,
+            ),
+            kind: Solid(
+                ShapeId(
+                    3,
+                ),
+            ),
+            process: None,
+            span: 650..656,
+        },
+        Part {
+            id: PartId(
+                4,
+            ),
+            kind: Solid(
+                ShapeId(
+                    4,
+                ),
+            ),
+            process: None,
+            span: 658..662,
+        },
+        Part {
+            id: PartId(
+                5,
+            ),
+            kind: Solid(
+                ShapeId(
+                    5,
+                ),
+            ),
+            process: Some(
+                Fabricated {
+                    target: "laser_cut",
+                },
+            ),
+            span: 664..670,
+        },
+        Part {
+            id: PartId(
+                6,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                    PartId(
+                        2,
+                    ),
+                    PartId(
+                        3,
+                    ),
+                    PartId(
+                        4,
+                    ),
+                    PartId(
+                        5,
+                    ),
+                ],
+                connectors: [],
+            },
+            process: None,
+            span: 635..671,
+        },
+    ],
+    requirements: [],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+    part_names: {
+        ShapeId(
+            0,
+        ): PartName {
+            name: "3-BS-A-2001_Platte",
+            sites: [
+                NameSite {
+                    literal: 892..912,
+                    stmt: 880..913,
+                    binding: "teil",
+                },
+            ],
+        },
+        ShapeId(
+            1,
+        ): PartName {
+            name: "3-BS-A-2001_Platte",
+            sites: [
+                NameSite {
+                    literal: 892..912,
+                    stmt: 880..913,
+                    binding: "teil",
+                },
+            ],
+        },
+        ShapeId(
+            2,
+        ): PartName {
+            name: "3-BS-A-2003_Leiste_kurz",
+            sites: [
+                NameSite {
+                    literal: 408..433,
+                    stmt: 396..434,
+                    binding: "kurz",
+                },
+            ],
+        },
+        ShapeId(
+            3,
+        ): PartName {
+            name: "3-BS-A-2003_Leiste_kurz",
+            sites: [
+                NameSite {
+                    literal: 408..433,
+                    stmt: 396..434,
+                    binding: "kurz",
+                },
+            ],
+        },
+        ShapeId(
+            4,
+        ): PartName {
+            name: "3-BS-A-2004_Leiste_lang",
+            sites: [
+                NameSite {
+                    literal: 485..510,
+                    stmt: 473..511,
+                    binding: "lang",
+                },
+            ],
+        },
+        ShapeId(
+            5,
+        ): PartName {
+            name: "3-BS-M-2005_Deckel",
+            sites: [
+                NameSite {
+                    literal: 601..621,
+                    stmt: 587..622,
+                    binding: "deckel",
+                },
+            ],
+        },
+        ShapeId(
+            6,
+        ): PartName {
+            name: "1-BS-D-2000_Gruppe",
+            sites: [
+                NameSite {
+                    literal: 686..706,
+                    stmt: 677..707,
+                    binding: "g",
+                },
+            ],
+        },
+    },
+}
+----- end -----

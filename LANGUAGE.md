@@ -39,8 +39,12 @@ Generating any of these is a compile error. They are called out here so you neve
   fixed tuple `(T, U, …)`.
 - **No user-defined types beyond `struct`.** No enums, type aliases, unions, traits, generics,
   or function types.
-- **No general string type.** A string literal is legal **only** as an `import` path
-  (`import "lib/parts";`). There are no string escapes and no block comments (`/* */`).
+- **No general string type.** A string literal is legal in exactly two places: an `import`
+  path (`import "lib/parts";`, also the asset path of `import_geometry` / `import_assembly`) and
+  the right-hand side of a part NAME, `part.name = "3-BS-A-2001_Kopf";`
+  ([§7.5](#75-part-names-the-project-file-and-the-name-registry)). A string is never a value: it
+  cannot be bound (`let s = "x";` is `E0002`), passed, returned or compared, and any other
+  assignment of one is `E0200`. There are no string escapes and no block comments (`/* */`).
 - **No boolean literals.** `true` / `false` are not keywords; they lex as identifiers and
   resolve to "unknown name" (`E0100`). Get a `Bool` from a comparison.
 - **Tuple arity is ≥ 2.** `(a)` is grouping (collapses to `a`), not a 1-tuple. `()` parses but
@@ -49,7 +53,8 @@ Generating any of these is a compile error. They are called out here so you neve
   A spread is legal only in a call's argument list, into a variadic builtin. (The `..` of a range
   `lo..hi` in a `for` or a list comprehension is not a spread.)
 - **Assignment `=` is a statement, not an expression**, and the **only** assignable places are
-  `part.process`, `part.material` and `part.print_up` ([§7.4](#74-process-emit-and-the-per-part-process)).
+  `part.process`, `part.material` and `part.print_up` ([§7.4](#74-process-emit-and-the-per-part-process))
+  and `part.name` ([§7.5](#75-part-names-the-project-file-and-the-name-registry)).
   `xs[i] = v;` parses but is rejected.
 - **`let` requires an initializer.** No uninitialized or top-level `let`.
 - **No global variables and no top-level parameters.** The ONLY module-level value is a
@@ -149,7 +154,9 @@ Str := "[^"\n]*"
 ```
 
 Double-quoted, **no escapes**, may not contain `"` or a newline. Used **only** by
-`import "path";`. There is no general string value in the language.
+`import "path";` (and the asset paths of `import_geometry` / `import_assembly`) and as the value
+of a part name, `part.name = "…";` ([§7.5](#75-part-names-the-project-file-and-the-name-registry)).
+There is no general string value in the language.
 
 ### 1.6 Operators and punctuation (longest match)
 
@@ -1017,8 +1024,9 @@ expr_or_assign := expr ( '=' expr )? ';'
   needs no rotating in the slicer (which only drops it onto the bed). The STEP stays in the
   modeling frame — it is the B-rep CAD deliverable (`build -o part.step` writes the same
   file), not a print file.
-- `part.process`, `part.material` and `part.print_up` are the **only** assignable forms; any
-  other assignment target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
+- `part.process`, `part.material`, `part.print_up` and `part.name`
+  ([§7.5](#75-part-names-the-project-file-and-the-name-registry)) are the **only** assignable
+  forms; any other assignment target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
 - An `emit` captures the manufacturing settings of its members. A later `process`
   statement or part assignment applies to subsequent emits. If two emits include the
   same part with different manufacturing settings, the compiler reports `E0707` at
@@ -1062,6 +1070,138 @@ A bare expression statement is the fallthrough — this is how contract calls an
 written as statements: `require(...);`, `connect(...);`, `provide(...);`, `bolt(...);`, `bayonet(...);`.
 
 Statements nest arbitrarily: `if c { for i in 0..3 { … } }`.
+
+### 7.5 Part names, the project file and the name registry
+
+```ebnf
+name_assign := Ident '.' 'name' '=' Str ';'
+```
+
+A part's identifier is its `let` binding / member name. Projects number their parts by a
+convention an identifier cannot spell (`3-BS-A-2001_Kopf`: a leading digit, hyphens). A NAME is
+set like the print orientation — an assignment on the part, wherever the code holds that one
+distinct part: inside the function that builds exactly one part, or where the part is bound.
+
+```datum
+pub fn kopf_t() -> Solid {
+    let teil = cut(body(), holes());
+    teil.name = "3-BS-A-2001_Kopf";        // every copy kopf_t() builds is this part
+    return teil;
+}
+fn main() {
+    process fdm;
+    let boards = [brett_t(0, 1), brett_t(1, 1)];   // one builder, two distinct parts:
+    let brett_a = [boards[0]];                     // name each where it is bound —
+    brett_a.name = "3-BS-A-2010_Brett_A";          // also a list of copies, every element
+    let m = assembly(kopf_t(), ..brett_a);
+    m.name = "1-BS-D-2000_Verschalung";            // an assembly is named too
+    emit m;
+}
+```
+
+- **The value is a string LITERAL** (the only other place one is legal is an `import` path,
+  [§0](#0-limits--forms-that-do-not-exist-read-this-first)) — never computed, so a name is always
+  greppable in the source. Any other field given a string, or `.name` given anything else, is
+  `E0200`. Without a project file a name is 1–96 characters of `[A-Za-z0-9_-]`, not starting
+  with `-`, not a Windows device name (`E0201`): it is used UNCHANGED as a file name, a STEP
+  product and a Fusion document name. Write umlauts as `ae` / `oe` / `ue` / `ss`.
+- **The base** is a named part (`Solid` / `Part`), an `assembly(...)`, or a LIST of them (each
+  element is named). The name belongs to the part's geometry, like the material: a rigid copy
+  (`move` / `rotate`) carries it; a mirror is another part.
+- **One name = one distinct part.** Distinct is `datum export`'s DISTINCT-PRINT rule: the same
+  geometry (content digest), made and printed the same way (resolved process + settings, material,
+  `print_up`). An assembly is one distinct assembly when its leaf members — environment geometry
+  (`reference(…)`, imports) aside — are the same distinct parts, as often (the same machine in
+  another pose is one assembly). So: copies of a part share its name (calling the builder again names the new
+  copy with the same literal — fine); two DIFFERENT distinct parts with one name, or two names that
+  differ only in case, are `E0203`; one distinct part with two names (also: one shape named twice
+  differently) is `E0202`. **A name does not make parts distinct**: it labels the part the way a
+  drawing number labels a drawing — two identical prints are one item with one number and a count,
+  and the export writes ONE file per distinct part, which carries one name. A function that builds
+  several distinct parts (`brett_t(bld, um)` makes four) therefore names nothing with a single
+  literal — name each where it is bound (or branch on the parameters with `if` around literals).
+- **An unnamed part keeps today's behaviour** everywhere.
+
+**Where a name appears.** `datum check`'s headline (`verschalung «1-BS-D-2000_Verschalung» [fdm]`);
+`datum assembly`'s instructions and mounting steps beside the member name (`` part #3 `kopf`
+«3-BS-A-2001_Kopf» ``, `` `hebel 12 «3-BS-A-2004_Hebel»` ``); the assembled STEP (`assembly -o`,
+the export's global STEP): a named member's PRODUCT is its name, its instance the member name — the
+top product the assembly's name; `datum export`: the files are `<name>.step` / `<name>.stl` (one
+file per name with its copy count, the member name beside it: `` part `3-BS-A-2004_Hebel` (member
+`hebel`) × 32 ``), the part's STEP product is its name; `datum bom`: a `named parts` list (qty,
+name, kind, member); the parametric export (`--target fusion`): the component — with
+`--documents` the Fusion DOCUMENT — of a named part is its name, a named root names the design
+(its file stem `<name>.fusion.ts`, `fusion-push`'s document and folder).
+
+**The project file `datum.toml`.** Found by walking up from the entry's directory, stopping after
+the first directory that holds `.git` (the repository root) or at the file system root; without
+one, names are only checked as above. TOML, read with byte spans: every error is an E-code with a
+caret INTO the file (`E0204` syntax, `E0205` schema — unknown keys are refused). The convention is a
+PATTERN of fields and literal separators (`[A-Za-z0-9_-]`):
+
+```toml
+[project]
+name = "Hochhaus-Roboter"                 # optional
+
+[naming]
+pattern = "{rang}-{gruppe}-{verfahren}-{person}{nummer}_{beschreibung}"
+key = ["person", "nummer"]                # the fields that identify a part (the number); default: the whole name
+registry = "datum-names.toml"             # optional, relative to datum.toml (this is the default)
+
+[field.rang]
+title = "Rang"
+choices = [
+  { code = "0", meaning = "System", kind = "assembly" },
+  { code = "3", meaning = "Einzelteil", kind = "part" },
+]
+
+[field.verfahren]
+title = "Fertigungsverfahren"
+choices = [
+  { code = "A", meaning = "Additiv", processes = ["fdm", "sla"] },
+  { code = "F", meaning = "Fischertechnik", processes = ["reference"] },
+  { code = "D", meaning = "Divers" },     # no processes: anything
+]
+
+[field.nummer]
+digits = 3                                # exactly n decimal digits
+
+[field.beschreibung]
+text = true                               # or { min = 1, max = 60 }; letters, digits, `_`; always last
+```
+
+A field is `choices` (codes of letters / digits, prefix-free; a bare `"EX"` or a table with
+`meaning`, `kind` = `"assembly"` / `"part"`, `processes` = built-in process idents plus `reference`
+— environment geometry — and `none`), `digits = n`, or `text` (the last piece). With a pattern every
+name must match it, field by field; `E0206` puts the caret on the wrong field and says what it
+allows (`` field `Gruppe` must be one of `EX`, `BS`, …; found `XX` ``). Two cross-checks WARN: a
+choice's `kind` against what is named (`W0202`: a Rang-3 name on an `assembly(...)`, a Rang-0/1/2
+name on a single part) and its `processes` against the part's resolved process (`W0201`; not for
+assemblies).
+
+**The name registry `datum-names.toml`** (checked in, next to the project file): every name the
+project ever gave, with the IDENTITY of its part, sorted by name, written only by `datum names`:
+
+```toml
+[[name]]
+name = "3-BS-A-2001_Kopf"
+part = "hochhaus-verschalung/lib/maschine.datum:kopf_t:teil"
+status = "active"                          # or "retired" (+ renamed_to = "…", note = "…")
+```
+
+The identity of a part is its NAMING SITE `<file relative to the project>:<fn>:<binding>` — the
+first `.name` assignment of that name in source order. It survives every geometry edit (the
+numbers, the features, the file's line numbers); it changes only when the assignment moves
+(another function, file or binding), and then deliberately: `datum names rebind <path> <NAME>`.
+A name is judged by its KEY (`key` fields, else the whole name): its number held by another active
+name, a retired name or number, or the name registered for another site are `E0208` (the label
+points at the entry); a name not registered yet is `W0200` — the design is accepted, but `build
+-o`, `export` (also `--target`) and `assembly -o` refuse it (`E0209`) until `datum names register
+<path>` records it. Nothing is ever deleted: `datum names rename <path> OLD NEW` gives the part a
+new name (OLD stays, `retired`, `renamed_to = NEW` — a same-number rename keeps the number, a new
+number burns the old), `datum names retire <path> NAME [--note …]` retires a part's name for good
+— a retired number is never given to another part. `datum fusion-push` never saves over a document
+datum did not make (`E0928`).
 
 ---
 
@@ -3032,6 +3172,11 @@ Subcommands (each accepts a `.datum` file or a module directory):
   written; `--strict` refuses any frozen / fixed / structural fallback (`E0920`). Codes
   `W0901`, `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`, `E0920`–`E0924`
   (`docs/ERRORS.md` §4e).
+- `datum names list|register|rename|retire|rebind PATH …` — the design's part names and the
+  project's name registry (§7.5): `list` (every named part, the identity of its part, its registry
+  status), `register` (record every unregistered name; the design must be accepted), `rename PATH
+  OLD NEW` (OLD stays retired, `renamed_to = NEW`), `retire PATH NAME [--note …]`, `rebind PATH
+  NAME` (the `.name` assignment moved). Exit `0`, `1` a rejected design, `2` refused (`E0210`).
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
 - `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride

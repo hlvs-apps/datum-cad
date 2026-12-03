@@ -163,8 +163,17 @@ impl Prepared<'_> {
         self.compile.root.expect("a prepared compile has a root")
     }
 
-    /// The model's name: the part function's (`product`).
+    /// The model's name: the deliverable's part NAME when it has one (LANGUAGE.md §7.5;
+    /// the Fusion assembly / part document is named by it), else the part function's
+    /// (`product`).
     pub fn model_name(&self) -> String {
+        let named = match (self.compile.design.as_ref(), self.compile.root) {
+            (Some(d), Some(r)) => d.part_name(r).map(str::to_string),
+            _ => None,
+        };
+        if let Some(n) = named {
+            return n;
+        }
         self.compile
             .model
             .as_ref()

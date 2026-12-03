@@ -1,0 +1,217 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/nm__e0206_a_name_breaks_the_convention
+exit: 1
+stdout: 0 bytes
+stderr: 2005 bytes, sha256 d5a44b141cb564ecda375c3f7a20355b56ca58724e405f897289475460b963f8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0206] Error: `3-XX-A-2001_Platte` does not follow the project's naming convention: field `Gruppe` must be one of `EX`, `BS`, `SK`; found `XX`
+   ╭─[ crates/datum-cli/tests/golden/negative/nm__e0206_a_name_breaks_the_convention/main.datum:6:17 ]
+   │
+ 6 │     a.name = "3-XX-A-2001_Platte";
+   │              ────┬─────┬─────────  
+   │                  ╰───────────────── `3-XX-A-2001_Platte` does not follow the project's naming convention: field `Gruppe` must be one of `EX`, `BS`, `SK`; found `XX`
+   │                        │           
+   │                        ╰─────────── convention `{rang}-{gruppe}-{verfahren}-{nummer}_{beschreibung}` (crates/datum-cli/tests/golden/negative/nm__e0206_a_name_breaks_the_convention/datum.toml)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/nm__e0206_a_name_breaks_the_convention` rejected with 1 error
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "a",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                0,
+            ),
+        ),
+        span: 222..229,
+    },
+]
+args of `a`: Err(
+    FnNotFound {
+        name: "a",
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                0,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 161..181,
+            inputs: [],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+    part_names: {
+        ShapeId(
+            0,
+        ): PartName {
+            name: "3-XX-A-2001_Platte",
+            sites: [
+                NameSite {
+                    literal: 196..216,
+                    stmt: 187..217,
+                    binding: "a",
+                },
+            ],
+        },
+    },
+}
+----- end -----

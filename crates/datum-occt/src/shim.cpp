@@ -10078,8 +10078,12 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
       }
       const long g = static_cast<long>(entries.size());
       entries.push_back({par, true, name_list[i], TopoDS_Shape()});
+      // A NAMED leaf ("<part>\t<member>", LANGUAGE.md §7.5) names the group; its solids are
+      // `<member> 1`, `<member> 2`, …
+      const std::size_t tab = name_list[i].find('\t');
+      const std::string base = tab == std::string::npos ? name_list[i] : name_list[i].substr(tab + 1);
       for (std::size_t k = 0; k < subs.size(); ++k) {
-        entries.push_back({g, false, name_list[i] + " " + std::to_string(k + 1), subs[k]});
+        entries.push_back({g, false, base + " " + std::to_string(k + 1), subs[k]});
       }
     }
     // One product per distinct leaf shape (rigid copies share it).
@@ -10146,26 +10150,37 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
       const Entry& en = entries[e];
       const TDF_Label& into = en.parent < 0 ? top : group[static_cast<std::size_t>(en.parent)];
       if (en.group) {
+        // "<product>\t<instance>" (a named part, LANGUAGE.md §7.5): the group's product is
+        // the part's name, its instance the member's.
+        const std::size_t tab = en.name.find('\t');
         group[e] = shapes->NewShape();
-        set_name(group[e], en.name);
+        set_name(group[e], tab == std::string::npos ? en.name : en.name.substr(0, tab));
         TDF_Label comp = shapes->AddComponent(into, group[e], TopLoc_Location());
         if (comp.IsNull()) {
           throw std::runtime_error("named STEP: could not add a sub-assembly");
         }
-        set_name(comp, en.name);
+        set_name(comp, tab == std::string::npos ? en.name : en.name.substr(tab + 1));
         continue;
       }
       const std::size_t li = leaf_i++;
       const std::size_t pj = proto[li];
+      // "<product>\t<instance>": a NAMED part's product carries its part name and its
+      // instance the member name (LANGUAGE.md §7.5); without a tab the product is the
+      // name without its copy number.
+      auto split = [](const std::string& full, bool product) {
+        const std::size_t tab = full.find('\t');
+        if (tab == std::string::npos) return product ? product_base_name(full) : full;
+        return product ? full.substr(0, tab) : full.substr(tab + 1);
+      };
       if (product[pj].IsNull()) {
         product[pj] = shapes->AddShape(info[pj].shape.Located(TopLoc_Location()), Standard_False);
-        set_name(product[pj], product_base_name(entries[leaves[pj]].name));
+        set_name(product[pj], split(entries[leaves[pj]].name, true));
       }
       TDF_Label comp = shapes->AddComponent(into, product[pj], place[li]);
       if (comp.IsNull()) {
         throw std::runtime_error("named STEP: could not add a component");
       }
-      set_name(comp, en.name);
+      set_name(comp, split(en.name, false));
     }
     // A deliverable whose leaves are all at the root would still be a valid assembly; an
     // empty one never reaches here (a union has members).
@@ -10282,7 +10297,14 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
       if (s.IsNull()) {
         throw std::runtime_error("assembly STEP: a member shape is null");
       }
-      const TCollection_ExtendedString nm(name_list[i].c_str(), Standard_True);
+      // "<product>\t<instance>": a NAMED part's product carries its part name and its
+      // instance the member name (LANGUAGE.md §7.5); without a tab both are the name.
+      const std::string& full = name_list[i];
+      const std::size_t tab = full.find('\t');
+      const std::string product_name = tab == std::string::npos ? full : full.substr(0, tab);
+      const std::string instance_name = tab == std::string::npos ? full : full.substr(tab + 1);
+      const TCollection_ExtendedString nm(product_name.c_str(), Standard_True);
+      const TCollection_ExtendedString inm(instance_name.c_str(), Standard_True);
       TDF_Label part = shapes->AddShape(s, Standard_False);
       TDataStd_Name::Set(part, nm);
       colors->SetColor(part, Quantity_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2],
@@ -10292,7 +10314,7 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
       if (comp.IsNull()) {
         throw std::runtime_error("assembly STEP: could not add a component");
       }
-      TDataStd_Name::Set(comp, nm);
+      TDataStd_Name::Set(comp, inm);
     }
     shapes->UpdateAssemblies();
 

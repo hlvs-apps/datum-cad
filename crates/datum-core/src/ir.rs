@@ -2559,6 +2559,31 @@ pub struct Design {
     /// on every ordinary compile; set only by [`crate::param::compile_parametric`]. No
     /// other pass reads it — adding it changes no behavior. Rendered only when `Some`.
     pub param: Option<crate::param::ParamRecord>,
+    /// PART NAMES (`part.name = "3-BS-A-2001_Kopf";`, LANGUAGE.md §7.5), keyed by the
+    /// named shape (a leaf part's geometry, or an `assembly(...)` compound). Copies of a
+    /// part (another call of its builder, a rigid move of it) are looked up through
+    /// [`Design::part_name`]. Rendered only when non-empty.
+    pub part_names: BTreeMap<ShapeId, PartName>,
+}
+
+/// One named shape's NAME and every place in the source that wrote it (LANGUAGE.md §7.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartName {
+    /// The name exactly as written (the literal without its quotes).
+    pub name: String,
+    /// Every assignment that wrote it, in evaluation order, each once (by literal span).
+    pub sites: Vec<NameSite>,
+}
+
+/// One `x.name = "…";` that named a shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameSite {
+    /// The string literal's span (diagnostics point here).
+    pub literal: Span,
+    /// The span of the whole statement (the enclosing function is found from it).
+    pub stmt: Span,
+    /// The binding the name was assigned on (`teil` in `teil.name = …`).
+    pub binding: String,
 }
 
 /// The source name of one `union(...)` argument: the binding it was written as (`kopf`
@@ -2594,6 +2619,36 @@ impl Design {
             }
         }
         Some(out)
+    }
+
+    /// The NAME of part (or assembly) `id` (`part.name = "…";`, LANGUAGE.md §7.5): its
+    /// own, else that of the shape it is a rigid copy of (`move` / `rotate` / `mirror`
+    /// of a named part); `None` when unnamed.
+    pub fn part_name(&self, id: ShapeId) -> Option<&str> {
+        if let Some(n) = self.part_names.get(&id) {
+            return Some(n.name.as_str());
+        }
+        self.part_name_entry(id).map(|n| n.name.as_str())
+    }
+
+    /// The [`PartName`] [`Design::part_name`] reads: `id`'s own, else the nearest one down
+    /// its chain of rigid moves (`move` / `rotate`; a mirror is another part).
+    pub fn part_name_entry(&self, id: ShapeId) -> Option<&PartName> {
+        if self.part_names.is_empty() {
+            return None;
+        }
+        let mut cur = id;
+        for _ in 0..=self.shapes.len() {
+            if let Some(n) = self.part_names.get(&cur) {
+                return Some(n);
+            }
+            let s = self.shapes.get(cur.0)?;
+            match &s.kind {
+                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => cur = *s.inputs.first()?,
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Whether member shape `id` is ENVIRONMENT geometry — marked `reference(…)` or an
@@ -2660,6 +2715,7 @@ impl std::fmt::Debug for Design {
             references,
             spread_names: _,
             param,
+            part_names,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2724,6 +2780,10 @@ impl std::fmt::Debug for Design {
         // Only a parametric compile sets it, so every ordinary IR dump is unchanged.
         if let Some(param) = param {
             d.field("param", param);
+        }
+        // Only a design that names a part renders it (LANGUAGE.md §7.5).
+        if !part_names.is_empty() {
+            d.field("part_names", part_names);
         }
         d.finish()
     }

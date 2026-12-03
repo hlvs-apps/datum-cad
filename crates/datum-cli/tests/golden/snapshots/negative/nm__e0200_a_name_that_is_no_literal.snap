@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/nm__e0200_a_name_that_is_no_literal.datum
+exit: 1
+stdout: 0 bytes
+stderr: 928 bytes, sha256 1e34576f1acabbe9f3d04e9fc952c57397d11f2ddb7e4ec876addb447632cb14
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0200] Error: `part.name` must be a string literal (`part.name = "3-BS-A-2001_Kopf";`)
+   ╭─[ crates/datum-cli/tests/golden/negative/nm__e0200_a_name_that_is_no_literal.datum:5:14 ]
+   │
+ 5 │     a.name = fdm;
+   │              ─┬─  
+   │               ╰─── `part.name` must be a string literal (`part.name = "3-BS-A-2001_Kopf";`)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/nm__e0200_a_name_that_is_no_literal.datum` rejected with 1 error
+----- end -----

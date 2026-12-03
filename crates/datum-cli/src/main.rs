@@ -53,6 +53,7 @@ mod gate_cache;
 mod inspect;
 mod laser;
 mod motion;
+mod names;
 mod param_export;
 mod part_export;
 mod simulate;
@@ -599,6 +600,13 @@ enum Command {
         render: Option<PathBuf>,
     },
 
+    /// Part names and the project's name REGISTRY (LANGUAGE.md §7.5): list the design's
+    /// named parts, register new names, rename / retire / rebind a registered one.
+    Names {
+        #[command(subcommand)]
+        action: names::NamesAction,
+    },
+
     /// Print the token stream for a source file (front-end debugging).
     Lex {
         /// The .datum source file to tokenize.
@@ -743,6 +751,7 @@ fn main() -> ExitCode {
             material,
         ),
         Command::Bom { file } => run_bom(&file),
+        Command::Names { action } => names::run(&action),
         Command::Draw {
             file,
             output,
@@ -882,18 +891,37 @@ fn describe_deliverables(result: &CompileResult, filename: &str) -> String {
             _ => String::new(),
         }
     };
+    // A named deliverable shows its name (LANGUAGE.md §7.5): `verschalung «1-BS-D-2000_…»`.
+    let named = |e: &datum_core::eval::EmittedDeliverable| -> String {
+        match (result.design.as_ref(), e.shape) {
+            (Some(d), Some(s)) => d
+                .part_name(s)
+                .map(|n| format!(" «{n}»"))
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    };
     match result.emits.as_slice() {
         [] => format!("OK: {} compiled", filename),
         [one] => format!(
-            "OK: {} [{}]{} compiled",
+            "OK: {}{} [{}]{} compiled",
             one.name,
+            named(one),
             proc_of(&one.process),
             compose_of(one)
         ),
         many => {
             let list = many
                 .iter()
-                .map(|e| format!("{} [{}]{}", e.name, proc_of(&e.process), compose_of(e)))
+                .map(|e| {
+                    format!(
+                        "{}{} [{}]{}",
+                        e.name,
+                        named(e),
+                        proc_of(&e.process),
+                        compose_of(e)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("OK: compiled {} deliverables: {}", many.len(), list)
@@ -1382,6 +1410,9 @@ fn run_build(
     if !result.diagnostics.is_empty() {
         eprint!("{}", render_all_mapped(&result.diagnostics, &source));
     }
+    if let Err(code) = names_gate(&result, &source) {
+        return code;
+    }
 
     let Some(design) = result.design.as_ref() else {
         eprintln!("error: internal: compile succeeded but produced no IR to build");
@@ -1498,6 +1529,26 @@ fn select_export_target(
             Err(ExitCode::from(2))
         }
     }
+}
+
+/// The NAMES GATE of every command that writes geometry (`build -o`, `export`, `export
+/// --target`, `assembly -o`; LANGUAGE.md §7.5): a part name the project's registry does not
+/// hold yet (`W0200`) reaches no file — each is `E0209` here and the command exits `1`
+/// before anything is written.
+pub(crate) fn names_gate(result: &CompileResult, source: &SourceMap) -> Result<(), ExitCode> {
+    let refusals = datum_core::naming::unregistered_refusals(&result.diagnostics);
+    if refusals.is_empty() {
+        return Ok(());
+    }
+    eprint!("{}", render_all_mapped(&refusals, source));
+    eprintln!(
+        "error: {} part name{} not in the registry — nothing written (`datum names \
+         register <path>` records {})",
+        refusals.len(),
+        if refusals.len() == 1 { " is" } else { "s are" },
+        if refusals.len() == 1 { "it" } else { "them" }
+    );
+    Err(ExitCode::FAILURE)
 }
 
 /// THE SINGLE PRE-WRITE HOOK (D13 / record R11). Every command that writes a geometry
@@ -1959,6 +2010,9 @@ fn run_export(
     if !result.diagnostics.is_empty() {
         eprint!("{}", render_all_mapped(&result.diagnostics, &source));
     }
+    if let Err(code) = names_gate(&result, &source) {
+        return code;
+    }
     let Some(design) = result.design.as_ref() else {
         eprintln!("error: internal: compile succeeded but produced no IR to export");
         return ExitCode::from(2);
@@ -2015,8 +2069,14 @@ fn run_export(
                 } else {
                     String::new()
                 };
+                // A named part (LANGUAGE.md §7.5) keeps its member name beside it.
+                let member = p
+                    .member
+                    .as_ref()
+                    .map(|m| format!(" (member `{m}`)"))
+                    .unwrap_or_default();
                 println!(
-                    "part `{}`{times} (deliverable `{}`): {} + {} ({} triangles{oriented})",
+                    "part `{}`{member}{times} (deliverable `{}`): {} + {} ({} triangles{oriented})",
                     p.name,
                     p.deliverable,
                     p.step.display(),
@@ -2376,6 +2436,11 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     if !result.diagnostics.is_empty() {
         eprint!("{}", render_all_mapped(&result.diagnostics, &source));
     }
+    if output.is_some() {
+        if let Err(code) = names_gate(&result, &source) {
+            return code;
+        }
+    }
 
     // Surface every deliverable + its effective process (the M6 per-part process).
     println!(
@@ -2430,9 +2495,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
         }
         let scoped = datum_core::joint::scoped_design(design, t.root);
         let joints = all_joints.for_deliverable(t.root, i == 0);
+        // A named assembly's STEP top product is its name (LANGUAGE.md §7.5).
         let top = t
             .root
-            .map(|_| t.name.clone())
+            .map(|r| design.part_name(r).map(str::to_string).unwrap_or_else(|| t.name.clone()))
             .unwrap_or_else(|| fallback.clone());
         let c = assemble_deliverable(
             &scoped,
@@ -2968,6 +3034,30 @@ fn run_bom(file: &Path) -> ExitCode {
     // BTreeMap-keyed grouping), so two runs print a byte-identical table.
     let bom = Bom::of(design);
     print!("{}", bom.render());
+    // The NAMED parts the deliverables hold (LANGUAGE.md §7.5), when the design names any.
+    let parts = datum_core::naming::parts_list(design, &emit_roots(&result));
+    if !parts.is_empty() {
+        println!("named parts:");
+        let qty_w = parts.iter().map(|l| l.qty.to_string().len()).max().unwrap_or(1).max(3);
+        let name_w = parts.iter().map(|l| l.name.len()).max().unwrap_or(4).max(4);
+        println!("{:>qty_w$}  {:<name_w$}  {:<8}  Member", "Qty", "Name", "Kind");
+        println!(
+            "{}  {}  --------  ------",
+            "-".repeat(qty_w),
+            "-".repeat(name_w)
+        );
+        for l in &parts {
+            println!(
+                "{:>qty_w$}  {:<name_w$}  {:<8}  {}",
+                l.qty,
+                l.name,
+                if l.assembly { "assembly" } else { "part" },
+                l.member.as_deref().unwrap_or("-")
+            );
+        }
+        let total: usize = parts.iter().filter(|l| !l.assembly).map(|l| l.qty).sum();
+        println!("total: {} names, {total} named parts", parts.len());
+    }
     ExitCode::SUCCESS
 }
 

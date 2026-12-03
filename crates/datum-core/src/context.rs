@@ -740,6 +740,7 @@ fn scan_block(
                 scan_expr(target, mine, index, fx, binds);
                 scan_expr(value, mine, index, fx, binds);
             }
+            Stmt::Name { target, .. } => scan_expr(target, mine, index, fx, binds),
             Stmt::Expr { expr, .. } => scan_expr(expr, mine, index, fx, binds),
             Stmt::If {
                 cond,
@@ -891,6 +892,7 @@ fn rewrite_calls_block(b: &mut Block, f: &mut impl FnMut(&str, &mut Vec<Arg>, Sp
                 rewrite_calls_expr(target, f);
                 rewrite_calls_expr(value, f);
             }
+            Stmt::Name { target, .. } => rewrite_calls_expr(target, f),
             Stmt::Expr { expr, .. } => rewrite_calls_expr(expr, f),
             Stmt::If {
                 cond,

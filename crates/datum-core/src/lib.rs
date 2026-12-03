@@ -72,6 +72,9 @@ pub mod laser;
 // visibility-checks every `module::name` path), so typeck/eval/check are
 // unchanged. Pure file-system + AST rewriting — no kernel.
 pub mod module;
+/// Part names (`part.name = "…";`), the project file's naming convention and the name
+/// registry (LANGUAGE.md §7.5).
+pub mod naming;
 /// Module context parameters (`context c: T = default;`): lowered to ordinary
 /// leading parameters before typeck.
 pub mod context;

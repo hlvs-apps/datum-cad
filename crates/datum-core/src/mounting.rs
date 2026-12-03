@@ -79,11 +79,13 @@ pub fn instructions(
     order: &InsertionOrder,
 ) -> Mounting {
     let names = crate::assembly::member_display_names(design, graph);
+    // A named part shows its name beside its member name (LANGUAGE.md §7.5).
     let name = |m: usize| -> String {
-        names
-            .get(m)
-            .cloned()
-            .unwrap_or_else(|| format!("part #{m}"))
+        match (names.get(m), graph.parts.get(m)) {
+            (Some(n), Some(p)) => crate::assembly::labelled(design, p.shape, n),
+            (Some(n), None) => n.clone(),
+            _ => format!("part #{m}"),
+        }
     };
     let mut steps = Vec::new();
     let Some(&ground) = order.order.first() else {

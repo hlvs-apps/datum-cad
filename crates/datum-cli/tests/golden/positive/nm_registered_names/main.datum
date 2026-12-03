@@ -1,0 +1,19 @@
+// Part names (LANGUAGE.md §7.5), every one registered: copies share a name (two plates), a
+// builder of several distinct parts is named where each is bound (a list of copies too), an
+// assembly is named, and the plate is laser-cut (M).
+import "lib";
+fn main() {
+    process fdm;
+    let a = lib::platte();
+    let b = lib::platte();
+    let kurz = [lib::leiste(10mm), lib::leiste(10mm)];
+    kurz.name = "3-BS-A-2003_Leiste_kurz";
+    let lang = lib::leiste(30mm);
+    lang.name = "3-BS-A-2004_Leiste_lang";
+    let deckel = box(12mm, 12mm, 3mm);
+    deckel.process = laser_cut;
+    deckel.name = "3-BS-M-2005_Deckel";
+    let g = assembly(a, b, ..kurz, lang, deckel);
+    g.name = "1-BS-D-2000_Gruppe";
+    emit g;
+}

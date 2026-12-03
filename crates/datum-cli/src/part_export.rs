@@ -84,6 +84,9 @@ pub struct PlannedPart {
     /// How many identical copies the deliverable holds (mechanism assemblies group
     /// identical parts made and printed the same way into one file; 1 otherwise).
     pub count: usize,
+    /// For a NAMED part (LANGUAGE.md §7.5, then [`Self::name`] is its name): the member
+    /// (or deliverable) name of its first copy, shown beside it.
+    pub member: Option<String>,
 }
 
 /// One mechanism deliverable's prints: each distinct DIGESTED print (its key) with how many
@@ -260,6 +263,38 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             &mut counts,
         );
     }
+    // NAMED parts (LANGUAGE.md §7.5): the file is named by the part's name and holds every
+    // copy (one name is one distinct part, `datum check` proves it), the member name kept
+    // beside it; a named part claims its name as its stem before any unnamed part does.
+    let mut members: Vec<Option<String>> = Vec::with_capacity(named.len());
+    {
+        let mut merged: Vec<(String, String, ShapeId)> = Vec::with_capacity(named.len());
+        let mut merged_counts: Vec<usize> = Vec::with_capacity(named.len());
+        for ((name, deliverable, shape), n) in named.into_iter().zip(counts) {
+            match design.part_name(shape) {
+                Some(pn) => {
+                    if let Some(k) = merged
+                        .iter()
+                        .zip(&members)
+                        .position(|((m, _, _), mem)| mem.is_some() && m == pn)
+                    {
+                        merged_counts[k] += n;
+                        continue;
+                    }
+                    merged.push((pn.to_string(), deliverable, shape));
+                    merged_counts.push(n);
+                    members.push(Some(name));
+                }
+                None => {
+                    merged.push((name, deliverable, shape));
+                    merged_counts.push(n);
+                    members.push(None);
+                }
+            }
+        }
+        named = merged;
+        counts = merged_counts;
+    }
     let mut names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
     // A mechanism assembly also gets its GLOBAL STEP, named by its `emit` — `<emit>_assembly`
     // when that is already a part's name. ONE `file_stems` call over the parts' and the
@@ -276,7 +311,17 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             names.push(name.clone());
         }
     }
-    let mut stems = file_stems(&names);
+    // Named parts first (their stems are exactly their names), then the rest in order.
+    let order: Vec<usize> = (0..named.len())
+        .filter(|&k| members[k].is_some())
+        .chain((0..named.len()).filter(|&k| members[k].is_none()))
+        .chain(named.len()..names.len())
+        .collect();
+    let reordered: Vec<String> = order.iter().map(|&k| names[k].clone()).collect();
+    let mut stems = vec![String::new(); names.len()];
+    for (k, stem) in order.iter().zip(file_stems(&reordered)) {
+        stems[*k] = stem;
+    }
     let assembly_stems = stems.split_off(named.len());
     plan.assemblies = assemblies
         .into_iter()
@@ -296,6 +341,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                 .filter(|_| !design.is_reference(shape))
                 .map(|k| k.value),
             count: counts.get(k).copied().unwrap_or(1),
+            member: members.get(k).cloned().flatten(),
         });
     }
     plan
@@ -315,7 +361,11 @@ fn assembly_targets(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(Strin
             let scoped = design.scoped_to(*root);
             build_graph_for(&scoped, *root).parts.len() >= 2
         })
-        .map(|(e, root)| (e.name.clone(), root))
+        // A named assembly's STEP carries its name (LANGUAGE.md §7.5).
+        .map(|(e, root)| {
+            let name = design.part_name(root).map(str::to_string);
+            (name.unwrap_or_else(|| e.name.clone()), root)
+        })
         .collect()
 }
 
@@ -389,6 +439,8 @@ pub struct WrittenPart {
     /// How many copies to print from this file ([`PlannedPart::count`]) — carried with the
     /// file itself, since two mechanism files can share a part name (`brett`, `brett-2`).
     pub count: usize,
+    /// A named part's member name ([`PlannedPart::member`]).
+    pub member: Option<String>,
 }
 
 /// One written mechanism assembly STEP.
@@ -695,6 +747,7 @@ fn stage_and_commit(
             cut,
             print_up: rotation.map(|_| part.print_up),
             count: part.count,
+            member: part.member.clone(),
         });
     }
     // Each mechanism assembly's global STEP: its own fresh backend (as before), the design

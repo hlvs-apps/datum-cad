@@ -2792,12 +2792,43 @@ fn fastener_designation(part: &StandardPart) -> String {
 /// `assembly(...)` call recorded one ([`member_display_name`]).
 fn member_name(design: &Design, graph: &AssemblyGraph, i: usize) -> String {
     match graph.parts.get(i) {
-        Some(p) => match source_member_name(design, p.shape) {
-            Some(name) => format!("part #{} `{}` (shape {})", p.index, name, p.shape.0),
-            None => format!("part #{} (shape {})", p.index, p.shape.0),
-        },
+        Some(p) => {
+            // A named part (LANGUAGE.md §7.5) shows its name beside its member name.
+            let named = design
+                .part_name(p.shape)
+                .map(|n| format!(" «{n}»"))
+                .unwrap_or_default();
+            match source_member_name(design, p.shape) {
+                Some(name) => format!("part #{} `{}`{named} (shape {})", p.index, name, p.shape.0),
+                None => format!("part #{}{named} (shape {})", p.index, p.shape.0),
+            }
+        }
         None => format!("part #{i}"),
     }
+}
+
+/// A member's display name with its part NAME beside it when it has one (LANGUAGE.md
+/// §7.5): `hebel 12 «3-BS-A-2004_Hebel»` — the human-facing label of the mounting
+/// instructions and reports. `display` is its [`member_display_names`] entry.
+pub fn labelled(design: &Design, shape: ShapeId, display: &str) -> String {
+    match design.part_name(shape) {
+        Some(n) if n != display => format!("{display} «{n}»"),
+        _ => display.to_string(),
+    }
+}
+
+/// The STEP name of every member (the assembled STEP's products): its display name
+/// ([`member_display_names`]), and for a NAMED part (LANGUAGE.md §7.5) `"<name>\t<display>"`
+/// — the product is the part's name, its instance the member's display name.
+pub fn member_step_names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
+    member_display_names(design, graph)
+        .into_iter()
+        .zip(&graph.parts)
+        .map(|(d, p)| match design.part_name(p.shape) {
+            Some(n) => format!("{n}\t{d}"),
+            None => d,
+        })
+        .collect()
 }
 
 /// The source name a `union(...)` gave `shape` as one of its members (the latest such

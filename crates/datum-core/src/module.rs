@@ -1561,6 +1561,11 @@ impl Rewriter<'_> {
                 value: self.rewrite_expr(value),
                 span: self.sp(span),
             },
+            Stmt::Name { target, name, span } => Stmt::Name {
+                target: self.rewrite_expr(target),
+                name: Spanned::new(name.node, self.sp(name.span)),
+                span: self.sp(span),
+            },
             Stmt::Expr { expr, span } => Stmt::Expr {
                 expr: self.rewrite_expr(expr),
                 span: self.sp(span),

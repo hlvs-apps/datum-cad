@@ -349,6 +349,103 @@ of the wrong type at `c: …` is `E0100` (argument type); a POSITIONAL argument 
 (`E0100` `` `lib::board` takes 0 argument(s), but more were given (its context `c` is set by name
 only …) ``); a `context` without `= default` is the parse error `E0002`.
 
+### Part names, the project file and the name registry — `E0200`–`E0210`, `W0200`–`W0202` (LANGUAGE.md §7.5)
+
+`part.name = "3-BS-A-2001_Kopf";` names a part (or an assembly, or every part of a list). The
+codes below come from typeck / eval (`E0200`–`E0202`), from the naming checks after evaluation
+(`E0202`, `E0203`, `E0206`, `E0208`, `W0200`–`W0202`, `crates/datum-core/src/naming.rs`), from the
+project files (`E0204`, `E0205`, `E0207` — their caret points INTO `datum.toml` /
+`datum-names.toml`) and from the CLI (`E0209`, `E0210`).
+
+### E0200 — a string literal where only a part name takes one
+A string literal assigned to anything but `x.name` (`part.process = "fdm";`), or `x.name`
+assigned a non-literal (`part.name = other;`). Messages: `` a string literal is only a part's
+name (`part.name = "…";`): `part.process` does not take a string ``, `` `part.name` must be a
+string literal ``. **Fix:** a part name is a literal written at the assignment; every other field
+takes its own kind of value. (`let s = "x";` anywhere else is the parse error `E0002`.)
+
+### E0201 — not a plain part name
+The literal is empty, longer than 96 characters, holds a character outside `[A-Za-z0-9_-]`
+(a space, an umlaut, `/`, `.`), starts with `-`, or is a Windows device name (`con`, `nul`, …).
+The name is used unchanged as a file name, a STEP product and a Fusion document name. Message:
+`` a part name may hold only letters A-Z / a-z, digits, `_` and `-` (…), found `ü` (write umlauts
+as ae, oe, ue, ss) ``. **Fix:** `Fadenfuehrung`, words joined by `_`.
+
+### E0202 — one part, two names
+The same part's geometry named twice differently (two bindings / two statements), or two COPIES of
+one distinct part (the same geometry, made and printed the same way — `datum export`'s
+distinct-print rule) named differently. Messages: `` this part is named `B` here, but the same part
+was already named `A` ``; `` this part is named `B`, but an identical part (the same geometry, made
+and printed the same way) is named `A`; copies of one part share its name ``. **Fix:** give the
+copies one name — or make them really different parts (geometry, process, material, `print_up`).
+
+### E0203 — one name, two parts
+Two DIFFERENT distinct parts (or assemblies whose parts differ) carry the same name, or two names
+differ only in case (their files would collide on a case-insensitive file system). Message:
+`` the name `X` is already given to a different part — a name names one distinct part ``. A
+function that builds several distinct parts (`brett_t(bld, um)`) cannot name them with one literal:
+name each where it is bound (`brett_a.name = "…";`, also on a list of its copies). **Fix:** one name
+per distinct part.
+
+### E0204 — the project file is not valid TOML (or unreadable)
+`datum.toml` (found walking up from the entry) does not parse. The caret points into the file.
+**Fix:** repair the TOML syntax.
+
+### E0205 — the project file breaks its schema
+An unknown key (`digit = 4` for `digits`), a field without exactly one of `choices` / `digits` /
+`text`, a pattern that names an undefined field or leaves a defined one unused, a `text` field that
+is not the last piece, codes that are not prefix-free (`A` and `AB`), an unknown process in
+`processes`, a separator outside `[A-Za-z0-9_-]`, a `key` naming a text field. The caret points at
+the key or value in `datum.toml`. **Fix:** as the message says (LANGUAGE.md §7.5 lists the format).
+
+### E0206 — a name does not follow the project's convention
+With a `[naming]` pattern every name must match it field by field. The caret points at the WRONG
+FIELD inside the literal and the message names it, what it allows and what was written:
+`` `3-XX-A-2001_Kopf` does not follow the project's naming convention: field `Gruppe` must be one
+of `EX`, `ZF`, `ST`, `AZ`, `BS`, `SK`; found `XX` ``, `` … field `Teilnummer` must be 3 digits;
+found `0x1` ``, `` … expected `_` after `Teilnummer` ``. **Fix:** write the field as allowed (or
+extend the list in `datum.toml` when the project agrees).
+
+### E0207 — the name registry is broken
+`datum-names.toml` (or the file `[naming] registry` names) does not parse, misses `name` / `part` /
+`status`, has a `status` other than `active` / `retired`, or lists one name twice. **Fix:** repair it
+(it is written by `datum names`; edit it by hand only to resolve a merge).
+
+### E0208 — the name conflicts with the registry
+The registry keeps every name ever given with its part's identity (its naming site
+`<file>:<fn>:<binding>`). Fires when: the name's NUMBER (the convention's `key` fields, else the
+whole name) belongs to another active name (`` the number `2001` belongs to `3-BS-A-2001_Kopf`
+(the part named at `lib/maschine.datum:kopf_t:teil`) ``); the name or its number is retired (a
+retired number is never given again); the name is registered for another site (the `.name`
+assignment moved). The secondary label points at the registry entry. **Fix:** pick a new number; a
+deliberate change is a registry command — `datum names rename <path> OLD NEW` (same part, new
+name), `datum names rebind <path> NAME` (the assignment moved).
+
+### E0209 — a writing command refuses an unregistered name
+`build -o`, `export` (also `--target fusion`) and `assembly -o` write no file while a name is not
+in the registry yet (`W0200`). Exit 1, nothing written. **Fix:** `datum names register <path>`.
+
+### E0210 — `datum names` refused
+No project file governs the path, the project file or registry is broken, the name is not
+registered / already retired, the new name of a `rename` breaks the convention or its number is
+taken, or the registry could not be written. Exit 2. **Fix:** as the message says.
+
+### W0200 — a name is not in the registry yet
+The design is accepted (exit 0), but the writing commands refuse the name (`E0209`) until it is
+recorded. **Fix:** `datum names register <path>` (and commit `datum-names.toml`).
+
+### W0201 — the Verfahren code does not match the part's process
+A convention choice lists the `processes` that make it (`A` Additiv: `fdm`, `sla`) and the named
+part resolves to another (`made by laser_cut`), or is environment geometry (`reference`).
+Message: `` `3-BS-M-2002_Platte`: Fertigungsverfahren `M` (MDF) is made by laser_cut, but this part
+is made by `fdm` ``. Not checked for assemblies. **Fix:** the right code, or the right
+`part.process`.
+
+### W0202 — the Rang code does not match what is named
+A convention choice names a `kind` (`assembly` for Rang 0/1/2, `part` for Rang 3) and the name is on
+the other kind: a single part named `1-…`, or an `assembly(...)` named `3-…`. **Fix:** the right
+code.
+
 ---
 
 ## 4. Phase: eval (`eval.rs`) — the `E03xx` band
@@ -2244,6 +2341,15 @@ not solve. Nothing is written, exit 1. Message: `` the motion check at `hub = 9m
 stated: datum's plan there is another structure (or fails) — pick a value inside the mechanism's
 range ``. **Fix:** pick a value inside the driving joint's range (`slide(…, lo, hi, at)`), where the
 design builds the same parts.
+
+#### E0928 — `fusion-push` would save over a document datum did not make
+Before saving into an existing folder (`--folder`, or a single document into a `--project`'s root
+folder), `datum fusion-push` opens every document of that folder named like one it would save (a
+part, the assembly, `<name> parameters`) and checks for datum's stamp (the design attribute
+`datum` / `export` or `datum` / `parameters`). A document without it is someone else's: the push
+stops before saving anything, exit 1. Message: `` name taken: the target folder already holds a
+document not made by datum: `3-BS-A-2001_Kopf` … ``. **Fix:** rename or move that document in
+Fusion, or push into another folder (a push without `--folder` makes a new one).
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 

@@ -1263,6 +1263,23 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   usage error (split them). `datum export <path> -o <dir>` writes EVERY part — each
   emitted part and each member of an emitted assembly — as `<part>.step` + `<part>.stl`.
 
+### Part names (LANGUAGE.md §7.5)
+
+- `part.name = "3-BS-A-2001_Kopf";` — a STRING LITERAL, on a part, an `assembly(...)` or a list
+  of parts, wherever the code holds that ONE distinct part: inside a builder that makes exactly
+  one part (every call names its copy alike), or where the part is bound. Without a project file
+  any 1–96 characters of `[A-Za-z0-9_-]` (`E0201`; umlauts as `ae`/`oe`/`ue`/`ss`).
+- One name = one distinct part (same geometry, made and printed the same way): two different
+  parts with one name `E0203`, copies named differently `E0202`. A builder that makes SEVERAL
+  distinct parts (its parameters change the geometry) cannot name them with one literal — name
+  each where it is bound: `let brett_a = [b1, b2]; brett_a.name = "…";`.
+- A `datum.toml` above the design (LANGUAGE.md §7.5) adds the project's naming CONVENTION
+  (`E0206` names the wrong field) and the name REGISTRY: a new name is `W0200` until `datum names
+  register <path>` records it (the writing commands refuse it, `E0209`); a number already used or
+  retired is `E0208` — pick a new one, never edit the registry by hand.
+- Names show up as the export's file names, STEP products, Fusion documents, the BOM's `named
+  parts`, and beside the member names in `datum assembly`.
+
 ---
 
 ## 9. NOT supported — never generate these
@@ -1282,12 +1299,14 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No globals, no top-level `let` / parameters.** The only module-level value is a
   `context c: T = default;` (§2): read by the module's functions, set only by name
   where the module is entered from outside, never inside it (`E0123`).
-- **No general strings.** The only string literal is the `import "path";` path.
+- **No general strings.** A string literal is legal only as an `import "path";` path and as
+  a part NAME, `part.name = "3-BS-A-2001_Kopf";` (LANGUAGE.md §7.5) — never a value you bind,
+  pass or compare (`E0200`).
 - **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable forms are
-  `part.process = <process>;`, `part.material = <material>;` and
+  `part.process = <process>;`, `part.material = <material>;`,
   `part.print_up = (x, y, z);` (the print orientation: the part-local direction that points
   up when printed — the FEM / snap-joint build axis; `datum export` writes the STL turned so
-  it points `+Z`).
+  it points `+Z`) and `part.name = "<literal>";` (see *Part names* below).
 - **No absolute coordinates for *part placement*.** A `Part`'s position in an
   assembly derives from connectors (`connect`/`bolt`/`mesh`), never x/y/z. (You
   *may* rigidly `move`/`rotate` a **`Solid`** to re-frame its own geometry — e.g.
