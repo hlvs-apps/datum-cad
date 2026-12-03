@@ -862,8 +862,32 @@ the assembly 198 occurrences / 233 joints at datum's poses (worst 7e-15 mm), the
 | `c.ll` 14 → 15 mm (link length) | 16 | yes (0.054 mm³, 4 %; 5e-7 mm) | 197 of 198; `pfostenplatte_b` 0.495 mm off | yes |
 | `c.travel` 5.5 → 6 mm (board travel) | 16 | yes (0.084 mm³, 4 %; 4e-7 mm) | all 198 (datum's guide pose does not change) | yes |
 
-`pfostenplatte_b` (the building-B post plate) is the one occurrence whose joint does not follow
-a change of the post pivot radius `r_pp` (`c.tb`, `c.ll`): its placing joint's frame is not on
-geometry that moves with it (the export warns `W0920` for many poses; through the joint origins on
-part geometry all others follow). Each check took 8–11 minutes (one engine restart, resumed with
-`--checks-only --start-at`).
+`pfostenplatte_b` (the building-B post plate) is the one occurrence whose joint did not follow
+a change of the post pivot radius `r_pp` (`c.tb`, `c.ll`). Its placing joint (a `panel_mount` to
+`pfosten_mitte_1`) sat on contact FACES — the plate's top face, the post's collar — at each
+face's centre key point plus constant offsets. The frames are constant in their parts, but the
+plate face's outline is not: its openings for the posts 6..9 move with `r_pp`, so the face's
+centre moved and took the joint origin along (datum's own model had it right: no `W0920`
+for `c.tb` / `c.ll`). Fixed in the exporter (JOINTS.md §5): a joint origin on a face now sits at
+the component origin projected onto the face, its in-plane offsets the frame's expressions. Each
+check took 8–11 minutes (one engine restart, resumed with `--checks-only --start-at`).
+
+**Measured: the Verschalung v5 push** (2026-12-03, folder `Hochhaus-Verschalung v5`, `Latest`,
+the same export command, every part built fresh by the current exporter): 27 parts, every one
+saved and checked (all 27 part checks printed; the closest `kopf`, 0.084 mm³), 150 joint origins
+(91 on rims, 56 on faces, 3 on the component origin: `fadenfuehrung`), the assembly 198
+occurrences / 233 joints at datum's poses (worst 7e-15 mm), the motion checks `hub =
+9.278670439mm` (5.3e-8 mm) and `4.6mm` (3.6e-10 mm). The parameter checks — every occurrence
+at datum's solve at the value, and back:
+
+| parameter | parts updated | worst part ΔV (of its bound) | assembly at the value | back |
+| --- | --- | --- | --- | --- |
+| `c.tb` 3 → 3.5 mm | 15 | 0.069 mm³ (4 %) | all 198 (worst 6.8e-13 mm) | all 198, 7e-15 mm |
+| `c.ty` 3 → 4 mm | 14 | 0.032 mm³ (59 %) | all 198 (5.2e-10 mm) | all 198, 7e-15 mm |
+| `c.ll` 14 → 15 mm | 16 | 0.068 mm³ (4 %) | all 198 (2.6e-10 mm) | all 198, 7e-15 mm |
+| `c.travel` 5.5 → 6 mm | 16 | 0.068 mm³ (4 %) | all 198 (7e-15 mm) | all 198, 7e-15 mm |
+
+Five runs needed `--checks-only --start-at` again: the first part step after a `set` / `reset`
+twice failed `An API Object refers to a deleted Object`, twice `openDoc` failed
+`InternalValidationError : status.isOk() && files` (cloud data), once the transport dropped
+(`io: Peer disconnected`) — each step passed when run again.
