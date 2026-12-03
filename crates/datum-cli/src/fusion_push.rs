@@ -1307,7 +1307,7 @@ fn scan(c: &mut Conn, folder: &str) -> Result<Vec<crate::fusion_sync::Found>, Pu
         let code = format!(
             "{SIG_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const IDS: \
              string[] = [{ids}]; const t0 = Date.now(); const rows: any[] = []; for (const id of \
-             IDS) {{ if (rows.length && Date.now() - t0 > 60000) break; const file = \
+             IDS) {{ if (rows.length && Date.now() - t0 > 60000) break; try {{ const file = \
              app.data.findFileById(id); if (!file) throw new Error('no document ' + id); let open: any \
              = null; for (let i = 0; i < app.documents.count; i++) {{ const x = app.documents.item(i); \
              if (x.dataFile && x.dataFile.id === id) open = x; }} const doc = open || \
@@ -1316,10 +1316,11 @@ fn scan(c: &mut Conn, folder: &str) -> Result<Vec<crate::fusion_sync::Found>, Pu
              string) => {{ const a = d ? d.attributes.itemByName('datum', n) : null; return a ? \
              a.value : null; }}; const row: any = {{ id, key: g('key'), fp: g('fp'), structure: \
              g('structure'), sig: g('sig'), parts: g('parts'), export: g('export'), parameters: \
-             g('parameters') }}; if (d && row.sig) row.sig_now = datumSig(d); let old = false; for (let i = 0; i < \
+             g('parameters') }}; if (d && row.sig) row.sig_now = datumSig(d); let old = false; try {{ for (let i = 0; i < \
              doc.documentReferences.count; i++) if (doc.documentReferences.item(i).isOutOfDate) old = \
-             true; row.outdated = old; rows.push(row); if \
-             (!open) doc.close(false); }} adsk.result = JSON.stringify({{ ok: true, rows }}); }} \
+             true; }} catch (e) {{ /* open as another document's reference: none of its own read */ }} row.outdated = old; rows.push(row); if \
+             (!open) doc.close(false); }} catch (e) {{ const m = String(e); if (/transport|disconnect|deleted Object|status.isOk/.test(m)) throw e; \
+             rows.push({{ id, error: m }}); }} }} adsk.result = JSON.stringify({{ ok: true, rows }}); }} \
              run();",
             ids = ids.join(", ")
         );
@@ -1341,6 +1342,16 @@ fn scan(c: &mut Conn, folder: &str) -> Result<Vec<crate::fusion_sync::Found>, Pu
             let Some(f) = found.iter_mut().find(|f| Some(&f.id) == s("id").as_ref()) else {
                 continue;
             };
+            if let Some(e) = s("error") {
+                // A document that does not open here (an outside assembly whose references
+                // cannot load, …): no datum document — never one datum changes.
+                println!(
+                    "note: `{}` could not be read ({}) — treated as a document outside datum",
+                    f.name,
+                    e.chars().take(160).collect::<String>()
+                );
+                continue;
+            }
             f.key = s("key");
             f.fp = s("fp");
             f.structure = s("structure");
@@ -1516,6 +1527,212 @@ fn close_active(c: &mut Conn) -> Result<(), PushError> {
     Ok(())
 }
 
+/// The in-place EDIT of part document `id` (FUSION.md §14.3): the part's scripts `order` build
+/// it afresh in a SCRATCH document (the parameters document `params` open for the derive;
+/// stamped `datum` / `scratch`), then — the parameters document closed — its `edit` script
+/// gives the existing document the scratch build's values where both timelines have the same
+/// structure, checks it and re-points its joint origins; the scratch document is closed.
+/// `Some(reply)`: edited (the document open, active, not saved); `None`: it does not follow
+/// by an edit (another structure, or a datum check) — closed unsaved, to be rebuilt.
+fn edit_part(
+    c: &mut Conn,
+    id: &str,
+    order: &[PathBuf],
+    edit: &Path,
+    params: &Option<String>,
+) -> Result<Option<Value>, PushError> {
+    use datum_param::targets::fusion::sync::{DOC_ID_MARK, SCRATCH_MARK};
+    let token = format!("scratch {id}");
+    close_scratch(c, &token)?;
+    if let Some(pid) = params {
+        if c.params_open.is_none() {
+            open_by_id(c, pid)?;
+            c.params_open = Some(pid.clone());
+        }
+    }
+    run_scripts(&mut c.mcp, &c.session, order, 1, &[])?;
+    c.small(
+        "could not mark the scratch build",
+        &format!(
+            "function run() {{ const d: any = adsk.core.Application.get().activeProduct; \
+             d.attributes.add('datum', 'scratch', {t}); adsk.result = JSON.stringify({{ ok: true \
+             }}); }} run();",
+            t = js_str(&token)
+        ),
+    )?;
+    // A part reads a derived value only from the saved version of a CLOSED source (§13.6).
+    if c.params_open.take().is_some() {
+        close_marked(&mut c.mcp, &c.session, "parameters")?;
+    }
+    close_by_id(c, id)?;
+    let r = run_scripts(
+        &mut c.mcp,
+        &c.session,
+        &[edit.to_path_buf()],
+        1,
+        &[(DOC_ID_MARK, id), (SCRATCH_MARK, token.as_str())],
+    );
+    // the scratch build closed in a call of its own
+    close_scratch(c, &token)?;
+    match r {
+        Ok(v) => {
+            open_by_id(c, id)?;
+            Ok(Some(v))
+        }
+        Err(PushError(m)) if !transient(&m) && !engine_lost(&m) => {
+            // the script's own message (`datum: not editable: …`, a check, an error)
+            let msg = m.split("\"message\":\"").nth(1).unwrap_or(&m);
+            let msg = msg.split("datum: not editable: ").nth(1).unwrap_or(msg);
+            let why: String = msg
+                .split("\\n")
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(['"', '}'])
+                .chars()
+                .take(300)
+                .collect();
+            println!("  not editable in place: {why} — rebuilt");
+            close_by_id(c, id)?;
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A RESUMED rebuild of part document `id` (FUSION.md §14.3): its build's group marks (`datum`
+/// / `marks`: each group's hash and timeline position) compared with the export's
+/// (`readable`, the part's marked build script): the timeline is kept up to the first group
+/// that changed — every face an unchanged group made stays the entity an outside joint holds —
+/// and everything after it deleted (the joint origins kept, detached), the document left open
+/// for the build's remaining groups. `Some(scripts)`: the stage scripts that build them (in
+/// the export's directory); `None`: nothing to keep (the first group changed, no marks, the
+/// rest does not split) — the document untouched, to be rebuilt whole.
+fn resume_part(
+    c: &mut Conn,
+    id: &str,
+    readable: &Path,
+    identity: &str,
+) -> Result<Option<Vec<PathBuf>>, PushError> {
+    use datum_param::targets::fusion::{minify::minify, stages, MAX_CALL_BYTES};
+    let text = std::fs::read_to_string(readable)?;
+    let hashes = stages::mark_hashes(&text);
+    if hashes.len() < 2 {
+        return Ok(None);
+    }
+    close_by_id(c, id)?;
+    let r = c.small(
+        "could not read the part's build marks",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); const file = \
+             app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
+             = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
+             doc.activate(); doc.updateAllReferences(); const d: any = \
+             app.activeDocument.products.itemByProductType('DesignProductType'); const a = \
+             d.attributes.itemByName('datum', 'marks'); adsk.result = JSON.stringify({{ ok: true, \
+             marks: a ? JSON.parse(a.value) : [] }}); }} run();",
+            id = js_str(id)
+        ),
+    )?;
+    let marks: Vec<(u64, String, u64)> = r
+        .get("marks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some((
+                m.get(0)?.as_u64()?,
+                m.get(1)?.as_str()?.to_string(),
+                m.get(2)?.as_u64()?,
+            ))
+        })
+        .collect();
+    let mut from = 0usize;
+    while from < hashes.len()
+        && marks
+            .get(from)
+            .is_some_and(|(g, h, _)| *g == from as u64 && *h == hashes[from])
+    {
+        from += 1;
+    }
+    // A mark's hash is the build BEFORE it: the last equal mark is where the build resumes.
+    if from == 0 {
+        return Ok(None);
+    }
+    let from = from - 1;
+    let Some(&(_, _, pos)) = marks.get(from) else {
+        return Ok(None);
+    };
+    let max = std::env::var("DATUM_FUSION_CALL_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(MAX_CALL_BYTES)
+        .saturating_sub(512);
+    let Some(scripts) = stages::resume_stages(&text, from, max, &|s: &str| minify(s).len()) else {
+        return Ok(None);
+    };
+    let trimmed = c.small(
+        "could not clear the part after its unchanged groups",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); const d: any = \
+             app.activeProduct; const root = d.rootComponent, tl = d.timeline; const POS = {pos}; \
+             tl.moveToEnd(); for (let i = 0; i < root.jointOrigins.count; i++) {{ const j: any = \
+             root.jointOrigins.item(i); j.timelineObject.rollTo(true); j.geometry = \
+             adsk.fusion.JointGeometry.createByPoint(root.originConstructionPoint); try {{ \
+             j.zAxisEntity = null; }} catch (e) {{}} try {{ j.xAxisEntity = null; }} catch (e) {{}} \
+             j.isFlipped = false; j.angle.expression = '0 deg'; j.offsetX.expression = '0 mm'; \
+             j.offsetY.expression = '0 mm'; j.offsetZ.expression = '0 mm'; tl.moveToEnd(); }} let \
+             removed = 0; for (let i = tl.count - 1; i >= POS; i--) {{ const e: any = \
+             tl.item(i).entity; if (e && e.objectType === adsk.fusion.JointOrigin.classType()) \
+             continue; if (!e || !e.deleteMe()) throw new Error('cannot delete timeline item ' + \
+             tl.item(i).name); removed++; }} let mk = tl.count; for (let i = 0; i < tl.count; i++) \
+             {{ const e: any = tl.item(i).entity; if (e && e.objectType === \
+             adsk.fusion.JointOrigin.classType()) {{ mk = i; break; }} }} if (mk !== POS) throw new \
+             Error('the timeline before the kept groups is not the build: ' + mk + ' items, marks \
+             say ' + POS); tl.markerPosition = mk; for (let i = d.attributes.count - 1; i >= 0; i--) \
+             {{ const a = d.attributes.item(i); if (a.groupName === 'datum' && ['stage', \
+             'rebuild'].indexOf(a.name) >= 0) a.deleteMe(); }} d.attributes.add('datum', 'export', \
+             {ident}); d.attributes.add('datum', 'stage', '1'); adsk.result = JSON.stringify({{ ok: \
+             true, kept: POS, removed }}); }} run();",
+            ident = js_str(identity)
+        ),
+    )?;
+    println!(
+        "  resumed at mark {from} of {}: timeline kept up to item {pos} ({})",
+        hashes.len(),
+        trimmed
+    );
+    let stem = readable
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("part.resume.ts")
+        .trim_end_matches(".ts")
+        .to_string();
+    let mut paths = Vec::new();
+    for (k, sc) in scripts.iter().enumerate() {
+        let p = readable.with_file_name(format!("{stem}-{:02}.ts", k + 1));
+        std::fs::write(&p, minify(sc))?;
+        paths.push(p);
+    }
+    Ok(Some(paths))
+}
+
+/// Close every open scratch build stamped `token` (unsaved).
+fn close_scratch(c: &mut Conn, token: &str) -> Result<(), PushError> {
+    c.small(
+        "could not close the scratch build",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); const ds: any[] = []; for \
+             (let i = 0; i < app.documents.count; i++) {{ const x = app.documents.item(i); const d: \
+             any = x.products.itemByProductType('DesignProductType'); const a = d ? \
+             d.attributes.itemByName('datum', 'scratch') : null; if (a && a.value === {t}) \
+             ds.push(x); }} for (const x of ds) x.close(false); adsk.result = JSON.stringify({{ ok: \
+             true, closed: ds.length }}); }} run();",
+            t = js_str(token)
+        ),
+    )?;
+    Ok(())
+}
+
 /// Wipe part document `id` for a REBUILD in place (open, active): every joint origin kept
 /// but detached (at the component origin), every other timeline item, user parameter and
 /// datum data attribute deleted, the marker at the start — the build then inserts before the
@@ -1681,6 +1898,8 @@ fn incremental(
     let shared = shared(args.script)?;
     let params_doc = format!("{doc} parameters");
     let updates = header_files(args.script, "UPDATE ")?;
+    let edits = header_files(args.script, "EDIT ")?;
+    let resumes = header_files(args.script, "RESUME ")?;
     let params_update = header_files(args.script, "PARAMETERS-UPDATE")?
         .into_iter()
         .next()
@@ -1914,21 +2133,57 @@ fn incremental(
         };
         let order = run_order(main)?;
         let existing = id_of(k);
-        println!(
-            "part `{name}`: {}",
-            if existing.is_some() {
-                "rebuild in its document"
-            } else {
-                "new"
-            }
-        );
+        let has_edit = edits.iter().any(|(n, _)| n == name);
+        if existing.is_none() || !has_edit {
+            println!(
+                "part `{name}`: {}",
+                if existing.is_some() {
+                    "rebuild in its document"
+                } else {
+                    "new"
+                }
+            );
+        }
         let params = params_id.clone();
+        // A changed part with the same timeline structure: its values set IN PLACE, so every
+        // face stays the entity an outside joint holds (FUSION.md §14.3); else rebuilt.
+        if let (Some(id), Some((_, ed))) = (&existing, edits.iter().find(|(n, _)| n == name)) {
+            println!("part `{name}`: edit in place");
+            let edited = retry(c, &format!("editing `{name}`"), |c| {
+                edit_part(c, id, &order, ed, &params)
+            })?;
+            if let Some(r) = edited {
+                print_checks(&r);
+                if let Some(e) = r.pointer("/result/edit") {
+                    println!("  edited: {e}");
+                }
+                if let Some(jo) = r.pointer("/result/joint_origins") {
+                    println!(
+                        "joint origins kept (on datum's frames or re-pointed): {}",
+                        jo.get("kept").and_then(Value::as_u64).unwrap_or(0)
+                    );
+                }
+                stamp(c, w, None)?;
+                let v = save_version(c, id, ver_of(k), "datum: edited in place")?;
+                println!("saved part `{name}` v{v} (edited in place)");
+                close_active(c)?;
+                new_versions.push(name.clone());
+                continue;
+            }
+        }
         let built = retry(c, &format!("building `{name}`"), |c| {
             // The part's references to the parameters document brought up to date while that
             // is closed (a derive made later reuses the reference — an old version's values),
             // then the parameters document opened for the build's derive.
             if c.params_open.take().is_some() {
                 close_marked(&mut c.mcp, &c.session, "parameters")?;
+            }
+            // The unchanged groups of its build kept (FUSION.md §14.3): only the rest built.
+            if let (Some(id), Some((_, rp))) = (&existing, resumes.iter().find(|(n, _)| n == name))
+            {
+                if let Some(scripts) = resume_part(c, id, rp, &w.identity)? {
+                    return run_scripts(&mut c.mcp, &c.session, &scripts, 1, &[]);
+                }
             }
             let wiped = match &existing {
                 Some(id) => Some(wipe_part(c, id)?),

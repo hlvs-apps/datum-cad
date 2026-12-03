@@ -463,6 +463,40 @@ struct Spec {
     turn: Option<f64>,
     connector: Option<usize>,
     note: String,
+    /// The frames' source names (`[base, placed]`, [`Joint::labels`]).
+    labels: [String; 2],
+}
+
+/// The source name of interface `idx` ([`Joint::labels`]): the face it is provided on, with
+/// its index among the interfaces of that face (in declaration order — a loop's index) when
+/// the face carries several (located repeats: `auflage_3`).
+fn iface_label(design: &Design, idx: usize) -> String {
+    let Some(i) = design.interfaces.get(idx) else {
+        return String::new();
+    };
+    let same: Vec<usize> = design
+        .interfaces
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.face == i.face)
+        .map(|(k, _)| k)
+        .collect();
+    // A printed screw's interfaces are named by a design-wide counter (`screw7_hole`): its
+    // role only, `#` asking the target to number it within its part.
+    if let Some(role) = i
+        .face
+        .name
+        .strip_prefix("screw")
+        .and_then(|r| r.split_once('_'))
+        .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(_, role)| role)
+    {
+        return format!("{role}#");
+    }
+    match same.iter().position(|&k| k == idx) {
+        Some(n) if same.len() > 1 => format!("{}_{n}", i.face.name),
+        _ => i.face.name.clone(),
+    }
 }
 
 /// Build `spec` into a [`Joint`]: the motion `K` read off the solved poses (see the module
@@ -588,6 +622,7 @@ fn build<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, mut spec: Spec) -> Result<J
         connector: spec.connector,
         note: spec.note,
         anchors: [None, None],
+        labels: spec.labels,
     })
 }
 
@@ -810,6 +845,7 @@ fn loop_joint<B: GeometryBackend>(
             turn: None,
             connector: Some(ei),
             note,
+            labels: [iface_label(design, conn.a), iface_label(design, conn.b)],
         },
     )
 }
@@ -1043,6 +1079,7 @@ fn member_joint<B: GeometryBackend>(
             turn,
             connector: Some(ei),
             note,
+            labels: [iface_label(design, i_from), iface_label(design, i_to)],
         },
     )
 }
@@ -1121,6 +1158,10 @@ fn fastener_joint<B: GeometryBackend>(
             turn: None,
             connector: None,
             note,
+            labels: [
+                iface_label(design, if member == e.a { conn.a } else { conn.b }),
+                conn.kind.name().to_string(),
+            ],
         },
     )
     .map(Some)
@@ -1182,6 +1223,7 @@ fn nut_joint<B: GeometryBackend>(
             turn: None,
             connector: None,
             note,
+            labels: [format!("{}_nut", iface_label(design, conn.a)), "nut".into()],
         },
     )
     .map(Some)

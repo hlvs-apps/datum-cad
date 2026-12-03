@@ -79,8 +79,7 @@ pub fn library_data(model: &ParamModel, parts: &[(ComponentId, String)]) -> Vec<
 pub struct JointSite {
     /// The component.
     pub component: usize,
-    /// Its `JointOrigin`'s name in the part document (`datum:<k>`, `k` its index among the
-    /// component's sites).
+    /// Its `JointOrigin`'s name in the part document: `datum:<key>` ([`JointSite::key`]).
     pub name: String,
     /// The frame in the component's own (datum) frame, at the export values: origin, z, x.
     pub frame: [[f64; 3]; 3],
@@ -90,11 +89,39 @@ pub struct JointSite {
     pub origin: crate::model::V3,
     /// The entity it sits on.
     pub anchor: Option<crate::model::Anchor>,
-    /// Its STABLE key: the first joint that uses it and the side (`<joint>#base` /
-    /// `<joint>#placed`), stamped on the joint origin (`datum` / `site`). A rebuild in place
-    /// (`datum fusion-push` into an existing folder) re-points the joint origin with this key —
-    /// never one of another frame that now has its index.
+    /// Its STABLE key, from datum's source ([`site_label`]): the face its interface is provided
+    /// on with the interface's index where the face carries several (`auflage_3`,
+    /// `trichtersitz_2`, `bohrung0`), unique in the component (else the connector kind, then a
+    /// counter appended). Stamped on the joint origin (`datum` / `site`); a rebuild or update
+    /// in place (`datum fusion-push` into an existing folder) finds the joint origin by it —
+    /// so its name never moves to another frame when connectors are added or removed.
     pub key: String,
+    /// The key an export before source-named joint origins stamped (`<joint>#base` /
+    /// `<joint>#placed`, the first joint that uses the frame) and the name it gave
+    /// (`datum:<k>`, `k` the site's index in the component): how a document pushed then is
+    /// found and renamed in place (its entity kept).
+    pub legacy: [String; 2],
+}
+
+/// A site key: `label` with every character but a letter, a digit or `_` written `_` (runs
+/// collapsed, none at the ends).
+pub fn site_label(label: &str) -> String {
+    let mut out = String::new();
+    for c in label.chars() {
+        let c = if c.is_alphanumeric() || c == '_' {
+            c
+        } else {
+            '_'
+        };
+        if c == '_' && (out.is_empty() || out.ends_with('_')) {
+            continue;
+        }
+        out.push(c);
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
 }
 
 /// The joint frames of every joint (placing, then loop joints; base then placed side), one
@@ -116,13 +143,40 @@ pub fn joint_sites(model: &ParamModel) -> Vec<JointSite> {
                 continue;
             }
             let k = out.iter().filter(|s| s.component == c).count();
+            let taken = |key: &str| out.iter().any(|s| s.component == c && s.key == key);
+            let side_word = if side == 0 { "base" } else { "placed" };
+            let label = &j.labels[side];
+            let mut key = site_label(label);
+            // `role#` (a printed screw's hole / thread): numbered within the part.
+            if let Some(role) = label.strip_suffix('#').map(site_label) {
+                let mut n = 1;
+                while taken(&format!("{role}_{n}")) {
+                    n += 1;
+                }
+                key = format!("{role}_{n}");
+            }
+            if key.is_empty() {
+                key = site_label(&format!("{} {side_word}", j.name));
+            }
+            if taken(&key) {
+                key = format!("{key}_{}", j.kind.name());
+            }
+            if taken(&key) {
+                let stem = key.clone();
+                let mut n = 2;
+                while taken(&format!("{stem}_{n}")) {
+                    n += 1;
+                }
+                key = format!("{stem}_{n}");
+            }
             out.push(JointSite {
                 component: c,
-                name: format!("datum:{k}"),
+                name: format!("datum:{key}"),
                 frame,
                 origin: f.origin,
                 anchor: j.anchors[side],
-                key: format!("{}#{}", j.name, if side == 0 { "base" } else { "placed" }),
+                key,
+                legacy: [format!("{}#{side_word}", j.name), format!("datum:{k}")],
             });
         }
     }
@@ -200,11 +254,13 @@ pub fn site_rows(
                 .map(|e| super::writer::js(e))
                 .collect();
             format!(
-                "[{}, {k}, {}, {}, {}]",
+                "[{}, {k}, {}, {}, {}, {}, {}]",
                 super::writer::js(&s.name),
                 nums.join(", "),
                 ex.join(", "),
-                super::writer::js(&s.key)
+                super::writer::js(&s.key),
+                super::writer::js(&s.legacy[0]),
+                super::writer::js(&s.legacy[1])
             )
         })
         .collect()
@@ -1062,7 +1118,7 @@ fn joint_rows(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::*;
 
@@ -1151,7 +1207,7 @@ mod tests {
 
     /// A plate with a lever on a pivot (placing joint, anchored on a rim of the plate) and a
     /// link that closes a loop back to the plate (a loop joint).
-    fn levers() -> ParamModel {
+    pub(crate) fn levers() -> ParamModel {
         let mut b = ModelBuilder::new("levers");
         let part = |b: &mut ModelBuilder, n: &str| {
             let c = b.component(n, ComponentRole::Made);
@@ -1200,6 +1256,7 @@ mod tests {
             connector: None,
             note: String::new(),
             anchors,
+            labels: ["achse".into(), "bohrung".into()],
         };
         b.joint(joint(
             "lever",
@@ -1233,7 +1290,14 @@ mod tests {
             .iter()
             .map(|s| (s.component, s.name.as_str()))
             .collect();
-        assert_eq!(names, [(0, "datum:0"), (1, "datum:0")]);
+        // Named after the faces their interfaces are provided on, the key the same; the
+        // names an export before gave (`datum:<k>`) and its keys kept for the migration.
+        assert_eq!(names, [(0, "datum:achse"), (1, "datum:bohrung")]);
+        assert_eq!(sites[0].key, "achse");
+        assert_eq!(
+            sites[0].legacy,
+            ["lever#base".to_string(), "datum:0".to_string()]
+        );
         // The offsets' expressions: here the origin's ids and the axes they are taken along.
         let mut seen = Vec::new();
         let mut offsets = |s: &JointSite, axes: [[f64; 3]; 3]| {
@@ -1245,16 +1309,35 @@ mod tests {
         // origin the same, z +Y, x +X; then the offsets along datum's x, y, z.
         assert_eq!(
             plate,
-            ["['datum:0', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, 'ox', 'oy', 'oz', 'lever#base']"]
+            ["['datum:achse', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, 'ox', 'oy', 'oz', 'achse', 'lever#base', 'datum:0']"]
         );
         // No anchor: on the component origin (0), the frame's expressions carry it.
         assert!(site_rows(&sites, 1, &mut offsets)[0]
-            .starts_with("['datum:0', 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, -5,"));
+            .starts_with("['datum:bohrung', 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, -5,"));
         assert_eq!(seen[0].0, m.joints[0].frame_base.origin);
         assert_eq!(
             seen[0].1,
             [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         );
+    }
+
+    #[test]
+    fn a_site_key_is_its_source_name_unique_in_its_part() {
+        assert_eq!(site_label("auflage_3"), "auflage_3");
+        assert_eq!(site_label(" Brett-A  #3 "), "Brett_A_3");
+        assert_eq!(site_label("Fu\u{df}platte"), "Fu\u{df}platte");
+        // Another frame of the lever with the label its first frame has: the joint kind
+        // appended.
+        let mut m = levers();
+        m.loop_joints[0].frame_base = m.joints[0].frame_base;
+        m.loop_joints[0].labels = ["bohrung".into(), "bohrung".into()];
+        let sites = joint_sites(&m);
+        let lever: Vec<&str> = sites
+            .iter()
+            .filter(|s| s.component == 1)
+            .map(|s| s.key.as_str())
+            .collect();
+        assert_eq!(lever, ["bohrung", "bohrung_revolute"]);
     }
 
     #[test]
@@ -1283,7 +1366,10 @@ mod tests {
         // The rigid one and the LOOP joint (link on lever) after the placing joints.
         assert!(j.contains("[2, 0, 0, 2, 0, 0, 0, 0]"), "{j}");
         assert!(j.contains("[2, 1, 1, 2, 0, 0, 0, 0]"), "{j}");
-        assert!(j.contains("['datum:0', 'datum:0', 'link (loop 3)']"), "{j}");
+        assert!(
+            j.contains("['datum:bohrung', 'datum:bohrung', 'link (loop 3)']"),
+            "{j}"
+        );
         assert!(j.find("'lever']").unwrap() < j.find("(loop 3)").unwrap());
     }
 

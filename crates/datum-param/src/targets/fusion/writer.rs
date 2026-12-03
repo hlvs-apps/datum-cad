@@ -1664,30 +1664,10 @@ impl Writer<'_> {
     /// The coordinates of the point `origin` (mm expressions) along each of the unit `axes`
     /// (numbers): expression templates, `0 mm` where every term is structurally zero.
     fn axis_offsets(&mut self, site: &str, origin: V3, axes: [Vec3; 3]) -> [String; 3] {
-        let mut off: [String; 3] = Default::default();
-        for (k, axis) in axes.into_iter().enumerate() {
-            let mut terms: Vec<String> = Vec::new();
-            for (i, &c) in axis.iter().enumerate() {
-                let c = if c.abs() < 1e-15 { 0.0 } else { c };
-                if c == 0.0 || (self.is_const(origin[i]) && self.val(origin[i]) == 0.0) {
-                    continue;
-                }
-                let e = self.ex(&format!("{site}.offset[{k}]"), origin[i]);
-                terms.push(if c == 1.0 {
-                    format!("({e})")
-                } else if c == -1.0 {
-                    format!("-({e})")
-                } else {
-                    format!("{} * ({e})", super::expr::number(c))
-                });
-            }
-            off[k] = if terms.is_empty() {
-                "0 mm".to_string()
-            } else {
-                terms.join(" + ")
-            };
-        }
-        off
+        let model = self.model;
+        axis_offsets_with(model, origin, axes, &mut |k, id| {
+            self.ex(&format!("{site}.offset[{k}]"), id)
+        })
     }
 
     /// The joint origin of `frame` in component `ci` (declared once per distinct frame): at
@@ -1992,6 +1972,61 @@ type OccIds = BTreeMap<OccKey, usize>;
 /// (the root's, or — `flatten` — the component built in the root's own list), a component's
 /// own occurrences right after it is first built (its first occurrence). The writer names
 /// each `o<id>` and tags it with the id; the report's member table finds it by the tag.
+/// The joint-origin offsets along the frame's `axes` of a frame origin `origin` (expression
+/// templates; `ex` prints one coordinate, `k` the axis): `Writer::axis_offsets`.
+fn axis_offsets_with(
+    model: &ParamModel,
+    origin: V3,
+    axes: [Vec3; 3],
+    ex: &mut dyn FnMut(usize, ExprId) -> String,
+) -> [String; 3] {
+    let is_const =
+        |id: ExprId| matches!(model.arena.get(id).map(|n| &n.node), Some(Node::Const(_)));
+    let val = |id: ExprId| model.default_value(id).map(|q| q.value).unwrap_or(0.0);
+    let mut off: [String; 3] = Default::default();
+    for (k, axis) in axes.into_iter().enumerate() {
+        let mut terms: Vec<String> = Vec::new();
+        for (i, &c) in axis.iter().enumerate() {
+            let c = if c.abs() < 1e-15 { 0.0 } else { c };
+            if c == 0.0 || (is_const(origin[i]) && val(origin[i]) == 0.0) {
+                continue;
+            }
+            let e = ex(k, origin[i]);
+            terms.push(if c == 1.0 {
+                format!("({e})")
+            } else if c == -1.0 {
+                format!("-({e})")
+            } else {
+                format!("{} * ({e})", super::expr::number(c))
+            });
+        }
+        off[k] = if terms.is_empty() {
+            "0 mm".to_string()
+        } else {
+            terms.join(" + ")
+        };
+    }
+    off
+}
+
+/// The `jointOrigins` rows of component `ci` exactly as its part script writes them (the
+/// offsets as expressions): what the in-place EDIT re-points the joint origins with
+/// (`sync::part_edit_script`). `None` when an offset cannot be printed.
+pub(crate) fn joint_origin_rows(model: &ParamModel, ci: usize) -> Option<Vec<String>> {
+    let printer = Printer::new(model);
+    let sites = super::documents::joint_sites(model);
+    let mut ok = true;
+    let rows = super::documents::site_rows(&sites, ci, |s, axes| {
+        axis_offsets_with(model, s.origin, axes, &mut |_, id| {
+            printer.print(id, model.params.len()).unwrap_or_else(|_| {
+                ok = false;
+                "0".to_string()
+            })
+        })
+    });
+    ok.then_some(rows)
+}
+
 fn occurrence_ids(model: &ParamModel, flatten: Option<usize>) -> OccIds {
     let mut ids = OccIds::new();
     let mut built = vec![false; model.components.len()];
@@ -2623,6 +2658,13 @@ fn build_script_mode(
         members_ts(&members(model, flatten)),
         w.out
     );
+    // A part built alone records where each group of its build starts (a rebuild in place
+    // resumes after the groups that did not change, FUSION.md §14.3).
+    let body = if flatten.is_some() && matches!(options.scope, Scope::Component(_)) {
+        super::stages::with_marks(&body)
+    } else {
+        body
+    };
     let mut s = header(model, &w.notes, options.scope == Scope::Assembly);
     if data_mode.is_some() {
         s.push_str(
@@ -2679,6 +2721,18 @@ pub fn emit_calls(
 /// body reads its data from the open library document of that identity instead of carrying
 /// it (`brep::library_scripts` writes the library). `minify`: every file without comments
 /// and spare whitespace ([`super::minify`], sizes taken minified); else the readable text.
+/// The readable build script of part scope `options` (`Scope::Component`) with its group
+/// marks (`stages::with_marks`), as one script — what `datum fusion-push` resumes a rebuild in
+/// place from (`stages::resume_stages`, FUSION.md §14.3). With `library` (a documents export)
+/// its frozen bodies read the library document, as the part's own scripts do.
+pub fn resume_script(
+    model: &ParamModel,
+    options: &EmitOptions,
+    library: Option<&str>,
+) -> Result<String, EmitError> {
+    Ok(build_script_mode(model, options, None, library)?.0)
+}
+
 pub fn emit_calls_with(
     model: &ParamModel,
     options: &EmitOptions,

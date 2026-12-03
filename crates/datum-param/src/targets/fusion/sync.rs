@@ -109,6 +109,12 @@ fn fnv(h: u64, s: &str) -> u64 {
 
 const FNV0: u64 = 0xcbf2_9ce4_8422_2325;
 
+/// FNV-1a 64 of `s` continued from `h` (`0`: a fresh hash), the group hashes of
+/// `stages::with_marks`.
+pub(crate) fn chain(h: u64, s: &str) -> u64 {
+    fnv(if h == 0 { FNV0 } else { h }, s)
+}
+
 /// `text` without its comment lines (the header: the mark, the run order, the manifest) and
 /// every `volatile` string (the export identities) taken out.
 fn content(text: &str, volatile: &[&str]) -> String {
@@ -148,12 +154,58 @@ pub fn fingerprint(texts: &[&str], volatile: &[&str], reads: &[String]) -> Strin
 /// differ only in numbers outside strings (placement defaults, datum's measured build, joint
 /// frames at the export values) and in the values the parameters are declared with.
 pub fn structure(texts: &[&str], volatile: &[&str]) -> String {
+    structure_masking(texts, volatile, &[])
+}
+
+/// [`structure`] with every string literal whose content is one of `masked` (any quotes)
+/// written `#` as well: the joint-origin names and keys ([`site_strings`]).
+pub fn structure_masking(texts: &[&str], volatile: &[&str], masked: &[String]) -> String {
     let mut h = FNV0;
     for t in texts {
-        h = fnv(h, &structure_text(&content(t, volatile)));
+        h = fnv(
+            h,
+            &scan_masked(&strip_marks(build_of(&content(t, volatile))), true, masked),
+        );
         h = fnv(h, "\u{0}");
     }
     format!("{h:016x}")
+}
+
+/// What a script BUILDS: its text from `function run()` on — the helpers above it (the
+/// prelude, datum's own code) are no part of a document's structure: a datum upgrade that
+/// changes a helper is an update, which checks the part against datum's build and rebuilds it
+/// when it does not follow.
+fn build_of(text: &str) -> &str {
+    ["function run() {", "function run(){"]
+        .iter()
+        .filter_map(|m| text.find(m))
+        .min()
+        .map_or(text, |i| &text[i..])
+}
+
+/// `code` without its group MARK statements (`TLM(g, 'hash');`, `stages::with_marks`): where
+/// the build's groups start is no structure.
+fn strip_marks(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    while let Some(i) = rest.find("TLM(") {
+        let prev = rest[..i].chars().next_back();
+        if prev.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '$') {
+            out.push_str(&rest[..i + 4]);
+            rest = &rest[i + 4..];
+            continue;
+        }
+        out.push_str(&rest[..i]);
+        match rest[i..].find(");") {
+            Some(j) => rest = &rest[i + j + 2..],
+            None => {
+                rest = &rest[i..];
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `code` with every numeric literal outside a string written `#`, and the values every
@@ -172,6 +224,10 @@ pub fn mask_declared(code: &str) -> String {
 }
 
 fn scan(code: &str, numbers: bool) -> String {
+    scan_masked(code, numbers, &[])
+}
+
+fn scan_masked(code: &str, numbers: bool, strings: &[String]) -> String {
     let b = code.as_bytes();
     let mut out = String::with_capacity(code.len());
     let mut i = 0;
@@ -194,7 +250,8 @@ fn scan(code: &str, numbers: bool) -> String {
                 i += 1;
             }
             i = (i + 1).min(b.len());
-            if masked(&call) {
+            let inner = code.get(start + 1..i.saturating_sub(1)).unwrap_or("");
+            if masked(&call) || (i - start >= 2 && strings.iter().any(|m| m == inner)) {
                 out.push('#');
             } else {
                 out.push_str(&code[start..i]);
@@ -255,6 +312,24 @@ fn scan(code: &str, numbers: bool) -> String {
     out
 }
 
+/// The joint-origin NAMES and KEYS in the scripts of part `c` (every part: `None`, the
+/// assembly), as the scripts spell them — what [`structure`] leaves out besides the volatile
+/// identities: a change of names alone (a renamed face, the source-named joint origins of
+/// FUSION.md §14.4 replacing `datum:<k>`) is an UPDATE that renames the joint origins in place,
+/// never a rebuild.
+pub fn site_strings(model: &ParamModel, c: Option<ComponentId>) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in super::documents::joint_sites(model) {
+        if c.is_some_and(|c| c.0 != s.component) {
+            continue;
+        }
+        out.extend([s.name, s.key, s.legacy[0].clone(), s.legacy[1].clone()]);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The free parameters part `c` reads (a feature's or a joint origin's expression, directly
 /// or through a derived one) with their Fusion names and internal values: what an updated
 /// part document must read from the parameters document.
@@ -285,8 +360,10 @@ pub fn part_update_script(
     c: ComponentId,
     name: &str,
     identity: &str,
+    marks: &[String],
 ) -> String {
     use super::writer::js;
+    let marks_js: Vec<String> = marks.iter().map(|h| js(h)).collect();
     let row = model
         .components
         .get(c.0)
@@ -338,8 +415,14 @@ pub fn part_update_script(
          \x20 const CHECKS: any[] = [];\n\
          {check}{jos}\
          \x20 DESIGN.attributes.add('datum', 'export', {id});\n\
+         \x20 // the build's group marks now hash THIS export's groups (the same structure)\n\
+         \x20 {{ const H = [{marks}]; const a = DESIGN.attributes.itemByName('datum', 'marks'); \
+         const m: any[] = a ? JSON.parse(a.value) : []; if (m.length && m.length === H.length) \
+         DESIGN.attributes.add('datum', 'marks', JSON.stringify(m.map((x: any) => [x[0], H[x[0]], \
+         x[2]]))); else if (a) a.deleteMe(); }}\n\
          \x20 report({{ ok: true, part: {n}, checks: CHECKS, joint_origins: JO_REPORT }});\n\
          }}\n\nrun();\n",
+        marks = marks_js.join(", "),
         reads = reads.join(", "),
         n = js(name),
         id = js(identity),
@@ -351,6 +434,199 @@ pub fn part_update_script(
          §14).\n{}{body}",
         super::prelude::prelude_for(&body)
     )
+}
+
+/// Where the runner puts the token its SCRATCH build of a part is stamped with (`datum` /
+/// `scratch`): the document an EDIT script reads the new values from.
+pub const SCRATCH_MARK: &str = "@datum-scratch@";
+
+/// The in-place EDIT (FUSION.md §14.3) as TypeScript: `datumEdit(T, S)` brings part design `T`
+/// to the values of design `S` — the same export built fresh in a scratch document — where
+/// both timelines (up to datum's `datum Z up` move) have the SAME structure: the same kinds of
+/// items, sketches with the same curves, constraints, dimensions and profiles, features with
+/// the same dimensions. Then every user parameter's and dimension's expression, every sketch
+/// point's position, every circle's radius and every free move's transform of `S` is set in
+/// `T` — Fusion carries every face along, as for a parameter change, so a joint made outside
+/// on a raw face keeps it. Anything else differs: `datum: not editable: …` (the runner
+/// rebuilds the document).
+const EDIT_JS: &str = r#"
+function datumTimeline(d: any): any[] {
+  const tl = d.timeline; let end = -1;
+  for (let i = 0; i < tl.count; i++) { const e: any = tl.item(i).entity; if (e && e.objectType === adsk.fusion.MoveFeature.classType() && e.name === 'datum Z up') end = i; }
+  const out: any[] = [];
+  for (let i = 0; i <= end; i++) out.push(tl.item(i).entity);
+  return out;
+}
+function datumOwner(p: any): number {
+  try { let o: any = p.createdBy; if (o && o.parentSketch) o = o.parentSketch; return o && o.timelineObject ? o.timelineObject.index : -1; } catch (e) { return -1; }
+}
+function datumDims(d: any, n: number): any {
+  const by: any = Object.create(null);
+  const mps = d.rootComponent.modelParameters;
+  for (let i = 0; i < mps.count; i++) {
+    const p = mps.item(i), k = datumOwner(p);
+    if (k < 0 || k >= n) continue;
+    const key = k + '|' + p.role;
+    (by[key] = by[key] || []).push(p);
+  }
+  return by;
+}
+function datumSketchSig(s: any): string {
+  const c = s.sketchCurves;
+  return [s.sketchPoints.count, c.sketchLines.count, c.sketchCircles.count, c.sketchArcs.count, c.sketchEllipses.count,
+    c.sketchFittedSplines.count, c.sketchFixedSplines.count, s.geometricConstraints.count, s.sketchDimensions.count, s.profiles.count].join(',');
+}
+function datumEdit(T: any, S: any): any {
+  const bad = (why: string) => { throw new Error('datum: not editable: ' + why); };
+  const a = datumTimeline(T), b = datumTimeline(S), n = a.length;
+  if (n !== b.length) bad('the timeline has ' + n + ' items, the new build ' + b.length);
+  const SK = adsk.fusion.Sketch.classType(), MV = adsk.fusion.MoveFeature.classType(), BF = adsk.fusion.BaseFeature.classType();
+  for (let i = 0; i < n; i++) {
+    const x = a[i], y = b[i];
+    if (!x || !y || x.objectType !== y.objectType) bad('timeline item ' + i + ' is of another kind');
+    if (x.objectType === SK && datumSketchSig(x) !== datumSketchSig(y)) bad('sketch ' + y.name + ' has other curves');
+    if (x.objectType === SK && x.name !== y.name) x.name = y.name;
+    let nx = -1, ny = -1;
+    try { nx = x.bodies.count; ny = y.bodies.count; } catch (e) { /* no bodies */ }
+    if (nx !== ny) bad('timeline item ' + i + ' makes another number of bodies');
+  }
+  const da = datumDims(T, n), db = datumDims(S, n);
+  const ka = Object.keys(da).sort().join(';'), kb = Object.keys(db).sort().join(';');
+  if (ka !== kb) bad('other dimensions');
+  for (const k of Object.keys(db)) if (da[k].length !== db[k].length) bad('other dimensions');
+  const changed: string[] = [];
+  for (let i = 0; i < S.userParameters.count; i++) {
+    const u = S.userParameters.item(i), t = T.userParameters.itemByName(u.name);
+    if (!t) bad('parameter ' + u.name + ' is new');
+    if (t.expression !== u.expression) { t.expression = u.expression; changed.push(u.name + ' = ' + u.expression); }
+  }
+  for (const k of Object.keys(db)) for (let j = 0; j < db[k].length; j++) {
+    const t = da[k][j], u = db[k][j];
+    if (t.expression !== u.expression) { t.expression = u.expression; changed.push(t.name + ' = ' + u.expression); }
+  }
+  T.computeAll();
+  const off = (p: any, q: any) => { const g = p.geometry, h = q.geometry; return [h.x - g.x, h.y - g.y, h.z - g.z]; };
+  const far = (v: number[]) => Math.hypot(v[0], v[1], v[2]) > 1e-8;
+  let moved = 0;
+  for (let i = 0; i < n; i++) {
+    const x = a[i], y = b[i];
+    if (x.objectType === SK) {
+      for (let k = 0; k < y.sketchPoints.count; k++) {
+        const v = off(x.sketchPoints.item(k), y.sketchPoints.item(k));
+        if (far(v)) { x.sketchPoints.item(k).move(adsk.core.Vector3D.create(v[0], v[1], v[2])); moved++; }
+      }
+      for (let k = 0; k < y.sketchCurves.sketchCircles.count; k++) {
+        const c = x.sketchCurves.sketchCircles.item(k), r = y.sketchCurves.sketchCircles.item(k).radius;
+        if (Math.abs(c.radius - r) > 1e-8) { c.radius = r; moved++; }
+      }
+    } else if (x.objectType === MV) {
+      const ta = x.transform.asArray(), tb = y.transform.asArray();
+      if (ta.some((v: number, k: number) => Math.abs(v - tb[k]) > 1e-10)) {
+        let ok = false;
+        try { ok = x.redefineAsFreeMove(y.transform); } catch (e) { ok = false; }
+        if (!ok) { x.timelineObject.rollTo(true); ok = a[i].redefineAsFreeMove(y.transform); T.timeline.moveToEnd(); }
+        if (!ok) bad('the move ' + x.name + ' cannot take its new transform');
+        changed.push(x.name + ' moved');
+      }
+    }
+  }
+  T.computeAll();
+  // The bodies named as the new build names them (a later build finds them by name).
+  const ba = T.rootComponent.bRepBodies, bb = S.rootComponent.bRepBodies;
+  if (ba.count !== bb.count) bad('another number of bodies');
+  for (let k = 0; k < bb.count; k++) if (ba.item(k).name !== bb.item(k).name) ba.item(k).name = bb.item(k).name;
+  // Everything followed: every sketch point where the new build has it, every frozen body
+  // (datum's exact B-rep, no values to set) what the new build has.
+  const va = (f: any) => { let v = 0, s = 0; for (let k = 0; k < f.bodies.count; k++) { v += f.bodies.item(k).volume; s += f.bodies.item(k).area; } return [v, s]; };
+  for (let i = 0; i < n; i++) {
+    const x = a[i], y = b[i];
+    if (x.objectType === BF) {
+      const p = va(x), q = va(y);
+      if (Math.abs(p[0] - q[0]) > 1e-9 * Math.max(1, q[0]) || Math.abs(p[1] - q[1]) > 1e-9 * Math.max(1, q[1])) bad('frozen body ' + y.name + ' changed');
+    }
+    if (x.objectType !== SK) continue;
+    for (let k = 0; k < y.sketchPoints.count; k++)
+      if (far(off(x.sketchPoints.item(k), y.sketchPoints.item(k)))) bad('sketch ' + y.name + ' does not follow its new values');
+  }
+  return { dimensions: changed.slice(0, 40), changed: changed.length, points: moved };
+}
+"#;
+
+/// The in-place EDIT of part document `name` (component `c`; opened by id, [`DOC_ID_MARK`]):
+/// its references brought up to date, its timeline given the values of the scratch build
+/// stamped [`SCRATCH_MARK`] ([`EDIT_JS`] — `datum: not editable` when the structure differs),
+/// recomputed, checked against datum's build, its joint origins renamed and stamped where the
+/// edit carried them to datum's frames and re-pointed where not (the prelude's
+/// `checkJointOrigins` / `jointOrigins`, the rows the part script has), stamped with `identity`; not saved. `None` when a joint origin's offset cannot be written.
+pub fn part_edit_script(
+    model: &ParamModel,
+    c: ComponentId,
+    name: &str,
+    identity: &str,
+) -> Option<String> {
+    use super::writer::js;
+    let row = model
+        .components
+        .get(c.0)
+        .and_then(|k| k.expect.as_ref())
+        .map(super::writer::expect_row);
+    let rows = super::writer::joint_origin_rows(model, c.0)?;
+    let check = match &row {
+        Some(r) => format!("  CHECKS.push(checkPart({}, root, {r}));\n", js(name)),
+        None => String::new(),
+    };
+    let jos = if rows.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "  // the joint origins an edit carried to datum's frames renamed and stamped; only those\n\
+             \x20 // missing or elsewhere re-pointed (each re-point rolls the timeline twice)\n\
+             \x20 const JO_MOVED = checkJointOrigins(root, [{}], true);\n\
+             \x20 if (JO_MOVED.length) jointOrigins(root, JO_MOVED, true);\n",
+            rows.join(", ")
+        )
+    };
+    let body = format!(
+        "{EDIT_JS}\nfunction run() {{\n\
+         \x20 const app = adsk.core.Application.get();\n\
+         \x20 // (an open copy was closed by the runner in a call of its own)\n\
+         \x20 const file = app.data.findFileById('{DOC_ID_MARK}');\n\
+         \x20 if (!file) throw new Error('no document {DOC_ID_MARK}');\n\
+         \x20 const opened = app.documents.open(file, true);\n\
+         \x20 if (!opened) throw new Error('cannot open ' + file.name);\n\
+         \x20 opened.activate();\n\
+         \x20 opened.updateAllReferences();\n\
+         \x20 const doc = app.activeDocument;\n\
+         \x20 DESIGN = doc.products.itemByProductType('DesignProductType') as Design;\n\
+         \x20 const root = DESIGN.rootComponent;\n\
+         \x20 {{ const ups = DESIGN.userParameters; for (let i = 0; i < ups.count; i++) {{ const p = \
+         ups.item(i); const m = /^datum: ([^;]+)/.exec(p.comment); if (m) NAMES[m[1]] = p.name; }} }}\n\
+         \x20 let S: any = null;\n\
+         \x20 for (let i = 0; i < app.documents.count; i++) {{ const x = app.documents.item(i); const dd: any \
+         = x.products.itemByProductType('DesignProductType'); const at = dd ? \
+         dd.attributes.itemByName('datum', 'scratch') : null; if (at && at.value === '{SCRATCH_MARK}') S = \
+         dd; }}\n\
+         \x20 if (!S) throw new Error('datum: not editable: the new build is not open');\n\
+         \x20 const EDIT = datumEdit(DESIGN, S);\n\
+         \x20 DESIGN.computeAll();\n\
+         \x20 const CHECKS: any[] = [];\n\
+         {check}{jos}\
+         \x20 DESIGN.timeline.moveToEnd();\n\
+         \x20 checkHealth();\n\
+         \x20 DESIGN.attributes.add('datum', 'export', {id});\n\
+         \x20 {{ const a = S.attributes.itemByName('datum', 'marks'); if (a) DESIGN.attributes.add('datum', \
+         'marks', a.value); }}\n\
+         \x20 report({{ ok: true, part: {n}, edit: EDIT, checks: CHECKS, joint_origins: JO_REPORT }});\n\
+         }}\n\nrun();\n",
+        n = js(name),
+        id = js(identity),
+    );
+    Some(format!(
+        "// Generated by datum-param (Fusion 360 target, DOCUMENTS). Do not edit: re-export \
+         instead.\n// EDIT of part `{name}` in its saved document: the values of the new build set \
+         in place, so its faces stay what outside joints hold (docs/targets/FUSION.md §14.3).\n{}{body}",
+        super::prelude::prelude_for(&body)
+    ))
 }
 
 /// The UPDATE of the PARAMETERS document (opened by id, [`DOC_ID_MARK`]): every free parameter
@@ -484,6 +760,66 @@ mod tests {
             structure(&[a], &["x (assembly) 1111"]),
             structure(&[&a.replace("f(1)", "f(2)")], &["x (assembly) 1111"])
         );
+    }
+
+    #[test]
+    fn the_structure_is_the_build_without_helpers_marks_and_site_names() {
+        let build = "function run() {\n  TLM(0, '0123456789abcdef');\n  f(1, 'box_1');\n  jointOrigins(root, [['datum:auflage_3', 1, 'auflage_3', 'brett 3#base', 'datum:7']]);\n}\nrun();\n";
+        let a = format!("function P(x) {{ return x; }}\n{build}");
+        // Another helper (a datum upgrade), other marks, another site name: the same structure.
+        let b = format!(
+            "function P(x) {{ return x * 2; }}\nfunction Q() {{}}\n{}",
+            build
+                .replace("TLM(0, '0123456789abcdef');", "TLM(0,`fedcba9876543210`);")
+                .replace("datum:auflage_3", "datum:7")
+        );
+        let names: Vec<String> = ["datum:auflage_3", "auflage_3", "brett 3#base", "datum:7"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            structure_masking(&[&a], &[], &names),
+            structure_masking(&[&b], &[], &names)
+        );
+        // Without the names masked the rename shows; another build statement always does.
+        assert_ne!(structure(&[&a], &[]), structure(&[&b], &[]));
+        let c = a.replace("'box_1'", "'box_2'");
+        assert_ne!(
+            structure_masking(&[&a], &[], &names),
+            structure_masking(&[&c], &[], &names)
+        );
+        assert_eq!(
+            strip_marks("a();TLM(3, 'x');b();xTLM(1);"),
+            "a();b();xTLM(1);"
+        );
+    }
+
+    #[test]
+    fn an_edit_script_sets_the_new_builds_values_and_repoints_the_joint_origins() {
+        let m = crate::targets::fusion::documents::tests::levers();
+        let s = part_edit_script(&m, ComponentId(0), "plate", "x (component #0 plate) 1").unwrap();
+        for want in [
+            "function datumEdit(",
+            DOC_ID_MARK,
+            SCRATCH_MARK,
+            "datumEdit(DESIGN, S)",
+            "checkJointOrigins(root, [['datum:achse'",
+            "jointOrigins(root, JO_MOVED, true)",
+            "'achse', 'lever#base', 'datum:0'",
+            "'datum', 'marks'",
+        ] {
+            assert!(s.contains(want), "{want}: {s}");
+        }
+        // The update script renames in place and carries this export's group hashes.
+        let u = part_update_script(
+            &m,
+            ComponentId(0),
+            "plate",
+            "x",
+            &["aa".into(), "bb".into()],
+        );
+        assert!(u.contains("checkJointOrigins(root, [['datum:achse'"), "{u}");
+        assert!(u.contains("const H = ['aa', 'bb']"), "{u}");
     }
 
     #[test]

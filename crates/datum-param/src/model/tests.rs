@@ -279,6 +279,7 @@ fn hinged_at(turn: &str, lo: &str, hi: &str) -> ParamModel {
         connector: None,
         note: String::new(),
         anchors: [None, None],
+        labels: Default::default(),
     });
     let f0 = frame(&mut b, "0mm", "0mm", "0mm");
     let f1 = frame(&mut b, "0mm", "0mm", "0mm");
@@ -296,6 +297,7 @@ fn hinged_at(turn: &str, lo: &str, hi: &str) -> ParamModel {
         connector: None,
         note: String::new(),
         anchors: [None, None],
+        labels: Default::default(),
     });
     b.finish().unwrap()
 }
@@ -534,6 +536,7 @@ fn with_environment() -> ParamModel {
             connector: Some(conn),
             note: String::new(),
             anchors: [None, None],
+            labels: Default::default(),
         });
     }
     b.finish().unwrap()

@@ -844,11 +844,12 @@ fn documents_files(
                 ];
                 let mut v: Vec<&str> = volatile.to_vec();
                 v.extend(quoted.iter().map(String::as_str));
-                sync::structure(&texts, &v)
+                sync::structure_masking(&texts, &v, &sync::site_strings(model, Some(*id)))
             },
             counts: None,
         });
         let main = format!("{part_stem}.ts");
+        let has_data = files.iter().any(|f| f.path.contains(".data-"));
         for f in files {
             let contents = if f.path == main {
                 format!("{manifest}{}", f.contents)
@@ -857,14 +858,43 @@ fn documents_files(
             };
             out.push((f.path, contents));
         }
+        // The readable build with its group marks: what a rebuild in place resumes from
+        // (FUSION.md §14.3). Only with a library or without frozen data: a part whose frozen
+        // bodies need data scripts is rebuilt whole.
+        let resume = datum_param::targets::fusion::resume_script(
+            model,
+            &EmitOptions {
+                stem: part_stem.clone(),
+                scope: Scope::Component(*id),
+                report: true,
+                parameters: parameters.as_ref().map(|_| identity.clone()),
+            },
+            library.then_some(identity.as_str()),
+        )
+        .map_err(|e| format!("part `{name}`: {e:?}"))?;
+        let marks = datum_param::targets::fusion::stages::mark_hashes(&resume);
+        if !has_data && !marks.is_empty() {
+            let rs_name = format!("{part_stem}.resume.ts");
+            index.push_str(&format!("//   RESUME {name}: {rs_name}\n"));
+            out.push((rs_name, resume));
+        }
         // Its UPDATE script (only its parameters moved): refresh, check, stamp.
-        let mut up = sync::part_update_script(model, *id, name, &part_identity);
+        let mut up = sync::part_update_script(model, *id, name, &part_identity, &marks);
         if target.minify {
             up = datum_param::targets::fusion::minify::minify(&up);
         }
         let up_name = format!("{part_stem}.update.ts");
         index.push_str(&format!("//   UPDATE {name}: {up_name}\n"));
         out.push((up_name, up));
+        // Its EDIT script (the same structure, other values: set in place, FUSION.md §14.3).
+        if let Some(mut ed) = sync::part_edit_script(model, *id, name, &part_identity) {
+            if target.minify {
+                ed = datum_param::targets::fusion::minify::minify(&ed);
+            }
+            let ed_name = format!("{part_stem}.edit.ts");
+            index.push_str(&format!("//   EDIT {name}: {ed_name}\n"));
+            out.push((ed_name, ed));
+        }
     }
     let mut scripts = assembly_scripts(
         model,
@@ -954,7 +984,11 @@ fn documents_files(
             legacy: None,
             identity: identity.clone(),
             fp: sync::fingerprint(&texts, &[identity.as_str()], &[]),
-            structure: sync::structure(&texts, &[identity.as_str()]),
+            structure: sync::structure_masking(
+                &texts,
+                &[identity.as_str()],
+                &sync::site_strings(model, None),
+            ),
             counts: Some(counts),
         })
     };

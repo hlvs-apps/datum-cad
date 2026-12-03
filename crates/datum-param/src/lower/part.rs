@@ -29,7 +29,7 @@
 //! thread's generated geometry, and every construct whose operand is a body group the
 //! target cannot treat as one body. Nothing is approximated silently.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use datum_core::diag::Diagnostic;
@@ -136,6 +136,9 @@ struct PartLowerer<'p, 'a, B: GeometryBackend> {
     threads: BTreeSet<ShapeId>,
     /// The body slots that hold a GROUP (a body pattern's original + copies).
     groups: BTreeSet<BodyId>,
+    /// Each named shape's name stem ([`Self::name_for`]) and the last number given per kind.
+    names: BTreeMap<ShapeId, String>,
+    kinds: BTreeMap<String, usize>,
 }
 
 impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
@@ -169,6 +172,8 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             generated,
             threads,
             groups: BTreeSet::new(),
+            names: BTreeMap::new(),
+            kinds: BTreeMap::new(),
         }
     }
 
@@ -806,8 +811,14 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             .map_or(0, |c| c.features.len())
     }
 
-    /// `box_12`, `cut_7`, … — a shape's body / feature name stem.
-    fn name_for(&self, id: ShapeId) -> String {
+    /// `box_2`, `cut_1`, … — a shape's body / feature name stem: its kind and its number
+    /// among the shapes of that kind THIS part names, in the order it names them — never the
+    /// design-wide shape id, so a shape added to another part renames nothing here (a part's
+    /// document keeps its timeline, FUSION.md §14.3).
+    fn name_for(&mut self, id: ShapeId) -> String {
+        if let Some(n) = self.names.get(&id) {
+            return n.clone();
+        }
         let kind = self
             .cx
             .design()
@@ -815,11 +826,16 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             .get(id.0)
             .map(|s| shape_kind_name(&s.kind))
             .unwrap_or_else(|| "shape".to_string());
-        format!("{kind}_{}", id.0)
+        let n = self.kinds.entry(kind.clone()).or_insert(0);
+        *n += 1;
+        let name = format!("{kind}_{n}");
+        self.names.insert(id, name.clone());
+        name
     }
 
     fn new_body(&mut self, id: ShapeId) -> BodyId {
-        let name = self.cx.unique_name(self.comp, &self.name_for(id), false);
+        let stem = self.name_for(id);
+        let name = self.cx.unique_name(self.comp, &stem, false);
         self.cx.builder.body(self.comp, &name)
     }
 

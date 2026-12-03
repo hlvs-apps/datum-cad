@@ -229,6 +229,14 @@ function measureParts() {
 // ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
 // What the part's joint origins sit on (the script's report: `joint_origins`).
 const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[], kept: 0, removed: [] as string[] };
+// Group g of a part's build starts here: its hash and the timeline position, kept in the
+// design (`datum` / `marks`) for a rebuild that resumes after the unchanged groups (§14.3).
+function TLM(g: number, h: string) {
+  const a = DESIGN.attributes.itemByName('datum', 'marks');
+  const m: any[] = a ? JSON.parse(a.value).filter((x: any) => x[0] < g) : [];
+  m.push([g, h, DESIGN.timeline.markerPosition]);
+  DESIGN.attributes.add('datum', 'marks', JSON.stringify(m));
+}
 // Kept joint origins (FUSION.md §14.3).
 let JO_EXIST: any[] = [];
 function paramReport() {
@@ -259,11 +267,13 @@ function run() {
   // ---- component peg (in the root)
   let b1_0: BRepBody[] = [];
   // pin: primitive
+  TLM(0, '82a8b839da3d6771');
   const s1_0 = frame(root, root.xYConstructionPlane, 'pin sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   circle(s1_0, 0, 0, 6, '', '', '{peg_d}');
   const f1_0 = extrude(root, s1_0, profileOf(s1_0, 1), '{peg_h}', true, 0, null);
   b1_0 = named(bodiesOf(f1_0), 'peg');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  TLM(1, '4aa969e1c757a411');
   upright(root);
   DESIGN.computeAll();
   checkHealth();
