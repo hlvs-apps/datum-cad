@@ -304,11 +304,11 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         .iter()
         .map(|n| sanitize(n).to_ascii_lowercase())
         .collect();
-    for (name, _) in &assemblies {
-        if part_stems.contains(&sanitize(name).to_ascii_lowercase()) {
-            names.push(format!("{name}_assembly"));
+    for (_, file, _) in &assemblies {
+        if part_stems.contains(&sanitize(file).to_ascii_lowercase()) {
+            names.push(format!("{file}_assembly"));
         } else {
-            names.push(name.clone());
+            names.push(file.clone());
         }
     }
     // Named parts first (their stems are exactly their names), then the rest in order.
@@ -326,7 +326,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     plan.assemblies = assemblies
         .into_iter()
         .zip(assembly_stems)
-        .map(|((name, root), stem)| PlannedAssembly { name, root, stem })
+        .map(|((name, _, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
         let manufacturing = resolver.part(shape);
@@ -350,23 +350,69 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
 /// The emits that get a mechanism assembly's global STEP (`name`, `root`), in emit order:
 /// in a mechanism design ([`datum_core::mounting::applies`]) every emitted deliverable
 /// whose own graph (the design scoped to it) has at least two parts.
-fn assembly_targets(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(String, ShapeId)> {
+fn assembly_targets(
+    design: &Design,
+    emits: &[EmittedDeliverable],
+) -> Vec<(String, String, ShapeId)> {
     if !datum_core::mounting::applies(design) {
         return Vec::new();
     }
-    emits
+    // (name, the emit's name, root): a named assembly's STEP carries its name (LANGUAGE.md §7.5).
+    let found: Vec<(String, String, ShapeId)> = emits
         .iter()
         .filter_map(|e| e.shape.map(|root| (e, root)))
         .filter(|(_, root)| {
             let scoped = design.scoped_to(*root);
             build_graph_for(&scoped, *root).parts.len() >= 2
         })
-        // A named assembly's STEP carries its name (LANGUAGE.md §7.5).
         .map(|(e, root)| {
             let name = design.part_name(root).map(str::to_string);
-            (name.unwrap_or_else(|| e.name.clone()), root)
+            (name.unwrap_or_else(|| e.name.clone()), e.name.clone(), root)
+        })
+        .collect();
+    // The FILE name: one assembly emitted in several poses (the same named assembly twice) gets
+    // the part of its emit's name the others do not share (`verschalung_komplett_fuehrung` /
+    // `…_freigabe` → `<name>_fuehrung.step` / `<name>_freigabe.step`), never a bare `-2`.
+    let key = |n: &str| sanitize(n).to_ascii_lowercase();
+    found
+        .iter()
+        .map(|(name, emit, root)| {
+            let group: Vec<&str> = found
+                .iter()
+                .filter(|(n, _, _)| key(n) == key(name))
+                .map(|(_, e, _)| e.as_str())
+                .collect();
+            let file = if group.len() < 2 {
+                name.clone()
+            } else {
+                format!("{name}_{}", distinct_suffix(emit, &group))
+            };
+            (name.clone(), file, *root)
         })
         .collect()
+}
+
+/// The part of `emit` after the longest `_`-separated prefix it shares with every name of
+/// `group` (`verschalung_komplett_fuehrung` among `…_freigabe` → `fuehrung`); the whole name
+/// when nothing is left.
+fn distinct_suffix(emit: &str, group: &[&str]) -> String {
+    let words: Vec<&str> = emit.split('_').collect();
+    let mut shared = words.len();
+    for other in group {
+        let theirs: Vec<&str> = other.split('_').collect();
+        let common = words
+            .iter()
+            .zip(&theirs)
+            .take_while(|(a, b)| a == b)
+            .count();
+        shared = shared.min(common);
+    }
+    let rest = words[shared..].join("_");
+    if rest.is_empty() {
+        emit.to_string()
+    } else {
+        rest
+    }
 }
 
 /// A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the assembled
@@ -1030,6 +1076,22 @@ fn commit_staged(
 
 #[cfg(test)]
 mod tests {
+
+    // Value: protects=one named assembly emitted in several poses gets readable file names
+    // (`<name>_fuehrung` / `<name>_freigabe`), not `<name>` / `<name>-2`; fails_when=the suffix
+    // keeps the shared prefix or is empty; why_new=the Verschalung's two pose STEPs.
+    #[test]
+    fn a_pose_suffix_is_the_part_of_the_emit_name_the_others_do_not_share() {
+        let group = ["verschalung_komplett_fuehrung", "verschalung_komplett_freigabe"];
+        assert_eq!(super::distinct_suffix(group[0], &group), "fuehrung");
+        assert_eq!(super::distinct_suffix(group[1], &group), "freigabe");
+        // nothing distinct left (one name a prefix of the other) → the whole emit name
+        let nested = ["pose", "pose_lifted"];
+        assert_eq!(super::distinct_suffix(nested[0], &nested), "pose");
+        assert_eq!(super::distinct_suffix(nested[1], &nested), "lifted");
+        let three = ["a_x_1", "a_y_1", "a_x_2"];
+        assert_eq!(super::distinct_suffix(three[0], &three), "x_1");
+    }
     use super::*;
 
     // The stem rules' own tests live with them (`datum_core::part_plan`).
