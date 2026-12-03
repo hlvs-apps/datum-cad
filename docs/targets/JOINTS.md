@@ -153,12 +153,22 @@ named `JointOrigin`s that each PART document carries on its own B-rep:
   nearest along the axis, then the larger), or a PLANAR FACE through `o` with its normal along
   `±z` (a contact face; `o` is the point the marker gives on it). A `rest` (planar joint)
   prefers the face, every other kind the circle. No match: the frame's numbers (below).
-- **One `JointOrigin` per distinct frame of a part** (`documents::joint_sites`, named
-  `datum:<k>`, stamped `datum` / `site` with the frame's stable key `<joint>#base` /
-  `<joint>#placed`), created by the part script after its datum check, on the finished (upright)
-  bodies. A part rebuilt in its existing document (`fusion-push` into a folder, FUSION.md §14)
-  keeps these joint origins and re-points them — outside assemblies attach to them (FUSION.md
-  §14.4). The script then reads the joint origin's `transform` back and fails (`E0926`) unless
+- **One `JointOrigin` per distinct frame of a part** (`documents::joint_sites`), created by the
+  part script after its datum check, on the finished (upright) bodies, named after datum's
+  SOURCE: `datum:<key>`, the key the face the frame's interface is provided on
+  (`provide(kopf.auflage, …)` → `auflage`), with the interface's index among the interfaces of
+  that face where it carries several (`provide(kopf.auflage, …, kt.auflagen[i])` in a loop →
+  `auflage_0` … `auflage_15`; `l1.teil.bohrung0` → `bohrung0`), a printed screw's hole / thread
+  `hole_1`, `hole_2`, … / `thread_1` in the part's joint order (its face name `screw<n>_hole`
+  counts screws across the whole design), a fastener's own frame its
+  connector kind (`bolted`), a panel nut's `<hole>_nut` / `nut` (`Joint::labels`, set by the
+  lowering); a key another frame of the part already has gets the joint kind appended, then a
+  counter. Stamped `datum` / `site` = the key (the STABLE identity: never another frame's when
+  connectors are added or removed) and `datum` / `attach` = a note that it is datum's attach
+  point — Fusion has no description on a joint origin (its API properties, measured: name,
+  geometry, axes, flip, angle, offsets, attributes, light bulb, transform). A part changed in its
+  existing document (`fusion-push` into a folder, FUSION.md §14) keeps these joint origins and
+  re-points them by key — outside assemblies attach to them (FUSION.md §14.4). The script then reads the joint origin's `transform` back and fails (`E0926`) unless
   it is datum's frame to 1e-4 mm.
   - **On a rim**: Fusion's `JointGeometry.createByCurve(edge, CenterKeyPoint)`, then flipped /
     turned / offset so that its frame IS datum's (Fusion's frame of an entity: `z` = primary,

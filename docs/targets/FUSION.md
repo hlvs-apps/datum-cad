@@ -546,6 +546,9 @@ added once a desktop run is verified.
 
 ## 11. Gotchas (checklist for the writer)
 
+0. Never take an API method detached (`const V = adsk.core.ValueInput.createByString; V('3 mm')`):
+   the `Latest` engine throws `TypeError: Illegal invocation` (2026-12-03 — it broke every joint
+   origin on a rim: the prelude's `make`). Wrap it: `(t) => adsk.core.ValueInput.createByString(t)`.
 1. Units: internal cm/rad. Use `createByString` with explicit units for final parameter
    values. Thicken seeds the operation with the evaluated internal length before assigning
    its final expression to the feature parameter. Unitless trig arguments are degrees.
@@ -925,13 +928,23 @@ values as design attributes (group `datum`) on every document it saves:
 | --- | --- |
 | `key` | the datum IDENTITY: a named part's naming site `name:<file>:<fn>:<binding>` (LANGUAGE.md §7.5 — a rename via `datum names rename` keeps it), else its first occurrence's member path `member:<path>`; `parameters`; `assembly` |
 | `fp` | the FINGERPRINT: FNV-1a 64 of the document's scripts in run order, comment lines and the export identities left out (they hash the whole model), the values every parameter is declared with masked — plus `name=value` of the parameters the part actually reads (a feature's or a joint origin's expression) |
-| `structure` | the same scripts with every number outside a string and the part's own name masked (`sync::structure_text`): equal while only VALUES moved — placement defaults, datum's measured build, joint frames at the export values |
+| `structure` | what the scripts BUILD — each from `function run()` on (datum's helper functions above it are no structure: a datum upgrade that changes a helper is an update, checked), every number outside a string, the part's own name, the joint origins' names and keys and the group marks (`TLM(…)`, §14.3) masked (`sync::structure_masking`): equal while only VALUES moved — placement defaults, datum's measured build, joint frames at the export values |
 | `sig` | the document's SIGNATURE when datum saved it, `2:<hash>`: its timeline items (name, kind, suppressed; a derive and an occurrence by kind only — their names carry the referenced document's name and version, which a rename or a new version of a part changes), its user and model parameters' expressions, its counts — the hand-edit check; a signature by another recipe (`2:` is the version) is not compared |
 | `parts` | the assembly: the hash of every part's and the parameters document's `fp` it was saved with |
 
-Each joint origin `datum:<k>` also carries `datum` / `site` = its STABLE key (`<joint>#base` /
-`<joint>#placed`, `JointSite::key`): a rebuild re-points the joint origin with that key — never one
-that merely has its index now.
+Each joint origin is named after datum's SOURCE (`documents::joint_sites`, JOINTS.md §5):
+`datum:<key>`, the key the face its interface is provided on — `provide(kopf.auflage, …)` →
+`auflage` — with the interface's index among the interfaces of that face where the face carries
+several (a loop's `provide(kopf.auflage, …, kt.auflagen[i])` → `auflage_0` … `auflage_15`), a
+printed screw's hole / thread `hole_1`, `thread_1`, … (numbered within the part), a
+fastener's own frame the connector kind (`bolted`), a panel nut's `<hole>_nut` / `nut`; a key
+another frame of the same part already has gets the joint kind appended (`sitz_revolute`), then
+a counter. The joint origin carries `datum` / `site` = that key and `datum` / `attach` = a note
+that it is datum's stable attach point. Every update and rebuild finds the joint origin by its
+key — so its NAME never moves to another frame when connectors are added or removed (with
+`datum:<k>` it did: the entity stayed, the counter shifted). A document pushed before (keys
+`<joint>#base` / `<joint>#placed`, names `datum:<k>`) is found by that older key, else by the
+older name, and renamed in place (§14.4).
 
 ### 14.2 What happens to each document
 
@@ -943,13 +956,14 @@ attributes, its signature now, whether a reference is out of date), then plans
 | --- | --- | --- |
 | the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
 | a part, `structure` equal, `fp` not (parameter values it reads, or a rename) | `update` | its references brought to the latest PARAMETERS document, recomputed, checked (`checkPart` 1e-4 mm, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` |
-| a part, `structure` differs (its geometry changed) | `rebuild` | the SAME document rebuilt in place (§14.3): a NEW VERSION |
+| a part, `structure` differs (its geometry changed) | `rebuild` | the SAME document, a NEW VERSION, in the first of these that follows (§14.3): EDITED in place (the same timeline structure: the new values set), else RESUMED (the timeline kept up to the first group of the build that changed), else rebuilt whole |
 | the parameters document, `fp` differs | `update` | every free parameter set to its value (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |
 | the assembly, `fp` and `parts` equal, no reference out of date | `unchanged` | untouched |
 | the assembly, `structure` equal | `update` | references to the latest versions one by one, recomputed, its CHECK and MOTION scripts run on it (every occurrence at datum's pose), saved; a check that fails → `rebuild` |
 | the assembly, `structure` differs (parts added / removed, other joints) | `rebuild` | every joint and occurrence deleted, the INSERT / JOINTS / CHECK / MOTION scripts run in it, saved: a new version |
 | no document of that identity | `new` | a new document (its name must be free, else `E0928` / `E0929`) |
 | a datum document the export no longer has | — | NEVER deleted: a `note:` names it |
+| a document that does not open in the scan (an outside assembly whose references cannot load, a file still uploading: `invalid id`) | — | a `note:`; treated as a document outside datum (never changed; its name is taken) |
 | a datum document whose signature differs from the stamped one | refused | `E0929` (nothing changed) — `--force`: rebuilt, the edit stays in its version history |
 | a document of an older export (no `key`) | `update` | adopted: matched by its stamp (`datum` / `export` = `<stem>.<comp>.fusion (component #<i> <comp>) …`, the component name the export gave before part names — `legacy` in the manifest), checked, stamped, renamed; does not follow → `rebuild` |
 
@@ -961,8 +975,50 @@ document changed`.
 
 ### 14.3 Rebuilding a part in its own document
 
-A rebuild keeps the JointOrigin ENTITIES, so every outside joint on a `datum:<k>` survives
-(measured, §14.4):
+A changed part keeps as much of its timeline as follows datum's new build — every face a kept
+feature makes stays the ENTITY an outside joint on that raw face holds (§14.4: a rebuild that
+wipes the timeline makes every face new, even one datum did not change). `fusion-push` tries, in
+this order:
+
+**1. EDIT in place** (`<part>.edit.ts`, `sync::part_edit_script`; `edited in place`): the part's
+scripts build it afresh in a SCRATCH document (stamped `datum` / `scratch`, never saved); then —
+the parameters document closed — the edit script compares the two timelines up to the `datum Z
+up` move: the same kinds of items, sketches with the same numbers of points, curves,
+constraints, dimensions and profiles, features with the same bodies and dimensions (by owner
+and role). The same structure: it sets in the existing document every user parameter's and
+dimension's expression, moves every sketch point to the new build's position, sets every
+circle's radius and every free move's transform that differ, renames sketches and bodies as the
+new build names them, recomputes and checks that every sketch point followed and every frozen
+body (`BaseFeature`) has the new build's volume and area (`datum: not editable: …` otherwise);
+then the datum check (§12); every joint origin the edit carried to datum's frame (1e-4 mm) is
+renamed and stamped by its key, only one missing or elsewhere re-pointed (each re-point rolls the
+timeline twice: 25 joint origins re-pointed on the Verschalung's head ran over the 240 s a call
+may take); the build's group marks copied from the scratch build; saved. Fusion
+carries every face along, as for a parameter change: a dimension or a constant changed in datum
+(a tab 12 → 14 mm, a hole moved) keeps EVERY face — measured, §14.4. Anything else (another
+structure, a check that fails, an error) closes the document unsaved and goes on with 2.
+
+**2. RESUMED rebuild** (`<part>.resume.ts`, `stages::with_marks` / `resume_stages`;
+`resumed at mark g of n`): every part script carries a MARK statement
+`TLM(g, 'hash')` before each group of statements a stage boundary may fall between (the
+splitter's groups, §13) that builds something (calls a function on a component): at run time it
+stores the hash of the build BEFORE it — the setup with the declared parameter values, the
+export identities and the body-slot declarations left out, then every statement — and the
+timeline position where it stands (`datum` / `marks`, `[g, hash, markerPosition]`). The runner
+compares the document's marks with the export's hashes: the timeline is kept up to the last
+mark whose hash did not change (the joint origins
+detached), everything after it deleted, the marker set there, the document stamped with the
+export identity and `datum` / `stage` = `1`, and the build's remaining groups run as STAGE
+scripts (written next to the export, `<part>.resume-NN.ts`) that take back what they need of the
+kept groups from the document — the body slots by their bodies' names, the parameter names from
+their comments — exactly as a later stage of a split build does. A feature added at the end, a
+hole added, a feature removed or inserted: every face of the groups before the change stays.
+Not possible (the first group changed, no marks — a document saved before them —, the rest does
+not split, a part whose frozen bodies need data scripts): 3. An UPDATE that follows rewrites the
+marks' hashes to the export's (the same structure: the same groups).
+
+**3. Rebuilt whole** — it keeps the JointOrigin ENTITIES, so every outside joint on a
+`datum:<key>` survives (measured, §14.4):
 
 1. the document opened; its references brought up to date (with the parameters document closed);
    every joint origin detached — rolled to, its geometry set to the component origin, axes,
@@ -975,7 +1031,7 @@ A rebuild keeps the JointOrigin ENTITIES, so every outside joint on a `datum:<k>
 3. the part's scripts run with their `app.documents.add(…)` replaced by `sync::IN_PLACE` (the
    stamp must be there, it is consumed): everything is built BEFORE the kept joint origins;
 4. `jointOrigins` (the prelude) re-points each kept joint origin found by its site key (an older
-   document's by its name): rolled to just before it, the helper sketches made there, its
+   document's by its older key, else its name — §14.4): rolled to just before it, the helper sketches made there, its
    geometry (rim, the projected component origin on a face, or the component origin), axes,
    flip, angle and offsets set, rolled past it and checked to 1e-4 mm; a new frame gets a new
    joint origin; a joint origin no frame uses any more is deleted and reported (`joint origins
@@ -1000,14 +1056,59 @@ call hung or crashed the engine three times — every close is a call of its own
 `DataFile.name` is settable (a rename makes no version); `attributes.add` of an existing name
 replaces its value.
 
-### 14.4 Attach outside parts to `datum:<k>` joint origins
+### 14.4 Attach outside parts to `datum:<name>` joint origins
 
-**For users: in an assembly OUTSIDE datum that inserts datum's part documents, joint your parts to
-the part's named joint origins `datum:0`, `datum:1`, … — never to its faces or edges.** They are
-datum's documented attach points (the frames of its connectors, on the part's own geometry,
-JOINTS.md §5); `fusion-push` keeps them through every update.
+**For users: in an assembly OUTSIDE datum that inserts datum's part documents, joint your parts
+preferably to the part's named joint origins — `datum:auflage_3`, `datum:trichtersitz_2`,
+`datum:bohrung0`, named after the face of datum's source their interface is provided on
+(§14.1, JOINTS.md §5).** They are datum's documented attach points (the frames of its
+connectors, on the part's own geometry; `datum` / `attach` says so — Fusion has no description
+on a joint origin), and `fusion-push` keeps them through EVERY update: the entity is kept and
+re-pointed by its key, so neither the joint nor the name moves to another frame. A joint on a
+raw FACE survives every update that keeps the feature making that face (§14.3: an edit in
+place keeps every face; a resumed rebuild every face of the groups before the change) — a face
+made by a feature at or after a structural change in datum is new.
 
-Measured 2026-12-03 (fixture `rig`: a plate with a pocket, a pin glued into it, a block glued on
+**Root cause of the raw-face breakage, measured 2026-12-03** (fixture: a plate `base` = a box,
+a tab fused on (`box(tab, …)`), a pocket cut, a small pocket cut on top; an outside assembly
+inserting `base` and `pin`, four probe components each joined RIGID by its origin to a raw face
+of `base` — the box's side face `x = 0` (the first feature, untouched by every change), the
+tab's end face, the pocket's floor, the box's bottom face — and the pin joined to
+`datum:sitz`; a new outside assembly per change, made on the version before it, then opened
+afresh, every reference to its latest version, recomputed): before, a part whose `structure`
+changed was rebuilt by WIPING its timeline (§14.3, 3.) and replaying every feature — every face
+a new entity, so every raw-face joint failed ("Face missing", `Failed to evaluate the direction
+due to the invalid input`, cached position), even on the face of the very first feature that
+datum did not change. Two hand probes in the same document showed what keeps a face: moving
+the tab sketch's two end points 2 mm in place (saved) kept all four
+raw-face joints, the tab's end face followed; deleting every feature after the tab and making
+them again kept the joints on the box's and the tab's faces and broke only the one on the
+pocket's floor (a face of a re-made feature). Hence the edit in place and the resumed rebuild
+(§14.3, 1. and 2.):
+
+| change in datum (part `base`) | before: action | before: raw-face joints | after: action | box side (untouched) | tab end | pocket floor | box bottom | `datum:sitz` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| a constant (tab 14 → 16 mm) | wiped, rebuilt | all 4 broken (measured, 12 → 14 mm) | EDITED (2 sketch points moved) | kept | kept, FOLLOWED (end at x = 76) | kept | kept | kept |
+| a feature added at the end (a second top pocket) | wiped, rebuilt | all 4 broken (measured) | RESUMED after 11 of 18 groups | kept | kept | kept | kept | kept |
+| a feature added in the middle (a cut before the pocket) | wiped, rebuilt | all broken (the same wipe) | RESUMED after 5 of 21 groups | kept | kept | broken (re-made after the change) | kept | kept |
+| that feature removed again | wiped, rebuilt | all broken (the same wipe) | RESUMED after 5 of 18 groups | kept | kept | broken (re-made after the change) | kept | kept |
+| a hole through the box (topology, at the end) | wiped, rebuilt | all broken (the same wipe) | RESUMED after 14 of 21 groups | kept | kept | kept | kept (the face now has the hole) | kept |
+
+Every push of the series passed every datum check (each part's `checkPart` 1e-4 mm and joint
+origins 1e-4 mm, the assembly's pose check: worst 0 mm). The datum joint origin survived every
+change before and after. The pin and the block — unchanged in datum — were rebuilt too before,
+only because the names of their sketches and bodies counted shapes across the WHOLE design
+(`cylinder_17` became `cylinder_8` when the plate lost a shape): names are now numbered per part
+and per kind (`box_1`, `cylinder_2`, `lower::part`), so another part's change leaves a part
+`unchanged` / `updated`.
+
+**Migration of documents pushed with `datum:<k>`**: the next push finds every joint origin by
+the key it was stamped with (`<joint>#base`), else by its old name `datum:<k>`, and RENAMES it
+(`datum:9` → `datum:auflage_1`), stamping the new key — the entity kept, so
+outside joints on it survive. The names and keys are no part of the structure: a push that only
+renames is an update.
+
+The first measurement (2026-12-03, before the edit and the resumed rebuild; fixture `rig`: a plate with a pocket, a pin glued into it, a block glued on
 top; an outside assembly `Outside` in the same folder inserting the three parts, the pin joined
 REVOLUTE joint origin to joint origin — pin `datum:0` on plate `datum:0`, the pocket's rim — and
 the block joined RIGID by its raw bottom face to the plate's raw top face; after each push the
@@ -1027,7 +1128,8 @@ part rebuilt by wiping its timeline but keeping the joint origin and re-pointing
 followed the moved hole to its new place; a joint on a raw face lost its reference. A JOINT ORIGIN
 deleted and made again under the same name is a NEW entity — an outside joint on it would break;
 that is why the rebuild keeps the entity. A raw-face joint survives only an UPDATE (values that
-move geometry along, the timeline untouched); a rebuild makes new faces.
+move geometry along, the timeline untouched); a WIPED rebuild makes new faces (fixed since: the
+edit in place and the resumed rebuild, above).
 
 Each push of the series also ran datum's own checks: every rebuilt or updated part's
 `checkPart` (1e-4 mm surface tolerance) and joint origins (1e-4 mm), and the datum assembly's

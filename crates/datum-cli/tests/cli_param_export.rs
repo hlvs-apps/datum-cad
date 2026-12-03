@@ -306,13 +306,13 @@ fn part_emits_one_component() {
         ["product.a.fusion.params.ts", "product.a.fusion.ts"]
     );
     let ts = read(&out.join("product.a.fusion.ts"));
-    assert!(ts.contains("// ---- component a (in the root)"), "{ts}");
+    assert!(ts.contains("'product.a.fusion (component #0 a) "), "{ts}");
     assert!(!ts.contains("addNewComponent"));
     // A member name names its component.
     let (code, _, stderr) = export(&src, &out, &["--part", "br/b"]);
     assert_eq!(code, Some(0), "{stderr}");
     let ts2 = read(&out.join("product.br_b.fusion.ts"));
-    assert!(ts2.contains("// ---- component a (in the root)"));
+    assert!(ts2.contains("(component #0 a) "), "{ts2}");
     // An unknown one: usage error, nothing more written.
     let before = files(&out);
     let (code, _, stderr) = export(&src, &out, &["--part", "nope"]);
@@ -1241,8 +1241,8 @@ fn a_plate_on_moving_posts_follows_on_its_face_and_the_moved_holes_part_is_updat
     let plate = read(&out.join("rig.platte.fusion.ts"));
     assert!(
         plate.contains(
-            "jointOrigins(root, [['datum:0', 2, -30, 23, 0, 0, 1, 0, 0, -30, 23, 0, 0, 1, 0, 1, 0, \
-             0, '(-{s})', '0 mm', '(23 mm)', 'platte#placed']]);"
+            "jointOrigins(root, [['datum:halt_0', 2, -30, 23, 0, 0, 1, 0, 0, -30, 23, 0, 0, 1, 0, 1, \
+             0, 0, '(-{s})', '0 mm', '(23 mm)', 'halt_0', 'platte#placed', 'datum:0']]);"
         ),
         "{plate}"
     );

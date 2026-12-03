@@ -999,6 +999,15 @@ pub struct Joint {
     /// own topological naming carries it when a parameter changes. `None`: no face or edge
     /// matches the frame (the target places it by the frame's numbers).
     pub anchors: [Option<Anchor>; 2],
+    /// What each frame (`[base, placed]`) is in datum's source: the name of the face its
+    /// interface is provided on (`provide(body.auflage, …)` → `auflage`), with the
+    /// interface's index among the located interfaces of that face when there are several
+    /// (`auflage_3`); a printed screw's `hole#` / `thread#` (numbered within the part by the
+    /// target: its face name counts screws design-wide); a fastener's / panel nut's own frame
+    /// the connector's kind. A target
+    /// names the joint origin of the frame after it (`datum:auflage_3`, docs/targets/JOINTS.md
+    /// §5). Empty: not known (the target falls back to the joint's name).
+    pub labels: [String; 2],
 }
 
 /// One motion check ([`ParamModel::motions`]): parameter `param` moved to `value`, the

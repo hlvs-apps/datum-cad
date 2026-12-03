@@ -165,6 +165,8 @@ struct Unit {
     text: String,
     defines: Vec<String>,
     uses: BTreeSet<String>,
+    /// Its first line's index in the script's lines.
+    line: usize,
 }
 
 /// What a body slot holds after an assignment.
@@ -209,6 +211,145 @@ pub fn split_stages_measured(
     run_order_mark: &str,
     measure: &dyn Fn(&str) -> usize,
 ) -> Option<Vec<String>> {
+    match analyze(main, max_bytes, run_order_mark, measure, Mode::Split)? {
+        Out::Stages(s) => Some(s),
+        Out::Groups(..) => None,
+    }
+}
+
+/// What [`analyze`] does with the script.
+enum Mode {
+    /// Split it into stages.
+    Split,
+    /// Only report its setup, its statements and their groups.
+    Groups,
+    /// Split the build from group `g` on (the earlier groups are in the document already):
+    /// the stages of a RESUMED rebuild (FUSION.md §14.3), numbered from 1.
+    Resume(usize),
+}
+
+enum Out {
+    Stages(Vec<String>),
+    /// The setup's text, each statement's (text, first line index) and the groups
+    /// (`[from, to)` statement ranges a stage boundary may fall between).
+    Groups(String, Vec<(String, usize)>, Vec<(usize, usize)>),
+}
+
+/// The start of a group MARK statement ([`with_marks`]).
+const MARK_CALL: &str = "TLM(";
+
+/// `main` (a part's build script) with a MARK statement `TLM(g, 'hash');` before every group
+/// of statements a stage boundary may fall between that builds something (calls a function on
+/// a component): at run time it records the timeline position where mark `g` stands and the
+/// hash of the build BEFORE it (the setup with the values parameters are declared with, the
+/// export identities and the body-slot declarations left out, then every statement) in the
+/// design (`datum` / `marks`). A rebuild in place keeps the timeline up to the last mark whose
+/// hash did not change and builds only from there
+/// ([`resume_stages`], FUSION.md §14.3). `main` unchanged when it is not a build script of that
+/// form.
+pub fn with_marks(main: &str) -> String {
+    let Some(Out::Groups(setup, units, groups)) =
+        analyze(main, usize::MAX, "", &|s: &str| s.len(), Mode::Groups)
+    else {
+        return main.to_string();
+    };
+    let lines: Vec<&str> = main.lines().collect();
+    let setup: String = setup
+        .lines()
+        .filter(|l| !l.contains("'datum', 'export'") && !l.contains("deriveParams(") && !l.contains("checkData("))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let mut h = super::sync::chain(0, &super::sync::mask_declared(&setup));
+    let mut at: BTreeMap<usize, String> = BTreeMap::new();
+    // Only before a group that builds (calls something on a component: `f(root, …)`,
+    // `upright(c0)`): the hash still covers every group before it.
+    let builds = |t: &str| {
+        let b = t.as_bytes();
+        t.match_indices('(').any(|(i, _)| {
+            let r = &t[i + 1..];
+            let w = word(r);
+            (w == "root"
+                || (w.len() > 1
+                    && w.starts_with('c')
+                    && w[1..].bytes().all(|c| c.is_ascii_digit())))
+                && matches!(r.as_bytes().get(w.len()), Some(b',') | Some(b')'))
+                && i > 0
+                && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')
+        })
+    };
+    let mut g = 0usize;
+    for &(from, to) in &groups {
+        // A declaration of the body slots (`let b0_0: BRepBody[] = [], …;`) builds nothing:
+        // a part with one more body keeps the hashes of the groups before the new one.
+        let text: String = units[from..to]
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .filter(|t| !(t.starts_with("  let ") && t.ends_with("= [];\n")))
+            .collect();
+        let mark = format!("  {MARK_CALL}{g}, '{h:016x}');");
+        if units[from..to].iter().any(|(t, _)| builds(t)) {
+            at.insert(units[from].1, mark);
+            g += 1;
+        }
+        h = super::sync::chain(h, &text);
+    }
+    let mut out = String::with_capacity(main.len() + 32 * groups.len());
+    for (i, l) in lines.iter().enumerate() {
+        if let Some(m) = at.get(&i) {
+            out.push_str(m);
+            out.push('\n');
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
+/// The group hashes of a script [`with_marks`] marked (minified or not), in group order.
+pub fn mark_hashes(script: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in script.split(MARK_CALL).skip(1) {
+        let Some((g, rest)) = part.split_once(',') else {
+            continue;
+        };
+        if g.trim().parse::<usize>().is_err() {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let q = rest.chars().next().unwrap_or(' ');
+        if !matches!(q, '\'' | '"' | '`') {
+            continue;
+        }
+        if let Some((hash, _)) = rest[1..].split_once(q) {
+            out.push(hash.to_string());
+        }
+    }
+    out
+}
+
+/// The stages of a build resumed at group `g` of `main` (a script [`with_marks`] marked):
+/// every statement from that group's mark on, recovering what it needs of the earlier groups
+/// from the document (as a later stage does), numbered from 1 — the document must carry
+/// `datum` / `stage` = `1` and the export identity. `None` when it does not split so.
+pub fn resume_stages(
+    main: &str,
+    g: usize,
+    max_bytes: usize,
+    measure: &dyn Fn(&str) -> usize,
+) -> Option<Vec<String>> {
+    match analyze(main, max_bytes, "", measure, Mode::Resume(g))? {
+        Out::Stages(s) => Some(s),
+        Out::Groups(..) => None,
+    }
+}
+
+fn analyze(
+    main: &str,
+    max_bytes: usize,
+    run_order_mark: &str,
+    measure: &dyn Fn(&str) -> usize,
+    mode: Mode,
+) -> Option<Out> {
     let lines: Vec<&str> = main.lines().collect();
     let run_start = lines.iter().position(|l| *l == "function run() {")?;
     let run_end = run_start + lines[run_start..].iter().position(|l| *l == "}")?;
@@ -271,7 +412,7 @@ pub fn split_stages_measured(
 
     // The statements.
     let mut units: Vec<Unit> = Vec::new();
-    for l in &body[first..] {
+    for (li, l) in body[first..].iter().enumerate() {
         if l.trim_start().starts_with("//") || l.trim().is_empty() {
             continue;
         }
@@ -284,6 +425,7 @@ pub fn split_stages_measured(
                 text: String::new(),
                 defines: declared(l, 2),
                 uses: BTreeSet::new(),
+                line: run_start + 1 + first + li,
             });
         }
         let u = units.last_mut().expect("a unit");
@@ -478,6 +620,21 @@ pub fn split_stages_measured(
         groups.push((s, e + 1));
         s = e + 1;
     }
+    let start_unit = match mode {
+        Mode::Groups => {
+            return Some(Out::Groups(
+                setup.clone(),
+                units.iter().map(|u| (u.text.clone(), u.line)).collect(),
+                groups,
+            ))
+        }
+        Mode::Split => 0,
+        Mode::Resume(g) => {
+            let mark = format!("  {MARK_CALL}{g}, ");
+            units.iter().position(|u| u.text.starts_with(&mark))?
+        }
+    };
+    let resumed = start_unit > 0;
 
     let render = |k: usize, last: bool, from: usize, to: usize| -> Option<String> {
         let mut text: String = units[from..to].iter().map(|u| u.text.as_str()).collect();
@@ -613,9 +770,13 @@ pub fn split_stages_measured(
         render(k, to == total, from, to).is_some_and(|s| measure(&s) <= max_bytes)
     };
     let mut stages: Vec<(usize, usize)> = Vec::new();
-    let (mut from, mut to) = (0usize, 0usize);
-    for &(_, ge) in &groups {
-        let k = stages.len();
+    let off = usize::from(resumed);
+    let (mut from, mut to) = (start_unit, start_unit);
+    for &(gs, ge) in &groups {
+        if gs < start_unit {
+            continue;
+        }
+        let k = stages.len() + off;
         if fits(k, from, ge) {
             to = ge;
             continue;
@@ -634,13 +795,13 @@ pub fn split_stages_measured(
     let n = stages.len();
     let mut out = Vec::with_capacity(n);
     for (k, &(f, t)) in stages.iter().enumerate() {
-        let s = render(k, k + 1 == n, f, t)?;
+        let s = render(k + off, k + 1 == n, f, t)?;
         if measure(&s) > max_bytes {
             return None;
         }
         out.push(s);
     }
-    Some(out)
+    Some(Out::Stages(out))
 }
 
 #[cfg(test)]
@@ -757,5 +918,42 @@ mod tests {
         let ids = identifiers("f('c1 o2', \"x\") // o3\n g(1e-9, `t`)");
         assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["f", "g"]);
     }
-}
 
+    #[test]
+    fn marks_hash_each_group_and_a_resumed_build_starts_at_one() {
+        let s = script();
+        let m = with_marks(&s);
+        let h = mark_hashes(&m);
+        assert!(h.len() > 100, "{}", h.len());
+        // Only before groups that build: `frame(c0)`, not `named([s0_0, …])`.
+        assert!(h.len() < 220, "{}", h.len());
+        assert_eq!(with_marks(&s), m, "deterministic");
+        assert!(m.contains("  // f0: extrude\n"), "comments kept");
+        // Minified, the hashes read the same.
+        assert_eq!(mark_hashes(&crate::targets::fusion::minify::minify(&m)), h);
+        // A change in a late statement: the hashes before it stay, from it on they differ.
+        let late = s.replace("named([s0_150, b0_1,", "named([s0_150, b0_0,");
+        let h2 = mark_hashes(&with_marks(&late));
+        assert_eq!(h.len(), h2.len());
+        let first = h
+            .iter()
+            .zip(&h2)
+            .position(|(a, b)| a != b)
+            .expect("a change");
+        assert!(first > 100, "{first}");
+        assert!(h[first..].iter().zip(&h2[first..]).all(|(a, b)| a != b));
+        // Resumed at the last equal mark (a hash covers the build BEFORE its mark): stage 1 on
+        // (the document says so), the plate's bodies taken back by name, nothing of the
+        // groups before built again.
+        let first = first - 1;
+        let r = resume_stages(&m, first, 1 << 20, &|s: &str| s.len()).expect("resume");
+        assert_eq!(r.len(), 1);
+        assert!(r[0].contains("a.value !== '1'"), "{}", r[0]);
+        assert!(r[0].contains("BN(c0, 'plate')"), "{}", r[0]);
+        assert!(!r[0].contains("const s0_0 = frame"), "{}", r[0]);
+        assert!(r[0].contains(&format!("TLM({first}, ")), "{}", r[0]);
+        // A marked script still splits into stages.
+        let one = split_stages(&m, 1 << 20, MARK).unwrap()[0].len();
+        assert!(split_stages(&m, one / 2, MARK).is_some_and(|v| v.len() >= 2));
+    }
+}

@@ -817,6 +817,14 @@ function anchorEntity(c: Component, k: number, p: number[], n: number[], r: numb
   }
   return best;
 }
+// Group g of a part's build starts here: its hash and the timeline position, kept in the
+// design (`datum` / `marks`) for a rebuild that resumes after the unchanged groups (§14.3).
+function TLM(g: number, h: string) {
+  const a = DESIGN.attributes.itemByName('datum', 'marks');
+  const m: any[] = a ? JSON.parse(a.value).filter((x: any) => x[0] < g) : [];
+  m.push([g, h, DESIGN.timeline.markerPosition]);
+  DESIGN.attributes.add('datum', 'marks', JSON.stringify(m));
+}
 // Kept joint origins (FUSION.md §14.3).
 let JO_EXIST: any[] = [];
 function joSnapshot(c: Component) {
@@ -828,19 +836,22 @@ function joSnapshot(c: Component) {
   }
   for (let i = 0; i < JO_EXIST.length; i++) c.jointOrigins.item(i)!.name = JO_EXIST[i].tmp;
 }
-// A row's kept joint origin: by site key, else by name.
-function joExisting(name: string, key: string): string | null {
+// A row's kept joint origin (FUSION.md §14.4): by its site key, else by the key an older export
+// stamped (`<joint>#base`), else — not stamped — by its name or the older `datum:<k>` name.
+function joExisting(name: string, key: string, r: any[] = []): string | null {
+  const lk: string = r[22] || '', ln: string = r[23] || '';
   let hit: any = null;
-  for (const e of JO_EXIST) {
-    if (e.used) continue;
-    if (e.key !== null && key && e.key === key) { hit = e; break; }
-    if (e.key === null && e.name === name && !hit) hit = e;
+  for (const want of [(e: any) => !!key && e.key === key, (e: any) => !!lk && e.key === lk,
+    (e: any) => e.key === null && (e.name === name || (!!ln && e.name === ln))]) {
+    for (const e of JO_EXIST) if (!e.used && want(e)) { hit = e; break; }
+    if (hit) break;
   }
   if (hit) hit.used = true;
   return hit ? hit.tmp : null;
 }
-// Rows [name, k, p, n, r, o, z, x, ox, oy, oz, key]: joint origins on datum's frames (JOINTS.md §5).
-function jointOrigins(c: Component, rows: any[]) {
+// Rows [name, k, p, n, r, o, z, x, ox, oy, oz, key, older key, older name]: joint origins on datum's frames (JOINTS.md §5).
+// `keep`: the joint origins no row names stay (an edit re-points only the rows that moved).
+function jointOrigins(c: Component, rows: any[], keep = false) {
   const dt = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const cr = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const sc = (a: number[], s: number) => a.map((v) => v * s);
@@ -856,7 +867,7 @@ function jointOrigins(c: Component, rows: any[]) {
   const done = (jo: any, name: string, key: string) => {
     if (exN !== null) { jo = roll(false); exN = name; }
     jo.name = name;
-    if (key) jo.attributes.add('datum', 'site', key);
+    if (key) { jo.attributes.add('datum', 'site', key); jo.attributes.add('datum', 'attach', 'stable datum attach point: joint outside parts here (FUSION.md 14.4)'); }
     return jo;
   };
   const onPoint = (name: string, key: string, mk: () => any, o: number[], z: number[], x: number[], off: any[]) => {
@@ -890,7 +901,7 @@ function jointOrigins(c: Component, rows: any[]) {
   };
   for (const r of rows) {
     const name: string = r[0], k: number = r[1], p = r.slice(2, 5), n = r.slice(5, 8), o = r.slice(9, 12), z = r.slice(12, 15), x = r.slice(15, 18), exs = r.slice(18, 21), key: string = r[21] || '';
-    exN = joExisting(name, key);
+    exN = joExisting(name, key, r);
     if (exN !== null) { JO_REPORT.kept++; roll(true); lines = c.sketches.add(c.xYConstructionPlane)!; }
     const ent = () => anchorEntity(c, k, p, n, r[8], o, z);
     const e = k ? ent() : null;
@@ -932,7 +943,7 @@ function jointOrigins(c: Component, rows: any[]) {
         jo = roll(false);
       } else {
         if (prev) prev.deleteMe();
-        const i = c.jointOrigins.createInput(g), V = adsk.core.ValueInput.createByString;
+        const i = c.jointOrigins.createInput(g), V = (s: string) => adsk.core.ValueInput.createByString(s);
         i.isFlipped = fl; i.angle = V(as); i.offsetX = V(os[0]); i.offsetY = V(os[1]); i.offsetZ = V(os[2]);
         jo = c.jointOrigins.add(i)!;
       }
@@ -953,24 +964,30 @@ function jointOrigins(c: Component, rows: any[]) {
     if (Math.hypot(m.o[0] - o[0], m.o[1] - o[1], m.o[2] - o[2]) > 1e-4 || dt(m.x, x) < 1 - 1e-9 || dt(m.z, z) < 1 - 1e-9) bad(name, jo);
   }
   DESIGN.timeline.moveToEnd();
-  for (const e of JO_EXIST) if (!e.used) { JO_REPORT.removed.push(e.name); c.jointOrigins.itemByName(e.tmp)!.deleteMe(); }
+  for (const e of JO_EXIST) if (!e.used) { if (keep) c.jointOrigins.itemByName(e.tmp)!.name = e.name; else { JO_REPORT.removed.push(e.name); c.jointOrigins.itemByName(e.tmp)!.deleteMe(); } }
 }
 // An UPDATE (FUSION.md §14): every joint origin of `rows` there (key, else name) at datum's frame.
-function checkJointOrigins(c: Component, rows: any[]) {
+// `collect`: the rows whose joint origin is missing or elsewhere are returned, not refused.
+function checkJointOrigins(c: Component, rows: any[], collect = false): any[] {
   joSnapshot(c);
   const dt = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const out: any[] = [];
   for (const r of rows) {
     const name: string = r[0], o = r.slice(9, 12), z = r.slice(12, 15), x = r.slice(15, 18), key: string = r[21] || '';
-    const tmp = joExisting(name, key), jo = tmp === null ? null : c.jointOrigins.itemByName(tmp);
+    const tmp = joExisting(name, key, r), jo = tmp === null ? null : c.jointOrigins.itemByName(tmp);
+    if (!jo && collect) { out.push(r); continue; }
     if (!jo) throw new Error('datum check: joint origin ' + name + ' of ' + c.name + ' is missing');
     const t = jo.transform.asArray(), to = [t[3] * 10, t[7] * 10, t[11] * 10];
-    if (Math.hypot(to[0] - o[0], to[1] - o[1], to[2] - o[2]) > 1e-4 || dt([t[0], t[4], t[8]], x) < 1 - 1e-9 || dt([t[2], t[6], t[10]], z) < 1 - 1e-9)
+    const off = Math.hypot(to[0] - o[0], to[1] - o[1], to[2] - o[2]) > 1e-4 || dt([t[0], t[4], t[8]], x) < 1 - 1e-9 || dt([t[2], t[6], t[10]], z) < 1 - 1e-9;
+    if (off && collect) { out.push(r); continue; }
+    if (off)
       throw new Error('datum check: joint origin ' + name + ' of ' + c.name + ' is not datum\'s frame: ' + JSON.stringify(t));
     jo.name = name;
-    if (key) jo.attributes.add('datum', 'site', key);
+    if (key) { jo.attributes.add('datum', 'site', key); jo.attributes.add('datum', 'attach', 'stable datum attach point: joint outside parts here (FUSION.md 14.4)'); }
     JO_REPORT.kept++;
   }
-  for (const e of JO_EXIST) if (!e.used) c.jointOrigins.itemByName(e.tmp)!.name = e.name;
+  for (const e of JO_EXIST) { const j = c.jointOrigins.itemByName(e.tmp); if (j) j.name = e.name; }
+  return out;
 }
 function paramReport() {
   const r: any[] = [];
