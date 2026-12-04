@@ -163,6 +163,97 @@ fn material_left_in_a_socket_is_e0799() {
 }
 
 #[test]
+fn a_tail_detached_from_its_half_is_e0799() {
+    // The tail half's plate 2 mm back from the seam (x −32..−2) with both tails still in the
+    // `fuse`: each tail's root ends at x = −1 mm, a 1 mm gap to the plate. Every tail is
+    // still wholly material of `tail_half` (OCCT returns the three solids as one compound),
+    // so containment alone passed it — but printed, the tails fall off their half.
+    let src = variant(
+        "move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm)",
+        "move(box(30mm, 60mm, 10mm), -32mm, -30mm, 0mm)",
+    );
+    let d = design(&src);
+    let r = report(&d);
+    let table = r.render_table();
+    eprintln!("{table}");
+    assert_eq!(r.rows.len(), 2, "{table}");
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.status, Status::Fail, "{table}");
+        assert_eq!(l.code, "E0799", "{table}");
+        assert!(l.detail.contains("NOT ATTACHED"), "{table}");
+        assert!(l.detail.contains("shares no face"), "{table}");
+    }
+    assert_eq!(r.status(), Status::Fail, "{table}");
+    let diags = r.kernel_diagnostics(&d);
+    assert!(
+        diags
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("E0799"))
+            .count()
+            == 2,
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn a_tail_butted_on_its_half_is_attached_a_hairline_one_is_not() {
+    // The plate's seam face moved back onto the tails' root face (x = −1): fused face to face
+    // over the whole root — one piece, attached.
+    let butted = variant(
+        "move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm)",
+        "move(box(30mm, 60mm, 10mm), -31mm, -30mm, 0mm)",
+    );
+    let r = report(&design(&butted));
+    let table = r.render_table();
+    eprintln!("{table}");
+    for row in &r.rows {
+        assert_eq!(row.kernel.intact.status, Status::Pass, "{table}");
+        assert!(
+            row.kernel.intact.detail.contains("fused to the rest"),
+            "{table}"
+        );
+    }
+    // The same, but the plate only 3 mm tall (its pilot hole lowered with it): the tails touch
+    // it over a strip of their root face, far less than the neck section the strength proof
+    // loads.
+    let hairline = variant(
+        "move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm)",
+        "move(box(30mm, 60mm, 3mm), -31mm, -30mm, 0mm)",
+    );
+    assert_eq!(hairline.matches("-8mm, 0mm, 5mm)").count(), 1);
+    let hairline = hairline.replace("-8mm, 0mm, 5mm)", "-8mm, 0mm, 1.5mm)");
+    let r = report(&design(&hairline));
+    let table = r.render_table();
+    eprintln!("{table}");
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.status, Status::Fail, "{table}");
+        assert_eq!(l.code, "E0799", "{table}");
+        assert!(l.detail.contains("neck section"), "{table}");
+    }
+}
+
+#[test]
+fn a_tail_half_in_two_pieces_is_e0799() {
+    // A stray block fused into the tail half, clear of the plate: the tails sit on the plate,
+    // but the half prints as two pieces — the piece a tail sits on is not proven its body.
+    let src = variant(
+        "pilot), t1, t2);",
+        "pilot), t1, t2, move(box(2mm, 2mm, 2mm), -50mm, 0mm, 0mm));",
+    );
+    let r = report(&design(&src));
+    let table = r.render_table();
+    eprintln!("{table}");
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.status, Status::Fail, "{table}");
+        assert_eq!(l.code, "E0799", "{table}");
+        assert!(l.detail.contains("2 separate pieces"), "{table}");
+    }
+}
+
+#[test]
 fn a_tail_floating_above_the_bed_is_e0798() {
     // The tail half's plate reaches 2 mm below the dovetail's bottom: the tail's flat bottom
     // looks down in mid-air.

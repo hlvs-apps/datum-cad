@@ -2728,7 +2728,7 @@ emit assembly(socket_half, tail_half);
 | fit | tightest gap `fit − (tm + tr)/2 ≥ 0.05 mm` (not jammed); the fit at most the process' `running_clearance` (its own sliding fit — not loose beyond it); the chamfer overlaps the ledge by a line width (it cannot drop past its stop); reports the play before the screws (apart / along the seam / twist, one tail alone); MEASURED: seated it clears, lifted off the ledge it slides 0.8 × fit sideways freely, pushed half a ledge further it meets the ledge | `E0796` |
 | strength | the pull-apart `hold` at `1.25 ×`, 70 % of the tabulated strength (the joints' rule): the neck in tension with the root fillet's `K_t` (in the layer plane when the pull is, else across layers), the ears in interlayer shear, the flanks' bearing under the wedge force | `E0797` |
 | printable | in each half's `print_up` no face of the tail / socket overhangs beyond the process' `max_overhang` (45° FDM: the chamfer and the ledge are exactly at it); a flat face looking down only on the bed — MEASURED: at the part's lowest point along `print_up` | `E0798` |
-| intact | MEASURED: the tail is material of its half; nothing of the socket half is left in the socket | `E0799` |
+| intact | MEASURED: the tail is material of its half AND attached to it — the half is one piece and the tail shares a face with the rest of it over at least its neck section `neck × (height − ledge)` (a tail fused in across a gap is wholly material of the half, yet falls off); nothing of the socket half is left in the socket | `E0799` |
 
 The fixture's numbers (PLA, defaults): undercut 1.48 mm ≥ 0.9 mm; gap 0.05–0.45 mm; play
 before the screw 1.86 mm apart, ±0.46 mm along the seam, ±6.4° twist per tail; capacity 1224 N
@@ -3536,7 +3536,8 @@ lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeter
 seam, `E0796` the fit jams / is too loose / cannot stop on its ledge, `E0797` the tail is too
 weak for its `hold`, `E0798` a half does not print in its `print_up` (a lap's face looking down
 above the bed without `supported`), `E0799` the built halves
-do not carry the features (tail not fused whole, material left in the socket). `W0787` proven
+do not carry the features (tail not fused whole, a tail not attached to its half, material left
+in the socket). `W0787` proven
 on the default hold, `W0788` never joined, `W0789` a measured proof not decided.
 
 **Rides (`E0750`–`E0767`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
