@@ -150,6 +150,8 @@ pub(crate) fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
 struct Seg {
     a: Vec3,
     b: Vec3,
+    /// The segment's position in the input of [`SegmentIndex::new`].
+    id: usize,
 }
 
 impl RTreeObject for Seg {
@@ -169,35 +171,27 @@ impl RTreeObject for Seg {
     }
 }
 
-/// Answers "is `p` within distance `d` of any of these segments".
+/// Answers "is `p` within distance `d` of any of these segments" (and which).
 pub(crate) struct SegmentIndex {
     tree: RTree<Seg>,
 }
 
 impl SegmentIndex {
     pub(crate) fn new(segs: impl IntoIterator<Item = [Vec3; 2]>) -> SegmentIndex {
-        let segs: Vec<Seg> = segs.into_iter().map(|[a, b]| Seg { a, b }).collect();
+        let segs: Vec<Seg> = segs
+            .into_iter()
+            .enumerate()
+            .map(|(id, [a, b])| Seg { a, b, id })
+            .collect();
         SegmentIndex {
             tree: RTree::bulk_load(segs),
         }
     }
 
-    /// `true` when some segment is within `d` (inclusive) of `p`.
-    pub(crate) fn within(&self, p: Vec3, d: f64) -> bool {
-        let env = AABB::from_corners(
-            [p[0] - d, p[1] - d, p[2] - d],
-            [p[0] + d, p[1] + d, p[2] + d],
-        );
-        let d2 = d * d;
-        self.tree
-            .locate_in_envelope_intersecting(env)
-            .any(|s| point_segment_dist2(p, s.a, s.b) <= d2)
-    }
-
-    /// The distance from `p` to the nearest segment and the nearest point on it,
-    /// when it is at most `d` (ties: the first in tree order — deterministic for
-    /// identical input).
-    pub(crate) fn nearest_within(&self, p: Vec3, d: f64) -> Option<(f64, Vec3)> {
+    /// The distance from `p` to the nearest segment, the nearest point on it and the
+    /// segment's position in the input, when it is at most `d` (inclusive; ties: the
+    /// first in input order — deterministic).
+    pub(crate) fn nearest_within_id(&self, p: Vec3, d: f64) -> Option<(f64, Vec3, usize)> {
         let env = AABB::from_corners(
             [p[0] - d, p[1] - d, p[2] - d],
             [p[0] + d, p[1] + d, p[2] + d],
@@ -208,11 +202,30 @@ impl SegmentIndex {
             .map(|s| {
                 let q = closest_on_segment(p, s.a, s.b);
                 let v = sub(p, q);
-                (dot(v, v), q)
+                (dot(v, v), q, s.id)
             })
-            .filter(|&(q2, _)| q2 <= d2)
-            .reduce(|a, b| if b.0 < a.0 { b } else { a })
-            .map(|(q2, q)| (q2.sqrt(), q))
+            .filter(|&(q2, _, _)| q2 <= d2)
+            .reduce(|a, b| {
+                if b.0 < a.0 || (b.0 == a.0 && b.2 < a.2) {
+                    b
+                } else {
+                    a
+                }
+            })
+            .map(|(q2, q, id)| (q2.sqrt(), q, id))
+    }
+
+    /// The input positions of every segment within `d` (inclusive) of `p`, unordered.
+    pub(crate) fn ids_within(&self, p: Vec3, d: f64) -> impl Iterator<Item = usize> + '_ {
+        let env = AABB::from_corners(
+            [p[0] - d, p[1] - d, p[2] - d],
+            [p[0] + d, p[1] + d, p[2] + d],
+        );
+        let d2 = d * d;
+        self.tree
+            .locate_in_envelope_intersecting(env)
+            .filter(move |s| point_segment_dist2(p, s.a, s.b) <= d2)
+            .map(|s| s.id)
     }
 }
 
@@ -371,8 +384,19 @@ mod tests {
         assert!((point_segment_dist2([3.0, 0.0, 0.0], a, b) - 1.0).abs() < 1e-12);
         assert!((point_segment_dist2([-1.0, 0.0, 1.0], a, b) - 2.0).abs() < 1e-12);
         let idx = SegmentIndex::new([[a, b]]);
-        assert!(idx.within([1.0, 0.5, 0.0], 0.5));
-        assert!(!idx.within([1.0, 0.51, 0.0], 0.5));
+        assert!(idx.nearest_within_id([1.0, 0.5, 0.0], 0.5).is_some());
+        assert!(idx.nearest_within_id([1.0, 0.51, 0.0], 0.5).is_none());
+        assert_eq!(idx.ids_within([1.0, 0.5, 0.0], 0.5).count(), 1);
+        assert_eq!(idx.ids_within([1.0, 0.51, 0.0], 0.5).count(), 0);
+        // Ids are input positions; the nearest wins, a tie goes to the first.
+        let far = [[0.0, 3.0, 0.0], [2.0, 3.0, 0.0]];
+        let idx = SegmentIndex::new([far, [a, b], far]);
+        let (r, q, id) = idx.nearest_within_id([1.0, 1.0, 0.0], 5.0).unwrap();
+        assert_eq!((r, q, id), (1.0, [1.0, 0.0, 0.0], 1));
+        assert_eq!(idx.nearest_within_id([1.0, 3.5, 0.0], 1.0).unwrap().2, 0);
+        let mut near: Vec<usize> = idx.ids_within([1.0, 2.0, 0.0], 1.0).collect();
+        near.sort_unstable();
+        assert_eq!(near, vec![0, 2]);
     }
 
     #[test]

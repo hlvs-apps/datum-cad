@@ -53,9 +53,19 @@
 //!
 //! The gate judges the stresses OUTSIDE the edge zones (fixture / joint rims
 //! and sharp re-entrant edges within one base mesh size, see
-//! [`crate::solve`]). Each kind's zone is then judged on its own, with the
-//! same signed utilization change `δ` of its peak (relative to the larger of
-//! its two levels) and the same stress tolerance `t`:
+//! [`crate::solve`]). Each EDGE's zone is then judged on its own — per edge
+//! group (a fixture's rim, one side of a joint face, one corner), never per
+//! kind: a singular clamp edge decides nothing about a stress next to another
+//! fixture or corner — with the same signed utilization change `δ` of its peak
+//! (relative to the larger of its two levels) and the same stress tolerance
+//! `t`. The two meshes' groups of one edge are matched by where their edges lie
+//! ([`crate::solve::EdgeZone::trace`]): each group is matched to the group of
+//! the same kind on the other level that most of its trace points lie nearest to
+//! (within twice the larger of the base mesh size and the zone width), and
+//! groups linked by matches are judged together (an edge found in two pieces on
+//! one mesh and in one on the other: the largest peak of each level). A group
+//! without a match on the other level cannot be compared: its peak counts (a
+//! stress is never discarded unless it is shown to grow).
 //!
 //! * `δ ≤ t` (settled or shrinking): a FINITE stress that merely lies next to
 //!   the edge — a short cantilever's root bending stress at its clamp
@@ -71,11 +81,11 @@
 //!   factor — the usual engineering practice of evaluating stresses away from
 //!   singularities. In its place the zone contributes its HOT-SPOT stress
 //!   ([`crate::solve::hot_spot`], as in the IIW structural hot-spot method):
-//!   the field one to three zone widths outside, linearly extrapolated back to
-//!   the edge. That keeps the nominal gradient toward the edge — a clamped
-//!   cantilever's root bending stress, which merely dropping the zone would
-//!   under-report by the gradient over one mesh size (−13 % on the 20 mm
-//!   benchmark beam at h = 2 mm) — and drops only the singular rise. The peak
+//!   the field one to three zone widths outside its own edges, linearly
+//!   extrapolated back to the edge. That keeps the nominal gradient toward the
+//!   edge — a clamped cantilever's root bending stress, which merely dropping
+//!   the zone would under-report by the gradient over one mesh size (−13 % on
+//!   the 20 mm benchmark beam at h = 2 mm) — and drops only the singular rise. The peak
 //!   never vanishes either: when the safety factor it implies (the lower of
 //!   both levels) is below the governing one it is listed in
 //!   [`Reported::edge_peaks`] with its location, stress and growth (a warning
@@ -95,8 +105,8 @@ use crate::geom::Vec3;
 use crate::material::{Material, Zone};
 use crate::mesh::{CurvatureRefinement, CurvatureSizing, LocalSize};
 use crate::solve::{
-    solve_level, EdgeZone, Extremum, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor,
-    SingularEdge, Solution, StressDirection,
+    cmp_point, solve_level, EdgeZone, Extremum, FixtureExclusion, LayerPeak, Limits, Problem,
+    SafetyFactor, SingularEdge, Solution, StressDirection,
 };
 use crate::tools::Toolchain;
 
@@ -242,13 +252,14 @@ pub struct Changes {
 }
 
 /// A SINGULAR edge zone's peak (it grew under refinement): the safety factor it
-/// would imply. Reported, never governing (see the module docs).
+/// would imply. Reported, never governing (see the module docs). One per singular
+/// edge (edge group).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdgePeak {
     /// The kind of edge.
     pub edge: SingularEdge,
-    /// The lower of the two levels' lowest safety factors in the zone, with its
-    /// stress, strength, mode, location and zone.
+    /// The lower of the two levels' lowest safety factors in the edge's zone, with
+    /// its stress, strength, mode, location and zone.
     pub safety_factor: SafetyFactor,
     /// The signed utilization change of the zone's peak from the base to the
     /// refined mesh (relative to the larger; `> tolerance`: it grew).
@@ -296,9 +307,9 @@ pub struct Reported {
     pub bound: Bound,
     /// The measured changes.
     pub changes: Changes,
-    /// The singular edge zones whose peak implies a LOWER safety factor than
-    /// [`Reported::safety_factor`], sorted by kind: they do not govern but must
-    /// be shown (empty: none).
+    /// The singular edge zones (one per singular edge) whose peak implies a LOWER
+    /// safety factor than [`Reported::safety_factor`], sorted by kind, then by
+    /// location: they do not govern but must be shown (empty: none).
     pub edge_peaks: Vec<EdgePeak>,
 }
 
@@ -385,7 +396,8 @@ fn envelope(a: Extremum, b: Extremum) -> Extremum {
     }
 }
 
-/// One kind's edge zone judged over both levels (see the module docs).
+/// One edge's zone (one edge group, or the groups matched with it) judged over
+/// both levels (see the module docs).
 struct ZoneVerdict<'a> {
     edge: SingularEdge,
     levels: Vec<&'a EdgeZone>,
@@ -393,10 +405,104 @@ struct ZoneVerdict<'a> {
     singular: bool,
 }
 
-/// Judge every kind of edge zone present on either level: its peak utilization's
-/// signed change from the base to the refined mesh (relative to the larger), and
-/// singular when that exceeds `tolerance`. A zone on one level only cannot be
-/// compared: it counts (the safe side). Sorted by kind.
+/// How far apart the two levels' traces of one edge may lie and still be matched:
+/// twice the larger of the base mesh size and the zone width (a rim selected by
+/// facet centroids moves by up to a mesh size between the levels; a trace keeps one
+/// point per half zone width).
+fn match_reach(coarse: &Solution, refined: &Solution) -> f64 {
+    2.0 * coarse
+        .mesh_size
+        .max(refined.mesh_size)
+        .max(coarse.exclusion_distance)
+        .max(refined.exclusion_distance)
+}
+
+/// The edges of one kind: the two levels' zones `coarse` / `refined` grouped into
+/// the edges they belong to, each as (coarse indices, refined indices), ordered by
+/// the lowest coarse index, then the lowest refined one. Each zone is matched to the
+/// zone on the other level that most of its trace points lie nearest to (within
+/// `reach`; ties: the lower index); zones linked by matches are one edge. A zone
+/// with no trace point within `reach` of the other level's stays alone.
+fn match_zones(
+    coarse: &[&EdgeZone],
+    refined: &[&EdgeZone],
+    reach: f64,
+) -> Vec<(Vec<usize>, Vec<usize>)> {
+    use rstar::primitives::GeomWithData;
+    use rstar::RTree;
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    // Nodes: coarse zone i is i, refined zone j is coarse.len() + j.
+    let n_c = coarse.len();
+    let mut parent: Vec<usize> = (0..n_c + refined.len()).collect();
+    let reach2 = reach * reach;
+    for (from, to, off_from, off_to) in [(coarse, refined, 0, n_c), (refined, coarse, n_c, 0)] {
+        let points: Vec<GeomWithData<Vec3, usize>> = to
+            .iter()
+            .enumerate()
+            .flat_map(|(k, z)| z.trace.iter().map(move |&p| GeomWithData::new(p, k)))
+            .collect();
+        let tree = RTree::bulk_load(points);
+        for (i, z) in from.iter().enumerate() {
+            let mut votes = vec![0usize; to.len()];
+            for &p in &z.trace {
+                let nearest = tree
+                    .locate_within_distance(p, reach2)
+                    .map(|q| {
+                        let g = q.geom();
+                        let d2 = (0..3).map(|a| (g[a] - p[a]).powi(2)).sum::<f64>();
+                        (d2, q.data)
+                    })
+                    .reduce(|a, b| {
+                        if b.0 < a.0 || (b.0 == a.0 && b.1 < a.1) {
+                            b
+                        } else {
+                            a
+                        }
+                    });
+                if let Some(v) = nearest.and_then(|(_, k)| votes.get_mut(k)) {
+                    *v += 1;
+                }
+            }
+            // The most votes; ties: the lower index.
+            let best = votes
+                .iter()
+                .enumerate()
+                .filter(|(_, &v)| v > 0)
+                .reduce(|a, b| if b.1 > a.1 { b } else { a });
+            if let Some((k, _)) = best {
+                let (a, b) = (
+                    root(&mut parent, off_from + i),
+                    root(&mut parent, off_to + k),
+                );
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut edges: std::collections::BTreeMap<usize, (Vec<usize>, Vec<usize>)> =
+        std::collections::BTreeMap::new();
+    for node in 0..parent.len() {
+        let slot = edges.entry(root(&mut parent, node)).or_default();
+        if node < n_c {
+            slot.0.push(node);
+        } else {
+            slot.1.push(node - n_c);
+        }
+    }
+    // Roots are each component's lowest node: coarse zones first, in their order.
+    edges.into_values().collect()
+}
+
+/// Judge every edge's zone present on either level (see the module docs): its peak
+/// utilization's signed change from the base to the refined mesh (relative to the
+/// larger), and singular when that exceeds `tolerance`. A zone without a match on
+/// the other level cannot be compared: it counts (the safe side). Sorted by kind,
+/// then by location.
 fn zone_verdicts<'a>(
     coarse: &'a Solution,
     refined: &'a Solution,
@@ -418,27 +524,52 @@ fn zone_verdicts<'a>(
             1.0 / sf
         }
     };
-    kinds
-        .into_iter()
-        .map(|edge| {
-            let find = |s: &'a Solution| s.edge_zones.iter().find(|z| z.edge == edge);
-            let (c, r) = (find(coarse), find(refined));
-            let growth = match (c, r) {
-                (Some(c), Some(r)) => {
-                    let (uc, ur) = (utilization(c), utilization(r));
-                    signed_change(uc, ur, uc.max(ur))
-                }
-                _ => 0.0,
+    // The largest utilization of a set of zones (a NaN never hides: it wins).
+    let peak = |zones: &[&EdgeZone]| {
+        zones.iter().map(|z| utilization(z)).fold(0.0, |a: f64, u| {
+            if a.is_nan() || u.is_nan() {
+                f64::NAN
+            } else {
+                a.max(u)
+            }
+        })
+    };
+    let reach = match_reach(coarse, refined);
+    let mut verdicts: Vec<ZoneVerdict<'a>> = Vec::new();
+    for edge in kinds {
+        let of = |s: &'a Solution| -> Vec<&'a EdgeZone> {
+            s.edge_zones.iter().filter(|z| z.edge == edge).collect()
+        };
+        let (cz, rz) = (of(coarse), of(refined));
+        let first = verdicts.len();
+        for (ci, ri) in match_zones(&cz, &rz, reach) {
+            let c: Vec<&EdgeZone> = ci.iter().filter_map(|&i| cz.get(i).copied()).collect();
+            let r: Vec<&EdgeZone> = ri.iter().filter_map(|&j| rz.get(j).copied()).collect();
+            let growth = if c.is_empty() || r.is_empty() {
+                0.0
+            } else {
+                let (uc, ur) = (peak(&c), peak(&r));
+                signed_change(uc, ur, uc.max(ur))
             };
-            ZoneVerdict {
+            verdicts.push(ZoneVerdict {
                 edge,
                 levels: c.into_iter().chain(r).collect(),
                 growth,
                 // Grows beyond the tolerance (a NaN / non-finite change is +∞).
                 singular: growth.is_nan() || growth > tolerance,
-            }
-        })
-        .collect()
+            });
+        }
+        // This kind's edges by location: the lowest first trace point of their zones
+        // (stable: equal keys keep the matching order).
+        let key = |v: &ZoneVerdict<'a>| {
+            v.levels
+                .iter()
+                .filter_map(|z| z.trace.first())
+                .min_by(|a, b| cmp_point(Some(a), Some(b)))
+        };
+        verdicts[first..].sort_by(|a, b| cmp_point(key(a), key(b)));
+    }
+    verdicts
 }
 
 /// Apply the one-sided gate to two solves of the same problem
@@ -1153,10 +1284,19 @@ mod tests {
         assert_eq!(rep.safety_factor.direction, StressDirection::LayerShear);
     }
 
-    /// An edge zone of `kind` whose peak is pure von Mises `stress` at `x`.
+    /// Points every 0.5 mm along a 4 mm edge parallel to z from `at`.
+    fn edge_at(at: Vec3) -> Vec<Vec3> {
+        (0..=8)
+            .map(|k| [at[0], at[1], at[2] + 0.5 * f64::from(k)])
+            .collect()
+    }
+
+    /// An edge zone of `kind` whose peak is pure von Mises `stress` at `x`, its edge
+    /// through `(x, 0, 0)` along z.
     fn zone(kind: SingularEdge, stress: f64, x: f64) -> EdgeZone {
         EdgeZone {
             edge: kind,
+            trace: edge_at([x, 0.0, 0.0]),
             nodes: 10,
             max_von_mises: ext(stress, x),
             max_interlayer: layer(0.5, x),
@@ -1315,6 +1455,320 @@ mod tests {
         assert_eq!(rep.edge_peaks.len(), 1);
         assert_eq!(rep.edge_peaks[0].edge, SingularEdge::ReentrantCorner);
         assert_eq!(rep.edge_peaks[0].safety_factor.value, S_XY / 20.0);
+    }
+
+    #[test]
+    fn two_corners_of_a_kind_are_judged_each_on_its_own() {
+        // Review finding (a): two sharp re-entrant corners 50 mm apart on one part.
+        // Corner A carries a real stress that SETTLES (40 → 40.4 MPa); corner B's peak
+        // GROWS (5 → 70 MPa: singular). A's peak counts — SF 50 / 40.4 = 1.24, not
+        // the hot spot's 2.4 — and B's is the one listed edge peak.
+        let mut c = sol(10.0, 1.0, 1.0, 25.0);
+        c.edge_zones = vec![
+            zone_hot(SingularEdge::ReentrantCorner, 40.0, 0.0, 20.0),
+            zone_hot(SingularEdge::ReentrantCorner, 5.0, 50.0, 8.0),
+        ];
+        let mut r = sol(10.1, 1.0, 1.0, 25.0);
+        r.edge_zones = vec![
+            zone_hot(SingularEdge::ReentrantCorner, 40.4, 0.0, 20.5),
+            zone_hot(SingularEdge::ReentrantCorner, 70.0, 50.0, 8.2),
+        ];
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.max_von_mises.value, 40.4);
+        assert_eq!(rep.safety_factor.value, S_XY / 40.4);
+        assert_eq!(
+            rep.governing_edge,
+            Some(GoverningEdge {
+                edge: SingularEdge::ReentrantCorner,
+                hot_spot: false
+            })
+        );
+        let [peak] = rep.edge_peaks.as_slice() else {
+            panic!("corner B's peak alone is listed: {:?}", rep.edge_peaks);
+        };
+        assert_eq!(peak.safety_factor.value, S_XY / 70.0);
+        assert_eq!(peak.safety_factor.location[0], 50.0);
+        assert!((peak.growth - 65.0 / 70.0).abs() < 1e-12, "{}", peak.growth);
+        // The order of the zones on a level changes nothing.
+        c.edge_zones.reverse();
+        let Convergence::Converged(again) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert_eq!(again, rep);
+    }
+
+    #[test]
+    fn a_singular_clamp_edge_never_replaces_a_settled_stress_at_another_fixture() {
+        // Review finding (b): two fixtures 60 mm apart. Fixture A's clamp edge grows
+        // 18 → 24 MPa (singular; its hot spot 10 MPa); next to fixture B a real 20 MPa
+        // settles (20 → 20.1). B's 20.1 MPa counts — not a 12 MPa hot spot — and A's
+        // singular peak is listed (it implies 50 / 24 = 2.08 < 50 / 20.1).
+        let mut c = sol(8.0, 1.0, 1.0, 30.0);
+        c.edge_zones = vec![
+            zone_hot(SingularEdge::FixtureRim, 18.0, 0.0, 10.0),
+            zone_hot(SingularEdge::FixtureRim, 20.0, 60.0, 12.0),
+        ];
+        let mut r = sol(8.1, 1.0, 1.0, 30.0);
+        r.edge_zones = vec![
+            zone_hot(SingularEdge::FixtureRim, 24.0, 0.0, 10.2),
+            zone_hot(SingularEdge::FixtureRim, 20.1, 60.0, 12.1),
+        ];
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.safety_factor.value, S_XY / 20.1);
+        assert_eq!(rep.safety_factor.location[0], 60.0);
+        assert_eq!(
+            rep.governing_edge,
+            Some(GoverningEdge {
+                edge: SingularEdge::FixtureRim,
+                hot_spot: false
+            })
+        );
+        let [peak] = rep.edge_peaks.as_slice() else {
+            panic!("fixture A's peak alone is listed: {:?}", rep.edge_peaks);
+        };
+        assert_eq!(peak.safety_factor.value, S_XY / 24.0);
+        assert_eq!(peak.safety_factor.location[0], 0.0);
+    }
+
+    #[test]
+    fn an_edge_found_in_pieces_is_one_edge_and_an_unmatched_zone_counts() {
+        // One corner edge found in two pieces on the base mesh (z 0–4 and 4.5–8.5) and
+        // whole on the refined one: one edge, its largest peak per level grows 12 → 20
+        // MPa (singular): listed once, with the hot spot standing in.
+        let piece = |stress: f64, z0: f64| EdgeZone {
+            trace: edge_at([0.0, 0.0, z0]),
+            ..zone_hot(SingularEdge::ReentrantCorner, stress, 0.0, 9.0)
+        };
+        let whole = EdgeZone {
+            trace: (0..=17).map(|k| [0.0, 0.0, 0.5 * f64::from(k)]).collect(),
+            ..zone_hot(SingularEdge::ReentrantCorner, 20.0, 0.0, 9.1)
+        };
+        let mut c = sol(8.0, 1.0, 1.0, 30.0);
+        c.edge_zones = vec![piece(12.0, 0.0), piece(11.0, 4.5)];
+        let mut r = sol(8.1, 1.0, 1.0, 30.0);
+        r.edge_zones = vec![whole.clone()];
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.max_von_mises.value, 9.1);
+        assert_eq!(
+            rep.governing_edge,
+            Some(GoverningEdge {
+                edge: SingularEdge::ReentrantCorner,
+                hot_spot: true
+            })
+        );
+        let [peak] = rep.edge_peaks.as_slice() else {
+            panic!("one edge, one peak: {:?}", rep.edge_peaks);
+        };
+        assert_eq!(peak.safety_factor.value, S_XY / 20.0);
+        assert!((peak.growth - 8.0 / 20.0).abs() < 1e-12, "{}", peak.growth);
+        // A zone on the refined level only (its edge 30 mm away) has nothing to be
+        // compared with: its 15 MPa counts, whatever the other edge does.
+        let mut r2 = r.clone();
+        r2.edge_zones
+            .push(zone(SingularEdge::ReentrantCorner, 15.0, 30.0));
+        let Convergence::Converged(rep) = gate(&c, &r2) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.safety_factor.value, S_XY / 15.0);
+        assert_eq!(rep.safety_factor.location[0], 30.0);
+        assert_eq!(rep.edge_peaks.len(), 1);
+        // Zones without a trace are never matched: both peaks count (the safe side).
+        let mut c3 = c.clone();
+        c3.edge_zones = vec![EdgeZone {
+            trace: Vec::new(),
+            ..piece(12.0, 0.0)
+        }];
+        let mut r3 = r.clone();
+        r3.edge_zones = vec![EdgeZone {
+            trace: Vec::new(),
+            ..whole
+        }];
+        let Convergence::Converged(rep) = gate(&c3, &r3) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.safety_factor.value, S_XY / 20.0);
+        assert!(rep.edge_peaks.is_empty());
+    }
+
+    /// One body solved by hand at mesh size `h` (edge zones `d` wide): one Tet10
+    /// element per probe, its ten nodes at the probe's point, under the uniform
+    /// uniaxial stress `σxx` given (MPa); the candidate singular edges `edges`.
+    fn probe_body(
+        h: f64,
+        d: f64,
+        edges: &[(SingularEdge, Vec<[Vec3; 2]>)],
+        probes: &[(Vec3, f64)],
+    ) -> Solution {
+        use crate::material::{PrintModel, SHELL_SAMPLES};
+        use crate::solve::{classify_edge_zone, post_process, PostInput};
+        let mut nodes = Vec::new();
+        let mut elements = Vec::new();
+        let mut ip_stress = Vec::new();
+        for (k, &(p, s)) in probes.iter().enumerate() {
+            let first = u32::try_from(10 * k).unwrap();
+            nodes.extend([p; 10]);
+            elements.push(std::array::from_fn(|i| first + i as u32));
+            ip_stress.push([[s, 0.0, 0.0, 0.0, 0.0, 0.0]; 4]);
+        }
+        let edges = classify_edge_zone(&nodes, edges, d, 0.0);
+        let n = nodes.len();
+        post_process(
+            PostInput {
+                mesh: TetMesh { nodes, elements },
+                levels: vec![SHELL_SAMPLES as u8; probes.len()],
+                ip_stress,
+                displacement: vec![[0.0; 3]; n],
+                edges,
+                exclusion_distance: d,
+                h,
+                fixtures: Vec::new(),
+                forces: Vec::new(),
+            },
+            &material(),
+            &PrintModel::solid(),
+            [0.0, 0.0, 1.0],
+            Instant::now(),
+            (Duration::ZERO, Duration::ZERO, Duration::ZERO),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_settled_corner_counts_next_to_a_singular_one_through_the_solve() {
+        // Review finding (a) end to end: two corner edges along z, A at x = 0 and B at
+        // x = 50, zones 2 mm wide. A's zone settles at 40 → 40.4 MPa with 20 MPa in its
+        // bands (a steep but finite concentration); B's zone grows 5 → 70 MPa with 8 /
+        // 7 MPa in its bands. Judged as one zone per KIND the two read 40 → 70 MPa —
+        // "singular" — and the 40 MPa was replaced by a 20 MPa hot spot (SF 2.5
+        // instead of 1.24).
+        let edge = |x: f64| [[x, 0.0, 0.0], [x, 0.0, 10.0]];
+        let edges = [(SingularEdge::ReentrantCorner, vec![edge(0.0), edge(50.0)])];
+        let body = |h: f64, far: f64, a: f64, b: f64| {
+            probe_body(
+                h,
+                2.0,
+                &edges,
+                &[
+                    ([25.0, 20.0, 5.0], far),
+                    ([0.0, 1.0, 5.0], a),
+                    ([0.0, 3.0, 5.0], 20.0),
+                    ([0.0, 5.0, 5.0], 20.0),
+                    ([50.0, 1.0, 5.0], b),
+                    ([50.0, 3.0, 5.0], 8.0),
+                    ([50.0, 5.0, 5.0], 7.0),
+                ],
+            )
+        };
+        let (c, r) = (body(2.0, 10.0, 40.0, 5.0), body(1.2, 10.1, 40.4, 70.0));
+        // One zone per corner, each with the hot spot of its OWN bands, at its own edge.
+        for s in [&c, &r] {
+            let [za, zb] = s.edge_zones.as_slice() else {
+                panic!("one zone per corner: {:?}", s.edge_zones);
+            };
+            assert_eq!(
+                (za.edge, zb.edge),
+                (SingularEdge::ReentrantCorner, SingularEdge::ReentrantCorner)
+            );
+            assert_eq!((za.nodes, zb.nodes), (10, 10));
+            assert_eq!(za.max_von_mises.location[0], 0.0);
+            assert_eq!(zb.max_von_mises.location[0], 50.0);
+            let (ha, hb) = (
+                za.hot_spot_von_mises.unwrap(),
+                zb.hot_spot_von_mises.unwrap(),
+            );
+            assert!((ha.value - 20.0).abs() < 1e-9, "{ha:?}");
+            assert_eq!(ha.location, [0.0, 0.0, 5.0]);
+            // 8 at 3 mm, 7 at 5 mm: 8 + 1 · 3 / 2.
+            assert!((hb.value - 9.5).abs() < 1e-9, "{hb:?}");
+            assert_eq!(hb.location, [50.0, 0.0, 5.0]);
+        }
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert!((rep.max_von_mises.value - 40.4).abs() < 1e-9, "{rep:?}");
+        assert_eq!(rep.max_von_mises.location, [0.0, 1.0, 5.0]);
+        assert!((rep.safety_factor.value - S_XY / 40.4).abs() < 1e-9);
+        assert_eq!(
+            rep.governing_edge,
+            Some(GoverningEdge {
+                edge: SingularEdge::ReentrantCorner,
+                hot_spot: false
+            })
+        );
+        let [peak] = rep.edge_peaks.as_slice() else {
+            panic!("corner B's peak alone is listed: {:?}", rep.edge_peaks);
+        };
+        assert_eq!(peak.safety_factor.location, [50.0, 1.0, 5.0]);
+        assert!((peak.safety_factor.value - S_XY / 70.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_settled_stress_at_one_fixture_counts_next_to_a_singular_clamp_through_the_solve() {
+        // Review finding (b) end to end: two fixture rims (closed squares round two
+        // clamp faces 60 mm apart in the plane z = 0). Fixture A's clamp edge grows
+        // 18 → 24 MPa (10 / 9 MPa in its bands); next to fixture B a real 20 MPa
+        // settles (12 / 11 MPa in its bands). B's 20 MPa counts; A's peak is listed
+        // and its hot spot comes from A's bands alone.
+        let square = |x0: f64| {
+            let p = [[x0, 0.0], [x0 + 10.0, 0.0], [x0 + 10.0, 10.0], [x0, 10.0]];
+            (0..4)
+                .map(|i| {
+                    let (a, b) = (p[i], p[(i + 1) % 4]);
+                    [[a[0], a[1], 0.0], [b[0], b[1], 0.0]]
+                })
+                .collect::<Vec<_>>()
+        };
+        let rims: Vec<[Vec3; 2]> = square(0.0).into_iter().chain(square(60.0)).collect();
+        let edges = [(SingularEdge::FixtureRim, rims)];
+        let body = |h: f64, far: f64, a: f64, b: f64| {
+            probe_body(
+                h,
+                2.0,
+                &edges,
+                &[
+                    ([35.0, 5.0, 30.0], far),
+                    ([5.0, -1.0, 0.5], a),
+                    ([5.0, -3.0, 0.0], 10.0),
+                    ([5.0, -5.0, 0.0], 9.0),
+                    ([65.0, -1.0, 0.5], b),
+                    ([65.0, -3.0, 0.0], 12.0),
+                    ([65.0, -5.0, 0.0], 11.0),
+                ],
+            )
+        };
+        let (c, r) = (body(2.0, 8.0, 18.0, 20.0), body(1.2, 8.1, 24.0, 20.0));
+        for s in [&c, &r] {
+            let [za, zb] = s.edge_zones.as_slice() else {
+                panic!("one zone per fixture: {:?}", s.edge_zones);
+            };
+            assert_eq!(za.max_von_mises.location[0], 5.0);
+            assert_eq!(zb.max_von_mises.location[0], 65.0);
+            let ha = za.hot_spot_von_mises.unwrap();
+            assert!((ha.value - 11.5).abs() < 1e-9, "{ha:?}");
+            assert_eq!(ha.location, [5.0, 0.0, 0.0]);
+        }
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert!((rep.max_von_mises.value - 20.0).abs() < 1e-9, "{rep:?}");
+        assert_eq!(rep.max_von_mises.location, [65.0, -1.0, 0.5]);
+        assert_eq!(
+            rep.governing_edge,
+            Some(GoverningEdge {
+                edge: SingularEdge::FixtureRim,
+                hot_spot: false
+            })
+        );
+        let [peak] = rep.edge_peaks.as_slice() else {
+            panic!("fixture A's peak alone is listed: {:?}", rep.edge_peaks);
+        };
+        assert_eq!(peak.safety_factor.location, [5.0, -1.0, 0.5]);
     }
 
     #[test]

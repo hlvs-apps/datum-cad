@@ -76,7 +76,7 @@ fn reentrant_corner_peak_is_an_edge_peak_not_the_safety_factor() {
         s.edge_zones
             .iter()
             .find(|z| z.edge == SingularEdge::ReentrantCorner)
-            .copied()
+            .cloned()
             .expect("the sharp inner edge is detected")
     };
     let (zc, zr) = (corner(&a.coarse), corner(&a.refined));
