@@ -2,7 +2,9 @@
 //! of an existing folder gets which action, from the export's manifests (`// DATUM-DOC {json}`,
 //! `datum_param::targets::fusion::sync`) and what the folder holds (each document's datum
 //! attributes, read in Fusion). Pure and deterministic: the inputs in, the actions out, in the
-//! export's document order.
+//! export's document order. For a push into a folder TREE (`--tree`, FUSION.md §15)
+//! [`plan_tree`] adds where every document goes: the moves, the folders to make and the
+//! datum-made folders to remove.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +27,10 @@ pub struct Wanted {
     pub structure: String,
     /// The assembly's insert / joints / check script counts.
     pub counts: Option<[usize; 3]>,
+    /// Its folder below a tree root, as its rule gives it (FUSION.md §15).
+    pub folder: Option<String>,
+    /// Why the tree's rules give it none.
+    pub folder_error: Option<String>,
 }
 
 impl Wanted {
@@ -52,6 +58,53 @@ impl Wanted {
             fp: s("fp")?,
             structure: s("structure")?,
             counts,
+            folder: s("folder"),
+            folder_error: s("folder_error"),
+        })
+    }
+}
+
+/// The export-wide `// DATUM-TREE {json}` line of a documents export made with a `[tree]` in
+/// its project file (FUSION.md §15).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TreeHeader {
+    /// The export's scope: its root's identity (what tells its documents from those of another
+    /// export in the same tree).
+    pub scope: String,
+    /// Its subsystem folder name (for messages).
+    pub subsystem: String,
+    /// Where a retired document goes (`None`: it stays).
+    pub retired: Option<String>,
+    /// Single-document subfolders collapsed into their parent.
+    pub collapse: bool,
+    /// The names the registry retired for good, with the identity key of their part.
+    pub discarded: Vec<(String, String)>,
+}
+
+impl TreeHeader {
+    /// The header of a `// DATUM-TREE {json}` line, `None` for any other line.
+    pub fn parse(line: &str) -> Option<TreeHeader> {
+        let v: Value =
+            serde_json::from_str(line.strip_prefix(datum_param::targets::fusion::sync::TREE_MARK)?)
+                .ok()?;
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+        Some(TreeHeader {
+            scope: s("scope")?,
+            subsystem: s("subsystem").unwrap_or_default(),
+            retired: s("retired"),
+            collapse: v.get("collapse").and_then(Value::as_bool).unwrap_or(true),
+            discarded: v
+                .get("discarded")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|p| {
+                    Some((
+                        p.get(0)?.as_str()?.to_string(),
+                        p.get(1)?.as_str()?.to_string(),
+                    ))
+                })
+                .collect(),
         })
     }
 }
@@ -78,6 +131,15 @@ pub struct Found {
     pub parameters: Option<String>,
     /// A document it references has a newer version than the one it uses.
     pub outdated: bool,
+    /// Its folder below the tree root (`""`: the root, or the one folder of a flat push).
+    pub folder: String,
+    /// `datum` / `scope`: the export it belongs to in a tree.
+    pub scope: Option<String>,
+    /// `datum` / `folder`: the folder its rule gave when datum last saved it.
+    pub rule: Option<String>,
+    /// `datum` / `folders`: the ids of the folders datum made in the tree (an assembly's
+    /// ledger).
+    pub ledger: Vec<String>,
 }
 
 impl Found {
@@ -183,14 +245,30 @@ pub fn parts_hash(wanted: &[Wanted]) -> String {
 
 /// Plan the push of `wanted` (their final names set) into a folder holding `found`. `force`:
 /// a document edited by hand is rebuilt instead of refused.
+#[cfg(test)]
 pub fn plan(wanted: &[Wanted], found: &[Found], force: bool) -> Plan {
+    plan_scoped(wanted, found, force, None)
+}
+
+/// Whether `f` belongs to ANOTHER export of the same tree (its `datum` / `scope` differs from
+/// `scope`): never matched, never reported, its name taken.
+pub fn other_scope(f: &Found, scope: Option<&str>) -> bool {
+    matches!((scope, f.scope.as_deref()), (Some(a), Some(b)) if a != b)
+}
+
+/// [`plan`] in a folder TREE shared by several exports: the documents of another export
+/// (`other_scope`) are no candidates — only their names are taken.
+pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Option<&str>) -> Plan {
     let mut out = Plan::default();
-    let mut taken: Vec<bool> = vec![false; found.len()];
+    // Another export's documents count as taken from the start: never matched, never removed.
+    let mut taken: Vec<bool> = found.iter().map(|f| other_scope(f, scope)).collect();
     // By key first (every key once — a key on two documents is refused).
     let mut by_key: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, f) in found.iter().enumerate() {
         if let Some(k) = &f.key {
-            by_key.entry(k.as_str()).or_default().push(i);
+            if !taken[i] {
+                by_key.entry(k.as_str()).or_default().push(i);
+            }
         }
     }
     for (k, is) in &by_key {
@@ -261,9 +339,22 @@ pub fn plan(wanted: &[Wanted], found: &[Found], force: bool) -> Plan {
             if let Some(f) = found
                 .iter()
                 .enumerate()
-                .find(|(i, f)| !taken[*i] && f.name == w.name)
+                .find(|(i, f)| (!taken[*i] || other_scope(f, scope)) && f.name == w.name)
             {
-                if f.1.is_datum() {
+                if other_scope(f.1, scope) {
+                    out.refusals.push(format!(
+                        "`{}` is the name of a document of another datum export in the tree \
+                         (scope `{}`, in `{}`) — a named part belongs to one export: push it \
+                         with that one, or rename one of them",
+                        w.name,
+                        f.1.scope.as_deref().unwrap_or("?"),
+                        if f.1.folder.is_empty() {
+                            "/"
+                        } else {
+                            &f.1.folder
+                        }
+                    ));
+                } else if f.1.is_datum() {
                     out.refusals.push(format!(
                         "`{}` is the name of a datum document of another part ({}) — rename it in \
                          Fusion (or retire that part's name)",
@@ -357,6 +448,291 @@ pub fn plan(wanted: &[Wanted], found: &[Found], force: bool) -> Plan {
     out
 }
 
+// ---------------------------------------------------------------------------------------
+// The folder TREE (FUSION.md §15): where every document goes, which ones move, which
+// folders are made and which datum-made folders are removed — planned before anything moves.
+// ---------------------------------------------------------------------------------------
+
+/// A folder of the tree as the scan read it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TreeFolder {
+    pub id: String,
+    /// Its path below the tree root (`""`: the root).
+    pub path: String,
+}
+
+/// The tree as the scan read it, beside its design documents (`Found::folder`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TreeState {
+    /// Every folder (the root first, `path` `""`).
+    pub folders: Vec<TreeFolder>,
+    /// Every file that is no design (a drawing, an upload): its name and folder path — never
+    /// moved, it keeps its folder.
+    pub others: Vec<(String, String)>,
+    /// The ids of the folders datum made (the union of every datum document's ledger).
+    pub ledger: Vec<String>,
+}
+
+/// One planned move of an existing document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeMove {
+    /// Index into the found documents.
+    pub found: usize,
+    pub from: String,
+    pub to: String,
+    /// Why, in words.
+    pub why: String,
+}
+
+/// The tree part of a plan.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TreePlan {
+    /// Per wanted document: the folder it ends in (`""` when it has none — then `missing`).
+    pub target: Vec<String>,
+    /// Existing documents that change folder (theirs: a rename, a retire, a Rang change, a
+    /// subfolder grown to two or shrunk to one).
+    pub moves: Vec<TreeMove>,
+    /// The folders to make, parents first.
+    pub create: Vec<String>,
+    /// The folders datum made that end empty: removed, deepest first.
+    pub remove: Vec<TreeFolder>,
+    /// The documents of the tree whose name the registry retired (moved to, or already in,
+    /// the retired folder): no `note:` that they left the export.
+    pub retired: Vec<usize>,
+    /// `E0951`: documents the rules place nowhere.
+    pub missing: Vec<String>,
+    /// `E0953`: conflicts (an ambiguous folder, a name twice in a folder).
+    pub conflicts: Vec<String>,
+}
+
+/// The parent of a folder path (`""` for a top-level one).
+fn parent(p: &str) -> &str {
+    p.rsplit_once('/').map_or("", |(a, _)| a)
+}
+
+fn depth(p: &str) -> usize {
+    if p.is_empty() {
+        0
+    } else {
+        p.split('/').count()
+    }
+}
+
+/// Whether path `p` lies in folder `f` or below it.
+fn under(p: &str, f: &str) -> bool {
+    f.is_empty() || p == f || p.strip_prefix(f).is_some_and(|r| r.starts_with('/'))
+}
+
+/// Plan the tree: `plan` is [`plan_scoped`]'s plan of the same documents, `h` the export's
+/// tree header, `st` the tree. Every datum document the export does not hold, whose name the
+/// registry retired (`h.discarded`, by its identity key or its name), goes to the retired
+/// folder. Every other datum document that recorded its rule folder (`Found::rule`) — of this
+/// export or another — stays at that folder (it moves when the collapse decides so); a
+/// document datum did not make, and every file that is no design, never moves. With
+/// `h.collapse`, a subfolder below a top-level folder that would hold ONE document (counted
+/// over its whole subtree, every file counted) is not used: the document goes into the parent
+/// — deepest folders first. Folders are made only where a document goes; a folder datum made
+/// (`st.ledger`) that ends with nothing in it is removed.
+pub fn plan_tree(
+    wanted: &[Wanted],
+    found: &[Found],
+    plan: &Plan,
+    h: &TreeHeader,
+    st: &TreeState,
+) -> TreePlan {
+    let mut out = TreePlan {
+        target: vec![String::new(); wanted.len()],
+        ..TreePlan::default()
+    };
+    // The occupants: (movable, its path — rule folder, then the decided target —, the found
+    // document it is, the wanted document it is, its name, why it moves).
+    struct Occ {
+        movable: bool,
+        // the folder its rule gives (before the collapse)
+        rule: String,
+        path: String,
+        found: Option<usize>,
+        wanted: Option<usize>,
+        name: String,
+        why: &'static str,
+    }
+    let mut occ: Vec<Occ> = Vec::new();
+    let mut seen: Vec<bool> = vec![false; found.len()];
+    for st_ in &plan.steps {
+        let w = &wanted[st_.wanted];
+        if let Some(fi) = st_.found {
+            seen[fi] = true;
+        }
+        match (&w.folder, &w.folder_error) {
+            (Some(p), _) => occ.push(Occ {
+                movable: true,
+                path: p.clone(),
+                rule: p.clone(),
+                found: st_.found,
+                wanted: Some(st_.wanted),
+                name: w.name.clone(),
+                why: "its rule",
+            }),
+            (None, e) => out.missing.push(e.clone().unwrap_or_else(|| {
+                format!("`{}` has no folder (re-export with a [tree])", w.name)
+            })),
+        }
+    }
+    for (fi, f) in found.iter().enumerate() {
+        if seen[fi] {
+            continue;
+        }
+        let discarded = f.is_datum()
+            && h.discarded
+                .iter()
+                .any(|(n, k)| f.key.as_deref() == Some(k.as_str()) || f.name == *n);
+        let (movable, path, why) = match (&h.retired, discarded, &f.rule) {
+            (Some(r), true, _) => {
+                out.retired.push(fi);
+                (true, r.clone(), "its name is retired")
+            }
+            (_, _, Some(rule)) if f.is_datum() => (true, rule.clone(), "its rule"),
+            _ => (false, f.folder.clone(), ""),
+        };
+        occ.push(Occ {
+            movable,
+            rule: path.clone(),
+            path,
+            found: Some(fi),
+            wanted: None,
+            name: f.name.clone(),
+            why,
+        });
+    }
+    let fixed_others: Vec<&(String, String)> = st.others.iter().collect();
+    // The collapse: a subfolder (depth ≥ 2) that would hold one document → its parent.
+    if h.collapse {
+        let mut cands: Vec<String> = Vec::new();
+        for o in occ.iter().filter(|o| o.movable) {
+            let mut p = o.path.as_str();
+            while depth(p) >= 2 {
+                if !cands.iter().any(|c| c == p) {
+                    cands.push(p.to_string());
+                }
+                p = parent(p);
+            }
+        }
+        cands.sort_by(|a, b| depth(b).cmp(&depth(a)).then(a.cmp(b)));
+        for c in &cands {
+            let inside: Vec<usize> = occ
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| under(&o.path, c))
+                .map(|(i, _)| i)
+                .collect();
+            let files = fixed_others.iter().filter(|(_, p)| under(p, c)).count();
+            if inside.len() + files == 1 && files == 0 && occ[inside[0]].movable {
+                occ[inside[0]].path = parent(c).to_string();
+            }
+        }
+    }
+    // Ambiguous folders: two folders of one name in one parent, on a path a document needs.
+    let mut paths: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in &st.folders {
+        *paths.entry(f.path.as_str()).or_default() += 1;
+    }
+    for (p, n) in &paths {
+        if *n > 1
+            && occ
+                .iter()
+                .any(|o| o.movable && (under(&o.path, p) || o.path == *p))
+        {
+            out.conflicts.push(format!(
+                "the tree has {n} folders `{p}` — rename one (datum cannot tell where to put the \
+                 documents)"
+            ));
+        }
+    }
+    // A name twice in one folder (a design file, after the plan).
+    let mut by_place: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for o in &occ {
+        *by_place
+            .entry((o.path.as_str(), o.name.as_str()))
+            .or_default() += 1;
+    }
+    for ((p, n), k) in &by_place {
+        if *k > 1 {
+            out.conflicts.push(format!(
+                "{k} documents named `{n}` would lie in `{}` — rename or move one",
+                if p.is_empty() { "/" } else { p }
+            ));
+        }
+    }
+    // The targets and the moves.
+    for o in &occ {
+        if let Some(k) = o.wanted {
+            out.target[k] = o.path.clone();
+        }
+        if let Some(fi) = o.found {
+            if o.movable && found[fi].folder != o.path {
+                let from = found[fi].folder.as_str();
+                let renamed = o.wanted.is_some_and(|k| wanted[k].name != found[fi].name);
+                let why = if o.why != "its rule" {
+                    o.why.to_string()
+                } else if o.rule != o.path {
+                    format!("alone in `{}`: into its parent", o.rule)
+                } else if from != o.rule && under(&o.rule, from) {
+                    format!("`{}` holds more than one document now", o.rule)
+                } else if renamed {
+                    "renamed: its rule gives another folder".to_string()
+                } else {
+                    "its rule gives another folder".to_string()
+                };
+                out.moves.push(TreeMove {
+                    found: fi,
+                    from: found[fi].folder.clone(),
+                    to: o.path.clone(),
+                    why,
+                });
+            }
+        }
+    }
+    // Folders to make: every target and its parents that does not exist.
+    let exists = |p: &str| p.is_empty() || paths.contains_key(p);
+    let mut create: Vec<String> = Vec::new();
+    for o in occ.iter().filter(|o| o.movable) {
+        let mut p = o.path.as_str();
+        while !p.is_empty() {
+            if !exists(p) && !create.iter().any(|c| c == p) {
+                create.push(p.to_string());
+            }
+            p = parent(p);
+        }
+    }
+    create.sort_by(|a, b| depth(a).cmp(&depth(b)).then(a.cmp(b)));
+    out.create = create;
+    // Folders datum made that end empty: no document and no file in their subtree, every
+    // folder below them made by datum too.
+    let mut remove: Vec<TreeFolder> = st
+        .folders
+        .iter()
+        .filter(|f| {
+            !f.path.is_empty()
+                && st.ledger.contains(&f.id)
+                && !occ.iter().any(|o| under(&o.path, &f.path))
+                && !fixed_others.iter().any(|(_, p)| under(p, &f.path))
+                && st
+                    .folders
+                    .iter()
+                    .filter(|g| g.path != f.path && under(&g.path, &f.path))
+                    .all(|g| st.ledger.contains(&g.id))
+        })
+        .cloned()
+        .collect();
+    remove.sort_by(|a, b| {
+        depth(&b.path)
+            .cmp(&depth(&a.path))
+            .then(a.path.cmp(&b.path))
+    });
+    out.remove = remove;
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +747,8 @@ mod tests {
             fp: fp.into(),
             structure: st.into(),
             counts: None,
+            folder: None,
+            folder_error: None,
         }
     }
     fn params(fp: &str) -> Wanted {
@@ -383,6 +761,8 @@ mod tests {
             fp: fp.into(),
             structure: "s".into(),
             counts: None,
+            folder: None,
+            folder_error: None,
         }
     }
     fn asm(fp: &str, st: &str) -> Wanted {
@@ -395,6 +775,8 @@ mod tests {
             fp: fp.into(),
             structure: st.into(),
             counts: Some([1, 1, 1]),
+            folder: None,
+            folder_error: None,
         }
     }
     /// The folder as datum saved `w`.
@@ -415,6 +797,7 @@ mod tests {
                 export: Some("x".into()),
                 parameters: None,
                 outdated: false,
+                ..Found::default()
             })
             .collect()
     }
@@ -593,5 +976,321 @@ mod tests {
         assert_eq!(w.counts, Some([1, 2, 3]));
         assert_eq!(w.kind, "assembly");
         assert!(Wanted::parse("// datum export x 1").is_none());
+    }
+
+    // --- the folder tree (FUSION.md §15) ---
+
+    /// A wanted document with its rule folder.
+    fn at(mut w: Wanted, folder: &str) -> Wanted {
+        w.folder = Some(folder.to_string());
+        w
+    }
+
+    fn header() -> TreeHeader {
+        TreeHeader {
+            scope: "name:sys".into(),
+            subsystem: "V".into(),
+            retired: Some("Verworfen".into()),
+            collapse: true,
+            discarded: Vec::new(),
+        }
+    }
+
+    /// The tree with `docs` (each: a document of scope `S` as datum saved `w`, in `folder`) and
+    /// `folders` (path, id); `ledger` the ids datum made.
+    fn tree(folders: &[(&str, &str)], ledger: &[&str]) -> TreeState {
+        let mut fs = vec![TreeFolder {
+            id: "root".into(),
+            path: String::new(),
+        }];
+        fs.extend(folders.iter().map(|(p, id)| TreeFolder {
+            id: id.to_string(),
+            path: p.to_string(),
+        }));
+        TreeState {
+            folders: fs,
+            others: Vec::new(),
+            ledger: ledger.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// The documents as datum saved `w` into `folders` (the final folder of each), scope `name:sys`.
+    fn saved_in(w: &[Wanted], folders: &[&str]) -> Vec<Found> {
+        let mut f = saved(w);
+        for ((f, w), p) in f.iter_mut().zip(w).zip(folders) {
+            f.folder = p.to_string();
+            f.rule = w.folder.clone();
+            f.scope = Some("name:sys".into());
+        }
+        f
+    }
+
+    fn plan_both(w: &[Wanted], f: &[Found], st: &TreeState) -> (Plan, TreePlan) {
+        let h = header();
+        let p = plan_scoped(w, f, false, Some(&h.scope));
+        let t = plan_tree(w, f, &p, &h, st);
+        (p, t)
+    }
+
+    fn moves(t: &TreePlan, f: &[Found]) -> Vec<String> {
+        t.moves
+            .iter()
+            .map(|m| format!("{}: {} -> {}", f[m.found].name, m.from, m.to))
+            .collect()
+    }
+
+    /// The system: three Rang-3 parts, the Rang-1 assembly, no parameters document.
+    fn system() -> Vec<Wanted> {
+        vec![
+            at(part("name:a", "3-A", "fa", "sa"), "Komponenten/V"),
+            at(part("name:b", "3-B", "fb", "sb"), "Komponenten/V"),
+            at(part("name:c", "3-C", "fc", "sc"), "Komponenten/V"),
+            at(asm("fx", "sx"), "Subsysteme/V"),
+        ]
+    }
+
+    #[test]
+    fn a_first_push_makes_only_the_folders_a_document_goes_into() {
+        let w = system();
+        let (p, t) = plan_both(&w, &[], &tree(&[], &[]));
+        assert_eq!(actions(&p), ["new"; 4]);
+        // The assembly alone in `Subsysteme/V`: it goes into `Subsysteme` itself; `Systeme`,
+        // `Verworfen`, `Referenzsysteme` are never made — nothing goes there.
+        assert_eq!(
+            t.target,
+            [
+                "Komponenten/V",
+                "Komponenten/V",
+                "Komponenten/V",
+                "Subsysteme"
+            ]
+        );
+        assert_eq!(t.create, ["Komponenten", "Subsysteme", "Komponenten/V"]);
+        assert!(t.moves.is_empty() && t.remove.is_empty() && t.missing.is_empty());
+        // With a parameters document beside it, `Subsysteme/V` holds two: made.
+        let mut w2 = vec![at(params("p1"), "Subsysteme/V")];
+        w2.extend(system());
+        let (_, t) = plan_both(&w2, &[], &tree(&[], &[]));
+        assert_eq!(t.target[0], "Subsysteme/V");
+        assert_eq!(t.target[4], "Subsysteme/V");
+        // Fixed folders (collapse = false): every rule folder as it is.
+        let mut h = header();
+        h.collapse = false;
+        let p = plan_scoped(&w, &[], false, Some(&h.scope));
+        let t = plan_tree(&w, &[], &p, &h, &tree(&[], &[]));
+        assert_eq!(t.target[3], "Subsysteme/V");
+        assert_eq!(
+            t.create,
+            ["Komponenten", "Subsysteme", "Komponenten/V", "Subsysteme/V"]
+        );
+    }
+
+    #[test]
+    fn rename_rang_change_and_retire_move_documents_and_folders_follow() {
+        let w0 = system();
+        let st = tree(
+            &[
+                ("Komponenten", "k"),
+                ("Subsysteme", "s"),
+                ("Komponenten/V", "kv"),
+            ],
+            &["k", "s", "kv"],
+        );
+        let f = saved_in(
+            &w0,
+            &[
+                "Komponenten/V",
+                "Komponenten/V",
+                "Komponenten/V",
+                "Subsysteme",
+            ],
+        );
+        // Unchanged: nothing moves, nothing is made or removed.
+        let (_, t) = plan_both(&w0, &f, &st);
+        assert!(
+            t.moves.is_empty() && t.create.is_empty() && t.remove.is_empty(),
+            "{t:?}"
+        );
+        // `3-A` renamed (same Rang: stays), `3-B` → `2-B` (Rang 2: Subsysteme/V — beside the
+        // assembly, so `Subsysteme/V` grows to two: made, the assembly moved in), `3-C` gone
+        // from the design and its name retired → `Verworfen`.
+        let mut w = system();
+        w[0].name = "3-A2".into();
+        w[1] = at(part("name:b", "2-B", "fb2", "sb"), "Subsysteme/V");
+        w.remove(2);
+        let mut h = header();
+        h.discarded = vec![("3-C".into(), "name:c".into())];
+        let p = plan_scoped(&w, &f, false, Some(&h.scope));
+        assert_eq!(p.steps[0].rename.as_deref(), Some("3-A2"));
+        let t = plan_tree(&w, &f, &p, &h, &st);
+        // `Komponenten/V` keeps only `3-A2`: it shrinks to one — `3-A2` goes up into
+        // `Komponenten` and the folder datum made is removed.
+        assert_eq!(
+            moves(&t, &f),
+            [
+                "3-A: Komponenten/V -> Komponenten",
+                "3-B: Komponenten/V -> Subsysteme/V",
+                "rig: Subsysteme -> Subsysteme/V",
+                "3-C: Komponenten/V -> Verworfen",
+            ]
+        );
+        assert_eq!(t.moves[0].why, "alone in `Komponenten/V`: into its parent");
+        assert_eq!(
+            t.moves[2].why,
+            "`Subsysteme/V` holds more than one document now"
+        );
+        assert_eq!(t.moves[3].why, "its name is retired");
+        assert_eq!(t.retired, [2], "no note that `3-C` left the export");
+        assert_eq!(t.create, ["Verworfen", "Subsysteme/V"]);
+        assert_eq!(
+            t.remove,
+            [TreeFolder {
+                id: "kv".into(),
+                path: "Komponenten/V".into()
+            }]
+        );
+        // Deterministic: the same inputs, the same plan.
+        assert_eq!(t, plan_tree(&w, &f, &p, &h, &st));
+    }
+
+    #[test]
+    fn what_datum_did_not_make_stays_and_keeps_its_folder() {
+        let w0 = system();
+        let mut f = saved_in(
+            &w0,
+            &[
+                "Komponenten/V",
+                "Komponenten/V",
+                "Komponenten/V",
+                "Subsysteme",
+            ],
+        );
+        // Someone's document in `Komponenten/V` and a drawing in `Subsysteme/V2`.
+        f.push(Found {
+            id: "x".into(),
+            name: "Fremdteil".into(),
+            folder: "Komponenten/V".into(),
+            ..Found::default()
+        });
+        let mut st = tree(
+            &[
+                ("Komponenten", "k"),
+                ("Subsysteme", "s"),
+                ("Komponenten/V", "kv"),
+                ("Subsysteme/V2", "sv2"),
+                ("Leer", "leer"),
+            ],
+            &["k", "s", "kv", "sv2"],
+        );
+        st.others.push(("Zeichnung".into(), "Subsysteme/V2".into()));
+        // Two of three parts gone and retired: `3-A` and the foreign document still make two
+        // in `Komponenten/V` — no collapse; the foreign one never moves.
+        let mut w = system();
+        w.remove(1);
+        w.remove(1);
+        let mut h = header();
+        h.discarded = vec![
+            ("3-B".into(), "name:b".into()),
+            ("3-C".into(), "name:c".into()),
+        ];
+        let p = plan_scoped(&w, &f, false, Some(&h.scope));
+        let t = plan_tree(&w, &f, &p, &h, &st);
+        assert_eq!(
+            moves(&t, &f),
+            [
+                "3-B: Komponenten/V -> Verworfen",
+                "3-C: Komponenten/V -> Verworfen"
+            ]
+        );
+        assert!(
+            t.remove.is_empty(),
+            "a folder with a drawing, a folder datum did not make: kept ({:?})",
+            t.remove
+        );
+        // Without a retired folder, a retired document stays where it is.
+        h.retired = None;
+        let t = plan_tree(&w, &f, &p, &h, &st);
+        assert!(t.moves.is_empty(), "{:?}", moves(&t, &f));
+    }
+
+    #[test]
+    fn another_exports_documents_count_and_their_names_are_taken() {
+        // The tree holds the system (scope `name:sys`); the GROUP export (scope `name:grp`)
+        // adds its assembly to `Subsysteme/V` — beside the system's (alone in `Subsysteme`
+        // until now): `Subsysteme/V` grows to two, both go in.
+        let sys = system();
+        let f = saved_in(
+            &sys,
+            &[
+                "Komponenten/V",
+                "Komponenten/V",
+                "Komponenten/V",
+                "Subsysteme",
+            ],
+        );
+        let st = tree(
+            &[
+                ("Komponenten", "k"),
+                ("Subsysteme", "s"),
+                ("Komponenten/V", "kv"),
+            ],
+            &["k", "s", "kv"],
+        );
+        let mut grp_asm = at(asm("gx", "gs"), "Subsysteme/V");
+        grp_asm.name = "grp".into();
+        let grp = vec![
+            at(part("name:d", "3-D", "fd", "sd"), "Komponenten/V"),
+            grp_asm,
+        ];
+        let mut h = header();
+        h.scope = "name:grp".into();
+        let p = plan_scoped(&grp, &f, false, Some(&h.scope));
+        assert_eq!(
+            actions(&p),
+            ["new", "new"],
+            "the system's `assembly` is not the group's"
+        );
+        assert!(
+            p.removed.is_empty(),
+            "another export's documents are not reported"
+        );
+        let t = plan_tree(&grp, &f, &p, &h, &st);
+        assert_eq!(t.target, ["Komponenten/V", "Subsysteme/V"]);
+        assert_eq!(moves(&t, &f), ["rig: Subsysteme -> Subsysteme/V"]);
+        // A new part named like another export's document: refused.
+        let clash = vec![at(part("name:z", "3-A", "fz", "sz"), "Komponenten/V")];
+        let p = plan_scoped(&clash, &f, false, Some(&h.scope));
+        assert!(
+            p.refusals[0].contains("another datum export in the tree"),
+            "{:?}",
+            p.refusals
+        );
+    }
+
+    #[test]
+    fn no_folder_and_an_ambiguous_folder_are_reported() {
+        let mut w = system();
+        w[1].folder = None;
+        w[1].folder_error = Some("`3-B`: no [[tree.rule]] places `3-B`".into());
+        let st = tree(&[("Komponenten", "k1"), ("Komponenten", "k2")], &[]);
+        let (_, t) = plan_both(&w, &[], &st);
+        assert_eq!(t.missing, ["`3-B`: no [[tree.rule]] places `3-B`"]);
+        assert!(
+            t.conflicts[0].contains("2 folders `Komponenten`"),
+            "{:?}",
+            t.conflicts
+        );
+    }
+
+    #[test]
+    fn a_tree_line_parses() {
+        let h = TreeHeader::parse(
+            "// DATUM-TREE {\"scope\":\"name:a.datum:m:g\",\"subsystem\":\"V\",\"retired\":\"Verworfen\",\"collapse\":false,\"discarded\":[[\"3-C\",\"name:c\"]]}",
+        )
+        .unwrap();
+        assert_eq!(h.retired.as_deref(), Some("Verworfen"));
+        assert!(!h.collapse);
+        assert_eq!(h.discarded, [("3-C".to_string(), "name:c".to_string())]);
+        assert!(TreeHeader::parse("// DATUM-DOC {}").is_none());
     }
 }

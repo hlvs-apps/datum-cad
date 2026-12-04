@@ -1205,6 +1205,52 @@ datum did not make (`E0928`), and a part's Fusion document carries its naming si
 after a rename the next push renames that document (a new version), never makes another
 (docs/targets/FUSION.md §14).
 
+**The folder tree `[tree]`.** Where `datum fusion-push --tree <root>` puts every document of a
+documents export in a PDM folder tree (docs/targets/FUSION.md §15). No language feature: the layout
+is RULES in the project file, next to the convention, read when the export is made (each document's
+folder goes into its manifest). Errors are `E0950` with a caret into the file.
+
+```toml
+[tree]
+subsystem = "{beschreibung}"              # the SUBSYSTEM folder of an export, from its root's name:
+                                          # `{name}` (the default) or the convention's fields
+retired   = "Verworfen"                   # a document whose name the registry retired goes here
+reference = "Referenzsysteme"             # environment geometry (`reference(…)`, imports), if pushed
+helpers   = "Subsysteme/{subsystem}"      # datum's parameters document (default: beside the assembly)
+# unnamed = "Komponenten/{subsystem}"     # an unnamed part; without it the push refuses one (E0951)
+# collapse = false                        # fixed folders (default true: see below)
+
+[[tree.rule]]                             # first match wins
+when = { rang = "3" }                     # convention fields → a code or a list of codes
+path = "Komponenten/{subsystem}"          # below the tree root; `{subsystem}` and `{<field>}` filled in
+
+[[tree.rule]]
+when = { rang = ["1", "2"] }
+kind = "assembly"                         # optional: only an assembly ("part": only a single part)
+path = "Subsysteme/{subsystem}"
+
+[[tree.rule]]
+when = { rang = "0" }
+path = "Systeme"
+
+[tree.subsystems]                         # optional, per export root: its subsystem folder
+"1-BS-D-2000_Verschalung" = "Verschalung"
+```
+
+- A NAMED document (a part, the export's root assembly) gets the first rule whose `when` fields
+  hold (and whose `kind` fits); none: `W0950` at export, `E0951` at the push. An UNNAMED part goes to
+  `unnamed`, environment geometry to `reference`, the parameters document to `helpers`, a document
+  of the tree whose name the registry RETIRED (and that the export no longer has) to `retired`.
+- The SUBSYSTEM is per export: `[tree.subsystems]`'s entry for the root's name, else `subsystem`
+  filled from the root's name (`{beschreibung}` of `1-BS-D-2000_Verschalung` is `Verschalung`), else
+  the design's name.
+- Folder names: `/`-separated, no empty name, no blank at either end, none of `/ \ : * ? " < > |`.
+- `collapse` (default `true`): a folder is made only where a document goes, and a SUBFOLDER (below
+  a top-level folder) that would hold ONE document is not made — the document goes into its parent
+  (`Systeme/Verschalung` with one document → `Systeme`). The push moves documents when such a folder
+  grows to two or shrinks to one, and removes a folder it made that ends empty. `false`: every rule
+  folder as written (still made only when a document goes there).
+
 ---
 
 ## 8. Builders and accessors

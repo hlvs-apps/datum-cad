@@ -272,12 +272,24 @@ fn rename_retire_and_rebind_keep_every_name() {
     // A second rename of the same number (a chain) is fine.
     let (code, _, err) = run(
         &d,
-        &["names", "rename", ".", "3-BS-A-2002_Lid", "3-BS-A-2002_Lid2"],
+        &[
+            "names",
+            "rename",
+            ".",
+            "3-BS-A-2002_Lid",
+            "3-BS-A-2002_Lid2",
+        ],
     );
     assert_eq!(code, Some(0), "{err}");
     let (code, _, err) = run(
         &d,
-        &["names", "rename", ".", "3-BS-A-2002_Lid2", "3-BS-A-2002_Lid"],
+        &[
+            "names",
+            "rename",
+            ".",
+            "3-BS-A-2002_Lid2",
+            "3-BS-A-2002_Lid",
+        ],
     );
     assert_eq!(code, Some(2), "a retired name is never given again: {err}");
     let src = std::fs::read_to_string(d.join("main.datum")).unwrap();
@@ -395,4 +407,88 @@ fn a_named_mechanism_part_is_one_file_with_its_copy_count() {
         .collect();
     files.sort();
     assert_eq!(files, ["platte.step", "platte.stl"]);
+}
+
+/// The folder TREE (`[tree]` of datum.toml, docs/targets/FUSION.md §15): the documents export
+/// writes each document's folder into its manifest and the tree line into the main script; a
+/// document the rules place nowhere is `W0950` (the export is still written).
+#[test]
+fn the_documents_export_places_every_document_by_the_tree_rules() {
+    let d = project_with(&named_design());
+    let tree = "\n[tree]\nsubsystem = \"{beschreibung}\"\nretired = \"Verworfen\"\n\
+                helpers = \"Subsysteme/{subsystem}\"\n\
+                [[tree.rule]]\nwhen = { rang = \"3\" }\npath = \"Komponenten/{subsystem}\"\n\
+                [[tree.rule]]\nwhen = { rang = \"1\" }\npath = \"Subsysteme/{subsystem}\"\n";
+    std::fs::write(d.join("datum.toml"), format!("{PROJECT}{tree}")).unwrap();
+    let (code, out, err) = run(&d, &["names", "register", "main.datum"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let export = |out_dir: &str| {
+        run(
+            &d,
+            &[
+                "export",
+                "main.datum",
+                "--target",
+                "fusion",
+                "--documents",
+                "-o",
+                out_dir,
+            ],
+        )
+    };
+    let (code, out, err) = export("t1");
+    assert_eq!(code, Some(0), "{out}{err}");
+    // The unnamed parts (the disc, the board, the pad, the bought screws) have no folder.
+    assert!(err.contains("[W0950]"), "{err}");
+    assert!(err.contains("`disc`: an unnamed part"), "{err}");
+    let main = std::fs::read_to_string(d.join("t1/1-BS-D-2000_Kiste.fusion.ts")).unwrap();
+    assert!(
+        main.contains("\"folder\":\"Subsysteme/Kiste\""),
+        "the assembly by its Rang: {main}"
+    );
+    assert!(
+        main.contains(
+            "// DATUM-TREE {\"scope\":\"name:main.datum:glued_assembly:g\",\"subsystem\":\"Kiste\",\
+             \"retired\":\"Verworfen\",\"collapse\":true,\"discarded\":[]}"
+        ),
+        "{main}"
+    );
+    let part = std::fs::read_to_string(d.join("t1/1-BS-D-2000_Kiste.3-BS-A-2001_Schale.fusion.ts"))
+        .unwrap();
+    assert!(
+        part.contains("\"folder\":\"Komponenten/Kiste\""),
+        "{}",
+        part.lines().nth(1).unwrap_or("")
+    );
+    // A fallback for unnamed parts: every document placed, no warning.
+    std::fs::write(
+        d.join("datum.toml"),
+        format!(
+            "{PROJECT}{}",
+            tree.replace(
+                "[tree]\n",
+                "[tree]\nunnamed = \"Komponenten/{subsystem}/Kaufteile\"\n"
+            )
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = export("t2");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(!err.contains("W0950"), "{err}");
+    // A broken rule is E0950 with a caret into datum.toml.
+    std::fs::write(
+        d.join("datum.toml"),
+        format!("{PROJECT}\n[[tree.rule]]\nwhen = {{ stufe = \"3\" }}\npath = \"K\"\n"),
+    )
+    .unwrap();
+    let (code, _, err) = run(&d, &["check", "main.datum"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("[E0950]") && err.contains("no field `stufe`"),
+        "{err}"
+    );
+    assert!(
+        err.contains("datum.toml"),
+        "the caret in the project file: {err}"
+    );
 }

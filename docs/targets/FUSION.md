@@ -1183,3 +1183,127 @@ pose. Transient failures met on the way and absorbed: dropped polls (`io: Peer d
 waited again) in every run, one expired login (refreshed by `DATUM_FUSION_TOKEN_CMD` once the MCP
 client's token was renewed).
 
+
+## 15. A folder TREE: `fusion-push --tree` (built 2026-12-04)
+
+A team project is organised in FOLDERS (the robot team's: `Komponenten` — single parts, a
+subfolder per subsystem —, `Subsysteme` — assemblies Rang 1/2, a subfolder per subsystem —,
+`Systeme`, `Referenzsysteme`, `Verworfen`). `--tree <root>` places every document of a documents
+export into such a tree, by RULES in the project file (`[tree]`, LANGUAGE.md §7.5) — no language
+feature, and generic: the rules read the naming convention's fields, every path is a template.
+
+```sh
+datum export montage.datum --target fusion --documents --no-references … -o export/
+datum fusion-push export/<design>.fusion.ts --project "<project>" --tree "<root>" [--dry-run] [--force]
+```
+
+`<root>` is a folder of the project's root folder, made when missing (two of that name: `E0953`).
+`--tree` goes with neither `--folder`, `--into`, `--only` nor `--checks-only`.
+
+### 15.1 Where a document goes
+
+The EXPORT decides (it has the design, the convention and the registry) and writes each
+document's folder into its manifest (`// DATUM-DOC … "folder":"Komponenten/Verschalung"`), plus one
+export-wide line `// DATUM-TREE {"scope", "subsystem", "retired", "collapse", "discarded"}`:
+
+| document | folder |
+| --- | --- |
+| a named part, the named root assembly | the first `[[tree.rule]]` whose `when` fields (and `kind`) hold — e.g. Rang 3 → `Komponenten/{subsystem}`, Rang 1/2 → `Subsysteme/{subsystem}`, Rang 0 → `Systeme` |
+| an unnamed part | `unnamed`; none set: no folder (`W0950` at export, the push refuses: `E0951`) |
+| environment geometry (`reference(…)`, imports) | `reference` (`Referenzsysteme`) — only when pushed: `--no-references` leaves it out (the Verschalung's Fischertechnik motor and plug room) |
+| the PARAMETERS document | `helpers` (`Subsysteme/{subsystem}`), default beside the assembly |
+| the frozen-data LIBRARY document | nowhere: it is never saved (open only while the parts build, §13.2) |
+| a datum document of the tree the export no longer has, whose name the registry RETIRED (`discarded`: no active name of the same part) | `retired` (`Verworfen`) |
+
+`{subsystem}` is per export: `[tree.subsystems]`'s entry for the root's name, else the `subsystem`
+template on the root's name (`{beschreibung}`: `1-BS-D-2000_Verschalung` → `Verschalung`), else the
+design's name.
+
+### 15.2 Folders: made where a document goes, a single document not in a subfolder
+
+- A folder is made only when a document goes into it: `Systeme`, `Verworfen`, `Referenzsysteme`
+  appear only once something lands there.
+- `collapse = true` (the default; `false` = fixed folders): a SUBFOLDER below a top-level folder
+  that would hold ONE document is not used — the document goes into its parent (`Subsysteme/Probe`
+  with only the assembly → `Subsysteme`). Counted over the folder's whole subtree, after the plan,
+  with every file in it — another export's documents, someone else's, a drawing; deepest folders
+  first. So a push MOVES documents when a subfolder GROWS TO TWO (the folder made, the first
+  document moved in beside the new one) or SHRINKS TO ONE (the last document moved up into the
+  parent).
+- A folder datum MADE that ends empty — no file, no folder in it — is removed. Fusion folders have
+  no attributes, so datum keeps a LEDGER: the ids of the folders it made, as the attribute `datum` /
+  `folders` of the export's assembly document (recorded when the push saves it — a run that made a
+  folder saves the assembly for that alone); a folder in no ledger is never removed, nor one that is
+  not empty when the push gets there.
+
+### 15.3 Found by identity, moved — never copied, never deleted
+
+The push reads the WHOLE tree (every folder by path, every design opened invisibly, a few per
+call) and finds each document by its datum IDENTITY wherever it lies (§14.1) — the plan is §14's
+(`unchanged` / `update` / `rebuild` / `new`), plus a FOLDER per document:
+
+- a document whose folder changed — a rename into another Rang, a retired name, a subfolder grown to
+  two or shrunk to one, an edited rule — is MOVED (`DataFile.move`), never copied or made again;
+- a datum document of the tree that another export made (`datum` / `scope` = that export's root
+  identity, stamped by every tree push with `datum` / `folder` = its rule's folder) is never
+  matched, updated or reported — it counts for the collapse at its rule's folder and moves with it;
+  a new part named like one of them is refused (`E0929`: a named part belongs to one export);
+- a document datum did not make stays where it is, untouched; its name stays protected (`E0928`
+  when the export would make one of that name anywhere in the tree);
+- nothing is ever deleted (a removed, not retired, part is reported and stays).
+
+The plan is printed first (`--dry-run` stops there): each document's action and folder, every
+`move` with its reason, every `folder +` and `folder -`. Then: the moves, the §14 run (new documents
+saved into their folders, made on demand), the assembly (its insert and check scripts find the parts
+by name in every folder the export's documents lie in — the runner puts their ids in, space-separated,
+for `@datum-target-folder@`), the ledger, the empty datum-made folders removed. A run that stops is
+resumed by running the same command again: the plan is made afresh from what the tree holds.
+
+**Measured (cloud `Latest`, 2026-12-04, probe in our own project):** `DataFile.move(folder)` works
+headless: 0.35 s, `true`, the SAME file — its id and its version number unchanged (no new version)
+— and an assembly in another folder that inserts the moved part opens afresh with its reference
+resolved (`isOutOfDate` false, the body there); a file open in the session (the active assembly)
+moves too. `DataFolder.deleteMe()` removes an empty folder — and a NON-empty one with everything in
+it (measured when the probe tree was cleaned up: a folder holding a subfolder with a part went,
+part and all) — so datum checks a folder is empty right before it removes it, never relying on
+the plan alone. A `DataFolder` has no attributes (hence the ledger). A string value with `\"` in a
+script arrived as `\` (the ledger's first form, a JSON list, came back broken): the ledger is
+space-separated ids.
+
+### 15.4 Measured: the fixture tree (2026-12-04)
+
+A scratch tree `datum-tree-fixture` in our project (`datum Hochhaus-Verschalung`; deleted
+afterwards), the rules above with the team's convention (`{rang}-{gruppe}-{verfahren}-{person}
+{laufnummer}_{beschreibung}`, `subsystem = "{beschreibung}"`), two exports of one design: the
+SYSTEM `1-TB-D-1000_Probe` (a plate with three blocks glued on: `3-TB-A-1001_Platte`, `…1002_Stift`,
+`…1003_Deckel`, `…1004_Knopf`) and the GROUP `2-TB-A-1100_Gruppe` (`3-TB-A-1102_Sockel`,
+`3-TB-A-1101_Bolzen`), no free parameters (so no parameters document). Every part check and every
+assembly pose check passed (worst 0 mm).
+
+| step | what changed | plan / moves | the tree afterwards |
+| --- | --- | --- | --- |
+| 1 | system, first push | 5 `new`; folders `Komponenten`, `Subsysteme`, `Komponenten/Probe` — the assembly alone in `Subsysteme/Probe`: into `Subsysteme` | `Komponenten/Probe/` 4 parts; `Subsysteme/1-TB-D-1000_Probe`. No `Systeme`, `Verworfen`, `Referenzsysteme` |
+| 2 | group, first push (another export, the same tree) | 3 `new`; `Komponenten/Gruppe` made; its assembly alone → `Subsysteme`; the system's documents neither matched nor reported | + `Komponenten/Gruppe/` 2 parts, `Subsysteme/2-TB-A-1100_Gruppe` |
+| — | a team document `Fremdteil_Team` saved into `Subsysteme` by hand; the system again, `--dry-run` | all 5 `unchanged`, no move | — |
+| 3 | system: `Deckel` → `3-TB-A-1003_Abdeckung` (`datum names rename`), `Knopf` → `2-TB-A-1004_Knopf` (Rang 3 → 2), `Stift` out of the design and retired | `Abdeckung` renamed in place (same folder); MOVED `Knopf` `Komponenten/Probe` → `Subsysteme/Probe` (made: it GREW TO TWO) with the assembly `Subsysteme` → `Subsysteme/Probe`; MOVED `Stift` → `Verworfen` (made); 3 parts edited in place (v2), the assembly rebuilt (v2) | `Komponenten/Probe/` Platte, Abdeckung; `Subsysteme/Probe/` assembly, Knopf; `Subsysteme/` Gruppe, Fremdteil_Team (untouched); `Verworfen/` Stift v1 |
+| 4 | system: `Abdeckung` out of the design and retired | MOVED `Abdeckung` → `Verworfen`; `Komponenten/Probe` SHRANK TO ONE: `Platte` MOVED up into `Komponenten`; `Komponenten/Probe` (in the ledger, empty) REMOVED | `Komponenten/` Platte v3 + `Gruppe/`; `Subsysteme/Probe/` assembly v3 (its references: Platte in `Komponenten`, Knopf in `Probe`, both latest) + Knopf; `Verworfen/` Stift, Abdeckung |
+| 5 | the same export again, `--dry-run` | all 3 `unchanged`, no move, no note | — |
+
+A moved document kept its file (the same id, the version it had: `Stift v1` in `Verworfen`), and
+the assembly's references followed every move. The assembly's ledger after step 4: `Komponenten`,
+`Subsysteme`, `Subsysteme/Probe`, `Verworfen` (the removed folder dropped). Observed on the way
+(§14, not the tree): with a part REMOVED the assembly's `structure` is still equal (the removed
+occurrence's row is numbers only), so it is planned `update`; its pose check then fails and it is
+rebuilt — right, one step later than needed.
+
+### 15.5 Sub-assembly documents: not yet
+
+A documents export flattens every sub-assembly into its leaf occurrences (`part_documents`, one
+assembly document per export). A named sub-assembly (Rang 2, `2-BS-A-2001_Kopf`) as its OWN
+document inserted into the parent needs: an assembly document per named sub-assembly component
+(its own INSERT / JOINTS / CHECK scripts in its own frame, its manifest `kind: "assembly"` with its
+naming site as key), the parent inserting it as ONE occurrence, every joint between a part inside
+and one outside made in the parent through the nested occurrence (`createForAssemblyContext` two
+levels down), the pose check walking nested occurrences, and §14's planner handling several
+assemblies in order (children before parents; today it assumes one, the last document). The
+folder rules already place such a document (Rang 2 → `Subsysteme/{subsystem}`).

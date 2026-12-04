@@ -568,7 +568,14 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                     .collect()
             })
             .unwrap_or_default();
-        match documents_files(model, &stem, tag, &target, &moved, &sites) {
+        // The folder TREE (`[tree]` of datum.toml, FUSION.md §15): each document's folder.
+        let tree = tree_placement(model, &name, result.project.as_ref(), &sites);
+        if let Some(t) = &tree {
+            if !t.warnings.is_empty() {
+                eprint!("{}", render_all_mapped(&t.warnings, &source));
+            }
+        }
+        match documents_files(model, &stem, tag, &target, &moved, &sites, tree.as_ref()) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("[E0922] Error: the documents export could not be written: {e} — nothing was written");
@@ -747,6 +754,7 @@ fn documents_files(
     target: &datum_param::targets::fusion::FusionCallsTarget,
     checks: &[(String, Quantity, datum_param::model::ParamModel)],
     sites: &BTreeMap<String, String>,
+    tree: Option<&TreePlacement>,
 ) -> Result<Vec<(String, String)>, String> {
     use datum_param::target::{EmitOptions, Scope};
     use datum_param::targets::fusion::documents::{assembly_scripts, part_documents};
@@ -847,6 +855,8 @@ fn documents_files(
                 sync::structure_masking(&texts, &v, &sync::site_strings(model, Some(*id)))
             },
             counts: None,
+            folder: tree.and_then(|t| t.parts[k].clone().ok()),
+            folder_error: tree.and_then(|t| t.parts[k].clone().err()),
         });
         let main = format!("{part_stem}.ts");
         let has_data = files.iter().any(|f| f.path.contains(".data-"));
@@ -990,10 +1000,13 @@ fn documents_files(
                 &sync::site_strings(model, None),
             ),
             counts: Some(counts),
+            folder: tree.and_then(|t| t.assembly.clone().ok()),
+            folder_error: tree.and_then(|t| t.assembly.clone().err()),
         })
     };
     if let Some(last) = scripts.last_mut() {
-        *last = assembly_manifest + &index + last;
+        let tree_line = tree.map_or("", |t| t.line.as_str());
+        *last = assembly_manifest + tree_line + &index + last;
     }
     out.extend(names.into_iter().zip(scripts));
     for (k, mut sc) in motion.into_iter().enumerate() {
@@ -1014,6 +1027,8 @@ fn documents_files(
                 fp: sync::fingerprint(&[sc.as_str()], &[identity.as_str()], &[]),
                 structure: sync::structure(&[sc.as_str()], &[identity.as_str()]),
                 counts: None,
+                folder: tree.and_then(|t| t.parameters.clone().ok()),
+                folder_error: tree.and_then(|t| t.parameters.clone().err()),
             });
             *sc = format!("{manifest}{check_index}{sc}");
         }
@@ -1029,6 +1044,126 @@ fn documents_files(
     }
     out.extend(check_files);
     Ok(out)
+}
+
+/// Where each document of a documents export goes in a folder TREE (`[tree]` of the project
+/// file, docs/targets/FUSION.md §15): the folder path its rule gives (or why none), and the
+/// export-wide `// DATUM-TREE` header line `fusion-push --tree` reads.
+#[cfg(feature = "occt")]
+struct TreePlacement {
+    /// Per part document (`part_documents` order): its folder, or why it has none.
+    parts: Vec<Result<String, String>>,
+    parameters: Result<String, String>,
+    assembly: Result<String, String>,
+    /// The `// DATUM-TREE {json}` line (with its newline).
+    line: String,
+    /// `W0950`: a document the rules place nowhere (at the `[tree]` key of datum.toml).
+    warnings: Vec<datum_core::Diagnostic>,
+}
+
+/// The tree placement of `model`'s documents (`name`: the design's name — a named root's part
+/// name), `None` without a `[tree]` in the project file. `sites`: every named part's naming
+/// site.
+#[cfg(feature = "occt")]
+fn tree_placement(
+    model: &datum_param::model::ParamModel,
+    name: &str,
+    project: Option<&datum_core::naming::LoadedProject>,
+    sites: &BTreeMap<String, String>,
+) -> Option<TreePlacement> {
+    use datum_core::naming::{Kind, TreeDoc};
+    use datum_param::targets::fusion::sync::{json, TREE_MARK};
+    let project = project?;
+    let tree = project.spec.as_ref()?.tree.as_ref()?;
+    let conv = project.convention();
+    let root_named = sites.contains_key(name);
+    let subsystem = tree.subsystem_of(conv, root_named.then_some(name), name);
+    let parts: Vec<Result<String, String>> =
+        datum_param::targets::fusion::documents::part_documents(model)
+            .iter()
+            .map(|(c, n)| {
+                let named = sites.contains_key(n).then_some(n.as_str());
+                let doc = match (&model.components[c.0].role, named) {
+                    (datum_param::model::ComponentRole::Reference, name) => {
+                        TreeDoc::Reference { name }
+                    }
+                    (_, Some(name)) => TreeDoc::Named {
+                        name,
+                        kind: Kind::Part,
+                    },
+                    (_, None) => TreeDoc::Unnamed,
+                };
+                tree.place(conv, doc, &subsystem)
+                    .map_err(|e| format!("`{n}`: {e}"))
+            })
+            .collect();
+    let assembly = if root_named {
+        tree.place(
+            conv,
+            TreeDoc::Named {
+                name,
+                kind: Kind::Assembly,
+            },
+            &subsystem,
+        )
+    } else {
+        tree.place(conv, TreeDoc::Unnamed, &subsystem)
+    }
+    .map_err(|e| format!("the assembly `{name}`: {e}"));
+    // The helpers beside the assembly unless `helpers` says otherwise.
+    let parameters = match tree.place(conv, TreeDoc::Helper, &subsystem) {
+        Err(e) if e.is_empty() => assembly.clone(),
+        r => r.map_err(|e| format!("the parameters document: {e}")),
+    };
+    let mut warnings = Vec::new();
+    for e in parts
+        .iter()
+        .chain([&parameters, &assembly])
+        .filter_map(|r| r.as_ref().err())
+    {
+        warnings.push(
+            datum_core::Diagnostic::warning(
+                format!(
+                    "the folder rules place no document for {e} — `datum fusion-push --tree` \
+                     refuses this export (E0951)"
+                ),
+                tree.span,
+            )
+            .with_code("W0950"),
+        );
+    }
+    // The names the registry RETIRED for good (no active name of the same part): a datum
+    // document of the tree that carries one goes to the retired folder.
+    let entries = project.registry.as_deref().unwrap_or(&[]);
+    let discarded: Vec<String> = entries
+        .iter()
+        .filter(|e| !e.active && !entries.iter().any(|a| a.active && a.part == e.part))
+        .map(|e| format!("[{},{}]", json(&e.name), json(&format!("name:{}", e.part))))
+        .collect();
+    // The export's SCOPE in the tree: its root's identity — what tells its assembly,
+    // parameters and unnamed documents from those of another export in the same tree.
+    let scope = match sites.get(name) {
+        Some(site) => format!("name:{site}"),
+        None => format!("design:{name}"),
+    };
+    let retired = tree
+        .retired_path(conv, &subsystem)
+        .map_or("null".to_string(), |p| json(&p));
+    let line = format!(
+        "{TREE_MARK}{{\"scope\":{},\"subsystem\":{},\"retired\":{retired},\"collapse\":{},\
+         \"discarded\":[{}]}}\n",
+        json(&scope),
+        json(&subsystem),
+        tree.collapse,
+        discarded.join(",")
+    );
+    Some(TreePlacement {
+        parts,
+        parameters,
+        assembly,
+        line,
+        warnings,
+    })
 }
 
 /// Each part document's datum IDENTITY and its LEGACY name (`parts` order): a named part's

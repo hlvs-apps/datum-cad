@@ -334,6 +334,8 @@ pub struct ProjectSpec {
     pub convention: Option<Convention>,
     /// `[naming] registry`, relative to the project file's directory.
     pub registry: Option<String>,
+    /// `[tree]`: where a PDM push (`datum fusion-push --tree`) places each document.
+    pub tree: Option<TreeSpec>,
 }
 
 /// Parse a project file's text placed at `base` in the combined source. Errors are
@@ -348,7 +350,11 @@ pub fn parse_project(text: &str, base: usize) -> (Option<ProjectSpec>, Vec<Diagn
         what: "project file",
         diags: Vec::new(),
     };
-    r.only(&root, &["project", "naming", "field"], "the project file");
+    r.only(
+        &root,
+        &["project", "naming", "field", "tree"],
+        "the project file",
+    );
     let mut spec = ProjectSpec::default();
     if let Some((_, _, v, vs)) = get(&root, "project") {
         match v {
@@ -423,6 +429,25 @@ pub fn parse_project(text: &str, base: usize) -> (Option<ProjectSpec>, Vec<Diagn
             "fields are defined but there is no [naming] pattern that uses them",
             *ks,
         );
+    }
+    if let Some((_, ks, v, vs)) = get(&root, "tree") {
+        let mut tr = Reader {
+            code: "E0950",
+            what: "project file [tree]",
+            diags: Vec::new(),
+        };
+        // A [naming] that failed to parse: its field ids are not checked here (its own
+        // errors reject the compile).
+        let naming_broken = get(&root, "naming").is_some() && spec.convention.is_none();
+        spec.tree = parse_tree(
+            &mut tr,
+            v,
+            *vs,
+            *ks,
+            spec.convention.as_ref(),
+            naming_broken,
+        );
+        r.diags.extend(tr.diags);
     }
     if r.diags.is_empty() {
         (Some(spec), r.diags)
@@ -994,6 +1019,548 @@ impl Convention {
         };
         let v = name.get(m.fields[i].clone())?;
         cs.iter().find(|c| c.code == v)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The folder TREE of a PDM push (`[tree]`, docs/targets/FUSION.md §15)
+// ---------------------------------------------------------------------------------------
+
+/// One folder rule (`[[tree.rule]]`): the first rule whose conditions all hold places a named
+/// document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeRule {
+    /// `when = { <field> = "code" | ["code", …] }`: the convention field (index into
+    /// [`Convention::fields`]) and the values it may hold.
+    pub when: Vec<(usize, Vec<String>)>,
+    /// `kind = "part" | "assembly"`: what the document is.
+    pub kind: Option<Kind>,
+    /// The folder path below the tree root (`Komponenten/{subsystem}`): `/`-separated folder
+    /// names, `{subsystem}` and `{<field>}` filled in.
+    pub path: String,
+}
+
+/// `[tree]` of the project file: where `datum fusion-push --tree` places every document of an
+/// export. Generic: the rules read the naming convention's fields; every path is a template.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeSpec {
+    /// The rules for named documents, in source order (first match wins).
+    pub rules: Vec<TreeRule>,
+    /// The SUBSYSTEM folder name of an export, from its root's name (`{name}` the whole name,
+    /// `{<field>}` a field of it); default `{name}`.
+    pub subsystem: String,
+    /// `[tree.subsystems]`: a root name → its subsystem folder (overrides `subsystem`).
+    pub subsystems: Vec<(String, String)>,
+    /// Where a document whose name the registry RETIRED goes (`Verworfen`).
+    pub retired: Option<String>,
+    /// Where environment geometry (`reference(…)`, imports) goes when it is pushed.
+    pub reference: Option<String>,
+    /// Where datum's helper documents (the parameters document) go; default: the folder of
+    /// the export's assembly.
+    pub helpers: Option<String>,
+    /// Where an unnamed part goes; `None`: an unnamed part has no place (`fusion-push --tree`
+    /// refuses the export, `E0951`).
+    pub unnamed: Option<String>,
+    /// `collapse = true` (the default): a subfolder below a top-level folder that would hold ONE
+    /// document is not made — the document goes into the parent. `false`: fixed folders.
+    pub collapse: bool,
+    /// The `[tree]` key (where placement warnings point).
+    pub span: Span,
+}
+
+/// What a document of an export is, for its placement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TreeDoc<'a> {
+    /// A named part or assembly.
+    Named { name: &'a str, kind: Kind },
+    /// An unnamed part (or an unnamed root assembly).
+    Unnamed,
+    /// Environment geometry (`reference(…)`, an import), named or not.
+    Reference { name: Option<&'a str> },
+    /// datum's own helper document (the parameters document).
+    Helper,
+}
+
+/// The characters a folder name may not hold (Fusion / Windows path characters).
+const BAD_FOLDER_CHARS: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+
+/// Check a path template: `/`-separated non-empty folder names (no leading / trailing blanks,
+/// none of [`BAD_FOLDER_CHARS`]); placeholders `{x}` with `x` accepted by `allowed`.
+fn check_template(
+    r: &mut Reader,
+    what: &str,
+    t: &str,
+    span: Span,
+    allowed: &dyn Fn(&str) -> bool,
+    allowed_words: &str,
+) -> bool {
+    let before = r.diags.len();
+    if t.is_empty() {
+        r.err(format!("{what} must not be empty"), span);
+        return false;
+    }
+    for seg in t.split('/') {
+        if seg.is_empty() {
+            r.err(
+                format!("{what} `{t}`: an empty folder name (a leading, trailing or double `/`)"),
+                span,
+            );
+            continue;
+        }
+        if seg.trim() != seg {
+            r.err(
+                format!("{what} `{t}`: the folder name `{seg}` starts or ends with a blank"),
+                span,
+            );
+        }
+        let mut rest = seg;
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix('{') {
+                let Some(end) = after.find('}') else {
+                    r.err(format!("{what} `{t}`: a `{{` without its `}}`"), span);
+                    break;
+                };
+                let id = &after[..end];
+                if !allowed(id) {
+                    r.err(
+                        format!("{what} `{t}`: unknown placeholder `{{{id}}}` ({allowed_words})"),
+                        span,
+                    );
+                }
+                rest = &after[end + 1..];
+            } else {
+                let end = rest.find('{').unwrap_or(rest.len());
+                let lit = &rest[..end];
+                if let Some(c) = lit
+                    .chars()
+                    .find(|c| BAD_FOLDER_CHARS.contains(c) || c.is_control() || *c == '}')
+                {
+                    r.err(
+                        format!("{what} `{t}`: `{c}` cannot be in a folder name"),
+                        span,
+                    );
+                }
+                rest = &rest[end..];
+            }
+        }
+    }
+    r.diags.len() == before
+}
+
+fn parse_tree(
+    r: &mut Reader,
+    v: &Tv,
+    vs: Span,
+    ks: Span,
+    conv: Option<&Convention>,
+    naming_broken: bool,
+) -> Option<TreeSpec> {
+    let Tv::Table(t) = v else {
+        r.err(format!("[tree] must be a table, found {}", v.kind()), vs);
+        return None;
+    };
+    let before = r.diags.len();
+    r.only(
+        t,
+        &[
+            "rule",
+            "subsystem",
+            "subsystems",
+            "retired",
+            "reference",
+            "helpers",
+            "unnamed",
+            "collapse",
+        ],
+        "[tree]",
+    );
+    let field_of = |id: &str| conv.and_then(|c| c.fields.iter().position(|f| f.id == id));
+    // A field placeholder is known when the convention has it (a broken convention is not
+    // judged here: its own errors reject the compile).
+    let is_field = |id: &str| naming_broken || field_of(id).is_some();
+    let fields_word = match conv {
+        Some(c) => {
+            let ids: Vec<String> = c.fields.iter().map(|f| format!("`{{{}}}`", f.id)).collect();
+            ids.join(", ")
+        }
+        None => "no [naming] convention, so no field".to_string(),
+    };
+    let only_subsystem = |id: &str| id == "subsystem";
+    let mut spec = TreeSpec {
+        rules: Vec::new(),
+        subsystem: "{name}".into(),
+        subsystems: Vec::new(),
+        retired: None,
+        reference: None,
+        helpers: None,
+        unnamed: None,
+        collapse: true,
+        span: ks,
+    };
+    for (key, slot) in [
+        ("retired", &mut spec.retired),
+        ("reference", &mut spec.reference),
+        ("helpers", &mut spec.helpers),
+        ("unnamed", &mut spec.unnamed),
+    ] {
+        if let Some((_, _, v, vs)) = get(t, key) {
+            if let Some(s) = r.str_of(v, *vs, &format!("[tree] {key}")) {
+                if check_template(
+                    r,
+                    &format!("[tree] {key}"),
+                    &s,
+                    *vs,
+                    &only_subsystem,
+                    "only `{subsystem}`",
+                ) {
+                    *slot = Some(s);
+                }
+            }
+        }
+    }
+    if let Some((_, _, v, vs)) = get(t, "collapse") {
+        match v {
+            Tv::Bool(b) => spec.collapse = *b,
+            other => r.err(
+                format!(
+                    "[tree] collapse must be true or false, found {}",
+                    describe(other)
+                ),
+                *vs,
+            ),
+        }
+    }
+    if let Some((_, _, v, vs)) = get(t, "subsystem") {
+        if let Some(s) = r.str_of(v, *vs, "[tree] subsystem") {
+            let ok = |id: &str| id == "name" || is_field(id);
+            if s.contains('/') {
+                r.err(
+                    format!("[tree] subsystem `{s}` is ONE folder name (no `/`)"),
+                    *vs,
+                );
+            } else if check_template(
+                r,
+                "[tree] subsystem",
+                &s,
+                *vs,
+                &ok,
+                &format!("`{{name}}` or a field: {fields_word}"),
+            ) {
+                spec.subsystem = s;
+            }
+        }
+    }
+    if let Some((_, _, v, vs)) = get(t, "subsystems") {
+        match v {
+            Tv::Table(st) => {
+                for (k, kks, x, xs) in st {
+                    if check_plain(k).is_err() {
+                        r.err(
+                            format!(
+                                "[tree.subsystems]: `{k}` is no part name (the key is the name of \
+                                 an export's root assembly)"
+                            ),
+                            *kks,
+                        );
+                        continue;
+                    }
+                    let Some(s) = r.str_of(x, *xs, &format!("[tree.subsystems] `{k}`")) else {
+                        continue;
+                    };
+                    if s.contains('/') {
+                        r.err(
+                            format!("[tree.subsystems] `{k}` = `{s}` is ONE folder name (no `/`)"),
+                            *xs,
+                        );
+                    } else if check_template(
+                        r,
+                        &format!("[tree.subsystems] `{k}`"),
+                        &s,
+                        *xs,
+                        &|_: &str| false,
+                        "no placeholders here",
+                    ) {
+                        spec.subsystems.push((k.clone(), s));
+                    }
+                }
+            }
+            other => r.err(
+                format!(
+                    "[tree.subsystems] must be a table of `\"<root name>\" = \"<folder>\"`, \
+                     found {}",
+                    other.kind()
+                ),
+                *vs,
+            ),
+        }
+    }
+    match get(t, "rule") {
+        None => r.err(
+            "[tree] needs at least one rule (`[[tree.rule]]` with a `path`)",
+            ks,
+        ),
+        Some((_, _, Tv::Arr(xs), _)) => {
+            for (x, xs_span) in xs {
+                let Tv::Table(rt) = x else {
+                    r.err(
+                        format!("[[tree.rule]] must be a table, found {}", x.kind()),
+                        *xs_span,
+                    );
+                    continue;
+                };
+                r.only(rt, &["when", "kind", "path"], "[[tree.rule]]");
+                let mut rule = TreeRule {
+                    when: Vec::new(),
+                    kind: None,
+                    path: String::new(),
+                };
+                match get(rt, "path") {
+                    None => r.err("[[tree.rule]] needs a `path`", *xs_span),
+                    Some((_, _, v, vs)) => {
+                        if let Some(s) = r.str_of(v, *vs, "[[tree.rule]] path") {
+                            let ok = |id: &str| id == "subsystem" || is_field(id);
+                            if check_template(
+                                r,
+                                "[[tree.rule]] path",
+                                &s,
+                                *vs,
+                                &ok,
+                                &format!("`{{subsystem}}` or a field: {fields_word}"),
+                            ) {
+                                rule.path = s;
+                            }
+                        }
+                    }
+                }
+                if let Some((_, _, v, vs)) = get(rt, "kind") {
+                    match r.str_of(v, *vs, "[[tree.rule]] kind").as_deref() {
+                        Some("part") => rule.kind = Some(Kind::Part),
+                        Some("assembly") => rule.kind = Some(Kind::Assembly),
+                        Some(other) => r.err(
+                            format!(
+                                "[[tree.rule]] kind must be \"part\" or \"assembly\", found \
+                                 \"{other}\""
+                            ),
+                            *vs,
+                        ),
+                        None => {}
+                    }
+                }
+                if let Some((_, _, v, vs)) = get(rt, "when") {
+                    match v {
+                        Tv::Table(wt) => {
+                            for (fid, fks, fv, fvs) in wt {
+                                let Some(i) = field_of(fid) else {
+                                    if !naming_broken {
+                                        r.err(
+                                            format!(
+                                                "[[tree.rule]] when: no field `{fid}` \
+                                                 ({fields_word})"
+                                            ),
+                                            *fks,
+                                        );
+                                    }
+                                    continue;
+                                };
+                                let vals: Vec<String> = match fv {
+                                    Tv::Str(s) => vec![s.clone()],
+                                    Tv::Arr(a) if !a.is_empty() => a
+                                        .iter()
+                                        .filter_map(|(x, s)| {
+                                            r.str_of(x, *s, "a value in [[tree.rule]] when")
+                                        })
+                                        .collect(),
+                                    other => {
+                                        r.err(
+                                            format!(
+                                                "[[tree.rule]] when: `{fid}` must be a value or \
+                                                 a non-empty list of values, found {}",
+                                                other.kind()
+                                            ),
+                                            *fvs,
+                                        );
+                                        continue;
+                                    }
+                                };
+                                if let Some(Rule::Choice(cs)) = conv.map(|c| &c.fields[i].rule) {
+                                    for val in &vals {
+                                        if !cs.iter().any(|c| &c.code == val) {
+                                            let codes: Vec<String> = cs
+                                                .iter()
+                                                .map(|c| format!("`{}`", c.code))
+                                                .collect();
+                                            r.err(
+                                                format!(
+                                                    "[[tree.rule]] when: `{val}` is no code of \
+                                                     the field `{fid}` ({})",
+                                                    codes.join(", ")
+                                                ),
+                                                *fvs,
+                                            );
+                                        }
+                                    }
+                                }
+                                rule.when.push((i, vals));
+                            }
+                        }
+                        other => r.err(
+                            format!(
+                                "[[tree.rule]] when must be a table `{{ <field> = \"code\" }}`, \
+                                 found {}",
+                                other.kind()
+                            ),
+                            *vs,
+                        ),
+                    }
+                }
+                spec.rules.push(rule);
+            }
+        }
+        Some((_, _, v, vs)) => r.err(
+            format!(
+                "[tree] rule must be an array of tables (`[[tree.rule]]`), found {}",
+                v.kind()
+            ),
+            *vs,
+        ),
+    }
+    (r.diags.len() == before).then_some(spec)
+}
+
+impl TreeSpec {
+    /// Fill `template`: `{subsystem}`, `{name}` and the convention's fields of `name`.
+    fn fill(
+        &self,
+        template: &str,
+        conv: Option<&Convention>,
+        name: Option<&str>,
+        subsystem: &str,
+    ) -> Result<String, String> {
+        let matched = match (conv, name) {
+            (Some(c), Some(n)) => c.matches(n).ok(),
+            _ => None,
+        };
+        let mut out = String::new();
+        let mut rest = template;
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix('{') {
+                let end = after.find('}').unwrap_or(after.len());
+                let id = &after[..end];
+                let val = match id {
+                    "subsystem" => subsystem.to_string(),
+                    "name" => name.unwrap_or("").to_string(),
+                    _ => {
+                        let (Some(c), Some(m), Some(n)) = (conv, &matched, name) else {
+                            return Err(format!(
+                                "`{template}` needs the field `{id}` of a name that follows the \
+                                 convention"
+                            ));
+                        };
+                        let i = c
+                            .fields
+                            .iter()
+                            .position(|f| f.id == id)
+                            .ok_or_else(|| format!("no field `{id}`"))?;
+                        n.get(m.fields[i].clone()).unwrap_or("").to_string()
+                    }
+                };
+                if val.is_empty() {
+                    return Err(format!("`{template}`: `{{{id}}}` is empty"));
+                }
+                out.push_str(&val);
+                rest = after.get(end + 1..).unwrap_or("");
+            } else {
+                let end = rest.find('{').unwrap_or(rest.len());
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+            }
+        }
+        Ok(out)
+    }
+
+    /// The SUBSYSTEM folder of an export whose root (top assembly) is named `root` (`None`:
+    /// unnamed): `[tree.subsystems]`'s entry for it, else the `subsystem` template filled from
+    /// its name; `fallback` (the design's name) when neither gives one.
+    pub fn subsystem_of(
+        &self,
+        conv: Option<&Convention>,
+        root: Option<&str>,
+        fallback: &str,
+    ) -> String {
+        if let Some(r) = root {
+            if let Some((_, s)) = self.subsystems.iter().find(|(k, _)| k == r) {
+                return s.clone();
+            }
+            if let Ok(s) = self.fill(&self.subsystem, conv, Some(r), "") {
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+        fallback.to_string()
+    }
+
+    /// The folder path (below the tree root) of a document; `Err` why it has none. A helper
+    /// document without a `helpers` folder is `Err("")`: the caller puts it beside the
+    /// assembly.
+    pub fn place(
+        &self,
+        conv: Option<&Convention>,
+        doc: TreeDoc<'_>,
+        subsystem: &str,
+    ) -> Result<String, String> {
+        let named = |name: &str, kind: Kind| -> Result<String, String> {
+            let m = conv.and_then(|c| c.matches(name).ok());
+            for rule in &self.rules {
+                if rule.kind.is_some_and(|k| k != kind) {
+                    continue;
+                }
+                let holds = rule.when.iter().all(|(i, vals)| match &m {
+                    Some(m) => name
+                        .get(m.fields[*i].clone())
+                        .is_some_and(|v| vals.iter().any(|x| x == v)),
+                    None => false,
+                });
+                if holds {
+                    return self.fill(&rule.path, conv, Some(name), subsystem);
+                }
+            }
+            Err(format!("no [[tree.rule]] places `{name}`"))
+        };
+        match doc {
+            TreeDoc::Reference { name } => match (&self.reference, name) {
+                (Some(p), _) => self.fill(p, conv, name, subsystem),
+                (None, Some(n)) => named(n, Kind::Part),
+                (None, None) => match &self.unnamed {
+                    Some(p) => self.fill(p, conv, None, subsystem),
+                    None => Err(
+                        "unnamed environment geometry: [tree] has no `reference` (or \
+                                 `unnamed`) folder — or leave it out (`--no-references`)"
+                            .into(),
+                    ),
+                },
+            },
+            TreeDoc::Named { name, kind } => named(name, kind),
+            TreeDoc::Unnamed => match &self.unnamed {
+                Some(p) => self.fill(p, conv, None, subsystem),
+                None => Err(
+                    "an unnamed part: [tree] has no `unnamed` folder (name the part, \
+                             or set `unnamed = \"…\"`)"
+                        .into(),
+                ),
+            },
+            TreeDoc::Helper => match &self.helpers {
+                Some(p) => self.fill(p, conv, None, subsystem),
+                None => Err(String::new()),
+            },
+        }
+    }
+
+    /// The RETIRED folder, filled (`None`: none set — a retired document stays where it is).
+    pub fn retired_path(&self, conv: Option<&Convention>, subsystem: &str) -> Option<String> {
+        self.retired
+            .as_ref()
+            .and_then(|p| self.fill(p, conv, None, subsystem).ok())
     }
 }
 
@@ -2254,5 +2821,150 @@ text = true
             0,
         );
         assert!(d[0].message.contains("listed twice"), "{d:?}");
+    }
+
+    const TREE: &str = r#"
+[tree]
+subsystem = "{beschreibung}"
+retired = "Verworfen"
+reference = "Referenzsysteme"
+helpers = "Subsysteme/{subsystem}"
+
+[[tree.rule]]
+when = { rang = "3" }
+path = "Komponenten/{subsystem}"
+
+[[tree.rule]]
+when = { rang = ["1"] }
+path = "Subsysteme/{subsystem}"
+
+[[tree.rule]]
+when = { rang = "0" }
+path = "Systeme"
+
+[tree.subsystems]
+"1-BS-D-2000_Hochhaus_Verschalung" = "Verschalung"
+"#;
+
+    fn tree_project(extra: &str) -> ProjectSpec {
+        let text = format!("{PROJECT}{extra}");
+        let (spec, d) = parse_project(&text, 0);
+        assert!(d.is_empty(), "{d:?}");
+        spec.unwrap()
+    }
+
+    #[test]
+    fn the_tree_rules_place_each_document_by_its_name() {
+        let spec = tree_project(TREE);
+        let (t, c) = (spec.tree.as_ref().unwrap(), spec.convention.as_ref());
+        assert!(
+            t.collapse,
+            "collapsing single-document subfolders is the default"
+        );
+        // The subsystem: the override for that root, else the template on its name.
+        assert_eq!(
+            t.subsystem_of(c, Some("1-BS-D-2000_Hochhaus_Verschalung"), "x"),
+            "Verschalung"
+        );
+        assert_eq!(
+            t.subsystem_of(c, Some("1-BS-D-2100_Sortierer"), "x"),
+            "Sortierer"
+        );
+        assert_eq!(t.subsystem_of(c, None, "design"), "design");
+        let s = "Verschalung";
+        let place = |d: TreeDoc| t.place(c, d, s);
+        let named = |n: &'static str, k: Kind| TreeDoc::Named { name: n, kind: k };
+        assert_eq!(
+            place(named("3-BS-A-2029_Kopf_A", Kind::Part)).unwrap(),
+            "Komponenten/Verschalung"
+        );
+        assert_eq!(
+            place(named("1-BS-D-2000_Verschalung", Kind::Assembly)).unwrap(),
+            "Subsysteme/Verschalung"
+        );
+        assert_eq!(
+            place(named("0-BS-D-2999_Roboter", Kind::Assembly)).unwrap(),
+            "Systeme"
+        );
+        assert_eq!(place(TreeDoc::Helper).unwrap(), "Subsysteme/Verschalung");
+        assert_eq!(
+            place(TreeDoc::Reference { name: None }).unwrap(),
+            "Referenzsysteme"
+        );
+        assert!(place(TreeDoc::Unnamed).unwrap_err().contains("unnamed"));
+        assert_eq!(t.retired_path(c, s).as_deref(), Some("Verworfen"));
+        // A fallback for unnamed parts, a field placeholder, fixed folders.
+        let spec = tree_project(
+            "[tree]\nunnamed = \"Komponenten/{subsystem}/Unbenannt\"\ncollapse = false\n\
+             [[tree.rule]]\nkind = \"part\"\npath = \"Teile/{gruppe}\"\n",
+        );
+        let t = spec.tree.as_ref().unwrap();
+        assert!(!t.collapse);
+        assert_eq!(
+            t.place(spec.convention.as_ref(), TreeDoc::Unnamed, "S")
+                .unwrap(),
+            "Komponenten/S/Unbenannt"
+        );
+        assert_eq!(
+            t.place(
+                spec.convention.as_ref(),
+                named("3-SK-A-2001_Kopf", Kind::Part),
+                "S"
+            )
+            .unwrap(),
+            "Teile/SK"
+        );
+        let e = t
+            .place(
+                spec.convention.as_ref(),
+                named("1-SK-D-2000_Gruppe", Kind::Assembly),
+                "S",
+            )
+            .unwrap_err();
+        assert!(e.contains("no [[tree.rule]] places"), "{e}");
+    }
+
+    #[test]
+    fn tree_schema_errors_are_located_in_the_project_file() {
+        let bad = |extra: &str| -> Vec<(String, String)> {
+            let text = format!("{PROJECT}{extra}");
+            let (s, d) = parse_project(&text, 0);
+            assert!(s.is_none(), "{extra}");
+            d.iter()
+                .map(|d| {
+                    (
+                        d.code.clone().unwrap_or_default(),
+                        format!("{} @ {:?}", d.message, &text[d.span.start..d.span.end]),
+                    )
+                })
+                .collect()
+        };
+        let e = bad("[tree]\nretired = \"Verworfen\"\n");
+        assert_eq!(e[0].0, "E0950");
+        assert!(e[0].1.contains("at least one rule"), "{e:?}");
+        let e = bad("[[tree.rule]]\nwhen = { stufe = \"3\" }\npath = \"K\"\n");
+        assert!(e[0].1.contains("no field `stufe`"), "{e:?}");
+        assert!(
+            e[0].1.ends_with("@ \"stufe\""),
+            "the caret on the key: {e:?}"
+        );
+        let e = bad("[[tree.rule]]\nwhen = { rang = \"7\" }\npath = \"K\"\n");
+        assert!(
+            e[0].1.contains("`7` is no code of the field `rang`"),
+            "{e:?}"
+        );
+        let e = bad("[[tree.rule]]\npath = \"K//{subsystem}\"\n");
+        assert!(e[0].1.contains("empty folder name"), "{e:?}");
+        let e = bad("[[tree.rule]]\npath = \"K/{teil}\"\n");
+        assert!(e[0].1.contains("unknown placeholder `{teil}`"), "{e:?}");
+        let e = bad("[tree]\nretired = \"V/{rang}\"\n[[tree.rule]]\npath = \"K\"\n");
+        assert!(e[0].1.contains("only `{subsystem}`"), "{e:?}");
+        let e = bad("[tree]\ncollapse = \"ja\"\n[[tree.rule]]\npath = \"K\"\n");
+        assert!(e[0].1.contains("true or false"), "{e:?}");
+        let e = bad("[tree]\nordner = 1\n[[tree.rule]]\npath = \"K\"\n");
+        assert!(e[0].1.contains("unknown key `ordner` in [tree]"), "{e:?}");
+        let e = bad("[tree.subsystems]\n\"a b\" = \"X\"\n[[tree.rule]]\npath = \"K\"\n");
+        assert!(e[0].1.contains("no part name"), "{e:?}");
+        assert!(e.iter().all(|(c, _)| c == "E0950"), "{e:?}");
     }
 }

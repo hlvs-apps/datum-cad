@@ -19,7 +19,10 @@
 //!
 //! With `--project <name>` the built document is saved as `--name` (default: the export's
 //! design name) into the root folder of the project of that name in the active hub; the
-//! project is created when the hub has none of that name.
+//! project is created when the hub has none of that name. With `--tree <root>` a documents
+//! export goes into a folder TREE under that folder of the project's root, each document into
+//! the folder the export's `[tree]` rules give it, moved there when it lies elsewhere
+//! (docs/targets/FUSION.md §15).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -43,6 +46,15 @@ const SYNC_MARK: &str = "folder not updated: ";
 
 /// What an expired login starts with (`E0930`).
 const LOGIN_MARK: &str = "login expired: ";
+
+/// A tree push: a document the folder rules place nowhere (`E0951`).
+const NOFOLDER_MARK: &str = "no folder: ";
+
+/// A tree push of an export made without folder rules (`E0952`).
+const NOTREE_MARK: &str = "no folder rules: ";
+
+/// A tree push: the tree is ambiguous or a name would lie twice in a folder (`E0953`).
+const TREE_CONFLICT_MARK: &str = "tree conflict: ";
 
 /// The script that lists which of `names` a document in folder `folder` already has that is
 /// NOT a datum document (its design carries no `datum` / `export` or `datum` / `parameters`
@@ -199,6 +211,9 @@ pub struct PushArgs<'a> {
     pub force: bool,
     /// Update into an existing folder: only print the plan.
     pub dry_run: bool,
+    /// A documents export: place every document into the folder TREE under this folder of
+    /// `project`'s root (made when missing), by the export's `[tree]` rules (FUSION.md §15).
+    pub tree: Option<&'a str>,
 }
 
 /// A push failure: one line, printed as `[E0925] Error: …`.
@@ -225,6 +240,12 @@ pub fn run(args: &PushArgs<'_>) -> ExitCode {
                 "E0928"
             } else if m.contains(SYNC_MARK) {
                 "E0929"
+            } else if m.contains(NOFOLDER_MARK) {
+                "E0951"
+            } else if m.contains(NOTREE_MARK) {
+                "E0952"
+            } else if m.contains(TREE_CONFLICT_MARK) {
+                "E0953"
             } else {
                 "E0925"
             };
@@ -942,6 +963,32 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             "a documents export saves every part: pass --project (or --folder)".into(),
         ));
     }
+    // A push into a folder TREE: the export's placement checked before anything runs.
+    let tree_header = match args.tree {
+        None => None,
+        Some(_) => {
+            if docs.is_none() {
+                return Err(PushError(
+                    "--tree places the documents of a documents export (`datum export \
+                     --documents`)"
+                        .into(),
+                ));
+            }
+            if args.project.is_none()
+                || args.folder.is_some()
+                || args.into.is_some()
+                || !args.only.is_empty()
+                || args.checks_only
+            {
+                return Err(PushError(
+                    "--tree <root> needs --project (the tree root is a folder of its root \
+                     folder) and goes with neither --folder, --into, --only nor --checks-only"
+                        .into(),
+                ));
+            }
+            Some(tree_precheck(args.script)?)
+        }
+    };
     let design = args
         .script
         .file_name()
@@ -1002,7 +1049,29 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 lib_open: false,
                 params_open: None,
             };
+            let mut tree_run: Option<TreeRun> = None;
             let folder = match (args.folder, args.into, args.project) {
+                (None, None, Some(project)) if tree_header.is_some() => {
+                    let name = args.tree.unwrap_or_default();
+                    let dry = args.dry_run;
+                    retry(&mut conn, "finding the tree", |c| {
+                        let root = project_folder(&mut c.mcp, &c.session, project)?;
+                        tree_root(c, &root, name, !dry)
+                    })
+                    .map(|root| {
+                        if root.is_none() {
+                            println!("--dry-run: the tree `{name}` does not exist yet");
+                        }
+                        let root = root.unwrap_or_default();
+                        tree_run = Some(TreeRun {
+                            root: root.clone(),
+                            header: tree_header.clone().unwrap_or_default(),
+                            ids: std::collections::BTreeMap::new(),
+                            created: Vec::new(),
+                        });
+                        root
+                    })
+                }
                 (Some(f), _, _) => Ok(f.to_string()),
                 (None, Some(into), Some(project)) => retry(&mut conn, "finding the folder", |c| {
                     let root = project_folder(&mut c.mcp, &c.session, project)?;
@@ -1025,7 +1094,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 _ => unreachable!("checked above"),
             };
             let r = match folder {
-                Ok(folder) => incremental(&mut conn, args, d, &folder, &doc),
+                Ok(folder) => incremental(&mut conn, args, d, &folder, &doc, tree_run.as_mut()),
                 Err(PushError(m)) if m.is_empty() => Ok(()),
                 Err(e) => Err(e),
             };
@@ -1115,7 +1184,17 @@ impl Conn {
 /// A failure that is worth trying again (the transient cloud errors measured in the v5 push,
 /// FUSION.md §13.6): never a datum check, a refusal or a lost login.
 fn transient(m: &str) -> bool {
-    if m.contains(CHECK_MARK) || m.contains(LOGIN_MARK) || m.contains(SYNC_MARK) {
+    if [
+        CHECK_MARK,
+        LOGIN_MARK,
+        SYNC_MARK,
+        NOFOLDER_MARK,
+        NOTREE_MARK,
+        TREE_CONFLICT_MARK,
+    ]
+    .iter()
+    .any(|k| m.contains(k))
+    {
         return false;
     }
     [
@@ -1282,8 +1361,22 @@ fn scan(c: &mut Conn, folder: &str) -> Result<Vec<crate::fusion_sync::Found>, Pu
             ..Found::default()
         });
     }
-    // Deterministic: by name, then id.
-    found.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    read_found(c, found)
+}
+
+/// Read every listed design document (`found`: id, name, version, folder) — opened invisibly,
+/// a few per call: its datum attributes and its signature now. Sorted deterministically.
+fn read_found(
+    c: &mut Conn,
+    mut found: Vec<crate::fusion_sync::Found>,
+) -> Result<Vec<crate::fusion_sync::Found>, PushError> {
+    // Deterministic: by folder, name, then id.
+    found.sort_by(|a, b| {
+        a.folder
+            .cmp(&b.folder)
+            .then(a.name.cmp(&b.name))
+            .then(a.id.cmp(&b.id))
+    });
     // An open copy with unsaved changes (an earlier run in this session that stopped) is not
     // what the folder holds: closed first — in a call of its own (closing and opening in one
     // call can hang the engine).
@@ -1316,7 +1409,7 @@ fn scan(c: &mut Conn, folder: &str) -> Result<Vec<crate::fusion_sync::Found>, Pu
              string) => {{ const a = d ? d.attributes.itemByName('datum', n) : null; return a ? \
              a.value : null; }}; const row: any = {{ id, key: g('key'), fp: g('fp'), structure: \
              g('structure'), sig: g('sig'), parts: g('parts'), export: g('export'), parameters: \
-             g('parameters') }}; if (d && row.sig) row.sig_now = datumSig(d); let old = false; try {{ for (let i = 0; i < \
+             g('parameters'), scope: g('scope'), rule: g('folder'), folders: g('folders') }}; if (d && row.sig) row.sig_now = datumSig(d); let old = false; try {{ for (let i = 0; i < \
              doc.documentReferences.count; i++) if (doc.documentReferences.item(i).isOutOfDate) old = \
              true; }} catch (e) {{ /* open as another document's reference: none of its own read */ }} row.outdated = old; rows.push(row); if \
              (!open) doc.close(false); }} catch (e) {{ const m = String(e); if (/transport|disconnect|deleted Object|status.isOk/.test(m)) throw e; \
@@ -1360,6 +1453,9 @@ fn scan(c: &mut Conn, folder: &str) -> Result<Vec<crate::fusion_sync::Found>, Pu
             f.parts = s("parts");
             f.export = s("export");
             f.parameters = s("parameters");
+            f.scope = s("scope");
+            f.rule = s("rule");
+            f.ledger = s("folders").map(|l| ledger_ids(&l)).unwrap_or_default();
             f.outdated = row
                 .get("outdated")
                 .and_then(Value::as_bool)
@@ -1402,12 +1498,19 @@ fn close_by_id(c: &mut Conn, id: &str) -> Result<(), PushError> {
 
 /// Stamp the ACTIVE document with its datum identity, fingerprints (`parts`: an assembly's
 /// parts hash) and its signature now, and give its file `name`: its id and latest version.
-fn stamp(
+/// `extra`: more datum attributes (a `None` value removes one) — a tree push's `scope`,
+/// `folder` (the rule's folder) and the assembly's `folders` ledger (FUSION.md §15).
+fn stamp_with(
     c: &mut Conn,
     w: &crate::fusion_sync::Wanted,
     parts: Option<&str>,
+    extra: &[(&str, Option<String>)],
 ) -> Result<(Option<String>, u64), PushError> {
     let opt = |v: Option<&str>| v.map_or("null".to_string(), js_str);
+    let extra_js: String = extra
+        .iter()
+        .map(|(k, v)| format!("set({}, {}); ", js_str(k), opt(v.as_deref())))
+        .collect();
     let r = c.small(
         "could not stamp the document",
         &format!(
@@ -1416,7 +1519,7 @@ fn stamp(
              if (!d) throw new Error('the active document is no design'); const set = (k: string, v: \
              any) => {{ if (v === null) {{ const a = d.attributes.itemByName('datum', k); if (a) \
              a.deleteMe(); }} else d.attributes.add('datum', k, v); }}; set('key', {key}); set('fp', \
-             {fp}); set('structure', {st}); set('parts', {parts}); d.attributes.add('datum', 'sig', \
+             {fp}); set('structure', {st}); set('parts', {parts}); {extra_js}d.attributes.add('datum', 'sig', \
              datumSig(d)); const N = {name}; let renamed = false; if (doc.dataFile && N && \
              doc.dataFile.name !== N) {{ doc.dataFile.name = N; renamed = true; }} adsk.result = \
              JSON.stringify({{ ok: true, id: doc.dataFile ? doc.dataFile.id : null, version: \
@@ -1851,6 +1954,267 @@ fn rename_file(c: &mut Conn, id: &str, name: &str) -> Result<(), PushError> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------
+// The folder TREE (docs/targets/FUSION.md §15)
+// ---------------------------------------------------------------------------------------
+
+/// A push into a folder TREE: its root, the export's tree header, the folders known by path
+/// and the ones this run made.
+struct TreeRun {
+    root: String,
+    header: crate::fusion_sync::TreeHeader,
+    /// Folder path → id (only paths one folder has).
+    ids: std::collections::BTreeMap<String, String>,
+    /// The ids of the folders this run made (for the ledger).
+    created: Vec<String>,
+}
+
+impl TreeRun {
+    /// The id of folder `path` below the root, made (parents first) when missing — idempotent:
+    /// a child of that name made by a call whose reply was lost is found, not made twice.
+    fn ensure(&mut self, c: &mut Conn, path: &str) -> Result<String, PushError> {
+        if path.is_empty() {
+            return Ok(self.root.clone());
+        }
+        if let Some(id) = self.ids.get(path) {
+            return Ok(id.clone());
+        }
+        let (par, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = self.ensure(c, par)?;
+        let code = format!(
+            "function run() {{ const app = adsk.core.Application.get(); const p = \
+             app.data.findFolderById({parent}); if (!p) throw new Error('no folder ' + {parent}); \
+             const ids: string[] = []; for (let i = 0; i < p.dataFolders.count; i++) if \
+             (p.dataFolders.item(i).name === {name}) ids.push(p.dataFolders.item(i).id); if \
+             (ids.length > 1) throw new Error('{TREE_CONFLICT_MARK}' + ids.length + ' folders ' + \
+             {path}); let created = false; let id = ids[0]; if (!id) {{ const f = \
+             p.dataFolders.add({name}); if (!f) throw new Error('could not make the folder ' + \
+             {path}); id = f.id; created = true; }} adsk.result = JSON.stringify({{ ok: true, id, \
+             created }}); }} run();",
+            parent = js_str(&parent),
+            name = js_str(name),
+            path = js_str(path),
+        );
+        let r = retry(c, "making a folder", |c| {
+            c.small("could not make a folder", &code)
+        })?;
+        let id = r
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| PushError(format!("no folder `{path}` made: {r}")))?
+            .to_string();
+        if r.get("created").and_then(Value::as_bool) == Some(true) {
+            println!("made folder `{path}`");
+            self.created.push(id.clone());
+        }
+        self.ids.insert(path.to_string(), id.clone());
+        Ok(id)
+    }
+}
+
+/// The tree header of a documents export (`--tree`) and its check BEFORE anything runs: an
+/// export made without `[tree]` is `E0952`, a document its rules place nowhere `E0951`.
+fn tree_precheck(script: &Path) -> Result<crate::fusion_sync::TreeHeader, PushError> {
+    let text = std::fs::read_to_string(script)?;
+    let header = text
+        .lines()
+        .take_while(|l| l.starts_with("//"))
+        .find_map(crate::fusion_sync::TreeHeader::parse)
+        .ok_or_else(|| {
+            PushError(format!(
+                "{NOTREE_MARK}`{}` was exported without folder rules: add a `[tree]` to the \
+                 project file datum.toml (LANGUAGE.md §7.5) and export again",
+                script.display()
+            ))
+        })?;
+    let mut files: Vec<PathBuf> = vec![script.to_path_buf()];
+    files.extend(shared(script)?.parameters);
+    if let Some((_, parts, _, _)) = documents(script)? {
+        files.extend(parts.into_iter().map(|(_, p)| p));
+    }
+    let mut missing: Vec<String> = Vec::new();
+    for f in &files {
+        let w = manifest_of(f)?;
+        if w.folder.is_none() {
+            missing.push(w.folder_error.unwrap_or_else(|| format!("`{}`", w.name)));
+        }
+    }
+    if !missing.is_empty() {
+        return Err(PushError(format!(
+            "{NOFOLDER_MARK}the folder rules ([tree] of datum.toml) place no document for: {} — \
+             add a rule (or an `unnamed` folder), name the part, or leave the environment out \
+             (`--no-references`), then export again",
+            missing.join("; ")
+        )));
+    }
+    Ok(header)
+}
+
+/// The tree root `name` in folder `parent` (the project's root folder): the one folder of that
+/// name, made when there is none (`make`; else `None`); several are refused (`E0953`).
+fn tree_root(
+    c: &mut Conn,
+    parent: &str,
+    name: &str,
+    make: bool,
+) -> Result<Option<String>, PushError> {
+    let code = format!(
+        "function run() {{ const app = adsk.core.Application.get(); const p = \
+         app.data.findFolderById({parent}); if (!p) throw new Error('no folder'); const ids: \
+         string[] = []; for (let i = 0; i < p.dataFolders.count; i++) if \
+         (p.dataFolders.item(i).name === {name}) ids.push(p.dataFolders.item(i).id); let \
+         created = false; if (!ids.length && {make}) {{ const f = p.dataFolders.add({name}); if \
+         (f) {{ ids.push(f.id); created = true; }} }} adsk.result = JSON.stringify({{ ok: true, \
+         ids, created }}); }} run();",
+        parent = js_str(parent),
+        name = js_str(name)
+    );
+    let r = retry(c, "finding the tree root", |c| {
+        c.small("could not read the project's folders", &code)
+    })?;
+    let ids: Vec<&str> = r
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    match ids.as_slice() {
+        [id] => {
+            println!(
+                "tree `{name}` ({id}){}",
+                if r.get("created").and_then(Value::as_bool) == Some(true) {
+                    " (made)"
+                } else {
+                    ""
+                }
+            );
+            Ok(Some(id.to_string()))
+        }
+        [] if !make => Ok(None),
+        [] => Err(PushError(format!("could not make the tree root `{name}`"))),
+        _ => Err(PushError(format!(
+            "{TREE_CONFLICT_MARK}the project has {} folders named `{name}` — rename one",
+            ids.len()
+        ))),
+    }
+}
+
+/// Read the whole tree below `root`: every folder (by path) and every file; the design
+/// documents read like a folder's ([`read_found`]); the ledger the union of every datum
+/// document's.
+fn scan_tree(
+    c: &mut Conn,
+    root: &str,
+) -> Result<
+    (
+        Vec<crate::fusion_sync::Found>,
+        crate::fusion_sync::TreeState,
+    ),
+    PushError,
+> {
+    use crate::fusion_sync::{Found, TreeFolder, TreeState};
+    let code = format!(
+        "function run() {{ const app = adsk.core.Application.get(); const root = \
+         app.data.findFolderById({root}); if (!root) throw new Error('no tree root'); const \
+         folders: any[] = [[root.id, '']]; const files: any[] = []; const queue: any[] = [[root, \
+         '']]; while (queue.length) {{ const q = queue.shift(); const f = q[0], p: string = q[1]; \
+         for (let i = 0; i < f.dataFiles.count; i++) {{ const x = f.dataFiles.item(i); \
+         files.push([x.id, x.name, x.latestVersionNumber, x.fileExtension, p]); }} for (let i = \
+         0; i < f.dataFolders.count; i++) {{ const s = f.dataFolders.item(i); const sp = p ? p + \
+         '/' + s.name : s.name; folders.push([s.id, sp]); queue.push([s, sp]); }} }} adsk.result \
+         = JSON.stringify({{ ok: true, folders, files }}); }} run();",
+        root = js_str(root)
+    );
+    let list = retry(c, "reading the tree", |c| {
+        c.small("could not read the tree", &code)
+    })?;
+    let mut st = TreeState::default();
+    for f in list
+        .get("folders")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let g = |k: usize| f.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        st.folders.push(TreeFolder {
+            id: g(0),
+            path: g(1),
+        });
+    }
+    st.folders
+        .sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+    let mut found: Vec<Found> = Vec::new();
+    for f in list
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let g = |k: usize| f.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        if g(3) != "f3d" {
+            st.others.push((g(1), g(4)));
+            continue;
+        }
+        found.push(Found {
+            id: g(0),
+            name: g(1),
+            version: f.get(2).and_then(Value::as_u64).unwrap_or(0),
+            folder: g(4),
+            ..Found::default()
+        });
+    }
+    st.others.sort();
+    let found = read_found(c, found)?;
+    let mut ledger: Vec<String> = found.iter().flat_map(|f| f.ledger.clone()).collect();
+    ledger.sort();
+    ledger.dedup();
+    st.ledger = ledger;
+    Ok((found, st))
+}
+
+/// The folder ids of a `datum` / `folders` ledger value (space-separated; any `[`, `]`, `"`,
+/// `\` or `,` around them is dropped).
+fn ledger_ids(v: &str) -> Vec<String> {
+    v.split(|c: char| c.is_whitespace() || c == ',')
+        .map(|s| s.trim_matches(|c: char| matches!(c, '[' | ']' | '"' | '\\')))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Move document `id` into folder `folder` (`DataFile.move`: the same file, no new version,
+/// every reference to it kept — measured, FUSION.md §15) — idempotent.
+fn move_file(c: &mut Conn, id: &str, folder: &str) -> Result<(), PushError> {
+    c.small(
+        "could not move a document",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); const f = \
+             app.data.findFileById({id}); if (!f) throw new Error('no document ' + {id}); const t \
+             = app.data.findFolderById({folder}); if (!t) throw new Error('no folder ' + \
+             {folder}); if (f.parentFolder.id !== t.id && !f.move(t)) throw new Error('could not \
+             move ' + f.name); adsk.result = JSON.stringify({{ ok: true }}); }} run();",
+            id = js_str(id),
+            folder = js_str(folder)
+        ),
+    )?;
+    Ok(())
+}
+
+/// Remove folder `id` when it is empty (no file, no folder) — `false`: kept (not empty now).
+fn remove_folder(c: &mut Conn, id: &str) -> Result<bool, PushError> {
+    let r = c.small(
+        "could not remove a folder",
+        &format!(
+            "function run() {{ const app = adsk.core.Application.get(); const f = \
+             app.data.findFolderById({id}); let removed = false; if (f && !f.dataFiles.count && \
+             !f.dataFolders.count) removed = f.deleteMe(); adsk.result = JSON.stringify({{ ok: \
+             true, removed, gone: !f }}); }} run();",
+            id = js_str(id)
+        ),
+    )?;
+    Ok(r.get("removed").and_then(Value::as_bool) == Some(true)
+        || r.get("gone").and_then(Value::as_bool) == Some(true))
+}
+
 /// The manifest (`// DATUM-DOC`) of `script`'s header.
 fn manifest_of(script: &Path) -> Result<crate::fusion_sync::Wanted, PushError> {
     let text = std::fs::read_to_string(script)?;
@@ -1882,16 +2246,46 @@ fn header_files(script: &Path, tag: &str) -> Result<Vec<(String, PathBuf)>, Push
     Ok(out)
 }
 
+/// The folder document `k` of a push is saved into: its tree folder (made when missing), else
+/// the push's one folder.
+fn dest(
+    c: &mut Conn,
+    tree: &mut Option<&mut TreeRun>,
+    tp: &Option<crate::fusion_sync::TreePlan>,
+    k: usize,
+    folder: &str,
+) -> Result<String, PushError> {
+    match (tree, tp) {
+        (Some(t), Some(tp)) => t.ensure(c, &tp.target[k]),
+        _ => Ok(folder.to_string()),
+    }
+}
+
+/// The datum attributes a tree push stamps on document `w` besides its identity: its export's
+/// `scope` and the `folder` its rule gives (FUSION.md §15); none in a flat push.
+fn tree_attrs(
+    scope: &Option<String>,
+    w: &crate::fusion_sync::Wanted,
+) -> Vec<(&'static str, Option<String>)> {
+    match scope {
+        Some(s) => vec![("scope", Some(s.clone())), ("folder", w.folder.clone())],
+        None => Vec::new(),
+    }
+}
+
 /// Bring existing folder `folder` up to date with the documents export `args.script`
-/// (docs/targets/FUSION.md §14); `doc` is the assembly document's name.
+/// (docs/targets/FUSION.md §14); `doc` is the assembly document's name. With `tree` the
+/// "folder" is a folder TREE (its root `folder`; FUSION.md §15): every document found there
+/// by its identity, placed by the export's rules — moved when its folder changed.
 fn incremental(
     c: &mut Conn,
     args: &PushArgs<'_>,
     docs: &Documents,
     folder: &str,
     doc: &str,
+    mut tree: Option<&mut TreeRun>,
 ) -> Result<(), PushError> {
-    use crate::fusion_sync::{plan, Action, Wanted};
+    use crate::fusion_sync::{plan_scoped, plan_tree, Action, TreeState, Wanted};
     use datum_param::targets::fusion::documents::FOLDER_MARK;
     use datum_param::targets::fusion::sync::{DOC_ID_MARK, IN_PLACE, NEW_DOC};
     let (lib, parts, asm, motion) = docs;
@@ -1930,18 +2324,60 @@ fn incremental(
         .map(|w| w.identity.clone())
         .unwrap_or_default();
     let hash = crate::fusion_sync::parts_hash(&wanted);
-    let found = scan(c, folder)?;
-    let p = plan(&wanted, &found, args.force);
-    println!(
-        "update of folder {folder}: {} document(s) of the export, {} in the folder",
-        wanted.len(),
-        found.len()
-    );
+    let scope: Option<String> = tree.as_ref().map(|t| t.header.scope.clone());
+    let (found, tstate) = match &tree {
+        // a tree that does not exist yet (--dry-run): empty
+        Some(t) if t.root.is_empty() => (Vec::new(), TreeState::default()),
+        Some(t) => {
+            let root = t.root.clone();
+            scan_tree(c, &root)?
+        }
+        None => (scan(c, folder)?, TreeState::default()),
+    };
+    if let Some(t) = tree.as_mut() {
+        // every path one folder has, by its id
+        let mut n: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for f in &tstate.folders {
+            *n.entry(f.path.as_str()).or_default() += 1;
+        }
+        for f in &tstate.folders {
+            if !f.path.is_empty() && n.get(f.path.as_str()) == Some(&1) {
+                t.ids.insert(f.path.clone(), f.id.clone());
+            }
+        }
+    }
+    let p = plan_scoped(&wanted, &found, args.force, scope.as_deref());
+    let tp = tree
+        .as_ref()
+        .map(|t| plan_tree(&wanted, &found, &p, &t.header, &tstate));
+    match &tree {
+        Some(t) => println!(
+            "update of the tree {} (subsystem `{}`): {} document(s) of the export, {} in the tree \
+             ({} folders)",
+            if t.root.is_empty() { "(new)" } else { folder },
+            t.header.subsystem,
+            wanted.len(),
+            found.len(),
+            tstate.folders.len()
+        ),
+        None => println!(
+            "update of folder {folder}: {} document(s) of the export, {} in the folder",
+            wanted.len(),
+            found.len()
+        ),
+    }
+    let shown = |p: &str| {
+        if p.is_empty() {
+            "/".to_string()
+        } else {
+            p.to_string()
+        }
+    };
     for st in &p.steps {
         let w = &wanted[st.wanted];
         let f = st.found.map(|i| &found[i]);
         println!(
-            "  {:<9} {:<10} `{}`{}{} — {}",
+            "  {:<9} {:<10} `{}`{}{}{} — {}",
             st.action.label(),
             w.kind,
             w.name,
@@ -1950,10 +2386,26 @@ fn incremental(
                 .and_then(|_| f.map(|f| format!(" (renamed from `{}`)", f.name)))
                 .unwrap_or_default(),
             f.map(|f| format!(" v{}", f.version)).unwrap_or_default(),
+            tp.as_ref()
+                .map(|t| format!(" in {}", shown(&t.target[st.wanted])))
+                .unwrap_or_default(),
             st.why
         );
     }
+    let moved_away: Vec<usize> = tp
+        .as_ref()
+        .map(|t| {
+            t.moves
+                .iter()
+                .map(|m| m.found)
+                .chain(t.retired.iter().copied())
+                .collect()
+        })
+        .unwrap_or_default();
     for &i in &p.removed {
+        if moved_away.contains(&i) {
+            continue;
+        }
         println!(
             "note: `{}` ({}) is no longer part of the export — kept in Fusion (datum never deletes a \
              document); delete it yourself if nothing uses it",
@@ -1961,13 +2413,64 @@ fn incremental(
             found[i].key.as_deref().unwrap_or("an older export's document")
         );
     }
+    if let Some(t) = &tp {
+        for m in &t.moves {
+            println!(
+                "  move      `{}`: {} → {} — {}",
+                found[m.found].name,
+                shown(&m.from),
+                shown(&m.to),
+                m.why
+            );
+        }
+        for f in &t.create {
+            println!("  folder +  {f}");
+        }
+        for f in &t.remove {
+            println!(
+                "  folder -  {} (made by datum, empty after the push)",
+                f.path
+            );
+        }
+    }
     if !p.refusals.is_empty() {
         let mark = if p.foreign { FOREIGN_MARK } else { SYNC_MARK };
         return Err(PushError(format!("{mark}{}", p.refusals.join("; "))));
     }
+    if let Some(t) = &tp {
+        if !t.missing.is_empty() {
+            return Err(PushError(format!(
+                "{NOFOLDER_MARK}the folder rules place no document for: {}",
+                t.missing.join("; ")
+            )));
+        }
+        if !t.conflicts.is_empty() {
+            return Err(PushError(format!(
+                "{TREE_CONFLICT_MARK}{}",
+                t.conflicts.join("; ")
+            )));
+        }
+    }
     if args.dry_run {
         println!("--dry-run: nothing changed");
         return Ok(());
+    }
+    // 0. The moves (a rename, a retire, a Rang change, a subfolder grown to two or shrunk to
+    // one): the same file into its new folder — no new version, every reference kept.
+    let mut moved = 0usize;
+    if let (Some(t), Some(tpl)) = (tree.as_mut(), &tp) {
+        for m in &tpl.moves {
+            let to = t.ensure(c, &m.to)?;
+            let id = found[m.found].id.clone();
+            retry(c, "moving a document", |c| move_file(c, &id, &to))?;
+            println!(
+                "moved `{}`: {} → {}",
+                found[m.found].name,
+                shown(&m.from),
+                shown(&m.to)
+            );
+            moved += 1;
+        }
     }
     let step_of = |k: usize| p.steps.iter().find(|s| s.wanted == k);
     let id_of = |k: usize| {
@@ -1992,8 +2495,11 @@ fn incremental(
                     run_scripts(&mut c.mcp, &c.session, std::slice::from_ref(pp), 1, &[])
                         .map(|_| ())
                 })?;
-                stamp(c, w, None)?;
-                let id = save_new(c, &w.name, folder)?;
+                stamp_with(c, w, None, &tree_attrs(&scope, w))?;
+                let id = {
+                    let to = dest(c, &mut tree, &tp, 0, folder)?;
+                    save_new(c, &w.name, &to)?
+                };
                 close_active(c)?;
                 println!("saved `{}` (new)", w.name);
                 new_versions.push(w.name.clone());
@@ -2015,7 +2521,7 @@ fn incremental(
                     )
                 })?;
                 println!("parameters: {}", r.get("result").unwrap_or(&Value::Null));
-                stamp(c, w, None)?;
+                stamp_with(c, w, None, &tree_attrs(&scope, w))?;
                 let v = save_version(c, &id, ver_of(0), "datum: parameters updated")?;
                 close_active(c)?;
                 println!("saved `{}` v{v}", w.name);
@@ -2098,7 +2604,7 @@ fn incremental(
         match r {
             Ok(r) => {
                 print_checks(&r);
-                stamp(c, w, None)?;
+                stamp_with(c, w, None, &tree_attrs(&scope, w))?;
                 let v = save_version(c, &id, ver_of(k), "datum: updated")?;
                 close_active(c)?;
                 println!("saved part `{}` v{v} (updated)", w.name);
@@ -2163,7 +2669,7 @@ fn incremental(
                         jo.get("kept").and_then(Value::as_u64).unwrap_or(0)
                     );
                 }
-                stamp(c, w, None)?;
+                stamp_with(c, w, None, &tree_attrs(&scope, w))?;
                 let v = save_version(c, id, ver_of(k), "datum: edited in place")?;
                 println!("saved part `{name}` v{v} (edited in place)");
                 close_active(c)?;
@@ -2244,14 +2750,15 @@ fn incremental(
                 );
             }
         }
-        stamp(c, w, None)?;
+        stamp_with(c, w, None, &tree_attrs(&scope, w))?;
         match &existing {
             Some(id) => {
                 let v = save_version(c, id, ver_of(k), "datum: rebuilt")?;
                 println!("saved part `{name}` v{v} (rebuilt)");
             }
             None => {
-                save_new(c, name, folder)?;
+                let to = dest(c, &mut tree, &tp, k, folder)?;
+                save_new(c, name, &to)?;
                 println!("saved part `{name}` (new)");
             }
         }
@@ -2277,6 +2784,52 @@ fn incremental(
     // A part got a new version in this run (a forced rebuild of a document edited in Fusion,
     // its fingerprint unchanged): the assembly's references follow it.
     if action == Action::Unchanged && !new_versions.is_empty() {
+        action = Action::Update;
+    }
+    // Where the export's documents lie: the one folder, or every folder of the tree that holds
+    // one of them (the insert and check scripts find a document by name in any of them).
+    let all_folders: String = match &tp {
+        Some(_) => {
+            let mut ids: Vec<String> = Vec::new();
+            for kk in 0..wanted.len() {
+                let id = dest(c, &mut tree, &tp, kk, folder)?;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids.join(" ")
+        }
+        None => folder.to_string(),
+    };
+    let folder = all_folders.as_str();
+    // The LEDGER of the folders datum made in the tree (FUSION.md §15): the assembly's own
+    // with the ones this run made — recorded in the assembly (a new version when it would get
+    // none otherwise: only a recorded folder is ever removed).
+    let ledger: Option<String> = tree.as_ref().map(|t| {
+        let mut l: Vec<String> = st
+            .as_ref()
+            .and_then(|s| s.found)
+            .map(|i| found[i].ledger.clone())
+            .unwrap_or_default();
+        l.extend(t.created.iter().cloned());
+        // only folders that are there and stay
+        l.retain(|id| {
+            (tstate.folders.iter().any(|f| &f.id == id) || t.created.contains(id))
+                && !tp
+                    .as_ref()
+                    .is_some_and(|p| p.remove.iter().any(|f| &f.id == id))
+        });
+        l.sort();
+        l.dedup();
+        // space-separated ids: a quote in a script's string value does not survive the
+        // transport (measured: `\"` arrived as `\`)
+        l.join(" ")
+    });
+    if action == Action::Unchanged && tree.as_ref().is_some_and(|t| !t.created.is_empty()) {
+        println!(
+            "assembly `{}`: the folders datum made are recorded in it",
+            w.name
+        );
         action = Action::Update;
     }
     let marks = [(FOLDER_MARK, folder)];
@@ -2351,19 +2904,41 @@ fn incremental(
         Action::Update => {}
     }
     if action != Action::Unchanged {
-        stamp(c, w, Some(&hash))?;
+        let mut extra = tree_attrs(&scope, w);
+        if let Some(l) = &ledger {
+            extra.push(("folders", Some(l.clone())));
+        }
+        stamp_with(c, w, Some(&hash), &extra)?;
         match (&asm_id, action) {
             (Some(id), Action::Update | Action::Rebuild) => {
                 let v = save_version(c, id, ver_of(k), "datum: assembly updated")?;
                 println!("saved `{}` v{v}", w.name);
             }
             _ => {
-                save_new(c, &w.name, folder)?;
+                let to = dest(c, &mut tree, &tp, k, folder)?;
+                save_new(c, &w.name, &to)?;
                 println!("saved `{}` (new)", w.name);
             }
         }
         close_active(c)?;
         new_versions.push(w.name.clone());
+    }
+    // The folders datum made that the push left empty: removed (each checked empty again).
+    if let Some(t) = &tp {
+        for f in &t.remove {
+            let id = f.id.clone();
+            if retry(c, "removing a folder", |c| remove_folder(c, &id))? {
+                println!("removed folder `{}` (made by datum, empty)", f.path);
+            } else {
+                println!(
+                    "note: kept folder `{}`: it is not empty (something was put there meanwhile)",
+                    f.path
+                );
+            }
+        }
+        if moved > 0 {
+            println!("moved: {moved} document(s)");
+        }
     }
     close_library(&mut c.mcp, &c.session, c.lib_open)?;
     c.lib_open = false;
@@ -2527,6 +3102,50 @@ mod tests {
         assert!(s.contains("itemByName('datum', 'export')"));
         assert!(s.contains("itemByName('datum', 'parameters')"));
         assert!(s.contains("doc.close(false)"));
+    }
+
+    #[test]
+    fn a_ledger_reads_space_separated_ids_and_a_mangled_json_list() {
+        assert_eq!(super::ledger_ids("urn:a urn:b"), ["urn:a", "urn:b"]);
+        assert_eq!(
+            super::ledger_ids("[\"urn:a\\,\"urn:b\\]"),
+            ["urn:a", "urn:b"]
+        );
+        assert!(super::ledger_ids("").is_empty());
+    }
+
+    #[test]
+    fn a_tree_push_needs_the_export_s_folder_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("m.fusion.ts");
+        let part = dir.path().join("m.a.fusion.ts");
+        std::fs::write(
+            &part,
+            "// datum export m.a.fusion 0123\n// DATUM-DOC {\"kind\":\"part\",\"key\":\"member:a\",\
+             \"name\":\"a\",\"identity\":\"i\",\"fp\":\"1\",\"structure\":\"2\",\"folder_error\":\
+             \"`a`: an unnamed part\"}\n",
+        )
+        .unwrap();
+        let head = "// datum export m.fusion 0123\n// DATUM-DOC {\"kind\":\"assembly\",\"key\":\
+                    \"assembly\",\"name\":\"\",\"identity\":\"i\",\"fp\":\"1\",\"structure\":\"2\",\
+                    \"folder\":\"Subsysteme\"}\n";
+        let index = "// DOCUMENTS: …\n//   PART a: m.a.fusion.ts\nfunction run() {}\n";
+        std::fs::write(&main, format!("{head}{index}")).unwrap();
+        let e = super::tree_precheck(&main).err().unwrap().0;
+        assert!(e.starts_with(super::NOTREE_MARK), "{e}");
+        std::fs::write(
+            &main,
+            format!(
+                "{head}// DATUM-TREE {{\"scope\":\"s\",\"subsystem\":\"V\",\"retired\":null,\
+                 \"collapse\":true,\"discarded\":[]}}\n{index}"
+            ),
+        )
+        .unwrap();
+        let e = super::tree_precheck(&main).err().unwrap().0;
+        assert!(
+            e.starts_with(super::NOFOLDER_MARK) && e.contains("`a`: an unnamed part"),
+            "{e}"
+        );
     }
 
     #[test]

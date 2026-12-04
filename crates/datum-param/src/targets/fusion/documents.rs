@@ -10,7 +10,9 @@
 //! REFERENCED component of the saved part document at its solved pose, grounded.
 //!
 //! The folder is known only when the scripts run: the assembly scripts carry
-//! [`FOLDER_MARK`] where the runner (`datum fusion-push`) puts the folder's id. A model whose
+//! [`FOLDER_MARK`] where the runner (`datum fusion-push`) puts the folder's id — or, for a push
+//! into a folder TREE (docs/targets/FUSION.md §15), the ids of every folder the export's
+//! documents lie in, separated by spaces (a document is found by its name in any of them). A model whose
 //! inserts do not fit one call is split into several assembly scripts that add to the same
 //! (active) document, each checking that the document is this export's.
 
@@ -383,11 +385,13 @@ pub fn assembly_scripts(
              const ROWS: number[][] = [{data}];\n\
              const LABELS: string[] = [{labels}];\n\
              function run() {{\n  const app = adsk.core.Application.get();\n{open}\
-             \x20 const folder = app.data.findFolderById('{FOLDER_MARK}');\n\
-             \x20 if (!folder) throw new Error('no target folder');\n\
              \x20 const files: any = Object.create(null);\n\
-             \x20 for (let i = 0; i < folder.dataFiles.count; i++) {{ const f = \
-             folder.dataFiles.item(i); files[f.name] = f; }}\n\
+             \x20 for (const fid of '{FOLDER_MARK}'.split(' ')) {{\n\
+             \x20   const folder = app.data.findFolderById(fid);\n\
+             \x20   if (!folder) throw new Error('no target folder ' + fid);\n\
+             \x20   for (let i = 0; i < folder.dataFiles.count; i++) {{ const f = \
+             folder.dataFiles.item(i); if (f.fileExtension === 'f3d') files[f.name] = f; }}\n\
+             \x20 }}\n\
              \x20 const root = d.rootComponent;\n\
              \x20 for (let i = 0; i < ROWS.length; i++) {{\n\
              \x20   const r = ROWS[i];\n\
@@ -845,11 +849,13 @@ pub fn parameter_check_scripts(
          \x20 for (let i = app.documents.count - 1; i >= 0; i--) {{ if (i >= app.documents.count) \
          continue; const x = app.documents.item(i); if (x.dataFile && x.dataFile.name === name) \
          x.close(false); }}\n\
-         \x20 const folder = app.data.findFolderById('{FOLDER_MARK}');\n\
-         \x20 if (!folder) throw new Error('no target folder');\n\
          \x20 let file: any = null;\n\
-         \x20 for (let i = 0; i < folder.dataFiles.count; i++) if (folder.dataFiles.item(i).name \
-         === name) file = folder.dataFiles.item(i);\n\
+         \x20 for (const fid of '{FOLDER_MARK}'.split(' ')) {{\n\
+         \x20   const folder = app.data.findFolderById(fid);\n\
+         \x20   if (!folder) throw new Error('no target folder ' + fid);\n\
+         \x20   for (let i = 0; i < folder.dataFiles.count; i++) {{ const f = \
+         folder.dataFiles.item(i); if (f.name === name && f.fileExtension === 'f3d') file = f; }}\n\
+         \x20 }}\n\
          \x20 if (!file) throw new Error('no document ' + name + ' in the target folder');\n\
          \x20 const doc = app.documents.open(file, true);\n\
          \x20 if (!doc) throw new Error('cannot open ' + name);\n\

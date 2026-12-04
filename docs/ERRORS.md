@@ -2557,6 +2557,45 @@ a command that prints it, then the push refreshes it itself — and run the same
 an update into a folder (every documents push is one) skips what is already up to date and goes
 on where it stopped.
 
+### The folder TREE — `E0950`–`E0953`, `W0950` (`[tree]` of datum.toml, docs/targets/FUSION.md §15)
+
+#### E0950 — the project file's `[tree]` breaks its schema
+The `[tree]` table of `datum.toml` (LANGUAGE.md §7.5) is read with byte spans like the rest of the
+project file; every error points INTO the file: an unknown key (`` unknown key `ordner` in [tree]
+``), no rule (`[tree] needs at least one rule`), a `[[tree.rule]]` without `path`, a `when` field
+the convention does not have (`` no field `stufe` ``) or a code it does not list (`` `7` is no code of
+the field `rang` ``), a path with an empty folder name (`K//x`), a blank at a folder name's end, a
+character no folder name may hold (`/ \ : * ? " < > |`), an unknown placeholder (rules: `{subsystem}`
+and the convention's fields; `retired` / `reference` / `helpers` / `unnamed`: only `{subsystem}`;
+`subsystem`: `{name}` and the fields), `collapse` not a boolean, a `[tree.subsystems]` key that is no
+part name. Like `E0205`, it rejects every compile under that project file (exit 1). **Fix:** the
+file at the caret.
+
+#### W0950 — the folder rules place a document nowhere (warning, `datum export --documents`)
+A documents export under a project file with `[tree]` computes each document's folder: an unnamed
+part without an `unnamed` folder, a named document no `[[tree.rule]]` matches, unnamed environment
+geometry without a `reference` folder. The export is written (a flat `fusion-push` does not need
+folders); `fusion-push --tree` refuses it (`E0951`). The caret is on `[tree]`. **Fix:** name the part,
+add a rule or an `unnamed = "…"` folder, or leave the environment out (`--no-references`).
+
+#### E0951 — `fusion-push --tree`: a document has no folder
+The export's manifests (`// DATUM-DOC … "folder_error"`) say the folder rules place a document
+nowhere (`W0950` at export). Refused before Fusion is touched, exit 1. **Fix:** as `W0950`, then
+export again.
+
+#### E0952 — `fusion-push --tree` of an export made without folder rules
+The main script has no `// DATUM-TREE` line: the project file had no `[tree]` when the export was
+made (or no project file governs the design). Refused before Fusion is touched, exit 1. **Fix:** add
+`[tree]` to `datum.toml` (LANGUAGE.md §7.5) and export again — or push into one folder (`--into` /
+`--folder`).
+
+#### E0953 — `fusion-push --tree`: the tree is ambiguous
+Refused before anything changes, exit 1: the project has two folders named like the tree root;
+two folders of one name sit in one parent on a path a document needs (`` the tree has 2 folders
+`Komponenten` ``); or two documents of one name would end in one folder (`` 2 documents named
+`3-BS-A-2001_Kopf` would lie in `Komponenten/Verschalung` ``). **Fix:** rename (or merge) the folders
+in Fusion, rename or move the document.
+
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
 These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_

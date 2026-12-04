@@ -62,10 +62,20 @@ pub struct DocManifest {
     pub structure: String,
     /// The assembly: how many of its scripts insert, joint and check (in that order).
     pub counts: Option<[usize; 3]>,
+    /// Its folder in a folder TREE (`[tree]` of the project file, FUSION.md §15): the path
+    /// below the tree root its rule gives (before a single-document subfolder is collapsed).
+    pub folder: Option<String>,
+    /// Why the tree's rules give it no folder (`fusion-push --tree` refuses, `E0951`).
+    pub folder_error: Option<String>,
 }
 
+/// The start of the export-wide TREE line in the main script's header (`// DATUM-TREE {json}`,
+/// FUSION.md §15): the export's scope, the retired folder, the collapse switch and the names
+/// the registry retired.
+pub const TREE_MARK: &str = "// DATUM-TREE ";
+
 /// A JSON string literal.
-fn json(s: &str) -> String {
+pub fn json(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
@@ -97,6 +107,12 @@ pub fn manifest_line(m: &DocManifest) -> String {
     f.push(format!("\"structure\":{}", json(&m.structure)));
     if let Some([a, b, c]) = m.counts {
         f.push(format!("\"counts\":[{a},{b},{c}]"));
+    }
+    if let Some(p) = &m.folder {
+        f.push(format!("\"folder\":{}", json(p)));
+    }
+    if let Some(e) = &m.folder_error {
+        f.push(format!("\"folder_error\":{}", json(e)));
     }
     format!("{MANIFEST_MARK}{{{}}}\n", f.join(","))
 }
@@ -833,8 +849,11 @@ mod tests {
             fp: "0123456789abcdef".into(),
             structure: "fedcba9876543210".into(),
             counts: None,
+            folder: Some("Komponenten/Verschalung".into()),
+            folder_error: None,
         };
         let l = manifest_line(&m);
+        assert!(l.contains("\"folder\":\"Komponenten/Verschalung\""), "{l}");
         assert!(l.starts_with(MANIFEST_MARK) && l.ends_with("}\n"), "{l}");
         assert!(l.contains("\"legacy\":\"kopf\""), "{l}");
         assert_eq!(json("a\"b\\c"), "\"a\\\"b\\\\c\"");
