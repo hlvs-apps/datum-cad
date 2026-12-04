@@ -4,13 +4,40 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.18.0.0] - 2026-12-04
 
 ### Added
 
+- **Push a design into cloud Fusion and keep it in sync.** `datum export --target fusion --documents`
+  writes one Fusion document per part, a shared parameters document and an assembly with real
+  Fusion joints. `datum fusion-push` builds them in a live Fusion session and checks every part
+  against datum's own build. A later push edits a changed part in place and keeps its joint origins
+  and face references. It rebuilds only what changed, and it refuses to overwrite a document someone
+  edited in Fusion (`E0929`) or one datum did not make (`E0928`). `--tree <root>` files every
+  document into a folder tree by the `[tree]` rules in `datum.toml` (`--tree /` is the project
+  root), `--hub <name>` picks the hub, and `--only`, `--keep-going`, `--checks-only` and `--dry-run`
+  narrow a push. `--param-check` moves a parameter and proves that every document that reads it
+  follows.
+- **Name your parts and keep a part list.** `part.name = "…";` gives a part its project name. The
+  naming convention in `datum.toml` checks it (`E0200`–`E0210`), and the registry `datum-names.toml`
+  keeps every name unique with its number and dates. `datum names list | register | rename | retire
+  | rebind | backfill` manage it, and `datum names csv` writes the part list as a CSV for Excel,
+  with the columns you define in `[partlist]`.
+- **Split a part too big for the printer.** `dovetail_joint(...)` with `joint(socket, tail)`, and the
+  stacked `lap_dovetail(...)`, join two printed halves rigidly. `datum check` proves the undercut,
+  the sliding fit, the neck strength and that it prints (`E0793`–`E0798`). `datum assembly` measures
+  the built joint: pulled apart, seated, lifted, pushed, and each tail attached and intact
+  (`E0799`). The mounting instructions say to slide the tails in, then bolt.
+- **Run FEM on an assembly.** `load_case(assembly, …, contact(mu) | tied())` analyses the members
+  together, joined the way the real parts are. Touching faces are in contact or tied, printed
+  screws carry their preload, and bolts are springs. Two new obligations are `joint_gap(a, c)` and the stiffness comparison
+  `max_deflection(a, c) <= k * max_deflection(b, d)`.
+- **Share one configuration across a module.** `context c: Cfg = cfg();` makes a configuration
+  available to every function of a module without passing it along. `datum configure` and the
+  parametric export flatten a struct argument or a context into its fields.
 - **Describe a parameter with a `///` doc comment.** Write `///` above a function parameter,
   struct field or module `context`, or once after it on its line (`tb: Length = 3mm, /// …`).
-  The parametric export carries the description verbatim: a Fusion user parameter's comment is
+  The parametric export carries the description verbatim. A Fusion user parameter's comment is
   now the description, the documents the parameter changes and its range
   (`Dicke der Schalbretter … → 1-BS-A-2001_Unterjoch, … (+12) [≥ 1 mm]`) instead of
   `datum: c.tb`. Plain `//` comments are never exported. An item described twice is `E0960`; an
@@ -19,6 +46,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Fusion user parameters are recognised by a `datum` / `name` attribute instead of their comment.
   `datum fusion-push` updates a changed description in place (an `update`, never a rebuild) and
   stamps documents of older exports on their next update.
+
+### Changed
+
+- **A stress peak at an idealised sharp edge no longer decides `safety_factor`.** A peak at a
+  fixture edge, a joint rim or a sharp inner corner that keeps growing as the mesh is refined is a
+  singularity of the model. It is replaced by the hot-spot stress from the field around it and
+  listed as warning `W0816`. Each edge is judged on its own, so a peak that settles still counts.
+  Next to a singular clamp edge, `safety_factor` may read up to about 5 % above beam theory.
+- One named assembly exported in several poses writes `<name>_<pose>.step`, not `<name>-2.step`.
+- Fusion scripts are minified by default (`--readable` writes the long form), and large exports
+  are split into staged calls.
+- `fusion-push` now also rebuilds a document when its constant geometry or its joints change, and
+  renaming a part rebuilds its assembly. A parameter change is still an update in place. On the
+  first push with this release, a document pushed by an older datum whose content changed is
+  rebuilt once, edited in place first so its faces and joint origins stay.
+
+### Fixed
+
+- `fusion-push` never closes a Fusion document with unsaved changes. It never takes over another
+  export's documents, never re-signs a document edited in Fusion, and sets a parameter back when its
+  check fails part-way. `--dry-run` changes nothing in Fusion. Rerunning a stopped push in the same
+  session closes datum's own unfinished copies.
+- `fusion-push` rebuilds a part whose constant geometry or joints changed. Before, it reported the
+  part as up to date.
+- Assembly FEM no longer passes what it did not measure. An unmeasured joint gap is now `W0808`, a
+  screw preload the mesh cannot apply is `W0809`, and a missed share of a load region is `W0806`.
+  `joint_gap` on a `tied()` case is `E0816`.
+- A dovetail tail that is not attached to its half fails `E0799`.
+- A part that reads a module context builds the same in `datum configure`, the parametric export
+  and the plain build. A configure wrapper for a context declared in the entry module compiles.
+- `datum assembly --help` shows its own description again.
 
 ## [0.17.0.0] - 2026-12-01
 

@@ -347,6 +347,163 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 - **[P3] Assembled STEP is a flat assembly of placed solids** — no shared prototypes / instance
   transforms for repeated parts (three identical screws are three products).
 
+## Deferred from the v0.18.0.0 ship review (2026-12-04)
+
+- **[P2] `fusion-push`: an explicit `--adopt <stem>` for a renamed export root**  
+  **Priority:** P2  
+  A flat-pushed export is identified by its root part's name (the `export` stamp's stem). After the
+  root is renamed, the folder's documents count as another export's and a re-push is refused where
+  names collide (tree pushes match by scope and are unaffected). Today only `--force` adopts. Two
+  unrelated designs whose roots share a name (both an unnamed `fn main`) still count as one export
+  in a flat folder.  
+  _Fix: stamp flat pushes with the root's naming-site identity (as `scope` does for tree pushes), keep the stem as a fallback for older documents, and add `--adopt <old stem>` for a rename._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] `datum names register`: lock the registry across read, check and write**  
+  **Priority:** P3  
+  Two concurrent `datum names register` runs governed by the same `datum.toml` can both read the old
+  registry and the last writer drops the other's registration (`names.rs`, atomic replace only).  
+  _Fix: take an advisory file lock on `datum-names.toml` (or a sibling `.lock`) for the whole command._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] `fusion-push`: resume stage files beside the export can overwrite a user file**  
+  **Priority:** P3  
+  A resumed rebuild writes `<design>.<part>.fusion.resume-NN.ts` next to the export with a
+  predictable name (`fusion_push.rs`, `std::fs::write`).  
+  _Fix: write resume stages into a unique temporary directory._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] `fusion-push --keep-going`: a part saved after a failed check is stamped up to date**  
+  **Priority:** P3  
+  The part gets the export's fingerprint, so the next push plans it `unchanged` and the `E0926`
+  is reported only once.  
+  _Fix: stamp a marker fingerprint (`failed:<fp>`) so the next push rebuilds and re-checks it._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] `fusion-push`: a flat push's rename is not checked against other document names**  
+  **Priority:** P3  
+  `plan_scoped` renames a matched document without checking the folder for a foreign document of
+  the new name; the assembly's name lookup can then insert the wrong one.  
+  _Fix: refuse the rename (`E0928` / `E0929`) when another untaken document has the new name._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] `fusion-push --hub` is applied only through `project_folder`**  
+  **Priority:** P3  
+  With `--folder <id> --hub H` (and `--checks-only`) a fresh session stays in the default hub, so
+  other-hub documents fail to open and are misreported as foreign (`E0928`).  
+  _Fix: switch the active hub right after `start` on every path when `--hub` is given._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] Name registry compares names case-sensitively**  
+  **Priority:** P3  
+  `naming.rs` `judge` finds an existing entry only by exact name; `Teil_Kopf` and `teil_kopf` from
+  two entry files both register, and their exports collide on a case-insensitive file system.  
+  _Fix: treat a case-insensitive name or key match as `E0208`, as `check_design` does._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P4] `///` attach is quadratic in file size**  
+  **Priority:** P4  
+  `doc.rs` `attach` scans all tokens and comments per parameter (no fuel limit in the parse phase).  
+  _Fix: use `partition_point` on the sorted tokens / comments._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] FEM: hot-spot allowance next to a singular clamp edge**  
+  **Priority:** P3  
+  `short_cantilever_never_under_reports_the_root_stress` now allows the reported root stress 5 %
+  under beam theory (`slack 0.95`), so `safety_factor` can be ~5 % unconservative there, while
+  `datum-fem/src/lib.rs` still says "never on the unsafe side". Documented in the CHANGELOG.  
+  _Fix: make the hot spot conservative (band-1 peak at its own edge's spacing) and restore 0.97, or document the allowance next to `W0816`._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] FEM: `smooth_threads` can leave screw and receiver overlapping**  
+  **Priority:** P3  
+  `fem_run.rs` fills the screw to its major radius before probing the receiver; when `reach <= 0`
+  (thin wall beyond the thread) the receiver keeps its threads and the two solids interpenetrate.  
+  _Fix: probe first and fill the screw only over `[0, reach]`, or `E0817` when `reach < engaged`._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P4] Tests: a few assertions the branch loosened or left uncovered**  
+  **Priority:** P4  
+  `fold::plan` merged / frozen paths have no test; the frozen-data key assertion in
+  `cli_param_export.rs` (`data.contains("|")`) is near-vacuous; no test asserts the singularity
+  hint text any more (`structural.rs`); the negative golden `w4b__e0800_load_case_on_an_assembly`
+  is misnamed (it now tests `joint_tension`).  
+  _Fix: add the unit tests, assert the real key, and rename the golden._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P2] `fusion-push`: an interior change of a FROZEN body can pass the edit-in-place path**  
+  **Priority:** P2  
+  A rebuild first edits a changed part in place; for a frozen body the edit path compares only
+  volume, area and the tight box, and the final check sees the same scalars. Moving an interior
+  through-hole of a frozen plate keeps all of them, so the old hole position is stamped current.  
+  _Fix: rebuild a changed frozen feature (never edit it in place), or compare its full geometry against the scratch build._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] `datum names csv -o` can still overwrite a sibling module file**  
+  **Priority:** P3  
+  The guard protects the entry file, `datum.toml` and the registry, not the other files of the
+  design's module graph (`datum names csv main.datum -o parts.datum`).  
+  _Fix: refuse every source file the design loads._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] FEM: `joint_gap` convergence can compare two different joints**  
+  **Priority:** P3  
+  The aggregate gap takes each level's maximum; if only joint A–B closes on the coarse mesh and
+  only B–C on the refined one, the two maxima belong to different joints.  
+  _Fix: match interfaces by member pair before gating and aggregating their gaps._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] `fusion-push`: a parameter-check `set` whose reply is lost can leave the check value saved**  
+  **Priority:** P3  
+  If Fusion saves the `set` and the engine dies before replying, the step counts as failed, the
+  group is never recorded and its reset is skipped without naming the held value.  
+  _Fix: record the pending group before sending `set` and report an ambiguous save._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] `E0123` can be bypassed by a forged `datum configure` header**  
+  **Priority:** P3  
+  A file starting with the GENERATED header comment turns every `*_configured` function into a
+  module entry, which may then set its own module's context.  
+  _Fix: recognise the wrapper by its shape too (one `return <part>(…)` with constant named arguments, as `parse_generated_wrapper` checks) and refuse calls to it from inside its module._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P4] Dovetail attachment slack scales with the whole part's surface area**  
+  **Priority:** P4  
+  The zero-contact tolerance of the `intact` proof grows with both parts' total area; for a
+  20 m plate it exceeds a tail's whole surface and a fused tail reads detached (`E0799`).  
+  _Fix: measure the shared interface locally around the tail's root._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P2] FEM: the `W0809` repair hint always says "use a smaller mesh size"**  
+  **Priority:** P2  
+  `W0809` now also covers a screw with no flat head-bearing face (countersunk, a shoulder seated
+  at the entry, a headless stud) under preloaded `contact()`, where no mesh size helps; the
+  `fix:` text (`geom/fem.rs` hint) still sends a repair loop to ever smaller meshes.  
+  _Fix: give the hint the cause: "seat a flat head on the clamped member ahead of the hole entry, or analyse with `tied()`"._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P2] FEM: joint-gap convergence on a stiff assembly reads micrometre noise**  
+  **Priority:** P2  
+  The scale is `max(gc, gr, min(0.05 mm, max(deflection, gc, gr)))`; under 0.05 mm deflection a
+  µm of penalty-contact noise counts against the 5 % tolerance and the whole case becomes `W0802`,
+  even with no `joint_gap` obligation (bolted lap: 0.0086 → 0.0095 mm).  
+  _Fix: keep an absolute noise floor of a few µm, or gate the gap only when a `joint_gap` obligation exists._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] FEM: an edge found whole on one mesh level and in pieces on the other may match nothing**  
+  **Priority:** P3  
+  Pairing needs more than half of each trace near the other; three or more pieces (or two with a
+  wide gap) leave the whole zone unmatched, so its raw singular peak counts as a stress.  
+  _Fix: let several pieces of one level pair with one zone of the other when each piece lies close to it._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
+- **[P3] `fusion-push`: a never-saved parameters copy datum made itself is refused**  
+  **Priority:** P3  
+  `close_marked_js` refuses every never-saved copy stamped `datum/parameters`; a retried create
+  whose reply was lost leaves one, and the rerun stops with `E0929`.  
+  _Fix: stamp `datum/work = 0` on creation and treat such a copy as datum's leftover, or close the copy before retrying the create._  
+  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
+
 ## Completed
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
 - **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.
