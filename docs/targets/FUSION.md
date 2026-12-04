@@ -1216,6 +1216,14 @@ datum fusion-push export/<design>.fusion.ts --project "<project>" --tree "<root>
 ```
 
 `<root>` is a folder of the project's root folder, made when missing (two of that name: `E0953`).
+`--tree /` is the project's root folder itself (a team project whose top-level folders ARE the
+tree). `--hub <name>` finds `--project` in that hub instead of the active one — never created
+there (`E0955` no such hub, `E0956` no such project) — and makes it the session's active hub (a
+document of another hub does not open otherwise: `Design is located in another team`); the
+active hub is per engine session (measured: a fresh session starts in the default hub again), a
+replaced session is switched again. The robot team's tree: `--hub Backverbot --project MSUP
+--tree /` (2026-12-04: the Verschalung's 33 documents `new` into `Komponenten/Verschalung` and
+`Subsysteme/Verschalung`, nothing else touched; a dry run afterwards: all 33 `unchanged`).
 `--tree` goes with neither `--folder`, `--into`, `--only` nor `--checks-only`.
 
 ### 15.1 Where a document goes
