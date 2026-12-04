@@ -111,18 +111,35 @@ function jitc(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.01 * k : c +
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
 // the side the point is drawn on, so it is the expression times the sign of its default.
-function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: number) {
+// `only`: 0 = only the sketch-x pin, 1 = only the sketch-y pin (default both).
+function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: number, only = -1) {
   const sk = f.sk, o = sk.originPoint, gc = sk.geometricConstraints, dm = sk.sketchDimensions;
   const H = adsk.fusion.DimensionOrientations.HorizontalDimensionOrientation;
   const Vt = adsk.fusion.DimensionOrientations.VerticalDimensionOrientation;
   const xe = f.xu !== 0 ? ue : ve, xn = f.xu !== 0 ? u : v;
   const ye = f.yu !== 0 ? ue : ve, yn = f.yu !== 0 ? u : v;
   const x = f.xu * u + f.xv * v, y = f.yu * u + f.yv * v;
-  if (xe === '' && ye === '') { gc.addCoincident(pt, o); return; }
-  if (xe === '') gc.addVerticalPoints(o, pt);
-  else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
-  if (ye === '') gc.addHorizontalPoints(o, pt);
-  else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+  if (xe === '' && ye === '') { if (only !== 1) gc.addCoincident(pt, o); return; }
+  if (only !== 1) {
+    if (xe === '') gc.addVerticalPoints(o, pt);
+    else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
+  }
+  if (only !== 0) {
+    if (ye === '') gc.addHorizontalPoints(o, pt);
+    else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+  }
+}
+// The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then
+// every sketch-x pin before every sketch-y pin, then y before x. A solve that fails, or a vertex
+// that does not end at its target, deletes what was drawn and draws it again in the next order.
+const PIN_ORDERS = [[-1], [0, 1], [1, 0]];
+function pinIn(f: Frame, order: number[], pins: [SketchPoint, any[]][]) {
+  for (const a of order) for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1], a);
+  for (const [pt, c] of pins) solvedAt(f, pt, c[0], c[1]);
+}
+function undraw(curves: any[], pts: SketchPoint[]) {
+  for (const c of curves) if (c.isValid) c.deleteMe();
+  for (const p of pts) if (p.isValid) p.deleteMe();
 }
 
 // A distance pin is unsigned: the solved vertex must be its target.
@@ -136,6 +153,15 @@ function solvedAt(f: Frame, pt: SketchPoint, u: number, v: number) {
 // ['L', u, v, ue, ve] or ['A', mu, mv, mue, mve, u, v, ue, ve, radius ('' = pin the
 // mid point)]. `closed`: the last segment ends at the start. Returns the curves in order.
 function chain(f: Frame, s: any[], segs: any[][], closed: boolean): SketchCurve[] {
+  let err: any = null;
+  for (const order of PIN_ORDERS) {
+    const r = chainIn(f, s, segs, closed, order);
+    if (r.ok) return r.curves;
+    err = r.err;
+  }
+  throw err;
+}
+function chainIn(f: Frame, s: any[], segs: any[][], closed: boolean, order: number[]): { ok: boolean, curves: SketchCurve[], err: any } {
   const sk = f.sk, L = sk.sketchCurves.sketchLines, A = sk.sketchCurves.sketchArcs, gc = sk.geometricConstraints;
   let k = 1;
   const D = (u: number, v: number) => { const p = at(f, jitc(u, k), jitc(v, k + 1)); k += 2; return p; };
@@ -167,9 +193,13 @@ function chain(f: Frame, s: any[], segs: any[][], closed: boolean): SketchCurve[
       prev = e;
     }
   }
-  for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1]);
-  for (const [pt, c] of pins) solvedAt(f, pt, c[0], c[1]);
-  return curves;
+  try {
+    pinIn(f, order, pins);
+    return { ok: true, curves, err: null };
+  } catch (e) {
+    undraw(curves, pins.map(([p]) => p));
+    return { ok: false, curves: [], err: e };
+  }
 }
 // A path through every curve of `cs`, in order.
 function pathOf(c: Component, cs: SketchCurve[]) {

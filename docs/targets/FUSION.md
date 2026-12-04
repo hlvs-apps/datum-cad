@@ -599,6 +599,19 @@ added once a desktop run is verified.
     35th vertex of a 66 mm arc 5 mm off while its neighbours were 1.4 mm apart, and the solver
     met the unsigned distance pins with every other vertex on the MIRRORED side (the `joch`
     ear). After pinning, every vertex is checked at its target (`solvedAt`).
+19. The ORDER of a chain's / polygon's pins matters to Fusion's solver (measured 2026-12-04, the
+    lap dovetail of `3-BS-A-2030_Kopf_B`: the closed profile (-1, -5) (0, -5) (6, -6.496)
+    (6, 6.496) (0, 5) (-1, 5)). Pinned point by point (each vertex's x, then its y), the vertical
+    pin of (6, 6.496) — right after its x pin put it straight above (6, -6.496) — failed
+    `VCS_SKETCH_SOLVING_FAILED … INVALID_SKETCH_DIMENSION`, the solver having taken the vertex to
+    the MIRRORED side (y = -6.4955, onto its neighbour); every x pin first, then every y pin,
+    solves it (fully constrained, every vertex at its target, the extrusion 473.855 mm³ = area ×
+    6 mm) — as does every y pin first. A failed solve leaves the vertices wherever it left them,
+    so pinning again in the same sketch fails too (`VCS_SKETCH_OVER_CONSTRAINTS`). So `chain`
+    and `poly` try the orders point by point, all x then all y, all y then all x (`PIN_ORDERS`):
+    a solve that fails, or a vertex that does not end at its target (`solvedAt`), deletes what
+    this chain drew and draws it again in the next order; only when every order fails is the
+    error reported. The check is the same — every vertex at its target to 1e-6 mm.
 
 
 ### Signed sheet thickness
@@ -1147,7 +1160,12 @@ a session the command started is then replaced (a fresh one, the library and the
 document open again). Every step is idempotent: it opens what it works on afresh (an open copy
 closed in a call of its own), a rebuild starts from the wipe; a save counts by the file's version
 (a reply lost after the version was made is no failure, a lost save is sent again), a new
-document by its name in the folder (`saveAs` whose reply was lost makes no duplicate). A datum
+document by its name in the folder (`saveAs` whose reply was lost makes no duplicate). A save whose
+reply the transport lost may still be RUNNING (measured 2026-12-04: the next call was refused,
+`Fusion is still running an earlier call … MCP.Documents, running for 54s`): that is transient
+too, the version check then waits up to 3 minutes, and a new document's result is read only once
+the session takes calls again — never a second `saveAs` beside the first. A parameter-check step
+that fails for one of these reasons is run again (each opens what it checks afresh). A datum
 check failure (`E0926`), a refusal and a lost login are never repeated. The login: an HTTP 401 runs
 `DATUM_FUSION_TOKEN_CMD` for a fresh token (waiting up to 15 minutes, 20 s steps, while it still
 prints the old one — the MCP client's token refreshes only when the client uses the server again);
@@ -1307,3 +1325,86 @@ and one outside made in the parent through the nested occurrence (`createForAsse
 levels down), the pose check walking nested occurrences, and §14's planner handling several
 assemblies in order (children before parents; today it assumes one, the last document). The
 folder rules already place such a document (Rang 2 → `Subsysteme/{subsystem}`).
+
+### 15.6 The split Verschalung: v5 updated, then pushed into a tree (2026-12-04)
+
+The final design (head and bottom plate each split in two halves joined by a stacked lap with
+lap dovetails, hex-head screws `3-BS-A-2035_Sechskantschraube_M8` × 3 and `…2036_…_M12` × 2, the
+names registered, the flange screws 2031 / 2034 retired), exported as in §14.6 (`--documents
+--no-references --fn lib::maschine --set hub=0mm`, the parameters `hub`, `c.tb`, `c.ty`, `c.ll`,
+`c.travel`, `--motion hub=9.278670439mm --motion hub=4.6mm`, four `--param-check`s): 31 parts, 205
+occurrences, 240 joints.
+
+**`--into "Hochhaus-Verschalung v5"`** (the folder of §14.6). The plan: the parameters document
+`unchanged`; 6 parts `new` (`Kopf_A`, `Kopf_B`, `Bodenplatte_A`, `Bodenplatte_B`, both hex-head
+screws); the other 25 `rebuild` — every one EDITED IN PLACE (§14.3, the same timeline
+structure); the assembly rebuilt in its document (v8 → v9); the old one-piece `3-BS-A-2001_Kopf` /
+`3-BS-A-2004_Bodenplatte` reported (`no longer part of the export`), never deleted — their
+numbers now name the Rang-2 subgroups, which are no documents (§15.5). Three exporter faults
+came up on the way, each fixed in datum (not by loosening a check): a lap-dovetail profile the
+solver mirrored (§11 item 19), three rigid loop joints between the two bottom-plate halves
+(Fusion refuses a second joint on a pair — a loop joint is now skipped when a placing or an
+earlier loop joint connects the pair), and the yoke's DRIVING slide having become a loop joint
+once the split head changed the placing tree (the motion checks had no driving joint; loop
+joints now drive too). Results: 31 part checks OK (the closest `Kopf_B`, ΔV 0.089 mm³ of
+172 310 mm³), the assembly 205 occurrences / 240 joints at datum's poses (worst 7e-15 mm), the
+motion checks `hub = 9.278670439mm` 5.3e-8 mm and `4.6mm` 3.6e-10 mm, every parameter check
+followed:
+
+| parameter | parts updated | worst part ΔV (of its bound) | assembly at the value | back |
+| --- | --- | --- | --- | --- |
+| `c.tb` 3 → 3.5 mm | 16 | 0.069 mm³ (4 %) | all 205 (6.8e-13 mm) | all 205, 7e-15 mm |
+| `c.ty` 3 → 4 mm | 14 | 0.032 mm³ (59 %) | all 205 (5.2e-10 mm) | all 205, 7e-15 mm |
+| `c.ll` 14 → 15 mm | 17 | 0.068 mm³ (4 %) | all 205 (2.6e-10 mm) | all 205, 7e-15 mm |
+| `c.travel` 5.5 → 6 mm | 18 | 0.068 mm³ (4 %) | all 205 (7e-15 mm) | all 205, 7e-15 mm |
+
+A `--dry-run` afterwards: all 33 `unchanged`.
+
+**`--tree MSUP-Test`** in our project (a new tree root; the team's MSUP untouched), the same export
+with the project's rules (§15.1): the dry run planned 33 `new` documents and the folders
+`Komponenten`, `Subsysteme`, `Komponenten/Verschalung`, `Subsysteme/Verschalung`; the push put
+all 31 parts into `Komponenten/Verschalung` and the assembly with its parameters document (two
+documents: no collapse) into `Subsysteme/Verschalung` — no `Systeme`, `Verworfen` or
+`Referenzsysteme`. The same checks as above, the same numbers (31 parts OK; 158 joint origins
+on rims / faces, 3 on a component origin — `Fadenfuehrung`; motion 5.3e-8 / 3.6e-10 mm; the four
+parameter checks as in the table). A `--dry-run` afterwards: all 33 `unchanged`.
+
+Transient failures absorbed on the way: dropped polls (`io: Peer disconnected`), two expired
+logins (fresh tokens from `DATUM_FUSION_TOKEN_CMD` once the MCP client renewed its login), a
+save whose reply the transport lost while it still ran (now waited for, §14.5), `An API Object
+refers to a deleted Object` on the first part after a `set` (parameter-check steps are now
+repeated), and twice a lost engine during the parameter checks (resumed with `--checks-only
+--start-at`).
+
+### 15.7 The last step of every push: references current, sketches hidden (2026-12-04)
+
+Two things the user saw opening the pushed assembly, both measured and fixed:
+
+- **"References out of date."** Fusion pins every reference to a VERSION. The parameter checks
+  (§13.6) save the parameters document twice per parameter (`set`, `reset`) and update only the
+  parts that read that parameter; every other part keeps deriving an older version. After the
+  four checks of §15.6 the parameters document was at v20 while 13 parts derived v12, v16 or v18
+  (`DataFile.childReferences`, `DataFile.hasOutofDateChildReferences` — readable without
+  opening a document; the assembly's own `documentReferences` were all current, it is the
+  nested derive that Fusion reports). A ROLLBACK does not help: `DataFile.promote()` works
+  headless but makes the old content a NEW version (measured: v1 promoted on a file at v2 →
+  v3 with v1's values), newer again than what the parts derive. So every push now ENDS with a
+  final step (`fusion_push::finalize`): the export's documents read afresh; every part whose
+  references are out of date run through its UPDATE script (references to the latest
+  parameters document, recomputed, `checkPart` against datum's build, stamped) and saved; then
+  the ASSEMBLY, last — every reference to its latest version, its pose and motion checks,
+  saved; a document already current gets no new version. Then every document is read again: one
+  still out of date fails the push (`E0926`). `--dry-run` lists what it will bring up to date
+  (`final     references out of date: …`). `--checks-only` ends with the same step (a folder;
+  for a tree, the next `--tree` push does it).
+- **Translucent blue fills and small glyphs.** Visible SKETCHES of the part documents: Fusion
+  hides a sketch whose profile a feature consumes, but not a loft's section sketches, the
+  helper sketches joint origins are re-pointed on, or a sketch only part of whose profiles a
+  feature took (measured: `Kopf_B` 20 visible sketches, `Joch` 14, the posts 5–11). Every
+  document datum saves is now stamped with every sketch's light bulb off (`stamp_with`, no
+  feature and no timeline item changes, the signature unchanged), and the final step hides
+  them in a document saved before (one new version, `datum: sketches hidden`).
+
+A push therefore gives a document a new version for a real change, plus — when parameter
+checks ran — the parts the checks left behind, brought to the parameters document's latest
+version: Fusion has no way to keep an older version current.

@@ -762,7 +762,9 @@ pub fn lower_joints<B: GeometryBackend>(
     }
     let closers = loop_warnings(&mut sx, &s, &kind_of);
     // The loop joints: every connector that closes a loop that moves, between two members
-    // no placing joint connects already (a target refuses a second joint on a pair).
+    // no placing joint — nor an earlier loop joint — connects already (a target refuses a
+    // second joint on a pair: Fusion's "A joint in system exists for the provided input",
+    // measured 2026-12-04 on the split bottom plate, whose two halves four dovetails join).
     for c in closers {
         let Some(ei) = edge_of(&s, c) else { continue };
         let e = s.graph.edges[ei];
@@ -772,12 +774,11 @@ pub fn lower_joints<B: GeometryBackend>(
         let (Some(pa), Some(pb)) = (paths.get(a), paths.get(b)) else {
             continue;
         };
-        let paired = sx
-            .cx
-            .builder
-            .model()
+        let m = sx.cx.builder.model();
+        let paired = m
             .joints
             .iter()
+            .chain(&m.loop_joints)
             .any(|j| (j.base == *pa && j.placed == *pb) || (j.base == *pb && j.placed == *pa));
         if paired {
             continue;
@@ -1519,7 +1520,10 @@ pub fn motion_checks<B: GeometryBackend>(
                 .map(|o| o.pose)
         };
         let mut drives = Vec::new();
-        for j in &model.joints {
+        // The driving joint may close a loop (the Verschalung's yoke slide with its `at`, once
+        // the split head made another leg's slide the yoke's placing joint, 2026-12-04): a
+        // loop joint drives the same way.
+        for j in model.joints.iter().chain(&model.loop_joints) {
             let driven = j
                 .connector
                 .and_then(|ei| graph.edges.get(ei))
