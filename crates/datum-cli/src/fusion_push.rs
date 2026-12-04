@@ -56,6 +56,12 @@ const NOTREE_MARK: &str = "no folder rules: ";
 /// A tree push: the tree is ambiguous or a name would lie twice in a folder (`E0953`).
 const TREE_CONFLICT_MARK: &str = "tree conflict: ";
 
+/// `--hub`: no hub of that name (`E0955`).
+const NOHUB_MARK: &str = "no hub: ";
+
+/// `--hub`: the hub has no project of that name — never created there (`E0956`).
+const NOPROJECT_MARK: &str = "no project: ";
+
 /// The script that lists which of `names` a document in folder `folder` already has that is
 /// NOT a datum document (its design carries no `datum` / `export` or `datum` / `parameters`
 /// attribute, the stamps every datum build script writes): each such file is opened
@@ -214,6 +220,8 @@ pub struct PushArgs<'a> {
     /// A documents export: place every document into the folder TREE under this folder of
     /// `project`'s root (made when missing), by the export's `[tree]` rules (FUSION.md §15).
     pub tree: Option<&'a str>,
+    /// Find `project` in the hub of this name (never created there) instead of the active hub.
+    pub hub: Option<&'a str>,
 }
 
 /// A push failure: one line, printed as `[E0925] Error: …`.
@@ -246,6 +254,10 @@ pub fn run(args: &PushArgs<'_>) -> ExitCode {
                 "E0952"
             } else if m.contains(TREE_CONFLICT_MARK) {
                 "E0953"
+            } else if m.contains(NOHUB_MARK) {
+                "E0955"
+            } else if m.contains(NOPROJECT_MARK) {
+                "E0956"
             } else {
                 "E0925"
             };
@@ -662,16 +674,53 @@ fn small(mcp: &mut Mcp, session: &str, what: &str, code: &str) -> Result<Value, 
     Ok(r.get("result").cloned().unwrap_or(Value::Null))
 }
 
-/// The root folder of project `project` of the active hub (created when missing).
-fn project_folder(mcp: &mut Mcp, session: &str, project: &str) -> Result<String, PushError> {
-    let code = format!(
-        "function run() {{ const app = adsk.core.Application.get(); const hub = \
-         app.data.activeHub; const ps = hub.dataProjects; let p: any = null; for (let i = 0; i \
-         < ps.count; i++) {{ if (ps.item(i).name === {name}) p = ps.item(i); }} const created = \
-         !p; if (!p) p = ps.add({name}); adsk.result = JSON.stringify({{ ok: !!p, hub: hub.name, \
-         folder: p ? p.rootFolder.id : null, created }}); }} run();",
+/// The script finding project `project`: in hub `hub` (by name; the active hub is never
+/// switched — `E0955` when no hub has that name, `E0956` when the hub has no such project:
+/// never created there), else in the active hub (created when missing).
+fn project_code(project: &str, hub: Option<&str>) -> String {
+    let (find_hub, missing) = match hub {
+        Some(h) => (
+            format!(
+                "let hub: any = null; const names: string[] = []; for (let i = 0; i < \
+                 app.data.dataHubs.count; i++) {{ const x = app.data.dataHubs.item(i); \
+                 names.push(x.name); if (x.name === {h}) hub = x; }} if (!hub) throw new \
+                 Error('{NOHUB_MARK}no hub named ' + {h} + ' (hubs: ' + names.join(', ') + ')'); \
+                 if (app.data.activeHub.id !== hub.id) app.data.activeHub = hub;",
+                h = js_str(h)
+            ),
+            format!(
+                "if (!p) throw new Error('{NOPROJECT_MARK}hub ' + hub.name + ' has no project ' \
+                 + {name}); const created = false;",
+                name = js_str(project)
+            ),
+        ),
+        None => (
+            "const hub = app.data.activeHub;".to_string(),
+            format!(
+                "const created = !p; if (!p) p = ps.add({name});",
+                name = js_str(project)
+            ),
+        ),
+    };
+    format!(
+        "function run() {{ const app = adsk.core.Application.get(); {find_hub} const ps = \
+         hub.dataProjects; let p: any = null; for (let i = 0; i < ps.count; i++) {{ if \
+         (ps.item(i).name === {name}) p = ps.item(i); }} {missing} adsk.result = \
+         JSON.stringify({{ ok: !!p, hub: hub.name, folder: p ? p.rootFolder.id : null, created \
+         }}); }} run();",
         name = js_str(project)
-    );
+    )
+}
+
+/// The root folder of project `project` of hub `hub` (else the active hub, created when
+/// missing there).
+fn project_folder(
+    mcp: &mut Mcp,
+    session: &str,
+    project: &str,
+    hub: Option<&str>,
+) -> Result<String, PushError> {
+    let code = project_code(project, hub);
     let res = small(mcp, session, "could not find or create the project", &code)?;
     let folder = res
         .get("folder")
@@ -1057,6 +1106,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 lib: d.0.clone(),
                 lib_open: false,
                 params_open: None,
+                hub: args.hub.map(str::to_string),
             };
             let r = finalize(
                 &mut conn,
@@ -1087,6 +1137,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 lib: d.0.clone(),
                 lib_open: false,
                 params_open: None,
+                hub: args.hub.map(str::to_string),
             };
             let mut tree_run: Option<TreeRun> = None;
             let folder = match (args.folder, args.into, args.project) {
@@ -1094,7 +1145,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                     let name = args.tree.unwrap_or_default();
                     let dry = args.dry_run;
                     retry(&mut conn, "finding the tree", |c| {
-                        let root = project_folder(&mut c.mcp, &c.session, project)?;
+                        let root = project_folder(&mut c.mcp, &c.session, project, args.hub)?;
                         tree_root(c, &root, name, !dry)
                     })
                     .map(|root| {
@@ -1113,7 +1164,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 }
                 (Some(f), _, _) => Ok(f.to_string()),
                 (None, Some(into), Some(project)) => retry(&mut conn, "finding the folder", |c| {
-                    let root = project_folder(&mut c.mcp, &c.session, project)?;
+                    let root = project_folder(&mut c.mcp, &c.session, project, args.hub)?;
                     find_folder(&mut c.mcp, &c.session, &root, into)
                 }),
                 (None, None, Some(_)) if args.dry_run => {
@@ -1122,7 +1173,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 }
                 (None, None, Some(project)) => {
                     let root = retry(&mut conn, "finding the project", |c| {
-                        project_folder(&mut c.mcp, &c.session, project)
+                        project_folder(&mut c.mcp, &c.session, project, args.hub)
                     });
                     root.and_then(|root| {
                         let (id, name) = new_folder(&mut conn.mcp, &conn.session, &root, &doc)?;
@@ -1151,7 +1202,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             println!("built: {summary}");
         }
         if let Some(project) = args.project {
-            let folder = project_folder(&mut mcp, &session, project)?;
+            let folder = project_folder(&mut mcp, &session, project, args.hub)?;
             refuse_foreign(&mut mcp, &session, &folder, std::slice::from_ref(&doc))?;
             let saved = save_as(&mut mcp, &session, &doc, &folder)?;
             println!("saved `{doc}`: {saved}");
@@ -1195,6 +1246,9 @@ struct Conn {
     lib_open: bool,
     /// The parameters document kept open (its id) while parts are rebuilt.
     params_open: Option<String>,
+    /// `--hub`: made the session's active hub again in a fresh session (a session's active
+    /// hub is its own — measured: a fresh session starts in the user's default hub).
+    hub: Option<String>,
 }
 
 impl Conn {
@@ -1206,6 +1260,20 @@ impl Conn {
             .tool("stop_fusion", json!({ "engine_session_id": self.session }));
         self.session = start(&mut self.mcp)?;
         println!("fusion session {} (a fresh one)", self.session);
+        if let Some(h) = self.hub.clone() {
+            small(
+                &mut self.mcp,
+                &self.session,
+                "could not make the hub active",
+                &format!(
+                    "function run() {{ const app = adsk.core.Application.get(); for (let i = 0; \
+                     i < app.data.dataHubs.count; i++) if (app.data.dataHubs.item(i).name === \
+                     {h}) app.data.activeHub = app.data.dataHubs.item(i); adsk.result = \
+                     JSON.stringify({{ ok: app.data.activeHub.name === {h} }}); }} run();",
+                    h = js_str(&h)
+                ),
+            )?;
+        }
         if self.lib_open {
             run_scripts(&mut self.mcp, &self.session, &self.lib, 1, &[])?;
         }
@@ -1230,6 +1298,8 @@ fn transient(m: &str) -> bool {
         NOFOLDER_MARK,
         NOTREE_MARK,
         TREE_CONFLICT_MARK,
+        NOHUB_MARK,
+        NOPROJECT_MARK,
     ]
     .iter()
     .any(|k| m.contains(k))
@@ -2132,6 +2202,10 @@ fn tree_root(
     name: &str,
     make: bool,
 ) -> Result<Option<String>, PushError> {
+    if name == "/" {
+        println!("tree: the project's root folder ({parent})");
+        return Ok(Some(parent.to_string()));
+    }
     let code = format!(
         "function run() {{ const app = adsk.core.Application.get(); const p = \
          app.data.findFolderById({parent}); if (!p) throw new Error('no folder'); const ids: \
@@ -3459,6 +3533,17 @@ mod tests {
             ["urn:a", "urn:b"]
         );
         assert!(super::ledger_ids("").is_empty());
+    }
+
+    #[test]
+    fn hub_finds_the_project_and_never_creates_it_there() {
+        let code = super::project_code("MSUP", Some("Backverbot"));
+        assert!(code.contains("app.data.dataHubs"), "{code}");
+        assert!(code.contains(super::NOHUB_MARK) && code.contains(super::NOPROJECT_MARK));
+        assert!(!code.contains("ps.add("), "{code}");
+        assert!(code.contains("app.data.activeHub = hub"), "{code}");
+        let code = super::project_code("MSUP", None);
+        assert!(code.contains("activeHub") && code.contains("ps.add("), "{code}");
     }
 
     #[test]

@@ -2625,6 +2625,17 @@ two folders of one name sit in one parent on a path a document needs (`` the tre
 `3-BS-A-2001_Kopf` would lie in `Komponenten/Verschalung` ``). **Fix:** rename (or merge) the folders
 in Fusion, rename or move the document.
 
+### The hub — `E0955`, `E0956` (`fusion-push --hub`, docs/targets/FUSION.md §15)
+
+#### E0955 — `fusion-push --hub`: no hub of that name
+No hub the login can reach has that name; the message lists the hubs there are. Nothing changed,
+exit 1. **Fix:** pass one of the listed names.
+
+#### E0956 — `fusion-push --hub`: the hub has no such project
+`--project` names no project of that hub. With `--hub` a project is never created (without it a
+missing project is made in the active hub). Nothing changed, exit 1. **Fix:** the project's exact
+name, or make it in Fusion first.
+
 ### Parameter descriptions — `E0960`, `W0960`–`W0962` (`///` doc comments, LANGUAGE.md §1.1, docs/targets/FUSION.md §3.4)
 
 #### E0960 — a parameter, field or context is described twice (parse)
