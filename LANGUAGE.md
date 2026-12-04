@@ -29,7 +29,7 @@ Generating any of these is a compile error. They are called out here so you neve
   there is no such pattern either, because `let` requires an initializer and bindings do not
   reassign. Compute the value with a helper function or arithmetic instead.
 - **No `while`, no `loop`, no `match`, no `break`/`continue`.** The only loop is the bounded
-  `for` over a range or a list ([§7.2](#72-for--bounded-loop)); its expression twin is the
+  `for` over a range or a list ([§7.3](#73-for--bounded-loop)); its expression twin is the
   list comprehension `[e for i in lo..hi]` ([§6.1](#61-lists-t)). `while true {}` → `E0002`.
 - **No boolean operators or extra arithmetic operators.** The complete operator set is
   `+  -  *  /  >=  >  <=  <  ==  =`. There is **no** `!=`, `&&`, `||`, `!`, `%`, exponent,
@@ -262,7 +262,9 @@ type := Ident                              ; a named type
 | Fixture | `Fixture` | `fixture(region)` — a FEM support ([§9.2](#92-fem-load-cases-and-structural-obligations)) |
 | ForceLoad | `ForceLoad` | `force(region, (Fx, Fy, Fz))` — a FEM load (§9.2) |
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
+| JointModel | `JointModel` | `contact()` / `contact(friction)` / `tied()` — how an assembly load case's touching faces behave (§9.2) |
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
+| Dovetail | `Dovetail` | `dovetail_joint(…)` / `lap_dovetail(…)` — a dovetail spec; fields `tail`/`socket` (`Solid`), its sizes (`Length`) and `angle` (§9.3) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
 | Unit | *(shown as `()` in diagnostics)* | statement / void fn; `connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit (`provide` returns the interface it registers, §9.5) |
@@ -271,7 +273,7 @@ type := Ident                              ; a named type
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
 `Stress`, `Torque`, `Stiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
-any declared struct name, plus
+`JointModel`, `Dovetail`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
 `struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension (`N·mm/rad`) has **no**
 annotation: leave such a `let` unannotated. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
@@ -3489,6 +3491,16 @@ collection / control-flow band carries precise codes:
 | `E0127` | `fn main` reads a context (§3.7) |
 | `E0128` | a context default of the wrong type (§3.7) |
 
+**Part names and the project file (`E0200`–`E0210`, `W0200`–`W0202`, §7.5)** — `E0200` a string
+literal anywhere but a part name (or a `.name` given no literal), `E0201` not a plain part name,
+`E0202` one distinct part with two names, `E0203` one name on two distinct parts (or two names
+that differ only in case), `E0204` / `E0205` the project file `datum.toml` is no TOML / breaks its
+schema (its `[tree]`: `E0950`, its `[partlist]`: `E0965`), `E0206` a name off the convention,
+`E0207` a broken registry, `E0208` a name in conflict with the registry, `E0209` a writing command
+refusing an unregistered name, `E0210` `datum names` refused; `W0200` a name not registered yet,
+`W0201` the Verfahren code vs the part's process, `W0202` the Rang code vs what is named;
+`datum names csv` warns `W0965` (a name off the convention) and `W0966` (an entry without a date).
+
 **Evaluator (`E03xx`)** — notable: `E0300` fuel exhausted, `E0301` arithmetic, `E0302` unbound
 name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` builder/accessor,
 `E0315` recursion depth, `E0316`–`E0332` contract forms, `E0331` non-positive center distance,
@@ -3625,15 +3637,22 @@ Subcommands (each accepts a `.datum` file or a module directory):
   (`docs/targets/JOINTS.md`), nested `br/a` sub-assemblies, fasteners and
   panel nuts as purchased parts. The joint proofs and the obligations run before anything is
   written; `--strict` refuses any frozen / fixed / structural fallback (`E0920`). Codes
-  `W0901`, `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`, `E0920`–`E0924`
-  (`docs/ERRORS.md` §4e).
-- `datum names list|register|rename|retire|rebind PATH …` — the design's part names and the
-  project's name registry (§7.5): `list` (every named part, the identity of its part, its registry
-  status), `register` (record every unregistered name; the design must be accepted), `rename PATH
-  OLD NEW` (OLD stays retired, `renamed_to = NEW`), `retire PATH NAME [--note …]`, `rebind PATH
-  NAME` (the `.name` assignment moved), `csv PATH [--include-retired] [-o FILE]` (the part list,
-  `[partlist]`), `backfill PATH --registered DATE [--retired DATE] [NAME …]` (a known date where
-  the registry has none). Exit `0`, `1` a rejected design, `2` refused (`E0210`).
+  `W0901`, `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`, `W0950`, `W0960`–`W0962`,
+  `E0920`–`E0924`, `E0927` (`docs/ERRORS.md` §4e).
+- `datum fusion-push DESIGN.fusion.ts [--project NAME] …` — runs an export's scripts in cloud
+  Fusion over the Fusion MCP server and saves the result into a project; a `--documents` export
+  is pushed as an update of a folder (an existing one with `--folder` / `--into`, else a new one
+  in the project; with `--tree` a folder TREE by `datum.toml`'s `[tree]` rules, §7.5), and every
+  build script ends with the datum check against datum's own build. Codes `E0925`, `E0926`, `E0928`–`E0930`, `E0951`–`E0953`, `E0955`, `E0956`
+  (`docs/ERRORS.md` §4e); every flag: `AGENTS.md`; the whole flow: `docs/targets/FUSION.md` §14–§15.
+- `datum names list|register|rename|retire|rebind|csv|backfill PATH …` — the design's part names
+  and the project's name registry (§7.5): `list` (every named part, the identity of its part, its
+  registry status), `register` (record every unregistered name; the design must be accepted),
+  `rename PATH OLD NEW` (OLD stays retired, `renamed_to = NEW`), `retire PATH NAME [--note …]`,
+  `rebind PATH NAME` (the `.name` assignment moved), `csv PATH [--include-retired] [-o FILE]` (the
+  part list, `[partlist]`), `backfill PATH [--registered DATE] [--retired DATE] [NAME …]` (at least
+  one date; a known date where the registry has none). Exit `0`, `1` a rejected design, `2`
+  refused (`E0210`).
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
 - `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride

@@ -653,7 +653,7 @@ emit expr;                       // fn main only; expr must be Solid/Part/Standa
 if cond { … } else { … }         // STATEMENT (no value); else optional
 for v in lo..hi { … }            // bounded range loop (lo..hi half-open, Count bounds)
 for v in list { … }              // list loop
-part.process = cnc_mill;         // assignment: part.process / part.material only
+part.process = cnc_mill;         // assignment: part.process / .material / .print_up / .name only
 part.material = petg;
 require(pred);  connect(a, b);   // bare expression statement
 ```
@@ -1384,10 +1384,12 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 
 ## 8. Per-part process, material & emit
 
-- `part.process = <process_ident>;` (optionally with settings: `= fdm { infill: 1.0 };`)
-  and `part.material = <material>;` are the **only** assignment forms. The base must be
+- `part.process = <process_ident>;` (optionally with settings: `= fdm { infill: 1.0 };`),
+  `part.material = <material>;`, `part.print_up = (x, y, z);` and `part.name = "<literal>";`
+  (*Part names* below) are the **only** assignment forms. The base must be
   a `let`-bound `Solid`/`Part`; the value must be a process (`fdm`, `cnc_mill`, …) /
-  a material (`petg`, …). Any other assignment target (e.g. `xs[0] = v;`) is rejected.
+  a material (`petg`, …) / a direction / a name literal. Any other assignment target (e.g.
+  `xs[0] = v;`) is rejected.
 - A part's process, settings and material belong to its **geometry**: `let b = a;` makes
   `b` the same part (giving `a` and `b` different processes, settings or materials is
   `E0707` — and so is any part written differently by two bindings, e.g. two calls of a
@@ -1549,6 +1551,8 @@ Collection/control-flow band is precise: `E0110` non-Bool `if`, `E0111` dimensio
 arity/non-tuple, `E0114` bad list/tuple literal (empty list, `()`, mixed types),
 `E0116` non-Count index, `E0117` indexing a tuple, `E0118` `len`/index misuse,
 `E0119` bad spread (non-list or wrong element type). `E0118` also covers `concat` misuse.
+Module contexts (§2 *Shared configuration*): `E0122`–`E0128`. Part names (§8 *Part names*,
+LANGUAGE.md §7.5): `E0200`–`E0210`, warnings `W0200`–`W0202`.
 
 Evaluator / static-compose (these need a valid `fn main` to be reached): `E0300` fuel
 exhausted, `E0301` arithmetic overflow, `E0305` division by zero, `E0311` `mesh` with
@@ -1581,10 +1585,12 @@ derived parameter no expression records, `W0912` a decision no expression record
 feature held in its form at export (a dropped `cut_opt`), `W0920` a fixed assembly pose that
 moves with a parameter, `W0921` a component frozen because the target cannot build it, `W0922` a
 condition on the parameters Fusion cannot check, `W0923` a script larger than one Fusion call,
-`W0940` a connector closing a loop that moves, `W0941` a freedom no joint kind holds, `E0920`
+`W0940` a connector closing a loop that moves, `W0941` a freedom no joint kind holds, `W0960` an
+exported parameter without a `///` description, `W0961` a description over 160 characters,
+`W0962` a parameter that changes no Fusion document, `E0920`
 `--strict` refused a fallback, `E0921` an underivable pose, `E0922` the target cannot build the
 model, `E0923` an unknown `--part`, `E0924` the parametric compile does not build what datum
-builds (exit 1); datum's own geometry build of the design at the exported values runs first
+builds (exit 1), `E0927` a `--motion` value where datum's plan has another structure; datum's own geometry build of the design at the exported values runs first
 (its `E04xx`, exit 1, nothing written).
 
 Dovetails (`dovetail_joint`, LANGUAGE.md §9.3): `E0793` a builder argument / field, `E0794` bad `joint(socket, tail)` operands or a dovetail joining nothing, `E0795` the tail pulls out across the seam, `E0796` the fit jams / is too loose / misses its ledge, `E0797` the tail too weak for `hold`, `E0798` not printable in `print_up`, `E0799` (`datum assembly`) the built halves lack the features (a tail not fused whole or not attached to its half, material left in the socket); `W0787` default hold, `W0788` never joined, `W0789` a measured proof undecided.
@@ -1615,12 +1621,16 @@ FEM (§6.10, `docs/ERRORS.md` §4c): check time `E0800` bad `fixture`/`force`/`l
 `E0801` no fixture, `E0802` no nonzero force, `E0803` bad mesh size, `E0804` loaded part without
 a material, `E0805` malformed FEM obligation (incl. `safety_factor <=`/`==`, `max_deflection >=`/`==`),
 `E0812` loaded part without a process, `E0813` / `E0814` a bad `joint_tension` (not a placed joint
-feature of the part / pulling a joint toward its opening); `simulate`/`--fem` `E0806` empty region, `E0807` bad
+feature of the part / pulling a joint toward its opening), `E0815` a bad assembly load case /
+joint model, `E0816` `joint_gap` on a single-part or `tied()` case; `simulate`/`--fem` `E0806` empty region, `E0807` bad
 region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusion covers the part,
-`E0811` `simulate -o` output; INDETERMINATE `W0800` not run (no `--fem`), `W0801` tools missing,
+`E0811` `simulate -o` output, `E0817` an assembly fastener that cannot be modelled; INDETERMINATE
+`W0800` not run (no `--fem`), `W0801` tools missing,
 `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a
 mesh-limited upper bound, `W0806` a region the mesh cannot resolve (smaller mesh size / wider
-region); `W0816` singular edge peaks not counted in the safety factor (a warning, exit unchanged).
+region), `W0807` an assembly's contact solve not converged, `W0808` a `joint_gap` that measured
+nothing, `W0809` a fastener the mesh could not preload; `W0816` singular edge peaks not counted in
+the safety factor (a warning, exit unchanged).
 
 ---
 
