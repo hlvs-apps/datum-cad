@@ -56,6 +56,12 @@ const NOTREE_MARK: &str = "no folder rules: ";
 /// A tree push: the tree is ambiguous or a name would lie twice in a folder (`E0953`).
 const TREE_CONFLICT_MARK: &str = "tree conflict: ";
 
+/// `--hub`: no hub of that name (`E0955`).
+const NOHUB_MARK: &str = "no hub: ";
+
+/// `--hub`: the hub has no project of that name — never created there (`E0956`).
+const NOPROJECT_MARK: &str = "no project: ";
+
 /// The script that lists which of `names` a document in folder `folder` already has that is
 /// NOT a datum document (its design carries no `datum` / `export` or `datum` / `parameters`
 /// attribute, the stamps every datum build script writes): each such file is opened
@@ -214,6 +220,8 @@ pub struct PushArgs<'a> {
     /// A documents export: place every document into the folder TREE under this folder of
     /// `project`'s root (made when missing), by the export's `[tree]` rules (FUSION.md §15).
     pub tree: Option<&'a str>,
+    /// Find `project` in the hub of this name (never created there) instead of the active hub.
+    pub hub: Option<&'a str>,
 }
 
 /// A push failure: one line, printed as `[E0925] Error: …`.
@@ -246,6 +254,10 @@ pub fn run(args: &PushArgs<'_>) -> ExitCode {
                 "E0952"
             } else if m.contains(TREE_CONFLICT_MARK) {
                 "E0953"
+            } else if m.contains(NOHUB_MARK) {
+                "E0955"
+            } else if m.contains(NOPROJECT_MARK) {
+                "E0956"
             } else {
                 "E0925"
             };
@@ -662,16 +674,53 @@ fn small(mcp: &mut Mcp, session: &str, what: &str, code: &str) -> Result<Value, 
     Ok(r.get("result").cloned().unwrap_or(Value::Null))
 }
 
-/// The root folder of project `project` of the active hub (created when missing).
-fn project_folder(mcp: &mut Mcp, session: &str, project: &str) -> Result<String, PushError> {
-    let code = format!(
-        "function run() {{ const app = adsk.core.Application.get(); const hub = \
-         app.data.activeHub; const ps = hub.dataProjects; let p: any = null; for (let i = 0; i \
-         < ps.count; i++) {{ if (ps.item(i).name === {name}) p = ps.item(i); }} const created = \
-         !p; if (!p) p = ps.add({name}); adsk.result = JSON.stringify({{ ok: !!p, hub: hub.name, \
-         folder: p ? p.rootFolder.id : null, created }}); }} run();",
+/// The script finding project `project`: in hub `hub` (by name; the active hub is never
+/// switched — `E0955` when no hub has that name, `E0956` when the hub has no such project:
+/// never created there), else in the active hub (created when missing).
+fn project_code(project: &str, hub: Option<&str>) -> String {
+    let (find_hub, missing) = match hub {
+        Some(h) => (
+            format!(
+                "let hub: any = null; const names: string[] = []; for (let i = 0; i < \
+                 app.data.dataHubs.count; i++) {{ const x = app.data.dataHubs.item(i); \
+                 names.push(x.name); if (x.name === {h}) hub = x; }} if (!hub) throw new \
+                 Error('{NOHUB_MARK}no hub named ' + {h} + ' (hubs: ' + names.join(', ') + ')'); \
+                 if (app.data.activeHub.id !== hub.id) app.data.activeHub = hub;",
+                h = js_str(h)
+            ),
+            format!(
+                "if (!p) throw new Error('{NOPROJECT_MARK}hub ' + hub.name + ' has no project ' \
+                 + {name}); const created = false;",
+                name = js_str(project)
+            ),
+        ),
+        None => (
+            "const hub = app.data.activeHub;".to_string(),
+            format!(
+                "const created = !p; if (!p) p = ps.add({name});",
+                name = js_str(project)
+            ),
+        ),
+    };
+    format!(
+        "function run() {{ const app = adsk.core.Application.get(); {find_hub} const ps = \
+         hub.dataProjects; let p: any = null; for (let i = 0; i < ps.count; i++) {{ if \
+         (ps.item(i).name === {name}) p = ps.item(i); }} {missing} adsk.result = \
+         JSON.stringify({{ ok: !!p, hub: hub.name, folder: p ? p.rootFolder.id : null, created \
+         }}); }} run();",
         name = js_str(project)
-    );
+    )
+}
+
+/// The root folder of project `project` of hub `hub` (else the active hub, created when
+/// missing there).
+fn project_folder(
+    mcp: &mut Mcp,
+    session: &str,
+    project: &str,
+    hub: Option<&str>,
+) -> Result<String, PushError> {
+    let code = project_code(project, hub);
     let res = small(mcp, session, "could not find or create the project", &code)?;
     let folder = res
         .get("folder")
@@ -1023,7 +1072,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             };
             let shared = shared(args.script)?;
             let params_doc = format!("{doc} parameters");
-            return run_checks(
+            run_checks(
                 &mut mcp,
                 &session,
                 &shared.checks,
@@ -1039,7 +1088,37 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                     ),
                 ],
                 args.start_at,
+            )?;
+            // The checks gave the parameters document new versions: every reference brought
+            // up to date (FUSION.md §15.7). Several folders (a tree): its push does it.
+            if folder.contains(' ') {
+                println!(
+                    "note: the documents lie in several folders — run the `--tree` push once more \
+                     to bring every reference up to date"
+                );
+                return Ok(());
+            }
+            let Some(d) = &docs else { return Ok(()) };
+            let mut conn = Conn {
+                mcp: std::mem::replace(&mut mcp, Mcp::placeholder()),
+                session: session.clone(),
+                started,
+                lib: d.0.clone(),
+                lib_open: false,
+                params_open: None,
+                hub: args.hub.map(str::to_string),
+            };
+            let r = finalize(
+                &mut conn,
+                args,
+                d,
+                &doc,
+                &Target::Flat(folder.to_string()),
+                folder,
             );
+            mcp = conn.mcp;
+            session = conn.session;
+            return r;
         }
         if let Some(d) = &docs {
             if args.start_at > 1 {
@@ -1058,6 +1137,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 lib: d.0.clone(),
                 lib_open: false,
                 params_open: None,
+                hub: args.hub.map(str::to_string),
             };
             let mut tree_run: Option<TreeRun> = None;
             let folder = match (args.folder, args.into, args.project) {
@@ -1065,7 +1145,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                     let name = args.tree.unwrap_or_default();
                     let dry = args.dry_run;
                     retry(&mut conn, "finding the tree", |c| {
-                        let root = project_folder(&mut c.mcp, &c.session, project)?;
+                        let root = project_folder(&mut c.mcp, &c.session, project, args.hub)?;
                         tree_root(c, &root, name, !dry)
                     })
                     .map(|root| {
@@ -1084,7 +1164,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 }
                 (Some(f), _, _) => Ok(f.to_string()),
                 (None, Some(into), Some(project)) => retry(&mut conn, "finding the folder", |c| {
-                    let root = project_folder(&mut c.mcp, &c.session, project)?;
+                    let root = project_folder(&mut c.mcp, &c.session, project, args.hub)?;
                     find_folder(&mut c.mcp, &c.session, &root, into)
                 }),
                 (None, None, Some(_)) if args.dry_run => {
@@ -1093,7 +1173,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 }
                 (None, None, Some(project)) => {
                     let root = retry(&mut conn, "finding the project", |c| {
-                        project_folder(&mut c.mcp, &c.session, project)
+                        project_folder(&mut c.mcp, &c.session, project, args.hub)
                     });
                     root.and_then(|root| {
                         let (id, name) = new_folder(&mut conn.mcp, &conn.session, &root, &doc)?;
@@ -1122,7 +1202,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             println!("built: {summary}");
         }
         if let Some(project) = args.project {
-            let folder = project_folder(&mut mcp, &session, project)?;
+            let folder = project_folder(&mut mcp, &session, project, args.hub)?;
             refuse_foreign(&mut mcp, &session, &folder, std::slice::from_ref(&doc))?;
             let saved = save_as(&mut mcp, &session, &doc, &folder)?;
             println!("saved `{doc}`: {saved}");
@@ -1166,6 +1246,9 @@ struct Conn {
     lib_open: bool,
     /// The parameters document kept open (its id) while parts are rebuilt.
     params_open: Option<String>,
+    /// `--hub`: made the session's active hub again in a fresh session (a session's active
+    /// hub is its own — measured: a fresh session starts in the user's default hub).
+    hub: Option<String>,
 }
 
 impl Conn {
@@ -1177,6 +1260,20 @@ impl Conn {
             .tool("stop_fusion", json!({ "engine_session_id": self.session }));
         self.session = start(&mut self.mcp)?;
         println!("fusion session {} (a fresh one)", self.session);
+        if let Some(h) = self.hub.clone() {
+            small(
+                &mut self.mcp,
+                &self.session,
+                "could not make the hub active",
+                &format!(
+                    "function run() {{ const app = adsk.core.Application.get(); for (let i = 0; \
+                     i < app.data.dataHubs.count; i++) if (app.data.dataHubs.item(i).name === \
+                     {h}) app.data.activeHub = app.data.dataHubs.item(i); adsk.result = \
+                     JSON.stringify({{ ok: app.data.activeHub.name === {h} }}); }} run();",
+                    h = js_str(&h)
+                ),
+            )?;
+        }
         if self.lib_open {
             run_scripts(&mut self.mcp, &self.session, &self.lib, 1, &[])?;
         }
@@ -1201,6 +1298,8 @@ fn transient(m: &str) -> bool {
         NOFOLDER_MARK,
         NOTREE_MARK,
         TREE_CONFLICT_MARK,
+        NOHUB_MARK,
+        NOPROJECT_MARK,
     ]
     .iter()
     .any(|k| m.contains(k))
@@ -1226,6 +1325,8 @@ fn transient(m: &str) -> bool {
         // a call whose reply the transport lost is still running (a save): wait, then
         // the step's own check (the file's version) decides
         "still running an earlier call",
+        // the MCP server lost its connection to the engine for a moment (measured 2026-12-04)
+        "error occurred while sending the request",
     ]
     .iter()
     .any(|k| m.contains(k))
@@ -1284,6 +1385,20 @@ const SIG_JS: &str = "function datumSig(d: any): string { const s: string[] = []
      = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0; h2 \
      = Math.imul(h2 ^ c, 0x5bd1e995) >>> 0; } return SIG_V + ('0000000' + h1.toString(16)).slice(-8) + \
      ('0000000' + h2.toString(16)).slice(-8); } const SIG_V = '2:';";
+
+/// How many sketches of a design are visible, and hiding them all (JavaScript). Fusion hides a
+/// sketch whose profile a feature consumes, but not a loft's section sketches, the helper
+/// sketches a joint origin is re-pointed on, or a sketch only some of whose profiles a feature
+/// took — they showed as translucent blue fills and small glyphs in every document that
+/// inserts the part (measured 2026-12-04: `Kopf_B` 20 visible sketches, `Joch` 13). Hiding (the
+/// light bulb off) changes no feature and no timeline item; every document datum saves is
+/// hidden first (`stamp_with`).
+const SKETCH_JS: &str = "function datumVisibleSketches(d: any): number { let n = 0; for (let i = 0; \
+     i < d.allComponents.count; i++) { const sk = d.allComponents.item(i).sketches; for (let j = 0; j \
+     < sk.count; j++) if (sk.item(j).isVisible) n++; } return n; } function datumHideSketches(d: \
+     any): number { let n = 0; for (let i = 0; i < d.allComponents.count; i++) { const sk = \
+     d.allComponents.item(i).sketches; for (let j = 0; j < sk.count; j++) { const s: any = \
+     sk.item(j); if (s.isLightBulbOn) { s.isLightBulbOn = false; n++; } } } return n; }";
 
 /// Close every open copy of document `id` (JavaScript statement).
 fn close_copies_js(id: &str) -> String {
@@ -1411,7 +1526,7 @@ fn read_found(
     while next < found.len() {
         let ids: Vec<String> = found[next..].iter().map(|f| js_str(&f.id)).collect();
         let code = format!(
-            "{SIG_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const IDS: \
+            "{SIG_JS}\n{SKETCH_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const IDS: \
              string[] = [{ids}]; const t0 = Date.now(); const rows: any[] = []; for (const id of \
              IDS) {{ if (rows.length && Date.now() - t0 > 60000) break; try {{ const file = \
              app.data.findFileById(id); if (!file) throw new Error('no document ' + id); let open: any \
@@ -1422,7 +1537,7 @@ fn read_found(
              string) => {{ const a = d ? d.attributes.itemByName('datum', n) : null; return a ? \
              a.value : null; }}; const row: any = {{ id, key: g('key'), fp: g('fp'), structure: \
              g('structure'), sig: g('sig'), parts: g('parts'), export: g('export'), parameters: \
-             g('parameters'), scope: g('scope'), rule: g('folder'), folders: g('folders') }}; if (d && row.sig) row.sig_now = datumSig(d); let old = false; try {{ for (let i = 0; i < \
+             g('parameters'), scope: g('scope'), rule: g('folder'), folders: g('folders') }}; try {{ row.stale = !!(file as any).hasOutofDateChildReferences; }} catch (e) {{ row.stale = false; }} row.vis = d ? datumVisibleSketches(d) : 0; if (d && row.sig) row.sig_now = datumSig(d); let old = false; try {{ for (let i = 0; i < \
              doc.documentReferences.count; i++) if (doc.documentReferences.item(i).isOutOfDate) old = \
              true; }} catch (e) {{ /* open as another document's reference: none of its own read */ }} row.outdated = old; rows.push(row); if \
              (!open) doc.close(false); }} catch (e) {{ const m = String(e); if (/transport|disconnect|deleted Object|status.isOk/.test(m)) throw e; \
@@ -1469,6 +1584,8 @@ fn read_found(
             f.scope = s("scope");
             f.rule = s("rule");
             f.ledger = s("folders").map(|l| ledger_ids(&l)).unwrap_or_default();
+            f.stale = row.get("stale").and_then(Value::as_bool).unwrap_or(false);
+            f.visible_sketches = row.get("vis").and_then(Value::as_u64).unwrap_or(0);
             f.outdated = row
                 .get("outdated")
                 .and_then(Value::as_bool)
@@ -1527,16 +1644,16 @@ fn stamp_with(
     let r = c.small(
         "could not stamp the document",
         &format!(
-            "{SIG_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const doc = \
+            "{SIG_JS}\n{SKETCH_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const doc = \
              app.activeDocument; const d: any = doc.products.itemByProductType('DesignProductType'); \
              if (!d) throw new Error('the active document is no design'); const set = (k: string, v: \
              any) => {{ if (v === null) {{ const a = d.attributes.itemByName('datum', k); if (a) \
              a.deleteMe(); }} else d.attributes.add('datum', k, v); }}; set('key', {key}); set('fp', \
-             {fp}); set('structure', {st}); set('parts', {parts}); {extra_js}d.attributes.add('datum', 'sig', \
+             {fp}); set('structure', {st}); set('parts', {parts}); {extra_js}const hidden = datumHideSketches(d); d.attributes.add('datum', 'sig', \
              datumSig(d)); const N = {name}; let renamed = false; if (doc.dataFile && N && \
              doc.dataFile.name !== N) {{ doc.dataFile.name = N; renamed = true; }} adsk.result = \
              JSON.stringify({{ ok: true, id: doc.dataFile ? doc.dataFile.id : null, version: \
-             doc.dataFile ? doc.dataFile.latestVersionNumber : 0, renamed }}); }} run();",
+             doc.dataFile ? doc.dataFile.latestVersionNumber : 0, renamed, hidden }}); }} run();",
             key = js_str(&w.key),
             fp = js_str(&w.fp),
             st = js_str(&w.structure),
@@ -2085,6 +2202,10 @@ fn tree_root(
     name: &str,
     make: bool,
 ) -> Result<Option<String>, PushError> {
+    if name == "/" {
+        println!("tree: the project's root folder ({parent})");
+        return Ok(Some(parent.to_string()));
+    }
     let code = format!(
         "function run() {{ const app = adsk.core.Application.get(); const p = \
          app.data.findFolderById({parent}); if (!p) throw new Error('no folder'); const ids: \
@@ -2458,6 +2579,33 @@ fn incremental(
                 "  folder -  {} (made by datum, empty after the push)",
                 f.path
             );
+        }
+    }
+    // What the final step will tidy (FUSION.md §15.7): out-of-date references, visible sketches.
+    {
+        let ours: Vec<&crate::fusion_sync::Found> = p
+            .steps
+            .iter()
+            .filter_map(|s| s.found.map(|i| &found[i]))
+            .collect();
+        let stale: Vec<&str> = ours
+            .iter()
+            .filter(|f| f.stale)
+            .map(|f| f.name.as_str())
+            .collect();
+        let vis: Vec<String> = ours
+            .iter()
+            .filter(|f| f.visible_sketches > 0)
+            .map(|f| format!("{} ({})", f.name, f.visible_sketches))
+            .collect();
+        if !stale.is_empty() {
+            println!(
+                "  final     references out of date: {} — brought to the latest versions",
+                stale.join(", ")
+            );
+        }
+        if !vis.is_empty() {
+            println!("  final     visible sketches: {} — hidden", vis.join(", "));
         }
     }
     if !p.refusals.is_empty() {
@@ -2971,7 +3119,9 @@ fn incremental(
     c.lib_open = false;
     report_failed(&failed, &new_versions)?;
     // The parameter checks, on the updated documents.
-    if !shared.checks.is_empty() && !new_versions.is_empty() {
+    // (only after a real change of a part or the parameters document: an assembly that only
+    // took its parts' latest versions changes no parameter's behaviour)
+    if !shared.checks.is_empty() && new_versions.iter().any(|n| n != doc) {
         run_checks(
             &mut c.mcp,
             &c.session,
@@ -2990,6 +3140,250 @@ fn incremental(
             1,
         )?;
     }
+    // LAST: every reference current, no sketch visible (FUSION.md §15.7).
+    let target = match &tree {
+        Some(t) => Target::Tree(t.root.clone(), t.header.scope.clone()),
+        None => Target::Flat(folder.to_string()),
+    };
+    finalize(c, args, docs, doc, &target, folder)
+}
+
+/// Where a push's documents lie, for [`finalize`]'s scan: one folder, or a tree (its root and
+/// the export's scope).
+enum Target {
+    Flat(String),
+    Tree(String, String),
+}
+
+/// The wanted documents of a documents export (the parameters document, the parts, the
+/// assembly), each with its manifest and final name; `doc` is the assembly document's name.
+fn export_wanted(
+    args: &PushArgs<'_>,
+    docs: &Documents,
+    doc: &str,
+) -> Result<Vec<crate::fusion_sync::Wanted>, PushError> {
+    let (_, parts, _, _) = docs;
+    let mut wanted = Vec::new();
+    if let Some(p) = &shared(args.script)?.parameters {
+        let mut w = manifest_of(p)?;
+        w.name = format!("{doc} parameters");
+        wanted.push(w);
+    }
+    for (name, main) in parts {
+        let mut w = manifest_of(main)?;
+        w.name = name.clone();
+        wanted.push(w);
+    }
+    let mut w = manifest_of(args.script)?;
+    w.name = doc.to_string();
+    wanted.push(w);
+    Ok(wanted)
+}
+
+/// The LAST step of every documents push (FUSION.md §15.7). Fusion pins a reference to a
+/// VERSION: once the parameter checks (or anything else) gave the parameters document a newer
+/// version, every part still deriving an older one — and the assembly above it — is "out of
+/// date" when the user opens it (measured 2026-12-04: after the four parameter checks the
+/// parts derived versions 12, 16, 18 of a parameters document at version 20). Rolling back is
+/// no way out: `DataFile.promote()` makes the old content a NEW version (measured), newer
+/// again than what the parts derive. So the export's documents are read afresh and every
+/// part whose references are out of date (`DataFile.hasOutofDateChildReferences`) is brought
+/// to the latest versions by its UPDATE script (recomputed, checked against datum's build,
+/// stamped) and saved; a document with a visible sketch is tidied (hidden) and saved; then the
+/// ASSEMBLY, last: every reference to its latest version, its pose check and motion checks,
+/// saved. A document already clean gets no new version. Finally every document is read again:
+/// one still out of date fails the push (`E0926`). `folders`: the ids the export's documents
+/// lie in (the insert / check scripts' folder mark).
+fn finalize(
+    c: &mut Conn,
+    args: &PushArgs<'_>,
+    docs: &Documents,
+    doc: &str,
+    target: &Target,
+    folders: &str,
+) -> Result<(), PushError> {
+    use crate::fusion_sync::{plan_scoped, Action};
+    use datum_param::targets::fusion::documents::FOLDER_MARK;
+    use datum_param::targets::fusion::sync::DOC_ID_MARK;
+    let (_, _, asm, motion) = docs;
+    let wanted = export_wanted(args, docs, doc)?;
+    let hash = crate::fusion_sync::parts_hash(&wanted);
+    let identity = wanted
+        .last()
+        .map(|w| w.identity.clone())
+        .unwrap_or_default();
+    let updates = header_files(args.script, "UPDATE ")?;
+    // (the parameters document closed: a part reads a derived value only from the saved
+    // version of a closed source, §13.6)
+    close_marked(&mut c.mcp, &c.session, "parameters")?;
+    let (found, scope) = match target {
+        Target::Flat(f) => (scan(c, f)?, None),
+        Target::Tree(root, scope) => (scan_tree(c, root)?.0, Some(scope.clone())),
+    };
+    let p = plan_scoped(&wanted, &found, true, scope.as_deref());
+    let mut touched: Vec<String> = Vec::new();
+    let mut asm_step = None;
+    for st in &p.steps {
+        let w = &wanted[st.wanted];
+        let Some(fi) = st.found else { continue };
+        if st.action == Action::Create {
+            continue;
+        }
+        let f = &found[fi];
+        if w.kind == "assembly" {
+            asm_step = Some((st.wanted, fi));
+            continue;
+        }
+        let extra = tree_attrs(&scope, w);
+        if f.stale && w.kind == "part" {
+            let Some(script) = updates
+                .iter()
+                .find(|(n, _)| *n == w.name)
+                .map(|(_, p)| p.clone())
+            else {
+                return Err(PushError(format!(
+                    "the export lists no UPDATE script for `{}`",
+                    w.name
+                )));
+            };
+            println!("part `{}`: references out of date — updated", w.name);
+            let id = f.id.clone();
+            let mut tries = 0;
+            let r = loop {
+                let r = retry(c, &format!("updating `{}`", w.name), |c| {
+                    close_by_id(c, &id)?;
+                    run_scripts(
+                        &mut c.mcp,
+                        &c.session,
+                        std::slice::from_ref(&script),
+                        1,
+                        &[(DOC_ID_MARK, id.as_str())],
+                    )
+                });
+                match r {
+                    Err(PushError(m)) if m.contains("reference not updated") && tries < 12 => {
+                        tries += 1;
+                        std::thread::sleep(Duration::from_secs(10));
+                    }
+                    other => break other,
+                }
+            }?;
+            print_checks(&r);
+            stamp_with(c, w, None, &extra)?;
+            let v = save_version(c, &id, f.version, "datum: references brought up to date")?;
+            close_active(c)?;
+            println!("saved part `{}` v{v} (references up to date)", w.name);
+            touched.push(w.name.clone());
+        } else if f.visible_sketches > 0 {
+            let id = f.id.clone();
+            retry(c, "opening a document", |c| {
+                close_by_id(c, &id)?;
+                open_by_id(c, &id)
+            })?;
+            stamp_with(c, w, None, &extra)?;
+            let v = save_version(c, &id, f.version, "datum: sketches hidden")?;
+            close_active(c)?;
+            println!(
+                "saved `{}` v{v} ({} visible sketch(es) hidden)",
+                w.name, f.visible_sketches
+            );
+            touched.push(w.name.clone());
+        }
+    }
+    // The assembly, last.
+    if let Some((k, fi)) = asm_step {
+        let w = &wanted[k];
+        let f = &found[fi];
+        if !touched.is_empty() || f.stale || f.outdated || f.visible_sketches > 0 {
+            let counts = w.counts.unwrap_or([0, 0, asm.len()]);
+            let checks: Vec<PathBuf> = asm[asm.len().saturating_sub(counts[2])..].to_vec();
+            let id = f.id.clone();
+            println!(
+                "assembly `{}`: references brought to the latest versions",
+                w.name
+            );
+            let last = retry(c, "updating the assembly", |c| {
+                let u = open_assembly_updated(c, &id, &identity)?;
+                println!(
+                    "  references updated: {}",
+                    u.get("updated").unwrap_or(&Value::Null)
+                );
+                let last = run_scripts(
+                    &mut c.mcp,
+                    &c.session,
+                    &checks,
+                    1,
+                    &[(FOLDER_MARK, folders)],
+                )?;
+                for m in motion.iter() {
+                    let r = run_scripts(&mut c.mcp, &c.session, std::slice::from_ref(m), 1, &[])?;
+                    println!("  motion: {}", r.get("result").unwrap_or(&Value::Null));
+                }
+                Ok(last)
+            })?;
+            println!("assembly: {}", last.get("result").unwrap_or(&Value::Null));
+            let mut extra = tree_attrs(&scope, w);
+            if scope.is_some() {
+                extra.push(("folders", Some(f.ledger.join(" "))));
+            }
+            stamp_with(c, w, Some(&hash), &extra)?;
+            let v = save_version(c, &id, f.version, "datum: references brought up to date")?;
+            close_active(c)?;
+            println!("saved `{}` v{v} (references up to date)", w.name);
+            touched.push(w.name.clone());
+        }
+    }
+    // Every document of the export read again: none may be out of date.
+    let ids: Vec<String> = p
+        .steps
+        .iter()
+        .filter_map(|s| s.found.map(|i| js_str(&found[i].id)))
+        .collect();
+    let r = retry(c, "reading the references", |c| {
+        c.small(
+            "could not read the documents' references",
+            &format!(
+                "function run() {{ const app = adsk.core.Application.get(); const IDS: string[] = \
+                 [{}]; const stale: string[] = []; for (const id of IDS) {{ const f: any = \
+                 app.data.findFileById(id); if (f && f.hasOutofDateChildReferences) \
+                 stale.push(f.name); }} adsk.result = JSON.stringify({{ ok: true, stale }}); }} \
+                 run();",
+                ids.join(", ")
+            ),
+        )
+    })?;
+    let stale: Vec<String> = r
+        .get("stale")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if touched.is_empty() {
+        println!("final: every reference current, no sketch visible — nothing to save");
+    } else {
+        println!(
+            "final: {} document(s) brought up to date: {}",
+            touched.len(),
+            touched
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if !stale.is_empty() {
+        return Err(PushError(format!(
+            "{CHECK_MARK}after the push {} document(s) still reference older versions: {} — \
+             run the same command again",
+            stale.len(),
+            stale.join(", ")
+        )));
+    }
+    println!("final check: no document of the export has an out-of-date reference");
     Ok(())
 }
 
@@ -3139,6 +3533,17 @@ mod tests {
             ["urn:a", "urn:b"]
         );
         assert!(super::ledger_ids("").is_empty());
+    }
+
+    #[test]
+    fn hub_finds_the_project_and_never_creates_it_there() {
+        let code = super::project_code("MSUP", Some("Backverbot"));
+        assert!(code.contains("app.data.dataHubs"), "{code}");
+        assert!(code.contains(super::NOHUB_MARK) && code.contains(super::NOPROJECT_MARK));
+        assert!(!code.contains("ps.add("), "{code}");
+        assert!(code.contains("app.data.activeHub = hub"), "{code}");
+        let code = super::project_code("MSUP", None);
+        assert!(code.contains("activeHub") && code.contains("ps.add("), "{code}");
     }
 
     #[test]

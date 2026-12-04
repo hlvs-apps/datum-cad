@@ -398,13 +398,17 @@ enum Command {
         #[arg(long = "checks-only", requires = "folder")]
         checks_only: bool,
         /// A documents export: place every document into the folder TREE under this folder
-        /// of `--project`'s root folder (made when missing), by the `[tree]` rules of the
+        /// of `--project`'s root folder (made when missing; `/`: the root folder itself), by the `[tree]` rules of the
         /// project file the export was made with — each document found anywhere in the tree by
         /// its datum identity, MOVED when its rule gives another folder (a rename, a retired
         /// name, a Rang change); folders made only where a document goes, a single-document
         /// subfolder collapsed into its parent (docs/targets/FUSION.md §15).
         #[arg(long, requires = "project", conflicts_with_all = ["folder", "into", "only", "checks_only"])]
         tree: Option<String>,
+        /// Find `--project` in the hub of this name (else the active hub). The project must
+        /// exist there (E0956; no hub of that name: E0955) — it is never created in it.
+        #[arg(long, requires = "project")]
+        hub: Option<String>,
     },
 
     Assembly {
@@ -749,6 +753,7 @@ fn main() -> ExitCode {
             force,
             dry_run,
             tree,
+            hub,
         } => fusion_push::run(&fusion_push::PushArgs {
             script: &script,
             session: session.as_deref(),
@@ -764,6 +769,7 @@ fn main() -> ExitCode {
             force,
             dry_run,
             tree: tree.as_deref(),
+            hub: hub.as_deref(),
         }),
         Command::Optimize {
             file,

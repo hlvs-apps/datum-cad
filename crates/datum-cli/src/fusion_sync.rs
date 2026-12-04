@@ -140,6 +140,11 @@ pub struct Found {
     /// `datum` / `folders`: the ids of the folders datum made in the tree (an assembly's
     /// ledger).
     pub ledger: Vec<String>,
+    /// `DataFile.hasOutofDateChildReferences`: a document it references (an occurrence's
+    /// part, a derive's parameters document) has a newer version than the one it uses.
+    pub stale: bool,
+    /// How many of its sketches are visible (`Sketch.isVisible`): datum hides every one.
+    pub visible_sketches: u64,
 }
 
 impl Found {
