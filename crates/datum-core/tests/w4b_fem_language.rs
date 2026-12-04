@@ -13,10 +13,10 @@ use datum_core::discharge::{
 };
 use datum_core::fem_run::{run_fem_cases, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{
-    FemBound, FemCase, FemChanges, FemExtremum, FemForceReport, FemIndeterminate, FemInvalid,
-    FemLayerPeak, FemLevel, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor,
-    FemStressMode, FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult,
-    Handle, StubBackend,
+    FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak, FemExtremum, FemForceReport,
+    FemGoverningEdge, FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemOutcome,
+    FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStressMode, FemTimings, FemTool, FemZone,
+    GeometryBackend, GeometryError, GeometryResult, Handle, StubBackend,
 };
 use datum_core::ir::{CompareOp, Design, FemCaseId, Metric};
 use datum_core::pipeline::{compile, CompileResult};
@@ -509,7 +509,6 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
             mode: FemStressMode::InPlane,
             stress: 50.0 / sf,
             strength: 50.0,
-            at_fixture_rim: rim,
         },
         max_deflection: FemExtremum {
             value: defl,
@@ -522,7 +521,29 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
             interlayer: 0.0,
             deflection: 0.0,
         },
-        fixture_rim_governs: rim,
+        // `rim`: the governing value is a settled stress next to the clamp, and the
+        // clamp's singular edge peak (62.5 MPa, SF 0.8) is listed, not counted.
+        governing_edge: rim.then_some(FemGoverningEdge {
+            edge: FemEdgeKind::FixtureRim,
+            hot_spot: false,
+        }),
+        edge_peaks: if rim {
+            vec![FemEdgePeak {
+                member: None,
+                edge: FemEdgeKind::FixtureRim,
+                safety_factor: FemSafetyFactor {
+                    value: 0.8,
+                    location: [0.0, 0.0, 10.0],
+                    zone: FemZone::Shell,
+                    mode: FemStressMode::InPlane,
+                    stress: 62.5,
+                    strength: 50.0,
+                },
+                growth: 0.25,
+            }]
+        } else {
+            Vec::new()
+        },
         assembly: None,
         run: FemRun {
             coarse: level(),
@@ -608,12 +629,33 @@ fn with_fem_a_measured_case_passes_or_fails_and_runs_once() {
     let r = discharge_with(&d, &mut b, &fem_opts());
     assert_eq!(r.failed(), 2, "{:#?}", r.results);
     assert!(r.results.iter().all(|o| o.code.is_none()));
+    // The safety factor (1.5) is the one away from the clamp's singular peak: the
+    // obligation says where it governs and that a peak was not counted …
+    let detail = &r.results[0].detail;
+    assert!(detail.contains("measured safety factor 1.5"), "{detail}");
     assert!(
-        r.results[0]
-            .detail
-            .contains("governed at fixture edge (idealized clamp)"),
+        detail.contains("; governed at a fixture edge (its peak settled under mesh refinement)"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("; 1 singular edge peak not counted (W0816), the lowest implying 0.8"),
+        "{detail}"
+    );
+    // … and the peak itself is a W0816 warning at the load case, with its location,
+    // stress and the safety factor it would imply — never a status.
+    let w: Vec<_> = r
+        .warnings
+        .iter()
+        .filter(|w| w.code.as_deref() == Some("W0816"))
+        .collect();
+    assert_eq!(w.len(), 1, "{:#?}", r.warnings);
+    assert!(
+        w[0].message.contains(
+            "fixture edge at (0.000, 0.000, 10.000) mm, 62.5 MPa vs 50 MPa (xy check), \
+             implies safety factor 0.8 (grew 25 % under mesh refinement)"
+        ),
         "{}",
-        r.results[0].detail
+        w[0].message
     );
 }
 

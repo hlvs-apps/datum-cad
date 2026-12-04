@@ -70,7 +70,8 @@ pub use brep::{
 };
 
 pub use fem::{
-    FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemExtremum, FemFastener,
+    FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak,
+    FemExtremum, FemFastener, FemGoverningEdge,
     FemFastenerKind, FemFastenerReport, FemFixture, FemFixtureReport, FemForce, FemInterfaceModel,
     FemJointReport, FemMember, FemMemberReport,
     FemForceReport, FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemLimits, FemMaterial,

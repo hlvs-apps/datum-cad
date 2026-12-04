@@ -357,30 +357,34 @@ fn assembly_targets(
     if !datum_core::mounting::applies(design) {
         return Vec::new();
     }
-    // (name, the emit's name, root): a named assembly's STEP carries its name (LANGUAGE.md §7.5).
-    let found: Vec<(String, String, ShapeId)> = emits
+    // (name, the emit's name, root, named): a named assembly's STEP carries its name
+    // (LANGUAGE.md §7.5); an unnamed one its emit's.
+    let found: Vec<(String, String, ShapeId, bool)> = emits
         .iter()
         .filter_map(|e| e.shape.map(|root| (e, root)))
         .filter(|(_, root)| {
             let scoped = design.scoped_to(*root);
             build_graph_for(&scoped, *root).parts.len() >= 2
         })
-        .map(|(e, root)| {
-            let name = design.part_name(root).map(str::to_string);
-            (name.unwrap_or_else(|| e.name.clone()), e.name.clone(), root)
+        .map(|(e, root)| match design.part_name(root) {
+            Some(name) => (name.to_string(), e.name.clone(), root, true),
+            None => (e.name.clone(), e.name.clone(), root, false),
         })
         .collect();
-    // The FILE name: one assembly emitted in several poses (the same named assembly twice) gets
+    // The FILE name: one assembly emitted in several poses (the same NAMED assembly twice) gets
     // the part of its emit's name the others do not share (`verschalung_komplett_fuehrung` /
     // `…_freigabe` → `<name>_fuehrung.step` / `<name>_freigabe.step`), never a bare `-2`.
+    // Unnamed assemblies are distinct emits, never poses of one another (not even when their
+    // emit names differ only in case): they keep their emit's name. Collisions with parts and
+    // with other assemblies are resolved by the caller's ONE `file_stems` over every name.
     let key = |n: &str| sanitize(n).to_ascii_lowercase();
     found
         .iter()
-        .map(|(name, emit, root)| {
+        .map(|(name, emit, root, named)| {
             let group: Vec<&str> = found
                 .iter()
-                .filter(|(n, _, _)| key(n) == key(name))
-                .map(|(_, e, _)| e.as_str())
+                .filter(|(n, _, _, other)| *named && *other && key(n) == key(name))
+                .map(|(_, e, _, _)| e.as_str())
                 .collect();
             let file = if group.len() < 2 {
                 name.clone()

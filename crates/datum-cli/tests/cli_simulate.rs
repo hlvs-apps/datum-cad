@@ -159,10 +159,15 @@ fn simulate_prints_the_table_writes_a_vtu_and_a_cached_rerun_is_identical() {
         out.contains("FEM obligations: 2 passed, 0 failed, 0 indeterminate"),
         "{out}"
     );
-    // The governing stress sits at the clamp's rim here: flagged, never hidden.
-    if row.contains("rim") {
+    // A governing stress next to the clamp's edge is flagged (its zone settled, or the
+    // hot-spot stress when the clamp edge is singular); a singular clamp-edge peak is a
+    // W0816 note with its location and implied safety factor — never hidden.
+    if row.contains("edge") || row.contains("hot spot") {
+        assert!(out.contains("; governed at a fixture edge ("), "{out}");
+    }
+    if row.contains("W0816") {
         assert!(
-            out.contains("governed at fixture edge (idealized clamp)"),
+            out.contains("singular edge peak (W0816, not counted): fixture edge at ("),
             "{out}"
         );
     }
@@ -577,9 +582,8 @@ fn a_split_part_is_compared_with_its_one_piece_part_contact_tied_and_screw() {
     assert!(!all.contains("not found"), "{TOOLS}:\n{all}");
     let contact = deflection_note(&stdout, "joint / bend");
     let tied = deflection_note(&stdout, "joint / upper");
-    // The one-piece part's STRESS does not converge (its sharp step corner): no
-    // deflection note, but its deflection does converge — the comparison reads it (the
-    // threshold is 3 × its smaller mesh level).
+    // The comparison reads the one-piece part's deflection on its smaller mesh level (the
+    // threshold is 3 × that).
     let one = stdout
         .lines()
         .find(|l| l.starts_with("PASS: max_deflection(joint, bend) <= 3 * max_deflection"))
@@ -619,14 +623,52 @@ fn a_split_part_is_compared_with_its_one_piece_part_contact_tied_and_screw() {
         stdout.contains("PASS: joint_gap(joint, bend) <= 0.5mm"),
         "{all}"
     );
-    // The one-piece case itself is INDETERMINATE (its stress), and says so.
+    // Singular edge peaks never govern (LANGUAGE.md §9.2). Under contact the screw's
+    // stress where its tied thread zone starts and the lap's contact edge grow with every
+    // refinement (the bolt read 53 MPa there, safety factor 0.56, before this rule): they
+    // are W0816 peaks with member, location and implied safety factor, and the
+    // assembly's safety factor is the one away from them (1.42 on this mesh).
+    let sf_of = |who: &str| -> f64 {
+        let prefix = format!("note: {who}: safety factor ");
+        stdout
+            .lines()
+            .find_map(|l| l.strip_prefix(prefix.as_str()))
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("no safety factor note for {who}:\n{all}"))
+    };
+    let bend_sf = sf_of("joint / bend");
+    assert!(bend_sf > 1.0, "safety factor {bend_sf}\n{all}");
     assert!(
-        stdout.contains("| one ") && stdout.contains("W0802"),
+        stdout.contains(
+            "note: joint / bend: singular edge peak (W0816, not counted): member `bolt`: joint edge at ("
+        ),
         "{all}"
     );
+    assert!(stderr.contains("[W0816]"), "{all}");
+    for line in stdout
+        .lines()
+        .filter(|l| l.contains("singular edge peak (W0816"))
+    {
+        let implied: f64 = line
+            .split("implies safety factor ")
+            .nth(1)
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("{line}"));
+        // Listed only when it would have governed the member … and never counted.
+        assert!(line.contains("grew "), "{line}");
+        if line.contains("member `bolt`") {
+            assert!(implied < bend_sf, "{line}");
+        }
+    }
+    // The one-piece part's sharp step corner and clamp edge no longer leave it NOT
+    // CONVERGED: it is measured, its singular clamp-edge peak a W0816.
+    let _ = sf_of("whole / one");
+    assert!(!all.contains("W0802"), "{all}");
     // One VTU of all members per assembly case.
     let joint_vtu = std::fs::read_to_string(vtu.join("joint-bend.vtu")).expect("the VTU");
     assert!(joint_vtu.contains("UnstructuredGrid"), "{all}");
-    // Exit 3: the one-piece case's stress is INDETERMINATE; every obligation passed.
-    assert_eq!(code, Some(3), "{all}");
+    // Exit 0: every case measured, every obligation passed (W0816 changes no exit code).
+    assert_eq!(code, Some(0), "{all}");
 }

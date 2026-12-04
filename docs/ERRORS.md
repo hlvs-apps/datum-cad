@@ -1683,11 +1683,13 @@ Never a pass. **Fix:** the detail names what was not measured.
 - **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810`, `E0817` (exit 1, at the
   region or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
   geometry before any tool runs, the others on the mesh. A case that cannot be measured is
-  `W0801`–`W0807` (exit 3, INDETERMINATE).
+  `W0801`–`W0807` (exit 3, INDETERMINATE). A MEASURED case can also carry `W0816` (singular
+  edge peaks not counted in the safety factor) — a warning only, no exit-code change.
 - **plain `build` / `verify` / `export`**: every FEM obligation is `W0800` (exit 3) — FEM runs
   only in `datum simulate` and with `--fem` (decision D5).
 
-`W08xx` are INDETERMINATE results, not defects of the design: exit 3 means "not measured".
+`W0800`–`W0807` are INDETERMINATE results, not defects of the design: exit 3 means "not measured".
+`W0816` is the exception: the case IS measured, the warning only shows what was left out.
 Only `W0802` / `W0803` / `W0805` / `W0806` suggest a source change (a fillet, a coarser or finer
 mesh, a larger region).
 
@@ -1786,9 +1788,11 @@ A connected piece of the mesh has no fixture (e.g. a `union` of disjoint solids,
 unsupported): it would move as a rigid body. **Fix:** fix every piece, or analyse each solid
 separately.
 
-#### E0810 — the fixture exclusion zone covers the whole part (`simulate` / `--fem`)
-The stress extrema skip nodes within one mesh size of a fixture; the mesh is so coarse that this
-covers every node. **Fix:** give `load_case` a smaller mesh size.
+#### E0810 — the edge zones cover the whole part (`simulate` / `--fem`)
+The convergence check judges stresses at least one mesh size away from a fixture's edge, a joint
+edge (assemblies) or a sharp re-entrant edge (LANGUAGE.md §9.2, singular edges); the mesh is so
+coarse that these zones cover every node of the part (or of an assembly member). **Fix:** give
+`load_case` a smaller mesh size.
 
 #### E0812 — a loaded part without a process
 The part of a load case resolves to NO process (no `process …;` in `fn main`, no
@@ -1899,8 +1903,11 @@ calculix-ccx`), or this `datum` has no geometry kernel (built without OCCT). Exi
 machine, not the source):** install the tools or fix `DATUM_GMSH` / `DATUM_CCX`.
 
 #### W0802 — FEM not converged (a stress singularity or an unresolved small face)
-A quantity GREW under mesh refinement beyond its tolerance (a sharp re-entrant corner, a point-like
-load, or a concentration the mesh does not resolve): no number is reported. The message names the
+A quantity GREW under mesh refinement beyond its tolerance OUTSIDE the edge zones (a point-like
+load, a corner sharper than a fillet but turning less than 60°, or a concentration the mesh does
+not resolve): no number is reported. A peak that grows within one mesh size of a fixture's edge,
+a joint edge or a sharp re-entrant edge (> 60°) is no `W0802` but a `W0816` (the case is
+measured; LANGUAGE.md §9.2) — unless its influence reaches beyond that zone. The message names the
 quantity, both values and the location. A `max_deflection <=` obligation on such a case is still
 decided when only a STRESS grew and the deflection converged (≤ 5 %): on the envelope of both mesh
 levels, its detail naming both and saying no safety factor is claimed (the same rule as the
@@ -1952,6 +1959,32 @@ bound, for `safety_factor` (computed from an upper-bound stress) a LOWER bound. 
 not proof of a FAIL. Message: `` measured safety factor 1.8 is a mesh-limited LOWER bound (its
 stress shrank under mesh refinement, so the larger base-mesh value was used) that violates the
 required >= 2 … ``. Exit 3. **Fix:** give `load_case` a smaller mesh size so the value settles.
+
+#### W0816 — singular edge peaks not counted in the safety factor (`simulate` / `--fem`)
+A MEASURED case (single part or assembly) has stress peaks at singular edges — a fixture's edge
+(an idealized all-DOF clamp), a joint edge (where a contact / tied face, a screw's tied thread
+zone or a head's bearing ends) or a sharp re-entrant edge (an unfilleted step, a dovetail root)
+— that GREW under mesh refinement (beyond the 10 % stress tolerance from `h` to `0.6 h`): a
+singularity of the model, whose value is the mesh's, not the part's. Following the usual
+engineering practice they do NOT govern `safety_factor`: it is evaluated away from them (the
+edge's zone contributes its hot-spot stress — the field one to three mesh sizes away
+extrapolated back to the edge; LANGUAGE.md §9.2). Each peak whose implied safety factor is below
+the governing one is listed, never hidden. A warning only: the verdicts and the exit code are
+unchanged. Message (on the load case):
+
+```text
+[W0816] Warning: load case `bend` (part `joint`): 1 singular edge peak not counted in the safety
+factor 1.84 (it is evaluated away from them): member `low`: joint edge at (40.000, 0.000,
+10.000) mm, 89.3 MPa vs 50 MPa (xy check), implies safety factor 0.56 (grew 27 % under mesh
+refinement) — the stress at such an edge grows without bound as the mesh is refined, …
+```
+
+`datum simulate` also prints each peak as a note (`note: joint / bend: singular edge peak (W0816,
+not counted): …`) and the status column says `N edge peak(s) W0816`; a FEM obligation's line
+ends `; 1 singular edge peak not counted (W0816), the lowest implying 0.56`. **Fix:** none needed
+for an idealized support or joint edge (check the real support / joint there). A sharp corner that
+carries load: fillet it — the fillet's finite peak then counts (a sharp corner's real peak
+depends on its actual radius, which the model does not know).
 
 ---
 

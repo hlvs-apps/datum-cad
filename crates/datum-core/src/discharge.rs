@@ -384,6 +384,12 @@ pub fn discharge_with(
             fem_cache_note(r).map(|w| format!("load case `{}`: result cache: {w}", r.case))
         })
         .collect();
+    // Singular edge peaks of the measured cases (W0816): reported, never a status.
+    warnings.extend(
+        fem_runs
+            .values()
+            .filter_map(|r| fem_edge_peak_warning(design, r)),
+    );
     DischargeReport {
         results,
         warnings,
@@ -1254,6 +1260,90 @@ fn fem_cache_note(run: &FemCaseRun) -> Option<&str> {
     }
 }
 
+/// `v` with 3 significant figures (display only).
+fn sig3(v: f64) -> String {
+    if !v.is_finite() {
+        return crate::ir::format_value(v);
+    }
+    crate::ir::format_value(round_sig(v, 3))
+}
+
+/// One singular edge peak in words: `member `low`: joint edge at (…) mm, 23.4 MPa vs
+/// 50 MPa (xy check), implies safety factor 0.56 (grew 27 % under refinement)`.
+pub fn fem_edge_peak_text(p: &crate::geom::FemEdgePeak) -> String {
+    let sf = &p.safety_factor;
+    format!(
+        "{}{} at {}, {} MPa vs {} MPa ({} check), implies safety factor {} (grew {} % \
+         under mesh refinement)",
+        p.member
+            .as_ref()
+            .map_or(String::new(), |m| format!("member `{m}`: ")),
+        p.edge.label(),
+        fmt_point(&sf.location),
+        sig3(sf.stress),
+        sig3(sf.strength),
+        sf.mode.label(),
+        sig3(sf.value),
+        sig3(100.0 * p.growth)
+    )
+}
+
+/// `; governed at a fixture edge (its peak settled under refinement)` /
+/// `; governed at a joint edge (hot-spot stress: …)` — where a governing value next to
+/// an edge came from.
+pub fn fem_governing_edge_text(g: crate::geom::FemGoverningEdge) -> String {
+    if g.hot_spot {
+        format!(
+            "; governed at a {} (hot-spot stress: the field outside its singular peak \
+             extrapolated to the edge)",
+            g.edge.label()
+        )
+    } else {
+        format!(
+            "; governed at a {} (its peak settled under mesh refinement)",
+            g.edge.label()
+        )
+    }
+}
+
+/// `W0816` — a MEASURED case's singular edge peaks (stress peaks at an idealized clamp /
+/// tie / contact edge or a sharp re-entrant corner that GREW under mesh refinement):
+/// they do not govern the safety factor (evaluated away from them, the usual
+/// engineering practice), but each one that implies a lower safety factor is reported
+/// with its location and value. A warning that never changes a status or the exit code.
+pub fn fem_edge_peak_warning(
+    design: &Design,
+    run: &FemCaseRun,
+) -> Option<crate::diag::Diagnostic> {
+    let FemRunOutcome::Outcome(FemOutcome::Measured(r)) = &run.outcome else {
+        return None;
+    };
+    if r.edge_peaks.is_empty() {
+        return None;
+    }
+    let span = design.fem_cases.get(run.id.0)?.span;
+    let peaks: Vec<String> = r.edge_peaks.iter().map(fem_edge_peak_text).collect();
+    let n = peaks.len();
+    Some(
+        crate::diag::Diagnostic::warning(
+            format!(
+                "load case `{}` (part `{}`): {n} singular edge peak{} not counted in the \
+                 safety factor {} (it is evaluated away from them): {} — the stress at such \
+                 an edge grows without bound as the mesh is refined, so its value is the \
+                 mesh's, not the part's; fillet a sharp corner (its finite peak then counts) \
+                 or check the real support / joint there",
+                run.case,
+                run.part,
+                if n == 1 { "" } else { "s" },
+                sig3(r.safety_factor.value),
+                peaks.join("; ")
+            ),
+            span,
+        )
+        .with_code("W0816"),
+    )
+}
+
 /// Discharge ONLY the FEM obligations of `design` against already-run load cases
 /// (`datum simulate`, which runs every case once for its table), in IR order. An
 /// obligation whose case has no run is INDETERMINATE (`W0804`), never a pass.
@@ -1799,12 +1889,24 @@ pub fn fem_obligation_result(
     if report.bound.is_upper_bound() {
         notes.push_str("; mesh-limited upper bound");
     }
-    if report.fixture_rim_governs && matches!(pred.metric, Metric::SafetyFactor(_)) {
-        notes.push_str(if report.assembly.is_some() {
-            "; governed at a fixture / joint edge (an idealized clamp or bond edge)"
-        } else {
-            "; governed at fixture edge (idealized clamp)"
-        });
+    if matches!(pred.metric, Metric::SafetyFactor(_)) {
+        if let Some(g) = report.governing_edge {
+            notes.push_str(&fem_governing_edge_text(g));
+        }
+        let n = report.edge_peaks.len();
+        if n > 0 {
+            notes.push_str(&format!(
+                "; {n} singular edge peak{} not counted (W0816), the lowest implying {}",
+                if n == 1 { "" } else { "s" },
+                sig3(
+                    report
+                        .edge_peaks
+                        .iter()
+                        .map(|p| p.safety_factor.value)
+                        .fold(f64::INFINITY, f64::min)
+                )
+            ));
+        }
     }
     notes.push(')');
     detail.push_str(&notes);

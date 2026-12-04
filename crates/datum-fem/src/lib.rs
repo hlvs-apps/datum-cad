@@ -75,7 +75,8 @@
 //!   3D meshing from the solid volume and again on the written mesh.
 //! * **No false PASS** (A8): empty regions, missing fixture, no load, a load
 //!   swallowed by a fixture, unconstrained mesh pieces → typed errors; a
-//!   stress that grows under mesh refinement (singularity) →
+//!   stress that grows under mesh refinement outside the singular-edge zone
+//!   (a point-like load, an unresolved concentration) →
 //!   [`Convergence::NonConverged`] naming the location, never a number.
 //! * **Never on the unsafe side**: the convergence gate is one-sided
 //!   (approximate FEM, user decision D1). Every reported value is the larger
@@ -101,12 +102,16 @@
 //! evaluated per element, the strength criterion and its assumptions, and
 //! [`PrintModel::resolving_mesh_size`] for mesh-size guidance when infill < 1.
 //!
-//! ## Stresses next to fixtures
+//! ## Stresses next to singular edges
 //!
-//! An all-DOF fixture is an idealized clamp whose rim is a stress
-//! singularity; nodes within [`Settings::exclusion`] (default: one coarse mesh
-//! size) of a fixture facet are left out of the stress extrema. See
-//! [`solve`].
+//! An all-DOF fixture's rim, the edge of an assembly's contact / tied face or
+//! a fastener's thread zone, and a sharp re-entrant edge may be stress
+//! singularities of the model; nodes within [`Settings::exclusion`] (default:
+//! one base mesh size) of such an edge form its edge zone, which the
+//! convergence gate does not judge. A zone whose peak GROWS under mesh
+//! refinement is singular: it never governs the safety factor and is reported
+//! separately ([`Reported::edge_peaks`]); a zone whose peak settles counts like
+//! any stress. See [`solve`] and [`analysis`].
 
 #![warn(missing_docs)]
 
@@ -125,9 +130,9 @@ pub mod tools;
 pub mod vtu;
 
 pub use analysis::{
-    convergence, Analysis, Bound, Changes, Convergence, ConvergencePolicy, Engine, NonConvergence,
-    Quantity, Reported, Settings, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_REFINEMENT,
-    DEFAULT_STRESS_TOLERANCE,
+    convergence, Analysis, Bound, Changes, Convergence, ConvergencePolicy, EdgePeak, Engine,
+    GoverningEdge, NonConvergence, Quantity, Reported, Settings, DEFAULT_DEFLECTION_TOLERANCE,
+    DEFAULT_REFINEMENT, DEFAULT_STRESS_TOLERANCE,
 };
 pub use cache::{
     cache_key, CacheKey, ResultCache, CACHE_FORMAT_VERSION, DEFAULT_CACHE_MAX_BYTES, SOURCE_HASH,
@@ -147,8 +152,9 @@ pub use mesh::{
     TETS_PER_CUBIC_SIZE,
 };
 pub use solve::{
-    Extremum, Field, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor, Solution,
-    StressDirection, Timings, DEFAULT_ELEMENT_CAP, DEFAULT_TIMEOUT,
+    EdgeZone, Extremum, Field, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor,
+    SingularEdge, Solution, StressDirection, Timings, DEFAULT_ELEMENT_CAP, DEFAULT_TIMEOUT,
+    REENTRANT_TURN_DEG,
 };
 pub use tools::{Tool, Toolchain, PROBE_TIMEOUT};
 pub use vtu::{write_vtu, VTU_SAFETY_FACTOR_CAP};
