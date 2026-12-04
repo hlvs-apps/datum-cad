@@ -94,7 +94,7 @@ pub fn check_plain(name: &str) -> Result<(), String> {
 /// A TOML value with the byte span of its text (absolute: the combined source's offset is
 /// already added).
 #[derive(Clone, Debug)]
-enum Tv {
+pub(crate) enum Tv {
     Str(String),
     Int(i64),
     Bool(bool),
@@ -105,7 +105,7 @@ enum Tv {
 }
 
 impl Tv {
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Tv::Str(_) => "a string",
             Tv::Int(_) => "an integer",
@@ -201,21 +201,26 @@ fn parse_toml(
 }
 
 /// Reads one table's keys against a schema, collecting `E0205` / `E0207` diagnostics.
-struct Reader<'a> {
-    code: &'static str,
-    what: &'a str,
-    diags: Vec<Diagnostic>,
+pub(crate) struct Reader<'a> {
+    pub(crate) code: &'static str,
+    pub(crate) what: &'a str,
+    pub(crate) diags: Vec<Diagnostic>,
 }
 
 impl Reader<'_> {
-    fn err(&mut self, msg: impl Into<String>, span: Span) {
+    pub(crate) fn err(&mut self, msg: impl Into<String>, span: Span) {
         self.diags.push(
             Diagnostic::error(format!("{}: {}", self.what, msg.into()), span).with_code(self.code),
         );
     }
 
     /// Refuse every key of `table` outside `known` (`context` names the table).
-    fn only(&mut self, table: &[(String, Span, Tv, Span)], known: &[&str], context: &str) {
+    pub(crate) fn only(
+        &mut self,
+        table: &[(String, Span, Tv, Span)],
+        known: &[&str],
+        context: &str,
+    ) {
         for (k, ks, ..) in table {
             if !known.contains(&k.as_str()) {
                 self.err(
@@ -229,7 +234,7 @@ impl Reader<'_> {
         }
     }
 
-    fn str_of(&mut self, v: &Tv, span: Span, what: &str) -> Option<String> {
+    pub(crate) fn str_of(&mut self, v: &Tv, span: Span, what: &str) -> Option<String> {
         match v {
             Tv::Str(s) => Some(s.clone()),
             other => {
@@ -243,7 +248,7 @@ impl Reader<'_> {
     }
 }
 
-fn get<'t>(
+pub(crate) fn get<'t>(
     table: &'t [(String, Span, Tv, Span)],
     key: &str,
 ) -> Option<&'t (String, Span, Tv, Span)> {
@@ -336,6 +341,8 @@ pub struct ProjectSpec {
     pub registry: Option<String>,
     /// `[tree]`: where a PDM push (`datum fusion-push --tree`) places each document.
     pub tree: Option<TreeSpec>,
+    /// `[partlist]`: the columns of the part-list CSV (`datum names csv`).
+    pub partlist: Option<crate::partlist::PartList>,
 }
 
 /// Parse a project file's text placed at `base` in the combined source. Errors are
@@ -352,7 +359,7 @@ pub fn parse_project(text: &str, base: usize) -> (Option<ProjectSpec>, Vec<Diagn
     };
     r.only(
         &root,
-        &["project", "naming", "field", "tree"],
+        &["project", "naming", "field", "tree", "partlist"],
         "the project file",
     );
     let mut spec = ProjectSpec::default();
@@ -448,6 +455,23 @@ pub fn parse_project(text: &str, base: usize) -> (Option<ProjectSpec>, Vec<Diagn
             naming_broken,
         );
         r.diags.extend(tr.diags);
+    }
+    if let Some((_, ks, v, vs)) = get(&root, "partlist") {
+        let mut pr = Reader {
+            code: "E0965",
+            what: "project file [partlist]",
+            diags: Vec::new(),
+        };
+        let naming_broken = get(&root, "naming").is_some() && spec.convention.is_none();
+        spec.partlist = crate::partlist::parse(
+            &mut pr,
+            v,
+            *vs,
+            *ks,
+            spec.convention.as_ref(),
+            naming_broken,
+        );
+        r.diags.extend(pr.diags);
     }
     if r.diags.is_empty() {
         (Some(spec), r.diags)
@@ -1579,6 +1603,11 @@ pub struct Entry {
     /// The name it was renamed to.
     pub renamed_to: Option<String>,
     pub note: Option<String>,
+    /// The day the name was registered (`registered_on`, ISO `YYYY-MM-DD`); `None` in a
+    /// registry written before dates were kept — never invented.
+    pub registered_on: Option<String>,
+    /// The day it was retired / renamed (`retired_on`, ISO), for a retired name.
+    pub retired_on: Option<String>,
     /// Where the entry stands in the registry file (combined-source span).
     pub span: Span,
 }
@@ -1618,7 +1647,15 @@ pub fn parse_registry(text: &str, base: usize) -> (Option<Vec<Entry>>, Vec<Diagn
             };
             r.only(
                 t,
-                &["name", "part", "status", "renamed_to", "note"],
+                &[
+                    "name",
+                    "part",
+                    "status",
+                    "renamed_to",
+                    "note",
+                    "registered_on",
+                    "retired_on",
+                ],
                 "a [[name]] entry",
             );
             let field = |r: &mut Reader, k: &str, need: bool| -> Option<String> {
@@ -1652,6 +1689,20 @@ pub fn parse_registry(text: &str, base: usize) -> (Option<Vec<Entry>>, Vec<Diagn
             };
             let renamed_to = field(&mut r, "renamed_to", false);
             let note = field(&mut r, "note", false);
+            let date = |r: &mut Reader, k: &str| -> Option<String> {
+                let d = field(r, k, false)?;
+                if crate::partlist::parse_iso_date(&d).is_none() {
+                    let vs = get(t, k).map(|e| e.3).unwrap_or(*s);
+                    r.err(
+                        format!("`{k}` must be a date `YYYY-MM-DD`, found \"{d}\""),
+                        vs,
+                    );
+                    return None;
+                }
+                Some(d)
+            };
+            let registered_on = date(&mut r, "registered_on");
+            let retired_on = date(&mut r, "retired_on");
             if let Some(dup) = out.iter().find(|e| e.name == name) {
                 let _ = dup;
                 r.err(format!("the name `{name}` is listed twice"), *s);
@@ -1663,6 +1714,8 @@ pub fn parse_registry(text: &str, base: usize) -> (Option<Vec<Entry>>, Vec<Diagn
                 active,
                 renamed_to,
                 note,
+                registered_on,
+                retired_on,
                 span: *s,
             });
         }
@@ -1717,6 +1770,12 @@ pub fn write_registry(entries: &[Entry]) -> String {
         }
         if let Some(n) = &e.note {
             s.push_str(&format!("note = {}\n", toml_str(n)));
+        }
+        if let Some(d) = &e.registered_on {
+            s.push_str(&format!("registered_on = {}\n", toml_str(d)));
+        }
+        if let Some(d) = &e.retired_on {
+            s.push_str(&format!("retired_on = {}\n", toml_str(d)));
         }
     }
     s
@@ -2535,6 +2594,8 @@ pub fn entries_to_register(
                     active: true,
                     renamed_to: None,
                     note: None,
+                    registered_on: None,
+                    retired_on: None,
                     span: Span::new(0, 0),
                 };
                 all.push(e.clone());
@@ -2692,6 +2753,8 @@ text = true
                 active: true,
                 renamed_to: None,
                 note: None,
+                registered_on: None,
+                retired_on: None,
                 span: Span::new(0, 0),
             },
             Entry {
@@ -2700,6 +2763,8 @@ text = true
                 active: false,
                 renamed_to: None,
                 note: Some("weg \"alt\"".into()),
+                registered_on: Some("2026-12-03".into()),
+                retired_on: Some("2026-12-04".into()),
                 span: Span::new(0, 0),
             },
         ];

@@ -408,7 +408,8 @@ extend the list in `datum.toml` when the project agrees).
 
 ### E0207 — the name registry is broken
 `datum-names.toml` (or the file `[naming] registry` names) does not parse, misses `name` / `part` /
-`status`, has a `status` other than `active` / `retired`, or lists one name twice. **Fix:** repair it
+`status`, has a `status` other than `active` / `retired`, a `registered_on` / `retired_on` that is
+no calendar day `YYYY-MM-DD`, or lists one name twice. **Fix:** repair it
 (it is written by `datum names`; edit it by hand only to resolve a merge).
 
 ### E0208 — the name conflicts with the registry
@@ -428,7 +429,9 @@ in the registry yet (`W0200`). Exit 1, nothing written. **Fix:** `datum names re
 ### E0210 — `datum names` refused
 No project file governs the path, the project file or registry is broken, the name is not
 registered / already retired, the new name of a `rename` breaks the convention or its number is
-taken, or the registry could not be written. Exit 2. **Fix:** as the message says.
+taken, the registry (or the part list of `csv -o`) could not be written, or `backfill` got no
+`--registered` / `--retired`, a date that is not `YYYY-MM-DD`, or a name the registry does not hold.
+Exit 2. **Fix:** as the message says.
 
 ### W0200 — a name is not in the registry yet
 The design is accepted (exit 0), but the writing commands refuse the name (`E0209`) until it is
@@ -2557,6 +2560,31 @@ refreshes the login), set `DATUM_FUSION_TOKEN` to the fresh token — or `DATUM_
 a command that prints it, then the push refreshes it itself — and run the same command again:
 an update into a folder (every documents push is one) skips what is already up to date and goes
 on where it stopped.
+
+### The PART LIST — `E0965`, `W0965`, `W0966` (`[partlist]` of datum.toml, `datum names csv`, LANGUAGE.md §7.5)
+
+#### E0965 — the project file's `[partlist]` breaks its schema
+The `[partlist]` table of `datum.toml` is read with byte spans like the rest of the project file;
+the caret points INTO the file: an unknown key (`` unknown key `farbe` in [partlist] ``), no
+`columns` or an empty list, a column without `title`, a value with an unknown placeholder
+(`` unknown placeholder `{stufe}` `` — known: `{name}`, `{number}`, `{status}`, `{date}`,
+`{retired_date}`, `{note}`, `{renamed_to}`, `{part}`, `{creator}` and the convention's field ids),
+a `{` without its `}`, a placeholder that is both built-in and a field id, `{creator}` without
+`[partlist.creator]`, a creator `field` the convention does not have or a `names` key that is no
+code of it, a `date_format` other than `yyyy` / `mm` / `dd` (each once) and `.` `-` `/` blanks, a
+`separator` other than `;` `,` tab. Like `E0205` it rejects every compile under that project file
+(exit 1). **Fix:** the file at the caret.
+
+#### W0965 — a registry name does not follow the convention (warning, `datum names csv`)
+A name in the registry (hand-edited, or from before the pattern) does not match the `[naming]`
+pattern, so its field cells (`{rang}`, `{number}`, …) are empty. The row is written. **Fix:**
+`datum names rename` it to a name that follows the convention.
+
+#### W0966 — a registry entry has no date (warning, `datum names csv`)
+A column shows `{date}` and the entry has no `registered_on` (a registry written before dates were
+kept). The cell is empty — a date is never invented. **Fix:** `datum names backfill <path>
+--registered YYYY-MM-DD [--retired YYYY-MM-DD] [NAME …]` with the day you know (it never overwrites
+a recorded date).
 
 ### The folder TREE — `E0950`–`E0953`, `W0950` (`[tree]` of datum.toml, docs/targets/FUSION.md §15)
 
