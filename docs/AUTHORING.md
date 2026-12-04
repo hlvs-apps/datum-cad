@@ -1140,7 +1140,11 @@ joint the gap / slip / pressure, per screw the preload and the force under load.
 `tied()` first (`load_case(…, 4mm, tied())`: linear and fast, the stiffness UPPER bound — if
 that fails, contact will too), then prove it with the default `contact()`. Contact is slow on
 big parts (minutes to hours); a contact solve that finds no equilibrium is `W0807` (a member
-held only by contact: add a screw).
+held only by contact: add a screw). `joint_gap` belongs on the `contact()` case only (on a
+`tied()` case it is `E0816`: a tied face never opens), and it measures faces that TOUCH in the
+design — a joint modelled with only play measures nothing (`W0808`, never `0 mm`). A printed
+screw through a thin plate needs a mesh size of at most twice its free shank, or the case is
+`W0809` (no preload, so nothing of it is measured).
 
 "Strong" is judged away from the joint's idealized edges: where a printed screw's tied thread
 zone starts, where a contact pair (split plane, dovetail flank, screw head) ends, and at a

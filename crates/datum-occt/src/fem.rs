@@ -31,7 +31,10 @@
 //! base elements gets a local mesh size (width / that many) over its overlap box.
 //! A selection the mesh cannot make — nothing selected, or a selected area off the exact
 //! area by more than [`REGION_AREA_TOLERANCE`] on either level — is
-//! [`FemIndeterminate::RegionUnderResolved`], never INVALID (the region is real).
+//! [`FemIndeterminate::RegionUnderResolved`], never INVALID (the region is real). On an
+//! ASSEMBLY the rule holds for the sum over the members AND for each member's own share
+//! (its exact overlap vs the area selected on its facets): a member's share the mesh
+//! misses is that member's load / support dropped, whatever the sum says.
 //!
 //! ## NON-CONVERGED guidance
 //!
@@ -626,6 +629,7 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
                 FemIndeterminate::RegionUnderResolved {
                     kind: region_kind(kind),
                     name,
+                    member: None,
                     exact_area: region.map(exact_area).unwrap_or(0.0),
                     selected_area: None,
                     mesh_size,
@@ -667,6 +671,7 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
                     FemIndeterminate::RegionUnderResolved {
                         kind,
                         name: name.clone(),
+                        member: None,
                         exact_area: exact,
                         selected_area: Some(area),
                         mesh_size: level.mesh_size,
@@ -744,8 +749,9 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
 
 /// Run an ASSEMBLY case on the OCCT backend (the body of
 /// [`GeometryBackend::structural_assembly`]): the same region rule as [`structural`]
-/// over every member's surface (a region's exact overlap is the sum over the members),
-/// each member's STEP meshed on its own, `datum_fem::assembly` joining them.
+/// over every member's surface (a region's exact overlap is the sum over the members, and
+/// each member's share is checked on its own on both levels), each member's STEP meshed
+/// on its own, `datum_fem::assembly` joining them.
 pub(crate) fn structural_assembly(
     backend: &mut OcctBackend,
     case: &FemAssemblyCase,
@@ -788,14 +794,17 @@ pub(crate) fn structural_assembly(
             }));
         }
     }
-    // Exact overlap: the sum over the members; the overlap box their union.
+    // Exact overlap: per member (each member's share is checked against its selection),
+    // the sum over the members; the overlap box their union.
     let mut overlaps: Vec<(Handle, f64, Option<BBox>)> = Vec::new();
+    let mut member_overlaps: Vec<(Handle, Vec<f64>)> = Vec::new();
     for &(kind, name, region) in &regions {
         if overlaps.iter().any(|(h, _, _)| *h == region) {
             continue;
         }
         let mut area = 0.0;
         let mut bbox: Option<BBox> = None;
+        let mut per_member = Vec::with_capacity(case.members.len());
         for m in &case.members {
             let (a, b) = backend.region_overlap(m.part, region).map_err(|e| {
                 GeometryError::new(format!(
@@ -806,6 +815,7 @@ pub(crate) fn structural_assembly(
                 ))
             })?;
             area += a;
+            per_member.push(a);
             if let Some(b) = b {
                 bbox = Some(match bbox {
                     None => b,
@@ -817,6 +827,7 @@ pub(crate) fn structural_assembly(
             }
         }
         overlaps.push((region, area, bbox));
+        member_overlaps.push((region, per_member));
     }
     for &(kind, name, region) in &regions {
         let empty = overlaps
@@ -1039,6 +1050,7 @@ pub(crate) fn structural_assembly(
                 FemIndeterminate::RegionUnderResolved {
                     kind: region_kind(kind),
                     name,
+                    member: None,
                     exact_area: region.map(exact_area).unwrap_or(0.0),
                     selected_area: None,
                     mesh_size,
@@ -1077,12 +1089,27 @@ pub(crate) fn structural_assembly(
                     FemIndeterminate::RegionUnderResolved {
                         kind,
                         name: name.clone(),
+                        member: None,
                         exact_area: exact,
                         selected_area: Some(area),
                         mesh_size: level.mesh_size,
                     },
                 )));
             }
+        }
+    }
+    // …and PER MEMBER: a member's share the mesh misses (a narrow strip between the
+    // sample points next to a large face on another member) is no load / support on that
+    // member, whatever the sum says — the same failure as the whole region's.
+    let region_handles: Vec<Handle> = case
+        .fixtures
+        .iter()
+        .map(|f| f.region)
+        .chain(case.forces.iter().map(|f| f.region))
+        .collect();
+    for level in [&analysis.coarse, &analysis.refined] {
+        if let Some(i) = member_coverage(level, &region_handles, &member_overlaps, case) {
+            return Ok(FemOutcome::Indeterminate(Box::new(i)));
         }
     }
     let vtu = case.vtu.as_ref().map(|path| {
@@ -1208,6 +1235,53 @@ pub(crate) fn structural_assembly(
     }
 }
 
+/// The first region share of one member that level `level` does not resolve: a member
+/// whose exact overlap with a region is positive (above [`EMPTY_OVERLAP_AREA`]) but whose
+/// selected area is off it by more than [`REGION_AREA_TOLERANCE`] (nothing selected
+/// included) — [`FemIndeterminate::RegionUnderResolved`] naming the member. `regions`
+/// holds the region handles in the level's order (fixtures, then forces);
+/// `member_overlaps` each region's exact overlap per member.
+fn member_coverage(
+    level: &AssemblySolution,
+    regions: &[Handle],
+    member_overlaps: &[(Handle, Vec<f64>)],
+    case: &FemAssemblyCase,
+) -> Option<FemIndeterminate> {
+    let internal = |what: &str| {
+        Some(FemIndeterminate::Failed {
+            detail: format!("internal: the per-member region coverage {what}"),
+        })
+    };
+    if level.region_areas.len() != regions.len() {
+        return internal("does not list every region");
+    }
+    for (ra, region) in level.region_areas.iter().zip(regions) {
+        let Some(exact) = member_overlaps
+            .iter()
+            .find(|(h, _)| h == region)
+            .map(|(_, v)| v.as_slice())
+        else {
+            return internal("has no exact overlap of a region");
+        };
+        if exact.len() != ra.per_body.len() {
+            return internal("does not list every member");
+        }
+        for (m, (&ex, &sel)) in exact.iter().zip(&ra.per_body).enumerate() {
+            if ex > EMPTY_OVERLAP_AREA && ((sel - ex) / ex).abs() > REGION_AREA_TOLERANCE {
+                return Some(FemIndeterminate::RegionUnderResolved {
+                    kind: region_kind(ra.kind),
+                    name: ra.name.clone(),
+                    member: case.members.get(m).map(|mm| mm.name.clone()),
+                    exact_area: ex,
+                    selected_area: (sel > 0.0).then_some(sel),
+                    mesh_size: level.mesh_size,
+                });
+            }
+        }
+    }
+    None
+}
+
 fn quantity(q: Quantity) -> FemQuantity {
     match q {
         Quantity::MaxVonMises => FemQuantity::MaxVonMises,
@@ -1278,9 +1352,19 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
                 .interfaces
                 .iter()
                 .find(|c| (c.a, c.b) == (i.a, i.b));
+            // A gap only where this joint measured one on BOTH levels (contact, faces that
+            // touch in the design): never a `0` for a tied joint or one with only play.
+            let measures =
+                |r: &datum_fem::assembly::InterfaceReport| !r.tied && r.closed_points > 0;
             let gap = match other {
-                Some(c) if c.max_gap.value > i.max_gap.value => c.max_gap,
-                _ => i.max_gap,
+                Some(c) if measures(i) && measures(c) => {
+                    Some(if c.max_gap.value > i.max_gap.value {
+                        c.max_gap
+                    } else {
+                        i.max_gap
+                    })
+                }
+                _ => None,
             };
             FemJointReport {
                 a: i.a,
@@ -1288,7 +1372,7 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
                 tied: i.tied,
                 area: i.area,
                 closed_area: i.closed_area,
-                max_gap: extremum(&gap),
+                max_gap: gap.as_ref().map(extremum),
                 max_slip: other.map_or(i.max_slip, |c| c.max_slip.max(i.max_slip)),
                 max_pressure: other.map_or(i.max_pressure, |c| c.max_pressure.max(i.max_pressure)),
             }
@@ -1341,7 +1425,7 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
             members,
             governing: rep.governing,
             deflection_member: rep.deflection_body,
-            joint_gap: extremum(&rep.joint_gap),
+            joint_gap: rep.joint_gap.as_ref().map(extremum),
             joints,
             fasteners,
         })),
@@ -1608,6 +1692,15 @@ pub(crate) fn map_error(e: FemError) -> FemOutcome {
         FemError::ContactNotConverged { detail } => {
             indeterminate(FemIndeterminate::ContactNotConverged { detail })
         }
+        FemError::PreloadNotApplied {
+            name,
+            detail,
+            mesh_size,
+        } => indeterminate(FemIndeterminate::PreloadNotApplied {
+            fastener: name,
+            detail,
+            mesh_size,
+        }),
     }
 }
 

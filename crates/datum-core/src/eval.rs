@@ -11450,6 +11450,27 @@ impl<'a> Evaluator<'a> {
                     );
                     return Err(Abort);
                 }
+                // A `tied()` case bonds every joint: a tied face never opens, so its gap
+                // is zero by the MODEL, not by a measurement — never a pass.
+                if matches!(p.metric, Metric::JointGap(_))
+                    && lc
+                        .assembly
+                        .is_some_and(|a| a.interface == crate::ir::FemInterface::Tied)
+                {
+                    let case_name = lc.name.clone();
+                    self.fatal(
+                        format!(
+                            "`joint_gap(…)` measures how far an assembly's joints OPEN, but load \
+                             case `{}` is `tied()`: every joint is bonded and never opens, so \
+                             its gap is zero by the model, not a measurement; measure the gap \
+                             on a `contact()` case of the same assembly",
+                            if case_name.is_empty() { "<unnamed>" } else { &case_name }
+                        ),
+                        p.span,
+                        "E0816",
+                    );
+                    return Err(Abort);
+                }
                 if let Some(r) = p.reference {
                     let sound = matches!(
                         (p.metric, r.metric),

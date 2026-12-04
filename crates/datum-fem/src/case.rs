@@ -314,6 +314,9 @@ pub(crate) struct ResolvedCase {
     pub nodal_forces: Vec<(u32, Vec3)>,
     pub fixtures: Vec<FixtureReport>,
     pub forces: Vec<ForceReport>,
+    /// Per region (the fixtures in case order, then the forces): its selected facets
+    /// (indices into the boundary-facet list) — an assembly's per-member coverage.
+    pub selections: Vec<Vec<usize>>,
 }
 
 pub(crate) fn facet_geometry(mesh: &TetMesh, f: &BoundaryFacet) -> FacetGeometry {
@@ -401,6 +404,7 @@ pub(crate) fn resolve_with(
     let mut fixed = vec![false; mesh.nodes.len()];
     let mut fixture_facets = Vec::new();
     let mut fixtures = Vec::new();
+    let mut selections = Vec::with_capacity(case.fixtures.len() + case.forces.len());
     for fx in &case.fixtures {
         let sel = fx
             .selector
@@ -423,7 +427,8 @@ pub(crate) fn resolve_with(
             nodes: nodes.len(),
             area: sel.iter().map(|&i| facets[i].area).sum(),
         });
-        fixture_facets.extend(sel);
+        fixture_facets.extend(sel.iter().copied());
+        selections.push(sel);
     }
     fixture_facets.sort_unstable();
     fixture_facets.dedup();
@@ -525,6 +530,7 @@ pub(crate) fn resolve_with(
             applied,
             fixture_share: 1.0 - free_fraction,
         });
+        selections.push(sel);
     }
     let nodal_forces = loads
         .into_iter()
@@ -538,5 +544,6 @@ pub(crate) fn resolve_with(
         nodal_forces,
         fixtures,
         forces,
+        selections,
     })
 }

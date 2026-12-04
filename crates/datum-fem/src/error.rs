@@ -254,6 +254,18 @@ pub enum FemError {
         /// CalculiX's last messages.
         detail: String,
     },
+    /// A fastener's preload (a contact case, a nonzero target) could not be applied or
+    /// its force not measured on a mesh level — a printed screw's free shank shorter than
+    /// half an element: the joint would be analysed without the clamping it has, so the
+    /// case is not measured (INDETERMINATE), never a number without the preload.
+    PreloadNotApplied {
+        /// The fastener's name.
+        name: String,
+        /// Why, and the fix.
+        detail: String,
+        /// The mesh size of the level that could not apply it, mm.
+        mesh_size: f64,
+    },
     /// VTU export failed.
     Export {
         /// What failed.
@@ -279,6 +291,7 @@ impl FemError {
                 | FemError::Export { .. }
                 | FemError::SelectorFailed { .. }
                 | FemError::ContactNotConverged { .. }
+                | FemError::PreloadNotApplied { .. }
         )
     }
 
@@ -399,6 +412,15 @@ impl fmt::Display for FemError {
                 "the assembly's contact solve did not converge ({detail}): a member held only \
                  by contact can slide or lift off; hold it by a screw / bolt, or analyse the \
                  tied upper bound (`tied()`)"
+            ),
+            FemError::PreloadNotApplied {
+                name,
+                detail,
+                mesh_size,
+            } => write!(
+                f,
+                "fastener `{name}`: its preload could not be applied at h = {mesh_size:.3} mm: \
+                 {detail}"
             ),
         }
     }

@@ -859,8 +859,10 @@ pub struct FemJointReport {
     pub area: f64,
     /// The part that touches in the design, mm².
     pub closed_area: f64,
-    /// The largest opening of a touching point (envelope of both levels), mm.
-    pub max_gap: FemExtremum,
+    /// The largest opening of a touching point (envelope of both levels), mm; `None`
+    /// when the joint measures no gap: it is tied (a tied face never opens) or no faces
+    /// of it touch in the design on both mesh levels.
+    pub max_gap: Option<FemExtremum>,
     /// The largest slip under the load, mm.
     pub max_slip: f64,
     /// The largest contact pressure, MPa.
@@ -891,8 +893,11 @@ pub struct FemAssemblyReport {
     pub governing: usize,
     /// The member with the max deflection.
     pub deflection_member: usize,
-    /// The largest joint gap — what `joint_gap(assembly, case)` measures.
-    pub joint_gap: FemExtremum,
+    /// The largest joint gap — what `joint_gap(assembly, case)` measures; `None` when no
+    /// joint measured one (no contact joint has faces that touch in the design on both
+    /// mesh levels — every face pair has more play, none lie within the contact distance,
+    /// or every joint is tied): `joint_gap` is then INDETERMINATE (`W0808`), never `0`.
+    pub joint_gap: Option<FemExtremum>,
     /// The interfaces found (refined level, gap / pressure / slip the envelope).
     pub joints: Vec<FemJointReport>,
     /// The fasteners.
@@ -979,6 +984,18 @@ pub enum FemIndeterminate {
     ContactNotConverged {
         /// CalculiX's messages.
         detail: String,
+    },
+    /// An assembly's fastener did not get its preload (`W0809`) on a mesh level — a
+    /// printed screw's free shank shorter than half an element — or its force was not
+    /// measured: the joint would be analysed without its clamping, so nothing of the case
+    /// is reported as measured.
+    PreloadNotApplied {
+        /// The fastener's name (`screw-1`, `bolt-1`, …).
+        fastener: String,
+        /// Why, with the fix.
+        detail: String,
+        /// The mesh size of the level that could not apply it, mm.
+        mesh_size: f64,
     },
     /// The backend has no geometry kernel (the dependency-free stub): FEM needs the
     /// OCCT backend.
@@ -1071,7 +1088,10 @@ pub enum FemIndeterminate {
         kind: FemRegionKind,
         /// The region's name.
         name: String,
-        /// The exact overlap area, mm².
+        /// The assembly member whose share of the region the mesh misses (`None`: the
+        /// whole region — a single part, or the sum over the members).
+        member: Option<String>,
+        /// The exact overlap area, mm² (the member's share when `member` is set).
         exact_area: f64,
         /// The selected facets' area, mm² (`None`: nothing selected).
         selected_area: Option<f64>,
@@ -1181,6 +1201,11 @@ impl FemIndeterminate {
                  analyse the tied upper bound with `tied()`"
                     .to_string()
             }
+            FemIndeterminate::PreloadNotApplied { mesh_size, .. } => format!(
+                "give `load_case` a smaller mesh size (it was {mesh_size:.3} mm): a printed \
+                 screw's free shank between its head and the hole must span at least half an \
+                 element"
+            ),
             FemIndeterminate::Timeout { .. } => {
                 "use a larger mesh size or raise the FEM timeout".to_string()
             }
@@ -1196,11 +1221,15 @@ impl FemIndeterminate {
             FemIndeterminate::RegionUnderResolved {
                 exact_area,
                 mesh_size,
+                member,
                 ..
             } => format!(
                 "set a mesh size below about a third of the region's width (the region \
-                 covers {exact_area:.3} mm² of the part; the mesh size was {mesh_size:.3} mm), \
-                 or enlarge the region"
+                 covers {exact_area:.3} mm² of {}; the mesh size was {mesh_size:.3} mm), \
+                 or enlarge the region",
+                member
+                    .as_ref()
+                    .map_or("the part".to_string(), |m| format!("member `{m}`"))
             ),
         }
     }
@@ -1300,6 +1329,15 @@ impl fmt::Display for FemIndeterminate {
                 f,
                 "the assembly's contact solve did not converge ({detail})"
             ),
+            FemIndeterminate::PreloadNotApplied {
+                fastener,
+                detail,
+                mesh_size,
+            } => write!(
+                f,
+                "fastener `{fastener}` got no preload at h = {mesh_size:.3} mm: {detail} — the \
+                 joint would be analysed without its clamping"
+            ),
             FemIndeterminate::ToolMissing {
                 tool,
                 searched,
@@ -1372,24 +1410,31 @@ impl fmt::Display for FemIndeterminate {
             FemIndeterminate::RegionUnderResolved {
                 kind,
                 name,
+                member,
                 exact_area,
                 selected_area,
                 mesh_size,
-            } => match selected_area {
-                None => write!(
-                    f,
-                    "{} region `{name}` covers {exact_area:.3} mm² of the part but the mesh \
-                     (h = {mesh_size:.3} mm) has no surface facet in it",
-                    kind.label()
-                ),
-                Some(sel) => write!(
-                    f,
-                    "{} region `{name}`: the mesh (h = {mesh_size:.3} mm) selects \
-                     {sel:.3} mm² for an exact overlap of {exact_area:.3} mm² (off by more \
-                     than 50 %)",
-                    kind.label()
-                ),
-            },
+            } => {
+                let (of, on) = match member {
+                    Some(m) => (format!("member `{m}`"), format!(" on member `{m}`")),
+                    None => ("the part".to_string(), String::new()),
+                };
+                match selected_area {
+                    None => write!(
+                        f,
+                        "{} region `{name}` covers {exact_area:.3} mm² of {of} but the mesh \
+                         (h = {mesh_size:.3} mm) has no surface facet in it",
+                        kind.label()
+                    ),
+                    Some(sel) => write!(
+                        f,
+                        "{} region `{name}`{on}: the mesh (h = {mesh_size:.3} mm) selects \
+                         {sel:.3} mm² for an exact overlap of {exact_area:.3} mm² (off by \
+                         more than 50 %)",
+                        kind.label()
+                    ),
+                }
+            }
         }
     }
 }

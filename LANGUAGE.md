@@ -2161,7 +2161,7 @@ two-zone model reads the part's FDM settings and material) — and they gate the
 | `joint_tension(part, a, b, tension)` / `joint_tension(part, a, b, tension, mesh_size)` | `Part` (one solid), `Solid`, `Solid` (two placed joint features of the part, §9.3), `Force`, optional `Length` | `LoadCase` — a chain tension through the part's two joints (below) |
 | `safety_factor(part, case)` | `Part`, `LoadCase` | `Dimensionless` — **only inside `obligation(...)`** |
 | `max_deflection(part, case)` | `Part`, `LoadCase` | `Length` — **only inside `obligation(...)`** |
-| `joint_gap(assembly, case)` | `Part` (the assembly), `LoadCase` (an assembly case) | `Length` — the largest opening of faces that touch in the design; **only inside `obligation(...)`** |
+| `joint_gap(assembly, case)` | `Part` (the assembly), `LoadCase` (an assembly `contact()` case) | `Length` — the largest opening of faces that touch in the design; **only inside `obligation(...)`** |
 
 ```datum
 fn beam() -> Solid {
@@ -2313,7 +2313,10 @@ fn main() {
   [, joints])` analyses the members of an `assembly(...)` TOGETHER, each meshed on its own and
   joined the way the real parts are — never fused, never clamped at the joint. Regions and
   forces are in the ASSEMBLY's frame (its ground member's own frame: where `datum assembly`
-  places everything) and act on every member's surface inside them; every member needs its
+  places everything) and act on every member's surface inside them — each member's share of a
+  region is checked against its exact overlap like a whole region's (a share the mesh misses,
+  say a narrow strip of one member next to a large face of another, is `W0806` naming the
+  member, never a load or support silently dropped); every member needs its
   material and process (`E0804` / `E0812` name the member; set them on the assembly to cover
   all); `reference(…)` members are environment and are left out (fewer than two structural
   members: `E0815`).
@@ -2364,7 +2367,13 @@ fn main() {
     bearing ring (the plastic under the head, not the steel, limits a bolt in a printed
     part). The force under load is `preload + k · elongation`.
   - A fastener the mesh cannot place (no thread surface in the zone, an un-located bolt, no
-    face under the head) is `E0817`.
+    face under the head — a printed screw whose head bears on no member clamps nothing) is
+    `E0817`. A preload the mesh cannot apply (a printed screw's free shank between head and
+    hole shorter than half an element on either mesh level — an M6 through a 2 mm plate at
+    `h >= 3.2 mm`) or a fastener force not measured makes the whole case INDETERMINATE
+    (`W0809`: give `load_case` a mesh size of at most twice the free shank) — never a safety
+    factor, deflection or gap of a joint analysed without its clamping. `tied()` applies no
+    preload by design.
 
   *Results* (the `datum simulate` notes, the obligations): per member the safety factor,
   max von Mises and deflection; per joint its area (and the part touching in the design), the
@@ -2373,15 +2382,21 @@ fn main() {
   whole's max deflection — the deflection the LOAD causes (after the preload step: preloading
   squeezes the parts but is no deflection). `safety_factor(assembly, case)` is the minimum over
   the members, `max_deflection(assembly, case)` the whole's, `joint_gap(assembly, case)` the
-  largest opening (mm) over every interface of faces that TOUCH in the design (a modelled play
-  is no opening; a tied interface never opens) — `joint_gap` only on an assembly case
-  (`E0816`), and only `<=` / `<` (an upper bound). The joint rims (where an interface, a tied
+  largest opening (mm) over every CONTACT interface of faces that TOUCH in the design (modelled
+  play of at most 0.1 mm, or a third of the contact distance when less; a larger play is no
+  opening) — `joint_gap` only on an assembly `contact()` case (`E0816` on a single part, and on
+  a `tied()` case: a tied face never opens, so its gap is zero by the model, not a
+  measurement), and only `<=` / `<` (an upper bound). When no contact joint has faces that touch
+  in the design on both mesh levels (all play, nothing within the contact distance, every joint
+  glued) the gap measured nothing: `W0808` (INDETERMINATE), never `0 mm`. The joint rims (where an interface, a tied
   thread zone or a head's bearing ends) and each member's sharp re-entrant edges are edge zones
   like a fixture's rim (above): a singular peak there (the start of a thread's tie, a contact
   pair's boundary, a dovetail root, a screw head's edge) does not count in the member's safety
   factor and is a `W0816` naming the member.
-  Both mesh levels are solved; each member is gated like a part, the joint gap like a
-  deflection.
+  Both mesh levels are solved; each member is gated like a part, the joint gap on its OWN
+  scale: its change between the levels relative to the larger gap (at least 0.05 mm, half the
+  touching play) within the 5 % deflection tolerance, else `W0802` — a gap doubling from 0.02 to
+  0.04 mm is no settled value however compliant the assembly.
 
   *Stiffness comparison:* a FEM obligation may compare two deflections —
   `max_deflection(a, c) <= k * max_deflection(b, d)` (`k > 0`, a plain number; each part its own
@@ -3558,11 +3573,15 @@ part, `E0814` a `joint_tension` pulling a joint toward its opening (or a hinge a
 From `datum simulate` / `--fem`: `E0806` a
 region that selects no surface, `E0807` a region that is not a usable solid, `E0808` a force on a
 fixture, `E0809` an unconstrained piece, `E0810` the fixture exclusion covering the part, `E0811` a
-`simulate -o` output problem; INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`
+`simulate -o` output problem, `E0817` an assembly fastener that cannot be modelled (at check
+time `E0815` a bad joint model, `E0816` `joint_gap` on a single-part or `tied()` case);
+INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`
 tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline
-failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot
-resolve; a warning that changes no verdict and no exit code: `W0816` singular edge peaks not
-counted in the safety factor. Full entries: `docs/ERRORS.md` §4c.
+failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region (or an assembly member's
+share of it) the mesh cannot resolve, `W0807` an assembly's contact solve not converged,
+`W0808` a `joint_gap` that measured nothing (no faces touching in the design), `W0809` a
+fastener the mesh could not preload; a warning that changes no verdict and no exit code: `W0816`
+singular edge peaks not counted in the safety factor. Full entries: `docs/ERRORS.md` §4c.
 
 ---
 

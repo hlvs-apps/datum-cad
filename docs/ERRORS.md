@@ -1686,15 +1686,16 @@ Never a pass. **Fix:** the detail names what was not measured.
 - **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810`, `E0817` (exit 1, at the
   region or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
   geometry before any tool runs, the others on the mesh. A case that cannot be measured is
-  `W0801`–`W0807` (exit 3, INDETERMINATE). A MEASURED case can also carry `W0816` (singular
-  edge peaks not counted in the safety factor) — a warning only, no exit-code change.
+  `W0801`–`W0807` or `W0809`, a `joint_gap` obligation that measured nothing `W0808` (exit 3,
+  INDETERMINATE). A MEASURED case can also carry `W0816` (singular edge peaks not counted in the
+  safety factor) — a warning only, no exit-code change.
 - **plain `build` / `verify` / `export`**: every FEM obligation is `W0800` (exit 3) — FEM runs
   only in `datum simulate` and with `--fem` (decision D5).
 
-`W0800`–`W0807` are INDETERMINATE results, not defects of the design: exit 3 means "not measured".
+`W0800`–`W0809` are INDETERMINATE results, not defects of the design: exit 3 means "not measured".
 `W0816` is the exception: the case IS measured, the warning only shows what was left out.
-Only `W0802` / `W0803` / `W0805` / `W0806` suggest a source change (a fillet, a coarser or finer
-mesh, a larger region).
+Only `W0802` / `W0803` / `W0805` / `W0806` / `W0808` / `W0809` suggest a source change (a fillet,
+a coarser or finer mesh, a larger region, joint faces that touch).
 
 #### E0800 — bad `fixture` / `force` / `load_case` argument (eval)
 The part of a `joint_tension` is an assembly (it analyses ONE solid — a `load_case` takes an
@@ -1857,28 +1858,38 @@ let d = load_case(head, [fixture(root)], [force(tip, (0N, 0N, -5N))], contact(-0
 **Fix:** pass the assembly (`load_case(head, …, contact(0.3))`), drop the joint model for a single
 part, or give `contact` a friction `>= 0`.
 
-#### E0816 — `joint_gap` on a single-part load case
+#### E0816 — `joint_gap` on a single-part or a `tied()` load case
 `joint_gap(assembly, case)` measures how far the faces of an ASSEMBLY's members that touch in the
-design open under the load; a single-part load case has no joint. Message: `` `joint_gap(…)`
-measures the joints of an ASSEMBLY load case, but load case `bend` is on the single part `body` …
-``.
+design open under the load; a single-part load case has no joint, and a `tied()` case bonds every
+joint — a tied face never opens, so its gap is zero by the MODEL, not a measurement (it would
+pass any threshold on nothing). Messages: `` `joint_gap(…)` measures the joints of an ASSEMBLY
+load case, but load case `bend` is on the single part `body` … `` / `` `joint_gap(…)` measures how
+far an assembly's joints OPEN, but load case `upper` is `tied()`: every joint is bonded and never
+opens … ``.
 ```
 let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -5N))]);
 obligation(joint_gap(body, bend) <= 0.05mm, fdm);   // [E0816]
+let upper = load_case(head, [fixture(root)], [force(tip, (0N, 0N, -5N))], tied());
+obligation(joint_gap(head, upper) <= 0.05mm, fdm);  // [E0816]
 ```
-**Fix:** give `load_case` the assembly (`load_case(head, …)`) and measure that case.
+**Fix:** give `load_case` the assembly (`load_case(head, …)`) and measure the gap on a
+`contact()` case (the default).
 
 #### E0817 — a fastener of an assembly load case cannot be modelled (`simulate` / `--fem`)
 A `screw(hole, thread)` / `bolt(a, b, fastener)` of the assembly becomes a fastener model
 (LANGUAGE.md §9.2, *Assemblies*): a printed screw's thread zone must hold the screw's and the
-hole's thread surfaces (the screw sits in its hole where the connector says); a bolt needs its
-mate frame (an un-located bolt has none), the clamped member's face under its head and the base
-member's hole wall along its shank. Exit 1, at the `load_case(...)`. Messages: `` fastener
-`screw-1` cannot be modelled: its thread zone holds no hole surface … `` / `` fastener `bolt-1`
-cannot be modelled: an un-located bolt has no mate frame … `` / `` … no head-bearing (the clamped
-part's face under the head) surface found ``. **Fix:** locate the bolt's interfaces (§9.1), make
-the head bear on the clamped member and the shank reach into the base member, or seat the
-printed screw in its hole.
+hole's thread surfaces (the screw sits in its hole where the connector says) and its head must
+bear on another member (a face of the screw facing along its axis within the contact distance of
+a member before the hole entry — a screw whose head touches nothing clamps nothing, and its
+preload and force could not be modelled); a bolt needs its mate frame (an un-located bolt has
+none), the clamped member's face under its head and the base member's hole wall along its shank.
+Exit 1, at the `load_case(...)`. Messages: `` fastener `screw-1` cannot be modelled: its thread
+zone holds no hole surface … `` / `` fastener `screw-1` cannot be modelled: no head-bearing face
+found: the screw's head touches no other member … `` / `` fastener `bolt-1` cannot be modelled:
+an un-located bolt has no mate frame … `` / `` … no head-bearing (the clamped part's face under
+the head) surface found ``. **Fix:** locate the bolt's interfaces (§9.1), make the head bear on
+the clamped member and the shank reach into the base member, or seat the printed screw in its
+hole with its head on the clamped member.
 
 #### W0807 — an assembly's contact solve did not converge
 CalculiX cut the contact increment back until it gave up (`too many cutbacks`): a member held only
@@ -1888,6 +1899,35 @@ a joint apart with nothing holding it), so there is no static answer. Exit 3, IN
 **Fix:** hold every member by a screw / bolt or a bond, check the contact faces' fit play (they
 are found within 1.5 × the process's `running_clearance`), or analyse the stiffness upper bound
 with `tied()`.
+
+#### W0808 — a `joint_gap` that measured nothing
+`joint_gap(assembly, case)` is the largest opening of faces that TOUCH in the design (a modelled
+play of at most 0.1 mm, or a third of the contact distance when less) of the case's CONTACT
+joints, on both mesh levels. When there are none — every joint's faces have more play, no faces
+of two members lie within the contact distance (no joint at all), or every joint is tied (glue /
+panel mounts; a tied face never opens) — there is no opening to measure, and a `0 mm` would pass
+any threshold on nothing. The obligation is INDETERMINATE (exit 3); the case's other obligations
+are unaffected. `datum simulate` notes `joint gap not measured (W0808)` and, per contact joint
+with only play, `gap not measured (nothing touches in the design)`. Message: `` load case `bend`:
+no joint gap was measured — no face of its 1 contact joint touches in the design on both mesh
+levels (every face pair has more play) … ``. **Fix:** model the joint's faces touching (a seat,
+a rest, a dovetail flank modelled without play), or drop the `joint_gap` obligation if the parts
+are not meant to touch.
+
+#### W0809 — a fastener the mesh could not preload (`simulate` / `--fem`)
+Under `contact()` every printed screw / bolt is preloaded in a first step (LANGUAGE.md §9.2,
+*Fasteners*). A printed screw's preload is a pre-strain of its FREE SHANK (between the head's
+bearing face and the hole entry); when the mesh cannot resolve it — shorter than half an element
+on either mesh level (a printed M6 through a 2 mm plate at an automatic `h` of 3.2 mm or more), or
+no element in it — or a fastener's force was not measured, the joint would be analysed without
+its clamping. The whole case is then INDETERMINATE (exit 3, at the `load_case(...)`) — its safety
+factor, deflection and joint gap alike, never numbers without the preload. Message: `` load case
+`bend`: fastener `screw-1` got no preload at h = 4.000 mm: the free shank (1.600 mm between the
+head and the hole) is shorter than half an element, so it cannot be pre-strained (no preload) and
+its force is not measured; give the load case a mesh size of at most 3.200 mm (twice the free
+shank) … ``. **Fix:** give `load_case` a smaller mesh size (at most twice the free shank), or
+clamp a thicker part. (`tied()` applies no preload by design — it changes nothing tied — and is
+not affected.)
 
 #### E0811 — `datum simulate -o` output problem
 `-o` names an existing non-directory (exit 2, before anything runs), or a VTU file could not be
@@ -1950,11 +1990,16 @@ The region overlaps the part (positive exact area), but on a mesh level no surfa
 selected in it, or the selected area is off the exact overlap by more than 50 % — the mesh is too
 coarse for the region (a region narrower than about three elements already gets a local mesh
 size; this is what remains). Facets are selected when their centroid or all three corners lie
-inside-or-on the region. Exit 3, at the region's `fixture(...)` / `force(...)`. Message: `` force
-region `tip`: the mesh (h = 2.500 mm) selects 20.000 mm² for an exact overlap of 100.000 mm² (off
-by more than 50 %) `` / `` … covers 4.000 mm² of the part but the mesh (h = …) has no surface
-facet in it `` + the fix. **Fix:** give `load_case` a mesh size below about a third of the
-region's width, or enlarge the region.
+inside-or-on the region. On an ASSEMBLY case this holds for the sum over the members AND for
+every member's own share: a region on one member's large face and a narrow strip of another
+member whose strip the mesh misses is this warning naming that member (its share of the load or
+support would be silently dropped). Exit 3, at the region's `fixture(...)` / `force(...)`.
+Message: `` force region `tip`: the mesh (h = 2.500 mm) selects 20.000 mm² for an exact overlap
+of 100.000 mm² (off by more than 50 %) `` / `` … covers 4.000 mm² of the part but the mesh (h =
+…) has no surface facet in it `` / `` force region `tip` covers 0.060 mm² of member `up` but the
+mesh (h = 5.000 mm) has no surface facet in it `` + the fix. **Fix:** give `load_case` a mesh size
+below about a third of the region's width (on that member), or enlarge the region (or keep it
+off the member it only grazes).
 
 #### W0805 — a FAIL on a mesh-limited bound
 The measured value violates the threshold, but it is a mesh-limited bound: a quantity shrank
@@ -3547,7 +3592,7 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
 
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its
 specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
-`W0800`–`W0806` for an INDETERMINATE one.
+`W0800`–`W0809` for an INDETERMINATE one.
 
 **Fix for D0001:** the design genuinely violates the obligation as built. Change the design so the
 measured predicate holds (e.g. increase the gap so `clearance >= 0.2mm`). A `D0001` is a real,
@@ -3618,7 +3663,7 @@ measured failure — not a false alarm.
 - **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (gmsh + CalculiX), print
   the table, discharge the FEM obligations, write one VTU per case into `DIR`. **1** rejected, a
   defective load case (`E0806`–`E0810`) or a FAILED FEM obligation (or a VTU write failure,
-  `E0811`); **3** a case / obligation not measured (`W0801`–`W0806`); **0** otherwise (also with
+  `E0811`); **3** a case / obligation not measured (`W0801`–`W0809`); **0** otherwise (also with
   no load case). `-o` an existing non-directory → **2** (`E0811`). A result that could not be
   stored in the result cache is a `note:` on stderr, never a failure.
 - **`datum export … --fem` / `build -o … --fem`** write their files FIRST and then run the FEM
