@@ -3689,19 +3689,22 @@ measured failure — not a false alarm.
 - **`datum export FILE --target fusion -o DIR`** — the PARAMETRIC export (§4e): the joint proofs
   and the obligations run BEFORE anything is written — **1** a FAIL, **3** INDETERMINATE (unless
   `--allow-indeterminate` for a joint proof; then written, still exit **3**), nothing written.
-  Usage → **2** (missing entry, `E0508`, `E0509`, `E0473`/`E0475`/`E0477`/`E0478`, `E0923`); a
+  Usage → **2** (missing entry, `E0508`, `E0509`, `E0473`/`E0474`/`E0475`/`E0477`/`E0478`/`E0491`, `E0923`); a
   rejected program, a parametric compile that does not build what datum builds (`E0924`),
   datum's own geometry build failing at the exported values (its `E04xx`, e.g. `E0422`), an
   underivable pose (`E0921`), a target that cannot build the model (`E0922`), `--strict` refused
   (`E0920`) or a failed write (`E0510`) → **1**, nothing written; else **0**. Warnings (`W0901`,
-  `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`, `W0960`–`W0962`) never change the exit code — under
-  `--strict` each is an `E0920` refusal.
+  `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
+  `--strict` each is an `E0920` refusal. `W0960`–`W0962` (parameter descriptions) are warnings only,
+  `--strict` included.
 - **`datum fusion-push SCRIPT`** — runs an export's scripts in cloud Fusion: **0** every script ran
   (and, with `--project`, the document was saved; a documents export: the folder is up to date),
   **1** the first failure (`E0925`; a build that does not match datum's geometry: `E0926`; a
   foreign document under a wanted name `E0928`; a datum document edited in Fusion, another
   export's document under a wanted name, a document with unsaved changes in the session or an
-  ambiguous folder `E0929`; an expired login `E0930`).
+  ambiguous folder `E0929`; an expired login `E0930`; `--tree`: a document without a folder
+  `E0951`, an export without `[tree]` rules `E0952`, an ambiguous tree `E0953`; `--hub`: no such
+  hub `E0955`, no such project in it `E0956`).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.
@@ -3710,7 +3713,7 @@ measured failure — not a false alarm.
   command exits **3** ("FEM obligations not run (datum simulate or --fem)") — never a pass.
 - **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (gmsh + CalculiX), print
   the table, discharge the FEM obligations, write one VTU per case into `DIR`. **1** rejected, a
-  defective load case (`E0806`–`E0810`) or a FAILED FEM obligation (or a VTU write failure,
+  defective load case (`E0806`–`E0810`, a fastener that cannot be modelled `E0817`) or a FAILED FEM obligation (or a VTU write failure,
   `E0811`); **3** a case / obligation not measured (`W0801`–`W0809`); **0** otherwise (also with
   no load case). `-o` an existing non-directory → **2** (`E0811`). A result that could not be
   stored in the result cache is a `note:` on stderr, never a failure.
@@ -3718,6 +3721,9 @@ measured failure — not a false alarm.
   obligations, exactly as the geometric obligations are discharged after the write: a FEM FAIL
   exits 1 with the files already written (the exit code, not the absence of files, is the
   verdict).
+- **`datum names …`** — the part-name registry and part list: **0** done, **1** a design that is
+  rejected or a name the registry refuses, **2** a usage error (`E0210`: no project file, an
+  unknown name, `csv -o` onto its own sources).
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
   obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
