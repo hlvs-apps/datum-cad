@@ -1375,3 +1375,36 @@ save whose reply the transport lost while it still ran (now waited for, §14.5),
 refers to a deleted Object` on the first part after a `set` (parameter-check steps are now
 repeated), and twice a lost engine during the parameter checks (resumed with `--checks-only
 --start-at`).
+
+### 15.7 The last step of every push: references current, sketches hidden (2026-12-04)
+
+Two things the user saw opening the pushed assembly, both measured and fixed:
+
+- **"References out of date."** Fusion pins every reference to a VERSION. The parameter checks
+  (§13.6) save the parameters document twice per parameter (`set`, `reset`) and update only the
+  parts that read that parameter; every other part keeps deriving an older version. After the
+  four checks of §15.6 the parameters document was at v20 while 13 parts derived v12, v16 or v18
+  (`DataFile.childReferences`, `DataFile.hasOutofDateChildReferences` — readable without
+  opening a document; the assembly's own `documentReferences` were all current, it is the
+  nested derive that Fusion reports). A ROLLBACK does not help: `DataFile.promote()` works
+  headless but makes the old content a NEW version (measured: v1 promoted on a file at v2 →
+  v3 with v1's values), newer again than what the parts derive. So every push now ENDS with a
+  final step (`fusion_push::finalize`): the export's documents read afresh; every part whose
+  references are out of date run through its UPDATE script (references to the latest
+  parameters document, recomputed, `checkPart` against datum's build, stamped) and saved; then
+  the ASSEMBLY, last — every reference to its latest version, its pose and motion checks,
+  saved; a document already current gets no new version. Then every document is read again: one
+  still out of date fails the push (`E0926`). `--dry-run` lists what it will bring up to date
+  (`final     references out of date: …`). `--checks-only` ends with the same step (a folder;
+  for a tree, the next `--tree` push does it).
+- **Translucent blue fills and small glyphs.** Visible SKETCHES of the part documents: Fusion
+  hides a sketch whose profile a feature consumes, but not a loft's section sketches, the
+  helper sketches joint origins are re-pointed on, or a sketch only part of whose profiles a
+  feature took (measured: `Kopf_B` 20 visible sketches, `Joch` 14, the posts 5–11). Every
+  document datum saves is now stamped with every sketch's light bulb off (`stamp_with`, no
+  feature and no timeline item changes, the signature unchanged), and the final step hides
+  them in a document saved before (one new version, `datum: sketches hidden`).
+
+A push therefore gives a document a new version for a real change, plus — when parameter
+checks ran — the parts the checks left behind, brought to the parameters document's latest
+version: Fusion has no way to keep an older version current.
