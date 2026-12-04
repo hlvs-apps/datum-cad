@@ -845,12 +845,22 @@ fn run_checks(
         }
         let t = std::time::Instant::now();
         let mut tries = 0;
+        let mut again = 0u64;
         let r = loop {
             let r = execute(mcp, session, &code)?;
             match script_failure(&r) {
                 Some(f) if f.contains("reference not updated") && tries < 12 => {
                     tries += 1;
                     std::thread::sleep(Duration::from_secs(10));
+                }
+                // The transient cloud failures of §14.5 (`An API Object refers to a deleted
+                // Object` on the first part after a `set`, measured again 2026-12-04): every
+                // step opens what it checks afresh, so it is run again.
+                Some(f) if transient(&f) && again < 3 => {
+                    again += 1;
+                    let short: String = f.chars().take(200).collect();
+                    eprintln!("note: parameter check {what}: {short} — trying again ({again}/3)");
+                    std::thread::sleep(Duration::from_secs(5 * again * again));
                 }
                 Some(f) => {
                     return Err(PushError(format!(
@@ -1213,6 +1223,9 @@ fn transient(m: &str) -> bool {
         "No active Fusion",
         STUCK,
         "io:",
+        // a call whose reply the transport lost is still running (a save): wait, then
+        // the step's own check (the file's version) decides
+        "still running an earlier call",
     ]
     .iter()
     .any(|k| m.contains(k))
@@ -1566,8 +1579,10 @@ fn save_version(c: &mut Conn, id: &str, before: u64, what: &str) -> Result<u64, 
                 "arguments": { "mode": "save", "description": what },
             }),
         );
-        // Whatever the reply: the version decides.
-        for _ in 0..6 {
+        // Whatever the reply: the version decides. An earlier save still running (its reply
+        // lost by the transport, measured 2026-12-04: 54 s) is waited for longer.
+        let busy = matches!(&r, Err(PushError(m)) if m.contains("still running an earlier call"));
+        for _ in 0..(if busy { 36 } else { 6 }) {
             let v = version_of(c, id);
             if v > before {
                 return Ok(v);
@@ -1593,14 +1608,26 @@ fn save_version(c: &mut Conn, id: &str, before: u64, what: &str) -> Result<u64, 
 fn save_new(c: &mut Conn, name: &str, folder: &str) -> Result<String, PushError> {
     for attempt in 0..3 {
         let r = save_as(&mut c.mcp, &c.session, name, folder);
-        let saved = c
-            .small(
+        // A save whose reply the transport lost may still be running: read the result only
+        // once the session takes calls again (never a second saveAs beside it).
+        let mut saved = None;
+        for _ in 0..36 {
+            match c.small(
                 "could not read the saved document",
                 "function run() { const d = adsk.core.Application.get().activeDocument; \
                  adsk.result = JSON.stringify({ ok: true, id: d.dataFile ? d.dataFile.id : null, \
                  name: d.dataFile ? d.dataFile.name : null }); } run();",
-            )
-            .ok();
+            ) {
+                Ok(v) => {
+                    saved = Some(v);
+                    break;
+                }
+                Err(PushError(m)) if m.contains("still running an earlier call") => {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+                Err(_) => break,
+            }
+        }
         if let Some(id) = saved
             .as_ref()
             .filter(|v| v.get("name").and_then(Value::as_str) == Some(name))
