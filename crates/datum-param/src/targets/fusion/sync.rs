@@ -9,10 +9,15 @@
 //! - `fp` — the document's scripts, byte for byte, with the export identities taken out (they
 //!   hash the whole model, so they change with any change anywhere): equal = the document is
 //!   what datum would build now;
-//! - `structure` — the same scripts with every number outside a string, and the value a free
-//!   parameter is declared with and every parameter's comment, taken out ([`structure_text`]):
-//!   equal while only parameter VALUES or DESCRIPTIONS changed — the part's timeline is the one
-//!   it has, so updating its derived parameters and comments (and checking it) is enough.
+//! - `structure` — what the scripts BUILD, read as a syntax tree ([`structure_masking`]): datum's
+//!   helper functions left out, and only the numbers an update of the parameters changes or
+//!   checks masked — an explicit allow-list ([`call_mask`], [`table_mask`]): the value a free
+//!   parameter is declared with and every parameter's comment, a sketch's default coordinates
+//!   beside their expressions, datum's measured build, the poses every update checks. Every
+//!   other number (a constant box placed by `prismAt`, a fixed polygon, a frozen body and its
+//!   pose, a joint's kind, axis or limits, an edge picked by its key) is structure: equal while
+//!   only parameter VALUES or DESCRIPTIONS changed — the part's timeline is the one it has, so
+//!   updating its derived parameters and comments (and checking it) is enough.
 //!
 //! The runner then rebuilds a changed part IN its existing document (a new version of the same
 //! file, so an outside assembly that inserts it keeps the reference): the timeline wiped
@@ -20,6 +25,19 @@
 //! and every joint origin re-pointed (the prelude's `jointOrigins`), so outside joints on the
 //! `datum:<k>` joint origins survive. An update only refreshes the derived parameters and
 //! checks the part ([`part_update_script`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{
+    ArrayExpression, ArrowFunctionExpression, BinaryExpression, BinaryOperator, BindingPattern,
+    CallExpression, Expression, ExpressionStatement, FunctionBody, NewExpression, NumericLiteral,
+    Statement, StringLiteral, TemplateLiteral, UnaryExpression, UnaryOperator,
+};
+use oxc_ast_visit::{walk, Visit};
+use oxc_parser::Parser;
+use oxc_span::{GetSpan, SourceType, Span};
 
 use crate::model::{ComponentId, ParamModel, ParamRole};
 
@@ -74,7 +92,9 @@ pub struct DocManifest {
 /// the registry retired.
 pub const TREE_MARK: &str = "// DATUM-TREE ";
 
-/// A JSON string literal.
+/// A JSON string literal that is also safe in a `//` comment line (the manifest and tree
+/// headers): every control character and the JavaScript line terminators U+2028 / U+2029 —
+/// which would end the comment, the rest of the line then being code — as `\uXXXX`.
 pub fn json(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -84,7 +104,9 @@ pub fn json(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
             c => out.push(c),
         }
     }
@@ -156,7 +178,7 @@ fn content(text: &str, volatile: &[&str]) -> String {
 pub fn fingerprint(texts: &[&str], volatile: &[&str], reads: &[String]) -> String {
     let mut h = FNV0;
     for t in texts {
-        h = fnv(h, &scan(&content(t, volatile), false));
+        h = fnv(h, &mask_declared(&content(t, volatile)));
         h = fnv(h, "\u{0}");
     }
     for r in reads {
@@ -166,94 +188,462 @@ pub fn fingerprint(texts: &[&str], volatile: &[&str], reads: &[String]) -> Strin
     format!("{h:016x}")
 }
 
-/// The STRUCTURE fingerprint: the scripts as [`structure_text`] reads them — equal when they
-/// differ only in numbers outside strings (placement defaults, datum's measured build, joint
-/// frames at the export values) and in the values the parameters are declared with.
+/// The STRUCTURE fingerprint ([`structure_masking`] without strings of its own to mask).
 pub fn structure(texts: &[&str], volatile: &[&str]) -> String {
     structure_masking(texts, volatile, &[])
 }
 
-/// [`structure`] with every string literal whose content is one of `masked` (any quotes)
-/// written `#` as well: the joint-origin names and keys ([`site_strings`]).
+/// The STRUCTURE fingerprint of a document's scripts (16 hex digits): what they BUILD, read as
+/// a syntax tree — equal while they differ only in what an update of the parameters changes
+/// or checks, different for anything else (a rebuild is always safe; an update that misses a
+/// change leaves the document wrong and stamped up to date):
+///
+/// - datum's HELPERS (a top-level declaration of a name the prelude or the frozen-body runtime
+///   declares) are no structure: a datum upgrade that changes one is an update, checked;
+///   everything else is — the build (`function run()`), a frozen body and its data key, every
+///   data TABLE (a top-level array: the assembly's rows, the joints, the member table);
+/// - a number is masked only where the allow-list says it is a parameter's VALUE or a check
+///   ([`call_mask`], [`table_mask`]); every other number — of `prismAt`, `polyAt`, `moveM`, a
+///   frozen body's pose, `helix`, `spline`, `edgeByKey`, `faceByKey`, a joint row, a helper
+///   added later — is structure;
+/// - the strings `masked` (the joint-origin names and keys, [`site_strings`]: a rename is an
+///   update) are masked, every other string is structure; the `volatile` texts (the export
+///   identities, a part's own quoted name) are taken out;
+/// - a table cut between scripts (the assembly's insert / check rows) counts as ONE run of
+///   rows: where the cut falls (it moves with the length of the numbers) is no structure.
+///
+/// A script that does not parse is structure as a whole (its every byte).
 pub fn structure_masking(texts: &[&str], volatile: &[&str], masked: &[String]) -> String {
     let mut h = FNV0;
+    let mut tables: BTreeMap<String, u64> = BTreeMap::new();
     for t in texts {
-        h = fnv(
-            h,
-            &scan_masked(&strip_marks(build_of(&content(t, volatile))), true, masked),
-        );
+        let s = shape(&structure_content(t, volatile), masked);
+        h = fnv(h, &s.code);
         h = fnv(h, "\u{0}");
+        for (name, rows) in s.tables {
+            let th = tables.entry(name).or_insert(FNV0);
+            for r in rows {
+                *th = fnv(fnv(*th, &r), "\u{0}");
+            }
+        }
+    }
+    for (name, th) in &tables {
+        h = fnv(fnv(fnv(h, name), "\u{1}"), &format!("{th:016x}"));
     }
     format!("{h:016x}")
 }
 
-/// What a script BUILDS: its text from `function run()` on — the helpers above it (the
-/// prelude, datum's own code) are no part of a document's structure: a datum upgrade that
-/// changes a helper is an update, which checks the part against datum's build and rebuilds it
-/// when it does not follow.
-fn build_of(text: &str) -> &str {
-    ["function run() {", "function run(){"]
-        .iter()
-        .filter_map(|m| text.find(m))
-        .min()
-        .map_or(text, |i| &text[i..])
-}
-
-/// `code` without its group MARK statements (`TLM(g, 'hash');`, `stages::with_marks`): where
-/// the build's groups start is no structure.
-fn strip_marks(code: &str) -> String {
-    let mut out = String::with_capacity(code.len());
-    let mut rest = code;
-    while let Some(i) = rest.find("TLM(") {
-        let prev = rest[..i].chars().next_back();
-        if prev.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '$') {
-            out.push_str(&rest[..i + 4]);
-            rest = &rest[i + 4..];
-            continue;
-        }
-        out.push_str(&rest[..i]);
-        match rest[i..].find(");") {
-            Some(j) => rest = &rest[i + j + 2..],
-            None => {
-                rest = &rest[i..];
-                break;
-            }
-        }
+/// One script as [`structure_masking`] reads it, as text: its build (every kept top-level
+/// statement, masked) and then each data table (`NAME = [row, row, …];`).
+pub fn structure_text(code: &str) -> String {
+    let s = shape(code, &[]);
+    let mut out = s.code;
+    for (name, rows) in s.tables {
+        out.push_str(&format!("\n{name} = [{}];", rows.join(", ")));
     }
-    out.push_str(rest);
     out
 }
 
-/// `code` with every numeric literal outside a string written `#`, and the values and the
-/// comment every parameter is declared with masked ([`mask_declared`]). Other strings
-/// (expressions, names, frozen data) stay as they are.
-pub fn structure_text(code: &str) -> String {
-    scan(code, true)
+/// [`content`] for the structure: a `volatile` text in quotes (a part's own name) leaves an
+/// empty string literal, so the script still parses.
+fn structure_content(text: &str, volatile: &[&str]) -> String {
+    let mut out = content(text, &[]);
+    for v in volatile.iter().filter(|v| !v.is_empty()) {
+        let quote = v.chars().next().filter(|q| matches!(q, '\'' | '"' | '`'));
+        let empty = match quote {
+            Some(q) if v.len() >= 2 && v.ends_with(q) => format!("{q}{q}"),
+            _ => String::new(),
+        };
+        out = out.replace(v, &empty);
+    }
+    out
+}
+
+/// What [`structure_masking`] masks of a number (or a string).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mask {
+    /// Structure: kept.
+    Keep,
+    /// Its numbers.
+    Numbers,
+    /// Its numbers and strings (a declared value, a parameter's comment).
+    Values,
+}
+
+/// The ALLOW-LIST of a call's arguments (`arg`, 0-based, of the function `call`; `path`: the
+/// element indices inside it) whose numbers a parameter update changes or that only a check
+/// reads. Anything not listed is structure — a helper added later too.
+fn call_mask(call: &str, arg: usize, path: &[usize]) -> Mask {
+    match (call, arg) {
+        // The value a free parameter is declared with (the part reads it from the parameters
+        // document) and its comment (a changed description is an update: set in place); a
+        // derived parameter's expression (argument 2 of `param`) is structure.
+        ("paramRef", 2 | 4) | ("param", 4) => Mask::Values,
+        // The internal value every parameter is expected at.
+        ("paramRef" | "param", 5) => Mask::Numbers,
+        // A sketch curve's default coordinates and sizes, each written beside its expression
+        // (a string: the structure, a constant in it as well) — a chain's start and segments,
+        // a hole's centre, a pipe section's start and diameter likewise.
+        ("rect", 1..=4)
+        | ("circle", 1..=3)
+        | ("ellipse" | "chain", 1 | 2)
+        | ("poly" | "halfDisc", 1)
+        | ("hole" | "pathCircle", 2 | 3) => Mask::Numbers,
+        // A sketch's frame and an angled plane's normal: its plane's at the export values (the
+        // plane's offset or angle an expression).
+        ("frame", 3..=5) | ("anglePlane", 4) => Mask::Numbers,
+        // Datum's measured build of a part, an occurrence's pose: only checked.
+        ("checkPart", 2) | ("POSE", 1) => Mask::Numbers,
+        // A joint origin's frame at the export values (origin, z, x — row elements 9 to 17):
+        // every update checks the joint origin sits there (`checkJointOrigins`, 1e-4 mm). Its
+        // anchor (kind, rim or face point, normal, radius) picks the entity it sits on: like an
+        // edge's key, structure.
+        ("jointOrigins" | "checkJointOrigins", 1) if matches!(path, [_, 9..=17]) => Mask::Numbers,
+        _ => Mask::Keep,
+    }
+}
+
+/// The ALLOW-LIST of a top-level data table's elements (`path`: row, column) that a parameter
+/// update changes or that only a check reads.
+fn table_mask(table: &str, path: &[usize]) -> Mask {
+    match table {
+        // An occurrence's pose in the assembly's insert, check and motion rows (`[document or
+        // row, 9 rotation entries, 3 translations, …]`): the check run by every update compares
+        // each occurrence with it (1e-4 mm, rotation entries 1e-6). The document, the row and
+        // the grounding are structure.
+        "ROWS" if matches!(path, [_, 1..=12]) => Mask::Numbers,
+        // A part's box in the assembly check: only checked.
+        "BOXES" => Mask::Numbers,
+        _ => Mask::Keep,
+    }
+}
+
+/// One script's structure: its build and its data tables' rows (each table's rows hashed as
+/// one run across a document's scripts).
+struct Shape {
+    code: String,
+    tables: Vec<(String, Vec<String>)>,
+}
+
+fn shape(src: &str, strings: &[String]) -> Shape {
+    let alloc = Allocator::default();
+    let parsed = Parser::new(&alloc, src, SourceType::ts().with_script(true)).parse();
+    if parsed.fatal_error || parsed.diagnostics.has_errors() {
+        return Shape {
+            code: src.to_string(),
+            tables: Vec::new(),
+        };
+    }
+    let helpers = helper_names();
+    let mut out = Shape {
+        code: String::new(),
+        tables: Vec::new(),
+    };
+    for st in &parsed.program.body {
+        if let Some((name, rows)) = table_of(st) {
+            let rows = rows
+                .elements
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    let frames = vec![Frame::Table(name.to_string()), Frame::Elem(i)];
+                    let mut m = Masker::new(strings, frames);
+                    m.visit_array_expression_element(e);
+                    m.text(src, e.span())
+                })
+                .collect();
+            out.tables.push((name.to_string(), rows));
+            continue;
+        }
+        let names = declared_names(st);
+        if !names.is_empty() && names.iter().all(|n| helpers.contains(*n)) {
+            continue;
+        }
+        let mut m = Masker::new(strings, Vec::new());
+        m.visit_statement(st);
+        let text = m.text(src, st.span());
+        if text.is_empty() {
+            continue;
+        }
+        if !out.code.is_empty() {
+            out.code.push('\n');
+        }
+        out.code.push_str(&text);
+    }
+    out
+}
+
+/// `const NAME = [ … ];`: a data TABLE (whatever its name) and its array.
+fn table_of<'s, 'a>(st: &'s Statement<'a>) -> Option<(&'a str, &'s ArrayExpression<'a>)> {
+    let Statement::VariableDeclaration(v) = st else {
+        return None;
+    };
+    let [d] = v.declarations.as_slice() else {
+        return None;
+    };
+    let (BindingPattern::BindingIdentifier(id), Some(Expression::ArrayExpression(a))) =
+        (&d.id, &d.init)
+    else {
+        return None;
+    };
+    Some((id.name.as_str(), a))
+}
+
+/// The names a top-level declaration declares (none: no declaration).
+fn declared_names<'a>(st: &Statement<'a>) -> Vec<&'a str> {
+    match st {
+        Statement::FunctionDeclaration(f) => f.id.iter().map(|i| i.name.as_str()).collect(),
+        Statement::VariableDeclaration(v) => v
+            .declarations
+            .iter()
+            .filter_map(|d| match &d.id {
+                BindingPattern::BindingIdentifier(i) => Some(i.name.as_str()),
+                _ => None,
+            })
+            .collect(),
+        Statement::TSTypeAliasDeclaration(t) => vec![t.id.name.as_str()],
+        Statement::TSInterfaceDeclaration(t) => vec![t.id.name.as_str()],
+        _ => Vec::new(),
+    }
+}
+
+/// Every name the top level of datum's prelude and frozen-body runtime declares: the HELPERS
+/// a script carries above its build.
+fn helper_names() -> &'static BTreeSet<String> {
+    static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut out = BTreeSet::new();
+        for src in [
+            super::prelude::PRELUDE,
+            super::brep::RUNTIME,
+            super::brep::LIB_RUNTIME,
+        ] {
+            let alloc = Allocator::default();
+            let parsed = Parser::new(&alloc, src, SourceType::ts().with_script(true)).parse();
+            for st in &parsed.program.body {
+                out.extend(declared_names(st).into_iter().map(str::to_string));
+            }
+        }
+        out
+    })
+}
+
+/// Where the [`Masker`] stands.
+#[derive(Clone, Debug)]
+enum Frame {
+    /// Argument `1` of a call of the plain function `0`.
+    Arg(String, usize),
+    /// A top-level data table.
+    Table(String),
+    /// Element `0` of an array.
+    Elem(usize),
+    /// Inside another call, a function body: no rule of an outer call reaches in.
+    Opaque,
+}
+
+/// Collects the spans [`structure_masking`] writes `#` (`cuts`) and the group MARK
+/// statements it leaves out (`drops`: `TLM(g, 'hash');`, `stages::with_marks` — where the
+/// build's groups start is no structure).
+struct Masker<'s> {
+    strings: &'s [String],
+    frames: Vec<Frame>,
+    cuts: Vec<Span>,
+    drops: Vec<Span>,
+}
+
+impl<'s> Masker<'s> {
+    fn new(strings: &'s [String], frames: Vec<Frame>) -> Self {
+        Masker {
+            strings,
+            frames,
+            cuts: Vec::new(),
+            drops: Vec::new(),
+        }
+    }
+
+    /// The rule of the innermost call / table around the current position.
+    fn mask(&self) -> Mask {
+        let Some(k) = self
+            .frames
+            .iter()
+            .rposition(|f| !matches!(f, Frame::Elem(_)))
+        else {
+            return Mask::Keep;
+        };
+        let path: Vec<usize> = self.frames[k + 1..]
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Elem(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        match &self.frames[k] {
+            Frame::Arg(call, arg) => call_mask(call, *arg, &path),
+            Frame::Table(t) => table_mask(t, &path),
+            Frame::Elem(_) | Frame::Opaque => Mask::Keep,
+        }
+    }
+
+    fn masks_string(&self, value: &str) -> bool {
+        self.mask() == Mask::Values || self.strings.iter().any(|s| s == value)
+    }
+
+    /// `src[span]` with every collected cut inside it written `#` and every drop left out
+    /// with the whitespace after it (so the text is the one the build without it has).
+    fn text(&self, src: &str, span: Span) -> String {
+        let (a, b) = (span.start as usize, span.end as usize);
+        let range = |s: &Span, drop: bool| (s.start as usize, s.end as usize, drop);
+        let mut cuts: Vec<(usize, usize, bool)> = self
+            .cuts
+            .iter()
+            .map(|s| range(s, false))
+            .chain(self.drops.iter().map(|s| range(s, true)))
+            .filter(|&(s, e, _)| s >= a && e <= b)
+            .collect();
+        cuts.sort_unstable();
+        let mut out = String::with_capacity(b.saturating_sub(a));
+        let mut at = a;
+        for (s, mut e, drop) in cuts {
+            if s < at {
+                continue;
+            }
+            out.push_str(src.get(at..s).unwrap_or(""));
+            if drop {
+                let rest = src.get(e..b).unwrap_or("");
+                e += rest.len() - rest.trim_start().len();
+            } else {
+                out.push('#');
+            }
+            at = e;
+        }
+        out.push_str(src.get(at..b).unwrap_or(""));
+        out
+    }
+
+    fn opaque(&mut self, f: impl FnOnce(&mut Self)) {
+        self.frames.push(Frame::Opaque);
+        f(self);
+        self.frames.pop();
+    }
+}
+
+impl<'a> Visit<'a> for Masker<'_> {
+    fn visit_expression_statement(&mut self, it: &ExpressionStatement<'a>) {
+        if let Expression::CallExpression(c) = &it.expression {
+            if matches!(&c.callee, Expression::Identifier(id) if id.name.as_str() == "TLM") {
+                self.drops.push(it.span);
+                return;
+            }
+        }
+        walk::walk_expression_statement(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        let call = match &it.callee {
+            Expression::Identifier(id) => Some(id.name.as_str().to_string()),
+            _ => None,
+        };
+        self.frames.push(Frame::Opaque);
+        self.visit_expression(&it.callee);
+        for (i, a) in it.arguments.iter().enumerate() {
+            if let Some(f) = self.frames.last_mut() {
+                *f = call.clone().map_or(Frame::Opaque, |c| Frame::Arg(c, i));
+            }
+            self.visit_argument(a);
+        }
+        self.frames.pop();
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        self.opaque(|m| walk::walk_new_expression(m, it));
+    }
+
+    fn visit_function_body(&mut self, it: &FunctionBody<'a>) {
+        self.opaque(|m| walk::walk_function_body(m, it));
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        self.opaque(|m| walk::walk_arrow_function_expression(m, it));
+    }
+
+    fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
+        for (i, e) in it.elements.iter().enumerate() {
+            self.frames.push(Frame::Elem(i));
+            self.visit_array_expression_element(e);
+            self.frames.pop();
+        }
+    }
+
+    fn visit_numeric_literal(&mut self, it: &NumericLiteral<'a>) {
+        if self.mask() != Mask::Keep {
+            self.cuts.push(it.span);
+        }
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        // A sign in front of a masked number belongs to the value.
+        if matches!(
+            it.operator,
+            UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus
+        ) && matches!(it.argument, Expression::NumericLiteral(_))
+            && self.mask() != Mask::Keep
+        {
+            self.cuts.push(it.span);
+            return;
+        }
+        walk::walk_unary_expression(self, it);
+    }
+
+    fn visit_binary_expression(&mut self, it: &BinaryExpression<'a>) {
+        // `<n> + i`: the first row of a table's CHUNK (an insert or check script of a table cut
+        // between scripts) — where the table is cut is no structure.
+        if it.operator == BinaryOperator::Addition
+            && matches!(&it.left, Expression::NumericLiteral(_))
+            && matches!(&it.right, Expression::Identifier(id) if id.name.as_str() == "i")
+        {
+            self.cuts.push(it.left.span());
+            return;
+        }
+        walk::walk_binary_expression(self, it);
+    }
+
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        if self.masks_string(it.value.as_str().unwrap_or("")) {
+            self.cuts.push(it.span);
+        }
+    }
+
+    fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
+        if let ([q], true) = (it.quasis.as_slice(), it.expressions.is_empty()) {
+            let v = q
+                .value
+                .cooked
+                .and_then(|c| c.as_str())
+                .unwrap_or(q.value.raw.as_str());
+            if self.masks_string(v) {
+                self.cuts.push(it.span);
+                return;
+            }
+        }
+        walk::walk_template_literal(self, it);
+    }
 }
 
 /// `code` with the VALUES the parameters are declared with written `#`: of `paramRef(datum,
 /// fusion, value, unit, note, expect)` the value and the expected internal value, of
 /// `param(…, expect)` (a derived parameter: its third argument is its expression) the
-/// expected value.
+/// expected value — what the content [`fingerprint`] leaves out (a part script declares every
+/// free parameter of the export, also those it does not read).
 pub fn mask_declared(code: &str) -> String {
-    scan(code, false)
-}
-
-fn scan(code: &str, numbers: bool) -> String {
-    scan_masked(code, numbers, &[])
-}
-
-fn scan_masked(code: &str, numbers: bool, strings: &[String]) -> String {
     let b = code.as_bytes();
     let mut out = String::with_capacity(code.len());
     let mut i = 0;
     // Inside a declaration call: (is paramRef, argument index, nesting depth).
     let mut call: Option<(bool, usize, i32)> = None;
     let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
-    // The values a parameter is declared with; in the STRUCTURE (`numbers`) its comment too:
-    // a changed description is an update (the comments set in place), never a rebuild.
+    // The values a parameter is declared with.
     let masked = |call: &Option<(bool, usize, i32)>| match call {
-        Some((r, n, 0)) => (*r && *n == 2) || *n == 5 || (numbers && *n == 4),
+        Some((r, n, 0)) => (*r && *n == 2) || *n == 5,
         _ => false,
     };
     while i < b.len() {
@@ -268,11 +658,10 @@ fn scan_masked(code: &str, numbers: bool, strings: &[String]) -> String {
                 i += 1;
             }
             i = (i + 1).min(b.len());
-            let inner = code.get(start + 1..i.saturating_sub(1)).unwrap_or("");
-            if masked(&call) || (i - start >= 2 && strings.iter().any(|m| m == inner)) {
+            if masked(&call) {
                 out.push('#');
             } else {
-                out.push_str(&code[start..i]);
+                out.push_str(code.get(start..i).unwrap_or(""));
             }
             continue;
         }
@@ -287,14 +676,14 @@ fn scan_masked(code: &str, numbers: bool, strings: &[String]) -> String {
             {
                 i += 1;
             }
-            if numbers || masked(&call) {
+            if masked(&call) {
                 // a sign in front belongs to the value
-                if masked(&call) && out.ends_with('-') {
+                if out.ends_with('-') {
                     out.pop();
                 }
                 out.push('#');
             } else {
-                out.push_str(&code[start..i]);
+                out.push_str(code.get(start..i).unwrap_or(""));
             }
             continue;
         }
@@ -303,7 +692,7 @@ fn scan_masked(code: &str, numbers: bool, strings: &[String]) -> String {
             while i < b.len() && ident(b[i]) {
                 i += 1;
             }
-            let word = &code[start..i];
+            let word = code.get(start..i).unwrap_or("");
             out.push_str(word);
             if (word == "paramRef" || word == "param") && b.get(i) == Some(&b'(') {
                 let prev = code[..start].bytes().next_back();
@@ -825,6 +1214,11 @@ mod tests {
         );
         assert_eq!(
             structure(&[a], &["x (assembly) 1111"]),
+            structure(&[b], &["x (assembly) 2222"])
+        );
+        // A number no parameter update changes (not on the allow-list) is structure.
+        assert_ne!(
+            structure(&[a], &["x (assembly) 1111"]),
             structure(&[&a.replace("f(1)", "f(2)")], &["x (assembly) 1111"])
         );
     }
@@ -833,9 +1227,10 @@ mod tests {
     fn the_structure_is_the_build_without_helpers_marks_and_site_names() {
         let build = "function run() {\n  TLM(0, '0123456789abcdef');\n  f(1, 'box_1');\n  jointOrigins(root, [['datum:auflage_3', 1, 'auflage_3', 'brett 3#base', 'datum:7']]);\n}\nrun();\n";
         let a = format!("function P(x) {{ return x; }}\n{build}");
-        // Another helper (a datum upgrade), other marks, another site name: the same structure.
+        // Other helpers (a datum upgrade: `P` changed, `pin` added — names the prelude
+        // declares), other marks, another site name: the same structure.
         let b = format!(
-            "function P(x) {{ return x * 2; }}\nfunction Q() {{}}\n{}",
+            "function P(x) {{ return x * 2; }}\nfunction pin() {{}}\n{}",
             build
                 .replace("TLM(0, '0123456789abcdef');", "TLM(0,`fedcba9876543210`);")
                 .replace("datum:auflage_3", "datum:7")
@@ -855,10 +1250,156 @@ mod tests {
             structure_masking(&[&a], &[], &names),
             structure_masking(&[&c], &[], &names)
         );
+        // A mark statement is left out with its line; the helper `TLM` and a call of another
+        // name are not.
         assert_eq!(
-            strip_marks("a();TLM(3, 'x');b();xTLM(1);"),
-            "a();b();xTLM(1);"
+            structure_text("a();TLM(3, 'x');b();xTLM(1);"),
+            "a();\nb();\nxTLM(1);"
         );
+        assert_eq!(
+            structure_text("function run() {\n  a();\n  TLM(3, 'x');\n  b();\n}"),
+            "function run() {\n  a();\n  b();\n}"
+        );
+        // A top-level function that is no helper of datum's (a frozen body's data, here its
+        // key) is structure.
+        let d = format!("function D_d01(): number[] {{ return datumLib('', 'd01'); }}\n{build}");
+        let e = d.replace("'d01'", "'d02'");
+        assert_ne!(
+            structure_masking(&[&d], &[], &names),
+            structure_masking(&[&e], &[], &names)
+        );
+    }
+
+    /// One statement of a part's build, `what` in it replaced by `with`: equal structure?
+    fn same(stmt: &str, what: &str, with: &str) -> bool {
+        let a = format!("function run() {{\n  {stmt}\n}}\nrun();\n");
+        let b = a.replace(what, with);
+        assert_ne!(a, b, "{what} not in {stmt}");
+        structure(&[&a], &[]) == structure(&[&b], &[])
+    }
+
+    // Value: protects=a constant of the build moved in datum (a box placed by `prismAt`, a
+    // fixed polygon, a merged move, a frozen body's pose, a helix, a spline, an edge or face
+    // picked by its key) is a REBUILD, while a value a parameter update changes or only checks
+    // (a sketch's default coordinates beside their expressions, a frame, datum's measured build,
+    // a joint origin's frame, the declared values) is an update; fails_when=a number is
+    // masked outside the allow-list (an update leaves the old geometry, stamped up to date);
+    // why_new=the structure masked every number; seam=sync::structure; no_claim=Fusion
+    #[test]
+    fn a_constant_of_the_build_is_structure_and_a_parameter_value_is_not() {
+        for (stmt, what, with) in [
+            ("b0_1 = prismAt(root, 'p', [5, 5, 10, 5, 10, 10, 5, 10], null, -1, 10);", "[5, 5, 10, 5", "[15, 5, 20, 5"),
+            ("b0_1 = prismAt(root, 'p', null, [5, 5, 3], -1, 10);", "-1, 10", "-2, 10"),
+            ("polyAt(s0_1, [0, 0, 10, 0, 5, 8]);", "5, 8", "5, 9"),
+            ("const f0_2 = moveM(root, b0_1, [1, 0, 0, 5, 0, 1, 0, 5, 0, 0, 1, -1]);", "0, 5, 0, 1", "0, 15, 0, 1"),
+            ("b0_1 = [datumFrozen_thread(root, [1, 0, 0, 5, 0, 1, 0, 5, 0, 0, 1, 0])];", "0, 5, 0, 0", "0, 6, 0, 0"),
+            ("const k0_1 = helix(s0_1, 5, 1.25, 8, 5, 0);", "1.25", "1.5"),
+            ("const k0_1 = spline(s0_1, [[0, 0, 0], [10, 5, 0]]);", "[10, 5, 0]", "[10, 6, 0]"),
+            ("const f0_3 = fillet(root, [edgeByKey(b0_0, [0, 0, 4], [0, 0, 1])], '{r}', false);", "[0, 0, 4]", "[60, 0, 4]"),
+            ("const f0_3 = shell(root, [faceByKey(root, b0_0, [5, 5, 8], [0, 0, 1])], '2 mm');", "[5, 5, 8]", "[5, 5, 0]"),
+            ("const f0_1 = extrude(root, s0_0, profileOf(s0_0, 1), '{t}', true, 0, null);", "true, 0,", "true, 2,"),
+            ("const f0_3 = hole(root, s0_3, 15, 20, '{w} / 4', '', 0, '{d}', '', '', '', '180 deg', b0_0);", ", 0, '{d}'", ", 1, '{d}'"),
+            ("jointOrigins(root, [['datum:a', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, '0 mm', '0 mm', '0 mm', 'a', '', '']]);", "1, 5, 2, -5, 0, 1, 0, 1.5", "1, 6, 2, -5, 0, 1, 0, 1.5"),
+        ] {
+            assert!(!same(stmt, what, with), "a constant `{what}` → `{with}` is structure: {stmt}");
+        }
+        for (stmt, what, with) in [
+            ("rect(s0_0, 0, 0, 60, 40, '', '', '{w}', '{d}');", "60, 40", "70, 45"),
+            ("circle(s0_2, 30, -20, 10, '{w} / 2', '-({d} / 2)', '{hole_d}');", "30, -20, 10", "35, -25, 12"),
+            ("const s0_3 = frame(root, pl0_0, 'p', [0, 0, 8], [1, 0, 0], [0, 1, 0]);", "[0, 0, 8]", "[0, 0, 9]"),
+            ("const pl0_1 = anglePlane(root, 0, 0, '{a}', [0, -0.5, 0.866], 'plane pl0_1');", "-0.5, 0.866", "-0.6, 0.8"),
+            ("const f0_3 = hole(root, s0_3, 15, 20, '{w} / 4', '{d} / 2', 0, '{d}', '', '', '', '180 deg', b0_0);", "15, 20", "17, 21"),
+            ("chain(s0_1, [0, 0, '', ''], [['L', 60, 0, '{w}', ''], ['A', 65, 5, '{w} + 5 mm', '5 mm', 60, 10, '{w}', '10 mm', '']], true);", "60, 0,", "70, 0,"),
+            ("CHECKS.push(checkPart('p', root, [1, 17886.9, 5475.3, 0, 0, -40, 60, 8, 0, 0.01, 0.02]));", "17886.9, 5475.3", "18000, 5500"),
+            ("jointOrigins(root, [['datum:a', 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, -5, 0, 1, 0, 1, 0, 0, '{w} / 2', '0 mm', '0 mm', 'a', '', '']]);", "5, 2, -5, 0, 1", "6, 2, -5, 0, 1"),
+            ("paramRef('w', 'w', '60 mm', 'mm', 'Breite', 6);", "'60 mm', 'mm', 'Breite', 6", "'70 mm', 'mm', 'Breite (neu)', 7"),
+        ] {
+            assert!(same(stmt, what, with), "a value `{what}` → `{with}` is no structure: {stmt}");
+        }
+        // The expression beside a default value is structure (a constant in it too).
+        assert!(!same(
+            "rect(s0_0, 0, 0, 60, 40, '', '', '{w}', '40 mm');",
+            "'40 mm'",
+            "'45 mm'"
+        ));
+    }
+
+    // Value: protects=every script the writer emits (the golden scripts, readable and
+    // minified) PARSES for the structure — one that did not would be structure byte for byte
+    // (helpers, every number: each parameter change a rebuild); fails_when=a script shape the
+    // parser refuses, or the helpers are no longer recognised; why_new=the structure reads a
+    // syntax tree; seam=sync::structure_text over tests/golden/fusion; no_claim=Fusion
+    #[test]
+    fn every_golden_script_parses_and_leaves_its_helpers_out() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fusion");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("goldens")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "ts"))
+            .collect();
+        files.sort();
+        let mut seen = 0;
+        for p in files {
+            let t = std::fs::read_to_string(&p).expect("golden");
+            if !t.contains("function checkHealth(") {
+                continue;
+            }
+            for s in [t.clone(), crate::targets::fusion::minify::minify(&t)] {
+                let st = structure_text(&content(&s, &[]));
+                assert!(
+                    !st.contains("function checkHealth(") && st.contains("checkHealth()"),
+                    "{}: the helpers are structure (did it parse?)",
+                    p.display()
+                );
+                assert!(st.contains("run();"), "{}: {st}", p.display());
+            }
+            seen += 1;
+        }
+        assert!(seen >= 10, "{seen} golden build scripts");
+    }
+
+    // Value: protects=the assembly's rows cut between several insert / check scripts are ONE
+    // run: a cut that moves (the numbers' lengths changed with a parameter) keeps the
+    // structure, a row that changes does not; fails_when=the structure hashes per script
+    // again (every parameter change of a long assembly a rebuild); why_new=the tables above
+    // `run()` were left out; seam=sync::structure; no_claim=Fusion
+    #[test]
+    fn a_table_cut_between_scripts_is_one_run_of_rows() {
+        let script = |from: usize, rows: &[&str]| {
+            format!(
+                "type Design = import('@adsk/fusion').adsk.fusion.Design;\nconst DOCS: string[] = ['a', 'b'];\nconst ROWS: number[][] = [{}];\nfunction run() {{\n  for (let i = 0; i < ROWS.length; i++) o.attributes.add('datum', 'row', String({from} + i));\n}}\nrun();\n",
+                rows.join(", ")
+            )
+        };
+        let rows = [
+            "[0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]",
+            "[1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 2, -5, 0]",
+            "[1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 15, 2, -5, 0]",
+        ];
+        let st = |cut: usize| {
+            let (a, b) = (script(0, &rows[..cut]), script(cut, &rows[cut..]));
+            structure(&[&a, &b], &[])
+        };
+        assert_eq!(st(1), st(2), "where the rows are cut is no structure");
+        // A pose (checked by every update) is no structure; the document a row inserts and
+        // its grounding are.
+        let moved = |what: &str, with: &str| {
+            let (a, b) = (
+                script(0, &rows[..2]),
+                script(2, &rows[2..]).replace(what, with),
+            );
+            structure(&[&a, &b], &[])
+        };
+        assert_eq!(st(2), moved("15, 2, -5", "25, 3, -6"));
+        assert_ne!(
+            st(2),
+            moved(
+                "[1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 15",
+                "[0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 15"
+            )
+        );
+        assert_ne!(st(2), moved("-5, 0]", "-5, 1]"));
+        assert_ne!(st(2), moved("['a', 'b']", "['a', 'c']"));
     }
 
     #[test]
@@ -939,5 +1480,38 @@ mod tests {
         assert!(l.starts_with(MANIFEST_MARK) && l.ends_with("}\n"), "{l}");
         assert!(l.contains("\"legacy\":\"kopf\""), "{l}");
         assert_eq!(json("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    }
+
+    // Value: protects=a folder path or name with a JavaScript line terminator (U+2028 /
+    // U+2029, possible in a datum.toml `[tree]` rule) stays inside the `// DATUM-DOC` comment
+    // line — raw, it ends the comment and the rest of the header is code (the script breaks);
+    // fails_when=json() writes them raw again; why_new=json() escaped only ASCII controls;
+    // seam=sync::json / manifest_line; no_claim=serde_json reads ` ` (standard JSON)
+    #[test]
+    fn a_line_separator_in_a_manifest_stays_in_its_comment_line() {
+        assert_eq!(json("a\u{2028}b\u{2029}c"), "\"a\\u2028b\\u2029c\"");
+        let m = DocManifest {
+            kind: "part".into(),
+            key: "name:m.datum:t:teil".into(),
+            name: "Teil\u{2029}A".into(),
+            legacy: None,
+            identity: "x".into(),
+            fp: "0".into(),
+            structure: "1".into(),
+            counts: None,
+            folder: Some("Komponenten\u{2028}Verschalung".into()),
+            folder_error: None,
+        };
+        let l = manifest_line(&m);
+        assert!(
+            l.contains("\"folder\":\"Komponenten\\u2028Verschalung\""),
+            "{l}"
+        );
+        // One comment line: no line terminator of JavaScript before its end.
+        let body = l.strip_suffix('\n').unwrap_or(&l);
+        assert!(
+            !body.contains(['\n', '\r', '\u{2028}', '\u{2029}']),
+            "{l:?}"
+        );
     }
 }

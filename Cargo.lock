@@ -819,6 +819,8 @@ version = "0.0.0"
 dependencies = [
  "datum-core",
  "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
  "oxc_codegen",
  "oxc_parser",
  "oxc_span",
