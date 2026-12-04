@@ -32,13 +32,18 @@
 //!   pair has more play, no faces within the contact distance, every interface tied — a
 //!   tied face never opens) [`AssemblyReported::joint_gap`] is `None`, never `0`. Its
 //!   convergence is judged on the gap itself: the change between the levels relative to
-//!   the larger gap, at least [`JOINT_GAP_FLOOR`].
+//!   the larger gap, at least [`JOINT_GAP_FLOOR`] — or the assembly's own displacement
+//!   scale (the larger deflection or gap) when that is smaller, so the floor never
+//!   loosens the gate on a stiff assembly.
 //! * A FASTENER's preload under contact is applied or the analysis stops: a printed
-//!   screw whose head bears on no member is [`FemError::Fastener`] (a defect of the
-//!   case), one whose free shank the mesh cannot resolve (shorter than half an element)
-//!   or whose force was not measured is [`FemError::PreloadNotApplied`]
-//!   (INDETERMINATE: a smaller mesh size fixes it). (Under `tied()` no preload is applied
-//!   by design: it changes nothing tied.)
+//!   screw of which nothing at or before the hole entry touches another member (it
+//!   floats, clamping nothing) is [`FemError::Fastener`] (a defect of the case, in every
+//!   interface model); one with no flat bearing face ahead of the hole entry (a conical
+//!   head, a shoulder seated at the entry, a stud: no free shank), one whose free shank
+//!   the mesh cannot resolve (shorter than half an element) or whose force was not
+//!   measured is [`FemError::PreloadNotApplied`] (INDETERMINATE). (Under `tied()` no
+//!   preload is applied by design: it changes nothing tied; such a screw runs with a
+//!   note.)
 //! * Each REGION's selected area is reported PER BODY ([`AssemblySolution::region_areas`])
 //!   so the caller can check every member's share of a region against its exact overlap,
 //!   not just the sum.
@@ -105,7 +110,9 @@ pub const CLOSED_GAP: f64 = 0.1;
 /// The joint gap's convergence is its change between the mesh levels relative to the
 /// larger gap but at least this, mm (half of [`CLOSED_GAP`]): an opening of a few µm
 /// (penalty-contact noise at a joint's edge) is no signal, while a gap that doubles from
-/// 0.02 to 0.04 mm is not converged whatever the assembly's deflection.
+/// 0.02 to 0.04 mm is not converged whatever the assembly's deflection. On a stiff
+/// assembly whose displacement scale (the larger deflection or gap) is below this, that
+/// scale is the floor instead: never looser than the deflection.
 pub const JOINT_GAP_FLOOR: f64 = 0.5 * CLOSED_GAP;
 
 /// The thermal expansion coefficient given to a printed screw's shank for its preload
@@ -472,11 +479,28 @@ pub fn assembly_convergence(
     }
     // The joint gap (measured on both levels, else none): a growth beyond the
     // deflection tolerance of the larger gap, at least `JOINT_GAP_FLOOR` — the gap's own
-    // scale, never the assembly's deflection (a gap doubling on a compliant part is no
-    // settled value; a tiny opening's relative noise is no signal).
+    // scale, never a compliant assembly's large deflection (a gap doubling on a compliant
+    // part is no settled value; a tiny opening's relative noise is no signal). The floor
+    // is never looser than the assembly's own displacement scale (the larger deflection
+    // or gap): on a stiff assembly deflecting 0.02 mm a gap growing 0.010 → 0.012 mm is a
+    // 10 % change, not 4 % of the floor.
     let joint_gap = match (coarse.max_joint_gap(), refined.max_joint_gap()) {
         (Some(gc), Some(gr)) => {
-            let change = (gr.value - gc.value) / gc.value.max(gr.value).max(JOINT_GAP_FLOOR);
+            let deflection =
+                |s: &AssemblySolution| s.max_deflection().map_or(0.0, |(_, e)| e.value);
+            let displacement = deflection(coarse)
+                .max(deflection(refined))
+                .max(gc.value)
+                .max(gr.value);
+            let scale = gc
+                .value
+                .max(gr.value)
+                .max(JOINT_GAP_FLOOR.min(displacement));
+            let change = if gr.value == gc.value {
+                0.0
+            } else {
+                (gr.value - gc.value) / scale.max(f64::MIN_POSITIVE)
+            };
             if !change.is_finite() || change > policy.deflection_tolerance {
                 return AssemblyConvergence::NonConverged {
                     body: None,
@@ -1273,12 +1297,17 @@ fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[
 /// For each printed screw: its free shank (between the head's bearing face and the hole
 /// entry) — where the preload strain goes and where the axial force is measured.
 ///
-/// A screw whose head bears on no member clamps nothing: [`FemError::Fastener`] (the
-/// case's defect). Under contact a preloaded screw whose free shank the mesh cannot
-/// resolve (shorter than half an element, or no element in it) would silently lose its
-/// preload: [`FemError::PreloadNotApplied`] (INDETERMINATE — a smaller mesh size fixes
-/// it). Under `tied()` no preload is applied by design; the force is then unmeasured
-/// with a note.
+/// A screw of which NOTHING at or before the hole entry (outside its thread zone) lies in
+/// an interface with another member floats: it clamps nothing, [`FemError::Fastener`]
+/// (the case's defect). A screw that does touch a member there but has no FLAT bearing
+/// face ahead of the hole entry (a conical / countersunk head, a shoulder or face seated
+/// on the receiver AT the hole entry, a headless stud) has no free shank to pre-strain:
+/// under contact with a preload target that is [`FemError::PreloadNotApplied`]
+/// (INDETERMINATE, never numbers without the clamping), otherwise its force is unmeasured
+/// with a note. Under contact a preloaded screw whose free shank the mesh cannot resolve
+/// (shorter than half an element, or no element in it) would silently lose its preload:
+/// [`FemError::PreloadNotApplied`] (a smaller mesh size fixes it). Under `tied()` no
+/// preload is applied by design; the force is then unmeasured with a note.
 fn measure_shanks(
     problem: &AssemblyProblem<'_>,
     model: &mut Model,
@@ -1289,8 +1318,10 @@ fn measure_shanks(
         let FastenerKind::PrintedScrew { screw, .. } = f.kind else {
             continue;
         };
-        // The head's bearing face: screw facets in an interface, facing along the axis
-        // (toward the thread), before the hole entry.
+        // What of the screw at or before the hole entry touches another member (its
+        // thread zone is never part of an interface), and of that its flat bearing face:
+        // facing along the axis (toward the thread), ahead of the hole entry.
+        let mut touches = false;
         let mut head_s: Option<f64> = None;
         for i in &model.interfaces {
             for &fk in i.master.iter().chain(&i.slave) {
@@ -1299,21 +1330,46 @@ fn measure_shanks(
                 }
                 let fc = &model.facets[fk];
                 let (s, _, _) = axial(f, fc.centroid);
+                if s > f.tie_tolerance {
+                    // Beyond the hole entry: the shank inside the hole, not the head.
+                    continue;
+                }
+                touches = true;
                 if dot(fc.normal, f.axis) >= 0.9 && s < -f.tie_tolerance {
                     head_s = Some(head_s.map_or(s, |m: f64| m.max(s)));
                 }
             }
         }
-        let place = &mut model.fasteners[k];
-        let Some(s_head) = head_s else {
+        if !touches {
             return Err(FemError::Fastener {
                 name: f.name.clone(),
-                detail: "no head-bearing face found: the screw's head touches no other \
-                         member (no face of the screw facing along its axis lies within the \
-                         contact distance of a member before the hole entry), so it clamps \
-                         nothing — seat the head on the clamped member"
+                detail: "the screw touches no other member: no face of it at or before the \
+                         hole entry (its head, shoulder or shank outside the thread zone) lies \
+                         within the contact distance of a member, so it clamps nothing — seat \
+                         the head on the clamped member"
                     .to_string(),
             });
+        }
+        let place = &mut model.fasteners[k];
+        let Some(s_head) = head_s else {
+            let why = "no flat head-bearing face found ahead of the hole entry (the screw \
+                       touches a member there, but no face of it facing along its axis bears \
+                       on one before the thread: a conical / countersunk head, a shoulder \
+                       seated at the hole entry, a headless stud), so there is no free shank \
+                       to pre-strain";
+            if contact && f.preload > 0.0 {
+                return Err(FemError::PreloadNotApplied {
+                    name: f.name.clone(),
+                    detail: format!(
+                        "{why} (no preload) and its force is not measured; a flat head \
+                         seated on the clamped member ahead of the hole entry can be \
+                         preloaded, or analyse the case with `tied()` (no preload by design)"
+                    ),
+                    mesh_size: h,
+                });
+            }
+            place.note = Some(format!("{why}: no preload, no force measured"));
+            continue;
         };
         let margin = 0.1 * s_head.abs();
         let (lo, hi) = (s_head + margin, -margin);

@@ -2,7 +2,10 @@
 //! one-piece part, contact vs tied ordering, a bolted lap joint opening under a pull,
 //! a printed screw's preload, and what is never reported as measured: a joint gap
 //! where nothing touches, a preload the mesh cannot apply, a gap that grows under
-//! refinement.
+//! refinement (also on a stiff assembly). Printed screws without a flat head on the
+//! clamped member (a shoulder seated at the hole entry, a countersunk head) run under
+//! `tied()` and are INDETERMINATE under a preloaded `contact()`; only a screw that
+//! touches nothing is rejected.
 
 mod common;
 
@@ -521,6 +524,261 @@ fn the_joint_gap_converges_on_its_own_scale() {
                 assert_eq!(rep.joint_gap.map(|g| g.value), Some(gc.max(gr)));
             }
             other => panic!("{gc} -> {gr}: {other:?}"),
+        }
+    }
+}
+
+// Value: protects=the joint gap's floor never makes the gate looser than the assembly's
+// own displacement scale; fails_when=the change is divided by max(gap, 0.05 mm) even on a
+// stiff assembly deflecting 0.02 mm, so a gap growing 0.010 -> 0.012 mm (a tenth of the
+// deflection) reads as a 4 % change and is reported as settled; why_new=fix review
+// finding 3; seam=assembly_convergence; no_claim=the solver's values (deflections and
+// gaps are set here).
+#[test]
+fn the_joint_gap_floor_is_never_looser_than_a_stiff_assemblys_deflection() {
+    let a = tied_split_cantilever(5.0);
+    let (m, policy) = (pla(), coarse(5.0).convergence);
+    let defl = a.refined.max_deflection().unwrap().1.value;
+    // The same two levels scaled to a stiff assembly (largest deflection 0.02 mm, the
+    // same relative change between the levels), the split plane a CONTACT joint whose
+    // gap is set by hand.
+    let stiff = |gc: f64, gr: f64| {
+        let (mut c, mut r) = (a.coarse.clone(), a.refined.clone());
+        for (s, g) in [(&mut c, gc), (&mut r, gr)] {
+            for b in &mut s.bodies {
+                b.max_deflection.value *= 0.02 / defl;
+            }
+            let i = &mut s.interfaces[0];
+            i.tied = false;
+            i.closed_points = i.closed_points.max(1);
+            i.max_gap.value = g;
+        }
+        assert!((r.max_deflection().unwrap().1.value - 0.02).abs() < 1e-12);
+        assembly_convergence(&c, &r, &policy, &[&m, &m])
+    };
+    // 0.010 -> 0.012 mm: 10 % of the 0.02 mm deflection (the old scale), beyond the 5 %
+    // tolerance — not 0.002 / 0.05 = 4 %.
+    match stiff(0.010, 0.012) {
+        AssemblyConvergence::NonConverged { body: None, detail } => {
+            assert_eq!(detail.quantity, Quantity::JointGap);
+            assert!(
+                (detail.relative_change - 0.002 / 0.02).abs() < 1e-9,
+                "{}",
+                detail.relative_change
+            );
+        }
+        other => panic!("a gap growing a tenth of the deflection converged: {other:?}"),
+    }
+    // A change within the tolerance of the deflection still converges (0.0005 / 0.02 =
+    // 2.5 %), and two equal gaps are no change at all.
+    for (gc, gr) in [(0.010, 0.0105), (0.004, 0.004)] {
+        match stiff(gc, gr) {
+            AssemblyConvergence::Converged(rep) => {
+                assert_eq!(rep.joint_gap.map(|g| g.value), Some(gc.max(gr)));
+            }
+            other => panic!("{gc} -> {gr}: {other:?}"),
+        }
+    }
+}
+
+/// How a printed screw (r = 3 mm, threaded into the base's bore; axis −Z, the hole entry
+/// at z = 10) meets the members above the base `[0, 40] × [0, 20] × [0, 10]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Seat {
+    /// A shoulder (r = 6 mm, z 10–14) seated on the base AT the hole entry: the
+    /// LANGUAGE.md shoulder-screw example. No plate.
+    Shoulder,
+    /// A 4 mm plate on the base with a 45° countersink (r = 3 at the hole entry to 7 mm
+    /// at its top), the screw's conical head in it, flush.
+    Countersunk,
+    /// A flat head (r = 5 mm) 2 mm above the base, nothing in between: it touches no
+    /// member. No plate.
+    Floating,
+}
+
+/// The [`Seat`] assembly, the base clamped at x = 0 and pressed down 20 N (on the
+/// screw's top for the shoulder, else at the free end of the top member), analysed at
+/// `h` with a 65 N preload target.
+fn seated_screw(
+    seat: Seat,
+    interface: InterfaceModel,
+    h: f64,
+) -> Result<AssemblyAnalysis, FemError> {
+    let (m, print) = (pla(), PrintModel::solid());
+    let base = geo("Box(1) = {0, 0, 0, 40, 20, 10};\n\
+         Cylinder(2) = {20, 10, 2, 0, 0, 8, 3};\n\
+         BooleanDifference{ Volume{1}; Delete; }{ Volume{2}; Delete; }\n");
+    let plate = geo("Box(1) = {0, 0, 10, 40, 20, 4};\n\
+         Cone(2) = {20, 10, 10, 0, 0, 4, 3, 7};\n\
+         BooleanDifference{ Volume{1}; Delete; }{ Volume{2}; Delete; }\n");
+    let screw = geo(match seat {
+        Seat::Shoulder => {
+            "Cylinder(1) = {20, 10, 3, 0, 0, 7, 3};\n\
+             Cylinder(2) = {20, 10, 10, 0, 0, 4, 6};\n\
+             BooleanUnion{ Volume{1}; Delete; }{ Volume{2}; Delete; }\n"
+        }
+        Seat::Countersunk => {
+            "Cylinder(1) = {20, 10, 3, 0, 0, 7, 3};\n\
+             Cone(2) = {20, 10, 10, 0, 0, 4, 3, 7};\n\
+             BooleanUnion{ Volume{1}; Delete; }{ Volume{2}; Delete; }\n"
+        }
+        Seat::Floating => {
+            "Cylinder(1) = {20, 10, 3, 0, 0, 9, 3};\n\
+             Cylinder(2) = {20, 10, 12, 0, 0, 3, 5};\n\
+             BooleanUnion{ Volume{1}; Delete; }{ Volume{2}; Delete; }\n"
+        }
+    });
+    let load = match seat {
+        Seat::Shoulder => {
+            FacetSelector::in_box([13.9, 3.9, 14.0 - 1e-6], [26.1, 16.1, 14.0 + 1e-6])
+        }
+        Seat::Countersunk => FacetSelector::in_box(
+            [40.0 - 1e-6, -1e-6, 10.001],
+            [40.0 + 1e-6, 20.0 + 1e-6, 14.0],
+        ),
+        Seat::Floating => plane_x(40.0),
+    };
+    let case =
+        LoadCase::new("press")
+            .fix("root", plane_x(0.0))
+            .force("load", load, [0.0, 0.0, -20.0]);
+    let mut bodies = vec![
+        Body {
+            name: "base",
+            geometry: &base,
+            material: &m,
+            print: &print,
+        },
+        Body {
+            name: "screw",
+            geometry: &screw,
+            material: &m,
+            print: &print,
+        },
+    ];
+    if seat == Seat::Countersunk {
+        bodies.push(Body {
+            name: "plate",
+            geometry: &plate,
+            material: &m,
+            print: &print,
+        });
+    }
+    let problem = AssemblyProblem {
+        bodies,
+        case: &case,
+        interface,
+        bonded: Vec::new(),
+        fasteners: vec![Fastener {
+            name: "screw-1".into(),
+            kind: FastenerKind::PrintedScrew {
+                screw: 1,
+                receiver: 0,
+            },
+            origin: [20.0, 10.0, 10.0],
+            axis: [0.0, 0.0, -1.0],
+            engaged: 7.0,
+            radius: 3.05,
+            tie_tolerance: 0.6,
+            preload: 65.0,
+        }],
+        contact_distance: 0.45,
+    };
+    engine()
+        .keep_work_dirs(std::env::var_os("DATUM_FEM_KEEP").is_some())
+        .analyze_assembly_with(&problem, &coarse(h), &mut NoClassifier)
+}
+
+// Value: protects=a valid printed screw without a flat head on the clamped member is
+// analysed, never rejected as touching nothing; fails_when=the head-bearing face is
+// required to face along the axis (cos >= 0.9) strictly before the hole entry, so a
+// shoulder seated on the receiver AT the entry (the LANGUAGE.md example) or a conical
+// head (cos 45 deg) makes the whole case E0817 "touches no other member" — even under
+// tied(), which applies no preload at all; why_new=fix review finding 1 (regression of
+// the E0817 fix); seam=measure_shanks <-> datum-occt map_error; no_claim=the stresses.
+#[test]
+fn a_shoulder_or_countersunk_screw_runs_tied() {
+    for seat in [Seat::Shoulder, Seat::Countersunk] {
+        let a = match seated_screw(seat, InterfaceModel::Tied, 3.0) {
+            Ok(a) => a,
+            Err(e) => panic!("{seat:?} under tied() was rejected: {e}"),
+        };
+        report(&format!("{seat:?} screw, tied"), &a);
+        for s in [&a.coarse, &a.refined] {
+            let f = &s.fasteners[0];
+            // Tied: no preload by design, and no free shank to measure a force on.
+            assert_eq!((f.preload, f.force), (None, None), "{seat:?}: {f:?}");
+            let note = f.note.as_deref().unwrap_or_default();
+            assert!(
+                note.contains("no flat head-bearing face"),
+                "{seat:?}: {note}"
+            );
+            // The screw is in an interface with a member (its shoulder / cone).
+            assert!(
+                s.interfaces.iter().any(|i| i.a == 1 || i.b == 1),
+                "{seat:?}: {:?}",
+                s.interfaces
+            );
+        }
+    }
+}
+
+// Value: protects=under a preloaded contact() a screw whose preload cannot be applied
+// is INDETERMINATE (W0809), never a defect of the design (E0817) and never numbers
+// without the clamping; fails_when=the missing flat bearing face is E0817 (exit 1 on a
+// valid design) or a silent note; why_new=fix review finding 1; seam=measure_shanks <->
+// datum-occt map_error (W0809); no_claim=the preload's value.
+#[test]
+fn a_shoulder_or_countersunk_screw_under_preloaded_contact_is_not_measured() {
+    for seat in [Seat::Shoulder, Seat::Countersunk] {
+        match seated_screw(seat, InterfaceModel::Contact { friction: 0.3 }, 3.0) {
+            Err(FemError::PreloadNotApplied {
+                name,
+                detail,
+                mesh_size,
+            }) => {
+                assert_eq!(name, "screw-1");
+                assert_eq!(mesh_size, 3.0);
+                assert!(
+                    detail.contains("no flat head-bearing face"),
+                    "{seat:?}: {detail}"
+                );
+            }
+            Ok(a) => {
+                report(&format!("{seat:?} screw, contact"), &a);
+                panic!(
+                    "{seat:?}: the unpreloaded screw was reported as a measurement: {:?}",
+                    a.refined.fasteners
+                )
+            }
+            Err(e) => panic!("{seat:?}: expected PreloadNotApplied (W0809), got {e}"),
+        }
+    }
+}
+
+// Value: protects=a screw that touches no member is still the case's defect;
+// fails_when=the E0817 check is dropped or weakened to a note; why_new=fix review
+// finding 1 (the floating head stays E0817 in every interface model);
+// seam=measure_shanks; no_claim=anything solved (nothing is).
+#[test]
+fn a_screw_whose_head_floats_is_e0817_in_every_interface_model() {
+    for interface in [
+        InterfaceModel::Tied,
+        InterfaceModel::Contact { friction: 0.3 },
+    ] {
+        match seated_screw(Seat::Floating, interface, 3.0) {
+            Err(FemError::Fastener { name, detail }) => {
+                assert_eq!(name, "screw-1");
+                assert!(
+                    detail.contains("touches no other member"),
+                    "{interface:?}: {detail}"
+                );
+            }
+            Ok(a) => {
+                report("floating screw", &a);
+                panic!("{interface:?}: a floating screw was analysed")
+            }
+            Err(e) => panic!("{interface:?}: expected Fastener (E0817), got {e}"),
         }
     }
 }

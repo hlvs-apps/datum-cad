@@ -986,7 +986,8 @@ pub enum FemIndeterminate {
         detail: String,
     },
     /// An assembly's fastener did not get its preload (`W0809`) on a mesh level — a
-    /// printed screw's free shank shorter than half an element — or its force was not
+    /// printed screw without a flat head face ahead of its hole entry (no free shank) or
+    /// with a free shank shorter than half an element — or its force was not
     /// measured: the joint would be analysed without its clamping, so nothing of the case
     /// is reported as measured.
     PreloadNotApplied {
@@ -1239,8 +1240,8 @@ impl FemIndeterminate {
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum FemInvalid {
     /// An assembly's fastener cannot be modelled (`E0817`): no thread surface in its
-    /// thread zone, no head-bearing / thread-engagement face for a bolt, an un-located
-    /// bolt.
+    /// thread zone, a printed screw touching no other member at or before its hole entry,
+    /// no head-bearing / thread-engagement face for a bolt, an un-located bolt.
     Fastener {
         /// The fastener's name.
         name: String,

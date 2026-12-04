@@ -238,8 +238,9 @@ pub enum FemError {
         detail: String,
     },
     /// An assembly's fastener cannot be modelled on the mesh: no thread surface in its
-    /// thread zone, no head-bearing or thread-engagement face for a bolt. A defect of
-    /// the supplied case (the fastener's geometry), not a measurement failure.
+    /// thread zone, a printed screw that touches no other member at or before its hole
+    /// entry (it floats), no head-bearing or thread-engagement face for a bolt. A defect
+    /// of the supplied case (the fastener's geometry), not a measurement failure.
     Fastener {
         /// The fastener's name.
         name: String,
@@ -255,9 +256,11 @@ pub enum FemError {
         detail: String,
     },
     /// A fastener's preload (a contact case, a nonzero target) could not be applied or
-    /// its force not measured on a mesh level — a printed screw's free shank shorter than
-    /// half an element: the joint would be analysed without the clamping it has, so the
-    /// case is not measured (INDETERMINATE), never a number without the preload.
+    /// its force not measured on a mesh level — a printed screw without a flat head face
+    /// bearing on a member ahead of the hole entry (a conical head, a shoulder seated at
+    /// the entry: no free shank), or with a free shank shorter than half an element: the
+    /// joint would be analysed without the clamping it has, so the case is not measured
+    /// (INDETERMINATE), never a number without the preload.
     PreloadNotApplied {
         /// The fastener's name.
         name: String,
