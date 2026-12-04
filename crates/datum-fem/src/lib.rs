@@ -107,7 +107,8 @@
 //! An all-DOF fixture's rim, the edge of an assembly's contact / tied face or
 //! a fastener's thread zone, and a sharp re-entrant edge may be stress
 //! singularities of the model; nodes within [`Settings::exclusion`] (default:
-//! one base mesh size) of such an edge form its edge zone, which the
+//! one base mesh size; a re-entrant edge's `√2 ×` the print shell depth more when the
+//! infill is softer than the shell) of such an edge form its edge zone, which the
 //! convergence gate does not judge. A zone whose peak GROWS under mesh
 //! refinement is singular: it never governs the safety factor and is reported
 //! separately ([`Reported::edge_peaks`]); a zone whose peak settles counts like

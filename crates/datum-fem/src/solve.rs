@@ -573,11 +573,22 @@ pub(crate) fn classify_edge_zone(
     points: &[Vec3],
     edges: &[(SingularEdge, Vec<[Vec3; 2]>)],
     distance: f64,
+    corner_depth: f64,
 ) -> Vec<NodeEdge> {
-    let indices: Vec<(SingularEdge, SegmentIndex)> = edges
+    // A re-entrant corner's zone reaches `corner_depth` further: the print-zone model's stiff
+    // shell follows both faces, so the shell / infill boundary has its own re-entrant corner
+    // one shell depth inside the part — a singularity of the MODEL, not of the print.
+    let indices: Vec<(SingularEdge, SegmentIndex, f64)> = edges
         .iter()
         .filter(|(_, segs)| !segs.is_empty())
-        .map(|(kind, segs)| (*kind, SegmentIndex::new(segs.iter().copied())))
+        .map(|(kind, segs)| {
+            let d = if *kind == SingularEdge::ReentrantCorner {
+                distance + corner_depth.max(0.0)
+            } else {
+                distance
+            };
+            (*kind, SegmentIndex::new(segs.iter().copied()), d)
+        })
         .collect();
     if distance <= 0.0 || indices.is_empty() {
         return vec![NodeEdge::default(); points.len()];
@@ -585,21 +596,33 @@ pub(crate) fn classify_edge_zone(
     points
         .iter()
         .map(|&p| {
-            if let Some((kind, _)) = indices.iter().find(|(_, idx)| idx.within(p, distance)) {
+            if let Some((kind, _, _)) = indices.iter().find(|(_, idx, d)| idx.within(p, *d)) {
                 return NodeEdge {
                     zone: Some(*kind),
                     band: None,
                 };
             }
             let band = [(1u8, 2.0), (2u8, 3.0)].into_iter().find_map(|(band, k)| {
-                indices.iter().find_map(|(kind, idx)| {
-                    idx.nearest_within(p, k * distance)
+                indices.iter().find_map(|(kind, idx, d)| {
+                    idx.nearest_within(p, k * d)
                         .map(|(r, foot)| (*kind, band, r, foot))
                 })
             });
             NodeEdge { zone: None, band }
         })
         .collect()
+}
+
+/// How far a re-entrant corner's edge zone reaches beyond the mesh size when the print
+/// model has a softer infill: its shell / infill boundary has a re-entrant corner of its own
+/// one shell depth inside BOTH faces — `√2 ×` the shell depth from a right-angled edge — and
+/// that corner's zone is one mesh size round it. Nothing for a uniform (solid) print.
+pub(crate) fn corner_zone_depth(print: &PrintModel) -> f64 {
+    if print.infill_ratio() < 1.0 {
+        std::f64::consts::SQRT_2 * print.shell_depth()
+    } else {
+        0.0
+    }
 }
 
 /// One band's peaks, each with its distance to the edge (mm) and the edge
@@ -737,6 +760,7 @@ pub(crate) fn solve_level(
             (SingularEdge::ReentrantCorner, corners),
         ],
         exclusion_distance,
+        corner_zone_depth(problem.print),
     );
 
     post_process(
@@ -1046,6 +1070,39 @@ pub(crate) fn post_process(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reentrant_corner_zone_reaches_one_shell_depth_further_with_a_soft_infill() {
+        let solid = PrintModel::solid();
+        let soft = PrintModel {
+            infill: 0.2,
+            ..PrintModel::solid()
+        };
+        assert_eq!(corner_zone_depth(&solid), 0.0);
+        assert!(
+            (corner_zone_depth(&soft) - std::f64::consts::SQRT_2 * soft.shell_depth()).abs()
+                < 1e-12
+        );
+        // A corner edge along x at the origin, a fixture rim along x at y = 10.
+        let edges = [
+            (
+                SingularEdge::ReentrantCorner,
+                vec![[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]],
+            ),
+            (
+                SingularEdge::FixtureRim,
+                vec![[[0.0, 10.0, 0.0], [10.0, 10.0, 0.0]]],
+            ),
+        ];
+        let pts = [[5.0, 1.5, 0.0], [5.0, 8.5, 0.0]];
+        // h = 1 mm: 1.5 mm from either edge is outside both zones...
+        let plain = classify_edge_zone(&pts, &edges, 1.0, 0.0);
+        assert!(plain.iter().all(|e| e.zone.is_none()));
+        // ...but within the corner's zone widened by a 0.9 mm shell (the rim's stays 1 mm).
+        let wide = classify_edge_zone(&pts, &edges, 1.0, 0.9);
+        assert_eq!(wide[0].zone, Some(SingularEdge::ReentrantCorner));
+        assert!(wide[1].zone.is_none());
+    }
 
     #[test]
     fn extrapolation_recovers_a_linear_field() {

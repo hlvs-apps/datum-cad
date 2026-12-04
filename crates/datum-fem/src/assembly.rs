@@ -840,6 +840,7 @@ pub(crate) fn solve_assembly_level(
                 (SingularEdge::ReentrantCorner, corners),
             ],
             exclusion_distance,
+            crate::solve::corner_zone_depth(problem.bodies[b].print),
         );
         let body = &problem.bodies[b];
         let sol = post_process(

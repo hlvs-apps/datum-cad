@@ -2145,7 +2145,10 @@ fn main() {
   or a head's bearing ends) and a **sharp re-entrant edge** (a concave edge whose faces turn by
   more than 60°: an unfilleted step, a dovetail root — a meshed fillet never turns that much
   between two elements, so a fillet is never one). The nodes within ONE base mesh size `h` of
-  such an edge form its **edge zone**; the convergence check judges only the stresses outside
+  such an edge form its **edge zone** — a re-entrant edge's zone `√2 ×` the print shell depth
+  (`perimeters × line_width`) wider when the part has a softer infill: the print model's stiff
+  shell follows both faces, so the shell / infill boundary has a re-entrant corner of its own one
+  shell depth inside both faces, a singularity of the MODEL (not of the print); the convergence check judges only the stresses outside
   the zones, and each kind's zone is then judged on its own by the same rule — does its peak
   GROW from `h` to `0.6 h` by more than the 10 % stress tolerance?
   - **No (it settles):** a finite stress next to the edge — a cantilever's root bending stress at

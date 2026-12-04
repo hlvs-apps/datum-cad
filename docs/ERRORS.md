@@ -1906,7 +1906,8 @@ machine, not the source):** install the tools or fix `DATUM_GMSH` / `DATUM_CCX`.
 A quantity GREW under mesh refinement beyond its tolerance OUTSIDE the edge zones (a point-like
 load, a corner sharper than a fillet but turning less than 60°, or a concentration the mesh does
 not resolve): no number is reported. A peak that grows within one mesh size of a fixture's edge,
-a joint edge or a sharp re-entrant edge (> 60°) is no `W0802` but a `W0816` (the case is
+a joint edge or a sharp re-entrant edge (> 60°; for a part with a softer infill `√2 ×` the print shell
+depth further — the shell / infill boundary's own corner) is no `W0802` but a `W0816` (the case is
 measured; LANGUAGE.md §9.2) — unless its influence reaches beyond that zone. The message names the
 quantity, both values and the location. A `max_deflection <=` obligation on such a case is still
 decided when only a STRESS grew and the deflection converged (≤ 5 %): on the envelope of both mesh
