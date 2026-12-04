@@ -59,13 +59,17 @@
 //! fixture or corner — with the same signed utilization change `δ` of its peak
 //! (relative to the larger of its two levels) and the same stress tolerance
 //! `t`. The two meshes' groups of one edge are matched by where their edges lie
-//! ([`crate::solve::EdgeZone::trace`]): each group is matched to the group of
-//! the same kind on the other level that most of its trace points lie nearest to
-//! (within twice the larger of the base mesh size and the zone width), and
-//! groups linked by matches are judged together (an edge found in two pieces on
-//! one mesh and in one on the other: the largest peak of each level). A group
-//! without a match on the other level cannot be compared: its peak counts (a
-//! stress is never discarded unless it is shown to grow).
+//! ([`crate::solve::EdgeZone::trace`]): each group votes for the group of the
+//! same kind on the other level that most of its trace points lie nearest to
+//! (within twice the larger of the base mesh size and the zone width), and two
+//! groups are judged together only on a MUTUAL best match — each the other's
+//! most-voted group, most of each one's trace within that larger size of the
+//! other's. A group without such a match cannot be compared: its peak counts (a
+//! stress is never discarded unless it is shown to grow). So a group found on one
+//! mesh only (a rim island, another edge a mesh size or two away), a parallel rim
+//! whose votes cross over to its neighbour's partner, or a further piece of an edge
+//! found in pieces is never judged with another edge's peaks: its own peak counts,
+//! and a settled real stress next to it keeps its own verdict.
 //!
 //! * `δ ≤ t` (settled or shrinking): a FINITE stress that merely lies next to
 //!   the edge — a short cantilever's root bending stress at its clamp
@@ -405,10 +409,11 @@ struct ZoneVerdict<'a> {
     singular: bool,
 }
 
-/// How far apart the two levels' traces of one edge may lie and still be matched:
-/// twice the larger of the base mesh size and the zone width (a rim selected by
+/// How far apart the two levels' traces of one edge may lie and still vote for each
+/// other: twice the larger of the base mesh size and the zone width (a rim selected by
 /// facet centroids moves by up to a mesh size between the levels; a trace keeps one
-/// point per half zone width).
+/// point per half zone width). A matched pair also needs most of each trace within
+/// half of it ([`match_zones`]).
 fn match_reach(coarse: &Solution, refined: &Solution) -> f64 {
     2.0 * coarse
         .mesh_size
@@ -417,85 +422,103 @@ fn match_reach(coarse: &Solution, refined: &Solution) -> f64 {
         .max(refined.exclusion_distance)
 }
 
-/// The edges of one kind: the two levels' zones `coarse` / `refined` grouped into
-/// the edges they belong to, each as (coarse indices, refined indices), ordered by
-/// the lowest coarse index, then the lowest refined one. Each zone is matched to the
-/// zone on the other level that most of its trace points lie nearest to (within
-/// `reach`; ties: the lower index); zones linked by matches are one edge. A zone
-/// with no trace point within `reach` of the other level's stays alone.
+/// The edges of one kind: the two levels' zones `coarse` / `refined` paired into the
+/// edges they belong to, each as (coarse indices, refined indices) — one zone of each
+/// level, or one zone alone — ordered by the coarse index, then the refined one.
+///
+/// Every zone votes for the zone on the other level that most of its trace points lie
+/// nearest to (within `reach`; ties: the lower index). Two zones are one edge only on a
+/// MUTUAL best match — each the other's most-voted zone — when, besides, most of each
+/// one's trace points lie within `reach / 2` (about the zone width) of the other's
+/// trace. Any other zone stays alone (unmatched: its own peak counts, the conservative
+/// side): a zone found on one level only (a rim island, another edge one to two mesh
+/// sizes away) or a parallel rim whose votes cross over to its neighbour's partner is
+/// never judged with another edge's zones, so its peak can never make a settled real
+/// stress there look singular. A zone with no trace point within `reach` of the other
+/// level's stays alone too.
 fn match_zones(
     coarse: &[&EdgeZone],
     refined: &[&EdgeZone],
     reach: f64,
 ) -> Vec<(Vec<usize>, Vec<usize>)> {
+    let best_c = best_partners(coarse, refined, reach);
+    let best_r = best_partners(refined, coarse, reach);
+    let mut paired_r = vec![false; refined.len()];
+    let mut edges: Vec<(Vec<usize>, Vec<usize>)> = Vec::with_capacity(coarse.len());
+    for (i, best) in best_c.iter().enumerate() {
+        let partner = best.and_then(|(k, close)| {
+            let back = best_r.get(k).copied().flatten();
+            (close && back == Some((i, true))).then_some(k)
+        });
+        match partner {
+            Some(k) => {
+                paired_r[k] = true;
+                edges.push((vec![i], vec![k]));
+            }
+            None => edges.push((vec![i], Vec::new())),
+        }
+    }
+    for (k, paired) in paired_r.iter().enumerate() {
+        if !paired {
+            edges.push((Vec::new(), vec![k]));
+        }
+    }
+    edges
+}
+
+/// For each zone of `from`: the zone of `to` that most of its trace points lie nearest
+/// to (within `reach`; the most votes, ties: the lower index), and whether most of its
+/// trace points lie within `reach / 2` of that zone's trace; `None` when no trace point
+/// has a `to` zone within `reach`.
+fn best_partners(from: &[&EdgeZone], to: &[&EdgeZone], reach: f64) -> Vec<Option<(usize, bool)>> {
     use rstar::primitives::GeomWithData;
     use rstar::RTree;
-    fn root(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    // Nodes: coarse zone i is i, refined zone j is coarse.len() + j.
-    let n_c = coarse.len();
-    let mut parent: Vec<usize> = (0..n_c + refined.len()).collect();
+    let points: Vec<GeomWithData<Vec3, usize>> = to
+        .iter()
+        .enumerate()
+        .flat_map(|(k, z)| z.trace.iter().map(move |&p| GeomWithData::new(p, k)))
+        .collect();
+    let tree = RTree::bulk_load(points);
     let reach2 = reach * reach;
-    for (from, to, off_from, off_to) in [(coarse, refined, 0, n_c), (refined, coarse, n_c, 0)] {
-        let points: Vec<GeomWithData<Vec3, usize>> = to
-            .iter()
-            .enumerate()
-            .flat_map(|(k, z)| z.trace.iter().map(move |&p| GeomWithData::new(p, k)))
-            .collect();
-        let tree = RTree::bulk_load(points);
-        for (i, z) in from.iter().enumerate() {
+    let near2 = 0.25 * reach2;
+    from.iter()
+        .map(|z| {
             let mut votes = vec![0usize; to.len()];
+            let mut near = vec![0usize; to.len()];
+            let mut near_here: Vec<usize> = Vec::new();
             for &p in &z.trace {
-                let nearest = tree
-                    .locate_within_distance(p, reach2)
-                    .map(|q| {
-                        let g = q.geom();
-                        let d2 = (0..3).map(|a| (g[a] - p[a]).powi(2)).sum::<f64>();
-                        (d2, q.data)
-                    })
-                    .reduce(|a, b| {
-                        if b.0 < a.0 || (b.0 == a.0 && b.1 < a.1) {
-                            b
-                        } else {
-                            a
-                        }
-                    });
+                near_here.clear();
+                let mut nearest: Option<(f64, usize)> = None;
+                for q in tree.locate_within_distance(p, reach2) {
+                    let g = q.geom();
+                    let d2 = (0..3).map(|a| (g[a] - p[a]).powi(2)).sum::<f64>();
+                    if d2 <= near2 {
+                        near_here.push(q.data);
+                    }
+                    if nearest.is_none_or(|(b2, bk)| d2 < b2 || (d2 == b2 && q.data < bk)) {
+                        nearest = Some((d2, q.data));
+                    }
+                }
                 if let Some(v) = nearest.and_then(|(_, k)| votes.get_mut(k)) {
                     *v += 1;
                 }
+                near_here.sort_unstable();
+                near_here.dedup();
+                for &k in &near_here {
+                    if let Some(n) = near.get_mut(k) {
+                        *n += 1;
+                    }
+                }
             }
             // The most votes; ties: the lower index.
-            let best = votes
+            let (k, _) = votes
                 .iter()
                 .enumerate()
                 .filter(|(_, &v)| v > 0)
-                .reduce(|a, b| if b.1 > a.1 { b } else { a });
-            if let Some((k, _)) = best {
-                let (a, b) = (
-                    root(&mut parent, off_from + i),
-                    root(&mut parent, off_to + k),
-                );
-                parent[a.max(b)] = a.min(b);
-            }
-        }
-    }
-    let mut edges: std::collections::BTreeMap<usize, (Vec<usize>, Vec<usize>)> =
-        std::collections::BTreeMap::new();
-    for node in 0..parent.len() {
-        let slot = edges.entry(root(&mut parent, node)).or_default();
-        if node < n_c {
-            slot.0.push(node);
-        } else {
-            slot.1.push(node - n_c);
-        }
-    }
-    // Roots are each component's lowest node: coarse zones first, in their order.
-    edges.into_values().collect()
+                .reduce(|a, b| if b.1 > a.1 { b } else { a })?;
+            Some((k, 2 * near[k] > z.trace.len()))
+        })
+        .collect()
 }
 
 /// Judge every edge's zone present on either level (see the module docs): its peak
@@ -1535,10 +1558,13 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_found_in_pieces_is_one_edge_and_an_unmatched_zone_counts() {
+    fn an_edge_found_in_pieces_matches_one_piece_and_an_unmatched_zone_counts() {
         // One corner edge found in two pieces on the base mesh (z 0–4 and 4.5–8.5) and
-        // whole on the refined one: one edge, its largest peak per level grows 12 → 20
-        // MPa (singular): listed once, with the hot spot standing in.
+        // whole on the refined one. The whole edge and the first piece are each other's
+        // best match (a vote tie goes to the lower index): one edge, its peak grows
+        // 12 → 20 MPa (singular), listed once, the hot spot standing in. The second
+        // piece is not the whole edge's best match: it stays unmatched and its own
+        // 11 MPa counts (the conservative side) — it governs.
         let piece = |stress: f64, z0: f64| EdgeZone {
             trace: edge_at([0.0, 0.0, z0]),
             ..zone_hot(SingularEdge::ReentrantCorner, stress, 0.0, 9.0)
@@ -1554,12 +1580,12 @@ mod tests {
         let Convergence::Converged(rep) = gate(&c, &r) else {
             panic!("expected converged");
         };
-        assert_eq!(rep.max_von_mises.value, 9.1);
+        assert_eq!(rep.max_von_mises.value, 11.0);
         assert_eq!(
             rep.governing_edge,
             Some(GoverningEdge {
                 edge: SingularEdge::ReentrantCorner,
-                hot_spot: true
+                hot_spot: false
             })
         );
         let [peak] = rep.edge_peaks.as_slice() else {
@@ -1594,6 +1620,148 @@ mod tests {
         };
         assert_eq!(rep.safety_factor.value, S_XY / 20.0);
         assert!(rep.edge_peaks.is_empty());
+    }
+
+    // Value: protects=a settled real peak at an edge is never judged with another
+    // edge's zone; fails_when=every zone is unioned with the zone it votes for, so a
+    // zone found on the refined mesh only 1.5 h from a settled corner joins the corner's
+    // group, the group's peak "grows" 40 -> 70 MPa and the corner's settled 40.4 MPa is
+    // replaced by its 20.5 MPa hot spot (SF 2.44 instead of at most 1.24); why_new=fix
+    // review of the per-edge zones; seam=match_zones <-> zone_verdicts; no_claim=the
+    // solver's zone values (they are set here).
+    #[test]
+    fn a_zone_on_one_level_only_never_makes_a_settled_corner_singular() {
+        // Corner A: 40 -> 40.4 MPa (settled). Zone X on the refined mesh only, 1.5 h
+        // (h = 1 mm) from A, at 70 MPa.
+        let mut c = sol(10.0, 1.0, 1.0, 25.0);
+        c.edge_zones = vec![zone_hot(SingularEdge::ReentrantCorner, 40.0, 0.0, 20.0)];
+        let mut r = sol(10.1, 1.0, 1.0, 25.0);
+        r.edge_zones = vec![
+            zone_hot(SingularEdge::ReentrantCorner, 40.4, 0.0, 20.5),
+            zone_hot(SingularEdge::ReentrantCorner, 70.0, 1.5, 8.2),
+        ];
+        // A's two levels are one edge, judged settled: its own peaks count.
+        let verdicts = zone_verdicts(&c, &r, ConvergencePolicy::default().stress_tolerance);
+        assert_eq!(verdicts.len(), 2, "A and X are separate edges");
+        let a = verdicts
+            .iter()
+            .find(|v| v.levels.len() == 2)
+            .expect("A matched across the levels");
+        assert!(!a.singular, "A settles: growth {}", a.growth);
+        let a_peaks: Vec<f64> = a.levels.iter().map(|z| z.max_von_mises.value).collect();
+        assert_eq!(a_peaks, [40.0, 40.4]);
+        let x = verdicts
+            .iter()
+            .find(|v| v.levels.len() == 1)
+            .expect("X alone");
+        assert_eq!(x.levels[0].max_von_mises.value, 70.0);
+        assert!(!x.singular, "an unmatched zone cannot be compared");
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        // No hot spot stands in anywhere: A's settled 40.4 MPa counts, and X's own 70 MPa
+        // (unmatched: the conservative side) is the larger.
+        assert_eq!(rep.max_von_mises.value, 70.0);
+        assert_eq!(rep.safety_factor.value, S_XY / 70.0);
+        assert!(rep.safety_factor.value <= S_XY / 40.4);
+        assert_eq!(
+            rep.governing_edge,
+            Some(GoverningEdge {
+                edge: SingularEdge::ReentrantCorner,
+                hot_spot: false
+            })
+        );
+        assert!(rep.edge_peaks.is_empty(), "{:?}", rep.edge_peaks);
+    }
+
+    // Value: protects=two parallel rims are each judged on their own; fails_when=the
+    // nearest-trace votes cross (rim B's base-mesh zone lies nearer to A's refined zone
+    // than to its own) and every vote is a union, so A and B become one group that grows
+    // 40 -> 70 MPa and A's settled peak is replaced by its hot spot; why_new=fix review of
+    // the per-edge zones; seam=match_zones; no_claim=the solver's zone values.
+    #[test]
+    fn parallel_rims_whose_votes_cross_keep_their_own_verdicts() {
+        // Rim A at x = 0 on both levels (40 -> 40.4 MPa, settled); rim B at x = 1.5 mm on
+        // the base mesh and 3.2 mm on the refined one (5 -> 70 MPa). B's base zone votes
+        // for A's refined zone (1.5 < 1.7 mm), B's refined zone for B's base zone.
+        let rims = |a: f64, b: f64, xb: f64, hot_a: f64, hot_b: f64| {
+            vec![
+                zone_hot(SingularEdge::JointRim, a, 0.0, hot_a),
+                zone_hot(SingularEdge::JointRim, b, xb, hot_b),
+            ]
+        };
+        let mut c = sol(10.0, 1.0, 1.0, 25.0);
+        c.edge_zones = rims(40.0, 5.0, 1.5, 20.0, 4.0);
+        let mut r = sol(10.1, 1.0, 1.0, 25.0);
+        r.edge_zones = rims(40.4, 70.0, 3.2, 20.5, 8.2);
+        let cz: Vec<&EdgeZone> = c.edge_zones.iter().collect();
+        let rz: Vec<&EdgeZone> = r.edge_zones.iter().collect();
+        // Only A is a mutual match; B's two zones stay alone.
+        assert_eq!(
+            match_zones(&cz, &rz, match_reach(&c, &r)),
+            vec![(vec![0], vec![0]), (vec![1], vec![]), (vec![], vec![1])]
+        );
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        // A's settled peak counts (no hot spot stands in for it); B's zones, unmatched,
+        // count their own peaks, the refined 70 MPa the larger.
+        assert_eq!(rep.max_von_mises.value, 70.0);
+        assert_eq!(rep.safety_factor.value, S_XY / 70.0);
+        assert!(rep.safety_factor.value <= S_XY / 40.4);
+        assert_eq!(
+            rep.governing_edge,
+            Some(GoverningEdge {
+                edge: SingularEdge::JointRim,
+                hot_spot: false
+            })
+        );
+        assert!(rep.edge_peaks.is_empty(), "{:?}", rep.edge_peaks);
+        let a = zone_verdicts(&c, &r, ConvergencePolicy::default().stress_tolerance)
+            .into_iter()
+            .find(|v| v.levels.len() == 2)
+            .expect("A matched across the levels");
+        assert!(!a.singular && a.levels[0].max_von_mises.value == 40.0);
+        // The order of the zones on a level changes nothing.
+        c.edge_zones.reverse();
+        r.edge_zones.reverse();
+        let Convergence::Converged(again) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert_eq!(again, rep);
+    }
+
+    // Value: protects=two zones found each on one level only are not one edge just
+    // because each is the other's only candidate; fails_when=a mutual best match alone
+    // unions them, the refined-only 70 MPa reads as a singular growth from the base-only
+    // 5 MPa and is replaced by its hot spot; why_new=fix review of the per-edge zones;
+    // seam=match_zones (the closeness requirement); no_claim=the solver's zone values.
+    #[test]
+    fn single_level_zones_of_different_edges_are_not_one_edge() {
+        // A base-only zone at x = 0 (5 MPa) and a refined-only one 1.5 h away (70 MPa):
+        // within the 2 h reach of each other, but neither within h of the other.
+        let mut c = sol(10.0, 1.0, 1.0, 25.0);
+        c.edge_zones = vec![zone_hot(SingularEdge::FixtureRim, 5.0, 0.0, 4.0)];
+        let mut r = sol(10.1, 1.0, 1.0, 25.0);
+        r.edge_zones = vec![zone_hot(SingularEdge::FixtureRim, 70.0, 1.5, 8.2)];
+        let cz: Vec<&EdgeZone> = c.edge_zones.iter().collect();
+        let rz: Vec<&EdgeZone> = r.edge_zones.iter().collect();
+        assert_eq!(
+            match_zones(&cz, &rz, match_reach(&c, &r)),
+            vec![(vec![0], vec![]), (vec![], vec![0])]
+        );
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.safety_factor.value, S_XY / 70.0);
+        assert!(rep.edge_peaks.is_empty());
+        // The same two zones within h (0.5 mm apart) are one edge: it grows, singular.
+        r.edge_zones = vec![zone_hot(SingularEdge::FixtureRim, 70.0, 0.5, 8.2)];
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        assert_eq!(rep.max_von_mises.value, 10.1);
+        assert_eq!(rep.edge_peaks.len(), 1);
     }
 
     /// One body solved by hand at mesh size `h` (edge zones `d` wide): one Tet10

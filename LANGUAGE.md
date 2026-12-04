@@ -2237,9 +2237,12 @@ fn main() {
   shell depth inside both faces, a singularity of the MODEL (not of the print); the convergence check judges only the stresses outside
   the zones, and each EDGE's zone is then judged on its own by the same rule — each fixture's
   edge, each side of a joint face, each corner (edges closer than `h` count as one), matched
-  between the two meshes by where it lies; a zone found on only one mesh counts — does its peak
-  GROW from `h` to `0.6 h` by more than the 10 % stress tolerance? (So a singular clamp edge
-  never hides a real stress next to another fixture or corner.)
+  between the two meshes by where it lies — only when each mesh's zone is the other's closest
+  match and most of each lies within `h` of the other; a zone without such a match (found on
+  only one mesh, a neighbouring rim's, a further piece of an edge found in pieces) counts with
+  its own peak — does its peak GROW from `h` to `0.6 h` by more than the 10 % stress tolerance?
+  (So a singular clamp edge never hides a real stress next to another fixture or corner, and
+  another edge's zone never makes a settled stress look singular.)
   - **No (it settles):** a finite stress next to the edge — a cantilever's root bending stress at
     its clamp. It counts like any stress, flagged `governed at a fixture edge (its peak settled
     under mesh refinement)`.
@@ -2374,13 +2377,17 @@ fn main() {
     bearing ring (the plastic under the head, not the steel, limits a bolt in a printed
     part). The force under load is `preload + k · elongation`.
   - A fastener the mesh cannot place (no thread surface in the zone, an un-located bolt, no
-    face under the head — a printed screw whose head bears on no member clamps nothing) is
-    `E0817`. A preload the mesh cannot apply (a printed screw's free shank between head and
-    hole shorter than half an element on either mesh level — an M6 through a 2 mm plate at
-    `h >= 3.2 mm`) or a fastener force not measured makes the whole case INDETERMINATE
-    (`W0809`: give `load_case` a mesh size of at most twice the free shank) — never a safety
-    factor, deflection or gap of a joint analysed without its clamping. `tied()` applies no
-    preload by design.
+    face under a bolt's head, a printed screw that touches no other member at or before its
+    hole entry — it floats and clamps nothing) is `E0817`, in every joint model. A preload the
+    mesh cannot apply makes the whole case INDETERMINATE (`W0809`) under `contact()` — never a
+    safety factor, deflection or gap of a joint analysed without its clamping: a printed screw
+    with no FLAT head face bearing on a member ahead of the hole entry (a conical /
+    countersunk head, a shoulder seated on the receiver AT the hole entry, a headless stud —
+    no free shank to pre-strain; analyse it with `tied()`), a free shank between head and hole
+    shorter than half an element on either mesh level (an M6 through a 2 mm plate at
+    `h >= 3.2 mm`: give `load_case` a mesh size of at most twice the free shank), or a
+    fastener force not measured. `tied()` applies no preload by design: such a screw is
+    analysed tied, its force unmeasured (a note).
 
   *Results* (the `datum simulate` notes, the obligations): per member the safety factor,
   max von Mises and deflection; per joint its area (and the part touching in the design), the
@@ -2402,8 +2409,10 @@ fn main() {
   factor and is a `W0816` naming the member.
   Both mesh levels are solved; each member is gated like a part, the joint gap on its OWN
   scale: its change between the levels relative to the larger gap (at least 0.05 mm, half the
-  touching play) within the 5 % deflection tolerance, else `W0802` — a gap doubling from 0.02 to
-  0.04 mm is no settled value however compliant the assembly.
+  touching play — or the assembly's own deflection when that is smaller) within the 5 %
+  deflection tolerance, else `W0802` — a gap doubling from 0.02 to 0.04 mm is no settled value
+  however compliant the assembly, and on a stiff one deflecting 0.02 mm a gap growing from
+  0.010 to 0.012 mm (a tenth of the deflection) is not either.
 
   *Stiffness comparison:* a FEM obligation may compare two deflections —
   `max_deflection(a, c) <= k * max_deflection(b, d)` (`k > 0`, a plain number; each part its own
