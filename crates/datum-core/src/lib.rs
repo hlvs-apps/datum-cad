@@ -75,6 +75,8 @@ pub mod module;
 /// Part names (`part.name = "…";`), the project file's naming convention and the name
 /// registry (LANGUAGE.md §7.5).
 pub mod naming;
+/// The part list of a project (`datum names csv`, `[partlist]` of datum.toml).
+pub mod partlist;
 /// Module context parameters (`context c: T = default;`): lowered to ordinary
 /// leading parameters before typeck.
 pub mod context;

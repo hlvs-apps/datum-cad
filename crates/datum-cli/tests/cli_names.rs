@@ -492,3 +492,138 @@ fn the_documents_export_places_every_document_by_the_tree_rules() {
         "the caret in the project file: {err}"
     );
 }
+
+/// `datum <args...>` in `dir` with a fixed clock (`SOURCE_DATE_EPOCH` = 2026-12-04).
+fn run_dated(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(args)
+        .current_dir(dir)
+        .env("DATUM_GATE_CACHE", "off")
+        .env("SOURCE_DATE_EPOCH", "1796385600")
+        .output()
+        .expect("run datum");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+const PARTLIST: &str = r#"
+[partlist]
+columns = [
+  { title = "Nr", value = "{number}" },
+  { title = "Rang", value = "{rang}" },
+  { title = "Status", value = "{status}" },
+  { title = "Beschreibung", value = "{beschreibung}" },
+  { title = "Dateiname", value = "{name}" },
+  { title = "Rev" },
+  { title = "Datum", value = "{date}" },
+  { title = "Bemerkung", value = "{note}" },
+]
+status = { active = "A", retired = "V" }
+date_format = "dd.mm.yyyy"
+"#;
+
+#[test]
+fn the_part_list_csv_and_the_registry_dates() {
+    let d = project_with(&named_design());
+    std::fs::write(d.join("datum.toml"), format!("{PROJECT}{PARTLIST}")).unwrap();
+    // register / retire stamp today's date (the fixed clock).
+    let (code, out, err) = run_dated(&d, &["names", "register", "main.datum"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (code, _, err) = run_dated(
+        &d,
+        &[
+            "names",
+            "retire",
+            ".",
+            "3-BS-A-2002_Deckel",
+            "--note",
+            "weg; alt",
+        ],
+    );
+    assert_eq!(code, Some(0), "{err}");
+    let reg = std::fs::read_to_string(d.join("datum-names.toml")).unwrap();
+    assert!(
+        reg.contains("status = \"retired\"\nnote = \"weg; alt\"\nregistered_on = \"2026-12-04\"\nretired_on = \"2026-12-04\"\n"),
+        "{reg}"
+    );
+    assert_eq!(reg.matches("registered_on = \"2026-12-04\"").count(), 3);
+
+    // The CSV: BOM, `;`, CRLF, sorted by number, active only.
+    let (code, _, err) = run(&d, &["names", "csv", ".", "-o", "liste.csv"]);
+    assert_eq!(code, Some(0), "{err}");
+    let csv = std::fs::read(d.join("liste.csv")).unwrap();
+    assert_eq!(
+        String::from_utf8(csv).unwrap(),
+        "\u{feff}Nr;Rang;Status;Beschreibung;Dateiname;Rev;Datum;Bemerkung\r\n\
+         2000;1;A;Kiste;1-BS-D-2000_Kiste;;04.12.2026;\r\n\
+         2001;3;A;Schale;3-BS-A-2001_Schale;;04.12.2026;\r\n"
+    );
+    // With the retired names; stdout is the same bytes; a field with `;` is quoted.
+    let (code, out, _) = run(&d, &["names", "csv", ".", "--include-retired"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.ends_with("2002;3;V;Deckel;3-BS-A-2002_Deckel;;04.12.2026;\"weg; alt\"\r\n"),
+        "{out:?}"
+    );
+
+    // Backfill: a known date for an entry without one, never over an existing one.
+    let reg = reg.replace("registered_on = \"2026-12-04\"\n", "");
+    std::fs::write(d.join("datum-names.toml"), &reg).unwrap();
+    let (_, _, err) = run(&d, &["names", "csv", ".", "-o", "liste.csv"]);
+    assert_eq!(err.matches("[W0966]").count(), 2, "{err}");
+    let (code, out, err) = run(
+        &d,
+        &[
+            "names",
+            "backfill",
+            ".",
+            "--registered",
+            "2026-12-03",
+            "--retired",
+            "2026-12-05",
+            "3-BS-A-2002_Deckel",
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("registered_on = 2026-12-03") && !out.contains("retired_on"),
+        "{out}"
+    );
+    let reg = std::fs::read_to_string(d.join("datum-names.toml")).unwrap();
+    assert!(
+        reg.contains("registered_on = \"2026-12-03\"\nretired_on = \"2026-12-04\""),
+        "{reg}"
+    );
+    // Refusals: a bad date, no flag, an unknown name.
+    for args in [
+        &["names", "backfill", ".", "--registered", "3.12.2026"][..],
+        &["names", "backfill", "."][..],
+        &[
+            "names",
+            "backfill",
+            ".",
+            "--registered",
+            "2026-12-03",
+            "nix",
+        ][..],
+    ] {
+        let (code, _, err) = run(&d, args);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.contains("[E0210]"), "{err}");
+    }
+    // A broken [partlist] is E0965 with a caret into datum.toml, for every compile.
+    std::fs::write(
+        d.join("datum.toml"),
+        format!("{PROJECT}\n[partlist]\ncolumns = [{{ title = \"X\", value = \"{{stufe}}\" }}]\n"),
+    )
+    .unwrap();
+    let (code, _, err) = run(&d, &["check", "main.datum"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("[E0965]") && err.contains("`{stufe}`"),
+        "{err}"
+    );
+}

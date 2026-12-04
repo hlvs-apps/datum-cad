@@ -1187,6 +1187,7 @@ project ever gave, with the IDENTITY of its part, sorted by name, written only b
 name = "3-BS-A-2001_Kopf"
 part = "hochhaus-verschalung/lib/maschine.datum:kopf_t:teil"
 status = "active"                          # or "retired" (+ renamed_to = "…", note = "…")
+registered_on = "2026-12-03"               # the day it was registered (+ retired_on = "…")
 ```
 
 The identity of a part is its NAMING SITE `<file relative to the project>:<fn>:<binding>` — the
@@ -1204,6 +1205,44 @@ number burns the old), `datum names retire <path> NAME [--note …]` retires a p
 datum did not make (`E0928`), and a part's Fusion document carries its naming site as its identity:
 after a rename the next push renames that document (a new version), never makes another
 (docs/targets/FUSION.md §14).
+
+`register`, `rename` and `retire` stamp the DAY of the action (`registered_on` on the new name,
+`retired_on` on the retired one; UTC, or `SOURCE_DATE_EPOCH` when set). A registry written before
+dates were kept has none — never invented: `datum names backfill <path> --registered 2026-12-03
+[--retired …] [NAME …]` records a day you know for the entries that have none (it never overwrites
+one; without names: every entry).
+
+**The part list `[partlist]`.** `datum names csv <path> [--include-retired] [-o FILE]` writes the
+project's PART LIST: one row per ACTIVE registered name (`--include-retired`: the retired ones too),
+sorted by the number (the convention's `key`, then the name), as CSV for a German Excel — `;`,
+UTF-8 with a BOM, CRLF, a cell quoted only when it holds the separator, a quote, a line break or an
+edge blank. The registry is the list: a design is not compiled. The COLUMNS come from the project
+file, so a team matches its own sheet (errors `E0965`, caret into the file):
+
+```toml
+[partlist]
+columns = [                               # in this order; `value` is a template
+  { title = "Nr", value = "{number}" },   # the key fields' values joined (`2001`); no key: the name
+  { title = "Rang", value = "{rang}" },   # any convention field
+  { title = "Status", value = "{status}" },
+  { title = "Dateiname", value = "{name}" },
+  { title = "Rev" },                      # no value: always empty
+  { title = "Datum", value = "{date}" },  # registered_on, in date_format
+  { title = "Quelle", value = "datum" },  # literal text: a constant
+]
+status = { active = "A", retired = "V" }  # default "active" / "retired"
+date_format = "dd.mm.yyyy"                # yyyy / mm / dd and . - / blank; default yyyy-mm-dd
+# separator = ";"                         # or "," / "\t"
+# [partlist.creator]                      # optional: `{creator}` = the name of a field's code
+# field = "person"
+# names = { "2" = "…" }
+```
+
+Placeholders: the convention's field ids, `{name}`, `{number}`, `{status}`, `{date}`,
+`{retired_date}`, `{note}`, `{renamed_to}`, `{part}` (the naming site), `{creator}`. Without
+`[partlist]` the columns are the name, each field (by its title), the status and the date. A name
+that does not follow the convention gets empty field cells (`W0965`); an entry without a date an
+empty date cell (`W0966`).
 
 **The folder tree `[tree]`.** Where `datum fusion-push --tree <root>` puts every document of a
 documents export in a PDM folder tree (docs/targets/FUSION.md §15). No language feature: the layout
@@ -3510,7 +3549,9 @@ Subcommands (each accepts a `.datum` file or a module directory):
   project's name registry (§7.5): `list` (every named part, the identity of its part, its registry
   status), `register` (record every unregistered name; the design must be accepted), `rename PATH
   OLD NEW` (OLD stays retired, `renamed_to = NEW`), `retire PATH NAME [--note …]`, `rebind PATH
-  NAME` (the `.name` assignment moved). Exit `0`, `1` a rejected design, `2` refused (`E0210`).
+  NAME` (the `.name` assignment moved), `csv PATH [--include-retired] [-o FILE]` (the part list,
+  `[partlist]`), `backfill PATH --registered DATE [--retired DATE] [NAME …]` (a known date where
+  the registry has none). Exit `0`, `1` a rejected design, `2` refused (`E0210`).
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
 - `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride
