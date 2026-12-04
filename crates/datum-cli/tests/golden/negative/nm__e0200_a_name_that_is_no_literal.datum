@@ -1,0 +1,7 @@
+// `part.name` takes a string LITERAL, never another value.
+fn main() {
+    process fdm;
+    let a = box(10mm, 10mm, 2mm);
+    a.name = fdm;
+    emit a;
+}

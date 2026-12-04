@@ -47,6 +47,7 @@ fn emit(model: &ParamModel, stem: &str, scope: Scope) -> String {
                 stem: stem.to_string(),
                 scope,
                 report: true,
+                parameters: None,
             },
         )
         .unwrap_or_else(|e| panic!("{stem}: {e}"));
@@ -118,9 +119,10 @@ fn scripts_keep_the_inline_contract() {
 fn reserved_parameter_names_are_renamed_and_resolved_at_run_time() {
     let ts = emit(&models::probe(), "probe", Scope::Assembly);
     // datum `r` is a unit name in Fusion: statically `r_`, the datum name in the comment
-    // and every expression names `{r}` (resolved through N()).
+    // (no description: the name and the part it changes) and every expression names `{r}`
+    // (resolved through N()).
     assert!(
-        ts.contains("param('r', 'r_', '4 mm', 'mm', '', 0.4);"),
+        ts.contains("param('r', 'r_', '4 mm', 'mm', 'r → probe_plate', 0.4);"),
         "{ts}"
     );
     assert!(ts.contains("'{r}'"), "{ts}");
@@ -227,6 +229,7 @@ fn a_construct_fusion_cannot_build_is_reported_never_dropped() {
                 brep: None,
             },
             ignores: vec!["w".to_string()],
+            reason: String::new(),
         }),
     );
     let id = b.identity().unwrap();
@@ -315,6 +318,7 @@ fn frozen_bodies_share_one_runtime_and_get_distinct_names() {
                     brep: Some(Box::new(models::box_desc(lo, [lo[0] + 1.0, 2.0, 3.0]))),
                 },
                 ignores: vec![],
+                reason: String::new(),
             }),
         );
         c
@@ -485,14 +489,15 @@ fn the_parameters_script_decides_together_restores_on_failure_and_has_no_prototy
 // writer.rs:2003 / writer.rs:1887; seam=emit_calls; no_claim=Fusion's attribute API
 #[test]
 fn a_split_export_checks_its_own_data_scripts_and_identities_name_the_scope() {
-    use datum_param::targets::fusion::{emit_calls, export_identity};
+    use datum_param::targets::fusion::{emit_calls_with, export_identity};
     let m = models::frozen_join();
     let options = EmitOptions {
         stem: "fj".to_string(),
         scope: Scope::Assembly,
         report: true,
+        parameters: None,
     };
-    let files = emit_calls(&m, &options, 2000).expect("split");
+    let files = emit_calls_with(&m, &options, 2000, None, false).expect("split");
     assert!(
         files.len() >= 2,
         "{:?}",

@@ -237,6 +237,38 @@ pub enum FemError {
         /// What failed.
         detail: String,
     },
+    /// An assembly's fastener cannot be modelled on the mesh: no thread surface in its
+    /// thread zone, a printed screw that touches no other member at or before its hole
+    /// entry (it floats), no head-bearing or thread-engagement face for a bolt. A defect
+    /// of the supplied case (the fastener's geometry), not a measurement failure.
+    Fastener {
+        /// The fastener's name.
+        name: String,
+        /// What is missing.
+        detail: String,
+    },
+    /// An assembly's CONTACT solve did not converge (CalculiX cut the increment back
+    /// until it gave up): a member held only by frictionless / open contact, a gap that
+    /// never closes, a load that slides a joint apart. Could not be measured
+    /// (INDETERMINATE), never a number.
+    ContactNotConverged {
+        /// CalculiX's last messages.
+        detail: String,
+    },
+    /// A fastener's preload (a contact case, a nonzero target) could not be applied or
+    /// its force not measured on a mesh level — a printed screw without a flat head face
+    /// bearing on a member ahead of the hole entry (a conical head, a shoulder seated at
+    /// the entry: no free shank), or with a free shank shorter than half an element: the
+    /// joint would be analysed without the clamping it has, so the case is not measured
+    /// (INDETERMINATE), never a number without the preload.
+    PreloadNotApplied {
+        /// The fastener's name.
+        name: String,
+        /// Why, and the fix.
+        detail: String,
+        /// The mesh size of the level that could not apply it, mm.
+        mesh_size: f64,
+    },
     /// VTU export failed.
     Export {
         /// What failed.
@@ -261,6 +293,8 @@ impl FemError {
                 | FemError::Cache { .. }
                 | FemError::Export { .. }
                 | FemError::SelectorFailed { .. }
+                | FemError::ContactNotConverged { .. }
+                | FemError::PreloadNotApplied { .. }
         )
     }
 
@@ -373,6 +407,24 @@ impl fmt::Display for FemError {
             ),
             FemError::Cache { detail } => write!(f, "FEM result cache: {detail}"),
             FemError::Export { detail } => write!(f, "VTU export failed: {detail}"),
+            FemError::Fastener { name, detail } => {
+                write!(f, "fastener `{name}` cannot be modelled: {detail}")
+            }
+            FemError::ContactNotConverged { detail } => write!(
+                f,
+                "the assembly's contact solve did not converge ({detail}): a member held only \
+                 by contact can slide or lift off; hold it by a screw / bolt, or analyse the \
+                 tied upper bound (`tied()`)"
+            ),
+            FemError::PreloadNotApplied {
+                name,
+                detail,
+                mesh_size,
+            } => write!(
+                f,
+                "fastener `{name}`: its preload could not be applied at h = {mesh_size:.3} mm: \
+                 {detail}"
+            ),
         }
     }
 }

@@ -11,6 +11,8 @@
 //   - occurrence cover: its pose is a fixed transform at export (no joint places it)
 //   - occurrence s1: its pose is a fixed transform at export (no joint places it)
 //   - component cap_screw_M8x40: PURCHASED (ISO 4762 M8x40) — an empty, marked component (no envelope geometry in the model)
+//   - component plate: NOT checked against datum's geometry (the export has no measurement of it)
+//   - component lid: NOT checked against datum's geometry (the export has no measurement of it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;
@@ -52,16 +54,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -72,6 +76,7 @@ function param(datum: string, fusion: string, t: string, unit: string, note: str
 function checkHealth() {
   for (let i = 0; i < DESIGN.timeline.count; i++) {
     const it = DESIGN.timeline.item(i);
+    if (it.isRolledBack) continue;
     if (it.healthState !== adsk.fusion.FeatureHealthStates.HealthyFeatureHealthState)
       throw new Error('timeline item ' + it.name + ' is not healthy: ' + it.errorOrWarningMessage);
   }
@@ -120,19 +125,29 @@ function jit(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.1 * k : c * (
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
 // the side the point is drawn on, so it is the expression times the sign of its default.
-function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: number) {
+// `only`: 0 = only the sketch-x pin, 1 = only the sketch-y pin (default both).
+function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: number, only = -1) {
   const sk = f.sk, o = sk.originPoint, gc = sk.geometricConstraints, dm = sk.sketchDimensions;
   const H = adsk.fusion.DimensionOrientations.HorizontalDimensionOrientation;
   const Vt = adsk.fusion.DimensionOrientations.VerticalDimensionOrientation;
   const xe = f.xu !== 0 ? ue : ve, xn = f.xu !== 0 ? u : v;
   const ye = f.yu !== 0 ? ue : ve, yn = f.yu !== 0 ? u : v;
   const x = f.xu * u + f.xv * v, y = f.yu * u + f.yv * v;
-  if (xe === '' && ye === '') { gc.addCoincident(pt, o); return; }
-  if (xe === '') gc.addVerticalPoints(o, pt);
-  else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
-  if (ye === '') gc.addHorizontalPoints(o, pt);
-  else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+  if (xe === '' && ye === '') { if (only !== 1) gc.addCoincident(pt, o); return; }
+  if (only !== 1) {
+    if (xe === '') gc.addVerticalPoints(o, pt);
+    else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
+  }
+  if (only !== 0) {
+    if (ye === '') gc.addHorizontalPoints(o, pt);
+    else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+  }
 }
+// The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then
+// every sketch-x pin before every sketch-y pin, then y before x. A solve that fails, or a vertex
+// that does not end at its target, deletes what was drawn and draws it again in the next order.
+const PIN_ORDERS = [[-1], [0, 1], [1, 0]];
+
 
 // Circle: centre pinned, diameter dimensioned.
 function circle(f: Frame, cu: number, cv: number, d: number, ue: string, ve: string, de: string) {
@@ -156,11 +171,16 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
-function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody | null) {
-  const ei = c.features.extrudeFeatures.createInput(prof, op);
+// A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.
+function OP(k: number) {
+  return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
+    : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
+}
+function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
+  const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
-  if (target) ei.participantBodies = [target];
+  if (target) ei.participantBodies = target;
   return c.features.extrudeFeatures.add(ei)!;
 }
 function bodiesOf(feat: any): BRepBody[] {
@@ -168,13 +188,15 @@ function bodiesOf(feat: any): BRepBody[] {
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
   return r;
 }
+// A slot's bodies: `name`, or `name (1)`, … (what `BN` takes back), via temporary names.
 function named(bs: BRepBody[], name: string): BRepBody[] {
+  bs.forEach((b, i) => { b.name = '~datum ' + name + ' ' + i; });
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
 }
 // A hole at a pinned sketch point; it runs against the neutral plane normal.
 function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: string, kind: number, d: string,
-              a: string, b: string, depth: string, tip: string, target: BRepBody) {
+              a: string, b: string, depth: string, tip: string, target: BRepBody[]) {
   const sp = f.sk.sketchPoints.add(at(f, ue === '' ? u : jit(u, 1), ve === '' ? v : jit(v, 2)));
   pin(f, sp, ue, u, ve, v);
   const H = c.features.holeFeatures;
@@ -185,8 +207,22 @@ function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: stri
   else hi.setDistanceExtent(V(depth, 'mm'));
   hi.tipAngle = V(tip, 'deg');
   if (f.flip) hi.isDefaultDirection = false;
-  hi.participantBodies = [target];
+  hi.participantBodies = target;
   return H.add(hi)!;
+}
+
+
+// datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
+function upright(c: Component) {
+  const bs: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) bs.push(c.bRepBodies.item(i));
+  if (!bs.length) return;
+  let ax: any = c.xConstructionAxis;
+  const o = DESIGN.rootComponent.allOccurrencesByComponent(c);
+  if (c.id !== DESIGN.rootComponent.id && o.count) ax = ax.createForAssemblyContext(o.item(0));
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
+  c.features.moveFeatures.add(mi)!.name = 'datum Z up';
 }
 
 // ---- components and measuring ------------------------------------------------------
@@ -247,6 +283,11 @@ function measureParts() {
   }
   return out;
 }
+// ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
+// What the part's joint origins sit on (the script's report: `joint_origins`).
+const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[], kept: 0, removed: [] as string[] };
+// Kept joint origins (FUSION.md §14.3).
+let JO_EXIST: any[] = [];
 function paramReport() {
   const r: any[] = [];
   for (const k of Object.keys(NAMES)) {
@@ -264,12 +305,12 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'nested (assembly) 15798a3be5f5a96b');
+  DESIGN.attributes.add('datum', 'export', 'nested (assembly) f36aa1f0684fb1b7');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('plate_d', 'plate_d', '40 mm', 'mm', '', 4);
-  param('plate_h', 'plate_h', '6 mm', 'mm', '', 0.6000000000000001);
-  param('bore', 'bore', '8 mm', 'mm', '', 0.8);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('plate_d', 'plate_d', '40 mm', 'mm', 'plate_d → plate, lid', 4);
+  param('plate_h', 'plate_h', '6 mm', 'mm', 'plate_h → plate, lid, product', 0.6000000000000001);
+  param('bore', 'bore', '8 mm', 'mm', 'bore → plate', 0.8);
   // ---- occurrences (each distinct part is one component; copies are occurrences of it)
   // occurrence br
   const o0 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]))!;
@@ -285,17 +326,19 @@ function run() {
   // disc: primitive
   const s0_0 = frame(c0, c0.xYConstructionPlane, 'disc sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   circle(s0_0, 0, 0, 40, '', '', '{plate_d}');
-  const f0_0 = extrude(c0, s0_0, profileOf(s0_0, 1), '{plate_h}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_0 = extrude(c0, s0_0, profileOf(s0_0, 1), '{plate_h}', true, 0, null);
   b0_0 = named(bodiesOf(f0_0), 'plate');
   // bore: hole
   const pl0_0 = offsetPlane(c0, 0, '{plate_h}', [0, 0, 1], 'plane pl0_0');
   const s0_1 = frame(c0, pl0_0, 'bore point', [0, 0, 6], [1, 0, 0], [0, 1, 0]);
-  const f0_1 = hole(c0, s0_1, 0, 0, '', '', 0, '{bore}', '', '', '', '180 deg', b0_0[0]);
+  const f0_1 = hole(c0, s0_1, 0, 0, '', '', 0, '{bore}', '', '', '', '180 deg', b0_0);
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(c0);
   // occurrence b
-  const o2 = c1.occurrences.addExistingComponent(c0, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 6]))!;
+  const o2 = c1.occurrences.addExistingComponent(c0, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 6, 0]))!;
   tag(o2, 2);
   // occurrence cover
-  const o3 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 12]))!;
+  const o3 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 12, 0]))!;
   tag(o3, 3);
   const c2 = o3.component;
   c2.name = 'lid';
@@ -303,21 +346,25 @@ function run() {
   // disc: primitive
   const s2_0 = frame(c2, c2.xYConstructionPlane, 'disc sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   circle(s2_0, 0, 0, 40, '', '', '{plate_d}');
-  const f2_0 = extrude(c2, s2_0, profileOf(s2_0, 1), '{plate_h}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f2_0 = extrude(c2, s2_0, profileOf(s2_0, 1), '{plate_h}', true, 0, null);
   b2_0 = named(bodiesOf(f2_0), 'lid');
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(c2);
   // occurrence s1
-  const o4 = root.occurrences.addNewComponent(M([1, 0, 0], [0, -1, 0], [0, 0, -1], [0, 0, 18]))!;
+  const o4 = root.occurrences.addNewComponent(M([1, 0, 0], [0, -1, 0], [0, 0, -1], [0, 18, 0]))!;
   tag(o4, 4);
   const c3 = o4.component;
   c3.name = 'cap_screw_M8x40';
   c3.partNumber = 'ISO 4762 M8x40';
   c3.description = 'purchased (not fabricated)';
   // occurrence s2
-  const o5 = root.occurrences.addExistingComponent(c3, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]))!;
+  const o5 = root.occurrences.addExistingComponent(c3, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, -1, 0]))!;
   tag(o5, 5);
   DESIGN.computeAll();
   checkHealth();
-  report({ model: 'product', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
+  // ---- every part against datum's own build of it (FUSION.md §12)
+  const CHECKS: any[] = [];
+  report({ model: 'product', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS, joint_origins: JO_REPORT });
 }
 
 run();

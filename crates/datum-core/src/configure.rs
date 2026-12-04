@@ -45,6 +45,16 @@ pub struct ArgRow {
     /// side_wall`), for the configure-table tooltip. `None` for a constant / no
     /// default.
     pub formula: Option<String>,
+    /// The author's DESCRIPTION of the parameter (its `///` doc comment, LANGUAGE.md
+    /// §1.1): of a flattened struct row the constructor parameter's, else the struct
+    /// field's of the same name. What an export shows as the parameter's description.
+    pub description: Option<String>,
+    /// Of a flattened struct row: the description of the struct parameter / module
+    /// context it belongs to (`/// … context c: Cfg = cfg();`).
+    pub group: Option<String>,
+    /// Where it is declared (the parameter, or the constructor parameter of a flattened
+    /// struct row) — where a missing description is reported.
+    pub declared_at: Option<crate::span::Span>,
 }
 
 impl ArgRow {
@@ -72,6 +82,10 @@ pub struct ArgModel {
     /// The function's written return type name (e.g. `"Solid"`); `None` for unit.
     pub ret: Option<String>,
     pub rows: Vec<ArgRow>,
+    /// The STRUCT parameters flattened through their constructor call
+    /// ([`StructParam`]): each contributes one row per constructor parameter, named
+    /// `<param>.<ctor param>` (`c.tb`).
+    pub structs: Vec<StructParam>,
 }
 
 impl ArgModel {
@@ -80,8 +94,161 @@ impl ArgModel {
     pub fn for_target(mut self, target: &ConfigureTarget) -> Self {
         self.callee = target.callee.clone();
         self.import = target.import.clone();
+        // A constructor of the function's own module is spelled with the function's
+        // alias; one of the entry module bare (discover_args admits no other).
+        let alias = target.callee.rsplit_once("::").map(|(a, _)| a.to_string());
+        let fn_module = module_prefix(&target.symbol).to_string();
+        for sp in &mut self.structs {
+            let name = crate::eval::unmangle_name(&sp.ctor).to_string();
+            sp.ctor_callee = match (&alias, module_prefix(&sp.ctor) == fn_module) {
+                (Some(a), true) if !fn_module.is_empty() => format!("{a}::{name}"),
+                _ => name,
+            };
+        }
         self
     }
+
+    /// The flattened struct parameter a row belongs to (`c.tb` → `c`), if any.
+    pub fn struct_of(&self, row: &str) -> Option<&StructParam> {
+        let (p, _) = row.split_once('.')?;
+        self.structs.iter().find(|s| s.param == p)
+    }
+}
+
+/// A STRUCT parameter (a module `context`, or an ordinary argument) that is tunable
+/// through its CONSTRUCTOR: its default is a call `cfg(…)` of a user function whose
+/// parameters are all numbers of a named dimension. It flattens into one row per
+/// constructor parameter, `<param>.<q>` — FREE when its value is a constant (an
+/// argument of the default call, or the constructor's own constant default), DERIVED
+/// when it is the constructor's default formula over its earlier parameters. Pinning
+/// `c.tb = 4mm` means `c: cfg(tb: 4mm, …the default call's own arguments…)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructParam {
+    /// The parameter (`c`).
+    pub param: String,
+    /// Whether it is a module context ([`crate::context`]).
+    pub context: bool,
+    /// The constructor's flat-program symbol.
+    pub ctor: String,
+    /// How the entry file spells the constructor (`lib::cfg`, or `cfg`) — set by
+    /// [`ArgModel::for_target`].
+    pub ctor_callee: String,
+    /// The default call's own arguments, by constructor parameter name (each a
+    /// constant).
+    pub default_args: Vec<(String, Expr)>,
+}
+
+/// The module prefix of a flat-program symbol (`""` = the entry module).
+fn module_prefix(symbol: &str) -> &str {
+    symbol.split_once('\u{00B7}').map_or("", |(m, _)| m)
+}
+
+/// The effective default of parameter `p` of a function: a context parameter's is
+/// the context's declared default (its synthesized default function's `return`).
+pub fn effective_default<'p>(program: &'p Program, p: &'p crate::ast::FnParam) -> Option<&'p Expr> {
+    if !p.context {
+        return p.default.as_ref();
+    }
+    let Some(Expr::Call { callee, .. }) = p.default.as_ref() else {
+        return p.default.as_ref();
+    };
+    let Expr::Ident { name, .. } = callee.as_ref() else {
+        return p.default.as_ref();
+    };
+    match find_fn(program, name).and_then(|f| f.body.stmts.first()) {
+        Some(Stmt::Return { value, .. }) => Some(value),
+        _ => p.default.as_ref(),
+    }
+}
+
+/// The constructor view of a non-number parameter `p` of `f` ([`StructParam`]), or
+/// why it has none (`E0474` / `E0491`).
+pub fn struct_param(
+    program: &Program,
+    f: &FnDecl,
+    p: &crate::ast::FnParam,
+) -> Result<StructParam, ConfigureError> {
+    let what = if p.context { "context" } else { "parameter" };
+    let ty = crate::context::type_text(&p.ty);
+    let no = |why: String| ConfigureError::NoConstructor {
+        param: p.name.node.clone(),
+        ty: ty.clone(),
+        why,
+    };
+    let Some(default) = effective_default(program, p) else {
+        return Err(no(format!("the {what} has no default")));
+    };
+    let (callee, args) = match default {
+        Expr::Call { callee, args, .. } => match callee.as_ref() {
+            Expr::Ident { name, .. } => (name.as_str(), args),
+            _ => return Err(no("its default is not a call of a user function".into())),
+        },
+        _ => {
+            return Err(no(format!(
+                "its default `{}` is not a call of a user function",
+                crate::pretty::format_expr(default)
+            )))
+        }
+    };
+    let Some(ctor) = find_fn(program, callee) else {
+        return Err(no(format!(
+            "its default calls `{}`, which is not a user function",
+            crate::eval::unmangle_name(callee)
+        )));
+    };
+    let ctor_name = crate::eval::unmangle_name(callee).to_string();
+    let (here, there) = (module_prefix(&f.name.node), module_prefix(callee));
+    if there != here && !there.is_empty() {
+        return Err(no(format!(
+            "its constructor `{ctor_name}` lives in another module than `{}` — move it there",
+            crate::eval::unmangle_name(&f.name.node)
+        )));
+    }
+    if !there.is_empty() && !ctor.vis.is_public() {
+        return Err(no(format!(
+            "its constructor `{ctor_name}` is private — mark it `pub` so a caller can set it"
+        )));
+    }
+    for q in &ctor.params {
+        if q.context || tunable_dim(&q.ty).is_none() {
+            return Err(ConfigureError::NonTunableField {
+                param: p.name.node.clone(),
+                field: q.name.node.clone(),
+                ty: crate::context::type_text(&q.ty),
+                ctor: ctor_name.clone(),
+            });
+        }
+    }
+    let mut default_args = Vec::new();
+    let mut pos = 0usize;
+    for a in args {
+        let q = match &a.name {
+            Some(n) => n.node.clone(),
+            None => {
+                let q = ctor.params.get(pos).map(|q| q.name.node.clone());
+                pos += 1;
+                match q {
+                    Some(q) => q,
+                    None => return Err(no("its default call has too many arguments".into())),
+                }
+            }
+        };
+        if !is_constant(&a.value) {
+            return Err(no(format!(
+                "its default call passes `{q}: {}`, which is not a constant — only a call with \
+                 constant arguments flattens",
+                crate::pretty::format_expr(&a.value)
+            )));
+        }
+        default_args.push((q, a.value.clone()));
+    }
+    Ok(StructParam {
+        param: p.name.node.clone(),
+        context: p.context,
+        ctor: callee.to_string(),
+        ctor_callee: ctor_name,
+        default_args,
+    })
 }
 
 /// The part function `datum configure` tunes, resolved against a LOADED module
@@ -107,6 +274,12 @@ pub enum ConfigureError {
     /// to a value, so a geometry-typed (`Solid`/`Profile`/`Axis`/…), list, tuple or
     /// struct parameter makes the function non-configurable.
     NonTunableParam { param: String, ty: String },
+    /// A struct-typed parameter / context whose default is no constructor call it
+    /// could be flattened through ([`struct_param`]).
+    NoConstructor { param: String, ty: String, why: String },
+    /// A struct parameter's constructor has a parameter (a "field") that is not a
+    /// number of a named dimension.
+    NonTunableField { param: String, field: String, ty: String, ctor: String },
 }
 
 impl ConfigureError {
@@ -115,6 +288,8 @@ impl ConfigureError {
         match self {
             ConfigureError::FnNotFound { .. } => "E0473",
             ConfigureError::NonTunableParam { .. } => "E0475",
+            ConfigureError::NoConstructor { .. } => "E0474",
+            ConfigureError::NonTunableField { .. } => "E0491",
         }
     }
 
@@ -128,7 +303,19 @@ impl ConfigureError {
             ),
             ConfigureError::NonTunableParam { param, ty } => format!(
                 "parameter `{param}: {ty}` is not tunable — `datum configure` tunes \
-                 only number arguments of a named dimension ({})",
+                 only number arguments of a named dimension ({}), and a struct one \
+                 through its constructor call default",
+                Dimension::named_type_names().collect::<Vec<_>>().join("/")
+            ),
+            ConfigureError::NoConstructor { param, ty, why } => format!(
+                "`{param}: {ty}` cannot be a parameter: a struct argument (or context) is \
+                 tunable only through its default CONSTRUCTOR call — `{param}: {ty} = \
+                 cfg()` with `pub fn cfg(tb: Length = 3mm, …) -> {ty}` — and {why}"
+            ),
+            ConfigureError::NonTunableField { param, field, ty, ctor } => format!(
+                "`{param}.{field}` cannot be a parameter: the constructor `{ctor}` of \
+                 `{param}` takes `{field}: {ty}`, not a number of a named dimension ({}) — \
+                 compute it inside `{ctor}` from number parameters",
                 Dimension::named_type_names().collect::<Vec<_>>().join("/")
             ),
         }
@@ -153,7 +340,7 @@ fn tunable_dim(ty: &TypeExpr) -> Option<Dimension> {
 /// row; a default that references an earlier param (or does not reduce) is DERIVED.
 /// (`Area`, `Torque`, `Mass`, … have no literal suffix, so "a plain literal" would
 /// make every one of their defaults derived.)
-fn is_constant(expr: &Expr) -> bool {
+pub(crate) fn is_constant(expr: &Expr) -> bool {
     const_eval_default(expr, &BTreeMap::new()).is_some()
 }
 
@@ -328,16 +515,31 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
     })?;
 
     let mut rows = Vec::with_capacity(f.params.len());
+    let mut structs = Vec::new();
     // The progressively-resolved default values, in declaration order, so a DERIVED
     // default (`cav_w + 2 * side_wall`) can const-evaluate against its earlier
     // params exactly as the fueled evaluator binds them left-to-right.
     let mut resolved: BTreeMap<String, Quantity> = BTreeMap::new();
     for p in &f.params {
-        let dim = tunable_dim(&p.ty).ok_or_else(|| ConfigureError::NonTunableParam {
-            param: p.name.node.clone(),
-            ty: p.ty.name().to_string(),
-        })?;
-        let (derived, default, formula) = match &p.default {
+        let Some(dim) = tunable_dim(&p.ty) else {
+            // A struct argument / context: flattened through its constructor call.
+            let sp = match struct_param(program, f, p) {
+                Ok(sp) => sp,
+                Err(e @ ConfigureError::NonTunableField { .. }) => return Err(e),
+                Err(e) if is_struct_type(program, &p.ty) => return Err(e),
+                Err(_) => {
+                    return Err(ConfigureError::NonTunableParam {
+                        param: p.name.node.clone(),
+                        ty: p.ty.name().to_string(),
+                    })
+                }
+            };
+            rows.extend(struct_rows(program, &sp, p.doc.as_deref()));
+            structs.push(sp);
+            continue;
+        };
+        let default_expr = effective_default(program, p);
+        let (derived, default, formula) = match default_expr {
             // No default expression at all: a REQUIRED parameter.
             None => (false, None, None),
             Some(expr) if is_constant(expr) => {
@@ -365,6 +567,9 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
             default,
             derived,
             formula,
+            description: p.doc.clone(),
+            group: None,
+            declared_at: Some(p.span),
         });
     }
 
@@ -380,7 +585,78 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
         import: None,
         ret,
         rows,
+        structs,
     })
+}
+
+/// Whether a type annotation names a user struct.
+fn is_struct_type(program: &Program, ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { name, .. } => program
+            .iter()
+            .any(|i| matches!(i, Item::Struct(s) if &s.name.node == name)),
+        _ => false,
+    }
+}
+
+/// The rows of a flattened struct parameter: one per constructor parameter
+/// `<param>.<q>`, its value the default call's (constant) argument, else the
+/// constructor's own default — constant (FREE) or a formula over its earlier
+/// parameters (DERIVED, resolved against the constructor's own frame).
+fn struct_rows(program: &Program, sp: &StructParam, group: Option<&str>) -> Vec<ArgRow> {
+    let Some(ctor) = find_fn(program, &sp.ctor) else {
+        return Vec::new();
+    };
+    // The struct the constructor returns: its fields' descriptions describe the
+    // constructor parameters of the same name.
+    let fields: Vec<&crate::ast::StructField> = match &ctor.ret {
+        Some(TypeExpr::Named { name, .. }) => program
+            .iter()
+            .find_map(|i| match i {
+                Item::Struct(s) if &s.name.node == name => Some(s.fields.iter().collect()),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut resolved: BTreeMap<String, Quantity> = BTreeMap::new();
+    let mut rows = Vec::new();
+    for q in &ctor.params {
+        let Some(dim) = tunable_dim(&q.ty) else { continue };
+        let name = format!("{}.{}", sp.param, q.name.node);
+        let given = sp.default_args.iter().find(|(n, _)| n == &q.name.node).map(|(_, e)| e);
+        let (derived, default, formula) = match given.or(q.default.as_ref()) {
+            None => (false, None, None),
+            Some(expr) if is_constant(expr) => {
+                let v = const_eval_default(expr, &resolved);
+                (false, v, None)
+            }
+            Some(expr) => {
+                let v = const_eval_default(expr, &resolved);
+                (true, v, Some(format_expr(expr)))
+            }
+        };
+        if let Some(v) = default {
+            resolved.insert(q.name.node.clone(), v);
+        }
+        let description = q.doc.clone().or_else(|| {
+            fields
+                .iter()
+                .find(|f| f.name.node == q.name.node)
+                .and_then(|f| f.doc.clone())
+        });
+        rows.push(ArgRow {
+            name,
+            dim,
+            default,
+            derived,
+            formula,
+            description,
+            group: group.map(str::to_string),
+            declared_at: Some(q.span),
+        });
+    }
+    rows
 }
 
 /// Render the Go-style private-sibling wrapper `.datum` text for `model`, pinning
@@ -390,18 +666,64 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
 /// seeds the pin set), so today's all-literal parts keep today's output; a DERIVED
 /// row is OMITTED unless the user pinned it, so it keeps following its formula when
 /// a driving param is edited later. There is no `.or(default)` fallback and no
-/// benign-zero arm — a wrapper never freezes a value the user did not pin.
+/// benign-zero arm — a wrapper never freezes a value the user did not pin. The one
+/// exception is forced by the language: a flattened struct parameter with a pinned
+/// field is written as ONE constructor call, which replaces its default call — so that
+/// call also carries the default call's own arguments for the unpinned fields
+/// (`c: cfg(tb: 4mm, n: 4)` for `context c: Cfg = cfg(n: 4);` with `c.tb` pinned),
+/// exactly what the preview binds them to (LANGUAGE.md §3.7).
 ///
 /// The output is a plain private function in the SAME module — no `pub`, no
 /// `fn main` (Go-style sibling visibility), and no `import` unless the part lives in
 /// an imported module (then exactly the one `import` its `alias::part` call needs).
+/// It opens with [`GENERATED_HEADER`], which makes it an ENTRY of the part's module
+/// like `fn main` ([`generated_wrapper_fn`]): it may set the module's own context.
 /// The text is deterministic: arguments in declaration order, each spelled by
 /// [`render_value`] (a source expression that evaluates back to exactly the pinned
-/// value, whatever its named dimension).
+/// value, whatever its named dimension) — a default call's argument as written.
 pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> String {
-    // The pinned argument lines, shared between the unit- and value-return forms.
+    // The pinned argument lines, shared between the unit- and value-return forms. A
+    // flattened struct parameter is ONE argument, written when any of its rows is
+    // pinned: the DEFAULT call with the pins applied (`c: lib::cfg(tb: 4mm, …the default
+    // call's own arguments…)`) — the call replaces the default call, so an unpinned field
+    // the default call sets keeps that argument (as the preview binds it), and one it
+    // leaves out stays out (the constructor's own default). Constructor order.
     let mut args = String::new();
+    let mut done: Vec<&str> = Vec::new();
     for row in &model.rows {
+        if let Some(sp) = model.struct_of(&row.name) {
+            if done.contains(&sp.param.as_str()) {
+                continue;
+            }
+            done.push(&sp.param);
+            let prefix = format!("{}.", sp.param);
+            let any_pinned = model
+                .rows
+                .iter()
+                .any(|r| r.name.starts_with(&prefix) && pinned.contains_key(&r.name));
+            let fields: Vec<String> = model
+                .rows
+                .iter()
+                .filter(|_| any_pinned)
+                .filter_map(|r| {
+                    let q = r.name.strip_prefix(&prefix)?;
+                    if let Some(v) = pinned.get(&r.name) {
+                        return Some(format!("{q}: {}", render_value(v)));
+                    }
+                    let (_, given) = sp.default_args.iter().find(|(n, _)| n == q)?;
+                    Some(format!("{q}: {}", format_expr(given)))
+                })
+                .collect();
+            if !fields.is_empty() {
+                args.push_str(&format!(
+                    "        {}: {}({}),\n",
+                    sp.param,
+                    sp.ctor_callee,
+                    fields.join(", ")
+                ));
+            }
+            continue;
+        }
         if let Some(q) = pinned.get(&row.name) {
             args.push_str(&format!("        {}: {},\n", row.name, render_value(q)));
         }
@@ -434,6 +756,16 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
 /// The header every generated wrapper opens with — the marker that a file at `-o`
 /// is OURS to overwrite, not a hand-written user file.
 pub const GENERATED_HEADER: &str = "// GENERATED by `datum configure`";
+
+/// Whether the function `name`, declared in the source FILE `text`, is a wrapper
+/// [`render_wrapper`] generated: the file opens with [`GENERATED_HEADER`] and the
+/// function is a `<part>_configured`. Such a wrapper enters the part's module from
+/// outside, like `fn main` — it may set the module's context at its call
+/// ([`crate::context::lower_with_entries`]); a hand-written function never does.
+pub fn generated_wrapper_fn(text: &str, name: &str) -> bool {
+    text.trim_start().starts_with(GENERATED_HEADER)
+        && name.strip_suffix("_configured").is_some_and(|part| !part.is_empty())
+}
 
 /// A CONSTANT argument value of the row's dimension: a literal (`40mm`, `90deg`,
 /// `6`, `20N`) or a name-free constant expression — exactly the spellings
@@ -735,7 +1067,9 @@ fn render_angle(rad: f64) -> String {
 /// Returns `None` for anything that does NOT match — a hand-written file, a wrapper
 /// for a different function, or a malformed body — so a user file at `-o` is never
 /// mistaken for a wrapper (the caller then refuses to overwrite it). Round-trips
-/// [`render_wrapper`]'s output exactly.
+/// [`render_wrapper`]'s output: every pinned value comes back exactly; the default
+/// call's argument a struct's call carries for an UNPINNED field comes back pinned at
+/// that same value (the wrapper builds it), so re-rendering writes the same call.
 pub fn parse_generated_wrapper(text: &str, model: &ArgModel) -> Option<BTreeMap<String, Quantity>> {
     // Our marker header — never mistake a hand-written file for a wrapper.
     if !text.contains(GENERATED_HEADER) {
@@ -784,6 +1118,26 @@ pub fn parse_generated_wrapper(text: &str, model: &ArgModel) -> Option<BTreeMap<
     let mut pinned = BTreeMap::new();
     for arg in args {
         let name = arg.name.as_ref()?.node.clone();
+        // A flattened struct parameter: `c: lib::cfg(tb: 4mm, …)`, every field named.
+        if let Some(sp) = model.structs.iter().find(|s| s.param == name) {
+            let Expr::Call { callee, args: fields, .. } = &arg.value else {
+                return None;
+            };
+            let spelled = match callee.as_ref() {
+                Expr::Ident { name, .. } => name.clone(),
+                Expr::Path { module, name, .. } => format!("{}::{}", module.node, name.node),
+                _ => return None,
+            };
+            if spelled != sp.ctor_callee {
+                return None;
+            }
+            for fa in fields {
+                let key = format!("{}.{}", sp.param, fa.name.as_ref()?.node);
+                let row = model.rows.iter().find(|r| r.name == key)?;
+                pinned.insert(key, const_value(&fa.value, row.dim)?);
+            }
+            continue;
+        }
         let row = model.rows.iter().find(|r| r.name == name)?;
         let q = const_value(&arg.value, row.dim)?;
         pinned.insert(name, q);
@@ -1215,6 +1569,16 @@ fn part_configured() -> Solid {
             ),
         ] {
             let e = discover_args(&program_of(src), "part").unwrap_err();
+            // A struct is tunable only through a constructor default — one it lacks is E0474.
+            if ty == "Bore" {
+                assert_eq!(e.code(), "E0474", "{src}");
+                assert!(
+                    matches!(&e, ConfigureError::NoConstructor { ty: t, .. } if t == ty),
+                    "{src}: {e:?}"
+                );
+                assert!(e.message().contains("has no default"), "{}", e.message());
+                continue;
+            }
             assert_eq!(e.code(), "E0475", "{src}");
             assert!(
                 matches!(&e, ConfigureError::NonTunableParam { ty: t, .. } if t == ty),
@@ -1484,5 +1848,67 @@ fn part_configured() -> Solid {
         for v in [7.85, 1.24, 2.7, 0.001, 19.3] {
             assert_eq!(gcc.from_canonical(gcc.to_canonical(v)), v);
         }
+    }
+}
+
+#[cfg(test)]
+mod struct_param_tests {
+    use super::*;
+
+    fn lowered(src: &str) -> Program {
+        let r = crate::pipeline::compile_up_to(src, crate::pipeline::Phase::Parse);
+        assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+        r.program
+    }
+
+    const SRC: &str = "struct Cfg { tb: Length, n: Count, half: Length }\n\
+        fn cfg(tb: Length = 3mm, n: Count = 2, half: Length = tb / 2.0) -> Cfg {\n\
+            return Cfg { tb: tb, n: n, half: half };\n\
+        }\n\
+        context c: Cfg = cfg(n: 4);\n\
+        fn part(w: Length = 10mm) -> Solid { return box(w, w, c.tb); }\n\
+        fn main() { process fdm; emit part(); }\n";
+
+    #[test]
+    fn a_context_flattens_into_rows_and_round_trips_through_the_wrapper() {
+        let p = lowered(SRC);
+        let m = discover_args(&p, "part").expect("model");
+        let rows: Vec<(&str, bool, Option<Quantity>)> = m
+            .rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.derived, r.default))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("c.tb", false, Some(Quantity::mm(3.0))),
+                ("c.n", false, Some(Quantity::count(4.0))),
+                ("c.half", true, Some(Quantity::mm(1.5))),
+                ("w", false, Some(Quantity::mm(10.0))),
+            ]
+        );
+        assert_eq!(m.structs[0].param, "c");
+        assert!(m.structs[0].context);
+        let mut pinned = BTreeMap::new();
+        pinned.insert("c.tb".to_string(), Quantity::mm(4.0));
+        pinned.insert("c.n".to_string(), Quantity::count(4.0));
+        pinned.insert("w".to_string(), Quantity::mm(10.0));
+        let text = render_wrapper(&m, &pinned);
+        assert!(text.contains("        c: cfg(tb: 4mm, n: 4),\n"), "{text}");
+        assert_eq!(parse_generated_wrapper(&text, &m), Some(pinned));
+    }
+
+    #[test]
+    fn what_cannot_flatten_is_named() {
+        let non_const = SRC.replace("context c: Cfg = cfg(n: 4);", "context c: Cfg = cfg(n: two());\nfn two() -> Count { return 2; }");
+        let e = discover_args(&lowered(&non_const), "part").unwrap_err();
+        assert_eq!(e.code(), "E0474");
+        assert!(e.message().contains("not a constant"), "{}", e.message());
+        let plain = SRC.replace("context c: Cfg = cfg(n: 4);", "context c: Length = 3mm;")
+            .replace("c.tb", "c");
+        let m = discover_args(&lowered(&plain), "part").expect("a number context");
+        assert_eq!(m.rows[0].name, "c");
+        assert_eq!(m.rows[0].default, Some(Quantity::mm(3.0)));
+        assert!(!m.rows[0].derived, "its declared default is a constant");
     }
 }

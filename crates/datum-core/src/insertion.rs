@@ -3631,6 +3631,7 @@ fn both_ways_kind(kind: ConnectorKind) -> bool {
             | ConnectorKind::Rail { .. }
             | ConnectorKind::Rest { .. }
             | ConnectorKind::Attach
+            | ConnectorKind::Dovetail { .. }
     )
 }
 
@@ -3785,22 +3786,33 @@ impl LocatedGeom<'_> {
         }
         let mut statics = Vec::new();
         let mut excused = Vec::new();
+        // A hole part withdrawn from its own (seated) screw carries its thread zone along:
+        // those pairs are swept with the cut hole part as the mover ([`Self::moving_of`]).
+        let mut own_screws: Vec<(Handle, Handle, bool)> = Vec::new();
         let mut moving = self.handles[m];
         for (o, &here) in present.iter().enumerate() {
             if o != m && here {
+                // A printed screw's hole part with the thread zone cut for the way the screw
+                // leaves ([`Self::static_of`]): the engaged thread is no collision.
                 let h = match &self.motions[m] {
                     JointMotion::Snap {
                         partner,
                         carved_partner: Some(c),
                         ..
                     } if *partner == o => *c,
-                    _ => self.extra[m]
-                        .partner(o)
+                    _ => self
+                        .hole_cut(o, m, d)
+                        .or_else(|| self.extra[m].partner(o))
                         .map(|(c, _)| c)
                         .unwrap_or(self.handles[o]),
                 };
+                let ex = coaxially_mated(self.design, self.graph, m, o);
+                if let Some((c, _)) = self.hole_cut(m, o, [-d[0], -d[1], -d[2]]) {
+                    own_screws.push((c, h, ex));
+                    continue;
+                }
                 statics.push(h);
-                excused.push(coaxially_mated(self.design, self.graph, m, o));
+                excused.push(ex);
             }
         }
         let mut pre = Status::Pass;
@@ -3873,6 +3885,42 @@ impl LocatedGeom<'_> {
                     PRESS_FIT_ALLOWANCE,
                 ),
             );
+        }
+        for &(cut, h, ex) in &own_screws {
+            if swept == Status::Fail {
+                break;
+            }
+            swept = worst(
+                swept,
+                sweep_overlap_status(
+                    backend,
+                    cut,
+                    d,
+                    retraction,
+                    sample_count(retraction),
+                    &[h],
+                    &[ex],
+                    false,
+                    PRESS_FIT_ALLOWANCE,
+                ),
+            );
+            if self.both_ways[m] && swept != Status::Fail {
+                let (travel, samples) = near_seat(retraction);
+                swept = worst(
+                    swept,
+                    sweep_overlap_status(
+                        backend,
+                        cut,
+                        d,
+                        travel,
+                        samples,
+                        &[h],
+                        &[ex],
+                        false,
+                        PRESS_FIT_ALLOWANCE,
+                    ),
+                );
+            }
         }
         match (pre, swept) {
             (_, Status::Fail) => Status::Fail,

@@ -44,6 +44,7 @@ fn export(src: &str, out: &Path, extra: &[&str]) -> (Option<i32>, String, String
         src,
         "--target",
         "fusion",
+        "--readable",
         "-o",
         out.to_str().unwrap(),
     ];
@@ -121,7 +122,11 @@ fn a_single_part_is_one_component_and_a_parameters_script() {
 fn a_nested_assembly_with_copies_and_purchased_fasteners() {
     let dir = tmp("nested");
     let out = dir.join("out");
-    let (code, stdout, stderr) = export(&example("sub_assembly.datum"), &out, &[]);
+    // As shipped (minified): one script.
+    let (code, stdout, stderr) = run(
+        &["export", &example("sub_assembly.datum"), "--target", "fusion", "-o", out.to_str().unwrap()],
+        &[],
+    );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     for line in [
         "component `a` (made): 3 occurrences `br/a`, `br/b`, `cover`;",
@@ -142,6 +147,16 @@ fn a_nested_assembly_with_copies_and_purchased_fasteners() {
         "{ts}"
     );
     assert_eq!(ts.matches("occurrences.addExistingComponent(").count(), 5);
+    assert_eq!(ts.matches("root.joints.add(").count(), 6, "{ts}");
+    // The same export readable (comments, layout), for its text.
+    let out = dir.join("readable");
+    let (code, stdout, stderr) = export(&example("sub_assembly.datum"), &out, &[]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let ts: String = files(&out)
+        .iter()
+        .filter(|f| f.ends_with(".ts"))
+        .map(|f| read(&out.join(f)))
+        .collect();
     assert!(ts.contains(".partNumber = 'ISO 4762 M8x40';"));
     assert!(ts.contains("//   [0] bolted br/a <-> br/b"), "{ts}");
     // Every placed part has its joint; the sub-assembly and the ground are grounded.
@@ -173,14 +188,15 @@ fn copies_made_differently_are_two_components_and_their_poses_follow_the_joints(
         "{stdout}"
     );
     let ts = read(&out.join("bolted_assembly.fusion.ts"));
-    // b's joint origin on a is a's height; the screws hang 40 mm below b's top.
+    // b's joint origin on a is a's height; the screws hang 40 mm below b's top. In Fusion's
+    // Y-up frame (FUSION.md §12) the origin's z axis is the component's +Y.
     assert!(
-        ts.contains("JO(c0, '0 mm', '0 mm', '({plate_height})', null, null, false, false);"),
+        ts.contains("JO(c0, '0 mm', '0 mm', '({plate_height})', c0.yConstructionAxis, c0.xConstructionAxis, false, false);"),
         "{ts}"
     );
     assert!(ts.contains("ji1.offset = V('-40 mm', 'mm');"), "{ts}");
     assert!(
-        ts.contains("POSE(o2, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -28], 'ISO 4762 M8x40');"),
+        ts.contains("POSE(o2, [1, 0, 0, 0, 0, 1, 0, -28, 0, 0, 1, 0], 'ISO 4762 M8x40');"),
         "{ts}"
     );
 }
@@ -243,20 +259,27 @@ fn strict_refuses_fallbacks_and_writes_nothing() {
     assert!(stderr.contains("[W0920]"), "{stderr}");
     assert!(stderr.contains("nothing was written"), "{stderr}");
     assert!(!out.exists(), "nothing written");
-    // No parameter at all: nothing falls back — but its joints take its script past one
-    // call, and moving the frozen screws' data out leaves the main script over it still:
-    // W0923, which --strict refuses; with a limit it fits, it is written as one script.
+    // No parameter at all: nothing falls back — its joints take its script past one call,
+    // and moving the frozen screws' data out leaves the main script over it still, so the
+    // build is written in STAGES (every file within the call, no W0923); with a limit it
+    // fits, it is written as one script and the stage files of the earlier export go.
     let glued = example("glued_assembly.datum");
     let (code, stdout, stderr) = export(&glued, &out, &["--strict"]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(!stderr.contains("W0923"), "{stderr}");
+    let staged = files(&out);
     assert!(
-        stderr.contains("[W0923]") && stderr.contains("`glued_assembly.fusion.ts` is"),
-        "{stderr}"
+        staged.iter().any(|f| f.starts_with("glued_assembly.fusion.stage-")),
+        "{staged:?}"
     );
-    assert!(!out.exists(), "nothing written");
+    for f in &staged {
+        assert!(read(&out.join(f)).len() <= 30_000, "{f} over one call");
+    }
+    let main = read(&out.join("glued_assembly.fusion.ts"));
+    assert!(main.contains(". glued_assembly.fusion.stage-01.ts … "), "{main}");
     let o = out.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &glued, "--target", "fusion", "-o", &o, "--strict"],
+        &["export", &glued, "--target", "fusion", "--readable", "-o", &o, "--strict"],
         &[("DATUM_FUSION_CALL_BYTES", "60000")],
     );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
@@ -283,13 +306,13 @@ fn part_emits_one_component() {
         ["product.a.fusion.params.ts", "product.a.fusion.ts"]
     );
     let ts = read(&out.join("product.a.fusion.ts"));
-    assert!(ts.contains("// ---- component a (in the root)"), "{ts}");
+    assert!(ts.contains("'product.a.fusion (component #0 a) "), "{ts}");
     assert!(!ts.contains("addNewComponent"));
     // A member name names its component.
     let (code, _, stderr) = export(&src, &out, &["--part", "br/b"]);
     assert_eq!(code, Some(0), "{stderr}");
     let ts2 = read(&out.join("product.br_b.fusion.ts"));
-    assert!(ts2.contains("// ---- component a (in the root)"));
+    assert!(ts2.contains("(component #0 a) "), "{ts2}");
     // An unknown one: usage error, nothing more written.
     let before = files(&out);
     let (code, _, stderr) = export(&src, &out, &["--part", "nope"]);
@@ -381,12 +404,12 @@ fn the_emitted_call_is_exported_as_datum_builds_it() {
     let ts = read(&out.join("plate.fusion.ts"));
     assert!(
         ts.contains(
-            "param('w', 'w', '80 mm', 'mm', '; computed in fn main: `2 * base` = 80mm at export"
+            "param('w', 'w', '80 mm', 'mm', 'w → plate · computed in fn main: `2 * base` = 80mm at export"
         ),
         "{ts}"
     );
     assert!(
-        ts.contains("param('t', 't', '4 mm', 'mm', '', 0.4);"),
+        ts.contains("param('t', 't', '4 mm', 'mm', 't → plate', 0.4);"),
         "{ts}"
     );
     assert!(ts.contains("rect(s0_0, 0, 0, 80, 40, "), "{ts}");
@@ -398,7 +421,7 @@ fn the_emitted_call_is_exported_as_datum_builds_it() {
     assert!(stdout.contains("(t = 4mm, w = 90mm)"), "{stdout}");
     let ts = read(&out.join("plate.fusion.ts"));
     assert!(
-        ts.contains("param('w', 'w', '90 mm', 'mm', '', 9);"),
+        ts.contains("param('w', 'w', '90 mm', 'mm', 'w → plate', 9);"),
         "{ts}"
     );
     assert!(ts.contains("rect(s0_0, 0, 0, 90, 45, "), "{ts}");
@@ -443,7 +466,7 @@ fn a_failing_pre_write_gate_writes_nothing() {
     assert!(!out.exists(), "a failing joint must not be exported");
     let ok = write(&dir, "pair.datum", &joint_pair(false));
     let off = [("DATUM_JOINT_KERNEL", "off")];
-    let target = ["export", &ok, "--target", "fusion", "-o"];
+    let target = ["export", &ok, "--target", "fusion", "--readable", "-o"];
     let mut args = target.to_vec();
     let o = out.to_str().unwrap().to_string();
     args.push(&o);
@@ -536,7 +559,7 @@ fn a_script_too_large_for_one_call_is_split() {
     let src = example("sub_assembly.datum");
     let o = out.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &src, "--target", "fusion", "-o", &o],
+        &["export", &src, "--target", "fusion", "--readable", "-o", &o],
         &[("DATUM_FUSION_CALL_BYTES", "8000")],
     );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
@@ -550,10 +573,9 @@ fn a_script_too_large_for_one_call_is_split() {
     );
     let data = read(&out.join("product.fusion.data-01.ts"));
     assert!(data.contains("app.documents.add("), "{data}");
-    assert!(
-        data.contains("design.attributes.add('datum_frozen', \"ISO_4762_M8x40#0\""),
-        "{data}"
-    );
+    // The data under its content key (equal data is stored once), packed.
+    assert!(data.contains("design.attributes.add('datum_frozen', \"d"), "{data}");
+    assert!(data.contains("|"), "{data}");
     let ts = read(&out.join("product.fusion.ts"));
     assert!(ts.contains("SPLIT for the size of one call"), "{ts}");
     // The header names the data scripts exactly, in run order (no glob).
@@ -564,7 +586,7 @@ fn a_script_too_large_for_one_call_is_split() {
         "builds in the active document"
     );
     assert!(
-        ts.contains("design.attributes.itemByName('datum_frozen', \"ISO_4762_M8x40\" + '#' + k)")
+        ts.contains("design.attributes.itemByName('datum_frozen', 'd")
     );
     // The data script carries the export's identity; the main script checks it first.
     let id = ts
@@ -597,11 +619,11 @@ fn usage_errors() {
     let (code, _, _) = run(&["export", &src, "-o", &o, "--strict"], &[]);
     assert_eq!(code, Some(2));
     let file = write(&dir, "taken.ts", "x");
-    let (code, _, stderr) = run(&["export", &src, "--target", "fusion", "-o", &file], &[]);
+    let (code, _, stderr) = run(&["export", &src, "--target", "fusion", "--readable", "-o", &file], &[]);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("E0508"), "{stderr}");
     let (code, _, _) = run(
-        &["export", "nope.datum", "--target", "fusion", "-o", &o],
+        &["export", "nope.datum", "--target", "fusion", "--readable", "-o", &o],
         &[],
     );
     assert_eq!(code, Some(2));
@@ -728,6 +750,7 @@ fn a_re_export_removes_the_stale_files_of_an_earlier_one() {
         src.as_str(),
         "--target",
         "fusion",
+        "--readable",
         "-o",
         o.as_str(),
     ];
@@ -755,7 +778,8 @@ fn a_re_export_removes_the_stale_files_of_an_earlier_one() {
     write(&out, "product.fusion.data-99.ts", "// my own notes\n");
     let edited = format!("{}// edited\n", marked("product.fusion", "// stale\n"));
     write(&out, "product.fusion.data-04.ts", &edited);
-    let (code, stdout, stderr) = run(&args, &[]);
+    // A limit the whole script fits: no data script this time.
+    let (code, stdout, stderr) = run(&args, &[("DATUM_FUSION_CALL_BYTES", "1000000")]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     assert_eq!(
         files(&out),
@@ -979,7 +1003,7 @@ fn a_file_over_one_call_is_warned() {
     let src = example("box_plate.datum");
     let o = out.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &src, "--target", "fusion", "-o", &o],
+        &["export", &src, "--target", "fusion", "--readable", "-o", &o],
         &[("DATUM_FUSION_CALL_BYTES", "1000")],
     );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
@@ -989,7 +1013,7 @@ fn a_file_over_one_call_is_warned() {
     }
     let o2 = dir.join("strict").to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &src, "--target", "fusion", "-o", &o2, "--strict"],
+        &["export", &src, "--target", "fusion", "--readable", "-o", &o2, "--strict"],
         &[("DATUM_FUSION_CALL_BYTES", "1000")],
     );
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
@@ -1036,4 +1060,363 @@ fn a_curved_offset_exports_as_a_sheet_and_a_driven_thicken() {
     assert!(build.contains("feature.thickness"));
     let update = read(&out.join("part.fusion.params.ts"));
     assert!(update.contains("changing span requires re-export"));
+}
+
+// Value: protects=a module `context` is an argument of the exported function: one Fusion
+// parameter per constructor field (`c.tb` → `c_tb`), `--set c.tb=…` pins one, `--param`
+// exports only the named ones, an unknown one is a usage error; fails_when=a context is
+// refused (E0475) or exported as a constant, or `--param` is ignored; why_new=module
+// contexts (LANGUAGE.md §3.7); seam=the binary; no_claim=Fusion runs the script
+#[test]
+fn a_module_context_exports_its_fields_and_param_selects() {
+    let dir = tmp("context");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    write(
+        &dir.join("lib"),
+        "params.datum",
+        "pub struct Cfg { tb: Length, wb: Length }\n\
+         pub fn cfg(tb: Length = 3mm, wb: Length = 16mm) -> Cfg { return Cfg { tb: tb, wb: wb }; }\n\
+         context c: Cfg = cfg();\n\
+         pub fn board(len: Length) -> Solid { return box(c.wb, len, c.tb); }\n",
+    );
+    let src = write(
+        &dir,
+        "main.datum",
+        "import \"lib\";\nfn main() { process fdm; emit lib::board(40mm, c: lib::cfg(wb: 20mm)); }\n",
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(&src, &out, &["--set", "c.tb=4mm"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("export: `board` to fusion (c.tb = 4mm, c.wb = 20mm, len = 40mm)"),
+        "{stdout}"
+    );
+    let ts = read(&out.join("board.fusion.ts"));
+    assert!(ts.contains("param('c.tb', 'c_tb', '4 mm'"), "{ts}");
+    assert!(ts.contains("param('c.wb', 'c_wb', '20 mm'"), "{ts}");
+    let only = dir.join("only");
+    let (code, stdout, stderr) = export(&src, &only, &["--param", "c.tb"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("export: `board` to fusion (c.tb = 3mm)"), "{stdout}");
+    let ts = read(&only.join("board.fusion.ts"));
+    assert!(!ts.contains("'c.wb'") && !ts.contains("param('len'"), "{ts}");
+    let (code, _, stderr) = export(&src, &dir.join("bad"), &["--param", "c.nope"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("E0477") && stderr.contains("c.nope"), "{stderr}");
+    assert!(!dir.join("bad").exists());
+}
+
+// Value: protects=a documents export with free parameters writes the PARAMETERS document
+// every part derives (`deriveParams`, `paramRef`) and each `--param-check` as its steps
+// (set, the parts that change, the assembly, reset, back), listed for `datum fusion-push`;
+// fails_when=a part sets its own values again (one parameter per document) or a check
+// step is missing; why_new=FUSION.md §13.6 wired; seam=the binary; no_claim=Fusion runs
+// them (measured with `datum fusion-push`)
+#[test]
+fn a_documents_export_shares_its_parameters_and_writes_the_parameter_checks() {
+    let dir = tmp("shared");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    write(
+        &dir.join("lib"),
+        "params.datum",
+        "pub struct Cfg { tb: Length, wb: Length }\n\
+         pub fn cfg(tb: Length = 3mm, wb: Length = 16mm) -> Cfg { return Cfg { tb: tb, wb: wb }; }\n\
+         context c: Cfg = cfg();\n\
+         pub fn board(len: Length) -> Solid { return box(c.wb, len, c.tb); }\n",
+    );
+    let src = write(
+        &dir,
+        "main.datum",
+        "import \"lib\";\nfn main() { process fdm; emit lib::board(40mm); }\n",
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(
+        &src,
+        &out,
+        &["--documents", "--param", "c.tb", "--param-check", "c.tb=4mm"],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let main = read(&out.join("board.fusion.ts"));
+    let params = read(&out.join("board.fusion.parameters.ts"));
+    let listed: Vec<&str> = main
+        .lines()
+        .chain(params.lines())
+        .filter(|l| l.starts_with("//   PARAMETERS") || l.starts_with("//   PCHECK"))
+        .collect();
+    // the check steps in the parameters script's header (the main script's call is full)
+    assert!(!main.contains("//   PCHECK"));
+    assert_eq!(
+        listed,
+        [
+            "//   PARAMETERS: board.fusion.parameters.ts",
+            "//   PARAMETERS-UPDATE: board.fusion.parameters-update.ts",
+            "//   PCHECK 1 c.tb=4mm set: board.fusion.pcheck-01-01.ts",
+            "//   PCHECK 1 c.tb=4mm part board: board.fusion.pcheck-01-02.ts",
+            "//   PCHECK 1 c.tb=4mm assembly: board.fusion.pcheck-01-03.ts",
+            "//   PCHECK 1 c.tb=4mm reset: board.fusion.pcheck-01-04.ts",
+            "//   PCHECK 1 c.tb=4mm part board back: board.fusion.pcheck-01-05.ts",
+            "//   PCHECK 1 c.tb=4mm assembly back: board.fusion.pcheck-01-06.ts",
+        ]
+    );
+    assert!(params.contains("['c.tb', 'c_tb', '3 mm', 'mm', 0.3"), "{params}");
+    assert!(params.contains("isFavorite = true"), "{params}");
+    let part = read(&out.join("board.board.fusion.ts"));
+    assert!(part.contains("deriveParams('"), "{part}");
+    assert!(part.contains("paramRef('c.tb', 'c_tb', '3 mm'"), "{part}");
+    // the moved part is checked against datum's build at 4 mm (16 × 40 × 4 = 2560 mm³)
+    let moved = read(&out.join("board.fusion.pcheck-01-02.ts"));
+    // (box ..max 16 × 4: the board stands 4 mm high in Fusion's Y-up frame)
+    assert!(
+        moved.contains("checkPart('board', d.rootComponent, [1, 2559.99")
+            && moved.contains(", 0, 0, -40, 16, 4, 0,"),
+        "{moved}"
+    );
+    assert!(moved.contains("@datum-target-folder@"), "{moved}");
+    let set = read(&out.join("board.fusion.pcheck-01-01.ts"));
+    assert!(set.contains("p.expression = '4 mm'") && set.contains("@datum-parameters-doc@"), "{set}");
+    let back = read(&out.join("board.fusion.pcheck-01-06.ts"));
+    assert!(back.contains("@datum-assembly-doc@") && back.contains("doc.save("), "{back}");
+}
+
+// Value: protects=the `///` description of an exported parameter becomes its Fusion comment
+// (with the documents it changes and its range) in the parameters document, in each part
+// document and in the incremental-update scripts, the parameter is recognised by its `datum`
+// / `name` attribute, and an undescribed one is W0960 at its declaration; fails_when=the
+// comment is `datum: c.tb` again, a plain `//` comment leaks into an export, or an update
+// cannot find a parameter whose comment changed; why_new=FUSION.md §3.4; seam=the binary;
+// no_claim=Fusion shows them (measured by the Verschalung export)
+#[test]
+fn described_parameters_carry_their_description_into_every_fusion_comment() {
+    let dir = tmp("described");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    write(
+        &dir.join("lib"),
+        "params.datum",
+        "pub struct Cfg {\n    tb: Length, /// Dicke der Schalbretter (innen)\n    wb: Length, // plain: never exported\n}\n\
+         pub fn cfg(tb: Length = 3mm, wb: Length = 16mm) -> Cfg { return Cfg { tb: tb, wb: wb }; }\n\
+         context c: Cfg = cfg();\n\
+         pub fn board(len: Length) -> Solid {\n    require(c.tb > 1mm);\n    return box(c.wb, len, c.tb);\n}\n",
+    );
+    let src = write(
+        &dir,
+        "main.datum",
+        "import \"lib\";\nfn main() { process fdm; emit lib::board(40mm); }\n",
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(
+        &src,
+        &out,
+        &["--documents", "--param", "c.tb", "--param", "c.wb"],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    // the undescribed one is named, at its declaration (the constructor parameter `wb`)
+    assert!(
+        stderr.contains("[W0960]") && stderr.contains("`c.wb` has no description"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("`c.tb` has no description"), "{stderr}");
+    assert!(stderr.contains("params.datum:5:"), "{stderr}");
+    let tb = "'Dicke der Schalbretter (innen) → board [> 1 mm]'";
+    let wb = "'c.wb → board'";
+    let params = read(&out.join("board.fusion.parameters.ts"));
+    assert!(params.contains(tb) && params.contains(wb), "{params}");
+    assert!(params.contains("made.attributes.add('datum', 'name', datum)"), "{params}");
+    assert!(!params.contains("'datum: '"), "{params}");
+    assert!(!params.contains("never exported"), "{params}");
+    let part = read(&out.join("board.board.fusion.ts"));
+    assert!(part.contains(&format!("paramRef('c.tb', 'c_tb', '3 mm', 'mm', {tb}, ")), "{part}");
+    // the update of an existing parameters document sets the comment, finds the parameter by
+    // its datum name (an older export's `datum: c.tb` comment too) and stamps the attribute
+    let upd = read(&out.join("board.fusion.parameters-update.ts"));
+    assert!(upd.contains(tb) && upd.contains("p.comment = note"), "{upd}");
+    assert!(upd.contains("datumName(u) === datum") && upd.contains("function datumName("), "{upd}");
+}
+
+/// A plate panel-mounted to two posts whose spacing `s` is a parameter (the Verschalung's
+/// post plate, `pfostenplatte_b`): the yoke's holes move with `s` (its volume and box do
+/// not), the plate's frames sit on its top face off every hole axis.
+const POST_PLATE: &str = r#"struct Platte { d: Length, t: Length }
+
+fn main() { process fdm; emit rig(); }
+
+fn bx(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid {
+    return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0);
+}
+fn marke(d: Length) -> Solid { return cylinder(d, 0.2mm, datum_z()); }
+fn unten(x: Length, z: Length) -> Solid { return move(rotate(marke(6.5mm), 1, 0, 0, 180deg), x, 0mm, z); }
+fn oben(x: Length, z: Length) -> Solid { return move(marke(6.5mm), x, 0mm, z); }
+fn pfosten() -> Solid { return fuse(bx(-4mm, 4mm, -4mm, 4mm, 0mm, 50mm), bx(4mm, 9mm, -4mm, 4mm, 23mm, 26mm)); }
+
+pub fn rig(s: Length = 30mm) -> Part {
+    let z: Axis = datum_z();
+    let sitz = Platte { d: 6.5mm, t: 3mm };
+    let joch = cut(bx(-50mm, 50mm, -10mm, 10mm, 50mm, 53mm),
+                   fuse(move(cylinder(6.5mm, 5mm, z), -s, 0mm, 49mm), move(cylinder(6.5mm, 5mm, z), s, 0mm, 49mm)));
+    let p1 = pfosten();
+    let p2 = pfosten();
+    let platte = cut(bx(-50mm, 50mm, -10mm, 10mm, 20mm, 23mm),
+                     fuse(bx(-s - 4.3mm, -s + 4.3mm, -4.3mm, 4.3mm, 19mm, 24mm), bx(s - 4.3mm, s + 4.3mm, -4.3mm, 4.3mm, 19mm, 24mm)));
+    let ps = [p1, p2];
+    let xs = [-s, s];
+    for i in 0..2 {
+        let p = ps[i];
+        panel_mount(provide(joch.sockel, sitz, unten(xs[i], 50mm)), provide(p.schulter, sitz, unten(0mm, 50mm)));
+        panel_mount(provide(platte.halt, sitz, oben(xs[i], 23mm)), provide(p.halt, sitz, oben(0mm, 23mm)));
+    }
+    return assembly(joch, p1, p2, platte);
+}
+"#;
+
+// Value: protects=a joint origin on a FACE follows its frame when a parameter moves the
+// frame within the face (the in-plane offsets are the frame origin's expressions, not
+// constants from the face's centre), and the parameter check updates every part that READS
+// the parameter, not only those whose volume / box change; fails_when=the plate's mount point
+// stays at the face centre + a number (the Verschalung's `pfostenplatte_b`, 0.495 mm off at
+// `c.ll` 14 → 15 mm), or the yoke whose holes only move is never updated (its posts stay);
+// why_new=v4 parameter check, 197/198; seam=the binary; no_claim=Fusion runs them (measured:
+// this rig at s = 33 mm, every occurrence within 1.1e-14 mm, 2026-12-03)
+#[test]
+fn a_plate_on_moving_posts_follows_on_its_face_and_the_moved_holes_part_is_updated() {
+    let dir = tmp("post_plate");
+    let src = write(&dir, "rig.datum", POST_PLATE);
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(
+        &src,
+        &out,
+        &["--documents", "--param", "s", "--param-check", "s=33mm"],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("joint `platte` (rigid): panel mount `p1` → `platte`"),
+        "{stdout}"
+    );
+    // The plate's frame at (−s, 0, 23) sits on its top face (kind 2): in the plane its x
+    // offset is the expression −s, along the normal the face carries it.
+    let plate = read(&out.join("rig.platte.fusion.ts"));
+    assert!(
+        plate.contains(
+            "jointOrigins(root, [['datum:halt_0', 2, -30, 23, 0, 0, 1, 0, 0, -30, 23, 0, 0, 1, 0, 1, \
+             0, 0, '(-{s})', '0 mm', '(23 mm)', 'halt_0', 'platte#placed', 'datum:0']]);"
+        ),
+        "{plate}"
+    );
+    // On a face the joint origin is the component origin projected onto it, not the face's
+    // centre key point.
+    assert!(
+        plate.contains("sk.project(c.originConstructionPoint)"),
+        "{plate}"
+    );
+    assert!(!plate.contains("createByPlanarFace"), "{plate}");
+    // The yoke's holes move with s (volume and box stay): it is updated and checked too.
+    let params = read(&out.join("rig.fusion.parameters.ts"));
+    let steps: Vec<&str> = params
+        .lines()
+        .filter(|l| l.starts_with("//   PCHECK"))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "//   PCHECK 1 s=33mm set: rig.fusion.pcheck-01-01.ts",
+            "//   PCHECK 1 s=33mm part joch: rig.fusion.pcheck-01-02.ts",
+            "//   PCHECK 1 s=33mm part platte: rig.fusion.pcheck-01-03.ts",
+            "//   PCHECK 1 s=33mm assembly: rig.fusion.pcheck-01-04.ts",
+            "//   PCHECK 1 s=33mm reset: rig.fusion.pcheck-01-05.ts",
+            "//   PCHECK 1 s=33mm part joch back: rig.fusion.pcheck-01-06.ts",
+            "//   PCHECK 1 s=33mm part platte back: rig.fusion.pcheck-01-07.ts",
+            "//   PCHECK 1 s=33mm assembly back: rig.fusion.pcheck-01-08.ts",
+        ]
+    );
+}
+
+/// Every `// DATUM-DOC` manifest of the export in `dir`: (key, fp, structure), sorted by key.
+fn manifests(dir: &Path) -> Vec<(String, String, String)> {
+    let field = |l: &str, k: &str| -> String {
+        let at = format!("\"{k}\":\"");
+        l.split_once(at.as_str())
+            .and_then(|(_, r)| r.split_once('"'))
+            .map(|(v, _)| v.to_string())
+            .unwrap_or_default()
+    };
+    let mut out: Vec<(String, String, String)> = files(dir)
+        .iter()
+        .flat_map(|f| {
+            read(&dir.join(f))
+                .lines()
+                .filter(|l| l.starts_with("// DATUM-DOC "))
+                .map(|l| (field(l, "key"), field(l, "fp"), field(l, "structure")))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+// Value: protects=a parameter that moves joint origins on a RIM (the yoke's holes at ±s) and
+// on a FACE (the plate's frames at ±s) keeps every part's and the assembly's STRUCTURE — the
+// manifests `datum fusion-push` plans from (FUSION.md §14.1) —, so a parameter change UPDATES
+// the documents in place (every face and joint origin an outside joint holds kept) instead of
+// rebuilding nearly every part of a real assembly; the structure carries its recipe tag;
+// fails_when=a joint origin's anchor (rim point, normal, radius) is structure again;
+// why_new=fix-check review of ae8157f; seam=the binary (the documents manifests);
+// no_claim=Fusion (the update's joint-origin check, measured with `datum fusion-push`)
+#[test]
+fn joint_origins_a_parameter_moves_keep_every_structure() {
+    let dir = tmp("moving_anchors");
+    let export_at = |s: &str| {
+        let d = dir.join(s);
+        std::fs::create_dir_all(&d).unwrap();
+        let src = write(
+            &d,
+            "rig.datum",
+            &POST_PLATE.replace("s: Length = 30mm", &format!("s: Length = {s}")),
+        );
+        let out = d.join("out");
+        // minified, as `fusion-push` gets it (each part one script at both values: where a
+        // build is split between scripts is structure — not what this test is about)
+        let o = out.to_str().unwrap();
+        let args = [
+            "export",
+            &src,
+            "--target",
+            "fusion",
+            "-o",
+            o,
+            "--documents",
+            "--param",
+            "s",
+        ];
+        let (code, stdout, stderr) = run(&args, &[]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        assert!(!out.join("rig.joch.fusion.stage-01.ts").exists());
+        (manifests(&out), read(&out.join("rig.joch.fusion.ts")))
+    };
+    let ((a, joch_a), (b, joch_b)) = (export_at("30mm"), export_at("33mm"));
+    // the yoke's joint origins sit on its hole rims (kind 1), moved with s
+    assert!(joch_a.contains("[`datum:sockel_0`,1,-30,"), "{joch_a}");
+    assert!(joch_b.contains("[`datum:sockel_0`,1,-33,"), "{joch_b}");
+    let keys: Vec<&str> = a.iter().map(|(k, _, _)| k.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "assembly",
+            "member:joch",
+            "member:p1",
+            "member:platte",
+            "parameters"
+        ]
+    );
+    for ((k, fa, sa), (kb, fb, sb)) in a.iter().zip(&b) {
+        assert_eq!(k, kb);
+        assert!(sa.starts_with("s2:"), "{k}: {sa}");
+        if k == "parameters" {
+            continue; // never planned by its structure
+        }
+        assert_eq!(
+            sa, sb,
+            "{k}: the same structure at s = 30 / 33 mm (an update)"
+        );
+        if k == "member:joch" || k == "member:platte" {
+            assert_ne!(fa, fb, "{k} reads s: its fingerprint changes");
+        }
+    }
 }

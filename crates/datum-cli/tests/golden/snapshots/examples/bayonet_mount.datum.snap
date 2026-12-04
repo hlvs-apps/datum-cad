@@ -40,6 +40,7 @@ args of `bayonet_mount`: Ok(
             "Part",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

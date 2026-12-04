@@ -39,6 +39,9 @@
 //!   * `w7__<case>` — negative cases for the W7 language / CLI fixes (B4: joint features
 //!     in two separately emitted deliverables, `E0723`; B5/B6: qualified struct names and
 //!     struct field reads; B7: the per-part print orientation).
+//!   * `dovetail__<case>` — negative cases for `dovetail_joint` / `joint(socket, tail)`: every
+//!     check-time code (`E0793` arguments / fields, `E0794` operands / joins nothing, `E0795`
+//!     pulled out, `E0796` loose / jams / unmakeable fit, `E0797` too weak, `E0798` not printable).
 //!   * `units__<test>[__n]` — source-level mirrors of the negative `units.rs` tests
 //!     (those drive the `Quantity` API directly, so they have no source of their own),
 //!     plus `units__comparison_needs_equal_dimensions` (an R7 preserved rule).

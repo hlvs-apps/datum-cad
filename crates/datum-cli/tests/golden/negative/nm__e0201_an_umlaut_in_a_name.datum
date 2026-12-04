@@ -1,0 +1,7 @@
+// A name is a file name, a STEP product and a Fusion document name: [A-Za-z0-9_-] only.
+fn main() {
+    process fdm;
+    let a = box(10mm, 10mm, 2mm);
+    a.name = "Fadenführung";
+    emit a;
+}

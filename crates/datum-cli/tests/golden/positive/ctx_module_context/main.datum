@@ -1,0 +1,14 @@
+import "lib";
+
+fn main() {
+    process fdm;
+    // robustness over a range: the context set where the module is entered
+    for tb in [2.5mm, 3mm, 4mm] {
+        let t = lib::thickness(c: lib::cfg(tb: tb));
+        require(t == tb);
+    }
+    // omitted: the declared default `cfg()`
+    require(lib::thickness() == 3mm);
+    let p = lib::pair(40mm, c: lib::cfg(tb: 4mm));
+    emit p;
+}

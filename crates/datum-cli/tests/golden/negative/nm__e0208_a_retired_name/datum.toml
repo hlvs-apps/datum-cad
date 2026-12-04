@@ -1,0 +1,30 @@
+[naming]
+pattern = "{rang}-{gruppe}-{verfahren}-{nummer}_{beschreibung}"
+key = ["nummer"]
+
+[field.rang]
+title = "Rang"
+choices = [
+  { code = "1", meaning = "Subsystem", kind = "assembly" },
+  { code = "3", meaning = "Einzelteil", kind = "part" },
+]
+
+[field.gruppe]
+title = "Gruppe"
+choices = ["EX", "BS", "SK"]
+
+[field.verfahren]
+title = "Fertigungsverfahren"
+choices = [
+  { code = "A", meaning = "Additiv", processes = ["fdm", "sla"] },
+  { code = "M", meaning = "MDF", processes = ["laser_cut"] },
+  { code = "D", meaning = "Divers" },
+]
+
+[field.nummer]
+title = "Teilnummer"
+digits = 4
+
+[field.beschreibung]
+title = "Beschreibung"
+text = true

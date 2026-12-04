@@ -73,7 +73,7 @@ pub(crate) mod frame;
 pub mod slots;
 
 pub use build_check::check_against_build;
-pub use check::{check_bindings, DependencyReport};
+pub use check::{check_bindings, check_bindings_only, DependencyReport};
 pub use expr::{ExprArena, ExprError, ExprEval, ExprId, ExprNode, Func, Node, DISPLAY_LIMIT};
 pub use slots::{ir_numbers, Slot};
 
@@ -281,6 +281,12 @@ pub struct ParamDecl {
     pub structural: bool,
     /// Where its value came from.
     pub origin: ParamOrigin,
+    /// The author's DESCRIPTION (its `///` doc comment, [`crate::configure::ArgRow`]).
+    pub description: Option<String>,
+    /// Of a flattened struct / context row: the description of its group.
+    pub group: Option<String>,
+    /// Where it is declared ([`crate::configure::ArgRow::declared_at`]).
+    pub declared_at: Option<Span>,
 }
 
 /// One IR number ([`Slot`]) bound to its tracking, recorded by the builtin at the point
@@ -491,6 +497,9 @@ impl ParamState {
             kind,
             structural: false,
             origin,
+            description: None,
+            group: None,
+            declared_at: None,
         });
     }
 
@@ -818,6 +827,18 @@ pub fn compile_parametric(
     target: Option<&str>,
     pinned: &BTreeMap<String, Quantity>,
 ) -> ParametricCompile {
+    compile_parametric_only(input, target, pinned, None)
+}
+
+/// [`compile_parametric`] with only the parameters `only` names (rows: `hub`, `c.tb`)
+/// exported: every other one is held at its value — a constant of the design, no
+/// parameter (`None`: every one). An unknown name is `E0477`.
+pub fn compile_parametric_only(
+    input: CompileInput<'_>,
+    target: Option<&str>,
+    pinned: &BTreeMap<String, Quantity>,
+    only: Option<&BTreeSet<String>>,
+) -> ParametricCompile {
     let mut out = ParametricCompile::default();
     let (program, imports): (Program, Vec<crate::module::EntryImport>) = match input {
         CompileInput::Source(src) => {
@@ -896,6 +917,19 @@ pub fn compile_parametric(
         pins.insert(name.clone(), *q);
         set.insert(name.clone(), *q);
     }
+    for name in only.into_iter().flatten() {
+        if !model.rows.iter().any(|r| &r.name == name) {
+            usage(
+                &mut out,
+                "E0477",
+                format!(
+                    "`{name}` is not a parameter of `{}` (its parameters: {})",
+                    model.fn_name,
+                    model.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")
+                ),
+            );
+        }
+    }
     let emitted = emitted_calls(&program, &resolved.symbol);
     // A required parameter of the emitted call is passed by the call itself.
     if emitted.is_none() {
@@ -934,6 +968,7 @@ pub fn compile_parametric(
             .map(|r| r.name.clone())
             .collect(),
         pinned: pins,
+        only: only.cloned(),
     };
     let mut ev = crate::eval::evaluate_entry_point(&program, &spec, true);
     out.diagnostics.extend(ev.diagnostics);
@@ -942,6 +977,9 @@ pub fn compile_parametric(
             if let Some(row) = model.rows.iter().find(|r| r.name == p.name) {
                 p.dim = row.dim;
                 p.default = row.default;
+                p.description = row.description.clone();
+                p.group = row.group.clone();
+                p.declared_at = row.declared_at;
             }
         }
     }

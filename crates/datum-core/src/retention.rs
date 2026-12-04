@@ -569,6 +569,13 @@ pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<D
                     r.claim.partner,
                     r.detail
                 ),
+                ClaimKind::Lift if crate::assembly::claim_is_dovetail(design, &r.claim) => format!(
+                    "part #{} is not held in its dovetail: it slides back out along \
+                     ({x:.3}, {y:.3}, {z:.3}) — {}. A dovetail holds everything but that slide: \
+                     screw or bolt the two halves together (`screw(…)` / `bolt(…)`), or close \
+                     something constrained over it",
+                    r.member, r.detail
+                ),
                 ClaimKind::Lift | ClaimKind::Spin => {
                     let motion = if r.claim.kind == ClaimKind::Lift {
                         format!("lifting out along ({x:.3}, {y:.3}, {z:.3})")

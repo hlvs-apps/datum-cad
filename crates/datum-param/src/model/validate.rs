@@ -211,9 +211,33 @@ impl<'m> Check<'m> {
                 Curve::Outline { segments, .. } => segments.len() < 2,
                 Curve::Chain { segments, .. } => segments.is_empty(),
                 Curve::Spline { points } => points.len() < 2,
+                Curve::Helix {
+                    radius,
+                    pitch,
+                    turns,
+                } => {
+                    if [radius, pitch, turns].iter().any(|id| {
+                        self.model
+                            .default_value(**id)
+                            .is_some_and(|q| q.value <= 0.0)
+                    }) {
+                        self.err(
+                            format!("{site}.curves[{i}]"),
+                            "a helix needs a positive radius, pitch and turn count",
+                        );
+                    }
+                    false
+                }
                 Curve::Ellipse { width, height, .. } => {
-                    if [width, height].iter().any(|id| self.model.default_value(**id).is_some_and(|q| q.value <= 0.0)) {
-                        self.err(format!("{site}.curves[{i}]"), "an ellipse needs positive diameters");
+                    if [width, height].iter().any(|id| {
+                        self.model
+                            .default_value(**id)
+                            .is_some_and(|q| q.value <= 0.0)
+                    }) {
+                        self.err(
+                            format!("{site}.curves[{i}]"),
+                            "an ellipse needs positive diameters",
+                        );
                     }
                     false
                 }
@@ -282,6 +306,18 @@ impl<'m> Check<'m> {
                 } => {
                     self.profile(comp, at, *profile, &site);
                     self.path(comp, at, *path, &site);
+                    let helix = matches!(comp.features.get(path.0).map(|f| &f.kind),
+                        Some(FeatureKind::Sketch(Sketch { curves, .. })) if matches!(curves.as_slice(), [Curve::Helix { .. }]));
+                    let on_xz = matches!(
+                        comp.features.get(profile.0).map(|f| &f.kind),
+                        Some(FeatureKind::Sketch(Sketch {
+                            plane: SketchPlane::Base(BasePlane::XZ),
+                            ..
+                        }))
+                    );
+                    if helix && !on_xz {
+                        self.err(&site, "a sweep along a helix takes its profile on the XZ plane (the helix's axial section)");
+                    }
                     op(*o, &mut uses, &mut defines);
                 }
                 FeatureKind::Loft { sections, op: o } => {
@@ -374,11 +410,21 @@ impl<'m> Check<'m> {
                         self.err(&site, "a hole cannot start on a path-start plane");
                     }
                 }
-                FeatureKind::SurfacePatch { body, net, default_sheet, .. } => {
+                FeatureKind::SurfacePatch {
+                    body,
+                    net,
+                    default_sheet,
+                    ..
+                } => {
                     let cols = net.first().map_or(0, Vec::len);
-                    if !(2..=64).contains(&cols) || !(2..=64).contains(&net.len())
-                        || net.iter().any(|r| r.len() != cols) {
-                        self.err(&site, "a surface patch needs a rectangular 2–64 by 2–64 control net");
+                    if !(2..=64).contains(&cols)
+                        || !(2..=64).contains(&net.len())
+                        || net.iter().any(|r| r.len() != cols)
+                    {
+                        self.err(
+                            &site,
+                            "a surface patch needs a rectangular 2–64 by 2–64 control net",
+                        );
                     }
                     if default_sheet.faces.len() != 1 || !default_sheet.solids.is_empty() {
                         self.err(&site, "a surface patch needs a single-face default sheet");
@@ -387,9 +433,12 @@ impl<'m> Check<'m> {
                     defines.push(*body);
                 }
                 FeatureKind::Frozen(fz) => {
-                    if fz.geometry.brep.as_ref().is_some_and(|sheet| {
-                        sheet.solids.is_empty() && sheet.faces.len() == 1
-                    }) {
+                    if fz
+                        .geometry
+                        .brep
+                        .as_ref()
+                        .is_some_and(|sheet| sheet.solids.is_empty() && sheet.faces.len() == 1)
+                    {
                         sheet_slots.insert(fz.body);
                     }
                     defines.push(fz.body);
@@ -520,6 +569,33 @@ impl<'m> Check<'m> {
             }
             if !placed.insert(j.placed.0.as_slice()) {
                 self.err(&site, "its occurrence is placed by another joint too");
+            }
+            if j.limits.is_some() && j.kind.limited().is_none() {
+                self.err(
+                    &site,
+                    format!("a {} joint has no limited coordinate", j.kind.name()),
+                );
+            }
+            if let Some(c) = j.connector {
+                if c >= self.model.connectors.len() {
+                    self.err(&site, format!("no connector[{c}]"));
+                }
+            }
+            for (p, id, slot) in joint_exprs(j) {
+                self.expr(&format!("{site}.{p}"), id, slot);
+            }
+        }
+        // The loop joints: two existing, distinct occurrences, a known connector, limits only
+        // on a limited kind, every expression of its slot's kind.
+        for (i, j) in self.model.loop_joints.iter().enumerate() {
+            let site = format!("loop_joint[{i}] {}", j.name);
+            for p in [&j.base, &j.placed] {
+                if self.model.occurrence(p).is_none() {
+                    self.err(&site, format!("no occurrence at {:?}", p.0));
+                }
+            }
+            if j.base == j.placed {
+                self.err(&site, "an occurrence jointed to itself");
             }
             if j.limits.is_some() && j.kind.limited().is_none() {
                 self.err(

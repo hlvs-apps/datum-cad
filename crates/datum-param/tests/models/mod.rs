@@ -560,6 +560,18 @@ pub fn pegboard() -> ParamModel {
             ("peg_h", mm(12.0)),
         ],
     );
+    // The authors' descriptions (`///` doc comments): the user parameters' comments name
+    // them, the documents each changes and the range (FUSION.md §3.4); `d` and `t` have none.
+    b.describe(
+        "w",
+        Some("Breite der Grundplatte – die Stifte sitzen bei ¼ und ¾"),
+        None,
+        None,
+    )
+    .unwrap();
+    b.describe("peg_d", Some("Stiftdurchmesser"), Some("Stifte"), None)
+        .unwrap();
+    b.describe("peg_h", None, Some("Stifte"), None).unwrap();
     let base = b.component("base", ComponentRole::Made);
     let plate = b.body(base, "base");
     let shape = Primitive::Box {
@@ -817,6 +829,7 @@ pub fn frozen_join() -> ParamModel {
                 brep: Some(Box::new(box_desc([3.0, 4.0, 0.0], [15.0, 12.0, 5.0]))),
             },
             ignores: Vec::new(),
+            reason: String::new(),
         }),
     );
     b.feature(

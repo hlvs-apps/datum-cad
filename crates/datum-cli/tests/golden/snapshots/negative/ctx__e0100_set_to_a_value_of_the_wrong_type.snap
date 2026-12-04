@@ -1,0 +1,33 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0100_set_to_a_value_of_the_wrong_type
+exit: 1
+stdout: 0 bytes
+stderr: 4040 bytes, sha256 7b3688d759211051e238be6caaa66f77fe721eecaf3df6c09c9b4f59e8feddad
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[N0002] Advice: `lib::board` reads the context `c: Cfg` of lib (fields `tb`): set here by `c: …`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0100_set_to_a_value_of_the_wrong_type/main.datum:2:31 ]
+   │
+ 2 │ fn main() { process fdm; emit lib::board(c: 4mm); }
+   │                               ─────────┬────────  
+   │                                        ╰────────── `lib::board` reads the context `c: Cfg` of lib (fields `tb`): set here by `c: …`
+   │
+   ├─[ crates/datum-cli/tests/golden/negative/ctx__e0100_set_to_a_value_of_the_wrong_type/lib/l.datum:2:9 ]
+   │
+ 2 │ context c: Cfg = Cfg { tb: 3mm };
+   │         ┬  
+   │         ╰── the context
+───╯
+
+[E0100] Error: argument `c` of `lib#0·board` expects `lib#0·Cfg`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0100_set_to_a_value_of_the_wrong_type/main.datum:2:45 ]
+   │
+ 2 │ fn main() { process fdm; emit lib::board(c: 4mm); }
+   │                                             ─┬─  
+   │                                              ╰─── argument `c` of `lib#0·board` expects `lib#0·Cfg`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0100_set_to_a_value_of_the_wrong_type` rejected with 1 error
+----- end -----

@@ -9,8 +9,9 @@
 //! Grammar (v2), informally:
 //! ```text
 //! program   := item*
-//! item      := import | struct | fn
+//! item      := import | struct | fn | context
 //! import    := 'import' string ';'
+//! context   := 'context' ident ':' type '=' expr ';'
 //! struct    := 'pub'? 'struct' ident '{' struct_fields '}'
 //! fn        := 'pub'? 'fn' ident '(' fn_params ')' ('->' type)? block
 //! fn_param  := ident ':' type ('=' expr)?
@@ -166,10 +167,14 @@ pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
 /// (lex errors first, then parse errors). Used by the pipeline and tests.
 pub fn parse_source(source: &str) -> ParseResult {
     let lexed = crate::lexer::lex(source);
+    let toks = crate::doc::toks(&lexed.tokens);
     let mut result = parse(lexed.tokens, source.len());
+    // The `///` doc comments describe parameters, fields and contexts (LANGUAGE.md §1.1).
+    let mut docs = crate::doc::attach(&mut result.program, &toks, &lexed.comments);
     // Prepend lex errors so they surface alongside parse errors.
     let mut all = lexed.errors;
     all.append(&mut result.errors);
+    all.append(&mut docs);
     ParseResult {
         program: result.program,
         errors: all,
@@ -358,6 +363,7 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
         .map_with_span(|(name, ty), span: std::ops::Range<usize>| StructField {
             name,
             ty,
+            doc: None,
             span: span.into(),
         });
     let struct_decl = just(Token::Pub)
@@ -391,6 +397,8 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
                 name,
                 ty,
                 default,
+                context: false,
+                doc: None,
                 span: span.into(),
             },
         );
@@ -419,12 +427,33 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             },
         );
 
+    // context name: Type = default;   (a module-level context parameter, crate::context)
+    let context_decl = just(Token::Context)
+        .ignore_then(ident())
+        .then_ignore(just(Token::Colon))
+        .then(type_expr.clone())
+        .then_ignore(just(Token::Eq))
+        .then(expr_parser())
+        .then_ignore(just(Token::Semi))
+        .map_with_span(|((name, ty), default), span: std::ops::Range<usize>| {
+            Item::Context(ContextDecl {
+                name,
+                ty,
+                default,
+                // Filled by the module loader (the declaring module's prefix).
+                module: String::new(),
+                doc: None,
+                span: span.into(),
+            })
+        });
+
     choice((
         import_assembly,
         import_geometry,
         import,
         struct_decl,
         fn_decl,
+        context_decl,
     ))
 }
 
@@ -611,13 +640,24 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
         // `part.process = cnc_mill;` becomes a Stmt::Assign; `require(...);` (no
         // `=`) stays a Stmt::Expr. This keeps `=` out of the expression grammar
         // (assignment is a statement, not an expression).
+        // `part.name = "…";` (LANGUAGE.md §7.5): the right-hand side may be a STRING
+        // LITERAL — the only place outside an `import` path; typeck / eval accept it on
+        // `.name` alone.
+        let rhs = expr_parser()
+            .map(Ok)
+            .or(string_lit().map(Err));
         let expr_or_assign = expr_parser()
-            .then(just(Token::Eq).ignore_then(expr_parser()).or_not())
+            .then(just(Token::Eq).ignore_then(rhs).or_not())
             .then_ignore(just(Token::Semi))
             .map_with_span(|(lhs, rhs), span: std::ops::Range<usize>| match rhs {
-                Some(value) => Stmt::Assign {
+                Some(Ok(value)) => Stmt::Assign {
                     target: lhs,
                     value,
+                    span: span.into(),
+                },
+                Some(Err(name)) => Stmt::Name {
+                    target: lhs,
+                    name,
                     span: span.into(),
                 },
                 None => Stmt::Expr {

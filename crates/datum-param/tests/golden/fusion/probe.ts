@@ -5,6 +5,7 @@
 // Model: probe_plate
 // Not parametric in Fusion (fixed at export):
 //   - edge / face references are picked by geometric key ONCE, on the default geometry; Fusion's own topology naming carries them through a change
+//   - component probe_plate: NOT checked against datum's geometry (the export has no measurement of it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;
@@ -46,16 +47,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -101,6 +104,7 @@ function checkGuards(gs: any[][], sub: any, when: string) {
 function checkHealth() {
   for (let i = 0; i < DESIGN.timeline.count; i++) {
     const it = DESIGN.timeline.item(i);
+    if (it.isRolledBack) continue;
     if (it.healthState !== adsk.fusion.FeatureHealthStates.HealthyFeatureHealthState)
       throw new Error('timeline item ' + it.name + ' is not healthy: ' + it.errorOrWarningMessage);
   }
@@ -149,19 +153,29 @@ function jit(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.1 * k : c * (
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
 // the side the point is drawn on, so it is the expression times the sign of its default.
-function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: number) {
+// `only`: 0 = only the sketch-x pin, 1 = only the sketch-y pin (default both).
+function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: number, only = -1) {
   const sk = f.sk, o = sk.originPoint, gc = sk.geometricConstraints, dm = sk.sketchDimensions;
   const H = adsk.fusion.DimensionOrientations.HorizontalDimensionOrientation;
   const Vt = adsk.fusion.DimensionOrientations.VerticalDimensionOrientation;
   const xe = f.xu !== 0 ? ue : ve, xn = f.xu !== 0 ? u : v;
   const ye = f.yu !== 0 ? ue : ve, yn = f.yu !== 0 ? u : v;
   const x = f.xu * u + f.xv * v, y = f.yu * u + f.yv * v;
-  if (xe === '' && ye === '') { gc.addCoincident(pt, o); return; }
-  if (xe === '') gc.addVerticalPoints(o, pt);
-  else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
-  if (ye === '') gc.addHorizontalPoints(o, pt);
-  else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+  if (xe === '' && ye === '') { if (only !== 1) gc.addCoincident(pt, o); return; }
+  if (only !== 1) {
+    if (xe === '') gc.addVerticalPoints(o, pt);
+    else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
+  }
+  if (only !== 0) {
+    if (ye === '') gc.addHorizontalPoints(o, pt);
+    else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+  }
 }
+// The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then
+// every sketch-x pin before every sketch-y pin, then y before x. A solve that fails, or a vertex
+// that does not end at its target, deletes what was drawn and draws it again in the next order.
+const PIN_ORDERS = [[-1], [0, 1], [1, 0]];
+
 
 // ---- sketch curves -----------------------------------------------------------------
 // Axis-aligned rectangle: corner (u0, v0), size (w, h) along (u, v) — FUSION.md §4.2.
@@ -207,11 +221,16 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
-function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody | null) {
-  const ei = c.features.extrudeFeatures.createInput(prof, op);
+// A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.
+function OP(k: number) {
+  return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
+    : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
+}
+function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
+  const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
-  if (target) ei.participantBodies = [target];
+  if (target) ei.participantBodies = target;
   return c.features.extrudeFeatures.add(ei)!;
 }
 function bodiesOf(feat: any): BRepBody[] {
@@ -219,16 +238,19 @@ function bodiesOf(feat: any): BRepBody[] {
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
   return r;
 }
+// A slot's bodies: `name`, or `name (1)`, … (what `BN` takes back), via temporary names.
 function named(bs: BRepBody[], name: string): BRepBody[] {
+  bs.forEach((b, i) => { b.name = '~datum ' + name + ' ' + i; });
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
 }
 // Edge key: the edge whose tangent at its midpoint is parallel to `dir` and whose midpoint
-// is nearest `p` (mm) — FUSION.md §5.
-function edgeByKey(body: BRepBody, p: number[], dir: number[]): BRepEdge {
+// is nearest `p` (mm) — FUSION.md §5. `_ex`: the expressions `p` follows (only the structure
+// reads them, §14.1).
+function edgeByKey(bodies: BRepBody[], p: number[], dir: number[], _ex?: string[]): BRepEdge {
   let best: BRepEdge | null = null, bestD = 1e30;
   const q = P(p[0], p[1], p[2]), n = Math.hypot(dir[0], dir[1], dir[2]);
-  for (let i = 0; i < body.edges.count; i++) {
+  for (const body of bodies) for (let i = 0; i < body.edges.count; i++) {
     const e = body.edges.item(i);
     const [, s, t] = e.evaluator.getParameterExtents();
     const [, tan] = e.evaluator.getTangent((s + t) / 2);
@@ -248,7 +270,7 @@ function fillet(c: Component, edges: BRepEdge[], t: string, chain: boolean) {
 }
 // A hole at a pinned sketch point; it runs against the neutral plane normal.
 function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: string, kind: number, d: string,
-              a: string, b: string, depth: string, tip: string, target: BRepBody) {
+              a: string, b: string, depth: string, tip: string, target: BRepBody[]) {
   const sp = f.sk.sketchPoints.add(at(f, ue === '' ? u : jit(u, 1), ve === '' ? v : jit(v, 2)));
   pin(f, sp, ue, u, ve, v);
   const H = c.features.holeFeatures;
@@ -259,8 +281,22 @@ function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: stri
   else hi.setDistanceExtent(V(depth, 'mm'));
   hi.tipAngle = V(tip, 'deg');
   if (f.flip) hi.isDefaultDirection = false;
-  hi.participantBodies = [target];
+  hi.participantBodies = target;
   return H.add(hi)!;
+}
+
+
+// datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
+function upright(c: Component) {
+  const bs: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) bs.push(c.bRepBodies.item(i));
+  if (!bs.length) return;
+  let ax: any = c.xConstructionAxis;
+  const o = DESIGN.rootComponent.allOccurrencesByComponent(c);
+  if (c.id !== DESIGN.rootComponent.id && o.count) ax = ax.createForAssemblyContext(o.item(0));
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
+  c.features.moveFeatures.add(mi)!.name = 'datum Z up';
 }
 
 function measure(b: BRepBody) {
@@ -309,6 +345,11 @@ function measureParts() {
   }
   return out;
 }
+// ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
+// What the part's joint origins sit on (the script's report: `joint_origins`).
+const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[], kept: 0, removed: [] as string[] };
+// Kept joint origins (FUSION.md §14.3).
+let JO_EXIST: any[] = [];
 function paramReport() {
   const r: any[] = [];
   for (const k of Object.keys(NAMES)) {
@@ -326,17 +367,17 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'probe (assembly) 272ea70af699ea22');
+  DESIGN.attributes.add('datum', 'export', 'probe (assembly) db17f73d0c277574');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('w', 'w', '60 mm', 'mm', '', 6);
-  param('d', 'd', '40 mm', 'mm', '', 4);
-  param('t', 't', '8 mm', 'mm', '', 0.8);
-  param('r', 'r_', '4 mm', 'mm', '', 0.4);
-  param('hole_d', 'hole_d', '10 mm', 'mm', '', 1);
-  param('pocket_l', 'pocket_l', '18 mm', 'mm', '', 1.8);
-  param('pocket_w', 'pocket_w', '20 mm', 'mm', '', 2);
-  param('pocket_depth', 'pocket_depth', '3 mm', 'mm', '; range 0 mm (excl.) .. +inf', 0.30000000000000004);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('w', 'w', '60 mm', 'mm', 'w → probe_plate', 6);
+  param('d', 'd', '40 mm', 'mm', 'd → probe_plate', 4);
+  param('t', 't', '8 mm', 'mm', 't → probe_plate', 0.8);
+  param('r', 'r_', '4 mm', 'mm', 'r → probe_plate', 0.4);
+  param('hole_d', 'hole_d', '10 mm', 'mm', 'hole_d → probe_plate', 1);
+  param('pocket_l', 'pocket_l', '18 mm', 'mm', 'pocket_l → probe_plate', 1.8);
+  param('pocket_w', 'pocket_w', '20 mm', 'mm', 'pocket_w → probe_plate', 2);
+  param('pocket_depth', 'pocket_depth', '3 mm', 'mm', 'pocket_depth → probe_plate [> 0 mm]', 0.30000000000000004);
   // ---- datum's conditions on the parameters (checked after the recompute)
   const GUARDS: any[][] = [['{hole_d}', '<', '{d}', 'mm', 0.1, 1, true, 'hole_d < d'], ['{pocket_w}', '<', '{d}', 'mm', 0.1, 1, true, 'pocket_w < d'], ['{pocket_depth}', '<', '{t}', 'mm', 0.1, 1, true, 'pocket_depth < t'], ['{pocket_depth}', '>', '0 mm', 'mm', 0.1, 1, true, 'pocket_depth > 0mm']];
   // ---- component probe_plate (in the root)
@@ -345,23 +386,27 @@ function run() {
   const s0_0 = frame(root, root.xYConstructionPlane, 'plate', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   rect(s0_0, 0, 0, 60, 40, '', '', '{w}', '{d}');
   // plate extrude: extrude
-  const f0_1 = extrude(root, s0_0, profileOf(s0_0, 1), '{t}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_1 = extrude(root, s0_0, profileOf(s0_0, 1), '{t}', true, 0, null);
   b0_0 = named(bodiesOf(f0_1), 'probe_plate');
   // round corners: fillet
-  const f0_2 = fillet(root, [edgeByKey(b0_0[0], [0, 0, 4], [0, 0, 1]), edgeByKey(b0_0[0], [60, 0, 4], [0, 0, 1]), edgeByKey(b0_0[0], [60, 40, 4], [0, 0, 1]), edgeByKey(b0_0[0], [0, 40, 4], [0, 0, 1])], '{r}', false);
+  const f0_2 = fillet(root, [edgeByKey(b0_0, [0, 0, 4], [0, 0, 1], ['', '', '{t} / 2']), edgeByKey(b0_0, [60, 0, 4], [0, 0, 1], ['{w}', '', '{t} / 2']), edgeByKey(b0_0, [60, 40, 4], [0, 0, 1], ['{w}', '{d}', '{t} / 2']), edgeByKey(b0_0, [0, 40, 4], [0, 0, 1], ['', '{d}', '{t} / 2'])], '{r}', false);
   // through hole: hole
   const pl0_0 = offsetPlane(root, 0, '{t}', [0, 0, 1], 'plane pl0_0');
   const s0_3 = frame(root, pl0_0, 'through hole point', [0, 0, 8], [1, 0, 0], [0, 1, 0]);
-  const f0_3 = hole(root, s0_3, 15, 20, '{w} / 4', '{d} / 2', 0, '{hole_d}', '', '', '', '180 deg', b0_0[0]);
+  const f0_3 = hole(root, s0_3, 15, 20, '{w} / 4', '{d} / 2', 0, '{hole_d}', '', '', '', '180 deg', b0_0);
   // pocket: sketch
   const s0_4 = frame(root, pl0_0, 'pocket', [0, 0, 8], [1, 0, 0], [0, 1, 0]);
   rect(s0_4, 30, 10, 18, 20, '{w} / 2', '({d} - {pocket_w}) / 2', '{pocket_l}', '{pocket_w}');
   // pocket cut: extrude
-  const f0_5 = extrude(root, s0_4, profileOf(s0_4, 1), '{pocket_depth}', false, adsk.fusion.FeatureOperations.CutFeatureOperation, b0_0[0]);
+  const f0_5 = extrude(root, s0_4, profileOf(s0_4, 1), '{pocket_depth}', false, 2, b0_0);
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(root);
   DESIGN.computeAll();
   checkHealth();
   checkGuards(GUARDS, {}, 'after the recompute');
-  report({ model: 'probe_plate', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
+  // ---- every part against datum's own build of it (FUSION.md §12)
+  const CHECKS: any[] = [];
+  report({ model: 'probe_plate', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS, joint_origins: JO_REPORT });
 }
 
 run();

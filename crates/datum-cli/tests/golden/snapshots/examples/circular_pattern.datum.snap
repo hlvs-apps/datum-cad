@@ -47,6 +47,11 @@ args of `boss_circle`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1225..1241,
+                ),
             },
             ArgRow {
                 name: "boss_d",
@@ -59,6 +64,11 @@ args of `boss_circle`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1247..1269,
+                ),
             },
             ArgRow {
                 name: "boss_h",
@@ -71,6 +81,11 @@ args of `boss_circle`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1275..1297,
+                ),
             },
             ArgRow {
                 name: "radius",
@@ -83,8 +98,14 @@ args of `boss_circle`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1303..1326,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

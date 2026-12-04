@@ -463,6 +463,40 @@ struct Spec {
     turn: Option<f64>,
     connector: Option<usize>,
     note: String,
+    /// The frames' source names (`[base, placed]`, [`Joint::labels`]).
+    labels: [String; 2],
+}
+
+/// The source name of interface `idx` ([`Joint::labels`]): the face it is provided on, with
+/// its index among the interfaces of that face (in declaration order — a loop's index) when
+/// the face carries several (located repeats: `auflage_3`).
+fn iface_label(design: &Design, idx: usize) -> String {
+    let Some(i) = design.interfaces.get(idx) else {
+        return String::new();
+    };
+    let same: Vec<usize> = design
+        .interfaces
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.face == i.face)
+        .map(|(k, _)| k)
+        .collect();
+    // A printed screw's interfaces are named by a design-wide counter (`screw7_hole`): its
+    // role only, `#` asking the target to number it within its part.
+    if let Some(role) = i
+        .face
+        .name
+        .strip_prefix("screw")
+        .and_then(|r| r.split_once('_'))
+        .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(_, role)| role)
+    {
+        return format!("{role}#");
+    }
+    match same.iter().position(|&k| k == idx) {
+        Some(n) if same.len() > 1 => format!("{}_{n}", i.face.name),
+        _ => i.face.name.clone(),
+    }
 }
 
 /// Build `spec` into a [`Joint`]: the motion `K` read off the solved poses (see the module
@@ -587,6 +621,8 @@ fn build<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, mut spec: Spec) -> Result<J
         limits,
         connector: spec.connector,
         note: spec.note,
+        anchors: [None, None],
+        labels: spec.labels,
     })
 }
 
@@ -724,8 +760,178 @@ pub fn lower_joints<B: GeometryBackend>(
             sx.cx.builder.joint(j);
         }
     }
-    loop_warnings(&mut sx, &s, &kind_of);
+    let closers = loop_warnings(&mut sx, &s, &kind_of);
+    // The loop joints: every connector that closes a loop that moves, between two members
+    // no placing joint — nor an earlier loop joint — connects already (a target refuses a
+    // second joint on a pair: Fusion's "A joint in system exists for the provided input",
+    // measured 2026-12-04 on the split bottom plate, whose two halves four dovetails join).
+    for c in closers {
+        let Some(ei) = edge_of(&s, c) else { continue };
+        let e = s.graph.edges[ei];
+        let (Some(a), Some(b)) = (s.member_occ[e.a], s.member_occ[e.b]) else {
+            continue;
+        };
+        let (Some(pa), Some(pb)) = (paths.get(a), paths.get(b)) else {
+            continue;
+        };
+        let m = sx.cx.builder.model();
+        let paired = m
+            .joints
+            .iter()
+            .chain(&m.loop_joints)
+            .any(|j| (j.base == *pa && j.placed == *pb) || (j.base == *pb && j.placed == *pa));
+        if paired {
+            continue;
+        }
+        let joint = loop_joint(&mut sx, plan, paths, &s, ei).map_err(one)?;
+        sx.cx.builder.loop_joint(joint);
+    }
+    anchor_joints(sx.cx, plan, paths);
     Ok(())
+}
+
+/// The joint of connector edge `ei` that closes a loop: between its two members (`a` the
+/// base), its motion read off the solved poses (it holds at the model's pose), no limits.
+fn loop_joint<B: GeometryBackend>(
+    sx: &mut Sx<'_, '_, B>,
+    plan: &AssemblyPlan,
+    paths: &[OccPath],
+    s: &Solved,
+    ei: usize,
+) -> Result<Joint, Diagnostic> {
+    let design = sx.cx.design();
+    let e = s.graph.edges[ei];
+    let conn = &design.connectors[e.connector];
+    let missing = || internal("a loop joint's member has no occurrence", conn.span);
+    let (base, p_base) = s.member_occ[e.a]
+        .and_then(|oi| at(plan, paths, oi))
+        .ok_or_else(missing)?;
+    let (placed, p_placed) = s.member_occ[e.b]
+        .and_then(|oi| at(plan, paths, oi))
+        .ok_or_else(missing)?;
+    let located = connector_is_located(design, conn) && conn.kind.ride().is_none();
+    let (fb, fp) = match located {
+        true => match (
+            iface_frame(sx.cx, conn.a, s.graph.parts[e.a].shape)?,
+            iface_frame(sx.cx, conn.b, s.graph.parts[e.b].shape)?,
+        ) {
+            (Some(a), Some(b)) => (a, b),
+            _ => (sx.identity()?, sx.identity()?),
+        },
+        false => (sx.identity()?, sx.identity()?),
+    };
+    let kind = joint_kind(conn.intended_free).unwrap_or(JointKind::Rigid);
+    let note = format!(
+        "{} `{}` → `{}` (closes a loop)",
+        conn.kind.name(),
+        s.names.get(e.a).map(String::as_str).unwrap_or("?"),
+        s.names.get(e.b).map(String::as_str).unwrap_or("?")
+    );
+    build(
+        sx,
+        Spec {
+            name: format!(
+                "{} (loop {ei})",
+                placed_name(plan, paths, s.member_occ[e.b])
+            ),
+            kind,
+            base,
+            placed,
+            p_base,
+            p_placed,
+            fb,
+            fp,
+            angle: None,
+            limits: None,
+            turn: None,
+            connector: Some(ei),
+            note,
+            labels: [iface_label(design, conn.a), iface_label(design, conn.b)],
+        },
+    )
+}
+
+/// Every joint frame (placing and loop joints) anchored on its part's geometry where an
+/// edge or a face of datum's own build matches it (`super::anchor`).
+fn anchor_joints<B: GeometryBackend>(
+    cx: &mut LowerCx<'_, B>,
+    plan: &AssemblyPlan,
+    paths: &[OccPath],
+) {
+    // The model component of each plan component (through the occurrences).
+    let mut shape_of: BTreeMap<usize, ShapeId> = BTreeMap::new();
+    for (oi, occ) in plan.occurrences.iter().enumerate() {
+        let Some(path) = paths.get(oi) else { continue };
+        let Some(mc) = cx.builder.model().occurrence(path).map(|o| o.component.0) else {
+            continue;
+        };
+        if let Some(Source::Made(sh) | Source::Reference(sh)) =
+            plan.components.get(occ.component).map(|c| &c.source)
+        {
+            shape_of.entry(mc).or_insert(*sh);
+        }
+    }
+    let val = |cx: &LowerCx<'_, B>, v: [ExprId; 3]| -> [f64; 3] {
+        v.map(|id| {
+            cx.builder
+                .model()
+                .arena
+                .value(id)
+                .map_or(f64::NAN, |q| q.value)
+        })
+    };
+    let mut descs: BTreeMap<usize, Option<Box<datum_core::geom::BrepDesc>>> = BTreeMap::new();
+    for list in [false, true] {
+        let n = if list {
+            cx.builder.model().loop_joints.len()
+        } else {
+            cx.builder.model().joints.len()
+        };
+        for k in 0..n {
+            let m = cx.builder.model();
+            let j = if list {
+                &m.loop_joints[k]
+            } else {
+                &m.joints[k]
+            };
+            let sides = [
+                (j.base.clone(), j.frame_base),
+                (j.placed.clone(), j.frame_placed),
+            ];
+            let kind = j.kind;
+            let mut anchors = [None, None];
+            for (side, (path, frame)) in sides.into_iter().enumerate() {
+                let Some(mc) = cx.builder.model().occurrence(&path).map(|o| o.component.0) else {
+                    continue;
+                };
+                let Some(&sh) = shape_of.get(&mc) else {
+                    continue;
+                };
+                if let std::collections::btree_map::Entry::Vacant(slot) = descs.entry(mc) {
+                    let span = cx
+                        .design()
+                        .shapes
+                        .get(sh.0)
+                        .map_or(Span::new(0, 0), |x| x.span);
+                    // A part datum cannot describe (an internal / external edge) anchors
+                    // nothing: its frames are placed by their numbers.
+                    slot.insert(cx.describe_shape(sh, span).ok());
+                }
+                let Some(Some(desc)) = descs.get(&mc) else {
+                    continue;
+                };
+                let (o, z) = (val(cx, frame.origin), val(cx, frame.z));
+                anchors[side] = super::anchor::pick(desc, kind, o, z);
+            }
+            let m = cx.builder.model_mut();
+            let j = if list {
+                &mut m.loop_joints[k]
+            } else {
+                &mut m.joints[k]
+            };
+            j.anchors = anchors;
+        }
+    }
 }
 
 /// A planned occurrence's model path and default pose.
@@ -776,9 +982,9 @@ fn member_joint<B: GeometryBackend>(
         }
     } else {
         match conn.kind {
-            ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } | ConnectorKind::FaceMate => {
-                (stack(sx, shape(from))?, sx.identity()?)
-            }
+            ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
+            | ConnectorKind::FaceMate => (stack(sx, shape(from))?, sx.identity()?),
             ConnectorKind::GearMesh => match gear_cd(sx, e.connector)? {
                 Some(cd) => {
                     let zero = sx.c(0.0, Dimension::Length)?;
@@ -874,6 +1080,7 @@ fn member_joint<B: GeometryBackend>(
             turn,
             connector: Some(ei),
             note,
+            labels: [iface_label(design, i_from), iface_label(design, i_to)],
         },
     )
 }
@@ -952,6 +1159,10 @@ fn fastener_joint<B: GeometryBackend>(
             turn: None,
             connector: None,
             note,
+            labels: [
+                iface_label(design, if member == e.a { conn.a } else { conn.b }),
+                conn.kind.name().to_string(),
+            ],
         },
     )
     .map(Some)
@@ -1013,6 +1224,7 @@ fn nut_joint<B: GeometryBackend>(
             turn: None,
             connector: None,
             note,
+            labels: [format!("{}_nut", iface_label(design, conn.a)), "nut".into()],
         },
     )
     .map(Some)
@@ -1024,8 +1236,9 @@ fn loop_warnings<B: GeometryBackend>(
     sx: &mut Sx<'_, '_, B>,
     s: &Solved,
     kind_of: &BTreeMap<usize, JointKind>,
-) {
+) -> Vec<usize> {
     let design = sx.cx.design();
+    let mut moving_loops = Vec::new();
     for &c in &s.solved.redundant_connectors {
         let Some(ei) = edge_of(s, c) else { continue };
         let e = s.graph.edges[ei];
@@ -1060,13 +1273,15 @@ fn loop_warnings<B: GeometryBackend>(
         if moving.is_empty() && !own {
             continue;
         }
+        moving_loops.push(c);
         let conn = &design.connectors[c];
         sx.cx.diagnostics.push(
             Diagnostic::warning(
                 format!(
                     "the `{}` connector between `{}` and `{}` closes a loop that moves ({}): it \
-                     is no joint of the export — a target's joints form a tree — so moving the \
-                     loop in the target opens it; the export holds it at its solved pose",
+                     places no part — the target's placing joints form a tree — and is exported \
+                     as a LOOP joint at its solved pose; a target that does not solve loops \
+                     opens the loop when it moves",
                     conn.kind.name(),
                     s.names.get(e.a).map(String::as_str).unwrap_or("?"),
                     s.names.get(e.b).map(String::as_str).unwrap_or("?"),
@@ -1085,6 +1300,7 @@ fn loop_warnings<B: GeometryBackend>(
             .with_code("W0940"),
         );
     }
+    moving_loops
 }
 
 /// One re-run of the deliverable with one parameter moved: its name, its moved value and
@@ -1250,6 +1466,130 @@ pub fn check_poses<B: GeometryBackend>(
             &d,
             "a solved assembly pose its joint does not follow (held at export)",
         );
+    }
+    Ok(())
+}
+
+/// The MOTION checks (`docs/targets/JOINTS.md` §6): for every re-plan in `motions`, the
+/// motion values of the DRIVING joints (a placing joint whose connector is a mechanism joint
+/// with its `at`: datum's driver) that reach it from the exported pose, and datum's solved
+/// pose of every occurrence there. A re-plan of another structure is an error: the check
+/// cannot be stated.
+pub fn motion_checks<B: GeometryBackend>(
+    cx: &mut LowerCx<'_, B>,
+    plan: &AssemblyPlan,
+    paths: &[OccPath],
+    motions: &[MovedPlan],
+) -> Result<(), Vec<Diagnostic>> {
+    if plan.single || motions.is_empty() {
+        return Ok(());
+    }
+    let design = cx.design();
+    let graph = build_graph_for(design, plan.root);
+    let model = cx.builder.model();
+    let val = |id: ExprId| model.arena.value(id).map_or(f64::NAN, |q| q.value);
+    let frame = |f: &MateFrame| {
+        crate::model::frame_transform(f.origin.map(val), f.z.map(val), f.x.map(val))
+    };
+    let mut checks = Vec::new();
+    for mp in motions {
+        let same = mp.plan.occurrences.len() == plan.occurrences.len()
+            && mp
+                .plan
+                .occurrences
+                .iter()
+                .zip(&plan.occurrences)
+                .all(|(a, b)| a.path == b.path && a.placed == b.placed);
+        if !same {
+            return Err(vec![Diagnostic::error(
+                format!(
+                    "the motion check at `{} = {}` cannot be stated: datum's plan there is another \
+                     structure (or fails) — pick a value inside the mechanism's range",
+                    mp.param,
+                    datum_core::ir::format_quantity(&mp.value)
+                ),
+                Span::new(0, 0),
+            )
+            .with_code("E0927")]);
+        }
+        let pose_of = |p: &OccPath| {
+            paths
+                .iter()
+                .position(|q| q == p)
+                .and_then(|oi| mp.plan.occurrences.get(oi))
+                .map(|o| o.pose)
+        };
+        let mut drives = Vec::new();
+        // The driving joint may close a loop (the Verschalung's yoke slide with its `at`, once
+        // the split head made another leg's slide the yoke's placing joint, 2026-12-04): a
+        // loop joint drives the same way.
+        for j in model.joints.iter().chain(&model.loop_joints) {
+            let driven = j
+                .connector
+                .and_then(|ei| graph.edges.get(ei))
+                .and_then(|e| design.connectors.get(e.connector))
+                .and_then(|c| c.kind.mech_joint())
+                .and_then(|m| design.mech_joints.get(m))
+                .is_some_and(|m| m.at.is_some());
+            if !driven {
+                continue;
+            }
+            let (Ok(fb), Ok(fp), Some(pb), Some(pp)) = (
+                frame(&j.frame_base),
+                frame(&j.frame_placed),
+                pose_of(&j.base),
+                pose_of(&j.placed),
+            ) else {
+                continue;
+            };
+            let k = fb
+                .inverse()
+                .compose(&pb.inverse())
+                .compose(&pp)
+                .compose(&fp);
+            let a = crate::model::axis_unit(j.kind.axis());
+            let delta = match j.kind {
+                JointKind::Slider { .. } | JointKind::Cylindrical { .. } => {
+                    k.trans[0] * a[0] + k.trans[1] * a[1] + k.trans[2] * a[2] - val(j.offset)
+                }
+                JointKind::Revolute { .. } => {
+                    let u = match j.kind.axis() {
+                        Axis::X => [0.0, 1.0, 0.0],
+                        Axis::Y => [0.0, 0.0, 1.0],
+                        Axis::Z => [1.0, 0.0, 0.0],
+                    };
+                    let v = [
+                        a[1] * u[2] - a[2] * u[1],
+                        a[2] * u[0] - a[0] * u[2],
+                        a[0] * u[1] - a[1] * u[0],
+                    ];
+                    let ku = k.apply_dir(u);
+                    let th = (ku[0] * v[0] + ku[1] * v[1] + ku[2] * v[2])
+                        .atan2(ku[0] * u[0] + ku[1] * u[1] + ku[2] * u[2]);
+                    let d = th - val(j.angle);
+                    (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                        - std::f64::consts::PI
+                }
+                _ => continue,
+            };
+            if delta.abs() > 1e-12 {
+                drives.push((j.name.clone(), delta));
+            }
+        }
+        let poses = paths
+            .iter()
+            .zip(&mp.plan.occurrences)
+            .map(|(p, o)| (p.clone(), o.pose))
+            .collect();
+        checks.push(crate::model::MotionCheck {
+            param: mp.param.clone(),
+            value: mp.value,
+            drives,
+            poses,
+        });
+    }
+    for c in checks {
+        cx.builder.motion(c);
     }
     Ok(())
 }

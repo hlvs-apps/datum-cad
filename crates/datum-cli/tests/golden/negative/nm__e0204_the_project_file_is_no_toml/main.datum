@@ -1,0 +1,5 @@
+// A project file that is not TOML is E0204, the caret in datum.toml.
+fn main() {
+    process fdm;
+    emit box(10mm, 10mm, 2mm);
+}

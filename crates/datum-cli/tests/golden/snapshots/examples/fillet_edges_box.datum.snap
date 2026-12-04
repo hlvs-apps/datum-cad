@@ -47,6 +47,11 @@ args of `rounded_uprights`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2008..2030,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -59,6 +64,11 @@ args of `rounded_uprights`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2036..2058,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -71,6 +81,11 @@ args of `rounded_uprights`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2064..2087,
+                ),
             },
             ArgRow {
                 name: "radius",
@@ -83,8 +98,14 @@ args of `rounded_uprights`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2093..2115,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

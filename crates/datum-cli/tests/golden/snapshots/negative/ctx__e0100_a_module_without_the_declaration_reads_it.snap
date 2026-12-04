@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0100_a_module_without_the_declaration_reads_it
+exit: 1
+stdout: 0 bytes
+stderr: 1779 bytes, sha256 5f7861651042bae4199e90694100d055d6323dc052b0791d1ec80b95eb0abec0
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: unknown name `c`: `c` is a context of lib — only the functions of a module that declares `context c` can read it; pass it to this function as an ordinary argument
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0100_a_module_without_the_declaration_reads_it/other/o.datum:1:38 ]
+   │
+ 1 │ pub fn thing() -> Solid { return box(c.tb, 1mm, 1mm); }
+   │                                      ┬  
+   │                                      ╰── unknown name `c`: `c` is a context of lib — only the functions of a module that declares `context c` can read it; pass it to this function as an ordinary argument
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0100_a_module_without_the_declaration_reads_it` rejected with 1 error
+----- end -----

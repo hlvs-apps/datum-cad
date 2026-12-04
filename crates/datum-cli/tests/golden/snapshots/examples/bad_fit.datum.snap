@@ -49,6 +49,7 @@ args of `press_fit`: Ok(
             "Part",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

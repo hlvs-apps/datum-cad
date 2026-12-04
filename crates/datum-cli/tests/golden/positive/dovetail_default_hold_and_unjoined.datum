@@ -1,0 +1,14 @@
+// Dovetail: one tail proven on the default hold (W0787) and one dovetail never joined (W0788).
+fn main() {
+    process fdm;
+    let d = dovetail_joint(10mm, 9mm, 6mm);
+    let spare = dovetail_joint(8mm, 8mm, 6mm, 12deg, 40N);
+    let t = d.tail;
+    let s = d.socket;
+    let a = fuse(move(box(20mm, 30mm, 6mm), -20mm, -15mm, 0mm), t);
+    a.material = pla;
+    let b = cut(move(box(14mm, 30mm, 6mm), 0mm, -15mm, 0mm), s);
+    b.material = pla;
+    joint(s, t);
+    emit assembly(b, a);
+}

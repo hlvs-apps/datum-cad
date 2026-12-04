@@ -59,6 +59,11 @@ args of `gear_train`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1788..1810,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -71,8 +76,14 @@ args of `gear_train`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1812..1829,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

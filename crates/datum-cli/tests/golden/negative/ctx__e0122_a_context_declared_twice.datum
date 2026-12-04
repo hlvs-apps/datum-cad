@@ -1,0 +1,4 @@
+struct Cfg { tb: Length }
+context c: Cfg = Cfg { tb: 3mm };
+context c: Cfg = Cfg { tb: 4mm };
+fn main() { process fdm; emit box(1mm, 1mm, 1mm); }

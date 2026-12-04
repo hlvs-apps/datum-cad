@@ -70,10 +70,14 @@ pub use brep::{
 };
 
 pub use fem::{
-    FemBound, FemCase, FemChanges, FemExtremum, FemFixture, FemFixtureReport, FemForce,
+    FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak,
+    FemExtremum, FemFastener, FemGoverningEdge,
+    FemFastenerKind, FemFastenerReport, FemFixture, FemFixtureReport, FemForce, FemInterfaceModel,
+    FemJointReport, FemMember, FemMemberReport,
     FemForceReport, FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemLimits, FemMaterial,
     FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint, FemQuantity, FemRegionKind, FemReport,
     FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
+    FEM_DEFLECTION_TOLERANCE,
 };
 pub use memo::{GeomMemo, MemoSlot, MemoStats, StructId, GEOM_MEMO_ENV};
 
@@ -2109,6 +2113,22 @@ pub trait GeometryBackend {
     /// ([`FemCase::precheck`] → `Invalid`) and otherwise answers
     /// [`FemIndeterminate::NoKernel`] — never a panic, never a number.
     fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
+        if let Err(invalid) = case.precheck() {
+            return Ok(FemOutcome::Invalid(invalid));
+        }
+        Ok(FemOutcome::Indeterminate(Box::new(
+            FemIndeterminate::NoKernel {
+                detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
+            },
+        )))
+    }
+
+    /// Run an ASSEMBLY load case ([`FemAssemblyCase`]): the members meshed separately
+    /// and joined by contact / tied interfaces and fasteners. The same outcome lattice as
+    /// [`GeometryBackend::structural`]; a measured report carries
+    /// [`FemReport::assembly`]. The default (no FEM): the case data checked, else
+    /// [`FemIndeterminate::NoKernel`].
+    fn structural_assembly(&mut self, case: &FemAssemblyCase) -> GeometryResult<FemOutcome> {
         if let Err(invalid) = case.precheck() {
             return Ok(FemOutcome::Invalid(invalid));
         }
@@ -4310,6 +4330,18 @@ pub fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>,
         )
         .with_code("E0439")),
     }
+}
+
+/// The [`PathSpec`] datum's lowering hands the backend for a `helix_path` of `radius`
+/// and `pitch` (mm) over `turns` turns: the exact helix and its fixed-resolution sampling,
+/// what a replay of a sweep along a helix must build to be datum's own sweep.
+pub fn helix_path_spec(radius: f64, pitch: f64, turns: f64) -> Result<PathSpec, Diagnostic> {
+    let path = crate::ir::Path::Helix {
+        radius: Quantity::mm(radius),
+        pitch: Quantity::mm(pitch),
+        turns: Quantity::count(turns),
+    };
+    path_wire(&path, Span::new(0, 0))
 }
 
 /// Discretize a sweep [`Path`] into a polyline of `(x, y, z)` mm points — the spine

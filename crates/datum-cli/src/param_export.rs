@@ -84,6 +84,21 @@ pub struct TargetArgs<'a> {
     pub strict: bool,
     pub check_obligations: bool,
     pub fem: bool,
+    /// `--no-references`: leave the environment out (`LowerOptions::drop_references`).
+    pub no_references: bool,
+    /// `--documents`: one Fusion document per distinct part plus an assembly document
+    /// (`datum_param::targets::fusion::documents`).
+    pub documents: bool,
+    /// `--explain-frozen`: a `note:` per frozen body — why, and what it costs.
+    pub explain_frozen: bool,
+    /// `--readable`: write the scripts as generated (comments, layout), not minified.
+    pub readable: bool,
+    /// `--motion name=value`: the motion check points (`--set`'s syntax).
+    pub motions: &'a [String],
+    /// `--param name`: export only these parameters (empty: every one).
+    pub params: &'a [String],
+    /// `--param-check name=value`: the parameter checks of a documents export.
+    pub param_checks: &'a [String],
 }
 
 /// The warning codes of a FALLBACK — what `--strict` refuses (see the module docs).
@@ -93,7 +108,9 @@ pub const FALLBACK_CODES: [&str; 11] = [
 ];
 
 /// The diagnostic codes that are USAGE errors of the invocation (exit 2).
-const USAGE_CODES: [&str; 6] = ["E0473", "E0475", "E0477", "E0478", "E0509", "E0923"];
+const USAGE_CODES: [&str; 8] = [
+    "E0473", "E0474", "E0475", "E0477", "E0478", "E0491", "E0509", "E0923",
+];
 
 /// The exit code of a refusal carrying `diags`: 2 for a usage error, else 1.
 fn exit_of(diags: &[datum_core::Diagnostic]) -> ExitCode {
@@ -105,6 +122,49 @@ fn exit_of(diags: &[datum_core::Diagnostic]) -> ExitCode {
         ExitCode::from(2)
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// `--explain-frozen`: one `note:` per frozen body of the model — the component, the
+/// feature, what it froze, why, its faces and the bytes of script data it costs.
+fn explain_frozen(model: &datum_param::model::ParamModel) {
+    use datum_param::model::FeatureKind;
+    let mut n = 0;
+    for c in &model.components {
+        for f in &c.features {
+            let FeatureKind::Frozen(fz) = &f.kind else {
+                continue;
+            };
+            n += 1;
+            let why = if fz.reason.is_empty() {
+                "no parametric form recorded".to_string()
+            } else {
+                fz.reason.clone()
+            };
+            let cost = match fz.geometry.brep.as_deref() {
+                Some(d) => {
+                    let faces = d.faces.len();
+                    let tol = d
+                        .edges
+                        .iter()
+                        .map(|e| e.tolerance)
+                        .chain(d.faces.iter().map(|f| f.tolerance))
+                        .fold(0.0_f64, f64::max);
+                    let bytes = datum_param::targets::fusion::brep::frozen_body_ts(d, "x")
+                        .map(|t| format!("{} bytes of script data", t.len()))
+                        .unwrap_or_else(|e| format!("not writable: {e}"));
+                    format!("{faces} faces (tolerance up to {tol:.1e} mm), {bytes}")
+                }
+                None => "no B-rep".to_string(),
+            };
+            eprintln!(
+                "note: frozen in `{}`: {} ({}): {why} — {cost}",
+                c.name, f.name, fz.geometry.id
+            );
+        }
+    }
+    if n == 0 {
+        eprintln!("note: nothing is frozen");
     }
 }
 
@@ -188,7 +248,7 @@ fn run_inner(_args: &TargetArgs<'_>) -> ExitCode {
 
 #[cfg(feature = "occt")]
 fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
-    use datum_param::export::{emit, prepare, LowerOptions};
+    use datum_param::export::{emit, prepare_only, LowerOptions};
     use datum_param::target::{EmitOptions, Scope};
 
     let (file, output) = (args.file, args.output);
@@ -210,12 +270,32 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    if let Err(code) = crate::names_gate(&result, &source) {
+        return code;
+    }
     let pinned = match pins(file, args.fn_name, args.sets) {
         Ok(p) => p,
         Err(code) => return code,
     };
+    // Each `--motion` on its own (the same parameter may be checked at several values).
+    let mut motions: Vec<(String, Quantity)> = Vec::new();
+    for m in args.motions {
+        match pins(file, args.fn_name, std::slice::from_ref(m)) {
+            Ok(p) => motions.extend(p),
+            Err(code) => return code,
+        }
+    }
+    let mut checks: Vec<(String, Quantity)> = Vec::new();
+    for m in args.param_checks {
+        match pins(file, args.fn_name, std::slice::from_ref(m)) {
+            Ok(p) => checks.extend(p),
+            Err(code) => return code,
+        }
+    }
     let input = datum_core::pipeline::CompileInput::Path(file);
-    let prepared = match prepare(input, args.fn_name, &pinned) {
+    let only: Option<std::collections::BTreeSet<String>> =
+        (!args.params.is_empty()).then(|| args.params.iter().cloned().collect());
+    let prepared = match prepare_only(input, args.fn_name, &pinned, only.as_ref()) {
         Ok(p) => p,
         Err(diags) => {
             eprint!("{}", render_all_mapped(&diags, &source));
@@ -399,9 +479,11 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         stem: file_stem.clone(),
         scope: Scope::Assembly,
         report: true,
+        parameters: None,
     };
     let target = datum_param::targets::fusion::FusionCallsTarget {
         max_call_bytes: call_bytes(),
+        minify: !args.readable,
     };
     let (lowered, files) = match emit(
         &prepared,
@@ -409,7 +491,11 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         &target,
         &options,
         &scope_of,
-        &LowerOptions::default(),
+        &LowerOptions {
+            drop_references: args.no_references,
+            motions,
+            ..LowerOptions::default()
+        },
     ) {
         Ok(x) => x,
         Err(diags) => {
@@ -422,6 +508,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         eprint!("{}", render_all_mapped(&lowered.diagnostics, &source));
     }
     let model = &lowered.model;
+    if args.explain_frozen {
+        explain_frozen(model);
+    }
 
     // The files: the build script, the parameters script, the frozen-data scripts.
     let scope = match scope_of(model) {
@@ -431,14 +520,78 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             return exit_of(&diags);
         }
     };
-    let mut out: Vec<(String, String)> = files.into_iter().map(|f| (f.path, f.contents)).collect();
+    // The parameter checks: the design lowered again at each value (datum's own build and
+    // solve there), compared part by part and occurrence by occurrence in Fusion.
+    let mut moved: Vec<(String, Quantity, datum_param::model::ParamModel)> = Vec::new();
+    for (p, v) in &checks {
+        let mut pins2 = pinned.clone();
+        pins2.insert(p.clone(), *v);
+        let lowered2 = prepare_only(input, args.fn_name, &pins2, only.as_ref()).and_then(|p2| {
+            datum_param::export::lower(
+                &p2,
+                &mut backend,
+                &LowerOptions {
+                    drop_references: args.no_references,
+                    check_poses: false,
+                    ..LowerOptions::default()
+                },
+            )
+        });
+        match lowered2 {
+            Ok(l) => {
+                eprintln!(
+                    "note: parameter check {p} = {}: datum's build and solve there recorded",
+                    datum_core::ir::format_quantity(v)
+                );
+                moved.push((p.clone(), *v, l.model));
+            }
+            Err(diags) => {
+                eprint!("{}", render_all_mapped(&diags, &source));
+                eprintln!(
+                    "error: the design does not build at {p} = {} — nothing was written",
+                    datum_core::ir::format_quantity(v)
+                );
+                return exit_of(&diags);
+            }
+        }
+    }
+    let mut out: Vec<(String, String)> = if args.documents {
+        // Each named part's identity: its naming site (LANGUAGE.md §7.5) — what a rename
+        // keeps, so `fusion-push` renames its document instead of making another.
+        let sites: BTreeMap<String, String> = result
+            .design
+            .as_ref()
+            .map(|d| {
+                datum_core::naming::named_parts(d, &result.program, result.project.as_ref())
+                    .into_iter()
+                    .map(|n| (n.name, n.site))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The folder TREE (`[tree]` of datum.toml, FUSION.md §15): each document's folder.
+        let tree = tree_placement(model, &name, result.project.as_ref(), &sites);
+        if let Some(t) = &tree {
+            if !t.warnings.is_empty() {
+                eprint!("{}", render_all_mapped(&t.warnings, &source));
+            }
+        }
+        match documents_files(model, &stem, tag, &target, &moved, &sites, tree.as_ref()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[E0922] Error: the documents export could not be written: {e} — nothing was written");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        files.into_iter().map(|f| (f.path, f.contents)).collect()
+    };
     let defaults: BTreeMap<String, Quantity> = model
         .params
         .iter()
         .filter(|p| !p.structural && matches!(p.role, datum_param::model::ParamRole::Free { .. }))
         .map(|p| (p.name.clone(), p.default))
         .collect();
-    if !defaults.is_empty() {
+    if !defaults.is_empty() && !args.documents {
         match datum_param::targets::fusion::set_parameters_script(
             model, &defaults, &scope, &file_stem,
         ) {
@@ -474,6 +627,52 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 span.unwrap_or(datum_core::span::Span::new(0, 0)),
             )
             .with_code("W0922"),
+        );
+    }
+    // Every exported parameter should say what it changes (LANGUAGE.md §1.1): the comment
+    // someone with only the Fusion document reads (FUSION.md §3.4).
+    for p in datum_param::targets::fusion::describe::undescribed(model) {
+        target_warnings.push(
+            datum_core::Diagnostic::warning(
+                format!(
+                    "exported parameter `{}` has no description: its Fusion comment shows only \
+                     its name and the parts it changes — write a `///` doc comment on its \
+                     declaration saying what it changes (a plain `//` comment is never exported)",
+                    p.name
+                ),
+                p.declared_at.unwrap_or(datum_core::span::Span::new(0, 0)),
+            )
+            .with_code("W0960"),
+        );
+    }
+    for p in datum_param::targets::fusion::describe::inert(model) {
+        target_warnings.push(
+            datum_core::Diagnostic::warning(
+                format!(
+                    "exported parameter `{}` changes no Fusion document: everything it drives is \
+                     held at its value at export (a pose its joint does not follow, W0920; a \
+                     frozen number, W0901) — set in Fusion it moves nothing (its comment says \
+                     `→ –`); re-export at another value, or leave it out (`--param`)",
+                    p.name
+                ),
+                p.declared_at.unwrap_or(datum_core::span::Span::new(0, 0)),
+            )
+            .with_code("W0962"),
+        );
+    }
+    for p in datum_param::targets::fusion::describe::long_descriptions(model) {
+        target_warnings.push(
+            datum_core::Diagnostic::warning(
+                format!(
+                    "the description of `{}` is {} characters: Fusion's parameter dialog shows \
+                     the comment on one line — keep it under {} (it is exported whole)",
+                    p.name,
+                    p.description.as_deref().map_or(0, |d| d.chars().count()),
+                    datum_param::targets::fusion::describe::DESCRIPTION_MAX
+                ),
+                p.declared_at.unwrap_or(datum_core::span::Span::new(0, 0)),
+            )
+            .with_code("W0961"),
         );
     }
     let limit = call_bytes();
@@ -588,6 +787,473 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     crate::joint_exit(ExitCode::SUCCESS)
 }
 
+/// The files of a `--documents` export: every part's own scripts (`<stem>.<part>.<tag>*`, built
+/// alone like `--part`, each split for one call) and the assembly scripts — the last is
+/// `<stem>.<tag>.ts`, the earlier `<stem>.<tag>.stage-NN.ts`. The last one's header lists the
+/// parts (`//   PART <name>: <file>`) and the assembly scripts (`//   ASSEMBLY <k>: <file>`) in
+/// run order for `datum fusion-push`.
+#[cfg(feature = "occt")]
+fn documents_files(
+    model: &datum_param::model::ParamModel,
+    stem: &str,
+    tag: &str,
+    target: &datum_param::targets::fusion::FusionCallsTarget,
+    checks: &[(String, Quantity, datum_param::model::ParamModel)],
+    sites: &BTreeMap<String, String>,
+    tree: Option<&TreePlacement>,
+) -> Result<Vec<(String, String)>, String> {
+    use datum_param::target::{EmitOptions, Scope};
+    use datum_param::targets::fusion::documents::{assembly_scripts, part_documents};
+    use datum_param::targets::fusion::sync::{self, DocManifest};
+    let parts = part_documents(model);
+    let keys = part_keys(model, &parts, sites);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut index = String::from(
+        "// DOCUMENTS: run the LIBRARY scripts first (they open the frozen-data library document, \
+         kept open while the parts build), then every part's scripts in a NEW document and save \
+         it under its name into the target folder, then the assembly scripts in order (the \
+         runner puts the folder in):\n",
+    );
+    let file_stem = format!("{stem}.{tag}");
+    let identity =
+        datum_param::targets::fusion::export_identity(model, &file_stem, &Scope::Assembly);
+    // The frozen data every part shares, stored ONCE per session in the library document.
+    let budget = target.max_call_bytes.saturating_sub(1024).max(1024);
+    let lib = datum_param::targets::fusion::documents::library_data(model, &parts);
+    let library = !lib.is_empty();
+    if library {
+        let scripts = datum_param::targets::fusion::brep::library_scripts(&lib, budget, &identity);
+        for (k, mut contents) in scripts.into_iter().enumerate() {
+            if target.minify {
+                contents = datum_param::targets::fusion::minify::minify(&contents);
+            }
+            let name = format!("{file_stem}.lib-{:02}.ts", k + 1);
+            index.push_str(&format!("//   LIBRARY {}: {name}\n", k + 1));
+            out.push((name, contents));
+        }
+    }
+    // The PARAMETERS document every part derives its free parameters from (FUSION.md §13.6).
+    let parameters = datum_param::targets::fusion::documents::parameters_script(model, &identity);
+    if let Some(mut sc) = parameters.clone() {
+        if target.minify {
+            sc = datum_param::targets::fusion::minify::minify(&sc);
+        }
+        let name = format!("{file_stem}.parameters.ts");
+        index.push_str(&format!("//   PARAMETERS: {name}\n"));
+        out.push((name, sc));
+    }
+    let params_at = out.len().checked_sub(1).filter(|_| parameters.is_some());
+    // The update of the PARAMETERS document in an existing folder (`fusion-push`, FUSION.md §14).
+    if let Some(mut sc) = sync::parameters_update_script(model, &identity) {
+        if target.minify {
+            sc = datum_param::targets::fusion::minify::minify(&sc);
+        }
+        let name = format!("{file_stem}.parameters-update.ts");
+        index.push_str(&format!("//   PARAMETERS-UPDATE: {name}\n"));
+        out.push((name, sc));
+    }
+    for (k, (id, name)) in parts.iter().enumerate() {
+        let part_stem = format!("{stem}.{}.{tag}", datum_core::part_plan::sanitize(name));
+        let files = datum_param::targets::fusion::emit_calls_with(
+            model,
+            &EmitOptions {
+                stem: part_stem.clone(),
+                scope: Scope::Component(*id),
+                report: true,
+                parameters: parameters.as_ref().map(|_| identity.clone()),
+            },
+            target.max_call_bytes,
+            library.then_some(identity.as_str()),
+            target.minify,
+        )
+        .map_err(|e| format!("part `{name}`: {e:?}"))?;
+        index.push_str(&format!("//   PART {name}: {part_stem}.ts\n"));
+        // Its identity and fingerprints, in its main script's header (FUSION.md §14).
+        let part_identity = datum_param::targets::fusion::export_identity(
+            model,
+            &part_stem,
+            &Scope::Component(*id),
+        );
+        let volatile = [part_identity.as_str(), identity.as_str()];
+        let texts: Vec<&str> = files.iter().map(|f| f.contents.as_str()).collect();
+        let reads: Vec<String> = sync::part_reads(model, *id)
+            .iter()
+            .map(|(d, _, v)| format!("{d}={v}"))
+            .collect();
+        let (key, legacy) = keys[k].clone();
+        let manifest = sync::manifest_line(&DocManifest {
+            kind: "part".into(),
+            key,
+            name: name.clone(),
+            legacy: Some(legacy),
+            identity: part_identity.clone(),
+            fp: sync::fingerprint(&texts, &volatile, &reads),
+            // its own name (a string literal) out of the structure: a rename alone is an
+            // update (checked, stamped, renamed), never a rebuild
+            structure: {
+                let quoted = [
+                    format!("`{name}`"),
+                    format!("'{name}'"),
+                    format!("\"{name}\""),
+                ];
+                let mut v: Vec<&str> = volatile.to_vec();
+                v.extend(quoted.iter().map(String::as_str));
+                sync::structure_masking(&texts, &v, &sync::site_strings(model, Some(*id)))
+            },
+            counts: None,
+            folder: tree.and_then(|t| t.parts[k].clone().ok()),
+            folder_error: tree.and_then(|t| t.parts[k].clone().err()),
+        });
+        let main = format!("{part_stem}.ts");
+        let has_data = files.iter().any(|f| f.path.contains(".data-"));
+        for f in files {
+            let contents = if f.path == main {
+                format!("{manifest}{}", f.contents)
+            } else {
+                f.contents
+            };
+            out.push((f.path, contents));
+        }
+        // The readable build with its group marks: what a rebuild in place resumes from
+        // (FUSION.md §14.3). Only with a library or without frozen data: a part whose frozen
+        // bodies need data scripts is rebuilt whole.
+        let resume = datum_param::targets::fusion::resume_script(
+            model,
+            &EmitOptions {
+                stem: part_stem.clone(),
+                scope: Scope::Component(*id),
+                report: true,
+                parameters: parameters.as_ref().map(|_| identity.clone()),
+            },
+            library.then_some(identity.as_str()),
+        )
+        .map_err(|e| format!("part `{name}`: {e:?}"))?;
+        let marks = datum_param::targets::fusion::stages::mark_hashes(&resume);
+        if !has_data && !marks.is_empty() {
+            let rs_name = format!("{part_stem}.resume.ts");
+            index.push_str(&format!("//   RESUME {name}: {rs_name}\n"));
+            out.push((rs_name, resume));
+        }
+        // Its UPDATE script (only its parameters moved): refresh, check, stamp.
+        let mut up = sync::part_update_script(model, *id, name, &part_identity, &marks);
+        if target.minify {
+            up = datum_param::targets::fusion::minify::minify(&up);
+        }
+        let up_name = format!("{part_stem}.update.ts");
+        index.push_str(&format!("//   UPDATE {name}: {up_name}\n"));
+        out.push((up_name, up));
+        // Its EDIT script (the same structure, other values: set in place, FUSION.md §14.3).
+        if let Some(mut ed) = sync::part_edit_script(model, *id, name, &part_identity) {
+            if target.minify {
+                ed = datum_param::targets::fusion::minify::minify(&ed);
+            }
+            let ed_name = format!("{part_stem}.edit.ts");
+            index.push_str(&format!("//   EDIT {name}: {ed_name}\n"));
+            out.push((ed_name, ed));
+        }
+    }
+    let mut scripts = assembly_scripts(
+        model,
+        &identity,
+        &parts,
+        target.max_call_bytes.saturating_sub(4096),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let n = scripts.len();
+    let names: Vec<String> = (1..=n)
+        .map(|k| {
+            if k == n {
+                format!("{file_stem}.ts")
+            } else {
+                datum_param::targets::fusion::stage_script_name(&file_stem, k)
+            }
+        })
+        .collect();
+    for (k, name) in names.iter().enumerate() {
+        index.push_str(&format!("//   ASSEMBLY {}: {name}\n", k + 1));
+    }
+    // The motion checks, run on the finished assembly (before it is saved).
+    let motion = datum_param::targets::fusion::documents::motion_scripts(
+        model,
+        &identity,
+        &parts,
+        target.max_call_bytes.saturating_sub(4096),
+    );
+    for k in 0..motion.len() {
+        index.push_str(&format!(
+            "//   MOTION {}: {file_stem}.motion-{:02}.ts\n",
+            k + 1,
+            k + 1
+        ));
+    }
+    // The parameter checks, run on the saved documents (after the assembly is saved).
+    let mut check_files: Vec<(String, String)> = Vec::new();
+    // The check steps are listed in the PARAMETERS script's header (the main script's call
+    // has no room for them), else in the main index.
+    let mut check_index = String::new();
+    for (k, (p, v, moved)) in checks.iter().enumerate() {
+        let steps = datum_param::targets::fusion::documents::parameter_check_scripts(
+            model, moved, &parts, p, *v,
+        )?;
+        for (j, (label, mut sc)) in steps.into_iter().enumerate() {
+            if target.minify {
+                sc = datum_param::targets::fusion::minify::minify(&sc);
+            }
+            let name = format!("{file_stem}.pcheck-{:02}-{:02}.ts", k + 1, j + 1);
+            check_index.push_str(&format!(
+                "//   PCHECK {} {p}={} {label}: {name}\n",
+                k + 1,
+                datum_core::ir::format_quantity(v).replace(' ', "")
+            ));
+            check_files.push((name, sc));
+        }
+    }
+    if target.minify {
+        for sc in &mut scripts {
+            *sc = datum_param::targets::fusion::minify::minify(sc);
+        }
+    }
+    // The assembly's identity and fingerprint (its scripts and motion checks).
+    let counts = {
+        let kind = |sc: &str| {
+            if sc.contains("addByInsert") {
+                0
+            } else if sc.contains("joints.createInput") {
+                1
+            } else {
+                2
+            }
+        };
+        let mut c = [0usize; 3];
+        for sc in &scripts {
+            c[kind(sc)] += 1;
+        }
+        c
+    };
+    let assembly_manifest = {
+        let mut texts: Vec<&str> = scripts.iter().map(String::as_str).collect();
+        texts.extend(motion.iter().map(String::as_str));
+        sync::manifest_line(&DocManifest {
+            kind: "assembly".into(),
+            key: "assembly".into(),
+            name: String::new(),
+            legacy: None,
+            identity: identity.clone(),
+            fp: sync::fingerprint(&texts, &[identity.as_str()], &[]),
+            structure: sync::structure_masking(
+                &texts,
+                &[identity.as_str()],
+                &sync::site_strings(model, None),
+            ),
+            counts: Some(counts),
+            folder: tree.and_then(|t| t.assembly.clone().ok()),
+            folder_error: tree.and_then(|t| t.assembly.clone().err()),
+        })
+    };
+    if let Some(last) = scripts.last_mut() {
+        let tree_line = tree.map_or("", |t| t.line.as_str());
+        *last = assembly_manifest + tree_line + &index + last;
+    }
+    out.extend(names.into_iter().zip(scripts));
+    for (k, mut sc) in motion.into_iter().enumerate() {
+        if target.minify {
+            sc = datum_param::targets::fusion::minify::minify(&sc);
+        }
+        out.push((format!("{file_stem}.motion-{:02}.ts", k + 1), sc));
+    }
+    match params_at {
+        Some(i) => {
+            let sc = &mut out[i].1;
+            let manifest = sync::manifest_line(&DocManifest {
+                kind: "parameters".into(),
+                key: "parameters".into(),
+                name: String::new(),
+                legacy: None,
+                identity: identity.clone(),
+                fp: sync::fingerprint(&[sc.as_str()], &[identity.as_str()], &[]),
+                structure: sync::structure(&[sc.as_str()], &[identity.as_str()]),
+                counts: None,
+                folder: tree.and_then(|t| t.parameters.clone().ok()),
+                folder_error: tree.and_then(|t| t.parameters.clone().err()),
+            });
+            *sc = format!("{manifest}{check_index}{sc}");
+        }
+        None => {
+            if let Some((_, last)) = out
+                .iter_mut()
+                .rev()
+                .find(|(n, _)| n == &format!("{file_stem}.ts"))
+            {
+                *last = format!("{check_index}{last}");
+            }
+        }
+    }
+    out.extend(check_files);
+    Ok(out)
+}
+
+/// Where each document of a documents export goes in a folder TREE (`[tree]` of the project
+/// file, docs/targets/FUSION.md §15): the folder path its rule gives (or why none), and the
+/// export-wide `// DATUM-TREE` header line `fusion-push --tree` reads.
+#[cfg(feature = "occt")]
+struct TreePlacement {
+    /// Per part document (`part_documents` order): its folder, or why it has none.
+    parts: Vec<Result<String, String>>,
+    parameters: Result<String, String>,
+    assembly: Result<String, String>,
+    /// The `// DATUM-TREE {json}` line (with its newline).
+    line: String,
+    /// `W0950`: a document the rules place nowhere (at the `[tree]` key of datum.toml).
+    warnings: Vec<datum_core::Diagnostic>,
+}
+
+/// The tree placement of `model`'s documents (`name`: the design's name — a named root's part
+/// name), `None` without a `[tree]` in the project file. `sites`: every named part's naming
+/// site.
+#[cfg(feature = "occt")]
+fn tree_placement(
+    model: &datum_param::model::ParamModel,
+    name: &str,
+    project: Option<&datum_core::naming::LoadedProject>,
+    sites: &BTreeMap<String, String>,
+) -> Option<TreePlacement> {
+    use datum_core::naming::{Kind, TreeDoc};
+    use datum_param::targets::fusion::sync::{json, TREE_MARK};
+    let project = project?;
+    let tree = project.spec.as_ref()?.tree.as_ref()?;
+    let conv = project.convention();
+    let root_named = sites.contains_key(name);
+    let subsystem = tree.subsystem_of(conv, root_named.then_some(name), name);
+    let parts: Vec<Result<String, String>> =
+        datum_param::targets::fusion::documents::part_documents(model)
+            .iter()
+            .map(|(c, n)| {
+                let named = sites.contains_key(n).then_some(n.as_str());
+                let doc = match (&model.components[c.0].role, named) {
+                    (datum_param::model::ComponentRole::Reference, name) => {
+                        TreeDoc::Reference { name }
+                    }
+                    (_, Some(name)) => TreeDoc::Named {
+                        name,
+                        kind: Kind::Part,
+                    },
+                    (_, None) => TreeDoc::Unnamed,
+                };
+                tree.place(conv, doc, &subsystem)
+                    .map_err(|e| format!("`{n}`: {e}"))
+            })
+            .collect();
+    let assembly = if root_named {
+        tree.place(
+            conv,
+            TreeDoc::Named {
+                name,
+                kind: Kind::Assembly,
+            },
+            &subsystem,
+        )
+    } else {
+        tree.place(conv, TreeDoc::Unnamed, &subsystem)
+    }
+    .map_err(|e| format!("the assembly `{name}`: {e}"));
+    // The helpers beside the assembly unless `helpers` says otherwise.
+    let parameters = match tree.place(conv, TreeDoc::Helper, &subsystem) {
+        Err(e) if e.is_empty() => assembly.clone(),
+        r => r.map_err(|e| format!("the parameters document: {e}")),
+    };
+    let mut warnings = Vec::new();
+    for e in parts
+        .iter()
+        .chain([&parameters, &assembly])
+        .filter_map(|r| r.as_ref().err())
+    {
+        warnings.push(
+            datum_core::Diagnostic::warning(
+                format!(
+                    "the folder rules place no document for {e} — `datum fusion-push --tree` \
+                     refuses this export (E0951)"
+                ),
+                tree.span,
+            )
+            .with_code("W0950"),
+        );
+    }
+    // The names the registry RETIRED for good (no active name of the same part): a datum
+    // document of the tree that carries one goes to the retired folder.
+    let entries = project.registry.as_deref().unwrap_or(&[]);
+    let discarded: Vec<String> = entries
+        .iter()
+        .filter(|e| !e.active && !entries.iter().any(|a| a.active && a.part == e.part))
+        .map(|e| format!("[{},{}]", json(&e.name), json(&format!("name:{}", e.part))))
+        .collect();
+    // The export's SCOPE in the tree: its root's identity — what tells its assembly,
+    // parameters and unnamed documents from those of another export in the same tree.
+    let scope = match sites.get(name) {
+        Some(site) => format!("name:{site}"),
+        None => format!("design:{name}"),
+    };
+    let retired = tree
+        .retired_path(conv, &subsystem)
+        .map_or("null".to_string(), |p| json(&p));
+    let line = format!(
+        "{TREE_MARK}{{\"scope\":{},\"subsystem\":{},\"retired\":{retired},\"collapse\":{},\
+         \"discarded\":[{}]}}\n",
+        json(&scope),
+        json(&subsystem),
+        tree.collapse,
+        discarded.join(",")
+    );
+    Some(TreePlacement {
+        parts,
+        parameters,
+        assembly,
+        line,
+        warnings,
+    })
+}
+
+/// Each part document's datum IDENTITY and its LEGACY name (`parts` order): a named part's
+/// naming site `name:<file>:<fn>:<binding>` (`sites`: name → site; LANGUAGE.md §7.5 — a rename
+/// keeps it), else its first occurrence's member path `member:<path>`; the legacy name is the
+/// component name an export before part names gave it (the member's base name, made unique in
+/// component order) — how `fusion-push` recognises the documents of such an export.
+#[cfg(feature = "occt")]
+fn part_keys(
+    model: &datum_param::model::ParamModel,
+    parts: &[(datum_param::model::ComponentId, String)],
+    sites: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    let walked = datum_param::model::walk_occurrences(model, datum_param::model::MAX_OCCURRENCES);
+    let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for (c, name) in parts {
+        let member = walked
+            .iter()
+            .find(|(_, _, o)| o.component == *c)
+            .map(|(_, n, _)| n.clone())
+            .unwrap_or_else(|| name.clone());
+        let key = match sites.get(name) {
+            Some(site) => format!("name:{site}"),
+            None => format!("member:{member}"),
+        };
+        let base = datum_core::part_plan::base_name(&member);
+        let base = if base.is_empty() {
+            "part".to_string()
+        } else {
+            base
+        };
+        let mut legacy = base.clone();
+        let mut k = 2;
+        while taken.contains(&legacy) {
+            legacy = format!("{base}_{k}");
+            k += 1;
+        }
+        taken.insert(legacy.clone());
+        out.push((key, legacy));
+    }
+    out
+}
+
 /// The `E0923` refusal of a `--part` name that names nothing (`names`: the components).
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
 fn unknown_part(want: &str, model: &str, names: &[String]) -> Vec<datum_core::Diagnostic> {
@@ -645,19 +1311,36 @@ fn written_unchanged(path: &Path, stem: &str) -> bool {
 }
 
 /// Whether `name` is a file an export with file stem `stem` writes: `<stem>.ts`,
-/// `<stem>.params.ts` or a data script `<stem>.data-<digits>.ts` (exactly these — never
+/// `<stem>.params.ts`, a data script `<stem>.data-<digits>.ts` or a stage script
+/// `<stem>.stage-<digits>.ts` (exactly these — never
 /// another stem's, nor a `--part` export's `<design>.<part>.fusion.*`).
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
 fn is_export_file(name: &str, stem: &str) -> bool {
     let Some(rest) = name.strip_prefix(stem).and_then(|r| r.strip_prefix('.')) else {
         return false;
     };
-    rest == "ts"
-        || rest == "params.ts"
-        || rest
-            .strip_prefix("data-")
+    let numbered = |prefix: &str| {
+        rest.strip_prefix(prefix)
             .and_then(|r| r.strip_suffix(".ts"))
             .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let pcheck = rest
+        .strip_prefix("pcheck-")
+        .and_then(|r| r.strip_suffix(".ts"))
+        .and_then(|r| r.split_once('-'))
+        .is_some_and(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        });
+    rest == "ts"
+        || rest == "params.ts"
+        || rest == "parameters.ts"
+        || pcheck
+        || numbered("data-")
+        || numbered("stage-")
+        || numbered("lib-")
+        || numbered("motion-")
 }
 
 /// The most bytes one script call carries: `DATUM_FUSION_CALL_BYTES` (a positive number;

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/dovetail__e0793_unknown_field.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1192 bytes, sha256 308758ffdbdb344f8455afbd9ea9f43584ef8b744ea60b15ea22be697b17b19a
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0793] Error: a dovetail has no field `width` (its features are `tail` and `socket`; its sizes `neck`, `tip`, `depth`, `height`, `angle`, `fit`, `ledge`, `root_radius`, `root_width`)
+    ╭─[ crates/datum-cli/tests/golden/negative/dovetail__e0793_unknown_field.datum:11:15 ]
+    │
+ 11 │     let w = d.width;
+    │               ──┬──  
+    │                 ╰──── a dovetail has no field `width` (its features are `tail` and `socket`; its sizes `neck`, `tip`, `depth`, `height`, `angle`, `fit`, `ledge`, `root_radius`, `root_width`)
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/dovetail__e0793_unknown_field.datum` rejected with 1 error
+----- end -----

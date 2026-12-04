@@ -79,18 +79,18 @@ pub fn capabilities() -> Capabilities {
             row(C::Hole, Parametric, true),
             row(C::Frozen, Partial("an exact fixed body: BRepBodyDefinition in a base feature (FUSION.md §7); follows no parameter; needs the B-rep in the model, else reported"), true),
             row(C::Component, Parametric, true),
-            row(C::Occurrence, Partial("placed by its joint (the ground and sub-assemblies grounded at their pose); the script checks every pose after recompute"), true),
+            row(C::Occurrence, Partial("placed by its joint (the ground, sub-assemblies and parts no joint places grounded at their pose); the script checks every pose after recompute (1e-4 mm)"), true),
             row(C::SubAssembly, Partial("nested components, grounded at the identity; their members jointed in the root's context"), true),
             row(C::Purchased, Partial("an empty component marked with its designation, or its frozen envelope"), true),
             row(C::Connector, Partial("kept as data in the script header; the one that places a part is its joint"), true),
-            row(C::Joint, Partial("joint origins whose offsets are expressions (their orientation fixed at export); rigid / revolute / slider / cylindrical / planar / ball motions; a rigid twist as the joint's angle / offset (expressions); limits on a revolute / slider coordinate, relative to the exported pose"), true),
+            row(C::Joint, Partial("documents: joint origins on each part's own geometry (a circular edge on the axis, a planar face through the origin; picked at export, followed by Fusion's topological naming), loop joints of moving loops (Fusion closes them), motion checks of the driving joints; one timeline: joint origins at the component origin whose offsets are expressions (orientation fixed at export); rigid / revolute / slider / cylindrical / planar / ball motions; limits on a revolute / slider coordinate, relative to the exported pose; a joint VALUE is no parameter (Fusion resets it on recompute)"), true),
         ],
     }
 }
 
 /// A JavaScript single-quoted string literal (`brep::js_quoted`'s escaping: control
 /// characters and the line terminators U+2028 / U+2029 included).
-fn js(s: &str) -> String {
+pub(super) fn js(s: &str) -> String {
     super::brep::js_quoted(s, '\'')
 }
 
@@ -113,6 +113,78 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
+}
+
+/// datum's frame → Fusion's: the ONE rigid turn at the export boundary (datum is Z-up,
+/// Fusion shows Y-up): datum +X stays +X, +Z becomes +Y, +Y becomes −Z (FUSION.md §12).
+pub(super) fn up(v: Vec3) -> Vec3 {
+    [v[0], v[2], -v[1]]
+}
+
+/// A rotation (row-major) seen in Fusion's frame: `U · r · Uᵀ` ([`up`]).
+pub(super) fn up_rot(r: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    // Columns: U r Uᵀ e_x = U r e_x, e_y ↦ U r e_z, e_z ↦ −U r e_y.
+    let col = |c: usize| up([r[0][c], r[1][c], r[2][c]]);
+    let (cx, cy, cz) = (col(0), col(2), col(1).map(|v| -v));
+    let mut out = [[0.0; 3]; 3];
+    for i in 0..3 {
+        out[i] = [cx[i], cy[i], cz[i]];
+    }
+    out
+}
+
+/// The rows of the shared PARAMETERS document (FUSION.md §13.6): every free,
+/// non-structural parameter of `model` the Fusion writer can declare — `(datum name, Fusion
+/// name, value expression, unit, expected internal value)`, in declaration order.
+pub(crate) fn free_param_rows(model: &ParamModel) -> Vec<(String, String, String, String, f64)> {
+    let fusion = fusion_names(model.params.iter().map(|p| p.name.as_str()));
+    let mut out = Vec::new();
+    for p in &model.params {
+        if p.structural || !matches!(p.role, ParamRole::Free { .. }) {
+            continue;
+        }
+        let (Some((unit, factor)), Ok((text, _))) = (param_unit(p.dim), literal(p.default)) else {
+            continue;
+        };
+        let fname = fusion.get(&p.name).cloned().unwrap_or_else(|| p.name.clone());
+        out.push((
+            p.name.clone(),
+            fname,
+            text,
+            unit.to_string(),
+            p.default.value * factor,
+        ));
+    }
+    out
+}
+
+/// A part's [`PartExpect`] as the `checkPart` row, in Fusion's frame ([`up`]): `[solids,
+/// volume, area, min x y z, max x y z, |ΔV|, |ΔA|]` — the last two the volume and area
+/// bounds of a surface within [`SURFACE_TOL_MM`] of datum's ([`PartExpect::tolerances`]).
+pub(super) fn expect_row(e: &PartExpect) -> String {
+    let (lo, hi) = (e.min, e.max);
+    let (dv, da) = e.tolerances(SURFACE_TOL_MM);
+    // The bounds rounded UP to 4 significant digits (a short literal, never tighter).
+    let up4 = |v: f64| {
+        if v <= 0.0 || !v.is_finite() {
+            return v;
+        }
+        let m = 10f64.powi(3 - v.log10().floor() as i32);
+        (v * m).ceil() / m
+    };
+    nums(&[
+        e.solids as f64,
+        e.volume,
+        e.area,
+        lo[0],
+        lo[2],
+        -hi[1],
+        hi[0],
+        hi[2],
+        -lo[1],
+        up4(dv),
+        up4(da),
+    ])
 }
 
 fn axis_vec(a: Axis) -> Vec3 {
@@ -195,6 +267,9 @@ struct Writer<'m> {
     planes: BTreeMap<(usize, String), String>,
     /// Per (component, path sketch): the path start, model mm.
     path_start: BTreeMap<(usize, usize), Vec3>,
+    /// The guide rail of each helix path sketch `(component, feature)`: the profile-plane
+    /// point `(u, v)` (mm) whose helix guides the sweep along it.
+    helix_rails: BTreeMap<(usize, usize), (f64, f64)>,
     /// The script id of every occurrence ([`occurrence_ids`]): its variable `o<id>` and its
     /// `tag` (what the report finds it by).
     occ_ids: OccIds,
@@ -206,8 +281,17 @@ struct Writer<'m> {
     /// attributes (stored by the data scripts, slices of at most this many bytes) instead
     /// of carrying it inline.
     data_mode: Option<usize>,
-    /// In split mode: each frozen body's name and data slices, in emission order.
+    /// In split mode: each distinct frozen data's key and slices, in emission order.
     frozen_data: Vec<(String, Vec<String>)>,
+    /// The keys of the frozen data emitted so far (`D_<key>()` once per distinct data).
+    data_keys: Vec<String>,
+    /// LIBRARY mode (a documents export): the frozen data is read from the open library
+    /// document of this identity (`brep::LIB_RUNTIME`), not carried by the script.
+    library: Option<String>,
+    /// The current component's folds ([`super::fold`]).
+    plan: super::fold::Plan,
+    /// The pose the next frozen body is built at (a fold).
+    frozen_at: Option<super::fold::Rigid>,
 }
 
 impl<'m> Writer<'m> {
@@ -271,11 +355,34 @@ impl<'m> Writer<'m> {
         [self.val(v[0]), self.val(v[1]), self.val(v[2])]
     }
 
+    /// A geometric key's point as the expressions its numbers follow (`['{w} / 2', '', '{h}']`,
+    /// `''` a structural zero): written beside the numbers for the STRUCTURE only
+    /// (`sync::structure_masking` masks the numbers a parameter moves and keeps these — the
+    /// helper ignores them). An expression that does not print is its number at the export
+    /// values: structure, so a change of it is a rebuild (never an export failure).
+    fn key_exprs(&self, v: V3) -> String {
+        let parts: Vec<String> = v
+            .iter()
+            .map(|&id| {
+                let t = if self.is_const(id) && self.val(id) == 0.0 {
+                    String::new()
+                } else {
+                    self.printer
+                        .print(id, self.model.params.len())
+                        .unwrap_or_else(|_| number(self.val(id)))
+                };
+                js(&t)
+            })
+            .collect();
+        format!("[{}]", parts.join(", "))
+    }
+
     // ---- parameters ------------------------------------------------------------
 
-    fn params(&mut self, fusion: &BTreeMap<String, String>) {
-        self.line("// ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)");
+    fn params(&mut self, fusion: &BTreeMap<String, String>, derived: bool) {
+        self.line("// ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)");
         let model = self.model;
+        let comments = super::describe::param_comments(model);
         for (i, p) in model.params.iter().enumerate() {
             let site = format!("parameter {}", p.name);
             if p.structural {
@@ -316,33 +423,22 @@ impl<'m> Writer<'m> {
                     }
                 },
             };
-            let mut note = String::new();
-            if !p.comment.is_empty() {
-                let _ = write!(note, "; {}", p.comment);
-            }
-            let bound = |b: &Option<Bound>| -> Option<String> {
-                b.as_ref()
-                    .and_then(|b| literal(b.value).ok().map(|(s, _)| (s, b.inclusive)))
-                    .map(|(s, inc)| format!("{s}{}", if inc { "" } else { " (excl.)" }))
-            };
-            match (bound(&p.range.min), bound(&p.range.max)) {
-                (None, None) => {}
-                (lo, hi) => {
-                    let _ = write!(
-                        note,
-                        "; range {} .. {}",
-                        lo.unwrap_or_else(|| "-inf".to_string()),
-                        hi.unwrap_or_else(|| "+inf".to_string())
-                    );
-                }
-            }
+            // The user parameter's comment: the author's description, the documents it
+            // changes, its range (FUSION.md §3.4).
+            let note = comments.get(&p.name).cloned().unwrap_or_default();
             let fname = fusion
                 .get(&p.name)
                 .cloned()
                 .unwrap_or_else(|| p.name.clone());
             let expect = p.default.value * factor;
+            // A free parameter of a part document follows the parameters document.
+            let call = if derived && matches!(p.role, ParamRole::Free { .. }) {
+                "paramRef"
+            } else {
+                "param"
+            };
             let l = format!(
-                "param({}, {}, {}, {}, {}, {});",
+                "{call}({}, {}, {}, {}, {}, {});",
                 js(&p.name),
                 js(&fname),
                 js(&text),
@@ -574,6 +670,11 @@ impl<'m> Writer<'m> {
                     );
                     self.line(&l);
                 }
+                Curve::Polygon { vertices } if !self.varies(&vertices.iter().flat_map(|v| [v.u, v.v]).collect::<Vec<_>>()) => {
+                    // No parameter moves it: drawn exactly at its vertices, no dimensions.
+                    let uv: Vec<f64> = vertices.iter().flat_map(|v| [self.val(v.u), self.val(v.v)]).collect();
+                    self.line(&format!("polyAt({fv}, {});", nums(&uv)));
+                }
                 Curve::Polygon { vertices } => {
                     let mut pts = Vec::new();
                     let mut exs = Vec::new();
@@ -608,6 +709,28 @@ impl<'m> Writer<'m> {
                         let p = f3.point(self.val(start.u), self.val(start.v));
                         self.path_start.insert((ci, fi), p);
                     }
+                }
+                Curve::Helix { radius, pitch, turns } => {
+                    if self.varies(&[*radius, *pitch, *turns]) {
+                        self.note(format!(
+                            "{site}: the helix path is a NURBS curve FIXED at export (its radius, pitch and turns do not follow)"
+                        ));
+                    }
+                    let (r, p, t) = (self.val(*radius), self.val(*pitch), self.val(*turns));
+                    // The guide rail: the helix the profile's outermost point runs on (the
+                    // same screw motion), so the sweep turns the profile with the screw.
+                    let (ru, rv) = self.helix_rails.get(&(ci, fi)).copied().unwrap_or((r, 0.0));
+                    self.line(&format!(
+                        "const k{ci}_{fi} = helix({fv}, {}, {}, {}, {}, {});",
+                        number(r),
+                        number(p),
+                        number(t),
+                        number(ru),
+                        number(rv)
+                    ));
+                    self.line(&format!(
+                        "const pa{ci}_{fi} = pathOf({cv}, k{ci}_{fi}[0]);"
+                    ));
                 }
                 Curve::Spline { points } => {
                     let pts: Vec<String> = points.iter().map(|p| nums(&self.v3(*p))).collect();
@@ -650,20 +773,20 @@ impl<'m> Writer<'m> {
         let b = op.body().0;
         match op {
             BodyOp::New(_) => (
-                "adsk.fusion.FeatureOperations.NewBodyFeatureOperation",
+                "0",
                 "null".to_string(),
             ),
             BodyOp::Join(_) => (
-                "adsk.fusion.FeatureOperations.JoinFeatureOperation",
-                format!("b{ci}_{b}[0]"),
+                "1",
+                format!("b{ci}_{b}"),
             ),
             BodyOp::Cut(_) => (
-                "adsk.fusion.FeatureOperations.CutFeatureOperation",
-                format!("b{ci}_{b}[0]"),
+                "2",
+                format!("b{ci}_{b}"),
             ),
             BodyOp::Intersect(_) => (
-                "adsk.fusion.FeatureOperations.IntersectFeatureOperation",
-                format!("b{ci}_{b}[0]"),
+                "3",
+                format!("b{ci}_{b}"),
             ),
         }
     }
@@ -698,17 +821,18 @@ impl<'m> Writer<'m> {
 
     fn edges(&mut self, ci: usize, site: &str, body: BodyId, e: &EdgeSelection) -> (String, bool) {
         match e {
-            EdgeSelection::All => (format!("allEdges(b{ci}_{}[0])", body.0), true),
+            EdgeSelection::All => (format!("allEdges(b{ci}_{})", body.0), true),
             EdgeSelection::Keys(keys) => {
                 self.note("edge / face references are picked by geometric key ONCE, on the default geometry; Fusion's own topology naming carries them through a change".to_string());
                 let parts: Vec<String> = keys
                     .iter()
                     .map(|k| {
                         format!(
-                            "edgeByKey(b{ci}_{}[0], {}, {})",
+                            "edgeByKey(b{ci}_{}, {}, {}, {})",
                             body.0,
                             nums(&self.v3(k.point)),
-                            nums(&self.v3(k.direction))
+                            nums(&self.v3(k.direction)),
+                            self.key_exprs(k.point)
                         )
                     })
                     .collect();
@@ -735,11 +859,24 @@ impl<'m> Writer<'m> {
         let comp = &model.components[ci];
         let site = format!("{}/{}", comp.name, f.name);
         let fv = format!("f{ci}_{fi}");
+        if self.plan.skip.contains(&fi) {
+            self.line(&format!("// {}: move (folded into an earlier feature)", comment(&f.name)));
+            return;
+        }
         self.line(&format!(
             "// {}: {}",
             comment(&f.name),
             f.kind.construct().name()
         ));
+        if let (Some(m), FeatureKind::Primitive { shape, body }) = (self.plan.placed.get(&fi).copied(), &f.kind) {
+            self.placed_primitive(ci, cv, shape, *body, &m);
+            return;
+        }
+        if let (Some(m), FeatureKind::Move { bodies, .. }) = (self.plan.merged.get(&fi).copied(), &f.kind) {
+            let bl = self.bodies_list(ci, bodies);
+            self.line(&format!("const {fv} = moveM({cv}, {bl}, {});", rigid_ts(&m)));
+            return;
+        }
         match &f.kind {
             FeatureKind::Sketch(s) => self.sketch(ci, cv, fi, &f.name, s),
             FeatureKind::Extrude {
@@ -784,8 +921,15 @@ impl<'m> Writer<'m> {
                     }
                 }
                 let (o, t) = self.op_args(ci, *op);
+                let helix = matches!(comp.features.get(path.0).map(|f| &f.kind),
+                    Some(FeatureKind::Sketch(s)) if matches!(s.curves.first(), Some(Curve::Helix { .. })));
+                let rail = if helix {
+                    format!("k{ci}_{}[1]", path.0)
+                } else {
+                    "null".to_string()
+                };
                 let l = format!(
-                    "const {fv} = sweep({cv}, {}, pa{ci}_{}, {o}, {t});",
+                    "const {fv} = sweep({cv}, {}, pa{ci}_{}, {o}, {t}, {rail});",
                     self.profile(ci, *profile),
                     path.0
                 );
@@ -860,10 +1004,11 @@ impl<'m> Writer<'m> {
                     .iter()
                     .map(|k| {
                         format!(
-                            "faceByKey({cv}, b{ci}_{}[0], {}, {})",
+                            "faceByKey({cv}, b{ci}_{}, {}, {}, {})",
                             body.0,
                             nums(&self.v3(k.point)),
-                            nums(&self.v3(k.normal))
+                            nums(&self.v3(k.normal)),
+                            self.key_exprs(k.point)
                         )
                     })
                     .collect();
@@ -881,17 +1026,19 @@ impl<'m> Writer<'m> {
                 keep_tools,
             } => {
                 let o = match op {
-                    CombineOp::Join => "adsk.fusion.FeatureOperations.JoinFeatureOperation",
-                    CombineOp::Cut => "adsk.fusion.FeatureOperations.CutFeatureOperation",
-                    CombineOp::Intersect => {
-                        "adsk.fusion.FeatureOperations.IntersectFeatureOperation"
-                    }
+                    CombineOp::Join => "1",
+                    CombineOp::Cut => "2",
+                    CombineOp::Intersect => "3",
                 };
                 let tl = self.bodies_list(ci, tools);
+                // Every body the combine leaves is the target slot's (a join of bodies that
+                // do not touch leaves several in Fusion), named for a later stage.
                 self.line(&format!(
-                    "const {fv} = combine({cv}, b{ci}_{}[0], {tl}, {o}, {keep_tools});",
-                    target.0
+                    "b{ci}_{t} = named(combine({cv}, b{ci}_{t}, {tl}, {o}, {keep_tools}), {});",
+                    js(&self.body_name(ci, *target)),
+                    t = target.0
                 ));
+                let _ = fv;
                 if !keep_tools {
                     for t in tools {
                         self.line(&format!("b{ci}_{} = [];", t.0));
@@ -1004,8 +1151,10 @@ impl<'m> Writer<'m> {
                 }
                 if let PatternOf::Bodies(b) = of {
                     self.line(&format!(
-                        "b{ci}_{} = uniqueBodies(b{ci}_{}.concat(bodiesOf({fv})));",
-                        b.0, b.0
+                        "b{ci}_{} = named(uniqueBodies(b{ci}_{}.concat(bodiesOf({fv}))), {});",
+                        b.0,
+                        b.0,
+                        js(&self.body_name(ci, *b))
                     ));
                     let uses = comp.features[fi + 1..].iter().any(|g| {
                         matches!(&g.kind, FeatureKind::Combine { tools, .. } if tools.contains(b))
@@ -1034,6 +1183,7 @@ impl<'m> Writer<'m> {
                     );
                     return;
                 };
+                self.frozen_at = self.plan.frozen.get(&fi).copied();
                 let Some(name) = self.exact_body(ci, cv, &site, fz.body, desc, Construct::Frozen) else {
                     return;
                 };
@@ -1048,6 +1198,50 @@ impl<'m> Writer<'m> {
                 ));
             }
         }
+    }
+
+    /// A constant move's rigid motion (`None`: a parameter drives it).
+    fn rigid(&self, m: &Motion) -> Option<super::fold::Rigid> {
+        match m {
+            Motion::Translate { offset } => (!self.varies(offset)).then(|| super::fold::Rigid {
+                t: self.v3(*offset),
+                ..super::fold::Rigid::ID
+            }),
+            Motion::Rotate { axis, angle } => {
+                let ids = [axis[0], axis[1], axis[2], *angle];
+                let a = self.v3(*axis);
+                (!self.varies(&ids) && a != [0.0; 3])
+                    .then(|| super::fold::Rigid::rotation(a, self.val(*angle)))
+            }
+        }
+    }
+
+    /// A constant `box` / `cylinder` built at its final pose `m` (vertical, [`super::fold`]):
+    /// its footprint drawn where it ends up and extruded up from its final bottom.
+    fn placed_primitive(&mut self, ci: usize, cv: &str, shape: &Primitive, body: BodyId, m: &super::fold::Rigid) {
+        let name = js(&self.body_name(ci, body));
+        let (foot, circ, lo, hi) = match *shape {
+            Primitive::Box { x, y, z } => {
+                let (x, y, z) = (self.val(x), self.val(y), self.val(z));
+                let corners = [[0.0, 0.0], [x, 0.0], [x, y], [0.0, y]];
+                let bottom: Vec<Vec3> = corners.iter().map(|c| m.apply([c[0], c[1], 0.0])).collect();
+                let top = m.apply([0.0, 0.0, z]);
+                let uv: Vec<f64> = bottom.iter().flat_map(|p| [p[0], p[1]]).collect();
+                (nums(&uv), "null".to_string(), bottom[0][2].min(top[2]), bottom[0][2].max(top[2]))
+            }
+            Primitive::Cylinder { diameter, height } => {
+                let (d, h) = (self.val(diameter), self.val(height));
+                let (b, t) = (m.apply([0.0; 3]), m.apply([0.0, 0.0, h]));
+                ("null".to_string(), nums(&[b[0], b[1], d]), b[2].min(t[2]), b[2].max(t[2]))
+            }
+            _ => return,
+        };
+        self.line(&format!(
+            "b{ci}_{} = prismAt({cv}, {name}, {foot}, {circ}, {}, {});",
+            body.0,
+            number(lo),
+            number(hi - lo)
+        ));
     }
 
     fn exact_body(&mut self, ci: usize, cv: &str, site: &str, body: BodyId,
@@ -1076,29 +1270,38 @@ impl<'m> Writer<'m> {
             name = format!("{stem}_{k}");
             k += 1;
         }
-        let built = match self.data_mode {
-            None => super::brep::frozen_body_ts(desc, &name).map(|ts| (ts, None)),
-            Some(max) => super::brep::frozen_body_reader(desc, &name, max)
-                .map(|(ts, slices)| (ts, Some(slices))),
-        };
-        match built {
-            Ok((ts, slices)) => {
-                self.frozen_names.push(name.clone());
-                self.frozen_fns.push(ts);
-                if let Some(slices) = slices {
-                    self.frozen_data.push((name.clone(), slices));
-                }
-                self.line(&format!(
-                    "b{ci}_{} = [datumFrozen_{name}({cv})];",
-                    body.0
-                ));
-                Some(name)
-            }
+        let packed = match super::brep::packed_data(desc, &name) {
+            Ok(p) => p,
             Err(e) => {
                 self.unsupported(site, construct, &e.to_string());
-                None
+                return None;
+            }
+        };
+        // Equal data is carried once (`D_<key>()`): a part's identical threaded holes share it.
+        let key = super::brep::data_key(&packed);
+        if !self.data_keys.contains(&key) {
+            self.data_keys.push(key.clone());
+            match (&self.library, self.data_mode) {
+                (Some(lib), _) => self.frozen_fns.push(super::brep::data_fn_library(&key, lib)),
+                (None, None) => self.frozen_fns.push(super::brep::data_fn_inline(&key, &packed)),
+                (None, Some(max)) => {
+                    let (f, slices) = super::brep::data_fn_reader(&key, &packed, max);
+                    self.frozen_fns.push(f);
+                    self.frozen_data.push((key.clone(), slices));
+                }
             }
         }
+        self.frozen_names.push(name.clone());
+        self.frozen_fns.push(super::brep::body_fn(desc, &name, &key));
+        match self.frozen_at.take() {
+            Some(m) => self.line(&format!(
+                "b{ci}_{} = [datumFrozen_{name}({cv}, {})];",
+                body.0,
+                rigid_ts(&m)
+            )),
+            None => self.line(&format!("b{ci}_{} = [datumFrozen_{name}({cv})];", body.0)),
+        }
+        Some(name)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1115,7 +1318,7 @@ impl<'m> Writer<'m> {
         let fv = format!("f{ci}_{fi}");
         let sv = format!("s{ci}_{fi}");
         let bn = js(&self.body_name(ci, body));
-        let new = "adsk.fusion.FeatureOperations.NewBodyFeatureOperation";
+        let new = "0";
         let sk = js(&format!("{name} sketch"));
         let half = |s: &str| format!("({s}) / 2");
         match *shape {
@@ -1243,7 +1446,7 @@ impl<'m> Writer<'m> {
             None => "180 deg".to_string(),
         };
         let l = format!(
-            "const {fv} = hole({cv}, {sv}, {}, {}, {}, {}, {kind}, {}, {}, {}, {}, {}, b{ci}_{}[0]);",
+            "const {fv} = hole({cv}, {sv}, {}, {}, {}, {}, {kind}, {}, {}, {}, {}, {}, b{ci}_{});",
             number(self.val(h.at.u)),
             number(self.val(h.at.v)),
             js(&ue),
@@ -1301,8 +1504,18 @@ impl<'m> Writer<'m> {
                 .collect();
             self.line(&format!("let {};", decl.join(", ")));
         }
+        self.plan = {
+            let motion = |m: &Motion| self.rigid(m);
+            let constant = |p: &Primitive| !self.varies(&primitive_exprs(p));
+            super::fold::plan(comp, &motion, &constant)
+        };
         for (fi, f) in comp.features.iter().enumerate() {
             self.feature(ci, cv, fi, f);
+        }
+        self.plan = super::fold::Plan::default();
+        if !comp.bodies.is_empty() {
+            self.line("// datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)");
+            self.line(&format!("upright({cv});"));
         }
         for (j, occ) in comp.occurrences.iter().enumerate() {
             self.occurrence(cv, (Some(ci), j), occ);
@@ -1361,6 +1574,8 @@ impl<'m> Writer<'m> {
         let Some((x, y, z, t)) = self.pose(&site, &occ.placement) else {
             return;
         };
+        // In Fusion's frame (`up`): U · [x y z | t] · Uᵀ.
+        let (x, y, z, t) = (up(x), up(z), up(y).map(|v| -v), up(t));
         let m = format!("M({}, {}, {}, {})", nums(&x), nums(&y), nums(&z), nums(&t));
         let Some(&id) = self.occ_ids.get(&key) else {
             self.unsupported(&site, Construct::Occurrence, "no script id (internal)");
@@ -1454,6 +1669,15 @@ impl Writer<'_> {
         Some(expr)
     }
 
+    /// The coordinates of the point `origin` (mm expressions) along each of the unit `axes`
+    /// (numbers): expression templates, `0 mm` where every term is structurally zero.
+    fn axis_offsets(&mut self, site: &str, origin: V3, axes: [Vec3; 3]) -> [String; 3] {
+        let model = self.model;
+        axis_offsets_with(model, origin, axes, &mut |k, id| {
+            self.ex(&format!("{site}.offset[{k}]"), id)
+        })
+    }
+
     /// The joint origin of `frame` in component `ci` (declared once per distinct frame): at
     /// the component origin, turned onto the frame's axes (fixed at export) and moved by the
     /// origin's coordinates IN those axes (expressions — FUSION.md §6.1).
@@ -1501,6 +1725,9 @@ impl Writer<'_> {
             ));
         }
         let y = cross(z, x);
+        // The axes the joint origin turns onto, in Fusion's frame (`up`; the offsets along
+        // them — dot products — are the same in either frame).
+        let (zf, xf) = (up(z), up(x));
         // Fusion's frame: z along an axis entity (flipped when negative), x along another,
         // then turned by `angle` about z (FUSION.md §6.1, `15-joint-origins.ts`).
         let axis_of = |v: Vec3| -> Option<(usize, f64)> {
@@ -1511,41 +1738,18 @@ impl Writer<'_> {
             "yConstructionAxis",
             "zConstructionAxis",
         ];
-        let (z_ent, flip) = match axis_of(z) {
+        let (z_ent, flip) = match axis_of(zf) {
             Some((2, s)) => (String::new(), s < 0.0),
             Some((i, s)) => (format!("{cv}.{}", base[i]), s < 0.0),
-            None => (format!("AXL({cv}, {})", nums(&z)), false),
+            None => (format!("AXL({cv}, {})", nums(&zf)), false),
         };
-        let (x_ent, turn) = match axis_of(x) {
+        let (x_ent, turn) = match axis_of(xf) {
             Some((0, s)) if z_ent.is_empty() => (String::new(), s < 0.0),
             Some((i, s)) => (format!("{cv}.{}", base[i]), s < 0.0),
-            None => (format!("AXL({cv}, {})", nums(&x)), false),
+            None => (format!("AXL({cv}, {})", nums(&xf)), false),
         };
         // The offsets: the origin's coordinates along the frame's own x, y, z.
-        let mut off = Vec::with_capacity(3);
-        for (k, axis) in [x, y, z].into_iter().enumerate() {
-            let mut terms: Vec<String> = Vec::new();
-            for (i, &c) in axis.iter().enumerate() {
-                let c = if c.abs() < 1e-15 { 0.0 } else { c };
-                if c == 0.0 || (self.is_const(frame.origin[i]) && self.val(frame.origin[i]) == 0.0)
-                {
-                    continue;
-                }
-                let e = self.ex(&format!("{site}.offset[{k}]"), frame.origin[i]);
-                terms.push(if c == 1.0 {
-                    format!("({e})")
-                } else if c == -1.0 {
-                    format!("-({e})")
-                } else {
-                    format!("{} * ({e})", super::expr::number(c))
-                });
-            }
-            off.push(if terms.is_empty() {
-                "0 mm".to_string()
-            } else {
-                terms.join(" + ")
-            });
-        }
+        let off = self.axis_offsets(site, frame.origin, [x, y, z]);
         let v = format!("jo{}", origins.len());
         self.line(&format!(
             "const {v} = JO({cv}, {}, {}, {}, {}, {}, {}, {});",
@@ -1601,7 +1805,8 @@ impl Writer<'_> {
                 ),
             }
         }
-        for (k, j) in model.joints.iter().enumerate() {
+        // The placing joints, then the loop joints (Fusion closes the loops, JOINTS.md §6).
+        for (k, j) in model.joints.iter().chain(&model.loop_joints).enumerate() {
             let site = format!("joint[{k}] {}", j.name);
             let (Some(ob), Some(op)) = (model.occurrence(&j.base), model.occurrence(&j.placed))
             else {
@@ -1713,8 +1918,8 @@ impl Writer<'_> {
             self.unsupported("joints", Construct::Joint, "the poses do not evaluate");
             return;
         }
-        self.line("// ---- every occurrence where the model puts it (rows of [R | t], mm)");
-        self.line("function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > 1e-5 * Math.max(1, Math.abs(e[i]))) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }");
+        self.line("// ---- every occurrence where the model puts it (rows of [R | t], mm): positions to 1e-4 mm, rotation entries to 1e-6 (0.1 µm at 100 mm)");
+        self.line("function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > ((i % 4 === 3) ? 1e-4 : 1e-6)) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }");
         let vars = self.occurrence_vars();
         let mut proxies: BTreeMap<Vec<usize>, String> = BTreeMap::new();
         // (the empty path marks this table: its proxies are `r…`, not the joints' `q…`)
@@ -1723,12 +1928,43 @@ impl Writer<'_> {
             let Some(q) = self.proxy(&p.path.0, &vars, &mut proxies) else {
                 continue;
             };
-            let t = &p.pose;
+            let (rot, trans) = (up_rot(p.pose.rot), up(p.pose.trans));
             let e: Vec<f64> = (0..3)
-                .flat_map(|r| [t.rot[r][0], t.rot[r][1], t.rot[r][2], t.trans[r]])
+                .flat_map(|r| [rot[r][0], rot[r][1], rot[r][2], trans[r]])
                 .map(|v| if v.abs() < 1e-12 { 0.0 } else { v })
                 .collect();
             self.line(&format!("POSE({q}, {}, {});", nums(&e), js(&p.name)));
+        }
+    }
+}
+
+impl Writer<'_> {
+    /// After the recompute: every built component against datum's own build of it
+    /// ([`PartExpect`], in Fusion's frame) — `checkPart` throws naming the part, the values
+    /// and its bodies when they differ (FUSION.md §12). `CHECKS` holds what each measured.
+    fn part_checks(&mut self) {
+        let model = self.model;
+        self.line("// ---- every part against datum's own build of it (FUSION.md §12)");
+        self.line("const CHECKS: any[] = [];");
+        for (ci, comp) in model.components.iter().enumerate() {
+            let Some(cv) = self.comp_var.get(&ci).cloned() else {
+                continue;
+            };
+            match &comp.expect {
+                Some(e) => {
+                    let row = expect_row(e);
+                    self.line(&format!(
+                        "CHECKS.push(checkPart({}, {cv}, {row}));",
+                        js(&comp.name)
+                    ));
+                }
+                None if !comp.features.is_empty() => self.note(format!(
+                    "component {}: NOT checked against datum's geometry (the export has no \
+                     measurement of it)",
+                    comp.name
+                )),
+                None => {}
+            }
         }
     }
 }
@@ -1744,6 +1980,61 @@ type OccIds = BTreeMap<OccKey, usize>;
 /// (the root's, or — `flatten` — the component built in the root's own list), a component's
 /// own occurrences right after it is first built (its first occurrence). The writer names
 /// each `o<id>` and tags it with the id; the report's member table finds it by the tag.
+/// The joint-origin offsets along the frame's `axes` of a frame origin `origin` (expression
+/// templates; `ex` prints one coordinate, `k` the axis): `Writer::axis_offsets`.
+fn axis_offsets_with(
+    model: &ParamModel,
+    origin: V3,
+    axes: [Vec3; 3],
+    ex: &mut dyn FnMut(usize, ExprId) -> String,
+) -> [String; 3] {
+    let is_const =
+        |id: ExprId| matches!(model.arena.get(id).map(|n| &n.node), Some(Node::Const(_)));
+    let val = |id: ExprId| model.default_value(id).map(|q| q.value).unwrap_or(0.0);
+    let mut off: [String; 3] = Default::default();
+    for (k, axis) in axes.into_iter().enumerate() {
+        let mut terms: Vec<String> = Vec::new();
+        for (i, &c) in axis.iter().enumerate() {
+            let c = if c.abs() < 1e-15 { 0.0 } else { c };
+            if c == 0.0 || (is_const(origin[i]) && val(origin[i]) == 0.0) {
+                continue;
+            }
+            let e = ex(k, origin[i]);
+            terms.push(if c == 1.0 {
+                format!("({e})")
+            } else if c == -1.0 {
+                format!("-({e})")
+            } else {
+                format!("{} * ({e})", super::expr::number(c))
+            });
+        }
+        off[k] = if terms.is_empty() {
+            "0 mm".to_string()
+        } else {
+            terms.join(" + ")
+        };
+    }
+    off
+}
+
+/// The `jointOrigins` rows of component `ci` exactly as its part script writes them (the
+/// offsets as expressions): what the in-place EDIT re-points the joint origins with
+/// (`sync::part_edit_script`). `None` when an offset cannot be printed.
+pub(crate) fn joint_origin_rows(model: &ParamModel, ci: usize) -> Option<Vec<String>> {
+    let printer = Printer::new(model);
+    let sites = super::documents::joint_sites(model);
+    let mut ok = true;
+    let rows = super::documents::site_rows(&sites, ci, |s, axes| {
+        axis_offsets_with(model, s.origin, axes, &mut |_, id| {
+            printer.print(id, model.params.len()).unwrap_or_else(|_| {
+                ok = false;
+                "0".to_string()
+            })
+        })
+    });
+    ok.then_some(rows)
+}
+
 fn occurrence_ids(model: &ParamModel, flatten: Option<usize>) -> OccIds {
     let mut ids = OccIds::new();
     let mut built = vec![false; model.components.len()];
@@ -2077,10 +2368,17 @@ const HEADER: &str =
 // item's health and reports (adsk.result) the parameters and every body's measures.
 ";
 
-fn header(model: &ParamModel, notes: &[String]) -> String {
+fn header(model: &ParamModel, notes: &[String], assembly: bool) -> String {
     let mut h = String::from(HEADER);
     let _ = writeln!(h, "// Model: {}", comment(&model.name));
-    if !model.connectors.is_empty() {
+    if !assembly && !model.connectors.is_empty() {
+        let _ = writeln!(
+            h,
+            "// {} connector(s): the assembly script lists them",
+            model.connectors.len()
+        );
+    }
+    if assembly && !model.connectors.is_empty() {
         h.push_str(
             "// Connectors (the one that places a part is its joint; the others close loops):\n",
         );
@@ -2132,8 +2430,94 @@ fn header(model: &ParamModel, notes: &[String]) -> String {
     h
 }
 
+/// The expressions of a primitive's sizes.
+fn primitive_exprs(p: &Primitive) -> Vec<ExprId> {
+    match *p {
+        Primitive::Box { x, y, z } => vec![x, y, z],
+        Primitive::Cylinder { diameter, height } => vec![diameter, height],
+        Primitive::Cone { base_diameter, top_diameter, height } => vec![base_diameter, top_diameter, height],
+        Primitive::Sphere { diameter } => vec![diameter],
+    }
+}
+
+/// A rigid motion as the 12 numbers `[r | t]` row-major (t in mm) the prelude's `moveM` and
+/// the frozen bodies take.
+fn rigid_ts(m: &super::fold::Rigid) -> String {
+    let mut v = Vec::with_capacity(12);
+    for i in 0..3 {
+        v.extend_from_slice(&m.r[i]);
+        v.push(m.t[i]);
+    }
+    nums(&v)
+}
+
+/// For every helix path sketch `(component, feature)` a sweep runs along: the radial
+/// offset (mm, at the export values) of the outermost point of the swept profile — where
+/// the guide rail runs that turns the profile with the screw motion.
+fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
+    let val = |id: ExprId| model.arena.value(id).map_or(0.0, |q| q.value);
+    let mut out = BTreeMap::new();
+    for (ci, comp) in model.components.iter().enumerate() {
+        for f in &comp.features {
+            let FeatureKind::Sweep { profile, path, .. } = &f.kind else {
+                continue;
+            };
+            let sketch = |id: FeatureId| match comp.features.get(id.0).map(|f| &f.kind) {
+                Some(FeatureKind::Sketch(s)) => Some(s),
+                _ => None,
+            };
+            if !matches!(sketch(*path).and_then(|s| s.curves.first()), Some(Curve::Helix { .. })) {
+                continue;
+            }
+            // The profile's points that bound it (vertices, arc points, a circle's extremes).
+            let mut pts: Vec<(f64, f64)> = Vec::new();
+            for c in sketch(*profile).map(|s| s.curves.as_slice()).unwrap_or(&[]) {
+                let p = |q: &P2| (val(q.u), val(q.v));
+                match c {
+                    Curve::Polygon { vertices } => pts.extend(vertices.iter().map(p)),
+                    Curve::Outline { start, segments } | Curve::Chain { start, segments } => {
+                        pts.push(p(start));
+                        for g in segments {
+                            match g {
+                                Segment::Line { to } => pts.push(p(to)),
+                                Segment::Arc { mid, to, .. } => pts.extend([p(mid), p(to)]),
+                            }
+                        }
+                    }
+                    Curve::Rect { corner, width, height } => {
+                        let (u, v) = p(corner);
+                        pts.extend([(u, v), (u + val(*width), v + val(*height))]);
+                    }
+                    Curve::Circle { center, diameter } => {
+                        let ((u, v), r) = (p(center), val(*diameter) / 2.0);
+                        pts.extend([(u - r, v - r), (u + r, v + r)]);
+                    }
+                    Curve::Ellipse { center, width, height } => {
+                        let ((u, v), a, b) = (p(center), val(*width) / 2.0, val(*height) / 2.0);
+                        pts.extend([(u - a, v - b), (u + a, v + b)]);
+                    }
+                    Curve::Spline { .. } | Curve::Helix { .. } => {}
+                }
+            }
+            // The rail runs through the centre of the profile's box: through a vertex
+            // Fusion's sweep fails (ASM_SWEEP_INTERNAL_ERROR, measured 2026-12-02); inside
+            // or outside the section it turns the profile the same.
+            let pts: Vec<(f64, f64)> = pts.into_iter().filter(|q| q.0.is_finite() && q.1.is_finite()).collect();
+            if !pts.is_empty() {
+                let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+                for q in pts {
+                    lo = (lo.0.min(q.0), lo.1.min(q.1));
+                    hi = (hi.0.max(q.0), hi.1.max(q.1));
+                }
+                out.insert((ci, path.0), ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0));
+            }
+        }
+    }
+    out
+}
+
 fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, EmitError> {
-    build_script_mode(model, options, None).map(|(s, _)| s)
+    build_script_mode(model, options, None, None).map(|(s, _)| s)
 }
 
 /// Every frozen body's name and data slices (split mode).
@@ -2146,6 +2530,7 @@ fn build_script_mode(
     model: &ParamModel,
     options: &EmitOptions,
     data_mode: Option<usize>,
+    library: Option<&str>,
 ) -> Result<(String, FrozenData), EmitError> {
     model.validate().map_err(EmitError::Invalid)?;
     let flatten = root_component(model, &options.scope)?;
@@ -2159,11 +2544,16 @@ fn build_script_mode(
         comp_var: BTreeMap::new(),
         planes: BTreeMap::new(),
         path_start: BTreeMap::new(),
+        helix_rails: helix_rails(model),
         occ_ids: occurrence_ids(model, flatten),
         frozen_names: Vec::new(),
         frozen_fns: Vec::new(),
         data_mode,
         frozen_data: Vec::new(),
+        data_keys: Vec::new(),
+        library: library.map(str::to_string),
+        plan: super::fold::Plan::default(),
+        frozen_at: None,
     };
     w.line("const t0 = Date.now();");
     w.line("const app = adsk.core.Application.get();");
@@ -2184,7 +2574,11 @@ fn build_script_mode(
         "DESIGN.attributes.add('datum', 'export', {identity});"
     ));
     w.line("const root = DESIGN.rootComponent;");
-    w.params(&fusion);
+    if let Some(id) = &options.parameters {
+        // The free parameters follow the shared PARAMETERS document (FUSION.md §13.6).
+        w.line(&format!("deriveParams({});", js(id)));
+    }
+    w.params(&fusion, options.parameters.is_some());
     let (guard_rows, unchecked) = guard_table(model, flatten);
     let guards = guards_ts(&guard_rows);
     if let Some(g) = &guards {
@@ -2194,12 +2588,28 @@ fn build_script_mode(
     for (u, _) in &unchecked {
         w.note(format!("condition {u} is NOT checked in Fusion"));
     }
+    // A part built alone lists only its own fixed numbers (the others are the assembly's).
+    let own = match &options.scope {
+        Scope::Component(c) => model.components.get(c.0).map(|c| format!("{}/", c.name)),
+        _ => None,
+    };
+    let mut elsewhere = 0usize;
     for f in &model.fixed {
+        if own.as_ref().is_some_and(|o| !f.site.starts_with(o.as_str())) {
+            elsewhere += 1;
+            continue;
+        }
         w.note(format!(
             "{}: held at its value at export although it depends on {} ({})",
             f.site,
             f.depends_on.join(", "),
             f.note
+        ));
+    }
+    if elsewhere > 0 {
+        w.note(format!(
+            "{elsewhere} number(s) of other parts / of the assembly are held at their values at \
+             export (the assembly script lists them)"
         ));
     }
     match flatten {
@@ -2229,9 +2639,22 @@ fn build_script_mode(
     if flatten.is_none() && options.scope == Scope::Assembly {
         w.pose_checks();
     }
+    w.part_checks();
+    if let Some(ci) = flatten {
+        // The part's joint origins on its own geometry, where the assembly's joints attach
+        // (docs/targets/JOINTS.md §5): after the check, on the finished (upright) bodies.
+        let sites = super::documents::joint_sites(model);
+        let rows = super::documents::site_rows(&sites, ci, |s, axes| {
+            w.axis_offsets(&format!("joint origin {}", s.name), s.origin, axes)
+        });
+        if !rows.is_empty() {
+            w.line("// ---- the joint origins of the assembly's joints, on this part's geometry (JOINTS.md §5)");
+            w.line(&format!("jointOrigins(root, [{}]);", rows.join(", ")));
+        }
+    }
     if options.report {
         w.line(&format!(
-            "report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() }});",
+            "report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS, joint_origins: JO_REPORT }});",
             js(&model.name)
         ));
     }
@@ -2243,7 +2666,14 @@ fn build_script_mode(
         members_ts(&members(model, flatten)),
         w.out
     );
-    let mut s = header(model, &w.notes);
+    // A part built alone records where each group of its build starts (a rebuild in place
+    // resumes after the groups that did not change, FUSION.md §14.3).
+    let body = if flatten.is_some() && matches!(options.scope, Scope::Component(_)) {
+        super::stages::with_marks(&body)
+    } else {
+        body
+    };
+    let mut s = header(model, &w.notes, options.scope == Scope::Assembly);
     if data_mode.is_some() {
         s.push_str(
             "// SPLIT for the size of one call: this script builds in the ACTIVE document. Run \
@@ -2258,6 +2688,10 @@ fn build_script_mode(
         // The frozen-body interpreter once, then one function per frozen body.
         s.push_str(super::brep::RUNTIME);
         s.push('\n');
+        if w.library.is_some() {
+            s.push_str(super::brep::LIB_RUNTIME);
+            s.push('\n');
+        }
         for f in &w.frozen_fns {
             s.push_str(f);
             s.push('\n');
@@ -2277,30 +2711,91 @@ pub const MAX_CALL_BYTES: usize = 30_000;
 /// ([`data_script_name`]; run first, in order — the main script's header lists them by
 /// name: the first opens the document, each stores data in its attributes,
 /// [`super::brep::frozen_data_scripts`]) and `<stem>.ts` reads it back and builds in that
-/// active document. A script that is too large without any frozen body stays one file
-/// (the caller checks every file — the split main script too — against the limit).
+/// active document. A build still too large is split into STAGE scripts
+/// `<stem>.stage-01.ts`, … ([`stage_script_name`], [`super::stages::split_stages`]: whole
+/// sections per call, run after the data scripts, before `<stem>.ts`, which lists them all);
+/// one that does not split so stays one file (the caller checks every file against the
+/// limit).
 /// Deterministic, like [`FusionTarget`]'s emit (which is this without a limit).
 pub fn emit_calls(
     model: &ParamModel,
     options: &EmitOptions,
     max_bytes: usize,
 ) -> Result<Vec<OutputFile>, EmitError> {
-    let single = build_script(model, options)?;
+    emit_calls_with(model, options, max_bytes, None, true)
+}
+
+/// [`emit_calls`]; with `library` (a documents export, [`super::documents`]) every frozen
+/// body reads its data from the open library document of that identity instead of carrying
+/// it (`brep::library_scripts` writes the library). `minify`: every file without comments
+/// and spare whitespace ([`super::minify`], sizes taken minified); else the readable text.
+/// The readable build script of part scope `options` (`Scope::Component`) with its group
+/// marks (`stages::with_marks`), as one script — what `datum fusion-push` resumes a rebuild in
+/// place from (`stages::resume_stages`, FUSION.md §14.3). With `library` (a documents export)
+/// its frozen bodies read the library document, as the part's own scripts do.
+pub fn resume_script(
+    model: &ParamModel,
+    options: &EmitOptions,
+    library: Option<&str>,
+) -> Result<String, EmitError> {
+    Ok(build_script_mode(model, options, None, library)?.0)
+}
+
+pub fn emit_calls_with(
+    model: &ParamModel,
+    options: &EmitOptions,
+    max_bytes: usize,
+    library: Option<&str>,
+    minify: bool,
+) -> Result<Vec<OutputFile>, EmitError> {
+    let files = split_calls(model, options, max_bytes, library, &|s: &str| {
+        if minify {
+            super::minify::minify(s).len()
+        } else {
+            s.len()
+        }
+    })?;
+    Ok(if minify {
+        files
+            .into_iter()
+            .map(|f| OutputFile {
+                contents: super::minify::minify(&f.contents),
+                ..f
+            })
+            .collect()
+    } else {
+        files
+    })
+}
+
+fn split_calls(
+    model: &ParamModel,
+    options: &EmitOptions,
+    max_bytes: usize,
+    library: Option<&str>,
+    measure: &dyn Fn(&str) -> usize,
+) -> Result<Vec<OutputFile>, EmitError> {
+    let single = build_script_mode(model, options, None, library)?.0;
     let one = |contents: String| OutputFile {
         path: format!("{}.ts", options.stem),
         contents,
     };
-    if single.len() <= max_bytes {
+    if measure(&single) <= max_bytes {
         return Ok(vec![one(single)]);
     }
     // Each data script's own lines (comments, `run()`) take well under 1 KB.
     let budget = max_bytes.saturating_sub(1024).max(1024);
-    let (main, data) = build_script_mode(model, options, Some(budget))?;
-    if data.is_empty() {
-        return Ok(vec![one(single)]);
-    }
+    let (main, data) = if library.is_some() {
+        (single.clone(), Vec::new())
+    } else {
+        build_script_mode(model, options, Some(budget), None)?
+    };
     let identity = export_identity(model, &options.stem, &options.scope);
-    let scripts = super::brep::frozen_data_scripts(&data, budget, &identity);
+    let (main, scripts) = if data.is_empty() {
+        (single, Vec::new())
+    } else {
+        (main, super::brep::frozen_data_scripts(&data, budget, &identity))
+    };
     // A FIXED zero-pad width (`data-01` …), so the run order is the names' order and a
     // re-export never writes the same script under another name.
     let mut out: Vec<OutputFile> = scripts
@@ -2311,18 +2806,68 @@ pub fn emit_calls(
             contents,
         })
         .collect();
-    let list: String = out
-        .iter()
-        .enumerate()
-        .map(|(k, f)| format!("//   {}. {}\n", k + 1, comment(&f.path)))
-        .collect();
     let count = out.len().to_string();
+    // Still too large: the build itself in STAGES (whole sections per call), when it splits.
+    // (Room for the run-order lines and the `// datum export` mark a caller puts first.)
+    let staged = if measure(&main) > max_bytes {
+        super::stages::split_stages_measured(&main, max_bytes.saturating_sub(512), DATA_SCRIPTS_MARK, measure)
+    } else {
+        None
+    };
+    let is_staged = staged.is_some();
+    let main = match staged {
+        Some(mut stages) => {
+            let last = stages.pop().unwrap_or_default();
+            for (k, contents) in stages.into_iter().enumerate() {
+                out.push(OutputFile {
+                    path: stage_script_name(&options.stem, k + 1),
+                    contents,
+                });
+            }
+            last
+        }
+        None if out.is_empty() => return Ok(vec![one(main)]),
+        None => main,
+    };
+    let list: String = if is_staged {
+        // Compact (the list must fit the main script's own call): one numbered RANGE per
+        // kind, `//   a–b. <first> … <last>` — the files in between are the same name with
+        // each number (zero-padded to two digits).
+        let n_data = out.len() - out.iter().filter(|f| f.path.contains(".stage-")).count();
+        let mut l = String::new();
+        for (a, b) in [(0, n_data), (n_data, out.len())] {
+            if a < b {
+                l.push_str(&format!(
+                    "//   {}–{}. {} … {}\n",
+                    a + 1,
+                    b,
+                    comment(&out[a].path),
+                    comment(&out[b - 1].path)
+                ));
+            }
+        }
+        l
+    } else {
+        out.iter()
+            .enumerate()
+            .map(|(k, f)| format!("//   {}. {}\n", k + 1, comment(&f.path)))
+            .collect()
+    };
+    for f in &mut out {
+        f.contents = f.contents.replacen(DATA_COUNT_MARK, &count, 1);
+    }
     out.push(one(main.replacen(DATA_SCRIPTS_MARK, &list, 1).replacen(
         DATA_COUNT_MARK,
         &count,
         1,
     )));
     Ok(out)
+}
+
+/// The name of the `k`-th (from 1) STAGE script of a staged build ([`super::stages`]):
+/// `<stem>.stage-NN.ts`, run after the data scripts and before `<stem>.ts`.
+pub fn stage_script_name(stem: &str, k: usize) -> String {
+    format!("{stem}.stage-{k:02}.ts")
 }
 
 /// The name of the `k`-th (from 1) data script of a split export with file stem `stem`:
@@ -2336,12 +2881,15 @@ pub fn data_script_name(stem: &str, k: usize) -> String {
 pub struct FusionCallsTarget {
     /// The most bytes one script may carry (about; [`MAX_CALL_BYTES`] for the Fusion MCP).
     pub max_call_bytes: usize,
+    /// Minify every script ([`super::minify`]); `false` writes the readable text.
+    pub minify: bool,
 }
 
 impl Default for FusionCallsTarget {
     fn default() -> Self {
         FusionCallsTarget {
             max_call_bytes: MAX_CALL_BYTES,
+            minify: true,
         }
     }
 }
@@ -2360,7 +2908,7 @@ impl ParamTarget for FusionCallsTarget {
         model: &ParamModel,
         options: &EmitOptions,
     ) -> Result<Vec<OutputFile>, EmitError> {
-        emit_calls(model, options, self.max_call_bytes)
+        emit_calls_with(model, options, self.max_call_bytes, None, self.minify)
     }
 }
 
@@ -2437,8 +2985,8 @@ pub fn set_parameters_script(
     s.push_str("  const ups = DESIGN.userParameters;\n");
     s.push_str("  for (let i = 0; i < ups.count; i++) {\n");
     s.push_str("    const p = ups.item(i);\n");
-    s.push_str("    const m = /^datum: ([^;]+)/.exec(p.comment);\n");
-    s.push_str("    if (m) NAMES[m[1]] = p.name;\n");
+    s.push_str("    const n = datumName(p);\n");
+    s.push_str("    if (n) NAMES[n] = p.name;\n");
     s.push_str("  }\n");
     let _ = writeln!(
         s,
@@ -2496,5 +3044,44 @@ mod tests {
         assert!(!s.contains(['\n', '\r', '\u{2028}', '\u{2029}']));
         let c = comment(raw);
         assert!(!c.contains(['\n', '\r', '\u{2028}', '\u{2029}']), "{c:?}");
+    }
+
+    #[test]
+    fn datum_up_is_fusion_up() {
+        // +Z → +Y, +Y → −Z, +X stays.
+        assert_eq!(up([0.0, 0.0, 1.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(up([0.0, 1.0, 0.0]), [0.0, 0.0, -1.0]);
+        assert_eq!(up([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+        // A quarter turn about datum Z is a quarter turn about Fusion Y (same sense).
+        let rz = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let ry = up_rot(rz);
+        let p = [2.0, 3.0, 5.0];
+        let turned = |r: [[f64; 3]; 3], v: [f64; 3]| {
+            [0, 1, 2].map(|i| r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2])
+        };
+        let a = up(turned(rz, p));
+        let b = turned(ry, up(p));
+        for i in 0..3 {
+            assert!((a[i] - b[i]).abs() < 1e-12, "{a:?} {b:?}");
+        }
+        assert!((ry[1][1] - 1.0).abs() < 1e-12, "{ry:?}");
+    }
+
+    #[test]
+    fn the_check_row_is_datums_build_in_fusions_frame() {
+        let e = PartExpect {
+            solids: 2,
+            volume: 6000.0,
+            area: 2200.0,
+            min: [0.0, -5.0, 1.0],
+            max: [10.0, 20.0, 30.0],
+            turning: 100.0,
+        };
+        // The box x stays, z becomes y, y becomes −z (min and max swap there); then the
+        // bounds: 1e-4 mm × 2200 mm² (+ floor) and 1e-4 mm × 100 mm (+ floor).
+        assert_eq!(
+            expect_row(&e),
+            "[2, 6000, 2200, 0, 1, -20, 10, 30, 5, 0.2201, 0.01001]"
+        );
     }
 }

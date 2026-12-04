@@ -45,7 +45,7 @@ use crate::tools::Toolchain;
 
 /// Bump when the stored format changes (the source hash below already
 /// covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 3;
+pub const CACHE_FORMAT_VERSION: u32 = 5;
 
 /// Default size cap of a cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -88,8 +88,123 @@ struct KeyMaterial<'a> {
     element_cap: u64,
     convergence: &'a crate::analysis::ConvergencePolicy,
     exclusion: &'a crate::solve::FixtureExclusion,
+    reentrant_turn: u64,
     gmsh_version: &'a str,
     ccx_version: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct AssemblyKeyMaterial<'a> {
+    format: u32,
+    kind: &'static str,
+    crate_version: &'static str,
+    source_hash: &'static str,
+    bodies: Vec<(
+        &'a str,
+        [u8; 32],
+        &'a crate::material::Material,
+        &'a crate::material::PrintModel,
+    )>,
+    case_name: &'a str,
+    fixtures: Vec<(&'a str, crate::case::SelectorKey)>,
+    forces: Vec<(&'a str, crate::case::SelectorKey, [u64; 3])>,
+    interface: &'a crate::assembly::InterfaceModel,
+    bonded: &'a [(usize, usize)],
+    fasteners: &'a [crate::assembly::Fastener],
+    contact_distance: u64,
+    mesh_size: u64,
+    local_sizes: Vec<([u64; 3], [u64; 3], u64)>,
+    curvature: (u32, u64),
+    element_cap: u64,
+    convergence: &'a crate::analysis::ConvergencePolicy,
+    exclusion: &'a crate::solve::FixtureExclusion,
+    reentrant_turn: u64,
+    gmsh_version: &'a str,
+    ccx_version: &'a str,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AssemblyEntry {
+    format: u32,
+    key: Vec<u8>,
+    analysis: crate::assembly::AssemblyAnalysis,
+}
+
+/// The cache key of an assembly analysis request (see the module docs; every body's
+/// geometry, material and print model, the interface model, bonds, fasteners and the
+/// contact distance on top of the single-part key's case and settings).
+pub fn assembly_cache_key(
+    problem: &crate::assembly::AssemblyProblem<'_>,
+    settings: &Settings,
+    tools: &Toolchain,
+) -> CacheKey {
+    let km = AssemblyKeyMaterial {
+        format: CACHE_FORMAT_VERSION,
+        kind: "assembly",
+        crate_version: env!("CARGO_PKG_VERSION"),
+        source_hash: SOURCE_HASH,
+        bodies: problem
+            .bodies
+            .iter()
+            .map(|b| {
+                (
+                    b.name,
+                    Sha256::digest(b.geometry.content_bytes()).into(),
+                    b.material,
+                    b.print,
+                )
+            })
+            .collect(),
+        case_name: &problem.case.name,
+        fixtures: problem
+            .case
+            .fixtures
+            .iter()
+            .map(|f| (f.name.as_str(), f.selector.key_material()))
+            .collect(),
+        forces: problem
+            .case
+            .forces
+            .iter()
+            .map(|f| {
+                (
+                    f.name.as_str(),
+                    f.selector.key_material(),
+                    f.force.map(f64::to_bits),
+                )
+            })
+            .collect(),
+        interface: &problem.interface,
+        bonded: &problem.bonded,
+        fasteners: &problem.fasteners,
+        contact_distance: problem.contact_distance.to_bits(),
+        mesh_size: settings.mesh_size.to_bits(),
+        local_sizes: settings
+            .local_sizes
+            .iter()
+            .map(|l| {
+                (
+                    l.min.map(f64::to_bits),
+                    l.max.map(f64::to_bits),
+                    l.size.to_bits(),
+                )
+            })
+            .collect(),
+        curvature: (
+            settings.curvature.elements_per_turn,
+            settings.curvature.min_size_fraction.to_bits(),
+        ),
+        element_cap: settings.limits.element_cap,
+        convergence: &settings.convergence,
+        exclusion: &settings.exclusion,
+        reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
+        gmsh_version: &tools.gmsh.version,
+        ccx_version: &tools.ccx.version,
+    };
+    let material = postcard::to_stdvec(&km).unwrap_or_default();
+    let digest = Sha256::digest(&material);
+    let hex = digest.iter().map(|b| format!("{b:02x}")).collect();
+    CacheKey { hex, material }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -172,6 +287,7 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
         element_cap: settings.limits.element_cap,
         convergence: &settings.convergence,
         exclusion: &settings.exclusion,
+        reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
         gmsh_version: &tools.gmsh.version,
         ccx_version: &tools.ccx.version,
     };
@@ -255,15 +371,55 @@ impl ResultCache {
         analysis: &Analysis,
         keep_refined_fields: bool,
     ) -> Result<(), FemError> {
-        let err = |what: String, e: &dyn std::fmt::Display| FemError::Cache {
-            detail: format!("{what}: {e}"),
-        };
         let entry = Entry {
             format: CACHE_FORMAT_VERSION,
             key: key.material.clone(),
             analysis: compact(analysis, keep_refined_fields),
         };
-        let bytes = postcard::to_stdvec(&entry).map_err(|e| err("encode entry".into(), &e))?;
+        let bytes = postcard::to_stdvec(&entry).map_err(|e| FemError::Cache {
+            detail: format!("encode entry: {e}"),
+        })?;
+        self.store_bytes(key, &bytes)
+    }
+
+    /// Look an assembly analysis up (like [`ResultCache::load`]).
+    pub fn load_assembly(&self, key: &CacheKey) -> Option<crate::assembly::AssemblyAnalysis> {
+        let path = self.path(key);
+        let bytes = std::fs::read(&path).ok()?;
+        let entry: AssemblyEntry = postcard::from_bytes(&bytes).ok()?;
+        if entry.format != CACHE_FORMAT_VERSION || entry.key != key.material {
+            return None;
+        }
+        if let Ok(f) = std::fs::File::options().write(true).open(&path) {
+            let _ = f.set_modified(SystemTime::now());
+        }
+        let mut analysis = entry.analysis;
+        analysis.from_cache = true;
+        analysis.cache_warning = None;
+        Some(analysis)
+    }
+
+    /// Store an assembly analysis (already compacted by the caller).
+    pub fn store_assembly(
+        &self,
+        key: &CacheKey,
+        analysis: &crate::assembly::AssemblyAnalysis,
+    ) -> Result<(), FemError> {
+        let entry = AssemblyEntry {
+            format: CACHE_FORMAT_VERSION,
+            key: key.material.clone(),
+            analysis: analysis.clone(),
+        };
+        let bytes = postcard::to_stdvec(&entry).map_err(|e| FemError::Cache {
+            detail: format!("encode entry: {e}"),
+        })?;
+        self.store_bytes(key, &bytes)
+    }
+
+    fn store_bytes(&self, key: &CacheKey, bytes: &[u8]) -> Result<(), FemError> {
+        let err = |what: String, e: &dyn std::fmt::Display| FemError::Cache {
+            detail: format!("{what}: {e}"),
+        };
         if bytes.len() as u64 > self.max_bytes {
             return Err(FemError::Cache {
                 detail: format!(
@@ -286,7 +442,7 @@ impl ResultCache {
                     &e,
                 )
             })?;
-        tmp.write_all(&bytes)
+        tmp.write_all(bytes)
             .and_then(|()| tmp.flush())
             .map_err(|e| err(format!("write {}", tmp.path().display()), &e))?;
         let dst = self.path(key);
@@ -383,6 +539,7 @@ mod tests {
             element_cap: 1,
             convergence: &crate::analysis::ConvergencePolicy::default(),
             exclusion: &crate::solve::FixtureExclusion::MeshSize,
+            reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
             gmsh_version: "g",
             ccx_version: "c",
         };

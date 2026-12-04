@@ -40,6 +40,9 @@ function X(t: string, unit: string): string {
 }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
+// The datum name of user parameter `p`: its `datum` / `name` attribute (FUSION.md §3.4), else
+// the `datum: <name>` comment an export before descriptions wrote; `null` for none.
+function datumName(p: any): string | null { const a = p.attributes ? p.attributes.itemByName('datum', 'name') : null; if (a) return a.value; const m = /^datum: ([^;]+)/.exec(p.comment); return m ? m[1] : null; }
 // Fusion expression text `e` with every parameter `sub` names (Fusion name -> its expression)
 // replaced by that expression in parentheses, until none is left: the conditions are decided
 // on the values about to be set, a value that refers to another parameter seeing ITS new value.
@@ -78,10 +81,18 @@ function checkGuards(gs: any[][], sub: any, when: string) {
 function checkHealth() {
   for (let i = 0; i < DESIGN.timeline.count; i++) {
     const it = DESIGN.timeline.item(i);
+    if (it.isRolledBack) continue;
     if (it.healthState !== adsk.fusion.FeatureHealthStates.HealthyFeatureHealthState)
       throw new Error('timeline item ' + it.name + ' is not healthy: ' + it.errorOrWarningMessage);
   }
 }
+
+
+// The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then
+// every sketch-x pin before every sketch-y pin, then y before x. A solve that fails, or a vertex
+// that does not end at its target, deletes what was drawn and draws it again in the next order.
+const PIN_ORDERS = [[-1], [0, 1], [1, 0]];
+
 
 
 
@@ -133,6 +144,11 @@ function measureParts() {
   }
   return out;
 }
+// ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
+// What the part's joint origins sit on (the script's report: `joint_origins`).
+const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[], kept: 0, removed: [] as string[] };
+// Kept joint origins (FUSION.md §14.3).
+let JO_EXIST: any[] = [];
 function paramReport() {
   const r: any[] = [];
   for (const k of Object.keys(NAMES)) {
@@ -147,14 +163,14 @@ const MEMBERS: [string, number[]][] = [];
 function run() {
   const t0 = Date.now();
   DESIGN = adsk.core.Application.get().activeProduct as Design;
-  const ID = 'shell (assembly) 2e52364f9d5ef48f';
+  const ID = 'shell (assembly) a4c001c187b77fcf';
   const mark = DESIGN ? DESIGN.attributes.itemByName('datum', 'export') : null;
   if (!mark || mark.value !== ID) throw new Error('the active design is not the datum export ' + ID + ' (it is ' + (mark ? mark.value : 'no datum export') + '): open the document its build script made — nothing was changed');
   const ups = DESIGN.userParameters;
   for (let i = 0; i < ups.count; i++) {
     const p = ups.item(i);
-    const m = /^datum: ([^;]+)/.exec(p.comment);
-    if (m) NAMES[m[1]] = p.name;
+    const n = datumName(p);
+    if (n) NAMES[n] = p.name;
   }
   const SET: [string, string, string][] = [['h', '26 mm', 'mm'], ['w', '50 mm', 'mm'], ['wall', '3 mm', 'mm']];
   // Every parameter and value first: nothing is assigned unless all are valid.

@@ -1,0 +1,27 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/lap_dovetail__e0793_unknown_trailing_word.datum
+exit: 1
+stdout: 0 bytes
+stderr: 4190 bytes, sha256 9e37da18bfa9e15c98b3f2ed2ceb42c75351423c8bf8c86c9fcf00cf982c3339
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0793] Error: `lap_dovetail` takes 3 to 6 arguments: lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])
+   ╭─[ crates/datum-cli/tests/golden/negative/lap_dovetail__e0793_unknown_trailing_word.datum:4:13 ]
+   │
+ 4 │     let d = lap_dovetail(10mm, 6mm, 5mm, 14deg, 60N, 0.25mm, braced);
+   │             ────────────────────────────┬───────────────────────────  
+   │                                         ╰───────────────────────────── `lap_dovetail` takes 3 to 6 arguments: lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])
+───╯
+
+[E0100] Error: unknown name `braced`
+   ╭─[ crates/datum-cli/tests/golden/negative/lap_dovetail__e0793_unknown_trailing_word.datum:4:62 ]
+   │
+ 4 │     let d = lap_dovetail(10mm, 6mm, 5mm, 14deg, 60N, 0.25mm, braced);
+   │                                                              ───┬──  
+   │                                                                 ╰──── unknown name `braced`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/lap_dovetail__e0793_unknown_trailing_word.datum` rejected with 2 errors
+----- end -----

@@ -671,6 +671,9 @@ mod tests {
                     default: Some(Quantity::mm(60.0)),
                     derived: false,
                     formula: None,
+                    description: None,
+                    group: None,
+                    declared_at: None,
                 },
                 ArgRow {
                     name: "cav_w".into(),
@@ -678,6 +681,9 @@ mod tests {
                     default: Some(Quantity::mm(25.5)),
                     derived: true,
                     formula: Some("bp_width + side_clear".into()),
+                    description: None,
+                    group: None,
+                    declared_at: None,
                 },
                 ArgRow {
                     name: "req".into(),
@@ -685,8 +691,12 @@ mod tests {
                     default: None,
                     derived: false,
                     formula: None,
+                    description: None,
+                    group: None,
+                    declared_at: None,
                 },
             ],
+            structs: Vec::new(),
         }
     }
 

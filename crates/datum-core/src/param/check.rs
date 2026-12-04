@@ -25,9 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::slots::{ir_numbers, skeleton, Slot};
-use super::{
-    compile_parametric, coverage, Coverage, ExprEval, GuardKind, ParamKind, ParamRecord, Sym,
-};
+use super::{coverage, Coverage, ExprEval, GuardKind, ParamKind, ParamRecord, Sym};
 use crate::diag::Diagnostic;
 use crate::ir::Design;
 use crate::pipeline::CompileInput;
@@ -344,7 +342,18 @@ pub fn check_bindings(
     target: Option<&str>,
     pinned: &BTreeMap<String, Quantity>,
 ) -> DependencyReport {
-    let base = compile_parametric(input, target, pinned);
+    check_bindings_only(input, target, pinned, None)
+}
+
+/// [`check_bindings`] of a compile that exports only the parameters `only` names
+/// ([`super::compile_parametric_only`]).
+pub fn check_bindings_only(
+    input: CompileInput<'_>,
+    target: Option<&str>,
+    pinned: &BTreeMap<String, Quantity>,
+    only: Option<&BTreeSet<String>>,
+) -> DependencyReport {
+    let base = super::compile_parametric_only(input, target, pinned, only);
     let mut rep = DependencyReport::default();
     let (Some(design), Some(rec)) = (base.design.as_ref(), base.record()) else {
         rep.diagnostics = base.diagnostics;
@@ -405,7 +414,7 @@ pub fn check_bindings(
             // the base run (the emitted call's argument, its default).
             let mut pins = base.set.clone();
             pins.insert(decl.name.clone(), moved);
-            let rerun = compile_parametric(input, target, &pins);
+            let rerun = super::compile_parametric_only(input, target, &pins, only);
             let (Some(d2), Some(rec2)) = (rerun.design.as_ref(), rerun.record()) else {
                 observed.insert(StructuralReason::EvaluationFailed);
                 check.rejected_steps += 1;

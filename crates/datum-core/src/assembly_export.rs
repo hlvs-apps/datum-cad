@@ -230,6 +230,8 @@ pub fn plan_assembly_export(
     }
     let (_root, placements) = lower_with_placements(design, backend)?;
     let names = member_display_names(design, graph);
+    // A named part's product is its name, its instance the member's (LANGUAGE.md §7.5).
+    let step_names = crate::assembly::member_step_names(design, graph);
     let mut items: Vec<AssemblyStepItem> = Vec::new();
     for (i, part) in graph.parts.iter().enumerate() {
         let Some(handle) = placement_of(&placements, part.shape) else {
@@ -245,7 +247,7 @@ pub fn plan_assembly_export(
         };
         items.push(AssemblyStepItem {
             handle,
-            name: names[i].clone(),
+            name: step_names[i].clone(),
             rgb: MEMBER_PALETTE[i % MEMBER_PALETTE.len()],
         });
     }
@@ -864,7 +866,16 @@ pub fn write_named_assembly(
             };
             g = &mut g.groups[idx];
         }
-        g.leaves.push((segs[segs.len() - 1].to_string(), h));
+        // A named part (LANGUAGE.md §7.5): its product is its name, the instance the
+        // member's (`<name>\t<member>`, split by the writer).
+        let leaf = segs[segs.len() - 1];
+        g.leaves.push((
+            match design.part_name(part.shape) {
+                Some(n) => format!("{n}\t{leaf}"),
+                None => leaf.to_string(),
+            },
+            h,
+        ));
         let i = g.leaves.len() - 1;
         g.order.push((false, i));
     }

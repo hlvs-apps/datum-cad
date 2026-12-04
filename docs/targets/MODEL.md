@@ -21,7 +21,8 @@ it follows: [`FUSION.md`](FUSION.md).
   hash-consed expression graph): a constant, a parameter leaf, or an expression over the
   parameters (`+ − × ÷`, unary `−`, `sin cos tan asin acos sqrt min max`). The arena's
   recorded values are the **default point**.
-- `Parameter { name, dim, default, role, structural, range, comment }`:
+- `Parameter { name, dim, default, role, structural, range, comment, description, group,
+  declared_at }`:
   - `role` = `Free { leaf }` (a `Node::Param` of the arena) or `Derived { expr }` (an
     expression over EARLIER free parameters — `validate` enforces the order).
   - `structural`: it fixes HOW MUCH geometry there is (a loop bound, an index). No CAD
@@ -29,6 +30,23 @@ it follows: [`FUSION.md`](FUSION.md).
     no user parameter, a header note, `set_parameters_script` refuses it).
   - `range`: the constant bounds of the guards of the form `parameter op constant`
     (`ParamModel::derive_ranges`, tightest bound kept).
+  - `description`: the AUTHOR's description — the parameter's `///` doc comment (LANGUAGE.md
+    §1.1), verbatim, in the author's language: for `w` its own; for a flattened `c.tb` the
+    constructor parameter's, else the struct field's of the same name. `group`: of a flattened
+    parameter, the struct parameter's / context's own description. `declared_at`: the source
+    span of the declaration. Carried `ArgRow` (`datum_core::configure`) → `ParamDecl`
+    (`Design::param`) → `Parameter`; every target shows it with the parameter (Fusion: the user
+    parameter's comment with the documents it changes and its range, FUSION.md §3.4), and an
+    exported parameter without one is `W0960`. `comment` is datum's own note (a value `fn main`
+    computed), never the author's.
+- Where the parameters come from (`datum_core::param::compile_parametric`): every number
+  parameter of the exported function, and every FIELD of a struct parameter / module `context`
+  flattened through its constructor call (LANGUAGE.md §3.7): `c.tb` free when its value is a
+  constant (the default call's argument or the constructor's constant default), derived when the
+  constructor computes it from its earlier parameters. A Fusion user parameter is `c_tb`
+  (`targets::fusion::names`: the dot an underscore). `--param <name>` (`compile_parametric_only`,
+  `export::prepare_only`) exports only the named parameters: every other one is held at its value
+  — a constant of the model, never a parameter, never perturbed by the binding check.
 - `guards: Vec<ModelGuard>`: every condition (`cond`, `outcome`) the parameters must
   satisfy for the model to describe the design (datum's `require`s and decisions).
   `evaluate` reports each as `Holds` / `Violated` / `Error`.
@@ -168,6 +186,9 @@ The lowering of the part function's returned solid / part (`export::lower_design
 | a connector between two members | a `Connector`: the kind, the two member occurrences, their mate frames in each member's frame (the located interfaces' frame slots — tracked through their locator's `move` / `rotate` — composed into the member's frame as expressions; an un-located connector has origin frames and says so in its note), the intended freedoms, a note (the fastener, the lock angle, the panel thickness) |
 | the connector that placed a member in `assembly::solve_with_parents` | a `Joint` (`lower::joints`, JOINTS.md §2): its kind from the intended freedoms, its frames as expressions, its motion read off the solved poses, a mechanism joint's range as its limits |
 | a bolted fastener / a panel nut | a rigid `Joint` on the member its head bears on / on the panel (the stack height, the hole frame moved by the panel thickness) |
+| a connector that closes a loop that moves (`W0940`) | a LOOP joint (`ParamModel::loop_joints`, JOINTS.md §1, §6) |
+| every joint frame | an `Anchor` on the part's own B-rep where one matches (a rim on the axis, a face through the origin; `lower::anchor`, JOINTS.md §5) |
+| `--motion name=value` | a `MotionCheck`: the driving joints' values and datum's solved poses there (JOINTS.md §6) |
 | a member with no path to ground | refused, `E0921` (no solved pose) |
 
 **Poses follow the joints.** `export::lower` re-runs the design with each free,
@@ -263,7 +284,7 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 
 | Construct | Fusion 360 (proven) | Grasshopper / Rhino 8 (expected, unverified) | CATIA V5 Part Design (expected, unverified) | Creo (expected, unverified) |
 | --- | --- | --- | --- | --- |
-| parameter / derived / range | P (ranges as comments, every guard checked by the scripts; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
+| parameter / derived / range / description | P (the description, the documents it changes and the range as the comment; every guard checked by the scripts; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
 | sketch: line / 3-pt arc / circle / ellipse / rect / polygon | P (fully dimensioned) | P (curve components, recomputed) | P (sketcher constraints) | P (sketcher) |
 | spline path | p (fixed points) | P | p | p |
 | extrude | P | P | P (Pad / Pocket) | P |
@@ -285,7 +306,7 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | component / occurrence | P / P (placed by its joint) | P / P (block definition / instances) | P (Product / instances) | P |
 | sub-assembly | P (proven nesting, grounded at the identity) | P (nested blocks) | P | P |
 | purchased | p (marked component; its envelope as a frozen body) | P | P | P |
-| joint (rigid / revolute / slider / cylindrical / planar / ball) | P (joint origins with expression offsets, orientation fixed at export; limits) | P (the joint chain's transform, recomputed) | expected (assembly constraints / kinematic joints) | expected (component placement / mechanism connections) |
+| joint (rigid / revolute / slider / cylindrical / planar / ball) | P (documents: joint origins on the parts' own geometry, loop joints, motion checks; one timeline: joint origins with expression offsets, orientation fixed at export; limits) | P (the joint chain's transform, recomputed) | expected (assembly constraints / kinematic joints) | expected (component placement / mechanism connections) |
 
 ## 6. The Fusion writer
 
@@ -458,7 +479,8 @@ features is one frozen body.
 | `extrude` | profile on XY, `Extrude` +height | parametric |
 | `loft` | section k on XY offset by `height · k / (n − 1)`, `Loft` | parametric; the loft surface is the target's (below) |
 | `sweep(profile, arc_path(r, a))` | profile on XY + the exact arc (0, 0) → (r(1 − cos a/2), r sin a/2) → (r(1 − cos a), r sin a) on XZ, `Sweep` | parametric |
-| `sweep` along a point path / helix | — | frozen |
+| `sweep` along a helix — a printed thread's groove | sweep along the helix (fixed NURBS pieces) with a guide rail (FUSION.md §1) | the helix fixed at export |
+| `sweep` along a point path / any other helix | — | frozen |
 | `move` / `rotate` | `Move` translate / rotate (a zero constant motion is dropped) | parametric (Fusion: the rotation axis is fixed at export) |
 | `mirror` across an origin plane | `Mirror` | parametric (normal fixed) |
 | `mirror` with another normal | — | frozen |
@@ -470,7 +492,7 @@ features is one frozen body.
 | `fuse` / `cut` / `intersect` | `Combine` join / cut / intersect | parametric; an operand that must be one body but is a group (a pattern, a union) → that shape is frozen |
 | `cut_opt` | decided as datum decides it (`lower_cut_opt`: the tool's removed volume / common volume): a hit is a cut; a miss is the base alone + a `FixedNumber` note | parametric |
 | `linear_pattern` / `circular_pattern` | body `Pattern` along +Z / about Z over a full turn (the circular base first moved +X by the radius); the count a parametric integer | parametric |
-| `spur_gear` / `helical_gear`, `import_*`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`, `fillet_in` / `chamfer_in`, a joint's mover / receiver, a printed thread | — | frozen (`W0910` gives the reason) |
+| `spur_gear` / `helical_gear`, `import_*`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`, `fillet_in` / `chamfer_in`, a joint's mover / receiver | — | frozen (`W0910` gives the reason; `--explain-frozen` too, also without an ignored parameter). A helix sweep that is no printed thread: Fusion's sweep along a helix misses a large section (FUSION.md §1, §13.1). A printed thread is built from its own IR (its helix sweep, Fusion's booleans — within the 1e-4 mm surface tolerance, FUSION.md §12) |
 
 Profiles (closed sketch curves):
 

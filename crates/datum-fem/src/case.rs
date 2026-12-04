@@ -314,6 +314,9 @@ pub(crate) struct ResolvedCase {
     pub nodal_forces: Vec<(u32, Vec3)>,
     pub fixtures: Vec<FixtureReport>,
     pub forces: Vec<ForceReport>,
+    /// Per region (the fixtures in case order, then the forces): its selected facets
+    /// (indices into the boundary-facet list) — an assembly's per-member coverage.
+    pub selections: Vec<Vec<usize>>,
 }
 
 pub(crate) fn facet_geometry(mesh: &TetMesh, f: &BoundaryFacet) -> FacetGeometry {
@@ -382,12 +385,26 @@ pub(crate) fn resolve(
     facets: &[BoundaryFacet],
     classifier: &mut dyn FacetClassifier,
 ) -> Result<ResolvedCase, FemError> {
+    resolve_with(case, mesh, facets, classifier, true)
+}
+
+/// [`resolve`]; `piece_fixtures = false` skips the "every connected mesh piece needs a
+/// fixture" rule — an ASSEMBLY's bodies are separate mesh pieces joined by interfaces
+/// (contact, ties, fasteners), which its own check groups first ([`crate::assembly`]).
+pub(crate) fn resolve_with(
+    case: &LoadCase,
+    mesh: &TetMesh,
+    facets: &[BoundaryFacet],
+    classifier: &mut dyn FacetClassifier,
+    piece_fixtures: bool,
+) -> Result<ResolvedCase, FemError> {
     precheck(case)?;
     let geo: Vec<FacetGeometry> = facets.iter().map(|f| facet_geometry(mesh, f)).collect();
 
     let mut fixed = vec![false; mesh.nodes.len()];
     let mut fixture_facets = Vec::new();
     let mut fixtures = Vec::new();
+    let mut selections = Vec::with_capacity(case.fixtures.len() + case.forces.len());
     for fx in &case.fixtures {
         let sel = fx
             .selector
@@ -410,17 +427,22 @@ pub(crate) fn resolve(
             nodes: nodes.len(),
             area: sel.iter().map(|&i| facets[i].area).sum(),
         });
-        fixture_facets.extend(sel);
+        fixture_facets.extend(sel.iter().copied());
+        selections.push(sel);
     }
     fixture_facets.sort_unstable();
     fixture_facets.dedup();
 
     // Every connected mesh piece needs a fixture (rigid-body modes). Nodes no
     // element uses (label usize::MAX) are no piece.
-    let (labels, n_comp) = mesh.node_components();
+    let (labels, n_comp) = if piece_fixtures {
+        mesh.node_components()
+    } else {
+        (Vec::new(), 0)
+    };
     let mut comp_fixed = vec![false; n_comp];
     for (n, &is_fixed) in fixed.iter().enumerate() {
-        if is_fixed && labels[n] != usize::MAX {
+        if is_fixed && labels.get(n).is_some_and(|&l| l != usize::MAX) {
             comp_fixed[labels[n]] = true;
         }
     }
@@ -508,6 +530,7 @@ pub(crate) fn resolve(
             applied,
             fixture_share: 1.0 - free_fraction,
         });
+        selections.push(sel);
     }
     let nodal_forces = loads
         .into_iter()
@@ -521,5 +544,6 @@ pub(crate) fn resolve(
         nodal_forces,
         fixtures,
         forces,
+        selections,
     })
 }

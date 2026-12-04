@@ -47,6 +47,11 @@ args of `elbow_pipe`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1510..1543,
+                ),
             },
             ArgRow {
                 name: "bend_radius",
@@ -59,6 +64,11 @@ args of `elbow_pipe`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1549..1577,
+                ),
             },
             ArgRow {
                 name: "bend",
@@ -71,8 +81,14 @@ args of `elbow_pipe`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1583..1602,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

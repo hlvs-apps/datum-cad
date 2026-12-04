@@ -1,0 +1,4 @@
+import "../lib";
+pub struct Other { tb: Length }
+context c: Other = Other { tb: 2mm };
+pub fn both() -> Solid { let x = c.tb; return lib::board(); }

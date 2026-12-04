@@ -82,6 +82,8 @@ impl ModelBuilder {
                 occurrences: Vec::new(),
                 connectors: Vec::new(),
                 joints: Vec::new(),
+                loop_joints: Vec::new(),
+                motions: Vec::new(),
                 fixed: Vec::new(),
             },
         }
@@ -106,6 +108,11 @@ impl ModelBuilder {
         &self.m
     }
 
+    /// The model so far, to annotate what was added (a joint's anchors).
+    pub fn model_mut(&mut self) -> &mut ParamModel {
+        &mut self.m
+    }
+
     /// A FREE parameter with its default; returns its leaf.
     pub fn param(&mut self, name: &str, default: Quantity) -> Result<ExprId, BuildError> {
         if self.m.param(name).is_some() {
@@ -120,6 +127,9 @@ impl ModelBuilder {
             structural: false,
             range: ParamRange::default(),
             comment: String::new(),
+            description: None,
+            group: None,
+            declared_at: None,
         });
         Ok(leaf)
     }
@@ -148,8 +158,31 @@ impl ModelBuilder {
             structural: false,
             range: ParamRange::default(),
             comment: String::new(),
+            description: None,
+            group: None,
+            declared_at: None,
         });
         Ok(expr)
+    }
+
+    /// Set a parameter's DESCRIPTION (the author's `///` doc comment) and its group's.
+    pub fn describe(
+        &mut self,
+        name: &str,
+        description: Option<&str>,
+        group: Option<&str>,
+        declared_at: Option<datum_core::span::Span>,
+    ) -> Result<(), BuildError> {
+        let p = self
+            .m
+            .params
+            .iter_mut()
+            .find(|p| p.name == name)
+            .ok_or_else(|| BuildError::Unknown(name.to_string()))?;
+        p.description = description.map(str::to_string);
+        p.group = group.map(str::to_string);
+        p.declared_at = declared_at;
+        Ok(())
     }
 
     /// Set a parameter's comment.
@@ -306,8 +339,16 @@ impl ModelBuilder {
             bodies: Vec::new(),
             features: Vec::new(),
             occurrences: Vec::new(),
+            expect: None,
         });
         ComponentId(self.m.components.len() - 1)
+    }
+
+    /// Record what datum's kernel built for component `c` ([`Component::expect`]).
+    pub fn expect(&mut self, c: ComponentId, expect: Option<PartExpect>) {
+        if let Some(comp) = self.m.components.get_mut(c.0) {
+            comp.expect = expect;
+        }
     }
 
     /// A new body slot of component `c`.
@@ -395,6 +436,16 @@ impl ModelBuilder {
     /// A joint (after the one placing its base).
     pub fn joint(&mut self, j: Joint) {
         self.m.joints.push(j);
+    }
+
+    /// Add a motion check ([`ParamModel::motions`]).
+    pub fn motion(&mut self, m: MotionCheck) {
+        self.m.motions.push(m);
+    }
+
+    /// Add a joint that closes a loop ([`ParamModel::loop_joints`]).
+    pub fn loop_joint(&mut self, j: Joint) {
+        self.m.loop_joints.push(j);
     }
 
     /// Derive the ranges, validate, and return the model.

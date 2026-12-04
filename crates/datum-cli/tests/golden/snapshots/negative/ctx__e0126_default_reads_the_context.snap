@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0126_default_reads_the_context.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1300 bytes, sha256 b252cb95da603c8a558c31953262b537124e4dae72c7d474b02967a93e5b34cc
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0126] Error: the default of context `c` reads the context `c` of the same module (directly or through a call): a context default is evaluated before any context exists — compute it without `c`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0126_default_reads_the_context.datum:2:18 ]
+   │
+ 2 │ context c: Cfg = grow();
+   │                  ───┬──  
+   │                     ╰──── the default of context `c` reads the context `c` of the same module (directly or through a call): a context default is evaluated before any context exists — compute it without `c`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0126_default_reads_the_context.datum` rejected with 1 error
+----- end -----

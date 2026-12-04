@@ -40,6 +40,10 @@ pub struct EmitOptions {
     /// Whether the script measures what it built and reports it (bodies, volumes,
     /// parameter values) — the acceptance-check output.
     pub report: bool,
+    /// The free parameters come from a shared PARAMETERS document (its identity): the
+    /// script derives them from it instead of setting their values (one parameter for
+    /// several part documents, docs/targets/FUSION.md §13.6). `None`: its own values.
+    pub parameters: Option<String>,
 }
 
 impl Default for EmitOptions {
@@ -48,6 +52,7 @@ impl Default for EmitOptions {
             stem: "model".to_string(),
             scope: Scope::Assembly,
             report: true,
+            parameters: None,
         }
     }
 }

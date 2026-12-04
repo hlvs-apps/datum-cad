@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use datum_core::diag::{Diagnostic, Severity};
 use datum_core::geom::GeometryBackend;
 use datum_core::ir::{Design, ShapeId};
-use datum_core::param::check::{check_bindings, DependencyReport};
-use datum_core::param::{check_against_build, compile_parametric, ParametricCompile};
+use datum_core::param::check::{check_bindings_only, DependencyReport};
+use datum_core::param::{check_against_build, compile_parametric_only, ParametricCompile};
 use datum_core::pipeline::CompileInput;
 use datum_core::span::Span;
 use datum_core::units::Quantity;
@@ -55,6 +55,8 @@ pub struct Prepared<'a> {
     pub target: Option<String>,
     /// The caller's pins.
     pub pinned: BTreeMap<String, Quantity>,
+    /// The parameters exported (`None`: every one; [`compile_parametric_only`]).
+    pub only: Option<BTreeSet<String>>,
     /// The parametric compile (its design is the exported one).
     pub compile: ParametricCompile,
     /// Its perturbation check.
@@ -79,7 +81,18 @@ pub fn prepare<'a>(
     target: Option<&str>,
     pinned: &BTreeMap<String, Quantity>,
 ) -> Result<Prepared<'a>, Vec<Diagnostic>> {
-    let compile = compile_parametric(input, target, pinned);
+    prepare_only(input, target, pinned, None)
+}
+
+/// [`prepare`] exporting only the parameters `only` names (rows: `hub`, `c.tb`); every
+/// other one is held at its value, a constant of the model (`None`: every one).
+pub fn prepare_only<'a>(
+    input: CompileInput<'a>,
+    target: Option<&str>,
+    pinned: &BTreeMap<String, Quantity>,
+    only: Option<&BTreeSet<String>>,
+) -> Result<Prepared<'a>, Vec<Diagnostic>> {
+    let compile = compile_parametric_only(input, target, pinned, only);
     if compile.has_errors() || compile.design.is_none() {
         let mut d = compile.diagnostics;
         if errors(&d).is_empty() {
@@ -122,7 +135,7 @@ pub fn prepare<'a>(
         d.append(&mut errors);
         return Err(d);
     }
-    let report = check_bindings(input, target, pinned);
+    let report = check_bindings_only(input, target, pinned, only);
     if report.has_internal_errors() || report.function.is_none() {
         return Err(report.diagnostics);
     }
@@ -130,6 +143,7 @@ pub fn prepare<'a>(
         input,
         target: target.map(str::to_string),
         pinned: pinned.clone(),
+        only: only.cloned(),
         compile,
         report,
     })
@@ -149,8 +163,17 @@ impl Prepared<'_> {
         self.compile.root.expect("a prepared compile has a root")
     }
 
-    /// The model's name: the part function's (`product`).
+    /// The model's name: the deliverable's part NAME when it has one (LANGUAGE.md §7.5;
+    /// the Fusion assembly / part document is named by it), else the part function's
+    /// (`product`).
     pub fn model_name(&self) -> String {
+        let named = match (self.compile.design.as_ref(), self.compile.root) {
+            (Some(d), Some(r)) => d.part_name(r).map(str::to_string),
+            _ => None,
+        };
+        if let Some(n) = named {
+            return n;
+        }
         self.compile
             .model
             .as_ref()
@@ -169,6 +192,13 @@ pub struct LowerOptions {
     /// Re-run the design with each parameter moved and warn (`W0920`) for every pose its
     /// joints do not follow there (on by default).
     pub check_poses: bool,
+    /// Leave the environment out: every reference occurrence (`reference(…)`, an imported
+    /// part) and what only it needs ([`ParamModel::drop_references`]). [`Lowered::plan`] and
+    /// [`Lowered::deliverable`] still describe the whole deliverable.
+    pub drop_references: bool,
+    /// MOTION check points `(parameter, value)`: the deliverable re-planned there, each a
+    /// [`crate::model::MotionCheck`] (`docs/targets/JOINTS.md` §6).
+    pub motions: Vec<(String, Quantity)>,
 }
 
 impl Default for LowerOptions {
@@ -176,6 +206,8 @@ impl Default for LowerOptions {
         LowerOptions {
             freeze: BTreeSet::new(),
             check_poses: true,
+            drop_references: false,
+            motions: Vec::new(),
         }
     }
 }
@@ -190,6 +222,41 @@ pub struct Lowered {
     pub plan: AssemblyPlan,
     /// Where each planned component / occurrence went in the model.
     pub deliverable: LoweredDeliverable,
+}
+
+/// The deliverable planned with the caller's pins and `param = value` (a run that fails to
+/// plan: a plan with no occurrence).
+fn plan_at<B: GeometryBackend>(
+    prepared: &Prepared<'_>,
+    name: &str,
+    backend: &mut B,
+    param: &str,
+    value: Quantity,
+) -> MovedPlan {
+    let mut pins = prepared.compile.set.clone();
+    pins.insert(param.to_string(), value);
+    let moved = compile_parametric_only(
+        prepared.input,
+        prepared.target.as_deref(),
+        &pins,
+        prepared.only.as_ref(),
+    );
+    let plan = match (moved.design.as_ref(), moved.root) {
+        (Some(d), Some(root)) => plan_deliverable(d, None, root, name, backend).ok(),
+        _ => None,
+    };
+    MovedPlan {
+        param: param.to_string(),
+        value,
+        plan: plan.unwrap_or_else(|| AssemblyPlan {
+            root: ShapeId(0),
+            members: Vec::new(),
+            single: false,
+            components: Vec::new(),
+            occurrences: Vec::new(),
+            connectors: Vec::new(),
+        }),
+    }
 }
 
 /// The plans of the deliverable re-run with each free, non-structural parameter moved by
@@ -217,7 +284,12 @@ fn moved_plans<B: GeometryBackend>(
         let mut pins = prepared.compile.set.clone();
         let value = Quantity::new(decl.value.value + step, decl.value.dim);
         pins.insert(check.name.clone(), value);
-        let moved = compile_parametric(prepared.input, prepared.target.as_deref(), &pins);
+        let moved = compile_parametric_only(
+            prepared.input,
+            prepared.target.as_deref(),
+            &pins,
+            prepared.only.as_ref(),
+        );
         let plan = match (moved.design.as_ref(), moved.root) {
             (Some(d), Some(root)) => plan_deliverable(d, None, root, name, backend).ok(),
             _ => None,
@@ -258,6 +330,11 @@ pub fn lower<B: GeometryBackend>(
     } else {
         Vec::new()
     };
+    let motions: Vec<MovedPlan> = opts
+        .motions
+        .iter()
+        .map(|(p, v)| plan_at(prepared, &name, backend, p, *v))
+        .collect();
     let mut cx = LowerCx::new(&prepared.compile, &prepared.report, backend, &name)?;
     let deliverable = lower_deliverable(
         &mut cx,
@@ -265,9 +342,13 @@ pub fn lower<B: GeometryBackend>(
         &DeliverableOptions {
             freeze: opts.freeze.clone(),
             moved,
+            motions,
         },
     )?;
-    let (model, diagnostics) = cx.finish()?;
+    let (mut model, diagnostics) = cx.finish()?;
+    if opts.drop_references {
+        model.drop_references();
+    }
     Ok(Lowered {
         model,
         diagnostics,

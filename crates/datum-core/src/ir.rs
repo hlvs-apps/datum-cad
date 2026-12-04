@@ -1511,6 +1511,18 @@ pub enum ConnectorKind {
     /// space-claim geometry (`reference(…)` — a plug's room, a placeholder) that moves
     /// with `a`'s part. Rigid; never a mounting step, never in the BOM.
     Attach,
+    /// A DOVETAIL (`joint(socket, tail)` over a `dovetail_joint(...)`'s two placed
+    /// features; `dovetail` indexes [`Design::dovetails`]). Interface `a` is the socket
+    /// cutter on the receiving half, `b` the tail on the other; their builder frames
+    /// coincide (the tail seated on the socket's stop ledge). The flanks hold the pull
+    /// apart and the slide across (`Tx`, `Ty`), the long contact both tilts and the spin
+    /// (`Rx Ry Rz`), the ledge the push further in (`−Z`); the slide back OUT along `+Z`
+    /// is free — another connector (a screw, a bolt) must hold it, else the DOF check
+    /// leaves the tail half pending a lift-out proof like a nest's ([`crate::retention`]).
+    Dovetail {
+        /// Index into [`Design::dovetails`].
+        dovetail: usize,
+    },
 }
 
 impl ConnectorKind {
@@ -1536,6 +1548,7 @@ impl ConnectorKind {
             ConnectorKind::Rail { .. } => "rail",
             ConnectorKind::Rest { .. } => "rest",
             ConnectorKind::Attach => "attached reference",
+            ConnectorKind::Dovetail { .. } => "dovetail",
         }
     }
 
@@ -1607,6 +1620,7 @@ impl ConnectorKind {
     /// | slide     | Tx Ty Rx Ry             | Tz — the travel; Rz spin (held by others) |
     /// | rail      | Tx Ty Rx Ry Rz          | Tz — the travel              |
     /// | rest      | Tz Rx Ry                | Tx Ty Rz — set down, in-plane |
+    /// | dovetail  | Tx Ty Rx Ry Rz          | Tz OUT along the slide — another connector must hold it |
     pub fn removed_dof(self) -> DofSet {
         match self {
             ConnectorKind::Coaxial => {
@@ -1659,6 +1673,11 @@ impl ConnectorKind {
             }
             // A rest holds the part ON its support: no sinking, no tilt.
             ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
+            // A dovetail holds everything but the slide back out along its axis (+Z):
+            // that is another connector's job, or a lift-out claim (like a nest's).
+            ConnectorKind::Dovetail { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
+            }
         }
     }
 }
@@ -1759,7 +1778,8 @@ impl Connector {
             | ConnectorKind::Peg { .. }
             | ConnectorKind::Lock { .. }
             | ConnectorKind::Screw { .. }
-            | ConnectorKind::Attach => DofSet::EMPTY,
+            | ConnectorKind::Attach
+            | ConnectorKind::Dovetail { .. } => DofSet::EMPTY,
         }
     }
 
@@ -2105,7 +2125,7 @@ pub struct Obligation {
 /// The two parts are named by their [`ShapeId`]s, resolved at `obligation(...)`
 /// time, so the discharge engine can build and measure exactly the referenced
 /// geometry.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ObligationPredicate {
     /// Which measurement discharges this predicate.
     pub metric: Metric,
@@ -2120,6 +2140,41 @@ pub struct ObligationPredicate {
     pub threshold: Quantity,
     /// The source span of the predicate expression (for a localized caret).
     pub span: Span,
+    /// A FEM COMPARISON: the threshold is `scale ×` ANOTHER FEM measurement
+    /// (`max_deflection(split, c) <= 1.2 * max_deflection(whole, d)`), measured at
+    /// discharge; `threshold` then holds `scale` (dimensionless). `None` for a
+    /// constant threshold.
+    pub reference: Option<FemReference>,
+}
+
+// (By hand: `reference` is shown only when set, so every dump of a design without a
+// FEM comparison is unchanged.)
+impl std::fmt::Debug for ObligationPredicate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("ObligationPredicate");
+        d.field("metric", &self.metric)
+            .field("a", &self.a)
+            .field("b", &self.b)
+            .field("op", &self.op)
+            .field("threshold", &self.threshold)
+            .field("span", &self.span);
+        if let Some(r) = &self.reference {
+            d.field("reference", r);
+        }
+        d.finish()
+    }
+}
+
+/// The other side of a FEM comparison ([`ObligationPredicate::reference`]): the same
+/// metric of another part / load case, scaled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemReference {
+    /// The reference measurement (`MaxDeflection(case)`).
+    pub metric: Metric,
+    /// The reference part (the case's own part).
+    pub part: ShapeId,
+    /// The factor, `> 0`.
+    pub scale: f64,
 }
 
 /// A geometric measurement an obligation can be discharged by. Each maps to one
@@ -2150,6 +2205,10 @@ pub enum Metric {
     /// of `part` under the load case. A single-part predicate like
     /// [`Metric::SafetyFactor`].
     MaxDeflection(FemCaseId),
+    /// `joint_gap(assembly, case)` — the largest OPENING (mm) of faces that touch in
+    /// the design, over every interface of an ASSEMBLY load case (contact model; a tied
+    /// interface never opens). Single-part like [`Metric::SafetyFactor`].
+    JointGap(FemCaseId),
     /// `volume(part)` (B14) — the exact kernel volume (mm³) of the part, or the SUM over
     /// an assembly's leaf members ([`crate::geom::GeometryBackend::volume`], each member
     /// lowered on its own). A single-part predicate: `a` and `b` are both the part.
@@ -2171,6 +2230,7 @@ impl Metric {
             Metric::Interference | Metric::InterferenceWithin => "interference",
             Metric::SafetyFactor(_) => "safety factor",
             Metric::MaxDeflection(_) => "max deflection",
+            Metric::JointGap(_) => "joint gap",
             Metric::Volume => "volume",
             Metric::Mass => "mass",
             Metric::Weight => "weight",
@@ -2187,7 +2247,7 @@ impl Metric {
     /// mm³ for a volume, nothing for a safety factor), for human-readable reports.
     pub fn unit(self) -> &'static str {
         match self {
-            Metric::Clearance | Metric::MaxDeflection(_) => "mm",
+            Metric::Clearance | Metric::MaxDeflection(_) | Metric::JointGap(_) => "mm",
             Metric::Interference | Metric::InterferenceWithin | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
             Metric::Mass => "t",
@@ -2200,7 +2260,7 @@ impl Metric {
     /// discharged only by `datum simulate` and `--fem`).
     pub fn fem_case(self) -> Option<FemCaseId> {
         match self {
-            Metric::SafetyFactor(c) | Metric::MaxDeflection(c) => Some(c),
+            Metric::SafetyFactor(c) | Metric::MaxDeflection(c) | Metric::JointGap(c) => Some(c),
             Metric::Clearance
             | Metric::Interference
             | Metric::InterferenceWithin
@@ -2319,8 +2379,9 @@ pub struct FemCaseId(pub usize);
 /// ([`crate::geom::FemCase`]) is built from it at discharge time together with the
 /// part's resolved material and print settings. Every region and the part are in the
 /// part's OWN (unplaced) modeling frame — the frame its function built it in — whose
-/// `+Z` is the build direction.
-#[derive(Clone, Debug, PartialEq)]
+/// `+Z` is the build direction. An ASSEMBLY case ([`FemLoadCase::assembly`]) is in
+/// the assembly's frame (its ground member's own frame) instead.
+#[derive(Clone, PartialEq)]
 pub struct FemLoadCase {
     /// The case name: the first `let` binding the case value (`let bend =
     /// load_case(...)` → `bend`), else `case-<n>` (its 1-based index).
@@ -2340,6 +2401,49 @@ pub struct FemLoadCase {
     pub mesh_size: Option<f64>,
     /// The `load_case(...)` call.
     pub span: Span,
+    /// `Some` when [`FemLoadCase::part`] is an ASSEMBLY: its members are meshed
+    /// separately and joined by the interface model (LANGUAGE.md §9.2, assemblies).
+    pub assembly: Option<FemAssemblyOptions>,
+}
+
+// (By hand: `assembly` is shown only when set, so every dump of a design without an
+// assembly load case is unchanged.)
+impl std::fmt::Debug for FemLoadCase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("FemLoadCase");
+        d.field("name", &self.name)
+            .field("part", &self.part)
+            .field("part_label", &self.part_label)
+            .field("fixtures", &self.fixtures)
+            .field("forces", &self.forces)
+            .field("mesh_size", &self.mesh_size)
+            .field("span", &self.span);
+        if let Some(a) = &self.assembly {
+            d.field("assembly", a);
+        }
+        d.finish()
+    }
+}
+
+/// How an assembly load case joins its members (the optional `contact(…)` / `tied()`
+/// argument of `load_case`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FemInterface {
+    /// Surface-to-surface contact; `friction` `None` = the default
+    /// (`datum_fem::assembly::DEFAULT_FRICTION`).
+    Contact {
+        /// The Coulomb friction coefficient, `>= 0`.
+        friction: Option<f64>,
+    },
+    /// Every interface tied: the stiffness upper bound.
+    Tied,
+}
+
+/// The assembly part of a [`FemLoadCase`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemAssemblyOptions {
+    /// Contact (default) or tied.
+    pub interface: FemInterface,
 }
 
 /// A fixture of a [`FemLoadCase`]: the part's surface inside `region` is clamped.
@@ -2540,6 +2644,9 @@ pub struct Design {
     /// Every mechanism joint (`pivot` / `slide` / `rail` / `rest`): its range and pose.
     /// Rendered only when non-empty.
     pub mech_joints: Vec<MechJoint>,
+    /// Every `dovetail_joint(...)` built, in evaluation order (index of
+    /// [`ConnectorKind::Dovetail`]; see [`crate::dovetail`]). Rendered only when non-empty.
+    pub dovetails: Vec<crate::dovetail::DovetailSpec>,
     /// Set only on the assembly CHECK VIEW ([`crate::mechanism::check_view`]): printed
     /// threads are conservative cylinders and screwed parts their turn envelopes. Never
     /// set by the compiler; not rendered.
@@ -2559,6 +2666,31 @@ pub struct Design {
     /// on every ordinary compile; set only by [`crate::param::compile_parametric`]. No
     /// other pass reads it — adding it changes no behavior. Rendered only when `Some`.
     pub param: Option<crate::param::ParamRecord>,
+    /// PART NAMES (`part.name = "3-BS-A-2001_Kopf";`, LANGUAGE.md §7.5), keyed by the
+    /// named shape (a leaf part's geometry, or an `assembly(...)` compound). Copies of a
+    /// part (another call of its builder, a rigid move of it) are looked up through
+    /// [`Design::part_name`]. Rendered only when non-empty.
+    pub part_names: BTreeMap<ShapeId, PartName>,
+}
+
+/// One named shape's NAME and every place in the source that wrote it (LANGUAGE.md §7.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartName {
+    /// The name exactly as written (the literal without its quotes).
+    pub name: String,
+    /// Every assignment that wrote it, in evaluation order, each once (by literal span).
+    pub sites: Vec<NameSite>,
+}
+
+/// One `x.name = "…";` that named a shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameSite {
+    /// The string literal's span (diagnostics point here).
+    pub literal: Span,
+    /// The span of the whole statement (the enclosing function is found from it).
+    pub stmt: Span,
+    /// The binding the name was assigned on (`teil` in `teil.name = …`).
+    pub binding: String,
 }
 
 /// The source name of one `union(...)` argument: the binding it was written as (`kopf`
@@ -2594,6 +2726,36 @@ impl Design {
             }
         }
         Some(out)
+    }
+
+    /// The NAME of part (or assembly) `id` (`part.name = "…";`, LANGUAGE.md §7.5): its
+    /// own, else that of the shape it is a rigid copy of (`move` / `rotate` / `mirror`
+    /// of a named part); `None` when unnamed.
+    pub fn part_name(&self, id: ShapeId) -> Option<&str> {
+        if let Some(n) = self.part_names.get(&id) {
+            return Some(n.name.as_str());
+        }
+        self.part_name_entry(id).map(|n| n.name.as_str())
+    }
+
+    /// The [`PartName`] [`Design::part_name`] reads: `id`'s own, else the nearest one down
+    /// its chain of rigid moves (`move` / `rotate`; a mirror is another part).
+    pub fn part_name_entry(&self, id: ShapeId) -> Option<&PartName> {
+        if self.part_names.is_empty() {
+            return None;
+        }
+        let mut cur = id;
+        for _ in 0..=self.shapes.len() {
+            if let Some(n) = self.part_names.get(&cur) {
+                return Some(n);
+            }
+            let s = self.shapes.get(cur.0)?;
+            match &s.kind {
+                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => cur = *s.inputs.first()?,
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Whether member shape `id` is ENVIRONMENT geometry — marked `reference(…)` or an
@@ -2655,11 +2817,13 @@ impl std::fmt::Debug for Design {
             threads,
             screws,
             mech_joints,
+            dovetails,
             check_view: _,
             view_subset: _,
             references,
             spread_names: _,
             param,
+            part_names,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2714,6 +2878,9 @@ impl std::fmt::Debug for Design {
         if !mech_joints.is_empty() {
             d.field("mech_joints", mech_joints);
         }
+        if !dovetails.is_empty() {
+            d.field("dovetails", dovetails);
+        }
         if !references.is_empty() {
             d.field("references", references);
         }
@@ -2724,6 +2891,10 @@ impl std::fmt::Debug for Design {
         // Only a parametric compile sets it, so every ordinary IR dump is unchanged.
         if let Some(param) = param {
             d.field("param", param);
+        }
+        // Only a design that names a part renders it (LANGUAGE.md §7.5).
+        if !part_names.is_empty() {
+            d.field("part_names", part_names);
         }
         d.finish()
     }
