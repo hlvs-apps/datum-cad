@@ -8,8 +8,9 @@
 //!   imported modules' alike;
 //! - **not settable inside** such a module (`f(c: …)` there is `E0123`): a one-off
 //!   variant is an ordinary argument;
-//! - **set only where the module is ENTERED from outside** — from `fn main`, or from a
-//!   module that does not declare it — by NAMED argument at that call
+//! - **set only where the module is ENTERED from outside** — from `fn main`, from a
+//!   module that does not declare it, or from the `<part>_configured` wrapper `datum
+//!   configure` generates ([`lower_with_entries`]) — by NAMED argument at that call
 //!   (`lib::maschine(0mm, c: lib::cfg(tb: 4mm))`); omitted there, it is the declared
 //!   default.
 //!
@@ -174,7 +175,20 @@ struct FnFacts {
 /// the flattened program, before typeck. A program without a `context` item is left
 /// untouched.
 pub fn lower(program: &mut Program) -> ContextReport {
+    lower_with_entries(program, &BTreeSet::new())
+}
+
+/// [`lower`], with the functions `entries` (flat symbols) entering their module from
+/// OUTSIDE like `fn main`: the `<part>_configured` wrappers `datum configure` generates
+/// ([`crate::configure::render_wrapper`]; the module loader names them,
+/// [`crate::configure::generated_wrapper_fn`]). Such a function sets a context at its call
+/// (`part(c: cfg(tb: 4mm))`) even in a module that declares it — no `E0123` — and, like
+/// `main`, is never handed a context itself (it cannot read one: `E0127`). Every other
+/// function of the module keeps every rule.
+pub fn lower_with_entries(program: &mut Program, entries: &BTreeSet<String>) -> ContextReport {
     let mut report = ContextReport::default();
+    // `fn main` and the generated wrappers: where a module is entered from outside.
+    let is_entry = |f: &FnDecl| f.is_main() || entries.contains(&f.name.node);
     if !program.iter().any(|i| matches!(i, Item::Context(_))) {
         return report;
     }
@@ -298,14 +312,15 @@ pub fn lower(program: &mut Program) -> ContextReport {
                 );
             }
         }
-        if f.is_main() {
+        if is_entry(f) {
+            let name = crate::eval::unmangle_name(&f.name.node);
             for (k, (_, span)) in &fx.reads {
                 report.diagnostics.push(
                     Diagnostic::error(
                         format!(
-                            "`fn main` cannot read the context `{k}`: `main` is outside every \
-                             module's context — set it at a call (`f(…, {k}: …)`) or read it \
-                             in a function of the module"
+                            "`fn {name}` cannot read the context `{k}`: `{name}` is outside \
+                             every module's context — set it at a call (`f(…, {k}: …)`) or \
+                             read it in a function of the module"
                         ),
                         *span,
                     )
@@ -332,7 +347,7 @@ pub fn lower(program: &mut Program) -> ContextReport {
     loop {
         let mut changed = false;
         for (fi, f) in fns.iter().enumerate() {
-            if f.is_main() {
+            if is_entry(f) {
                 continue;
             }
             let mine = ctx_of(&f.name.node);
@@ -411,7 +426,7 @@ pub fn lower(program: &mut Program) -> ContextReport {
     // ---- setting a context at a call: E0123 / E0124 ---------------------------------
     for (fi, f) in fns.iter().enumerate() {
         let mine = ctx_of(&f.name.node);
-        let inside = !f.is_main();
+        let inside = !is_entry(f);
         for call in &facts[fi].calls {
             let Some(&gi) = index.get(call.callee.as_str()) else {
                 continue;
@@ -487,7 +502,7 @@ pub fn lower(program: &mut Program) -> ContextReport {
                 continue;
             };
             for (k, fl) in &uses[gi] {
-                let passed = !f.is_main() && mine.contains_key(k);
+                let passed = !is_entry(f) && mine.contains_key(k);
                 if passed {
                     continue;
                 }
@@ -563,7 +578,7 @@ pub fn lower(program: &mut Program) -> ContextReport {
         match item {
             Item::Fn(mut f) => {
                 let m = module_of(&f.name.node).to_string();
-                let passes: Vec<String> = if f.is_main() {
+                let passes: Vec<String> = if is_entry(&f) {
                     Vec::new()
                 } else {
                     order

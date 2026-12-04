@@ -3719,6 +3719,153 @@ fn configure_resolves_a_part_in_an_imported_module_through_the_loader() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A fresh module folder `datum_<tag>_<pid>` holding `main.datum` = `src`; its entry file.
+fn module_dir_with(tag: &str, src: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("datum_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("main.datum");
+    std::fs::write(&entry, src).unwrap();
+    (dir, entry)
+}
+
+/// The configure model of the module at `entry`'s first emitted part, as the CLI builds it.
+fn configure_model(
+    entry: &std::path::Path,
+) -> (datum_core::module::LoadedModule, String, datum_core::configure::ArgModel) {
+    use datum_core::configure::{discover_args, resolve_target};
+    let loaded = datum_core::module::load(entry);
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    let t = resolve_target(&loaded.program, &loaded.entry_imports, None).expect("the emit");
+    let model = discover_args(&loaded.program, &t.symbol).expect("tunable").for_target(&t);
+    (loaded, t.symbol, model)
+}
+
+/// A design's shapes without their spans / ids: what two builds of one model agree on.
+fn shape_kinds(d: &datum_core::ir::Design) -> Vec<(ShapeKind, Vec<ShapeId>)> {
+    d.shapes.iter().map(|s| (s.kind.clone(), s.inputs.clone())).collect()
+}
+
+// claim=the wrapper `datum configure` writes for a part reading its OWN (entry) module's
+// context — a struct one flattened through its constructor, and a number one — compiles as
+// a sibling and the folder builds with `fn main` emitting it: the generated
+// `<part>_configured` enters the module like `fn main`; a hand-written function setting the
+// context inside the module is still E0123; fails_when=context::lower judges the generated
+// wrapper as code inside the module (E0123 on every build of the folder, E0476 for
+// `configure --headless`); seam=render_wrapper + compile_path_with_sibling + compile_path
+#[test]
+fn configure_wrapper_sets_its_entry_modules_context() {
+    use datum_core::configure::{render_wrapper, GENERATED_HEADER};
+    let cases = [
+        (
+            "struct",
+            "struct Cfg { tb: Length, n: Count }\n\
+             fn cfg(tb: Length = 3mm, n: Count = 2) -> Cfg { return Cfg { tb: tb, n: n }; }\n\
+             context c: Cfg = cfg(n: 4);\n\
+             fn board() -> Solid { return box(10mm * c.n, 10mm, c.tb); }\n\
+             fn main() { process fdm; emit board(); }\n",
+            "        c: cfg(tb: 3mm, n: 4),\n",
+        ),
+        (
+            "number",
+            "context c: Length = 3mm;\n\
+             fn board() -> Solid { return box(10mm, 10mm, c); }\n\
+             fn main() { process fdm; emit board(); }\n",
+            "        c: 3mm,\n",
+        ),
+    ];
+    for (name, src, written) in cases {
+        let (dir, entry) = module_dir_with(&format!("ctx_wrapper_{name}"), src);
+        let (loaded, symbol, model) = configure_model(&entry);
+        // The CLI seeds every free row pinned at its default — the context included.
+        let pins: std::collections::BTreeMap<String, datum_core::units::Quantity> = model
+            .rows
+            .iter()
+            .filter(|r| !r.derived)
+            .filter_map(|r| r.default.map(|d| (r.name.clone(), d)))
+            .collect();
+        let text = render_wrapper(&model, &pins);
+        assert!(text.contains(written), "{name}: {text}");
+        let wrapper = dir.join("board.gen.datum");
+        let check = datum_core::pipeline::compile_path_with_sibling(&entry, &wrapper, &text);
+        assert!(check.accepted(), "{name}: the wrapper compiles\n{text}\n{:?}", check.diagnostics);
+
+        // Saved beside the entry, the folder builds with `fn main` emitting the wrapper —
+        // and builds the configure preview.
+        std::fs::write(&wrapper, &text).unwrap();
+        std::fs::write(&entry, src.replace("emit board();", "emit board_configured();")).unwrap();
+        let built = compile_path(&dir);
+        assert!(built.accepted(), "{name}: the folder builds\n{:?}", built.diagnostics);
+        let preview = datum_core::eval::evaluate_for_configure(&loaded.program, &symbol, &pins);
+        assert!(preview.diagnostics.iter().all(|d| d.severity != Severity::Error));
+        assert_eq!(shape_kinds(&built.design.unwrap()), shape_kinds(&preview.design), "{name}");
+        std::fs::write(&entry, src).unwrap();
+        std::fs::remove_file(&wrapper).unwrap();
+
+        // The same function written by hand is code INSIDE the module: E0123.
+        let hand = text.replace(GENERATED_HEADER, "// hand-written");
+        let hand_file = dir.join("hand.datum");
+        let check = datum_core::pipeline::compile_path_with_sibling(&entry, &hand_file, &hand);
+        assert!(
+            check.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0123")),
+            "{name}: {:?}",
+            check.diagnostics
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// claim=the wrapper of a flattened struct with one field pinned and one UNPINNED field its
+// default call sets writes the default call with the pin applied (`cfg(tb: 4mm, n: 4)`), so
+// the written wrapper builds the preview; parsed back it re-renders the same call;
+// fails_when=render_wrapper writes only the pinned fields (the constructor's own default
+// `n = 2` replaces the default call's `n: 4`); seam=render_wrapper + load_with_sibling +
+// evaluate_for_configure
+#[test]
+fn configure_wrapper_keeps_the_default_calls_argument_of_an_unpinned_field() {
+    use datum_core::configure::{parse_generated_wrapper, render_wrapper};
+    use datum_core::units::Quantity;
+    let context = "struct Cfg { tb: Length, n: Count }\n\
+        fn cfg(tb: Length = 3mm, n: Count = 2) -> Cfg { return Cfg { tb: tb, n: n }; }\n\
+        context c: Cfg = cfg(n: 4);\n\
+        fn board() -> Solid { return box(10mm * c.n, 10mm, c.tb); }\n\
+        fn main() { process fdm; emit board(); }\n";
+    let param = context
+        .replace("context c: Cfg = cfg(n: 4);\n", "")
+        .replace("fn board() -> Solid", "fn board(c: Cfg = cfg(n: 4)) -> Solid");
+    for (name, src) in [("context", context.to_string()), ("param", param)] {
+        let (dir, entry) = module_dir_with(&format!("ctx_unpinned_{name}"), &src);
+        let (loaded, symbol, model) = configure_model(&entry);
+        // `c.tb` pinned, `c.n` unpinned: the preview binds n = 4 (the default call's).
+        let mut pins = std::collections::BTreeMap::new();
+        pins.insert("c.tb".to_string(), Quantity::mm(4.0));
+        let preview = datum_core::eval::evaluate_for_configure(&loaded.program, &symbol, &pins);
+        assert!(preview.diagnostics.iter().all(|d| d.severity != Severity::Error));
+        assert_eq!(preview.resolved_args.get("c.n"), Some(&Quantity::count(4.0)), "{name}");
+
+        let text = render_wrapper(&model, &pins);
+        assert!(text.contains("        c: cfg(tb: 4mm, n: 4),\n"), "{name}: {text}");
+        let wrapper = dir.join("board.gen.datum");
+        let with = datum_core::module::load_with_sibling(&entry, &wrapper, &text);
+        assert!(!with.has_errors(), "{name}: {:?}", with.diagnostics);
+        let built = datum_core::eval::evaluate_for_configure(
+            &with.program,
+            "board_configured",
+            &std::collections::BTreeMap::new(),
+        );
+        assert!(built.diagnostics.iter().all(|d| d.severity != Severity::Error), "{name}");
+        assert_eq!(shape_kinds(&built.design), shape_kinds(&preview.design), "{name}");
+
+        // Parsed back: the pin, and the written default-call field at its value — which
+        // renders the same call again.
+        let back = parse_generated_wrapper(&text, &model).expect("our own wrapper");
+        assert_eq!(back.get("c.tb"), Some(&Quantity::mm(4.0)), "{name}");
+        assert_eq!(back.get("c.n"), Some(&Quantity::count(4.0)), "{name}");
+        assert_eq!(render_wrapper(&model, &back), text, "{name}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// A panel + socket with `panel_mount(plate.hole, socket.flange, <nut>)`; `sig` is
 /// the hole's signature literal, `nut` the third argument (empty = 2-argument form).
 fn panel_nut_src(sig: &str, nut: &str) -> String {

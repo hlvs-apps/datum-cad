@@ -1025,6 +1025,81 @@ fn a_pinned_field_is_the_build_with_that_constructor_argument() {
     assert_eq!(a.shapes, b.shapes);
 }
 
+/// `cfg`'s context default sets `n: 4` and `w: 30mm`; the emitted call passes its OWN
+/// constructor call `cfg(tb: 4mm)`, which leaves `n` and `w` out — so, exactly as the
+/// ordinary call binds them, `n` is `cfg`'s constant default 2 and `w` its formula
+/// `tb * 2.0`, never the default call's 4 / 30 mm.
+const PASSED_CALL: &str = "struct Cfg { tb: Length, n: Count, w: Length }\n\
+    fn cfg(tb: Length = 3mm, n: Count = 2, w: Length = tb * 2.0) -> Cfg {\n\
+        return Cfg { tb: tb, n: n, w: w };\n\
+    }\n\
+    context c: Cfg = cfg(n: 4, w: 30mm);\n\
+    fn board() -> Solid { return box(c.w, 10mm * c.n, c.tb); }\n\
+    fn main() { process fdm; emit board(c: cfg(tb: 4mm)); }\n";
+
+/// The kernel-free shape list of a design (each shape's builder and inputs, spans and
+/// ids aside) — what two builds of the same model agree on.
+fn shape_kinds(d: &Design) -> Vec<(crate::ir::ShapeKind, Vec<ShapeId>)> {
+    d.shapes.iter().map(|s| (s.kind.clone(), s.inputs.clone())).collect()
+}
+
+/// The ordinary compile's design of `src` (no parametric machinery at all).
+fn plain_build(src: &str) -> Design {
+    let r = crate::pipeline::compile(src);
+    assert!(r.accepted(), "{:#?}", r.diagnostics);
+    r.design.expect("a design")
+}
+
+// claim=a field the emitted call's OWN constructor call leaves out is the constructor's own
+// default (constant → free, formula → derived), as in the ordinary build — never the context's
+// / parameter's default call's argument; fails_when=eval_flat_struct reads the default call's
+// arguments although a constructor call was passed (E0924 at the emitted values, a silently
+// different model under `--set`); seam=compile_parametric + check_against_build + plain compile
+#[test]
+fn a_passed_constructor_call_replaces_the_default_call() {
+    let param = PASSED_CALL
+        .replace("context c: Cfg = cfg(n: 4, w: 30mm);\n", "")
+        .replace("fn board() -> Solid", "fn board(c: Cfg = cfg(n: 4, w: 30mm)) -> Solid");
+    for src in [PASSED_CALL.to_string(), param] {
+        let r = compile_parametric(CompileInput::Source(&src), None, &BTreeMap::new());
+        assert!(!r.has_errors(), "{src}\n{:#?}", r.diagnostics);
+        let rec = r.record().unwrap();
+        let kinds: Vec<(&str, bool, Quantity)> = rec
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), matches!(p.kind, ParamKind::Free { .. }), p.value))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("c.tb", true, Quantity::mm(4.0)),
+                ("c.n", true, Quantity::count(2.0)),
+                ("c.w", false, Quantity::mm(8.0)),
+            ],
+            "{src}"
+        );
+        assert!(check_against_build(&r).is_ok(), "{src}\n{:#?}", check_against_build(&r).err());
+        let report = check_bindings(CompileInput::Source(&src), None, &BTreeMap::new());
+        assert!(report.mismatches.is_empty(), "{src}\n{:#?}", report.mismatches);
+        let mut d = r.design.clone().unwrap();
+        d.param = None;
+        assert_eq!(shape_kinds(&d), shape_kinds(&plain_build(&src)), "{src}");
+
+        // `--set c.tb=5mm` builds what writing `cfg(tb: 5mm)` in the source builds.
+        let p = pins(&[("c.tb", Quantity::mm(5.0))]);
+        let r = compile_parametric(CompileInput::Source(&src), None, &p);
+        assert!(!r.has_errors(), "{src}\n{:#?}", r.diagnostics);
+        assert!(check_against_build(&r).is_ok(), "{src}\n{:#?}", check_against_build(&r).err());
+        let rec = r.record().unwrap();
+        assert_eq!(rec.param("c.n").unwrap().value, Quantity::count(2.0), "{src}");
+        assert_eq!(rec.param("c.w").unwrap().value, Quantity::mm(10.0), "{src}");
+        let written = src.replace("emit board(c: cfg(tb: 4mm));", "emit board(c: cfg(tb: 5mm));");
+        let mut d = r.design.unwrap();
+        d.param = None;
+        assert_eq!(shape_kinds(&d), shape_kinds(&plain_build(&written)), "{src}");
+    }
+}
+
 #[test]
 fn only_the_selected_parameters_are_exported() {
     let only: BTreeSet<String> = ["c.tb".to_string()].into_iter().collect();
