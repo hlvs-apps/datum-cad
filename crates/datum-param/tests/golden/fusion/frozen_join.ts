@@ -47,16 +47,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -478,10 +480,10 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'frozen_join (assembly) e1012545de6ecdc8');
+  DESIGN.attributes.add('datum', 'export', 'frozen_join (assembly) 2fe217558be4d7cf');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('plate_t', 'plate_t', '3 mm', 'mm', '', 0.30000000000000004);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('plate_t', 'plate_t', '3 mm', 'mm', 'plate_t → frozen_join', 0.30000000000000004);
   // ---- component frozen_join (in the root)
   let b0_0: BRepBody[] = [], b0_1: BRepBody[] = [];
   // plate: sketch

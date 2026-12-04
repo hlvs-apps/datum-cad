@@ -60,6 +60,11 @@ args of `gear_pair`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    855..872,
+                ),
             },
         ],
         structs: [],

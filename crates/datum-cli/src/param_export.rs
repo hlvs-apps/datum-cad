@@ -629,6 +629,52 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             .with_code("W0922"),
         );
     }
+    // Every exported parameter should say what it changes (LANGUAGE.md §1.1): the comment
+    // someone with only the Fusion document reads (FUSION.md §3.4).
+    for p in datum_param::targets::fusion::describe::undescribed(model) {
+        target_warnings.push(
+            datum_core::Diagnostic::warning(
+                format!(
+                    "exported parameter `{}` has no description: its Fusion comment shows only \
+                     its name and the parts it changes — write a `///` doc comment on its \
+                     declaration saying what it changes (a plain `//` comment is never exported)",
+                    p.name
+                ),
+                p.declared_at.unwrap_or(datum_core::span::Span::new(0, 0)),
+            )
+            .with_code("W0960"),
+        );
+    }
+    for p in datum_param::targets::fusion::describe::inert(model) {
+        target_warnings.push(
+            datum_core::Diagnostic::warning(
+                format!(
+                    "exported parameter `{}` changes no Fusion document: everything it drives is \
+                     held at its value at export (a pose its joint does not follow, W0920; a \
+                     frozen number, W0901) — set in Fusion it moves nothing (its comment says \
+                     `→ –`); re-export at another value, or leave it out (`--param`)",
+                    p.name
+                ),
+                p.declared_at.unwrap_or(datum_core::span::Span::new(0, 0)),
+            )
+            .with_code("W0962"),
+        );
+    }
+    for p in datum_param::targets::fusion::describe::long_descriptions(model) {
+        target_warnings.push(
+            datum_core::Diagnostic::warning(
+                format!(
+                    "the description of `{}` is {} characters: Fusion's parameter dialog shows \
+                     the comment on one line — keep it under {} (it is exported whole)",
+                    p.name,
+                    p.description.as_deref().map_or(0, |d| d.chars().count()),
+                    datum_param::targets::fusion::describe::DESCRIPTION_MAX
+                ),
+                p.declared_at.unwrap_or(datum_core::span::Span::new(0, 0)),
+            )
+            .with_code("W0961"),
+        );
+    }
     let limit = call_bytes();
     for (n, c) in &out {
         if c.len() > limit {

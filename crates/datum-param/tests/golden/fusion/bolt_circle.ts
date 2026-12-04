@@ -46,16 +46,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -266,14 +268,14 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'bolt_circle (assembly) 0906b4306fb89cbb');
+  DESIGN.attributes.add('datum', 'export', 'bolt_circle (assembly) 95d2dd6a9ef294d4');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('plate_d', 'plate_d', '80 mm', 'mm', '', 8);
-  param('plate_t', 'plate_t', '4 mm', 'mm', '', 0.4);
-  param('hole_d', 'hole_d', '5 mm', 'mm', '', 0.5);
-  param('n', 'n', '5', '', '', 5);
-  param('bc_r', 'bc_r', '30 mm', 'mm', '', 3);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('plate_d', 'plate_d', '80 mm', 'mm', 'plate_d → flange', 8);
+  param('plate_t', 'plate_t', '4 mm', 'mm', 'plate_t → flange', 0.4);
+  param('hole_d', 'hole_d', '5 mm', 'mm', 'hole_d → flange', 0.5);
+  param('n', 'n', '5', '', 'n → flange', 5);
+  param('bc_r', 'bc_r', '30 mm', 'mm', 'bc_r → flange', 3);
   // ---- component flange (in the root)
   let b0_0: BRepBody[] = [];
   // disc: primitive

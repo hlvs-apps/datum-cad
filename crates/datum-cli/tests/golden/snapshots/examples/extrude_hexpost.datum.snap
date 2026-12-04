@@ -47,6 +47,11 @@ args of `hex_post`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1467..1496,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -59,6 +64,11 @@ args of `hex_post`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1502..1525,
+                ),
             },
         ],
         structs: [],

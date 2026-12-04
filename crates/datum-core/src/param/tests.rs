@@ -971,6 +971,44 @@ fn a_context_flattens_into_one_parameter_per_constructor_field() {
 }
 
 #[test]
+fn the_record_carries_each_parameters_description() {
+    // `///` on the struct field (trailing), on the constructor parameter (leading, it wins
+    // over the field's), on the context (the group) and on a written parameter; a plain `//`
+    // never counts.
+    let src = "struct Cfg {\n  tb: Length, /// Brettdicke (Feld)\n  wb: Length, // a plain note\n  half: Length,\n}\n\
+        fn cfg(\n  tb: Length = 3mm,\n  /// Brettbreite\n  wb: Length = 16mm,\n  half: Length = wb / 2.0,\n) -> Cfg {\n\
+            return Cfg { tb: tb, wb: wb, half: half };\n\
+        }\n\
+        /// Maschinenkonfiguration\n\
+        context c: Cfg = cfg(wb: 18mm);\n\
+        fn board(\n  /// Länge des Bretts → überall\n  len: Length = 40mm,\n) -> Solid { return box(c.wb, len, c.tb + c.half); }\n\
+        fn main() { process fdm; emit board(); }\n";
+    let r = compile_parametric(CompileInput::Source(src), None, &BTreeMap::new());
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    let got: Vec<(&str, Option<&str>, Option<&str>)> = r
+        .record()
+        .unwrap()
+        .params
+        .iter()
+        .map(|p| (p.name.as_str(), p.description.as_deref(), p.group.as_deref()))
+        .collect();
+    let g = Some("Maschinenkonfiguration");
+    assert_eq!(
+        got,
+        vec![
+            ("c.tb", Some("Brettdicke (Feld)"), g),
+            ("c.wb", Some("Brettbreite"), g),
+            ("c.half", None, g),
+            ("len", Some("Länge des Bretts → überall"), None),
+        ]
+    );
+    // each is declared where the description belongs: the constructor parameter for `c.tb`
+    let rec = r.record().unwrap();
+    let at = rec.param("c.tb").unwrap().declared_at.unwrap();
+    assert!(r.source[at.start..at.end].starts_with("tb: Length = 3mm"));
+}
+
+#[test]
 fn a_pinned_field_is_the_build_with_that_constructor_argument() {
     let p = pins(&[("c.tb", Quantity::mm(4.5))]);
     let r = compile_parametric(CompileInput::Source(CTX), None, &p);

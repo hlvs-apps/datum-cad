@@ -1291,6 +1291,7 @@ impl Rewriter<'_> {
             ty: self.rewrite_type(c.ty),
             default,
             module: self.prefix.to_string(),
+            doc: c.doc,
             span: self.sp(c.span),
         }
     }
@@ -1405,6 +1406,7 @@ impl Rewriter<'_> {
         StructField {
             name: Spanned::new(f.name.node, self.sp(f.name.span)),
             ty: self.rewrite_type(f.ty),
+            doc: f.doc,
             span: self.sp(f.span),
         }
     }
@@ -1435,6 +1437,7 @@ impl Rewriter<'_> {
             ty: self.rewrite_type(p.ty),
             default,
             context: p.context,
+            doc: p.doc,
             span: self.sp(p.span),
         }
     }

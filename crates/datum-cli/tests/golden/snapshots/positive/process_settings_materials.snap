@@ -68,6 +68,11 @@ args of `link`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    635..654,
+                ),
             },
         ],
         structs: [],

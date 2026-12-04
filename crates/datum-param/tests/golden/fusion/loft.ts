@@ -46,16 +46,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -287,13 +289,13 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'loft (assembly) be6aad78abc37637');
+  DESIGN.attributes.add('datum', 'export', 'loft (assembly) ec58b69a1c1e8665');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('lw', 'lw', '40 mm', 'mm', '', 4);
-  param('lh', 'lh', '20 mm', 'mm', '', 2);
-  param('ld', 'ld', '15 mm', 'mm', '', 1.5);
-  param('loft_h', 'loft_h', '30 mm', 'mm', '', 3);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('lw', 'lw', '40 mm', 'mm', 'lw → transition', 4);
+  param('lh', 'lh', '20 mm', 'mm', 'lh → transition', 2);
+  param('ld', 'ld', '15 mm', 'mm', 'ld → transition', 1.5);
+  param('loft_h', 'loft_h', '30 mm', 'mm', 'loft_h → transition', 3);
   // ---- component transition (in the root)
   let b0_0: BRepBody[] = [];
   // bottom: sketch

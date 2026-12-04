@@ -167,10 +167,14 @@ pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
 /// (lex errors first, then parse errors). Used by the pipeline and tests.
 pub fn parse_source(source: &str) -> ParseResult {
     let lexed = crate::lexer::lex(source);
+    let toks = crate::doc::toks(&lexed.tokens);
     let mut result = parse(lexed.tokens, source.len());
+    // The `///` doc comments describe parameters, fields and contexts (LANGUAGE.md §1.1).
+    let mut docs = crate::doc::attach(&mut result.program, &toks, &lexed.comments);
     // Prepend lex errors so they surface alongside parse errors.
     let mut all = lexed.errors;
     all.append(&mut result.errors);
+    all.append(&mut docs);
     ParseResult {
         program: result.program,
         errors: all,
@@ -359,6 +363,7 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
         .map_with_span(|(name, ty), span: std::ops::Range<usize>| StructField {
             name,
             ty,
+            doc: None,
             span: span.into(),
         });
     let struct_decl = just(Token::Pub)
@@ -393,6 +398,7 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
                 ty,
                 default,
                 context: false,
+                doc: None,
                 span: span.into(),
             },
         );
@@ -436,6 +442,7 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
                 default,
                 // Filled by the module loader (the declaring module's prefix).
                 module: String::new(),
+                doc: None,
                 span: span.into(),
             })
         });

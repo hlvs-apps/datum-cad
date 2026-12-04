@@ -10,9 +10,9 @@
 //!   hash the whole model, so they change with any change anywhere): equal = the document is
 //!   what datum would build now;
 //! - `structure` — the same scripts with every number outside a string, and the value a free
-//!   parameter is declared with, taken out ([`structure_text`]): equal while only parameter
-//!   VALUES changed — the part's timeline is the one it has, so updating its derived
-//!   parameters (and checking it) is enough.
+//!   parameter is declared with and every parameter's comment, taken out ([`structure_text`]):
+//!   equal while only parameter VALUES or DESCRIPTIONS changed — the part's timeline is the one
+//!   it has, so updating its derived parameters and comments (and checking it) is enough.
 //!
 //! The runner then rebuilds a changed part IN its existing document (a new version of the same
 //! file, so an outside assembly that inserts it keeps the reference): the timeline wiped
@@ -224,9 +224,9 @@ fn strip_marks(code: &str) -> String {
     out
 }
 
-/// `code` with every numeric literal outside a string written `#`, and the values every
-/// parameter is declared with masked ([`mask_declared`]). Strings (expressions, names, frozen
-/// data) stay as they are.
+/// `code` with every numeric literal outside a string written `#`, and the values and the
+/// comment every parameter is declared with masked ([`mask_declared`]). Other strings
+/// (expressions, names, frozen data) stay as they are.
 pub fn structure_text(code: &str) -> String {
     scan(code, true)
 }
@@ -250,8 +250,10 @@ fn scan_masked(code: &str, numbers: bool, strings: &[String]) -> String {
     // Inside a declaration call: (is paramRef, argument index, nesting depth).
     let mut call: Option<(bool, usize, i32)> = None;
     let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+    // The values a parameter is declared with; in the STRUCTURE (`numbers`) its comment too:
+    // a changed description is an update (the comments set in place), never a rebuild.
     let masked = |call: &Option<(bool, usize, i32)>| match call {
-        Some((r, n, 0)) => (*r && *n == 2) || *n == 5,
+        Some((r, n, 0)) => (*r && *n == 2) || *n == 5 || (numbers && *n == 4),
         _ => false,
     };
     while i < b.len() {
@@ -389,6 +391,10 @@ pub fn part_update_script(
     let jo = super::documents::site_rows(&sites, c.0, |_, _| {
         ["0".to_string(), "0".to_string(), "0".to_string()]
     });
+    let comments: Vec<String> = declared_comments(model)
+        .iter()
+        .map(|(d, c)| format!("[{}, {}]", js(d), js(c)))
+        .collect();
     let reads: Vec<String> = part_reads(model, c)
         .iter()
         .map(|(d, f, e)| format!("[{}, {}, {}]", js(d), js(f), num(*e)))
@@ -405,6 +411,8 @@ pub fn part_update_script(
     let body = format!(
         "// [datum name, Fusion name, value (internal units)] — the parameters this part reads\n\
          const READS: any[][] = [{reads}];\n\
+         // [datum name, comment] — every parameter the part declares (FUSION.md §3.4)\n\
+         const COMMENTS: any[][] = [{comments}];\n\
          function run() {{\n\
          \x20 const app = adsk.core.Application.get();\n\
          \x20 // (an open copy was closed by the runner in a call of its own: closing and opening in one \
@@ -428,6 +436,7 @@ pub fn part_update_script(
          \x20 }}\n\
          \x20 DESIGN.computeAll();\n\
          \x20 checkHealth();\n\
+         \x20 const COMMENTED = setComments(DESIGN, COMMENTS);\n\
          \x20 const CHECKS: any[] = [];\n\
          {check}{jos}\
          \x20 DESIGN.attributes.add('datum', 'export', {id});\n\
@@ -436,10 +445,11 @@ pub fn part_update_script(
          const m: any[] = a ? JSON.parse(a.value) : []; if (m.length && m.length === H.length) \
          DESIGN.attributes.add('datum', 'marks', JSON.stringify(m.map((x: any) => [x[0], H[x[0]], \
          x[2]]))); else if (a) a.deleteMe(); }}\n\
-         \x20 report({{ ok: true, part: {n}, checks: CHECKS, joint_origins: JO_REPORT }});\n\
+         \x20 report({{ ok: true, part: {n}, checks: CHECKS, joint_origins: JO_REPORT, comments: COMMENTED }});\n\
          }}\n\nrun();\n",
         marks = marks_js.join(", "),
         reads = reads.join(", "),
+        comments = comments.join(", "),
         n = js(name),
         id = js(identity),
     );
@@ -515,6 +525,9 @@ function datumEdit(T: any, S: any): any {
     const u = S.userParameters.item(i), t = T.userParameters.itemByName(u.name);
     if (!t) bad('parameter ' + u.name + ' is new');
     if (t.expression !== u.expression) { t.expression = u.expression; changed.push(u.name + ' = ' + u.expression); }
+    if (t.comment !== u.comment) t.comment = u.comment;
+    const un = u.attributes.itemByName('datum', 'name');
+    if (un && !t.attributes.itemByName('datum', 'name')) t.attributes.add('datum', 'name', un.value);
   }
   for (const k of Object.keys(db)) for (let j = 0; j < db[k].length; j++) {
     const t = da[k][j], u = db[k][j];
@@ -616,7 +629,7 @@ pub fn part_edit_script(
          \x20 DESIGN = doc.products.itemByProductType('DesignProductType') as Design;\n\
          \x20 const root = DESIGN.rootComponent;\n\
          \x20 {{ const ups = DESIGN.userParameters; for (let i = 0; i < ups.count; i++) {{ const p = \
-         ups.item(i); const m = /^datum: ([^;]+)/.exec(p.comment); if (m) NAMES[m[1]] = p.name; }} }}\n\
+         ups.item(i); const n = datumName(p); if (n) NAMES[n] = p.name; }} }}\n\
          \x20 let S: any = null;\n\
          \x20 for (let i = 0; i < app.documents.count; i++) {{ const x = app.documents.item(i); const dd: any \
          = x.products.itemByProductType('DesignProductType'); const at = dd ? \
@@ -655,20 +668,31 @@ pub fn parameters_update_script(model: &ParamModel, identity: &str) -> Option<St
     if rows.is_empty() {
         return None;
     }
+    let comments = super::describe::param_comments(model);
     let data: Vec<String> = rows
         .iter()
         .map(|(d, f, t, u, e)| {
             use super::writer::js;
-            format!("[{}, {}, {}, {}, {}]", js(d), js(f), js(t), js(u), num(*e))
+            let c = comments.get(d).map_or("", String::as_str);
+            format!(
+                "[{}, {}, {}, {}, {}, {}]",
+                js(d),
+                js(f),
+                js(t),
+                js(u),
+                num(*e),
+                js(c)
+            )
         })
         .collect();
     Some(format!(
         "// Generated by datum-param (Fusion 360 target, DOCUMENTS). Do not edit: re-export \
          instead.\n\
-         // UPDATE of the PARAMETERS document: every free parameter at the export's value \
-         (docs/targets/FUSION.md §14).\n\
+         // UPDATE of the PARAMETERS document: every free parameter at the export's value, with \
+         its comment (docs/targets/FUSION.md §14).\n\
          type Design = import('@adsk/fusion').adsk.fusion.Design;\n\
-         // [datum name, Fusion name, value, unit, expected internal value]\n\
+         {nf}\
+         // [datum name, Fusion name, value, unit, expected internal value, comment]\n\
          const ROWS: any[][] = [{data}];\n\
          function run() {{\n\
          \x20 const app = adsk.core.Application.get();\n\
@@ -681,17 +705,18 @@ pub fn parameters_update_script(model: &ParamModel, identity: &str) -> Option<St
          \x20 doc.activate();\n\
          \x20 const d = doc.products.itemByProductType('DesignProductType') as Design;\n\
          \x20 const out: any[] = [], seen: string[] = [];\n\
-         \x20 for (const [datum, fusion, e, unit, expect] of ROWS) {{\n\
+         \x20 for (const [datum, fusion, e, unit, expect, note] of ROWS) {{\n\
          \x20   let p: any = null;\n\
          \x20   for (let i = 0; i < d.userParameters.count; i++) {{ const u = d.userParameters.item(i); \
-         if (u.comment === 'datum: ' + datum) p = u; }}\n\
+         if (datumName(u) === datum) p = u; }}\n\
          \x20   let changed = false;\n\
-         \x20   if (p) {{ if (p.expression !== e) {{ p.expression = e; changed = true; }} }}\n\
+         \x20   if (p) {{ if (p.expression !== e) {{ p.expression = e; changed = true; }} if (p.comment !== \
+         note) {{ p.comment = note; changed = true; }} }}\n\
          \x20   else {{\n\
          \x20     for (const cand of [fusion, fusion + '_', fusion + '__']) {{\n\
          \x20       if (d.userParameters.itemByName(cand)) continue;\n\
          \x20       try {{ p = d.userParameters.add(cand, adsk.core.ValueInput.createByString(e), unit, \
-         'datum: ' + datum); }}\n\
+         note); }}\n\
          \x20       catch (err) {{ if (String(err).indexOf('param name is not valid') < 0) throw err; \
          continue; }}\n\
          \x20       if (p) break;\n\
@@ -700,20 +725,40 @@ pub fn parameters_update_script(model: &ParamModel, identity: &str) -> Option<St
          \x20     changed = true;\n\
          \x20   }}\n\
          \x20   p.isFavorite = true;\n\
+         \x20   if (!p.attributes.itemByName('datum', 'name')) p.attributes.add('datum', 'name', datum);\n\
          \x20   if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect))) throw new \
          Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);\n\
-         \x20   seen.push('datum: ' + datum);\n\
+         \x20   seen.push(datum);\n\
          \x20   if (changed) out.push({{ datum, fusion: p.name, expression: p.expression }});\n\
          \x20 }}\n\
          \x20 const stale: string[] = [];\n\
          \x20 for (let i = 0; i < d.userParameters.count; i++) {{ const u = d.userParameters.item(i); \
-         if (seen.indexOf(u.comment) < 0) stale.push(u.name); }}\n\
+         if (seen.indexOf(String(datumName(u))) < 0) stale.push(u.name); }}\n\
          \x20 d.attributes.add('datum', 'parameters', {id});\n\
          \x20 adsk.result = JSON.stringify({{ ok: true, changed: out, stale }});\n\
          }}\n\nrun();\n",
         data = data.join(", "),
         id = super::writer::js(identity),
+        nf = super::prelude::DATUM_NAME_FN,
     ))
+}
+
+/// `(datum name, comment)` of every parameter a part document DECLARES as a user parameter
+/// (every non-structural one the writer has a unit for), in declaration order: what an update
+/// sets in place ([`part_update_script`]).
+pub fn declared_comments(model: &ParamModel) -> Vec<(String, String)> {
+    let comments = super::describe::param_comments(model);
+    model
+        .params
+        .iter()
+        .filter(|p| !p.structural && super::expr::param_unit(p.dim).is_some())
+        .map(|p| {
+            (
+                p.name.clone(),
+                comments.get(&p.name).cloned().unwrap_or_default(),
+            )
+        })
+        .collect()
 }
 
 /// A number as short as it stays exact to 1e-12 relative.
@@ -731,10 +776,16 @@ mod tests {
         let b = "paramRef('hx', 'hx', '25 mm', 'mm', '', 2.5);rect(s0_0, 0, 0, 70, 30, '', '', '{w}', '30 mm');checkPart('base', root, [1, 18000.1, 1.5E+3]);";
         assert_eq!(structure_text(a), structure_text(b));
         assert!(
-            structure_text(a).contains("paramRef('hx', 'hx', #, 'mm', '', #)"),
+            structure_text(a).contains("paramRef('hx', 'hx', #, 'mm', #, #)"),
             "{}",
             structure_text(a)
         );
+        // A changed COMMENT (the description, FUSION.md §3.4) is no structure — an update —
+        // but it is content: the fingerprint keeps it.
+        let d = a.replace("'mm', ''", "'mm', 'Dicke der Bretter → base'");
+        assert_eq!(structure_text(a), structure_text(&d));
+        assert_ne!(mask_declared(a), mask_declared(&d));
+        assert_ne!(fingerprint(&[a], &[], &[]), fingerprint(&[&d], &[], &[]));
         // The values parameters are declared with are masked for the content fingerprint too,
         // every other number stays.
         assert_eq!(
@@ -836,6 +887,37 @@ mod tests {
         );
         assert!(u.contains("checkJointOrigins(root, [['datum:achse'"), "{u}");
         assert!(u.contains("const H = ['aa', 'bb']"), "{u}");
+        // ... and sets every declared parameter's comment (a changed description is an
+        // update), finding each by its datum name
+        let mut m = m;
+        let w = "w".to_string();
+        let q = datum_core::units::Quantity::mm(4.0);
+        let leaf = m.arena.param(&w, q).unwrap();
+        m.params.push(crate::model::Parameter {
+            name: w.clone(),
+            dim: q.dim,
+            default: q,
+            role: ParamRole::Free { leaf },
+            structural: false,
+            range: Default::default(),
+            comment: String::new(),
+            description: Some("Breite – neu".into()),
+            group: None,
+            declared_at: None,
+        });
+        let u = part_update_script(&m, ComponentId(0), "plate", "x", &[]);
+        assert!(u.contains(&format!("['{w}', 'Breite – neu")), "{u}");
+        assert!(u.contains("setComments(DESIGN, COMMENTS)"), "{u}");
+        assert!(
+            u.contains("function setComments(") && u.contains("function datumName("),
+            "{u}"
+        );
+        // the edit in place copies the comments of the new build
+        let s = part_edit_script(&m, ComponentId(0), "plate", "x (component #0 plate) 1").unwrap();
+        assert!(
+            s.contains("if (t.comment !== u.comment) t.comment = u.comment;"),
+            "{s}"
+        );
     }
 
     #[test]

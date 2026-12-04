@@ -46,16 +46,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -291,13 +293,13 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'revolve (assembly) 05c0665b622259e2');
+  DESIGN.attributes.add('datum', 'export', 'revolve (assembly) d54815da14e92d62');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('ri', 'ri', '10 mm', 'mm', '', 1);
-  param('ro', 'ro', '18 mm', 'mm', '', 1.8);
-  param('h', 'h', '6 mm', 'mm', '', 0.6000000000000001);
-  param('a', 'a', '270 deg', 'deg', '', 4.71238898038469);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('ri', 'ri', '10 mm', 'mm', 'ri → ring', 1);
+  param('ro', 'ro', '18 mm', 'mm', 'ro → ring', 1.8);
+  param('h', 'h', '6 mm', 'mm', 'h → ring', 0.6000000000000001);
+  param('a', 'a', '270 deg', 'deg', 'a → ring', 4.71238898038469);
   // ---- datum's conditions on the parameters (checked after the recompute)
   const GUARDS: any[][] = [['{ri}', '<', '{ro}', 'mm', 0.1, 1, true, 'ri < ro']];
   // ---- component ring (in the root)

@@ -404,12 +404,12 @@ fn the_emitted_call_is_exported_as_datum_builds_it() {
     let ts = read(&out.join("plate.fusion.ts"));
     assert!(
         ts.contains(
-            "param('w', 'w', '80 mm', 'mm', '; computed in fn main: `2 * base` = 80mm at export"
+            "param('w', 'w', '80 mm', 'mm', 'w → plate · computed in fn main: `2 * base` = 80mm at export"
         ),
         "{ts}"
     );
     assert!(
-        ts.contains("param('t', 't', '4 mm', 'mm', '', 0.4);"),
+        ts.contains("param('t', 't', '4 mm', 'mm', 't → plate', 0.4);"),
         "{ts}"
     );
     assert!(ts.contains("rect(s0_0, 0, 0, 80, 40, "), "{ts}");
@@ -421,7 +421,7 @@ fn the_emitted_call_is_exported_as_datum_builds_it() {
     assert!(stdout.contains("(t = 4mm, w = 90mm)"), "{stdout}");
     let ts = read(&out.join("plate.fusion.ts"));
     assert!(
-        ts.contains("param('w', 'w', '90 mm', 'mm', '', 9);"),
+        ts.contains("param('w', 'w', '90 mm', 'mm', 'w → plate', 9);"),
         "{ts}"
     );
     assert!(ts.contains("rect(s0_0, 0, 0, 90, 45, "), "{ts}");
@@ -1176,6 +1176,60 @@ fn a_documents_export_shares_its_parameters_and_writes_the_parameter_checks() {
     assert!(set.contains("p.expression = '4 mm'") && set.contains("@datum-parameters-doc@"), "{set}");
     let back = read(&out.join("board.fusion.pcheck-01-06.ts"));
     assert!(back.contains("@datum-assembly-doc@") && back.contains("doc.save("), "{back}");
+}
+
+// Value: protects=the `///` description of an exported parameter becomes its Fusion comment
+// (with the documents it changes and its range) in the parameters document, in each part
+// document and in the incremental-update scripts, the parameter is recognised by its `datum`
+// / `name` attribute, and an undescribed one is W0960 at its declaration; fails_when=the
+// comment is `datum: c.tb` again, a plain `//` comment leaks into an export, or an update
+// cannot find a parameter whose comment changed; why_new=FUSION.md §3.4; seam=the binary;
+// no_claim=Fusion shows them (measured by the Verschalung export)
+#[test]
+fn described_parameters_carry_their_description_into_every_fusion_comment() {
+    let dir = tmp("described");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    write(
+        &dir.join("lib"),
+        "params.datum",
+        "pub struct Cfg {\n    tb: Length, /// Dicke der Schalbretter (innen)\n    wb: Length, // plain: never exported\n}\n\
+         pub fn cfg(tb: Length = 3mm, wb: Length = 16mm) -> Cfg { return Cfg { tb: tb, wb: wb }; }\n\
+         context c: Cfg = cfg();\n\
+         pub fn board(len: Length) -> Solid {\n    require(c.tb > 1mm);\n    return box(c.wb, len, c.tb);\n}\n",
+    );
+    let src = write(
+        &dir,
+        "main.datum",
+        "import \"lib\";\nfn main() { process fdm; emit lib::board(40mm); }\n",
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(
+        &src,
+        &out,
+        &["--documents", "--param", "c.tb", "--param", "c.wb"],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    // the undescribed one is named, at its declaration (the constructor parameter `wb`)
+    assert!(
+        stderr.contains("[W0960]") && stderr.contains("`c.wb` has no description"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("`c.tb` has no description"), "{stderr}");
+    assert!(stderr.contains("params.datum:5:"), "{stderr}");
+    let tb = "'Dicke der Schalbretter (innen) → board [> 1 mm]'";
+    let wb = "'c.wb → board'";
+    let params = read(&out.join("board.fusion.parameters.ts"));
+    assert!(params.contains(tb) && params.contains(wb), "{params}");
+    assert!(params.contains("made.attributes.add('datum', 'name', datum)"), "{params}");
+    assert!(!params.contains("'datum: '"), "{params}");
+    assert!(!params.contains("never exported"), "{params}");
+    let part = read(&out.join("board.board.fusion.ts"));
+    assert!(part.contains(&format!("paramRef('c.tb', 'c_tb', '3 mm', 'mm', {tb}, ")), "{part}");
+    // the update of an existing parameters document sets the comment, finds the parameter by
+    // its datum name (an older export's `datum: c.tb` comment too) and stamps the attribute
+    let upd = read(&out.join("board.fusion.parameters-update.ts"));
+    assert!(upd.contains(tb) && upd.contains("p.comment = note"), "{upd}");
+    assert!(upd.contains("datumName(u) === datum") && upd.contains("function datumName("), "{upd}");
 }
 
 /// A plate panel-mounted to two posts whose spacing `s` is a parameter (the Verschalung's

@@ -21,6 +21,60 @@ use logos::Logos;
 pub struct LexResult {
     pub tokens: Vec<Spanned<Token>>,
     pub errors: Vec<Diagnostic>,
+    /// Every `//` line comment, in source order (the parser never sees them; the
+    /// doc-comment pass [`crate::doc`] reads the `///` ones).
+    pub comments: Vec<Comment>,
+}
+
+/// One `//` line comment the lexer skipped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    /// From the first `/` to the end of the line (the newline excluded).
+    pub span: Span,
+    /// A DOC comment: `///` not followed by a fourth `/` (`////` is an ordinary comment,
+    /// as in Rust).
+    pub doc: bool,
+    /// Whether a token stands before it on the same line (`tb: Length = 3mm, /// …`),
+    /// else it is on a line of its own.
+    pub trailing: bool,
+    /// The text after the `//` / `///`, one leading space and trailing whitespace taken
+    /// off.
+    pub text: String,
+}
+
+/// The line comments in the skipped text `gap` = `source[start..]` (whitespace and
+/// comments only); `trailing` whether a token ends before `start` on the same line.
+fn gap_comments(
+    source: &str,
+    start: usize,
+    end: usize,
+    mut trailing: bool,
+    out: &mut Vec<Comment>,
+) {
+    let gap = source.get(start..end).unwrap_or("");
+    let mut i = 0;
+    while i < gap.len() {
+        let rest = &gap[i..];
+        if rest.starts_with('\n') {
+            trailing = false;
+            i += 1;
+        } else if rest.starts_with("//") {
+            let len = rest.find('\n').unwrap_or(rest.len());
+            let raw = &rest[..len];
+            let doc = raw.starts_with("///") && !raw.starts_with("////");
+            let body = if doc { &raw[3..] } else { &raw[2..] };
+            let body = body.strip_prefix(' ').unwrap_or(body).trim_end();
+            out.push(Comment {
+                span: Span::new(start + i, start + i + len),
+                doc,
+                trailing,
+                text: body.to_string(),
+            });
+            i += len;
+        } else {
+            i += rest.chars().next().map_or(1, char::len_utf8);
+        }
+    }
 }
 
 /// Re-classify a raw `Number(text)` token. If `text` has no decimal point and
@@ -68,11 +122,23 @@ fn range_error(token: &Token) -> Option<String> {
 pub fn lex(source: &str) -> LexResult {
     let mut tokens = Vec::new();
     let mut errors = Vec::new();
+    let mut comments = Vec::new();
+    // The end of the previous token (or lex error): the text between it and the next one
+    // is whitespace and comments.
+    let mut prev_end: Option<usize> = None;
 
     let mut lexer = Token::lexer(source);
     while let Some(result) = lexer.next() {
         let range = lexer.span();
         let span = Span::new(range.start, range.end);
+        gap_comments(
+            source,
+            prev_end.unwrap_or(0),
+            range.start,
+            prev_end.is_some(),
+            &mut comments,
+        );
+        prev_end = Some(range.end);
         match result {
             Ok(token) => {
                 // Normalize the Number/Int boundary so `17` is an Int even
@@ -104,7 +170,19 @@ pub fn lex(source: &str) -> LexResult {
         }
     }
 
-    LexResult { tokens, errors }
+    gap_comments(
+        source,
+        prev_end.unwrap_or(0),
+        source.len(),
+        prev_end.is_some(),
+        &mut comments,
+    );
+
+    LexResult {
+        tokens,
+        errors,
+        comments,
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +345,37 @@ mod tests {
     }
 
     #[test]
+    fn line_comments_are_recorded_doc_and_trailing() {
+        let src = "/// Dicke der Bretter\n//// not doc\nfn f( // plain\n  tb: Length = 3mm, /// Brett \u{e4}\n) {}\n///";
+        let res = lex(src);
+        assert!(res.errors.is_empty());
+        let c: Vec<(bool, bool, &str)> = res
+            .comments
+            .iter()
+            .map(|c| (c.doc, c.trailing, c.text.as_str()))
+            .collect();
+        assert_eq!(
+            c,
+            vec![
+                (true, false, "Dicke der Bretter"),
+                (false, false, "// not doc"),
+                (false, true, "plain"),
+                (true, true, "Brett \u{e4}"),
+                (true, false, ""),
+            ]
+        );
+        // spans cover the comment text exactly
+        assert_eq!(
+            &src[res.comments[0].span.start..res.comments[0].span.end],
+            "/// Dicke der Bretter"
+        );
+        // a `//` inside a string is no comment
+        let res = lex(r#"import "a//b"; // c"#);
+        assert_eq!(res.comments.len(), 1);
+        assert_eq!(res.comments[0].text, "c");
+    }
+
+    #[test]
     fn reference_snippet_let_line() {
         // A v2 let line: `let pitch_d: Length = 2.0mm;`
         let res = lex("let pitch_d: Length = 2.0mm;");
@@ -317,7 +426,11 @@ mod tests {
         let toks = lex_kinds("0..3");
         assert_eq!(
             toks,
-            vec![Token::Int("0".into()), Token::DotDot, Token::Int("3".into())]
+            vec![
+                Token::Int("0".into()),
+                Token::DotDot,
+                Token::Int("3".into())
+            ]
         );
     }
 

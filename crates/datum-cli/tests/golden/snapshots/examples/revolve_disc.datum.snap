@@ -47,6 +47,11 @@ args of `disc`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1019..1042,
+                ),
             },
             ArgRow {
                 name: "thickness",
@@ -59,6 +64,11 @@ args of `disc`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1044..1069,
+                ),
             },
             ArgRow {
                 name: "sweep",
@@ -71,6 +81,11 @@ args of `disc`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1071..1092,
+                ),
             },
         ],
         structs: [],

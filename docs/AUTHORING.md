@@ -325,6 +325,34 @@ pub fn board(len: Length) -> Solid { return box(16mm, len, c.tb); }
   t: Length = c.tb)`).
 - `datum check` prints a note `N0002` at every call that enters the context.
 
+### Describe every exported parameter (`///`)
+
+A parameter someone may change outside datum — every argument of an exported part function and
+every field of its `context` — needs a **description**: a `///` doc comment (LANGUAGE.md §1.1).
+The parametric export carries it, verbatim, as the parameter's comment (Fusion: the comment column
+of the parameter dialog, docs/targets/FUSION.md §3.4) — for someone with only the Fusion document
+it is the only explanation there is. datum adds the documents the parameter changes and its range;
+say what PHYSICALLY changes and what special values mean, short (one line, under 160 characters,
+`W0961`), in the team's language:
+
+```datum
+pub struct Cfg {
+    tb: Length,   /// Dicke der Schalbretter (radial, innen am Turm)
+    ll: Length,   /// Länge der Lenker (Drehpunkt zu Drehpunkt)
+}
+pub fn maschine(
+    /// Hub des Jochs: 0 = Führung, 9,28 mm = Freigabe
+    hub: Length,
+) -> Part { … }
+```
+
+- `///` above the item, or ONE `///` after it on its line (it describes the item that ends on
+  that line); both at once is `E0960`. A struct field's `///` also describes the constructor
+  parameter of the same name — describe a context's fields once, on the struct.
+- A plain `//` is never exported — keep implementation notes there.
+- An exported parameter without a description is `W0960` at export (it names the parameter and
+  points at its declaration).
+
 ## 3. The type system (what is assignable to what)
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
@@ -1506,7 +1534,7 @@ Repair-loop heuristics, most common first:
 ## 11. Error code reference (verified)
 
 Front end: `E0001` lex (illegal char/operator), `E0004` lex (numeric overflow),
-`E0002` parse (any unsupported syntax form). `N0001` = advisory note (obligations
+`E0002` parse (any unsupported syntax form), `E0960` an item described twice by `///`. `N0001` = advisory note (obligations
 deferred — **not** an error).
 
 Type checker: **`E0100`** is the catch-all (dimension mismatch, annotation mismatch,
@@ -1606,6 +1634,8 @@ region); `W0816` singular edge peaks not counted in the safety factor (a warning
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
       does not.
 - [ ] Each face gets at most one `provide` (or several LOCATED ones, each with its own locator).
+- [ ] Every parameter an export exposes (part-function arguments, `context` fields) has a `///`
+      description of what it changes (`W0960`).
 
 ---
 

@@ -589,6 +589,7 @@ pub fn lower(program: &mut Program) -> ContextReport {
                                     span: d.default.span(),
                                 }),
                                 context: true,
+                                doc: d.doc.clone(),
                                 span: d.span,
                             }
                         })

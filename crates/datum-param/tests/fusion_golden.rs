@@ -119,9 +119,10 @@ fn scripts_keep_the_inline_contract() {
 fn reserved_parameter_names_are_renamed_and_resolved_at_run_time() {
     let ts = emit(&models::probe(), "probe", Scope::Assembly);
     // datum `r` is a unit name in Fusion: statically `r_`, the datum name in the comment
-    // and every expression names `{r}` (resolved through N()).
+    // (no description: the name and the part it changes) and every expression names `{r}`
+    // (resolved through N()).
     assert!(
-        ts.contains("param('r', 'r_', '4 mm', 'mm', '', 0.4);"),
+        ts.contains("param('r', 'r_', '4 mm', 'mm', 'r → probe_plate', 0.4);"),
         "{ts}"
     );
     assert!(ts.contains("'{r}'"), "{ts}");

@@ -47,6 +47,11 @@ args of `plate`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    653..675,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -59,6 +64,11 @@ args of `plate`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    677..699,
+                ),
             },
             ArgRow {
                 name: "thickness",
@@ -71,6 +81,11 @@ args of `plate`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    701..726,
+                ),
             },
         ],
         structs: [],

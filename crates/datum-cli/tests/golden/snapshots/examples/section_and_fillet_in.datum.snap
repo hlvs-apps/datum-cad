@@ -47,6 +47,11 @@ args of `dock`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1426..1449,
+                ),
             },
             ArgRow {
                 name: "lead_in",
@@ -59,6 +64,11 @@ args of `dock`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1451..1474,
+                ),
             },
             ArgRow {
                 name: "rim_bevel",
@@ -71,6 +81,11 @@ args of `dock`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1476..1501,
+                ),
             },
         ],
         structs: [],

@@ -281,6 +281,12 @@ pub struct ParamDecl {
     pub structural: bool,
     /// Where its value came from.
     pub origin: ParamOrigin,
+    /// The author's DESCRIPTION (its `///` doc comment, [`crate::configure::ArgRow`]).
+    pub description: Option<String>,
+    /// Of a flattened struct / context row: the description of its group.
+    pub group: Option<String>,
+    /// Where it is declared ([`crate::configure::ArgRow::declared_at`]).
+    pub declared_at: Option<Span>,
 }
 
 /// One IR number ([`Slot`]) bound to its tracking, recorded by the builtin at the point
@@ -491,6 +497,9 @@ impl ParamState {
             kind,
             structural: false,
             origin,
+            description: None,
+            group: None,
+            declared_at: None,
         });
     }
 
@@ -968,6 +977,9 @@ pub fn compile_parametric_only(
             if let Some(row) = model.rows.iter().find(|r| r.name == p.name) {
                 p.dim = row.dim;
                 p.default = row.default;
+                p.description = row.description.clone();
+                p.group = row.group.clone();
+                p.declared_at = row.declared_at;
             }
         }
     }

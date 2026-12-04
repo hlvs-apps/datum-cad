@@ -2597,6 +2597,49 @@ two folders of one name sit in one parent on a path a document needs (`` the tre
 `3-BS-A-2001_Kopf` would lie in `Komponenten/Verschalung` ``). **Fix:** rename (or merge) the folders
 in Fusion, rename or move the document.
 
+### Parameter descriptions — `E0960`, `W0960`–`W0962` (`///` doc comments, LANGUAGE.md §1.1, docs/targets/FUSION.md §3.4)
+
+#### E0960 — a parameter, field or context is described twice (parse)
+A `///` doc comment DESCRIBES the function parameter, struct field or module `context` it stands
+on the line(s) before, or the one it ends the line of (`tb: Length = 3mm, /// …`). An item with
+both — `///` lines above it AND a `///` after it on its line — has two descriptions (`` `tb` is
+described twice … ``); the caret is on the trailing one. Rejects the compile (exit 1). **Fix:** keep
+one of them (merge the text into the `///` lines above, or into the one trailing comment).
+
+```datum
+pub fn cfg(
+    /// Dicke der Schalbretter
+    tb: Length = 3mm, /// Brettdicke     // [E0960] described twice
+) -> Length { return tb; }
+```
+
+#### W0960 — an exported parameter has no description (warning, `datum export --target fusion`)
+Every parameter the parametric export makes a user parameter should say what it changes: its
+Fusion comment is the description (the `///` doc comment of the function parameter, of the
+constructor parameter of a flattened struct / context field, or of the struct field of the same
+name), the documents it changes and its range. Without one the comment shows only the datum name
+(`c.tb`, with the context's own description in parentheses when it has one) and the documents. The
+caret is on the parameter's declaration (for `c.tb` the constructor parameter `tb`). The export is
+written; the exit code is unchanged. A plain `//` comment never counts — ordinary comments stay
+private notes. **Fix:** write a `///` doc comment on the declaration (or on the struct field) saying
+what the parameter physically changes, in the team's language, short; e.g. `ty: Length, /// Dicke
+von Joch, Unterjoch und Pfostenplatte`.
+
+#### W0961 — a parameter's description is long (warning, `datum export --target fusion`)
+The description is over 160 characters. Fusion stores it whole (measured: 20 000 characters
+survive), but its parameter dialog shows the comment on one line, so the end is not read. The
+export is written whole; the exit code is unchanged. **Fix:** shorten it to what the parameter
+changes; put background in an ordinary `//` comment.
+
+#### W0962 — an exported parameter changes no Fusion document (warning, `datum export --target fusion`)
+No part's features or joint origins and no occurrence placement or joint of the export reads the
+parameter: everything it drives is held at its value at export — a pose its joint does not follow
+(`W0920`), a number no expression records (`W0901`). Set in Fusion it moves nothing; its comment
+ends `→ –` to say so. The caret is on its declaration. The export is written; the exit code is
+unchanged. (The Verschalung's `hub`: the yoke's lift poses are solved, not expressions — the
+motion checks `--motion hub=…` show the lifted machine instead.) **Fix:** re-export at the value
+you need (`--set`), or leave the parameter out of the export (`--param` the others).
+
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
 These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_
@@ -3520,7 +3563,7 @@ measured failure — not a false alarm.
   datum's own geometry build failing at the exported values (its `E04xx`, e.g. `E0422`), an
   underivable pose (`E0921`), a target that cannot build the model (`E0922`), `--strict` refused
   (`E0920`) or a failed write (`E0510`) → **1**, nothing written; else **0**. Warnings (`W0901`,
-  `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
+  `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`, `W0960`–`W0962`) never change the exit code — under
   `--strict` each is an `E0920` refusal.
 - **`datum fusion-push SCRIPT`** — runs an export's scripts in cloud Fusion: **0** every script ran
   (and, with `--project`, the document was saved; a documents export: the folder is up to date),

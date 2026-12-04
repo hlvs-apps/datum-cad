@@ -51,6 +51,11 @@ args of `bolted_assembly`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2590..2614,
+                ),
             },
             ArgRow {
                 name: "plate_height",
@@ -63,6 +68,11 @@ args of `bolted_assembly`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2616..2644,
+                ),
             },
         ],
         structs: [],

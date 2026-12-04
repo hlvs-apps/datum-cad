@@ -45,6 +45,16 @@ pub struct ArgRow {
     /// side_wall`), for the configure-table tooltip. `None` for a constant / no
     /// default.
     pub formula: Option<String>,
+    /// The author's DESCRIPTION of the parameter (its `///` doc comment, LANGUAGE.md
+    /// §1.1): of a flattened struct row the constructor parameter's, else the struct
+    /// field's of the same name. What an export shows as the parameter's description.
+    pub description: Option<String>,
+    /// Of a flattened struct row: the description of the struct parameter / module
+    /// context it belongs to (`/// … context c: Cfg = cfg();`).
+    pub group: Option<String>,
+    /// Where it is declared (the parameter, or the constructor parameter of a flattened
+    /// struct row) — where a missing description is reported.
+    pub declared_at: Option<crate::span::Span>,
 }
 
 impl ArgRow {
@@ -524,7 +534,7 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
                     })
                 }
             };
-            rows.extend(struct_rows(program, &sp));
+            rows.extend(struct_rows(program, &sp, p.doc.as_deref()));
             structs.push(sp);
             continue;
         };
@@ -557,6 +567,9 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
             default,
             derived,
             formula,
+            description: p.doc.clone(),
+            group: None,
+            declared_at: Some(p.span),
         });
     }
 
@@ -590,9 +603,21 @@ fn is_struct_type(program: &Program, ty: &TypeExpr) -> bool {
 /// `<param>.<q>`, its value the default call's (constant) argument, else the
 /// constructor's own default — constant (FREE) or a formula over its earlier
 /// parameters (DERIVED, resolved against the constructor's own frame).
-fn struct_rows(program: &Program, sp: &StructParam) -> Vec<ArgRow> {
+fn struct_rows(program: &Program, sp: &StructParam, group: Option<&str>) -> Vec<ArgRow> {
     let Some(ctor) = find_fn(program, &sp.ctor) else {
         return Vec::new();
+    };
+    // The struct the constructor returns: its fields' descriptions describe the
+    // constructor parameters of the same name.
+    let fields: Vec<&crate::ast::StructField> = match &ctor.ret {
+        Some(TypeExpr::Named { name, .. }) => program
+            .iter()
+            .find_map(|i| match i {
+                Item::Struct(s) if &s.name.node == name => Some(s.fields.iter().collect()),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
     };
     let mut resolved: BTreeMap<String, Quantity> = BTreeMap::new();
     let mut rows = Vec::new();
@@ -614,12 +639,21 @@ fn struct_rows(program: &Program, sp: &StructParam) -> Vec<ArgRow> {
         if let Some(v) = default {
             resolved.insert(q.name.node.clone(), v);
         }
+        let description = q.doc.clone().or_else(|| {
+            fields
+                .iter()
+                .find(|f| f.name.node == q.name.node)
+                .and_then(|f| f.doc.clone())
+        });
         rows.push(ArgRow {
             name,
             dim,
             default,
             derived,
             formula,
+            description,
+            group: group.map(str::to_string),
+            declared_at: Some(q.span),
         });
     }
     rows

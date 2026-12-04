@@ -162,9 +162,16 @@ pub fn compile_up_to_with_overrides(
     // garbage stays reported.
 
     // --- Phase: Parse ---
+    let toks = crate::doc::toks(&lexed.tokens);
     let parsed = crate::parser::parse(lexed.tokens, source.len());
     result.program = parsed.program;
     result.diagnostics.extend(parsed.errors);
+    // The `///` doc comments describe parameters, fields and contexts (LANGUAGE.md §1.1).
+    result.diagnostics.extend(crate::doc::attach(
+        &mut result.program,
+        &toks,
+        &lexed.comments,
+    ));
     // Module contexts lower to ordinary parameters (the module loader does this for
     // a module compile; a single source is one module) — part of the front end, so a
     // `Parse`-phase compile hands on the lowered program like `module::load` does.

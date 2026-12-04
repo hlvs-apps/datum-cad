@@ -47,17 +47,38 @@ function V(t: string, unit: string) { return adsk.core.ValueInput.createByString
 function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
+// The datum name of user parameter `p`: its `datum` / `name` attribute (FUSION.md §3.4), else
+// the `datum: <name>` comment an export before descriptions wrote; `null` for none.
+function datumName(p: any): string | null { const a = p.attributes ? p.attributes.itemByName('datum', 'name') : null; if (a) return a.value; const m = /^datum: ([^;]+)/.exec(p.comment); return m ? m[1] : null; }
+// Every user parameter of design `d` that `rows` ([datum name, comment]) names gets that
+// comment and its `datum` / `name` attribute (an update in place, FUSION.md §14); returns
+// the datum names whose comment changed.
+function setComments(d: any, rows: any[][]): string[] {
+  const want: any = Object.create(null);
+  for (const [n, c] of rows) want[n] = c;
+  const out: string[] = [];
+  for (let i = 0; i < d.userParameters.count; i++) {
+    const p = d.userParameters.item(i);
+    const n = datumName(p);
+    if (n === null || !has(want, n)) continue;
+    if (p.comment !== want[n]) { p.comment = want[n]; out.push(n); }
+    if (!p.attributes.itemByName('datum', 'name')) p.attributes.add('datum', 'name', n);
+  }
+  return out;
+}
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -69,7 +90,7 @@ function param(datum: string, fusion: string, t: string, unit: string, note: str
 // (FUSION.md §13.6): its expression is the derived copy `<name>_Ref` deriveParams made.
 function paramRef(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
-    if (DESIGN.allParameters.itemByName(cand + '_Ref')) return param(datum, cand, cand + '_Ref', unit, note + '; from the parameters document', expect);
+    if (DESIGN.allParameters.itemByName(cand + '_Ref')) return param(datum, cand, cand + '_Ref', unit, note, expect);
   }
   throw new Error('parameter ' + datum + ' is not in the parameters document');
 }
@@ -999,6 +1020,10 @@ function paramReport() {
 }
 "#;
 
+/// The prelude's `datumName` (a user parameter's datum name: its `datum` / `name` attribute,
+/// else an older export's `datum: <name>` comment) for a script that carries no prelude.
+pub(crate) const DATUM_NAME_FN: &str = "function datumName(p: any): string | null { const a = p.attributes ? p.attributes.itemByName('datum', 'name') : null; if (a) return a.value; const m = /^datum: ([^;]+)/.exec(p.comment); return m ? m[1] : null; }\n";
+
 /// One top-level declaration of [`PRELUDE`] with the comment lines above it; `name` is the
 /// declared function / interface (`None`: a type alias or a global, always kept).
 struct Chunk {
@@ -1118,5 +1143,7 @@ mod tests {
         assert!(p.contains("function X(") && p.contains("interface Frame"));
         assert!(!p.contains("function chain(") && !p.contains("function hole("));
         assert!(p.contains("type Design ="));
+        // the standalone copy is the prelude's helper, verbatim
+        assert!(PRELUDE.contains(DATUM_NAME_FN));
     }
 }

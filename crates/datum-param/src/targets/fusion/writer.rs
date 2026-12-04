@@ -358,8 +358,9 @@ impl<'m> Writer<'m> {
     // ---- parameters ------------------------------------------------------------
 
     fn params(&mut self, fusion: &BTreeMap<String, String>, derived: bool) {
-        self.line("// ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)");
+        self.line("// ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)");
         let model = self.model;
+        let comments = super::describe::param_comments(model);
         for (i, p) in model.params.iter().enumerate() {
             let site = format!("parameter {}", p.name);
             if p.structural {
@@ -400,26 +401,9 @@ impl<'m> Writer<'m> {
                     }
                 },
             };
-            let mut note = String::new();
-            if !p.comment.is_empty() {
-                let _ = write!(note, "; {}", p.comment);
-            }
-            let bound = |b: &Option<Bound>| -> Option<String> {
-                b.as_ref()
-                    .and_then(|b| literal(b.value).ok().map(|(s, _)| (s, b.inclusive)))
-                    .map(|(s, inc)| format!("{s}{}", if inc { "" } else { " (excl.)" }))
-            };
-            match (bound(&p.range.min), bound(&p.range.max)) {
-                (None, None) => {}
-                (lo, hi) => {
-                    let _ = write!(
-                        note,
-                        "; range {} .. {}",
-                        lo.unwrap_or_else(|| "-inf".to_string()),
-                        hi.unwrap_or_else(|| "+inf".to_string())
-                    );
-                }
-            }
+            // The user parameter's comment: the author's description, the documents it
+            // changes, its range (FUSION.md §3.4).
+            let note = comments.get(&p.name).cloned().unwrap_or_default();
             let fname = fusion
                 .get(&p.name)
                 .cloned()
@@ -2977,8 +2961,8 @@ pub fn set_parameters_script(
     s.push_str("  const ups = DESIGN.userParameters;\n");
     s.push_str("  for (let i = 0; i < ups.count; i++) {\n");
     s.push_str("    const p = ups.item(i);\n");
-    s.push_str("    const m = /^datum: ([^;]+)/.exec(p.comment);\n");
-    s.push_str("    if (m) NAMES[m[1]] = p.name;\n");
+    s.push_str("    const n = datumName(p);\n");
+    s.push_str("    if (n) NAMES[n] = p.name;\n");
     s.push_str("  }\n");
     let _ = writeln!(
         s,

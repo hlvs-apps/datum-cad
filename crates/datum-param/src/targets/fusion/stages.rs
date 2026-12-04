@@ -18,7 +18,8 @@
 //! - a constant TABLE that reads nothing of the run (`const GUARDS: any[][] = […];`, datum's
 //!   conditions checked at the end) by repeating it — never an accumulator a later statement
 //!   fills (`CHECKS.push(…)`);
-//! - the parameter-name map from the parameters' `datum: <name>` comments.
+//! - the parameter-name map from the parameters' `datum` / `name` attributes (an older export's
+//!   `datum: <name>` comments).
 //!
 //! Anything else an earlier statement defines (a sketch frame, a feature, a joint origin)
 //! keeps its users in the same stage. Every stage checks that the active document is this
@@ -700,8 +701,9 @@ fn analyze(
         if k > 0 {
             pre.push_str(
                 "  { const ups = DESIGN.userParameters; for (let i = 0; i < ups.count; i++) { \
-                 const p = ups.item(i); const m = /^datum: ([^;]+)/.exec(p.comment); if (m) \
-                 NAMES[m[1]] = p.name; } }\n",
+                 const p = ups.item(i); const a = p.attributes.itemByName('datum', 'name'); const m = a ? \
+                 null : /^datum: ([^;]+)/.exec(p.comment); const n = a ? a.value : m ? m[1] : null; \
+                 if (n) NAMES[n] = p.name; } }\n",
             );
         }
         if !occ.is_empty() {

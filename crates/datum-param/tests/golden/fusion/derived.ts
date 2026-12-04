@@ -46,16 +46,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -266,12 +268,12 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'derived (assembly) ccde9f96ef17c297');
+  DESIGN.attributes.add('datum', 'export', 'derived (assembly) 8b1f7793a1d4ab60');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('w', 'w', '40 mm', 'mm', '', 4);
-  param('d', 'd', '{w} / 2', 'mm', '', 2);
-  param('h', 'h', '{w} / 4 + 2 mm', 'mm', '', 1.2000000000000002);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('w', 'w', '40 mm', 'mm', 'w → block', 4);
+  param('d', 'd', '{w} / 2', 'mm', 'd → block', 2);
+  param('h', 'h', '{w} / 4 + 2 mm', 'mm', 'h → block', 1.2000000000000002);
   // ---- component block (in the root)
   let b0_0: BRepBody[] = [];
   // box: primitive

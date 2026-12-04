@@ -653,11 +653,21 @@ pub fn parameters_script(model: &ParamModel, identity: &str) -> Option<String> {
     if rows.is_empty() {
         return None;
     }
+    let comments = super::describe::param_comments(model);
     let data: Vec<String> = rows
         .iter()
         .map(|(d, f, t, u, e)| {
             use super::writer::js;
-            format!("[{}, {}, {}, {}, {}]", js(d), js(f), js(t), js(u), num(*e))
+            let c = comments.get(d).map_or("", String::as_str);
+            format!(
+                "[{}, {}, {}, {}, {}, {}]",
+                js(d),
+                js(f),
+                js(t),
+                js(u),
+                num(*e),
+                js(c)
+            )
         })
         .collect();
     Some(format!(
@@ -666,7 +676,7 @@ pub fn parameters_script(model: &ParamModel, identity: &str) -> Option<String> {
          // The PARAMETERS document: every free parameter as a favourite user parameter, the one \
          place to change it — every part document derives them (docs/targets/FUSION.md §13.6).\n\
          type Design = import('@adsk/fusion').adsk.fusion.Design;\n\
-         // [datum name, Fusion name, value, unit, expected internal value]\n\
+         // [datum name, Fusion name, value, unit, expected internal value, comment]\n\
          const ROWS: any[][] = [{data}];\n\
          function run() {{\n\
          \x20 const app = adsk.core.Application.get();\n\
@@ -675,18 +685,19 @@ pub fn parameters_script(model: &ParamModel, identity: &str) -> Option<String> {
          \x20 d.designType = adsk.fusion.DesignTypes.ParametricDesignType;\n\
          \x20 d.attributes.add('datum', 'parameters', {id});\n\
          \x20 const out: any[] = [];\n\
-         \x20 for (const [datum, fusion, e, unit, expect] of ROWS) {{\n\
+         \x20 for (const [datum, fusion, e, unit, expect, note] of ROWS) {{\n\
          \x20   let made: any = null;\n\
          \x20   for (const cand of [fusion, fusion + '_', fusion + '__']) {{\n\
          \x20     if (d.userParameters.itemByName(cand)) continue;\n\
          \x20     try {{ made = d.userParameters.add(cand, adsk.core.ValueInput.createByString(e), \
-         unit, 'datum: ' + datum); }}\n\
+         unit, note); }}\n\
          \x20     catch (err) {{ if (String(err).indexOf('param name is not valid') < 0) throw err; \
          continue; }}\n\
          \x20     if (made) break;\n\
          \x20   }}\n\
          \x20   if (!made) throw new Error('parameter ' + datum + ': no valid Fusion name');\n\
          \x20   made.isFavorite = true;\n\
+         \x20   made.attributes.add('datum', 'name', datum);\n\
          \x20   if (Math.abs(made.value - expect) > 1e-9 * Math.max(1, Math.abs(expect))) throw new \
          Error('parameter ' + datum + ' = ' + made.value + ', expected ' + expect);\n\
          \x20   out.push({{ datum, fusion: made.name, expression: made.expression }});\n\
@@ -877,13 +888,13 @@ pub fn parameter_check_scripts(
     let set = |text: &str, expect: f64, tag: &str| -> String {
         format!(
             "{head}// Parameter check {w}: {tag} — the PARAMETERS document.\n\
-             type Design = import('@adsk/fusion').adsk.fusion.Design;\n{open}\
+             type Design = import('@adsk/fusion').adsk.fusion.Design;\n{open}{nf}\
              function run() {{\n\
              \x20 const doc = openDoc('{PARAMETERS_DOC_MARK}');\n\
              \x20 const d = doc.products.itemByProductType('DesignProductType') as Design;\n\
              \x20 let p: any = null;\n\
              \x20 for (let i = 0; i < d.userParameters.count; i++) {{ const u = \
-             d.userParameters.item(i); if (u.comment === 'datum: ' + {dn}) p = u; }}\n\
+             d.userParameters.item(i); if (datumName(u) === {dn}) p = u; }}\n\
              \x20 if (!p) throw new Error('no parameter ' + {dn} + ' in the parameters document');\n\
              \x20 p.expression = {t};\n\
              \x20 if (Math.abs(p.value - {e}) > 1e-9 * Math.max(1, Math.abs({e}))) throw new \
@@ -894,6 +905,7 @@ pub fn parameter_check_scripts(
              \x20 adsk.result = JSON.stringify({{ ok: true, set: {w} }});\n}}\n\nrun();\n",
             w = js(&format!("{param} = {text}")),
             dn = js(param),
+            nf = super::prelude::DATUM_NAME_FN,
             t = js(text),
             e = num(expect),
         )

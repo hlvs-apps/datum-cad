@@ -47,16 +47,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -364,17 +366,17 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'probe_primitives (assembly) 822eb388f0a7c8da');
+  DESIGN.attributes.add('datum', 'export', 'probe_primitives (assembly) 3545f64bf22748ec');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('w', 'w', '60 mm', 'mm', '', 6);
-  param('d', 'd', '40 mm', 'mm', '', 4);
-  param('t', 't', '8 mm', 'mm', '', 0.8);
-  param('r', 'r_', '4 mm', 'mm', '', 0.4);
-  param('hole_d', 'hole_d', '10 mm', 'mm', '', 1);
-  param('pocket_l', 'pocket_l', '18 mm', 'mm', '', 1.8);
-  param('pocket_w', 'pocket_w', '20 mm', 'mm', '', 2);
-  param('pocket_depth', 'pocket_depth', '3 mm', 'mm', '; range 0 mm (excl.) .. +inf', 0.30000000000000004);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('w', 'w', '60 mm', 'mm', 'w → probe_plate', 6);
+  param('d', 'd', '40 mm', 'mm', 'd → probe_plate', 4);
+  param('t', 't', '8 mm', 'mm', 't → probe_plate', 0.8);
+  param('r', 'r_', '4 mm', 'mm', 'r → probe_plate', 0.4);
+  param('hole_d', 'hole_d', '10 mm', 'mm', 'hole_d → probe_plate', 1);
+  param('pocket_l', 'pocket_l', '18 mm', 'mm', 'pocket_l → probe_plate', 1.8);
+  param('pocket_w', 'pocket_w', '20 mm', 'mm', 'pocket_w → probe_plate', 2);
+  param('pocket_depth', 'pocket_depth', '3 mm', 'mm', 'pocket_depth → probe_plate [> 0 mm]', 0.30000000000000004);
   // ---- datum's conditions on the parameters (checked after the recompute)
   const GUARDS: any[][] = [['{hole_d}', '<', '{d}', 'mm', 0.1, 1, true, 'hole_d < d'], ['{pocket_w}', '<', '{d}', 'mm', 0.1, 1, true, 'pocket_w < d'], ['{pocket_depth}', '<', '{t}', 'mm', 0.1, 1, true, 'pocket_depth < t'], ['{pocket_depth}', '>', '0 mm', 'mm', 0.1, 1, true, 'pocket_depth > 0mm']];
   // ---- component probe_plate (in the root)
