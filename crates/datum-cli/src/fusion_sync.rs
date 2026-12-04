@@ -183,10 +183,10 @@ impl Found {
     /// Whether the STRUCTURE it was saved with is `wanted`'s: `Some(true)` / `Some(false)` when
     /// both are by the same recipe (`s2:<hash>`, `sync::STRUCTURE_RECIPE`), `None` when they
     /// cannot be compared — stamped by another recipe (an older datum's, untagged) or not at
-    /// all: such a document is planned like a value change (an UPDATE, checked against datum's
-    /// build — one that does not follow is rebuilt) and then stamped with this recipe. Without
-    /// this, every document an older datum saved would be rebuilt once by the first push of a
-    /// datum with a new recipe — the assembly wiped and inserted again.
+    /// all: such a document is unchanged when its scripts are, else REBUILT (edited in place
+    /// first) and then stamped with this recipe — an update's checks cannot see every change (a
+    /// hole moved inside a plate keeps solids, volume, area and box), so a document whose
+    /// structure cannot be compared is never only updated.
     pub fn same_structure(&self, wanted: &str) -> Option<bool> {
         let s = self.structure.as_deref()?;
         (recipe(s).is_some() && recipe(s) == recipe(wanted)).then(|| s == wanted)
@@ -322,9 +322,12 @@ pub fn parts_hash(wanted: &[Wanted]) -> String {
     format!("{h:016x}")
 }
 
-/// Why a document whose structure an older datum stamped is updated ([`Found::same_structure`]).
-const OLDER_STRUCTURE: &str = "its structure was stamped by an older datum (another recipe): \
-                               updated and checked, rebuilt if it does not follow";
+/// Why a changed document whose structure an older datum stamped is rebuilt
+/// ([`Found::same_structure`]): its structure cannot be compared, and an update's checks
+/// (volume, area, box, poses) cannot see every change — a hole moved inside a plate keeps them
+/// all — so only a rebuild (edited in place first, keeping faces and joint origins) is safe.
+const OLDER_STRUCTURE: &str = "its structure was stamped by an older datum (another recipe) \
+                               and its scripts changed: rebuilt (edited in place first)";
 
 /// Plan the push of `wanted` (their final names set) into a folder holding `found`. `force`:
 /// a document edited by hand is rebuilt instead of refused.
@@ -562,7 +565,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                         Action::Update,
                         "same structure: references updated, poses checked".to_string(),
                     ),
-                    None => (Action::Update, OLDER_STRUCTURE.to_string()),
+                    None => (Action::Rebuild, OLDER_STRUCTURE.to_string()),
                     Some(false) => (
                         Action::Rebuild,
                         "its occurrences or joints changed".to_string(),
@@ -579,7 +582,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                     Action::Update,
                     "only values changed (parameters it reads)".to_string(),
                 ),
-                None => (Action::Update, OLDER_STRUCTURE.to_string()),
+                None => (Action::Rebuild, OLDER_STRUCTURE.to_string()),
                 Some(false) => (Action::Rebuild, "its geometry changed".to_string()),
             }
         };
@@ -1035,15 +1038,15 @@ mod tests {
         assert_eq!(actions(&plan(&w2, &saved(&w0), false))[1], "rebuild");
     }
 
-    // Value: protects=a folder an older datum saved (its `structure` stamped by another recipe:
-    // untagged) is UPDATED where its fingerprint changed — checked, rebuilt only when it does
-    // not follow — by the first push of this datum, never rebuilt (its faces new, the assembly
-    // wiped and inserted again) only because the recipe changed; a differing structure by this
-    // recipe is still a rebuild; fails_when=an untagged stored structure is compared as
-    // "another structure" again; why_new=the structure recipe changed without a version tag;
-    // seam=fusion_sync::plan / Found::same_structure; no_claim=Fusion (the update's checks)
+    // Value: protects=a document an older datum saved (its `structure` stamped by another
+    // recipe: untagged) whose scripts changed is REBUILT (edited in place first) by the first push
+    // of this datum, never only updated (an update's checks miss a hole moved inside a plate), and
+    // one whose scripts did not change stays unchanged; a differing structure by this recipe is
+    // still a rebuild; fails_when=an uncomparable structure is planned as an update (a change the
+    // checks cannot see is stamped as done) or an unchanged document is rebuilt;
+    // why_new=the structure recipe changed; seam=none; no_claim=what the rebuild does in Fusion.
     #[test]
-    fn a_structure_stamped_by_an_older_recipe_is_an_update_not_a_rebuild() {
+    fn a_changed_document_stamped_by_an_older_recipe_is_rebuilt_an_unchanged_one_stays() {
         let w0 = base();
         // the folder as an older datum saved it: 16 hex digits, no recipe tag
         let mut old = saved(&w0);
@@ -1055,8 +1058,10 @@ mod tests {
         w[1].structure = tagged("sa2");
         w[3].fp = "fx2".into();
         w[3].structure = tagged("sx2");
+        // its structure cannot be compared and an update's checks cannot see every change:
+        // a changed document of an older recipe is rebuilt (edited in place first)
         let p = plan(&w, &old, false);
-        assert_eq!(actions(&p), ["unchanged", "update", "unchanged", "update"]);
+        assert_eq!(actions(&p), ["unchanged", "rebuild", "unchanged", "rebuild"]);
         assert!(p.steps[1].why.contains("older datum"), "{}", p.steps[1].why);
         assert!(p.steps[3].why.contains("older datum"), "{}", p.steps[3].why);
         // unchanged scripts stay unchanged, whatever recipe stamped the structure
@@ -1072,7 +1077,7 @@ mod tests {
         f[3].structure = None;
         assert_eq!(
             actions(&plan(&w, &f, false)),
-            ["unchanged", "update", "unchanged", "update"]
+            ["unchanged", "rebuild", "unchanged", "rebuild"]
         );
         assert_eq!(old[1].same_structure(&w[1].structure), None);
         assert_eq!(saved(&w)[1].same_structure(&w[1].structure), Some(true));
