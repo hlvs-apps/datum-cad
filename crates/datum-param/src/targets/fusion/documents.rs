@@ -769,7 +769,8 @@ pub type CheckStep = (String, String);
 ///    document opened, its references updated (the derived `<name>_Ref` must carry the new
 ///    value — `datum: reference not updated` otherwise, the runner retries), recomputed,
 ///    checked against datum's build there (`checkPart`, the 1e-4 mm surface tolerance),
-///    saved, closed;
+///    saved, closed — a part datum has no measurement of there is updated and saved all the
+///    same, its step reporting `followed: null` and why (`not_checked`), never left out;
 /// 3. `assembly`: the assembly document opened, its references updated, recomputed — its
 ///    joints sit on the parts' geometry — and every occurrence compared with datum's solve
 ///    there (1e-4 mm, rotation entries 1e-6), closed unsaved;
@@ -831,21 +832,24 @@ pub fn parameter_check_scripts(
     // The parts datum builds differently at the moved value, and every part that READS the
     // parameter (a feature's or a joint origin's expression): a hole that only moves leaves
     // its part's volume and box as they were, but the joint origin on its rim must move.
+    // A part datum has no measurement of (at either value) is still updated there — its
+    // references follow the parameter — but NOT CHECKED (`followed: null`, the step says so):
+    // never left out.
     let sites = joint_sites(model);
-    let mut changed: Vec<(String, String, String)> = Vec::new();
+    let mut changed: Vec<(String, Option<String>, Option<String>)> = Vec::new();
     for (c, name) in parts {
         let reads = component_reads(model, &sites, c.0, param);
-        let (Some(a), Some(b)) = (
-            model.components.get(c.0).and_then(|c| c.expect.as_ref()),
-            moved
-                .components
-                .iter()
-                .find(|m| &m.name == name)
-                .and_then(|m| m.expect.as_ref()),
-        ) else {
-            continue;
-        };
-        let (ra, rb) = (expect_row(a), expect_row(b));
+        let ra = model
+            .components
+            .get(c.0)
+            .and_then(|c| c.expect.as_ref())
+            .map(expect_row);
+        let rb = moved
+            .components
+            .iter()
+            .find(|m| &m.name == name)
+            .and_then(|m| m.expect.as_ref())
+            .map(expect_row);
         if reads || ra != rb {
             changed.push((name.clone(), rb, ra));
         }
@@ -910,7 +914,33 @@ pub fn parameter_check_scripts(
             e = num(expect),
         )
     };
-    let part = |name: &str, row: &str, expect: f64, tag: &str| -> String {
+    let part = |name: &str, row: Option<&str>, expect: f64, tag: &str| -> String {
+        let check = match row {
+            Some(row) => format!(
+                "\x20 let check: any = null, followed = true;\n\
+                 \x20 try {{ check = checkPart({n}, d.rootComponent, {row}); }} catch (err) {{ followed = \
+                 false; check = {{ part: {n}, mismatch: String(err) }}; }}\n\
+                 \x20 if (!doc.save('datum: ' + {w})) throw new Error('cannot save ' + {n});\n\
+                 \x20 doc.close(false);\n\
+                 \x20 adsk.result = JSON.stringify({{ ok: true, followed, part: {n}, checks: followed ? \
+                 [check] : [], mismatch: followed ? null : check.mismatch }});\n",
+                n = js(name),
+                w = js(&format!("{what}: {tag}")),
+            ),
+            // No measurement of it here: updated, saved, reported NOT CHECKED.
+            None => format!(
+                "\x20 // NOT CHECKED: datum has no measurement of this part here\n\
+                 \x20 if (!doc.save('datum: ' + {w})) throw new Error('cannot save ' + {n});\n\
+                 \x20 doc.close(false);\n\
+                 \x20 adsk.result = JSON.stringify({{ ok: true, followed: null, part: {n}, checks: [], \
+                 not_checked: {why} }});\n",
+                n = js(name),
+                w = js(&format!("{what}: {tag}")),
+                why = js(&format!(
+                    "datum has no measurement of part {name} at {what} ({tag}): updated, not checked"
+                )),
+            ),
+        };
         let body = format!(
             "{open}function run() {{\n\
              \x20 openDoc({n}).updateAllReferences();\n\
@@ -926,22 +956,19 @@ pub fn parameter_check_scripts(
              doc.close(false); throw new Error('datum: reference not updated: ' + {n} + ' reads ' \
              + ref.expression); }}\n\
              \x20 d.computeAll();\n\
-             \x20 let check: any = null, followed = true;\n\
-             \x20 try {{ check = checkPart({n}, d.rootComponent, {row}); }} catch (err) {{ followed = \
-             false; check = {{ part: {n}, mismatch: String(err) }}; }}\n\
-             \x20 if (!doc.save('datum: ' + {w})) throw new Error('cannot save ' + {n});\n\
-             \x20 doc.close(false);\n\
-             \x20 adsk.result = JSON.stringify({{ ok: true, followed, part: {n}, checks: followed ? \
-             [check] : [], mismatch: followed ? null : check.mismatch }});\n}}\n\nrun();\n",
+             {check}}}\n\nrun();\n",
             n = js(name),
             f = js(&fname),
             dn = js(param),
             e = num(expect),
-            w = js(&format!("{what}: {tag}")),
         );
         format!(
-            "{head}// Parameter check {what}: {tag} — part `{name}` updated and checked against \
-             datum's build.\n{}{body}",
+            "{head}// Parameter check {what}: {tag} — part `{name}` updated and {}.\n{}{body}",
+            if row.is_some() {
+                "checked against datum's build"
+            } else {
+                "NOT CHECKED (datum has no measurement of it here)"
+            },
             super::prelude::prelude_for(&body)
         )
     };
@@ -1005,12 +1032,18 @@ pub fn parameter_check_scripts(
     let _ = unit;
     let mut out: Vec<CheckStep> = vec![("set".into(), set(&v1, e1, "set"))];
     for (n, moved_row, _) in &changed {
-        out.push((format!("part {n}"), part(n, moved_row, e1, "moved")));
+        out.push((
+            format!("part {n}"),
+            part(n, moved_row.as_deref(), e1, "moved"),
+        ));
     }
     out.push(("assembly".into(), assembly(&r1, false, "moved")));
     out.push(("reset".into(), set(&v0, e0, "reset")));
     for (n, _, default_row) in &changed {
-        out.push((format!("part {n} back"), part(n, default_row, e0, "back")));
+        out.push((
+            format!("part {n} back"),
+            part(n, default_row.as_deref(), e0, "back"),
+        ));
     }
     out.push(("assembly back".into(), assembly(&r0, true, "back")));
     Ok(out)
@@ -1389,6 +1422,116 @@ pub(crate) mod tests {
             "{j}"
         );
         assert!(j.find("'lever']").unwrap() < j.find("(loop 3)").unwrap());
+    }
+
+    /// The assembly document's STRUCTURE as the documents export stamps it (FUSION.md §14.1):
+    /// its insert / joints / check scripts and motion checks, the joint-origin names masked.
+    fn assembly_structure(m: &ParamModel) -> String {
+        let id = "levers.fusion (assembly) 0123456789abcdef";
+        let parts = part_documents(m);
+        let mut texts = assembly_scripts(m, id, &parts, 1 << 20).unwrap();
+        texts.extend(motion_scripts(m, id, &parts, 1 << 20));
+        let t: Vec<&str> = texts.iter().map(String::as_str).collect();
+        crate::targets::fusion::sync::structure_masking(
+            &t,
+            &[id],
+            &crate::targets::fusion::sync::site_strings(m, None),
+        )
+    }
+
+    // Value: protects=a joint changed in datum — its kind (bolted → pivot), axis, limits,
+    // twist — is an assembly REBUILD (an update never reruns the JOINTS scripts: the saved
+    // assembly would keep the old joint, stamped up to date); a pose, a renamed joint origin
+    // stay an update; fails_when=the JOINTS rows (all numbers) are masked or left out of the
+    // structure again; why_new=the tables above `run()` were no structure; seam=documents +
+    // sync::structure_masking; no_claim=Fusion
+    #[test]
+    fn a_changed_joint_is_another_assembly_structure() {
+        let s0 = assembly_structure(&levers());
+        let changed = |f: &dyn Fn(&mut ParamModel)| {
+            let mut m = levers();
+            f(&mut m);
+            assembly_structure(&m)
+        };
+        // revolute → slider
+        assert_ne!(
+            s0,
+            changed(&|m| m.joints[0].kind = JointKind::Slider { axis: Axis::Z })
+        );
+        // rigid → revolute (a bolted joint becomes a pivot)
+        assert_ne!(
+            s0,
+            changed(&|m| m.joints[1].kind = JointKind::Revolute { axis: Axis::Z })
+        );
+        // another axis
+        assert_ne!(
+            s0,
+            changed(&|m| m.loop_joints[0].kind = JointKind::Revolute { axis: Axis::X })
+        );
+        // other limits (−10° … 30° → −10° … 0°)
+        assert_ne!(
+            s0,
+            changed(&|m| {
+                let zero = m.joints[0].angle;
+                if let Some(l) = m.joints[0].limits.as_mut() {
+                    l.hi = zero;
+                }
+            })
+        );
+        // another twist at the pose (the rigid link turned 30°)
+        assert_ne!(
+            s0,
+            changed(&|m| {
+                if let Some(l) = m.joints[0].limits {
+                    m.joints[1].angle = l.hi;
+                }
+            })
+        );
+        // The same joints, the parts elsewhere (a pose: checked by every update) or a joint
+        // origin renamed (renamed in place by the part's update): the same structure.
+        assert_eq!(
+            s0,
+            changed(&|m| m.occurrences[0].placement = m.occurrences[1].placement)
+        );
+        assert_eq!(
+            s0,
+            changed(&|m| m.joints[0].labels = ["drehachse".into(), "bohrung".into()])
+        );
+    }
+
+    // Value: protects=a part that reads the checked parameter but has no measurement is still
+    // a parameter-check step (updated, saved, reported `followed: null` with why), never left
+    // out silently; fails_when=the step is skipped again or claims a check it did not make;
+    // why_new=such a part was dropped by a let-else; seam=documents::parameter_check_scripts;
+    // no_claim=Fusion
+    #[test]
+    fn a_part_without_a_measurement_is_updated_and_reported_not_checked() {
+        let m = pegs();
+        let parts = part_documents(&m);
+        assert!(m.components.iter().all(|c| c.expect.is_none()));
+        let steps = parameter_check_scripts(&m, &m, &parts, "w", Quantity::mm(30.0)).unwrap();
+        let labels: Vec<&str> = steps.iter().map(|(l, _)| l.as_str()).collect();
+        // `base` reads w; `peg` does not (and has no measurement either): no step of its own.
+        assert_eq!(
+            labels,
+            [
+                "set",
+                "part base",
+                "assembly",
+                "reset",
+                "part base back",
+                "assembly back"
+            ]
+        );
+        for (_, s) in steps.iter().filter(|(l, _)| l.starts_with("part ")) {
+            assert!(s.contains("NOT CHECKED"), "{s}");
+            assert!(
+                s.contains("followed: null") && s.contains("not_checked:"),
+                "{s}"
+            );
+            assert!(!s.contains("checkPart('base'"), "{s}");
+            assert!(s.contains("doc.save("), "{s}");
+        }
     }
 
     #[test]

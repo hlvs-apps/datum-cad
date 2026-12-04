@@ -655,6 +655,68 @@ fn fusion_script(params: &str, body: &str) -> String {
     files.into_iter().map(|f| f.contents).collect()
 }
 
+/// Part `p` as a DOCUMENTS export writes it (its free parameters read from a parameters
+/// document, minified): its scripts and their STRUCTURE — what `datum fusion-push` compares
+/// to update a saved document in place or rebuild it (FUSION.md §14.1), with the export's
+/// volatile identities and the part's own quoted name taken out, as the export does.
+fn documents_part(params: &str, body: &str) -> (Vec<String>, String) {
+    use crate::targets::fusion::{emit_calls_with, export_identity, sync, MAX_CALL_BYTES};
+    let (m, _) = part(params, body);
+    let opts = crate::target::EmitOptions {
+        stem: "x.p.fusion".into(),
+        scope: crate::target::Scope::Component(ComponentId(0)),
+        report: true,
+        parameters: Some("x.fusion (assembly) 0123456789abcdef".into()),
+    };
+    let files = emit_calls_with(&m, &opts, MAX_CALL_BYTES, None, true).expect("emitted");
+    let identity = export_identity(&m, &opts.stem, &opts.scope);
+    let volatile = [
+        identity.as_str(),
+        "x.fusion (assembly) 0123456789abcdef",
+        "`p`",
+        "'p'",
+        "\"p\"",
+    ];
+    let texts: Vec<String> = files.into_iter().map(|f| f.contents).collect();
+    let t: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let st = sync::structure_masking(&t, &volatile, &sync::site_strings(&m, Some(ComponentId(0))));
+    (texts, st)
+}
+
+// Value: protects=a CONSTANT of a part moved in datum (the pocket box placed by `prismAt` at
+// 5 mm → 15 mm) changes the part's structure, so `fusion-push` REBUILDS its document — a
+// value-only update keeps the old pocket and checkPart (solids, volume, area, box) cannot see
+// it; a parameter's value alone still keeps the structure (an update); fails_when=the
+// structure masks every number again; why_new=pre-merge review: the pocket was an update;
+// seam=lowering + Fusion writer + sync::structure_masking; no_claim=Fusion itself
+#[test]
+fn a_moved_constant_pocket_is_another_structure_and_a_parameter_value_is_not() {
+    let pocket = |x: &str| {
+        documents_part(
+            "",
+            &format!(
+                "return cut(box(40mm, 40mm, 5mm), move(box(5mm, 5mm, 10mm), {x}, 5mm, -1mm));"
+            ),
+        )
+    };
+    let ((a, sa), (_, sb)) = (pocket("5mm"), pocket("15mm"));
+    assert_ne!(sa, sb, "the pocket moved 5 mm → 15 mm: a rebuild");
+    let main = a.last().expect("main script");
+    assert!(main.contains("prismAt("), "the pocket is placed at its pose: {main}");
+    // The scripts parse: datum's helpers are no structure, the build is.
+    let text = crate::targets::fusion::sync::structure_text(main);
+    assert!(!text.contains("function prismAt(") && text.contains("prismAt("), "{text}");
+    // Only a parameter's value: the same structure (an update).
+    let plate = |w: &str| {
+        documents_part(
+            &format!("w: Length = {w}"),
+            "return cut(box(w, 40mm, 5mm), move(box(5mm, 5mm, 10mm), 5mm, 5mm, -1mm));",
+        )
+        .1
+    };
+    assert_eq!(plate("40mm"), plate("50mm"));
+}
+
 /// The line of `s` (trimmed) that starts with `head`.
 fn line_of<'s>(s: &'s str, head: &str) -> &'s str {
     s.lines()
