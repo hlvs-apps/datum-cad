@@ -45,7 +45,7 @@ use crate::tools::Toolchain;
 
 /// Bump when the stored format changes (the source hash below already
 /// covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 4;
+pub const CACHE_FORMAT_VERSION: u32 = 5;
 
 /// Default size cap of a cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;

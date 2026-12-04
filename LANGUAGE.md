@@ -2231,8 +2231,11 @@ fn main() {
   (`perimeters × line_width`) wider when the part has a softer infill: the print model's stiff
   shell follows both faces, so the shell / infill boundary has a re-entrant corner of its own one
   shell depth inside both faces, a singularity of the MODEL (not of the print); the convergence check judges only the stresses outside
-  the zones, and each kind's zone is then judged on its own by the same rule — does its peak
-  GROW from `h` to `0.6 h` by more than the 10 % stress tolerance?
+  the zones, and each EDGE's zone is then judged on its own by the same rule — each fixture's
+  edge, each side of a joint face, each corner (edges closer than `h` count as one), matched
+  between the two meshes by where it lies; a zone found on only one mesh counts — does its peak
+  GROW from `h` to `0.6 h` by more than the 10 % stress tolerance? (So a singular clamp edge
+  never hides a real stress next to another fixture or corner.)
   - **No (it settles):** a finite stress next to the edge — a cantilever's root bending stress at
     its clamp. It counts like any stress, flagged `governed at a fixture edge (its peak settled
     under mesh refinement)`.

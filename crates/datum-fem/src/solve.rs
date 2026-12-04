@@ -46,15 +46,23 @@
 //!   normal is its chord's), so a fillet is never taken for a sharp edge, at
 //!   any mesh level: its finite concentration is judged like any stress.
 //!
-//! Nodes within the exclusion distance ([`FixtureExclusion`], default one BASE
-//! mesh size `h` at both levels) of such an edge form that kind's EDGE ZONE.
-//! The convergence gate judges only the stresses outside every zone
+//! The candidate edges of a kind fall into EDGE GROUPS: edges that touch or lie
+//! within one exclusion distance of each other are one group — a fixture's rim,
+//! one side of a joint face, the start ring of a screw's tied thread zone, one
+//! re-entrant corner (with every concave edge it runs into). Nodes within the
+//! exclusion distance ([`FixtureExclusion`], default one BASE mesh size `h` at
+//! both levels) of a group's edges form that group's EDGE ZONE (a node within
+//! reach of several groups of a kind belongs to the nearest edge's). The
+//! convergence gate judges only the stresses outside every zone
 //! ([`Solution::max_von_mises`], [`Solution::max_interlayer`]). Each zone's own
-//! maxima and lowest safety factor are kept per kind ([`Solution::edge_zones`]):
-//! whether a zone's peak is a singularity (it GROWS under refinement — then it
-//! never governs the safety factor) or a finite stress that merely lies next to
-//! the edge (a cantilever's root bending stress at its clamp — then it counts)
-//! is decided by comparing both levels ([`crate::analysis`]). The clamp face
+//! maxima, lowest safety factor and hot-spot stress are kept PER GROUP
+//! ([`Solution::edge_zones`], each with its [`EdgeZone::trace`] — where its edges
+//! lie, so that the two levels' groups can be matched): whether a zone's peak is
+//! a singularity (it GROWS under refinement — then it never governs the safety
+//! factor) or a finite stress that merely lies next to the edge (a cantilever's
+//! root bending stress at its clamp — then it counts) is decided per group by
+//! comparing both levels ([`crate::analysis`]), so a singular clamp edge never
+//! decides about a stress next to another fixture or corner. The clamp face
 //! interior is evaluated like any other surface. Deflection is never excluded.
 
 use std::collections::BTreeMap;
@@ -125,11 +133,18 @@ pub enum SingularEdge {
     ReentrantCorner,
 }
 
-/// One kind's edge zone on one level: its maxima and its lowest safety factor.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+/// One edge group's zone on one level (see the module docs): where its edges lie,
+/// its maxima, its lowest safety factor and its hot-spot stress.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdgeZone {
     /// The kind of edge.
     pub edge: SingularEdge,
+    /// Where the group's edges lie: points along them, one per cubic cell of half
+    /// the exclusion distance, in cell order (the first point — the lowest cell —
+    /// is the zones' sort key after the kind). The two levels' zones of one edge
+    /// are matched by these points ([`crate::analysis`]); a zone without them is
+    /// never matched (its peak counts).
+    pub trace: Vec<Vec3>,
     /// Nodes in this zone.
     pub nodes: usize,
     /// Max von Mises stress in the zone, MPa.
@@ -139,9 +154,10 @@ pub struct EdgeZone {
     /// The lowest safety factor in the zone, with its stress, mode and location.
     pub safety_factor: SafetyFactor,
     /// The HOT-SPOT von Mises stress at the edge: the field outside the zone
-    /// extrapolated linearly back to the edge (see [`hot_spot`]); what stands
-    /// in for the zone when its own peak is singular. `None`: no node in the
-    /// first band outside the zone.
+    /// extrapolated linearly back to the edge (see [`hot_spot`]) from the bands
+    /// round THIS group's edges (a band node belongs to its nearest edge); what
+    /// stands in for the zone when its own peak is singular. `None`: no node in
+    /// the first band outside the zone.
     pub hot_spot_von_mises: Option<Extremum>,
     /// The hot-spot interlayer equivalent stress (its normal / shear scaled
     /// alike).
@@ -357,8 +373,9 @@ pub struct Solution {
     /// The lowest safety factor over the nodes OUTSIDE every edge zone (the
     /// analysis combines it with the zones that are not singular).
     pub safety_factor: SafetyFactor,
-    /// Per kind of edge present, sorted by kind: the zone's maxima and lowest
-    /// safety factor (empty: no zone).
+    /// Per edge group present, sorted by kind, then by location (the first
+    /// [`EdgeZone::trace`] point): the zone's maxima, lowest safety factor and
+    /// hot-spot stress (empty: no zone).
     pub edge_zones: Vec<EdgeZone>,
     /// Maximum displacement magnitude, mm (all nodes).
     pub max_deflection: Extremum,
@@ -554,63 +571,176 @@ pub(crate) fn reentrant_edges(
     out
 }
 
-/// Where a node lies relative to the edge zones (zone width `d`).
+/// Where a node lies relative to the edge zones (zone width `d`). Groups are
+/// indices into [`EdgeZoneMap::groups`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct NodeEdge {
-    /// In the zone of this kind (within `d` of its edge).
-    pub zone: Option<SingularEdge>,
-    /// Outside every zone, within `3 d` of an edge of this kind: the kind, the
-    /// band (1: `(d, 2d]`, 2: `(2d, 3d]`), the distance to that edge, mm, and
-    /// the edge point nearest to the node — the reference points of the hot-spot
-    /// extrapolation (see [`EdgeZone`]).
-    pub band: Option<(SingularEdge, u8, f64, Vec3)>,
+    /// In the zone of this edge group (within `d` of one of its edges).
+    pub zone: Option<usize>,
+    /// Outside every zone, within `3 d` of an edge: the group of the nearest such
+    /// edge, the band (1: `(d, 2d]`, 2: `(2d, 3d]`), the distance to that edge, mm,
+    /// and the edge point nearest to the node — the reference points of that
+    /// group's hot-spot extrapolation (see [`EdgeZone`]).
+    pub band: Option<(usize, u8, f64, Vec3)>,
 }
 
-/// Per node: the kind of edge zone it lies in (the first kind of `edges` with a
-/// segment within `distance`), or, outside every zone, the extrapolation band it
-/// lies in. Everything `None` when `distance = 0`.
+/// One edge group (see the module docs): its kind and where its edges lie
+/// ([`EdgeZone::trace`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EdgeGroup {
+    pub edge: SingularEdge,
+    pub trace: Vec<Vec3>,
+}
+
+/// One body's edge zones: per node its zone / band ([`NodeEdge`]) and the edge
+/// groups they refer to.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct EdgeZoneMap {
+    pub nodes: Vec<NodeEdge>,
+    pub groups: Vec<EdgeGroup>,
+}
+
+/// The edge groups of `segs`: a group index per segment, numbered in the order of
+/// each group's first segment. Segments that touch or come within `link` of each
+/// other (measured from points along each segment at most `link` apart, at most 16
+/// per segment) are one group.
+fn edge_groups(segs: &[[Vec3; 2]], index: &SegmentIndex, link: f64) -> Vec<usize> {
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..segs.len()).collect();
+    for (i, &[a, b]) in segs.iter().enumerate() {
+        let n = ((norm(sub(b, a)) / link).ceil().clamp(1.0, 16.0) as usize).max(1);
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            let p = [
+                a[0] + t * (b[0] - a[0]),
+                a[1] + t * (b[1] - a[1]),
+                a[2] + t * (b[2] - a[2]),
+            ];
+            for j in index.ids_within(p, link) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                // The smaller index is the root: the numbering below is input-ordered.
+                parent[ri.max(rj)] = ri.min(rj);
+            }
+        }
+    }
+    let mut number: BTreeMap<usize, usize> = BTreeMap::new();
+    (0..segs.len())
+        .map(|i| {
+            let r = root(&mut parent, i);
+            let next = number.len();
+            *number.entry(r).or_insert(next)
+        })
+        .collect()
+}
+
+/// Where the segments `segs` lie (see [`EdgeZone::trace`]): points along each
+/// segment at most `cell` apart (at most 1024 per segment), one kept per cubic cell
+/// of size `cell` (the first one met), in cell order.
+fn edge_trace<'a>(segs: impl Iterator<Item = &'a [Vec3; 2]>, cell: f64) -> Vec<Vec3> {
+    let mut cells: BTreeMap<[i64; 3], Vec3> = BTreeMap::new();
+    for &[a, b] in segs {
+        let n = ((norm(sub(b, a)) / cell).ceil().clamp(1.0, 1024.0) as usize).max(1);
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            let p = [
+                a[0] + t * (b[0] - a[0]),
+                a[1] + t * (b[1] - a[1]),
+                a[2] + t * (b[2] - a[2]),
+            ];
+            let key = p.map(|x| (x / cell).floor() as i64);
+            cells.entry(key).or_insert(p);
+        }
+    }
+    cells.into_values().collect()
+}
+
+/// Lexicographic order of two optional points (total order on the coordinates; no
+/// point first): the edge zones' location key.
+pub(crate) fn cmp_point(a: Option<&Vec3>, b: Option<&Vec3>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| x.total_cmp(y))
+            .find(|o| o.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal),
+        _ => a.is_some().cmp(&b.is_some()),
+    }
+}
+
+/// Per node: the edge group whose zone it lies in (the first kind of `edges` with a
+/// segment within its zone width — `distance`, a re-entrant corner's `corner_depth`
+/// more — and of that kind the nearest segment's group), or, outside every zone,
+/// the extrapolation band it lies in; and the edge groups of every kind (see the
+/// module docs). No zones when `distance = 0`.
 pub(crate) fn classify_edge_zone(
     points: &[Vec3],
     edges: &[(SingularEdge, Vec<[Vec3; 2]>)],
     distance: f64,
     corner_depth: f64,
-) -> Vec<NodeEdge> {
-    // A re-entrant corner's zone reaches `corner_depth` further: the print-zone model's stiff
-    // shell follows both faces, so the shell / infill boundary has its own re-entrant corner
-    // one shell depth inside the part — a singularity of the MODEL, not of the print.
-    let indices: Vec<(SingularEdge, SegmentIndex, f64)> = edges
-        .iter()
-        .filter(|(_, segs)| !segs.is_empty())
-        .map(|(kind, segs)| {
-            let d = if *kind == SingularEdge::ReentrantCorner {
-                distance + corner_depth.max(0.0)
-            } else {
-                distance
-            };
-            (*kind, SegmentIndex::new(segs.iter().copied()), d)
-        })
-        .collect();
-    if distance <= 0.0 || indices.is_empty() {
-        return vec![NodeEdge::default(); points.len()];
+) -> EdgeZoneMap {
+    let none = || EdgeZoneMap {
+        nodes: vec![NodeEdge::default(); points.len()],
+        groups: Vec::new(),
+    };
+    if distance.is_nan() || distance <= 0.0 {
+        return none();
     }
-    points
+    let mut groups: Vec<EdgeGroup> = Vec::new();
+    // Per kind: its segments' index, each segment's group and the zone width.
+    let mut indices: Vec<(SegmentIndex, Vec<usize>, f64)> = Vec::new();
+    for (kind, segs) in edges.iter().filter(|(_, segs)| !segs.is_empty()) {
+        // A re-entrant corner's zone reaches `corner_depth` further: the print-zone model's
+        // stiff shell follows both faces, so the shell / infill boundary has its own
+        // re-entrant corner one shell depth inside the part — a singularity of the MODEL,
+        // not of the print.
+        let d = if *kind == SingularEdge::ReentrantCorner {
+            distance + corner_depth.max(0.0)
+        } else {
+            distance
+        };
+        let index = SegmentIndex::new(segs.iter().copied());
+        let local = edge_groups(segs, &index, distance);
+        let count = local.iter().max().map_or(0, |m| m + 1);
+        let base = groups.len();
+        for g in 0..count {
+            let own = segs.iter().zip(&local).filter(|(_, &l)| l == g);
+            groups.push(EdgeGroup {
+                edge: *kind,
+                trace: edge_trace(own.map(|(s, _)| s), 0.5 * distance),
+            });
+        }
+        indices.push((index, local.into_iter().map(|l| base + l).collect(), d));
+    }
+    if indices.is_empty() {
+        return none();
+    }
+    let nodes = points
         .iter()
         .map(|&p| {
-            if let Some((kind, _, _)) = indices.iter().find(|(_, idx, d)| idx.within(p, *d)) {
-                return NodeEdge {
-                    zone: Some(*kind),
-                    band: None,
-                };
+            let zone = indices.iter().find_map(|(idx, group, d)| {
+                idx.nearest_within_id(p, *d)
+                    .and_then(|(_, _, s)| group.get(s).copied())
+            });
+            if zone.is_some() {
+                return NodeEdge { zone, band: None };
             }
             let band = [(1u8, 2.0), (2u8, 3.0)].into_iter().find_map(|(band, k)| {
-                indices.iter().find_map(|(kind, idx, d)| {
-                    idx.nearest_within(p, k * d)
-                        .map(|(r, foot)| (*kind, band, r, foot))
+                indices.iter().find_map(|(idx, group, d)| {
+                    idx.nearest_within_id(p, k * d)
+                        .and_then(|(r, foot, s)| Some((*group.get(s)?, band, r, foot)))
                 })
             });
             NodeEdge { zone: None, band }
         })
-        .collect()
+        .collect();
+    EdgeZoneMap { nodes, groups }
 }
 
 /// How far a re-entrant corner's edge zone reaches beyond the mesh size when the print
@@ -633,7 +763,7 @@ struct BandPeaks {
     layer: Option<(LayerPeak, f64, Vec3)>,
 }
 
-/// One kind's running edge-zone values: the zone's maxima, lowest safety
+/// One edge group's running edge-zone values: the zone's maxima, lowest safety
 /// factor and node count, and its two extrapolation bands' peaks.
 #[derive(Default)]
 struct ZoneAcc {
@@ -785,13 +915,14 @@ pub(crate) fn solve_level(
 
 /// What [`post_process`] turns into a [`Solution`]: one body's mesh, its shell levels,
 /// the solver's integration-point stresses and nodal displacements (the body's own
-/// slices, local node / element numbering) and its singular-edge zone per node.
+/// slices, local node / element numbering) and its singular-edge zones
+/// ([`classify_edge_zone`]).
 pub(crate) struct PostInput {
     pub mesh: TetMesh,
     pub levels: Vec<u8>,
     pub ip_stress: Vec<[[f64; 6]; 4]>,
     pub displacement: Vec<Vec3>,
-    pub edges: Vec<NodeEdge>,
+    pub edges: EdgeZoneMap,
     pub exclusion_distance: f64,
     pub h: f64,
     pub fixtures: Vec<FixtureReport>,
@@ -820,6 +951,10 @@ pub(crate) fn post_process(
         fixtures,
         forces,
     } = input;
+    let EdgeZoneMap {
+        nodes: edges,
+        groups,
+    } = edges;
     let excluded: Vec<bool> = edges.iter().map(|e| e.zone.is_some()).collect();
 
     // Element-extrapolated stress → nodal material stress: the
@@ -872,7 +1007,8 @@ pub(crate) fn post_process(
     let mut sf_field = vec![f64::INFINITY; n];
     let mut gated = Peaks::default();
     let mut best_sf: Option<SafetyFactor> = None;
-    let mut zone_acc: BTreeMap<SingularEdge, ZoneAcc> = BTreeMap::new();
+    // One accumulator per edge group (never per kind: each group is judged on its own).
+    let mut zone_acc: Vec<ZoneAcc> = groups.iter().map(|_| ZoneAcc::default()).collect();
     for node in 0..n {
         let c = cnt[node].max(1) as f64;
         let mut s = acc[node];
@@ -899,9 +1035,12 @@ pub(crate) fn post_process(
         sf_field[node] = sf_vm.min(sf_il);
         let loc = mesh.nodes[node];
         let at = edges.get(node).copied().unwrap_or_default();
-        // A band node (outside every zone): a reference point of its kind's hot spot.
-        if let Some((kind, band, r, foot)) = at.band {
-            let slot = zone_acc.entry(kind).or_default();
+        // A band node (outside every zone): a reference point of its nearest edge
+        // group's hot spot.
+        if let Some((slot, band, r, foot)) = at
+            .band
+            .and_then(|(g, band, r, foot)| Some((zone_acc.get_mut(g)?, band, r, foot)))
+        {
             let b = &mut slot.bands[usize::from(band == 2)];
             if b.vm.is_none_or(|(e, _, _)| vm > e.value) {
                 b.vm = Some((
@@ -928,9 +1067,10 @@ pub(crate) fn post_process(
                 ));
             }
         }
-        let (peaks, best) = match at.zone {
-            Some(kind) => {
-                let slot = zone_acc.entry(kind).or_default();
+        // (A zone index always names a group; were it ever out of range the node
+        // would be judged like any other — the safe side.)
+        let (peaks, best) = match at.zone.and_then(|g| zone_acc.get_mut(g)) {
+            Some(slot) => {
                 slot.nodes += 1;
                 (&mut slot.peaks, &mut slot.sf)
             }
@@ -962,9 +1102,10 @@ pub(crate) fn post_process(
         }
     }
     let d = exclusion_distance;
-    let edge_zones: Vec<EdgeZone> = zone_acc
+    let mut edge_zones: Vec<EdgeZone> = zone_acc
         .into_iter()
-        .filter_map(|(edge, z)| {
+        .zip(groups)
+        .filter_map(|(z, group)| {
             let [b1, b2] = z.bands;
             // Located at the edge point nearest to the first band's peak.
             let hot_spot_von_mises = b1.vm.map(|(e, r1, foot)| Extremum {
@@ -984,7 +1125,8 @@ pub(crate) fn post_process(
                 }
             });
             Some(EdgeZone {
-                edge,
+                edge: group.edge,
+                trace: group.trace,
                 nodes: z.nodes,
                 max_von_mises: z.peaks.vm?,
                 max_interlayer: z.peaks.layer?,
@@ -994,6 +1136,12 @@ pub(crate) fn post_process(
             })
         })
         .collect();
+    // By kind, then by location (stable: equal keys keep the group order).
+    edge_zones.sort_by(|a, b| {
+        a.edge
+            .cmp(&b.edge)
+            .then_with(|| cmp_point(a.trace.first(), b.trace.first()))
+    });
     let (Some(max_von_mises), Some(max_interlayer), Some(max_layer_normal), Some(max_layer_shear)) =
         (gated.vm, gated.layer, gated.normal, gated.shear)
     else {
@@ -1097,11 +1245,72 @@ mod tests {
         let pts = [[5.0, 1.5, 0.0], [5.0, 8.5, 0.0]];
         // h = 1 mm: 1.5 mm from either edge is outside both zones...
         let plain = classify_edge_zone(&pts, &edges, 1.0, 0.0);
-        assert!(plain.iter().all(|e| e.zone.is_none()));
+        assert!(plain.nodes.iter().all(|e| e.zone.is_none()));
         // ...but within the corner's zone widened by a 0.9 mm shell (the rim's stays 1 mm).
         let wide = classify_edge_zone(&pts, &edges, 1.0, 0.9);
-        assert_eq!(wide[0].zone, Some(SingularEdge::ReentrantCorner));
-        assert!(wide[1].zone.is_none());
+        let kind = |g: Option<usize>| g.and_then(|g| wide.groups.get(g)).map(|g| g.edge);
+        assert_eq!(
+            kind(wide.nodes[0].zone),
+            Some(SingularEdge::ReentrantCorner)
+        );
+        assert!(wide.nodes[1].zone.is_none());
+    }
+
+    #[test]
+    fn edges_of_a_kind_form_groups_and_each_band_node_refers_to_its_own_edge() {
+        // Three corner edges along z: two touching segments at x = 0 (one corner), a
+        // segment at x = 1.5 (within one zone width of it: the same group) and one at
+        // x = 20 (its own group); a fixture rim far away.
+        let seg = |x: f64, z0: f64, z1: f64| [[x, 0.0, z0], [x, 0.0, z1]];
+        let edges = [
+            (
+                SingularEdge::FixtureRim,
+                vec![[[0.0, 50.0, 0.0], [10.0, 50.0, 0.0]]],
+            ),
+            (
+                SingularEdge::ReentrantCorner,
+                vec![
+                    seg(20.0, 0.0, 10.0),
+                    seg(0.0, 0.0, 5.0),
+                    seg(1.5, 0.0, 10.0),
+                    seg(0.0, 5.0, 10.0),
+                ],
+            ),
+        ];
+        let pts = [
+            [0.5, 1.0, 5.0],  // the x = 0 corner's zone
+            [20.0, 1.0, 5.0], // the x = 20 corner's zone
+            [20.0, 3.0, 5.0], // its first band, 3 mm from it
+            [20.0, 5.0, 2.0], // its second band, 5 mm from it
+            [10.0, 3.0, 5.0], // nothing within 6 mm
+            [5.0, 51.0, 0.0], // the rim's zone
+        ];
+        let map = classify_edge_zone(&pts, &edges, 2.0, 0.0);
+        let kinds: Vec<SingularEdge> = map.groups.iter().map(|g| g.edge).collect();
+        assert_eq!(
+            kinds,
+            [
+                SingularEdge::FixtureRim,
+                SingularEdge::ReentrantCorner,
+                SingularEdge::ReentrantCorner
+            ]
+        );
+        // Groups numbered by their first segment: the x = 20 corner, then x = 0 / 1.5.
+        let (rim, far, near) = (0, 1, 2);
+        assert_eq!(map.nodes[0].zone, Some(near));
+        assert_eq!(map.nodes[1].zone, Some(far));
+        assert_eq!(map.nodes[2].band, Some((far, 1, 3.0, [20.0, 0.0, 5.0])));
+        assert_eq!(map.nodes[3].band, Some((far, 2, 5.0, [20.0, 0.0, 2.0])));
+        assert_eq!(map.nodes[4], NodeEdge::default());
+        assert_eq!(map.nodes[5].zone, Some(rim));
+        // Traces: one point per 1 mm cell along the group's edges, the lowest cell first.
+        assert_eq!(map.groups[far].trace.first(), Some(&[20.0, 0.0, 0.0]));
+        assert_eq!(map.groups[far].trace.len(), 11);
+        assert_eq!(map.groups[near].trace.first(), Some(&[0.0, 0.0, 0.0]));
+        assert_eq!(map.groups[near].trace.len(), 22);
+        // No zones without an exclusion distance.
+        let off = classify_edge_zone(&pts, &edges, 0.0, 0.0);
+        assert!(off.groups.is_empty() && off.nodes.iter().all(|n| *n == NodeEdge::default()));
     }
 
     #[test]
