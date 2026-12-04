@@ -1583,7 +1583,7 @@ model, `E0923` an unknown `--part`, `E0924` the parametric compile does not buil
 builds (exit 1); datum's own geometry build of the design at the exported values runs first
 (its `E04xx`, exit 1, nothing written).
 
-Dovetails (`dovetail_joint`, LANGUAGE.md §9.3): `E0793` a builder argument / field, `E0794` bad `joint(socket, tail)` operands or a dovetail joining nothing, `E0795` the tail pulls out across the seam, `E0796` the fit jams / is too loose / misses its ledge, `E0797` the tail too weak for `hold`, `E0798` not printable in `print_up`, `E0799` (`datum assembly`) the built halves lack the features; `W0787` default hold, `W0788` never joined, `W0789` a measured proof undecided.
+Dovetails (`dovetail_joint`, LANGUAGE.md §9.3): `E0793` a builder argument / field, `E0794` bad `joint(socket, tail)` operands or a dovetail joining nothing, `E0795` the tail pulls out across the seam, `E0796` the fit jams / is too loose / misses its ledge, `E0797` the tail too weak for `hold`, `E0798` not printable in `print_up`, `E0799` (`datum assembly`) the built halves lack the features (a tail not fused whole or not attached to its half, material left in the socket); `W0787` default hold, `W0788` never joined, `W0789` a measured proof undecided.
 
 Retained joints (`ball_joint` / `hinge_joint` / `joint`, LANGUAGE.md §9.3): `E0720` a builder
 argument, `E0721` an unknown style (`keyed` / `snap` / `snap_repeated`), `E0722` no printable

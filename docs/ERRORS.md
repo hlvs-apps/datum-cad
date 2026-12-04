@@ -1656,8 +1656,14 @@ upside down if its top is flat, else print it with support under the lap and say
 #### E0799 — the built halves do not carry the dovetail's features (`datum assembly`)
 
 MEASURED: part of the placed tail is not material of its half (not fused whole, or cut away
-later), or material of the socket half is left inside the socket (something fused over it after
-the cut). **Fix:** fuse `d.tail` into the tail half; cut `d.socket` from the socket half LAST.
+later); or the tail is NOT ATTACHED to its half — it lies in the half but shares no face with
+the rest of it (fused in across a gap: the half is a compound of separate solids, and printed
+the tail falls off), the half is several separate pieces of material, or the tail is fused to
+the rest over less than its neck section `neck × (height − ledge)` (the section the strength
+proof loads); or material of the socket half is left inside the socket (something fused over it
+after the cut). **Fix:** fuse `d.tail` into the tail half with the half's seam face on the
+builder's `x = 0` plane, its material meeting the tail's whole root (the root reaches 1 mm back
+over the seam into it); cut `d.socket` from the socket half LAST.
 
 #### W0787 — a dovetail proven on the default pull-apart force
 

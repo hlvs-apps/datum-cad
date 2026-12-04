@@ -53,8 +53,11 @@
 //!     beyond the process' `max_overhang`; a flat face looking down only on the bed
 //!     (measured: the part's lowest point along `print_up`) (`E0798`).
 //!
-//! The kernel also checks that the features are really there: the tail intact in its part,
-//! nothing of the socket half left in the socket (`E0799`).
+//! The kernel also checks that the features are really there (`E0799`): the tail intact in its
+//! part AND ATTACHED to it — the half is one piece of material and the tail shares a face with
+//! the rest of it over at least its neck section (`neck × (height − ledge)`, the section proof 3
+//! loads); a tail fused in across a gap is wholly material of the half yet falls off — and
+//! nothing of the socket half left in the socket.
 //!
 //! THE LAP VARIANT — `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [,
 //! supported])`: the dovetails of a STACKED LAP JOINT. Along the seam half A keeps the upper
@@ -1365,7 +1368,8 @@ pub fn analytic_diagnostics(design: &Design, graphs: &[AssemblyGraph]) -> Vec<Di
 /// The measured proofs of one site.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KernelProof {
-    /// The tail is in its part, nothing of the socket half in the socket (`E0799`).
+    /// The tail is in its part and attached to it (one piece, fused over at least its neck
+    /// section), nothing of the socket half in the socket (`E0799`).
     pub intact: ProofLine,
     /// Pulled apart past its play, the tail meets the socket half (`E0795`).
     pub pulled: ProofLine,
@@ -1572,6 +1576,147 @@ fn overlap(
     backend.common_volume(moved, other).ok()
 }
 
+/// THE TAIL'S ATTACHMENT to its half, measured (part of `intact`, `E0799`), once the tail is
+/// proven to lie in its part. Containment alone proves nothing: a tail fused into its half
+/// across a gap is still wholly material of the half (the kernel keeps the separate solids as
+/// one compound) — and printed it falls off. Attached means all three:
+///  1. the tail shares a FACE with the rest of its part: the contact area
+///     `(A(tail) + A(rest) − A(part)) / 2` (exact face areas, `rest = part \ tail` — the
+///     retained joints' attachment measure) is not zero;
+///  2. the part is ONE piece of material
+///     ([`crate::geom::GeometryBackend::connected_pieces`]): the piece the tail sits on is the
+///     half's body, not a stray piece it happens to touch;
+///  3. that contact is at least the tail's NECK SECTION `neck × (height − ledge)` — the section
+///     the strength proof loads; across less the tail breaks off its root before its neck
+///     carries `hold`.
+///
+/// `Ok(Ok(how))` attached, `Ok(Err(line))` the FAIL, `Err(why)` not measured — INDETERMINATE,
+/// never a pass. The kernel shapes made here are released again.
+fn tail_attached(
+    backend: &mut impl crate::geom::GeometryBackend,
+    tail: crate::geom::Handle,
+    part: crate::geom::Handle,
+    inside: f64,
+    d: &DovetailDims,
+    who: &str,
+) -> Result<Result<String, ProofLine>, String> {
+    let need = d.neck * d.bearing_h();
+    let mark = backend.arena_mark();
+    let res = (|| -> Result<Result<String, ProofLine>, String> {
+        let e = |e: crate::geom::GeometryError| e.to_string();
+        let vp = backend.volume(part).map_err(e)?;
+        // The rest of the part: an empty difference may surface as a kernel error — the part
+        // is then the tail alone, which only the volumes may say.
+        let rest = match backend.cut(part, tail) {
+            Ok(h) => {
+                let vr = backend.volume(h).map_err(e)?;
+                // The rest and the tail's share (`inside`) must add up to the part, or the cut
+                // is not trusted: a boolean that kept or dropped the tail is off by its volume.
+                let slack = CLEAR_MM3.max(1e-3 * inside).max(1e-6 * vp);
+                if (vr + inside - vp).abs() > slack {
+                    return Err(format!(
+                        "the rest of `{who}` measured inconsistently ({}mm³ + the tail's {}mm³ ≠ \
+                         {}mm³)",
+                        num(vr),
+                        num(inside),
+                        num(vp)
+                    ));
+                }
+                (vr > CLEAR_MM3).then_some(h)
+            }
+            Err(_) if vp - inside <= CLEAR_MM3 => None,
+            Err(x) => return Err(x.to_string()),
+        };
+        let Some(rest) = rest else {
+            // The part IS the tail: nothing to attach to — one piece, or not measured.
+            let pieces = backend.connected_pieces(part).map_err(e)?;
+            return if pieces == 1 {
+                Ok(Ok(
+                    "which is the tail alone (one piece, nothing else to attach to)".to_string(),
+                ))
+            } else {
+                Err(format!(
+                    "`{who}` is the tail alone yet measures {pieces} pieces of material"
+                ))
+            };
+        };
+        let af = backend.surface_area(tail).map_err(e)?;
+        let ar = backend.surface_area(rest).map_err(e)?;
+        let ap = backend.surface_area(part).map_err(e)?;
+        let contact = (af + ar - ap) / 2.0;
+        // Round-off of three exact face areas; a contact outside [0, min(A_tail, A_rest)] is an
+        // inconsistent measurement (slivers), never a number to trust.
+        let slack = 1e-6 * (af + ar + ap).max(1.0);
+        if !(contact.is_finite() && contact >= -slack && contact <= af.min(ar) + slack) {
+            return Err(format!(
+                "the tail's contact area with the rest of `{who}` measured inconsistently ({}mm²)",
+                num(contact)
+            ));
+        }
+        let contact = contact.max(0.0);
+        if contact <= slack {
+            return Ok(Err(ProofLine::fail(
+                "E0799",
+                Some(contact - need),
+                format!(
+                    "NOT ATTACHED: the tail is material of `{who}` but shares no face with the \
+                     rest of it (a gap, or contact only along an edge or at a point) — printed, \
+                     it falls off its half"
+                ),
+                "fuse the placed `d.tail` into the tail half with the half's seam face on the \
+                 builder's x = 0 plane: the tail's root reaches 1 mm back over the seam into the \
+                 half's material"
+                    .to_string(),
+            )));
+        }
+        let pieces = backend.connected_pieces(part).map_err(e)?;
+        if pieces == 0 {
+            return Err(format!("`{who}` measures no piece of material"));
+        }
+        if pieces > 1 {
+            return Ok(Err(ProofLine::fail(
+                "E0799",
+                None,
+                format!(
+                    "NOT ATTACHED: `{who}` is {pieces} separate pieces of material — the tail \
+                     touches the rest of it over {}mm², but the piece it sits on is not proven to \
+                     be the half's body; printed, a separate piece falls off",
+                    num(contact)
+                ),
+                "fuse the placed `d.tail` into the body of the tail half (its root reaching back \
+                 over the seam into the half's material) and remove any stray piece"
+                    .to_string(),
+            )));
+        }
+        if contact + slack < need * (1.0 - 1e-6) {
+            return Ok(Err(ProofLine::fail(
+                "E0799",
+                Some(contact - need),
+                format!(
+                    "NOT ATTACHED: the tail is fused to the rest of `{who}` over only {}mm² — less \
+                     than its neck section {}mm² ({}mm neck × {}mm), the section the strength \
+                     proof loads: it breaks off at its root first",
+                    num(contact),
+                    num(need),
+                    num(d.neck),
+                    num(d.bearing_h())
+                ),
+                "let the half's material meet the seam (the builder's x = 0 plane) over the \
+                 tail's whole root — its full width and height — so the root's 1 mm back over \
+                 the seam lies in it"
+                    .to_string(),
+            )));
+        }
+        Ok(Ok(format!(
+            "fused to the rest of it over {}mm² (≥ its neck section {}mm²), one piece",
+            num(contact),
+            num(need)
+        )))
+    })();
+    let _ = backend.arena_truncate(mark);
+    res
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prove_kernel(
     design: &Design,
@@ -1616,7 +1761,8 @@ fn prove_kernel(
     let d = &spec.dims;
     let n = &analytic.numbers;
 
-    // INTACT: the tail inside its part; nothing of the socket half inside the socket.
+    // INTACT: the tail inside its part AND fused to the rest of it (one piece, over at least
+    // its neck section); nothing of the socket half inside the socket.
     let intact = match (
         backend.volume(tail).ok(),
         overlap(backend, tail, [0.0; 3], tail_part),
@@ -1654,15 +1800,29 @@ fn prove_kernel(
                         .to_string(),
                 )
             } else {
-                ProofLine::pass(
-                    None,
-                    format!(
-                        "the tail ({}mm³) is material of `{}`; the socket is empty in `{}`",
-                        num(v),
-                        site.names.1,
-                        site.names.0
+                // Contained is not attached: a tail fused in across a gap is still wholly
+                // material of its half (a compound of separate solids) — and falls off.
+                match tail_attached(backend, tail, tail_part, inside, d, &site.names.1) {
+                    Ok(Ok(how)) => ProofLine::pass(
+                        None,
+                        format!(
+                            "the tail ({}mm³) is material of `{}`, {how}; the socket is empty in \
+                             `{}`",
+                            num(v),
+                            site.names.1,
+                            site.names.0
+                        ),
                     ),
-                )
+                    Ok(Err(line)) => line,
+                    Err(why) => ProofLine::indeterminate(
+                        format!(
+                            "the tail is material of `{}`, but its attachment to the rest of it \
+                             is not measured: {why}",
+                            site.names.1
+                        ),
+                        String::new(),
+                    ),
+                }
             }
         }
         _ => ProofLine::indeterminate("the features could not be measured".into(), String::new()),
