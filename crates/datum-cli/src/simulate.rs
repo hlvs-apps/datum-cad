@@ -368,14 +368,19 @@ fn newtons(x: f64) -> String {
 /// contact solve on a big part can need more. An unparsable value keeps the default.
 pub fn fem_run_options() -> FemRunOptions {
     let mut opts = FemRunOptions::default();
-    if let Some(secs) = std::env::var("DATUM_FEM_TIMEOUT")
-        .ok()
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|s| s.is_finite() && *s > 0.0)
-    {
-        opts.limits.timeout = std::time::Duration::from_secs_f64(secs);
+    if let Some(t) = fem_timeout(std::env::var("DATUM_FEM_TIMEOUT").ok().as_deref()) {
+        opts.limits.timeout = t;
     }
     opts
+}
+
+/// A `DATUM_FEM_TIMEOUT` value as a duration: `None` (the default stays) for no value, one that
+/// is no number, not finite or not positive — and one no `Duration` holds (`1e20` s would panic
+/// `Duration::from_secs_f64`).
+fn fem_timeout(v: Option<&str>) -> Option<std::time::Duration> {
+    v.and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .and_then(|s| std::time::Duration::try_from_secs_f64(s).ok())
 }
 
 /// The result-cache warning of a run, if any (best effort: never a failure).
@@ -628,7 +633,20 @@ pub fn simulate(
 
 #[cfg(test)]
 mod tests {
-    use super::sig;
+    use super::{fem_timeout, sig};
+    use std::time::Duration;
+
+    #[test]
+    fn a_fem_timeout_no_duration_holds_keeps_the_default() {
+        assert_eq!(fem_timeout(Some(" 900 ")), Some(Duration::from_secs(900)));
+        assert_eq!(fem_timeout(Some("0.5")), Some(Duration::from_millis(500)));
+        // `Duration::from_secs_f64(1e20)` panics: the default stays instead.
+        assert_eq!(fem_timeout(Some("1e20")), None);
+        for v in ["0", "-5", "inf", "NaN", "zehn", ""] {
+            assert_eq!(fem_timeout(Some(v)), None, "{v}");
+        }
+        assert_eq!(fem_timeout(None), None);
+    }
 
     #[test]
     fn four_significant_digits_are_deterministic() {

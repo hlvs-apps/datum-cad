@@ -908,8 +908,14 @@ datum's solve, 1e-4 mm / rotation entries 1e-6; not saved), `reset`, the parts `
 `assembly back` (saved at the exported value). The steps are listed in the parameters script's
 header (`//   PCHECK k name=value <step>: <file>`; the main script's call has no room). `datum
 fusion-push` runs them after the assembly is saved; `--checks-only --folder <id> --name <doc>
-[--start-at k]` runs them (again) on a saved export. Every step runs even when one does not
-follow; the run then ends `E0926` naming the steps that did not.
+[--start-at k]` runs them (again) on a saved export. The runner puts the folder ids and the
+document names into the steps' placeholders (`'@datum-parameters-doc@'`, …) as COMPLETE escaped
+string literals (a document named `O'Brien` neither ends the string nor injects code; a
+placeholder that is no literal of its own is refused before any step runs). Each step closes an
+open copy of what it opens by name: a document of those names open with unsaved changes is
+refused first (`E0929`), never discarded. Every step runs even when one does not follow; the run
+then ends `E0926` naming the steps that did not. A step that FAILS sets its parameter back first
+(§14.5).
 
 **Measured: the Verschalung v4 push** (2026-12-03, folder `Hochhaus-Verschalung v4`, `Latest`):
 `datum export montage.datum --target fusion --documents --no-references --fn lib::maschine --set
@@ -977,6 +983,13 @@ Every documents push is such an update: without `--folder` / `--into` it makes a
 login) is resumed by running the same command again — what is saved and stamped already is
 `unchanged` the second time. (`--start-at` applies only to `--checks-only`.)
 
+`--dry-run` changes nothing in Fusion: it makes no project, no folder, no tree root and saves
+nothing (a missing `--project` of a `--tree` dry run is reported, the plan then all `new`). It
+is refused (`E0925`, before Fusion is reached) where it has no plan to print: a single-document
+export (it would be built and saved) and `--checks-only` (the checks save versions). `--into`
+only LOOKS UP its project — a missing one is `E0956`, never made; only a push that really
+writes (`--project` alone, `--tree`) makes a missing project in the active hub.
+
 ### 14.1 Identity and fingerprints
 
 The export writes one manifest line per document into its main script's header
@@ -1009,7 +1022,26 @@ older name, and renamed in place (§14.4).
 
 `fusion-push` reads the folder first (every design opened invisibly, a few per call: its datum
 attributes, its signature now, whether a reference is out of date), then plans
-(`src/fusion_sync.rs`, pure and deterministic, unit-tested) and prints the plan:
+(`src/fusion_sync.rs`, pure and deterministic, unit-tested) and prints the plan. A document of
+the folder that is open in the session with UNSAVED changes is refused before anything is read
+(`E0929`: `document <name> has unsaved changes in Fusion — save or close it first`, also in a
+dry run) — datum never closes it, which would discard the changes, nor plans from an unsaved
+copy.
+
+Only THIS export's documents are candidates (`fusion_sync::owner`): the identities `assembly`,
+`parameters` and `member:<path>` are the same in every export, so a document is this export's
+only when its tree scope (`datum` / `scope`, §15.3) is this export's or — without a scope (a
+flat push, an older export) — its export stamp names this export: `datum` / `export` (the
+parameters document's `datum` / `parameters`) is `<stem>.<tag> (…) <hash>` or
+`<stem>.<part>.<tag> (…) <hash>`, and `<stem>.<tag>` must be this export's. Another export's
+document — of another design pushed flat into the same folder, or found by a `--tree /` scan
+over a flat push — is never matched, renamed, rebuilt or reported; a wanted name that is one of
+its names is refused (`E0929`). A datum document without a readable export stamp is adopted
+only with `--force` (refused, `E0929`, when it carries a wanted identity or name). The `<stem>`
+is the export's model name — the root's part name, else its function's name — so a FLAT folder
+whose root was renamed since holds another export's documents for the push (refused where the
+names meet); a tree push finds them by their scope (the root's naming site, which a rename
+keeps):
 
 | the folder holds … | action | Fusion |
 | --- | --- | --- |
@@ -1021,10 +1053,13 @@ attributes, its signature now, whether a reference is out of date), then plans
 | the assembly, `structure` equal | `update` | references to the latest versions one by one, recomputed, its CHECK and MOTION scripts run on it (every occurrence at datum's pose), saved; a check that fails → `rebuild` |
 | the assembly, `structure` differs (parts added / removed, other joints) | `rebuild` | every joint and occurrence deleted, the INSERT / JOINTS / CHECK / MOTION scripts run in it, saved: a new version |
 | no document of that identity | `new` | a new document (its name must be free, else `E0928` / `E0929`) |
-| a datum document the export no longer has | — | NEVER deleted: a `note:` names it |
+| a document of this export the export no longer has | — | NEVER deleted: a `note:` names it |
 | a document that does not open in the scan (an outside assembly whose references cannot load, a file still uploading: `invalid id`) | — | a `note:`; treated as a document outside datum (never changed; its name is taken) |
 | a datum document whose signature differs from the stamped one | refused | `E0929` (nothing changed) — `--force`: rebuilt, the edit stays in its version history |
-| a document of an older export (no `key`) | `update` | adopted: matched by its stamp (`datum` / `export` = `<stem>.<comp>.fusion (component #<i> <comp>) …`, the component name the export gave before part names — `legacy` in the manifest), checked, stamped, renamed; does not follow → `rebuild` |
+| a document of an older export (no `key`) | `update` | adopted: matched by its stamp (`datum` / `export` = `<stem>.<comp>.fusion (component #<i> <comp>) …` with this export's `<stem>`, the component name the export gave before part names — `legacy` in the manifest), checked, stamped, renamed; does not follow → `rebuild` |
+| a document of ANOTHER export (another scope, or an export stamp naming another export) | — | untouched, not reported; its name taken (`E0929`) — also with `--force` |
+| a datum document without an export stamp | refused | `E0929` when it carries a wanted identity or name — `--force`: adopted as this export's |
+| a document open in the session with unsaved changes | refused | `E0929` before anything is read — never closed (that would discard the changes) |
 
 Order: the parameters document; the updates (the parameters document CLOSED — a part reads a
 derived value only from the saved version of a closed source, §13.6); the rebuilds and new parts
@@ -1214,12 +1249,22 @@ reply the transport lost may still be RUNNING (measured 2026-12-04: the next cal
 `Fusion is still running an earlier call … MCP.Documents, running for 54s`): that is transient
 too, the version check then waits up to 3 minutes, and a new document's result is read only once
 the session takes calls again — never a second `saveAs` beside the first. A parameter-check step
-that fails for one of these reasons is run again (each opens what it checks afresh). A datum
-check failure (`E0926`), a refusal and a lost login are never repeated. The login: an HTTP 401 runs
-`DATUM_FUSION_TOKEN_CMD` for a fresh token (waiting up to 15 minutes, 20 s steps, while it still
-prints the old one — the MCP client's token refreshes only when the client uses the server again);
-without it, or when none comes, `E0930` says what to do — then the same command again goes on
-where it stopped.
+that fails for one of these reasons — in the script or in the transport — is run again the same
+way (each opens what it checks afresh; a lost engine of a session the command started is
+replaced). When a check step still fails after its parameter's `set` saved the PARAMETERS
+document at the check value, that parameter's `reset` and `… back` steps run first, best-effort
+(`fusion_push::check_steps`; the assembly's `back` step only once every part is back) — the
+team's documents do not stay at the check value, where the next push would refuse them as edited
+in Fusion (`E0929`: the parameter's expression is part of the signature). The error then says
+either that the documents were set back, or which documents may still hold the value (the
+parameters document, the parts saved at it) and the `--checks-only --start-at <k>` (`k` = the
+parameter's `reset` step) that sets them back. A datum check failure (`E0926`), a refusal and a
+lost login are never repeated. The login: an HTTP 401 runs `DATUM_FUSION_TOKEN_CMD` for a fresh
+token (waiting up to 15 minutes, 20 s steps, while it still prints the old one — the MCP client's
+token refreshes only when the client uses the server again; at most 3 fresh tokens for one call:
+a command that keeps printing tokens the server refuses does not loop); without it, or when none
+comes, `E0930` says what to do — then the same command again goes on where it stopped. A queued
+engine start (`start_fusion` → `queued`) is waited for at most 15 minutes (`E0925` then).
 
 ### 14.6 The Verschalung: v5 adopted, one parameter changed and back (2026-12-03)
 
@@ -1323,6 +1368,12 @@ call) and finds each document by its datum IDENTITY wherever it lies (§14.1) �
   identity, stamped by every tree push with `datum` / `folder` = its rule's folder) is never
   matched, updated or reported — it counts for the collapse at its rule's folder and moves with it;
   a new part named like one of them is refused (`E0929`: a named part belongs to one export);
+- a datum document WITHOUT a scope (a flat `--folder` / `--into` push, an older export — e.g. in
+  another folder of the project a `--tree /` reads) is this export's only when its export stamp
+  names this export (§14.2); else it is another export's: never matched — its generic `assembly`
+  / `parameters` / `member:` identities are not this export's —, never moved (it has no rule
+  folder; this export's retired names never move it either), never reported, its name taken
+  (`E0929`);
 - a document datum did not make stays where it is, untouched; its name stays protected (`E0928`
   when the export would make one of that name anywhere in the tree);
 - nothing is ever deleted (a removed, not retired, part is reported and stays).
@@ -1465,3 +1516,13 @@ Two things the user saw opening the pushed assembly, both measured and fixed:
 A push therefore gives a document a new version for a real change, plus — when parameter
 checks ran — the parts the checks left behind, brought to the parameters document's latest
 version: Fusion has no way to keep an older version current.
+
+The final step never re-signs a hand edit. Stamping re-writes `datum` / `sig` (§14.1) — on a
+document EDITED in Fusion since datum saved it, that would make the edit look like datum's own
+work, and the next push would overwrite it silently. A push refuses such a document anyway
+(`E0929`) before it changes anything, but `--checks-only` reaches the final step without that
+plan (and an edit can happen during a push): so the final step plans with the push's own
+`--force` (`fusion_push::final_plan`) and, without it, leaves every edited document it would
+tidy as it is — no update, no hidden sketches, no stamp — and the assembly too (its pose check
+would judge the edit); the push ends `E0929` naming them. With `--force` they are brought up to
+date as datum's (the edit stays in the version history).

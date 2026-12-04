@@ -526,6 +526,50 @@ date_format = "dd.mm.yyyy"
 "#;
 
 #[test]
+fn the_part_list_is_never_written_over_its_sources() {
+    let d = project_with(&named_design());
+    let (code, out, err) = run(&d, &["names", "register", "main.datum"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    let sources = ["datum-names.toml", "datum.toml", "main.datum"];
+    let before: Vec<Vec<u8>> = sources
+        .iter()
+        .map(|f| std::fs::read(d.join(f)).unwrap())
+        .collect();
+    // The registry, the project file and the design — also through `..`.
+    for (input, target) in [
+        (".", "datum-names.toml"),
+        (".", "sub/../datum-names.toml"),
+        (".", "./datum.toml"),
+        ("main.datum", "main.datum"),
+        ("main.datum", "sub/../main.datum"),
+    ] {
+        let (code, _, err) = run(&d, &["names", "csv", input, "-o", target]);
+        assert_eq!(code, Some(2), "-o {target}: {err}");
+        assert!(
+            err.contains("[E0210]") && err.contains("the part list is never written over it"),
+            "-o {target}: {err}"
+        );
+    }
+    // A link to the registry.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(d.join("datum-names.toml"), d.join("liste.csv")).unwrap();
+        let (code, _, err) = run(&d, &["names", "csv", ".", "-o", "liste.csv"]);
+        assert_eq!(code, Some(2), "{err}");
+        assert!(err.contains("is the name registry"), "{err}");
+        std::fs::remove_file(d.join("liste.csv")).unwrap();
+    }
+    for (f, b) in sources.iter().zip(&before) {
+        assert_eq!(&std::fs::read(d.join(f)).unwrap(), b, "{f} unchanged");
+    }
+    // Any other file is written.
+    let (code, _, err) = run(&d, &["names", "csv", ".", "-o", "sub/liste.csv"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(d.join("sub/liste.csv").is_file());
+}
+
+#[test]
 fn the_part_list_csv_and_the_registry_dates() {
     let d = project_with(&named_design());
     std::fs::write(d.join("datum.toml"), format!("{PROJECT}{PARTLIST}")).unwrap();
