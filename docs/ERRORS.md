@@ -2625,7 +2625,18 @@ refuses before changing anything (exit 1) when:
   --force to adopt it … ``);
 - a document of the folder — or one the parameter checks open by name — is open in the session
   with unsaved changes (`` document `3-BS-A-2001_Kopf` has unsaved changes in Fusion — save or
-  close it first ``) — datum never closes it (that would discard the changes); also in a dry run;
+  close it first ``) — datum never closes it (that would discard the changes); also in a dry run.
+  Only datum's OWN unfinished copy is closed unsaved instead — one a run in this (reused,
+  `--session` / `--keep-session`) session left when it stopped while changing it (a part wiped for
+  its rebuild, an update or a check step that failed), recognised by the `datum` / `work` (or
+  `datum` / `rebuild`) stamp naming its file's latest version (`note: closed datum's own
+  unfinished copy of … unsaved`); a stamp saved into a version names an older one, so a later
+  edit of that document is never taken for datum's;
+- during the push, this export's open PARAMETERS document has someone's unsaved changes (`` this
+  export's document `rig parameters` is open in the session with unsaved changes — save or close
+  it in Fusion, then run the same command again … ``): datum closes it to let the parts read its
+  saved version, but never discards changes; what the run saved so far stays. Another export's
+  parameters document open in the session is never touched;
 - the FINAL step (docs/targets/FUSION.md §15.7 — also of `--checks-only`) would bring a document
   edited in Fusion up to date (its references, its sketches): it is left as it is — never
   re-signed as datum's work — and the assembly waits for it (`` `kopf` was edited in Fusion since
@@ -2636,8 +2647,10 @@ or pass `--force` — the document is rebuilt from the export and the edit stays
 history. Duplicates: keep one document per identity (move or rename the copies out of the folder).
 Another export's document: push into another folder, or rename one of them. A document without
 an export stamp that IS this export's: `--force` adopts it. Unsaved changes: save the document
-(or close it, discarding them yourself) in Fusion. `--dry-run` prints the plan without changing
-anything.
+(or close it, discarding them yourself) in Fusion — after a stopped run in a reused session,
+close (do not save) a half-done copy datum did not recognise as its own. `--dry-run` prints the
+plan without changing anything (it does close datum's own unfinished copies: the plan reads the
+saved versions).
 
 #### E0930 — the Fusion login expired
 `datum fusion-push` got HTTP 401 from the Fusion MCP server and could not get a fresh login: no

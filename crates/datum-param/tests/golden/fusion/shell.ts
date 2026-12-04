@@ -230,8 +230,9 @@ function named(bs: BRepBody[], name: string): BRepBody[] {
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
 }
-// Face key: the face of `body` through `p` (mm) whose OUTWARD normal there is `n`.
-function faceByKey(c: Component, bodies: BRepBody[], p: number[], n: number[]): BRepFace {
+// Face key: the face of `body` through `p` (mm) whose OUTWARD normal there is `n`. `_ex`: the
+// expressions `p` follows (only the structure reads them, §14.1).
+function faceByKey(c: Component, bodies: BRepBody[], p: number[], n: number[], _ex?: string[]): BRepFace {
   const pt = P(p[0], p[1], p[2]);
   const hits = c.findBRepUsingPoint(pt, adsk.fusion.BRepEntityTypes.BRepFaceEntityType, 1e-4, false);
   for (let i = 0; i < hits.count; i++) {
@@ -347,7 +348,7 @@ function run() {
   const f0_0 = extrude(root, s0_0, profileOf(s0_0, 1), '{h}', true, 0, null);
   b0_0 = named(bodiesOf(f0_0), 'cup');
   // shell: shell
-  const f0_1 = shell(root, [faceByKey(root, b0_0, [20, 15, 20], [0, 0, 1])], '{wall}');
+  const f0_1 = shell(root, [faceByKey(root, b0_0, [20, 15, 20], [0, 0, 1], ['{w} / 2', '{d} / 2', '{h}'])], '{wall}');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
   upright(root);
   DESIGN.computeAll();

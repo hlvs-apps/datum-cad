@@ -13,11 +13,13 @@
 //!   helper functions left out, and only the numbers an update of the parameters changes or
 //!   checks masked — an explicit allow-list ([`call_mask`], [`table_mask`]): the value a free
 //!   parameter is declared with and every parameter's comment, a sketch's default coordinates
-//!   beside their expressions, datum's measured build, the poses every update checks. Every
+//!   beside their expressions, an edge's or face's key point beside its expressions, a joint
+//!   origin's anchor and frame, datum's measured build, the poses every update checks. Every
 //!   other number (a constant box placed by `prismAt`, a fixed polygon, a frozen body and its
-//!   pose, a joint's kind, axis or limits, an edge picked by its key) is structure: equal while
-//!   only parameter VALUES or DESCRIPTIONS changed — the part's timeline is the one it has, so
-//!   updating its derived parameters and comments (and checking it) is enough.
+//!   pose, a joint's kind, axis or limits) is structure: equal while only parameter VALUES or
+//!   DESCRIPTIONS changed — the part's timeline is the one it has, so updating its derived
+//!   parameters and comments (and checking it) is enough. Tagged with its recipe
+//!   ([`STRUCTURE_RECIPE`]): one stamped by another recipe is not compared.
 //!
 //! The runner then rebuilds a changed part IN its existing document (a new version of the same
 //! file, so an outside assembly that inserts it keeps the reference): the timeline wiped
@@ -53,6 +55,27 @@ pub const IN_PLACE: &str =
 
 /// Where the runner puts the id of the document an update script opens (a `DataFile.id`).
 pub const DOC_ID_MARK: &str = "@datum-doc-id@";
+
+/// `datumWork(doc)`: the design attribute `datum` / `work` = the version of its file datum
+/// opened (`DataFile.latestVersionNumber`) — what every datum script writes into a SAVED
+/// document it changes, first thing after opening it (after bringing its references up to
+/// date: that may reload it). An open copy with unsaved changes stamped so at its file's latest
+/// version is datum's own unfinished work — a run that stopped while updating, editing, wiping
+/// or checking it — which `fusion-push` closes unsaved instead of refusing ([`LEFTOVER_FN`]).
+/// Saved into a version it is inert: that version is newer than the one it names.
+pub const WORK_FN: &str = "function datumWork(doc: any) { const d: any = doc ? \
+     doc.products.itemByProductType('DesignProductType') : null; if (d && doc.dataFile) \
+     d.attributes.add('datum', 'work', String(doc.dataFile.latestVersionNumber)); }\n";
+
+/// `datumLeftover(x)`: whether open document `x` is datum's own unfinished copy — unsaved
+/// changes and stamped `datum` / `work` ([`WORK_FN`]) or `datum` / `rebuild` (wiped for its
+/// rebuild) with its file's LATEST version. A user's unsaved edit of a saved document is never
+/// one (a stamp saved into a version names an older one), nor is a document never saved.
+pub const LEFTOVER_FN: &str = "function datumLeftover(x: any): boolean { if (!x || \
+     !x.isModified || !x.dataFile) return false; const d: any = \
+     x.products.itemByProductType('DesignProductType'); if (!d) return false; const v = \
+     String(x.dataFile.latestVersionNumber); for (const n of ['work', 'rebuild']) { const a = \
+     d.attributes.itemByName('datum', n); if (a && a.value === v) return true; } return false; }\n";
 
 /// The start of a manifest line.
 pub const MANIFEST_MARK: &str = "// DATUM-DOC ";
@@ -188,24 +211,31 @@ pub fn fingerprint(texts: &[&str], volatile: &[&str], reads: &[String]) -> Strin
     format!("{h:016x}")
 }
 
+/// The version tag of the [`structure`] recipe, the start of every structure it makes
+/// (`s2:<16 hex digits>`). A structure stamped by another recipe — an older datum's, untagged —
+/// cannot be compared with this one: `fusion-push` plans such a document like a value change (an
+/// UPDATE, checked; one that does not follow is rebuilt) and stamps the new structure.
+pub const STRUCTURE_RECIPE: &str = "s2:";
+
 /// The STRUCTURE fingerprint ([`structure_masking`] without strings of its own to mask).
 pub fn structure(texts: &[&str], volatile: &[&str]) -> String {
     structure_masking(texts, volatile, &[])
 }
 
-/// The STRUCTURE fingerprint of a document's scripts (16 hex digits): what they BUILD, read as
-/// a syntax tree — equal while they differ only in what an update of the parameters changes
-/// or checks, different for anything else (a rebuild is always safe; an update that misses a
-/// change leaves the document wrong and stamped up to date):
+/// The STRUCTURE fingerprint of a document's scripts ([`STRUCTURE_RECIPE`] and 16 hex digits):
+/// what they BUILD, read as a syntax tree — equal while they differ only in what an update of
+/// the parameters changes or checks, different for anything else (a rebuild is always safe; an
+/// update that misses a change leaves the document wrong and stamped up to date):
 ///
 /// - datum's HELPERS (a top-level declaration of a name the prelude or the frozen-body runtime
 ///   declares) are no structure: a datum upgrade that changes one is an update, checked;
 ///   everything else is — the build (`function run()`), a frozen body and its data key, every
 ///   data TABLE (a top-level array: the assembly's rows, the joints, the member table);
 /// - a number is masked only where the allow-list says it is a parameter's VALUE or a check
-///   ([`call_mask`], [`table_mask`]); every other number — of `prismAt`, `polyAt`, `moveM`, a
-///   frozen body's pose, `helix`, `spline`, `edgeByKey`, `faceByKey`, a joint row, a helper
-///   added later — is structure;
+///   ([`call_mask`], [`table_mask`]): a key point beside its expressions and a joint origin's
+///   anchor too (picked on the default geometry, moved by a parameter); every other number — of
+///   `prismAt`, `polyAt`, `moveM`, a frozen body's pose, `helix`, `spline`, a key's direction or
+///   normal, a joint row, a helper added later — is structure;
 /// - the strings `masked` (the joint-origin names and keys, [`site_strings`]: a rename is an
 ///   update) are masked, every other string is structure; the `volatile` texts (the export
 ///   identities, a part's own quoted name) are taken out;
@@ -230,7 +260,7 @@ pub fn structure_masking(texts: &[&str], volatile: &[&str], masked: &[String]) -
     for (name, th) in &tables {
         h = fnv(fnv(fnv(h, name), "\u{1}"), &format!("{th:016x}"));
     }
-    format!("{h:016x}")
+    format!("{STRUCTURE_RECIPE}{h:016x}")
 }
 
 /// One script as [`structure_masking`] reads it, as text: its build (every kept top-level
@@ -270,10 +300,11 @@ enum Mask {
     Values,
 }
 
-/// The ALLOW-LIST of a call's arguments (`arg`, 0-based, of the function `call`; `path`: the
-/// element indices inside it) whose numbers a parameter update changes or that only a check
-/// reads. Anything not listed is structure — a helper added later too.
-fn call_mask(call: &str, arg: usize, path: &[usize]) -> Mask {
+/// The ALLOW-LIST of a call's arguments (`arg`, 0-based, of the function `call` called with
+/// `argc` arguments; `path`: the element indices inside it) whose numbers a parameter update
+/// changes or that only a check reads. Anything not listed is structure — a helper added later
+/// too.
+fn call_mask(call: &str, arg: usize, argc: usize, path: &[usize]) -> Mask {
     match (call, arg) {
         // The value a free parameter is declared with (the part reads it from the parameters
         // document) and its comment (a changed description is an update: set in place); a
@@ -294,11 +325,23 @@ fn call_mask(call: &str, arg: usize, path: &[usize]) -> Mask {
         ("frame", 3..=5) | ("anglePlane", 4) => Mask::Numbers,
         // Datum's measured build of a part, an occurrence's pose: only checked.
         ("checkPart", 2) | ("POSE", 1) => Mask::Numbers,
-        // A joint origin's frame at the export values (origin, z, x — row elements 9 to 17):
-        // every update checks the joint origin sits there (`checkJointOrigins`, 1e-4 mm). Its
-        // anchor (kind, rim or face point, normal, radius) picks the entity it sits on: like an
-        // edge's key, structure.
-        ("jointOrigins" | "checkJointOrigins", 1) if matches!(path, [_, 9..=17]) => Mask::Numbers,
+        // An edge's or a face's KEY point (`edgeByKey(bodies, p, dir, exprs)`, `faceByKey(c,
+        // bodies, p, n, exprs)`): picked ONCE on the default geometry, then Fusion's topology
+        // naming carries the entity through a change — a parameter that moves the edge moves
+        // the numbers. The expressions they follow (`exprs`, a string each) are structure:
+        // another edge or face (another expression, a constant moved) is a rebuild; so are its
+        // direction and normal (constants of the box catalog datum keys on). A key without its
+        // expressions (an older script) is structure as a whole.
+        ("edgeByKey", 1) if argc >= 4 => Mask::Numbers,
+        ("faceByKey", 2) if argc >= 5 => Mask::Numbers,
+        // A joint origin's ANCHOR and frame (row elements 2 to 17: the rim or face point, its
+        // normal and the rim's radius — the entity it sits on, picked on the default geometry
+        // like an edge's key —, then the frame's origin, z and x at the export values): a
+        // parameter moves them, and every update checks each joint origin sits at datum's frame
+        // (`checkJointOrigins`, 1e-4 mm; one elsewhere is re-pointed by the edit, or the update
+        // fails its check and the part is rebuilt). The anchor's KIND (element 1: the component
+        // origin, a rim, a face), the frame's offset expressions and the keys are structure.
+        ("jointOrigins" | "checkJointOrigins", 1) if matches!(path, [_, 2..=17]) => Mask::Numbers,
         _ => Mask::Keep,
     }
 }
@@ -431,8 +474,8 @@ fn helper_names() -> &'static BTreeSet<String> {
 /// Where the [`Masker`] stands.
 #[derive(Clone, Debug)]
 enum Frame {
-    /// Argument `1` of a call of the plain function `0`.
-    Arg(String, usize),
+    /// Argument `1` of a call of the plain function `0` with `2` arguments.
+    Arg(String, usize, usize),
     /// A top-level data table.
     Table(String),
     /// Element `0` of an array.
@@ -478,7 +521,7 @@ impl<'s> Masker<'s> {
             })
             .collect();
         match &self.frames[k] {
-            Frame::Arg(call, arg) => call_mask(call, *arg, &path),
+            Frame::Arg(call, arg, argc) => call_mask(call, *arg, *argc, &path),
             Frame::Table(t) => table_mask(t, &path),
             Frame::Elem(_) | Frame::Opaque => Mask::Keep,
         }
@@ -543,11 +586,14 @@ impl<'a> Visit<'a> for Masker<'_> {
             Expression::Identifier(id) => Some(id.name.as_str().to_string()),
             _ => None,
         };
+        let argc = it.arguments.len();
         self.frames.push(Frame::Opaque);
         self.visit_expression(&it.callee);
         for (i, a) in it.arguments.iter().enumerate() {
             if let Some(f) = self.frames.last_mut() {
-                *f = call.clone().map_or(Frame::Opaque, |c| Frame::Arg(c, i));
+                *f = call
+                    .clone()
+                    .map_or(Frame::Opaque, |c| Frame::Arg(c, i, argc));
             }
             self.visit_argument(a);
         }
@@ -798,7 +844,7 @@ pub fn part_update_script(
         format!("  checkJointOrigins(root, [{}]);\n", jo.join(", "))
     };
     let body = format!(
-        "// [datum name, Fusion name, value (internal units)] — the parameters this part reads\n\
+        "{WORK_FN}// [datum name, Fusion name, value (internal units)] — the parameters this part reads\n\
          const READS: any[][] = [{reads}];\n\
          // [datum name, comment] — every parameter the part declares (FUSION.md §3.4)\n\
          const COMMENTS: any[][] = [{comments}];\n\
@@ -814,6 +860,7 @@ pub fn part_update_script(
          \x20 opened.updateAllReferences();\n\
          \x20 // the update may reload the document: take it (and its design) again\n\
          \x20 const doc = app.activeDocument;\n\
+         \x20 datumWork(doc);\n\
          \x20 DESIGN = doc.products.itemByProductType('DesignProductType') as Design;\n\
          \x20 const root = DESIGN.rootComponent;\n\
          \x20 for (const [dn, fn, e] of READS) {{\n\
@@ -1005,7 +1052,7 @@ pub fn part_edit_script(
         )
     };
     let body = format!(
-        "{EDIT_JS}\nfunction run() {{\n\
+        "{EDIT_JS}\n{WORK_FN}function run() {{\n\
          \x20 const app = adsk.core.Application.get();\n\
          \x20 // (an open copy was closed by the runner in a call of its own)\n\
          \x20 const file = app.data.findFileById('{DOC_ID_MARK}');\n\
@@ -1015,6 +1062,7 @@ pub fn part_edit_script(
          \x20 opened.activate();\n\
          \x20 opened.updateAllReferences();\n\
          \x20 const doc = app.activeDocument;\n\
+         \x20 datumWork(doc);\n\
          \x20 DESIGN = doc.products.itemByProductType('DesignProductType') as Design;\n\
          \x20 const root = DESIGN.rootComponent;\n\
          \x20 {{ const ups = DESIGN.userParameters; for (let i = 0; i < ups.count; i++) {{ const p = \
@@ -1080,7 +1128,7 @@ pub fn parameters_update_script(model: &ParamModel, identity: &str) -> Option<St
          // UPDATE of the PARAMETERS document: every free parameter at the export's value, with \
          its comment (docs/targets/FUSION.md §14).\n\
          type Design = import('@adsk/fusion').adsk.fusion.Design;\n\
-         {nf}\
+         {nf}{WORK_FN}\
          // [datum name, Fusion name, value, unit, expected internal value, comment]\n\
          const ROWS: any[][] = [{data}];\n\
          function run() {{\n\
@@ -1092,6 +1140,7 @@ pub fn parameters_update_script(model: &ParamModel, identity: &str) -> Option<St
          \x20 const doc = app.documents.open(file, true);\n\
          \x20 if (!doc) throw new Error('cannot open ' + file.name);\n\
          \x20 doc.activate();\n\
+         \x20 datumWork(doc);\n\
          \x20 const d = doc.products.itemByProductType('DesignProductType') as Design;\n\
          \x20 const out: any[] = [], seen: string[] = [];\n\
          \x20 for (const [datum, fusion, e, unit, expect, note] of ROWS) {{\n\
@@ -1279,12 +1328,16 @@ mod tests {
     }
 
     // Value: protects=a constant of the build moved in datum (a box placed by `prismAt`, a
-    // fixed polygon, a merged move, a frozen body's pose, a helix, a spline, an edge or face
-    // picked by its key) is a REBUILD, while a value a parameter update changes or only checks
-    // (a sketch's default coordinates beside their expressions, a frame, datum's measured build,
-    // a joint origin's frame, the declared values) is an update; fails_when=a number is
-    // masked outside the allow-list (an update leaves the old geometry, stamped up to date);
-    // why_new=the structure masked every number; seam=sync::structure; no_claim=Fusion
+    // fixed polygon, a merged move, a frozen body's pose, a helix, a spline, another edge or
+    // face picked — another key expression, direction or normal —, a joint origin's anchor kind)
+    // is a REBUILD, while a value a parameter update changes or only checks (a sketch's default
+    // coordinates beside their expressions, a key point beside its expressions, a frame,
+    // datum's measured build, a joint origin's anchor and frame, the declared values) is an
+    // update; fails_when=a number is masked outside the allow-list (an update leaves the old
+    // geometry, stamped up to date) or a key point / anchor a parameter moves is structure
+    // again (every keyed fillet, shell and joint origin rebuilt by a parameter change);
+    // why_new=the structure masked every number, then none of a key; seam=sync::structure;
+    // no_claim=Fusion
     #[test]
     fn a_constant_of_the_build_is_structure_and_a_parameter_value_is_not() {
         for (stmt, what, with) in [
@@ -1295,11 +1348,19 @@ mod tests {
             ("b0_1 = [datumFrozen_thread(root, [1, 0, 0, 5, 0, 1, 0, 5, 0, 0, 1, 0])];", "0, 5, 0, 0", "0, 6, 0, 0"),
             ("const k0_1 = helix(s0_1, 5, 1.25, 8, 5, 0);", "1.25", "1.5"),
             ("const k0_1 = spline(s0_1, [[0, 0, 0], [10, 5, 0]]);", "[10, 5, 0]", "[10, 6, 0]"),
+            // a key without its expressions (an older script): structure as a whole
             ("const f0_3 = fillet(root, [edgeByKey(b0_0, [0, 0, 4], [0, 0, 1])], '{r}', false);", "[0, 0, 4]", "[60, 0, 4]"),
             ("const f0_3 = shell(root, [faceByKey(root, b0_0, [5, 5, 8], [0, 0, 1])], '2 mm');", "[5, 5, 8]", "[5, 5, 0]"),
+            // another edge or face: its expressions, its direction or normal
+            ("const f0_3 = fillet(root, [edgeByKey(b0_0, [0, 15, 8], [0, 1, 0], ['', '{d} / 2', '{h}'])], '{r}', false);", "['', '{d} / 2', '{h}']", "['{w}', '{d} / 2', '{h}']"),
+            ("const f0_3 = fillet(root, [edgeByKey(b0_0, [0, 15, 8], [0, 1, 0], ['', '{d} / 2', '{h}'])], '{r}', false);", "[0, 1, 0]", "[1, 0, 0]"),
+            ("const f0_3 = shell(root, [faceByKey(root, b0_0, [20, 15, 20], [0, 0, 1], ['{w} / 2', '{d} / 2', '{h}'])], '2 mm');", "'{h}']", "'']"),
+            ("const f0_3 = shell(root, [faceByKey(root, b0_0, [20, 15, 20], [0, 0, 1], ['{w} / 2', '{d} / 2', '{h}'])], '2 mm');", "[0, 0, 1]", "[0, 0, -1]"),
+            // a joint origin's anchor kind (a rim → the component origin) and frame offsets
+            ("jointOrigins(root, [['datum:a', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, '0 mm', '0 mm', '0 mm', 'a', '', '']]);", "['datum:a', 1,", "['datum:a', 0,"),
+            ("jointOrigins(root, [['datum:a', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, '0 mm', '0 mm', '0 mm', 'a', '', '']]);", "'0 mm', '0 mm', '0 mm'", "'1 mm', '0 mm', '0 mm'"),
             ("const f0_1 = extrude(root, s0_0, profileOf(s0_0, 1), '{t}', true, 0, null);", "true, 0,", "true, 2,"),
             ("const f0_3 = hole(root, s0_3, 15, 20, '{w} / 4', '', 0, '{d}', '', '', '', '180 deg', b0_0);", ", 0, '{d}'", ", 1, '{d}'"),
-            ("jointOrigins(root, [['datum:a', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, '0 mm', '0 mm', '0 mm', 'a', '', '']]);", "1, 5, 2, -5, 0, 1, 0, 1.5", "1, 6, 2, -5, 0, 1, 0, 1.5"),
         ] {
             assert!(!same(stmt, what, with), "a constant `{what}` → `{with}` is structure: {stmt}");
         }
@@ -1312,6 +1373,14 @@ mod tests {
             ("chain(s0_1, [0, 0, '', ''], [['L', 60, 0, '{w}', ''], ['A', 65, 5, '{w} + 5 mm', '5 mm', 60, 10, '{w}', '10 mm', '']], true);", "60, 0,", "70, 0,"),
             ("CHECKS.push(checkPart('p', root, [1, 17886.9, 5475.3, 0, 0, -40, 60, 8, 0, 0.01, 0.02]));", "17886.9, 5475.3", "18000, 5500"),
             ("jointOrigins(root, [['datum:a', 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, -5, 0, 1, 0, 1, 0, 0, '{w} / 2', '0 mm', '0 mm', 'a', '', '']]);", "5, 2, -5, 0, 1", "6, 2, -5, 0, 1"),
+            // a key point a parameter moves, beside the expressions it follows (FUSION.md §5:
+            // Fusion's topology naming carries the picked edge / face)
+            ("const f0_3 = fillet(root, [edgeByKey(b0_0, [0, 0, 4], [0, 0, 1], ['', '', '{h} / 2']), edgeByKey(b0_0, [60, 0, 4], [0, 0, 1], ['{w}', '', '{h} / 2'])], '{r}', false);", "[60, 0, 4]", "[70, 0, 5]"),
+            ("const f0_3 = shell(root, [faceByKey(root, b0_0, [20, 15, 20], [0, 0, 1], ['{w} / 2', '{d} / 2', '{h}'])], '{wall}');", "[20, 15, 20]", "[25, 15, 20]"),
+            // a joint origin on a rim a parameter moves: its anchor (point, normal, radius) and
+            // its frame (checked by every update)
+            ("jointOrigins(root, [['datum:a', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0, '0 mm', '0 mm', '0 mm', 'a', '', '']]);", "1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5", "1, 6, 2, -5, 0, 1, 0, 2, 6, 2, -5"),
+            ("checkJointOrigins(root, [['datum:a', 2, 5, 2, -5, 0, 1, 0, 0, 5, 2, -5, 0, 1, 0, 1, 0, 0, '0', '0', '0', 'a', '', '']]);", "2, 5, 2, -5, 0, 1, 0, 0, 5, 2, -5", "2, 9, 2, -5, 0, 1, 0, 0, 9, 2, -5"),
             ("paramRef('w', 'w', '60 mm', 'mm', 'Breite', 6);", "'60 mm', 'mm', 'Breite', 6", "'70 mm', 'mm', 'Breite (neu)', 7"),
         ] {
             assert!(same(stmt, what, with), "a value `{what}` → `{with}` is no structure: {stmt}");
@@ -1458,6 +1527,60 @@ mod tests {
         assert!(
             s.contains("if (t.comment !== u.comment) t.comment = u.comment;"),
             "{s}"
+        );
+        // Every script that changes a saved document marks it as datum's work (`datum` / `work`,
+        // WORK_FN) once its references are up to date (that may reload it) and before it
+        // changes anything: a run that stops leaves datum's own copy, closed unsaved by the next
+        // run (LEFTOVER_FN) instead of refused.
+        let p = parameters_update_script(&m, "x (assembly) 1").expect("a free parameter");
+        for (what, t, before, after) in [
+            (
+                "update",
+                &u,
+                "opened.updateAllReferences();",
+                "DESIGN.computeAll();",
+            ),
+            (
+                "edit",
+                &s,
+                "opened.updateAllReferences();",
+                "datumEdit(DESIGN, S)",
+            ),
+            ("parameters", &p, "doc.activate();", "p.expression = e;"),
+        ] {
+            assert!(t.contains(WORK_FN), "{what}: {t}");
+            let run = &t[t.find("function run()").expect("run")..];
+            let mark = run.find("datumWork(doc);").expect(what);
+            assert!(run.find(before).expect(before) < mark, "{what}: {run}");
+            assert!(run.find(after).expect(after) > mark, "{what}: {run}");
+        }
+    }
+
+    // Value: protects=datum's own unfinished copy is recognised only by its work or rebuild
+    // stamp at its file's LATEST version: a stamp saved into a version names an older one (the
+    // version datum opened), so a user's later unsaved edit of that document is never taken for
+    // datum's and discarded; a document never saved never is; fails_when=the stamp is matched
+    // without the version, or an unmodified copy counts; why_new=fix-check review;
+    // seam=sync::WORK_FN / LEFTOVER_FN; no_claim=Fusion's latestVersionNumber
+    #[test]
+    fn datums_own_unfinished_copy_is_known_by_its_stamp_at_the_latest_version() {
+        assert!(WORK_FN.starts_with("function datumWork(doc: any)"));
+        assert!(WORK_FN.contains(
+            "d.attributes.add('datum', 'work', String(doc.dataFile.latestVersionNumber));"
+        ));
+        assert!(
+            WORK_FN.contains("if (d && doc.dataFile)"),
+            "never saved: no stamp"
+        );
+        assert!(LEFTOVER_FN.contains("if (!x || !x.isModified || !x.dataFile) return false;"));
+        assert!(LEFTOVER_FN.contains("const v = String(x.dataFile.latestVersionNumber);"));
+        assert!(LEFTOVER_FN.contains("for (const n of ['work', 'rebuild'])"));
+        assert!(LEFTOVER_FN.contains("if (a && a.value === v) return true;"));
+        assert!(LEFTOVER_FN.trim_end().ends_with("return false; }"));
+        // the rebuild in place still finds the stamp the wipe left (any value) and consumes it
+        assert!(
+            IN_PLACE.contains("itemByName('datum', 'rebuild')")
+                && IN_PLACE.contains("ra.deleteMe()")
         );
     }
 

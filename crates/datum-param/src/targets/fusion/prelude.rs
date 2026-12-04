@@ -532,8 +532,9 @@ function named(bs: BRepBody[], name: string): BRepBody[] {
   return bs;
 }
 // Edge key: the edge whose tangent at its midpoint is parallel to `dir` and whose midpoint
-// is nearest `p` (mm) — FUSION.md §5.
-function edgeByKey(bodies: BRepBody[], p: number[], dir: number[]): BRepEdge {
+// is nearest `p` (mm) — FUSION.md §5. `_ex`: the expressions `p` follows (only the structure
+// reads them, §14.1).
+function edgeByKey(bodies: BRepBody[], p: number[], dir: number[], _ex?: string[]): BRepEdge {
   let best: BRepEdge | null = null, bestD = 1e30;
   const q = P(p[0], p[1], p[2]), n = Math.hypot(dir[0], dir[1], dir[2]);
   for (const body of bodies) for (let i = 0; i < body.edges.count; i++) {
@@ -554,8 +555,9 @@ function allEdges(bodies: BRepBody[]): BRepEdge[] {
   for (const body of bodies) for (let i = 0; i < body.edges.count; i++) r.push(body.edges.item(i));
   return r;
 }
-// Face key: the face of `body` through `p` (mm) whose OUTWARD normal there is `n`.
-function faceByKey(c: Component, bodies: BRepBody[], p: number[], n: number[]): BRepFace {
+// Face key: the face of `body` through `p` (mm) whose OUTWARD normal there is `n`. `_ex`: the
+// expressions `p` follows (only the structure reads them, §14.1).
+function faceByKey(c: Component, bodies: BRepBody[], p: number[], n: number[], _ex?: string[]): BRepFace {
   const pt = P(p[0], p[1], p[2]);
   const hits = c.findBRepUsingPoint(pt, adsk.fusion.BRepEntityTypes.BRepFaceEntityType, 1e-4, false);
   for (let i = 0; i < hits.count; i++) {

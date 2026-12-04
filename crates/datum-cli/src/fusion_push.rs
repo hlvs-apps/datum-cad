@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use datum_param::targets::fusion::sync::{LEFTOVER_FN, WORK_FN};
 use serde_json::{json, Value};
 
 const DEFAULT_URL: &str = "https://developer.api.autodesk.com/da/v3/mcp/fusion";
@@ -948,22 +949,96 @@ fn close_library(mcp: &mut Mcp, session: &str, has: bool) -> Result<(), PushErro
     Ok(())
 }
 
-/// Close every open document stamped `datum` / `attr` (unsaved changes dropped).
-fn close_marked(mcp: &mut Mcp, session: &str, attr: &str) -> Result<(), PushError> {
-    small(
-        mcp,
-        session,
-        "could not close a document",
-        &format!(
-            "function run() {{ const ds = adsk.core.Application.get().documents; let n = 0; for \
-             (let i = ds.count - 1; i >= 0; i--) {{ const d = ds.item(i); const p: any = \
-             d.products.itemByProductType('DesignProductType'); if (p && \
-             p.attributes.itemByName('datum', {a})) {{ d.close(false); n++; }} }} adsk.result = \
-             JSON.stringify({{ ok: true, closed: n }}); }} run();",
-            a = js_str(attr)
-        ),
-    )?;
-    Ok(())
+/// Which open documents are THIS export's (FUSION.md §14.2, `fusion_sync::owner`): their
+/// `DataFile.id`s the plan matched, else the export stamp's root `<stem>.<tag>` — in a tree
+/// push the scope first.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Own {
+    ids: Vec<String>,
+    root: Option<(String, String)>,
+    scope: Option<String>,
+}
+
+impl Own {
+    /// This export of `wanted` in tree `scope`, the documents `found[i]` the plan `p` matched.
+    fn of(
+        wanted: &[crate::fusion_sync::Wanted],
+        found: &[crate::fusion_sync::Found],
+        p: &crate::fusion_sync::Plan,
+        scope: Option<&str>,
+    ) -> Own {
+        Own {
+            ids: p
+                .steps
+                .iter()
+                .filter_map(|s| s.found.map(|i| found[i].id.clone()))
+                .collect(),
+            root: wanted.iter().find_map(|w| {
+                crate::fusion_sync::export_root(&w.identity)
+                    .map(|(s, t)| (s.to_string(), t.to_string()))
+            }),
+            scope: scope.map(str::to_string),
+        }
+    }
+}
+
+/// The script closing every open document stamped `datum` / `attr` that is THIS export's
+/// ([`Own`]; another export's — of another design, open elsewhere in the session — is never
+/// touched) and that has no unsaved changes, or whose changes are datum's: `held` (the ids datum
+/// itself opened in this run) or its own unfinished work (`sync::LEFTOVER_FN`). A copy of this
+/// export with anyone else's unsaved changes is never closed: it is named (`unsaved`, refused
+/// `E0929`), and so is one never saved (no file: nothing tells whose its changes are).
+/// `adsk.result` = `{ ok, closed, unsaved: [names], other }`.
+fn close_marked_js(attr: &str, own: &Own, held: &[String]) -> String {
+    let list = |v: &[String]| v.iter().map(|i| js_str(i)).collect::<Vec<_>>().join(", ");
+    let (stem, tag) = own.root.clone().unwrap_or_default();
+    format!(
+        "{LEFTOVER_FN}function run() {{ const ds = adsk.core.Application.get().documents; const \
+         IDS: string[] = [{ids}], HELD: string[] = [{held}]; const STEM: string = {stem}, TAG: \
+         string = {tag}; const SCOPE: string | null = {scope}; const shut: any[] = [], unsaved: \
+         string[] = []; let \
+         other = 0; for (let i = 0; i < ds.count; i++) {{ const d = ds.item(i); const p: any = \
+         d.products.itemByProductType('DesignProductType'); const a = p ? \
+         p.attributes.itemByName('datum', {a}) : null; if (!a) continue; const id = d.dataFile ? \
+         d.dataFile.id : null; const f = String(a.value).split(' (')[0].split('.'); const stamp = \
+         (f.length === 2 || f.length === 3) && STEM !== '' && f[0] === STEM && f[f.length - 1] === \
+         TAG; const sc = p.attributes.itemByName('datum', 'scope'); const ours = (id !== null && \
+         IDS.indexOf(id) >= 0) || (SCOPE !== null && sc ? sc.value === SCOPE : stamp); if \
+         (!ours) {{ other++; continue; }} if (!d.isModified || (id !== null && HELD.indexOf(id) >= \
+         0) || datumLeftover(d)) shut.push(d); else unsaved.push(d.dataFile ? d.dataFile.name : \
+         d.name + ' (never saved)'); }} for (const d of shut) d.close(false); adsk.result = \
+         JSON.stringify({{ ok: true, closed: shut.length, unsaved, other }}); }} run();",
+        ids = list(&own.ids),
+        held = list(held),
+        stem = js_str(&stem),
+        tag = js_str(&tag),
+        scope = own.scope.as_deref().map_or("null".to_string(), js_str),
+        a = js_str(attr)
+    )
+}
+
+/// Close this export's open document(s) stamped `datum` / `attr` ([`close_marked_js`]; `held`:
+/// the ids datum opened in this run); one with someone's unsaved changes is refused (`E0929`),
+/// never closed — that would discard them.
+fn close_marked(c: &mut Conn, attr: &str, held: &[String]) -> Result<(), PushError> {
+    let code = close_marked_js(attr, &c.own, held);
+    let r = c.small("could not close a document", &code)?;
+    refuse_marked(&unsaved_names(&r))
+}
+
+/// `E0929` when [`close_marked_js`] names a document of this export it left open because of
+/// someone's unsaved changes (`unsaved`: their names).
+fn refuse_marked(unsaved: &[String]) -> Result<(), PushError> {
+    if unsaved.is_empty() {
+        return Ok(());
+    }
+    Err(PushError(format!(
+        "{SYNC_MARK}this export's document `{}` is open in the session with unsaved changes — \
+         save or close it in Fusion, then run the same command again (datum never closes a \
+         document with unsaved changes: that would discard them; what this run saved so far \
+         stays)",
+        unsaved.join("`, `")
+    )))
 }
 
 /// Save the active document as `name` into `folder`.
@@ -1083,7 +1158,7 @@ fn run_checks(
             &unsaved_js(&names, true),
         )
     })?;
-    refuse_unsaved(&unsaved_names(&r))?;
+    check_unsaved(&r)?;
     check_steps(&whats, start_at, params_doc, |k| {
         let code = &codes[k];
         check_step(c, &whats[k], |c| execute(&mut c.mcp, &c.session, code))
@@ -1453,6 +1528,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 lib: d.0.clone(),
                 lib_open: false,
                 params_open: None,
+                own: Own::default(),
                 hub: args.hub.map(str::to_string),
             };
             let r = run_checks(
@@ -1513,6 +1589,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 lib: d.0.clone(),
                 lib_open: false,
                 params_open: None,
+                own: Own::default(),
                 hub: args.hub.map(str::to_string),
             };
             let mut tree_run: Option<TreeRun> = None;
@@ -1633,6 +1710,8 @@ struct Conn {
     lib_open: bool,
     /// The parameters document kept open (its id) while parts are rebuilt.
     params_open: Option<String>,
+    /// This export's documents: what [`close_marked`] may close (another export's never).
+    own: Own,
     /// `--hub`: made the session's active hub again in a fresh session (a session's active
     /// hub is its own — measured: a fresh session starts in the user's default hub).
     hub: Option<String>,
@@ -1881,24 +1960,49 @@ fn scan(c: &mut Conn, folder: &str) -> Result<Vec<crate::fusion_sync::Found>, Pu
 
 /// The script naming every document open in the session with UNSAVED changes whose file is
 /// one of `keys` — `DataFile.id`s, or with `by_name` file names (`adsk.result` = `{ ok,
-/// unsaved: [names] }`). It closes nothing.
+/// unsaved: [names], closed: [names] }`). A copy that is datum's own unfinished work (stamped
+/// `datum` / `work` or `datum` / `rebuild` at its file's latest version, `sync::LEFTOVER_FN`: a
+/// run in this session stopped while changing it — a part wiped for its rebuild, an update or a
+/// check step that failed) is `closed` unsaved — the saved version is what datum works from —
+/// but only when no other copy is refused: anyone else's unsaved changes are `unsaved` and
+/// nothing is closed.
 fn unsaved_js(keys: &[String], by_name: bool) -> String {
     let keys: Vec<String> = keys.iter().map(|i| js_str(i)).collect();
     format!(
-        "function run() {{ const app = adsk.core.Application.get(); const KEYS: string[] = [{}]; \
-         const unsaved: string[] = []; for (let i = 0; i < app.documents.count; i++) {{ const x = \
-         app.documents.item(i); if (x.dataFile && KEYS.indexOf(x.dataFile.{field}) >= 0 && \
-         x.isModified) unsaved.push(x.dataFile.name); }} adsk.result = JSON.stringify({{ ok: \
-         true, unsaved }}); }} run();",
+        "{LEFTOVER_FN}function run() {{ const app = adsk.core.Application.get(); const KEYS: \
+         string[] = [{}]; const unsaved: string[] = [], left: any[] = [], closed: string[] = []; \
+         for (let i = 0; i < app.documents.count; i++) {{ const x = app.documents.item(i); if \
+         (!x.dataFile || KEYS.indexOf(x.dataFile.{field}) < 0 || !x.isModified) continue; if \
+         (datumLeftover(x)) left.push(x); else unsaved.push(x.dataFile.name); }} if \
+         (!unsaved.length) for (const x of left) {{ closed.push(x.dataFile.name); x.close(false); \
+         }} adsk.result = JSON.stringify({{ ok: true, unsaved, closed }}); }} run();",
         keys.join(", "),
         field = if by_name { "name" } else { "id" }
     )
 }
 
-/// The names an [`unsaved_js`] reply lists, sorted, each once.
+/// Refuse (`E0929`) a reply of [`unsaved_js`] naming someone's unsaved changes; else name the
+/// copies of datum's own unfinished work it closed.
+fn check_unsaved(r: &Value) -> Result<(), PushError> {
+    refuse_unsaved(&unsaved_names(r))?;
+    for n in names_of(r, "closed") {
+        println!(
+            "note: closed datum's own unfinished copy of `{n}` unsaved (an earlier run in this \
+             session stopped while changing it; the saved version is untouched)"
+        );
+    }
+    Ok(())
+}
+
+/// The names an [`unsaved_js`] reply lists as unsaved, sorted, each once.
 fn unsaved_names(r: &Value) -> Vec<String> {
+    names_of(r, "unsaved")
+}
+
+/// The names a reply lists under `key`, sorted, each once.
+fn names_of(r: &Value, key: &str) -> Vec<String> {
     let mut names: Vec<String> = r
-        .get("unsaved")
+        .get(key)
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
@@ -1945,7 +2049,9 @@ fn read_found(
     });
     // An open copy with unsaved changes is not what the folder holds — and its changes may be
     // someone's work: datum never closes it (that would discard them), it refuses (E0929),
-    // also in a dry run. Checked in a call of its own, before any document is opened.
+    // also in a dry run. Only datum's OWN unfinished copy (a run in this session that stopped
+    // while changing it, `sync::LEFTOVER_FN`) is closed unsaved — a dry run too: the scan reads
+    // an open copy as it is. Checked in a call of its own, before any document is opened.
     let all: Vec<String> = found.iter().map(|f| f.id.clone()).collect();
     let r = retry(c, "looking for unsaved changes", |c| {
         c.small(
@@ -1953,7 +2059,7 @@ fn read_found(
             &unsaved_js(&all, false),
         )
     })?;
-    refuse_unsaved(&unsaved_names(&r))?;
+    check_unsaved(&r)?;
     let mut next = 0;
     while next < found.len() {
         let ids: Vec<String> = found[next..].iter().map(|f| js_str(&f.id)).collect();
@@ -2068,35 +2174,45 @@ fn stamp_with(
     parts: Option<&str>,
     extra: &[(&str, Option<String>)],
 ) -> Result<(Option<String>, u64), PushError> {
+    let r = c.small("could not stamp the document", &stamp_js(w, parts, extra))?;
+    Ok((
+        r.get("id").and_then(Value::as_str).map(str::to_string),
+        r.get("version").and_then(Value::as_u64).unwrap_or(0),
+    ))
+}
+
+/// The script of [`stamp_with`]. A saved document is marked as datum's work FIRST
+/// (`sync::WORK_FN`): a run that stops before its save leaves datum's own copy, which the next
+/// run closes unsaved instead of refusing it.
+fn stamp_js(
+    w: &crate::fusion_sync::Wanted,
+    parts: Option<&str>,
+    extra: &[(&str, Option<String>)],
+) -> String {
     let opt = |v: Option<&str>| v.map_or("null".to_string(), js_str);
     let extra_js: String = extra
         .iter()
         .map(|(k, v)| format!("set({}, {}); ", js_str(k), opt(v.as_deref())))
         .collect();
-    let r = c.small(
-        "could not stamp the document",
-        &format!(
-            "{SIG_JS}\n{SKETCH_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const doc = \
-             app.activeDocument; const d: any = doc.products.itemByProductType('DesignProductType'); \
-             if (!d) throw new Error('the active document is no design'); const set = (k: string, v: \
-             any) => {{ if (v === null) {{ const a = d.attributes.itemByName('datum', k); if (a) \
-             a.deleteMe(); }} else d.attributes.add('datum', k, v); }}; set('key', {key}); set('fp', \
-             {fp}); set('structure', {st}); set('parts', {parts}); {extra_js}const hidden = datumHideSketches(d); d.attributes.add('datum', 'sig', \
-             datumSig(d)); const N = {name}; let renamed = false; if (doc.dataFile && N && \
-             doc.dataFile.name !== N) {{ doc.dataFile.name = N; renamed = true; }} adsk.result = \
-             JSON.stringify({{ ok: true, id: doc.dataFile ? doc.dataFile.id : null, version: \
-             doc.dataFile ? doc.dataFile.latestVersionNumber : 0, renamed, hidden }}); }} run();",
-            key = js_str(&w.key),
-            fp = js_str(&w.fp),
-            st = js_str(&w.structure),
-            parts = opt(parts),
-            name = js_str(&w.name),
-        ),
-    )?;
-    Ok((
-        r.get("id").and_then(Value::as_str).map(str::to_string),
-        r.get("version").and_then(Value::as_u64).unwrap_or(0),
-    ))
+    format!(
+        "{SIG_JS}\n{SKETCH_JS}\n{WORK_FN}function run() {{ const app = adsk.core.Application.get(); \
+         const doc = app.activeDocument; const d: any = \
+         doc.products.itemByProductType('DesignProductType'); if (!d) throw new Error('the active \
+         document is no design'); datumWork(doc); const set = (k: string, v: any) => {{ if (v === \
+         null) {{ const a = d.attributes.itemByName('datum', k); if (a) a.deleteMe(); }} else \
+         d.attributes.add('datum', k, v); }}; set('key', {key}); set('fp', {fp}); set('structure', \
+         {st}); set('parts', {parts}); {extra_js}const hidden = datumHideSketches(d); \
+         d.attributes.add('datum', 'sig', datumSig(d)); const N = {name}; let renamed = false; if \
+         (doc.dataFile && N && doc.dataFile.name !== N) {{ doc.dataFile.name = N; renamed = true; }} \
+         adsk.result = JSON.stringify({{ ok: true, id: doc.dataFile ? doc.dataFile.id : null, \
+         version: doc.dataFile ? doc.dataFile.latestVersionNumber : 0, renamed, hidden }}); }} \
+         run();",
+        key = js_str(&w.key),
+        fp = js_str(&w.fp),
+        st = js_str(&w.structure),
+        parts = opt(parts),
+        name = js_str(&w.name),
+    )
 }
 
 /// The latest version number of document `id` (0: unknown).
@@ -2240,8 +2356,8 @@ fn edit_part(
         ),
     )?;
     // A part reads a derived value only from the saved version of a CLOSED source (§13.6).
-    if c.params_open.take().is_some() {
-        close_marked(&mut c.mcp, &c.session, "parameters")?;
+    if let Some(pid) = c.params_open.take() {
+        close_marked(c, "parameters", &[pid])?;
     }
     close_by_id(c, id)?;
     let r = run_scripts(
@@ -2301,16 +2417,7 @@ fn resume_part(
     close_by_id(c, id)?;
     let r = c.small(
         "could not read the part's build marks",
-        &format!(
-            "function run() {{ const app = adsk.core.Application.get(); const file = \
-             app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
-             = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
-             doc.activate(); doc.updateAllReferences(); const d: any = \
-             app.activeDocument.products.itemByProductType('DesignProductType'); const a = \
-             d.attributes.itemByName('datum', 'marks'); adsk.result = JSON.stringify({{ ok: true, \
-             marks: a ? JSON.parse(a.value) : [] }}); }} run();",
-            id = js_str(id)
-        ),
+        &resume_marks_js(id),
     )?;
     let marks: Vec<(u64, String, u64)> = r
         .get("marks")
@@ -2412,6 +2519,64 @@ fn close_scratch(c: &mut Conn, token: &str) -> Result<(), PushError> {
     Ok(())
 }
 
+/// The first script of [`resume_part`]: document `id` opened, its references brought up to
+/// date, marked as datum's work (`sync::WORK_FN`: the next call changes it), its build marks
+/// read.
+fn resume_marks_js(id: &str) -> String {
+    format!(
+        "{WORK_FN}function run() {{ const app = adsk.core.Application.get(); const file = \
+         app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
+         = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
+         doc.activate(); doc.updateAllReferences(); datumWork(app.activeDocument); const d: any = \
+         app.activeDocument.products.itemByProductType('DesignProductType'); const a = \
+         d.attributes.itemByName('datum', 'marks'); adsk.result = JSON.stringify({{ ok: true, \
+         marks: a ? JSON.parse(a.value) : [] }}); }} run();",
+        id = js_str(id)
+    )
+}
+
+/// The first script of [`wipe_part`]: document `id` opened, its references brought up to date,
+/// marked as datum's work (`sync::WORK_FN`), every joint origin detached and every other
+/// timeline item deleted.
+fn wipe_part_js(id: &str) -> String {
+    format!(
+        "{WORK_FN}function run() {{ const app = adsk.core.Application.get(); const file = \
+         app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
+         = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
+         doc.activate(); doc.updateAllReferences(); datumWork(app.activeDocument); const d: any = \
+         app.activeDocument.products.itemByProductType('DesignProductType'); \
+         const root = d.rootComponent, tl = d.timeline; tl.moveToEnd(); let kept = 0; for (let i = \
+         0; i < root.jointOrigins.count; i++) {{ const j: any = root.jointOrigins.item(i); \
+         j.timelineObject.rollTo(true); j.geometry = \
+         adsk.fusion.JointGeometry.createByPoint(root.originConstructionPoint); try {{ \
+         j.zAxisEntity = null; }} catch (e) {{}} try {{ j.xAxisEntity = null; }} catch (e) {{}} \
+         j.isFlipped = false; j.angle.expression = '0 deg'; j.offsetX.expression = '0 mm'; \
+         j.offsetY.expression = '0 mm'; j.offsetZ.expression = '0 mm'; tl.moveToEnd(); kept++; }} \
+         let removed = 0; for (let i = tl.count - 1; i >= 0; i--) {{ const t = tl.item(i); const e: \
+         any = t.entity; if (e && e.objectType === adsk.fusion.JointOrigin.classType()) continue; \
+         if (!e || !e.deleteMe()) throw new Error('cannot delete timeline item ' + t.name); \
+         removed++; }} if (root.bRepBodies.count) throw new Error('bodies left after clearing the \
+         timeline'); adsk.result = JSON.stringify({{ ok: true, kept, removed }}); }} run();",
+        id = js_str(id)
+    )
+}
+
+/// The second script of [`wipe_part`]: every parameter and datum data attribute deleted, the
+/// marker at the start, stamped `datum` / `rebuild` = its file's latest version (what
+/// `sync::LEFTOVER_FN` recognises: a run that stops before the build leaves datum's copy).
+const WIPE_PARAMETERS_JS: &str =
+    "function run() { const app = adsk.core.Application.get(); const d: any = \
+     app.activeProduct; for (let pass = 0; pass < 6; pass++) { let left = 0, gone = 0; for \
+     (let i = d.allParameters.count - 1; i >= 0; i--) { const p = d.allParameters.item(i); if \
+     (p.objectType === adsk.fusion.ModelParameter.classType()) continue; left++; if \
+     (p.deleteMe()) gone++; } if (!left) break; if (!gone || pass === 5) throw new \
+     Error('cannot delete the parameters of the part document'); } for (let i = d.attributes.count \
+     - 1; i >= 0; i--) { const a = d.attributes.item(i); if (a.groupName === 'datum_data' || \
+     (a.groupName === 'datum' && ['export', 'stage', 'rebuild'].indexOf(a.name) >= 0)) \
+     a.deleteMe(); } d.timeline.markerPosition = 0; const df: any = \
+     app.activeDocument.dataFile; d.attributes.add('datum', 'rebuild', df ? \
+     String(df.latestVersionNumber) : '0'); adsk.result = JSON.stringify({ ok: true }); } run();";
+
 /// Wipe part document `id` for a REBUILD in place (open, active): every joint origin kept
 /// but detached (at the component origin), every other timeline item, user parameter and
 /// datum data attribute deleted, the marker at the start — the build then inserts before the
@@ -2421,44 +2586,41 @@ fn wipe_part(c: &mut Conn, id: &str) -> Result<Value, PushError> {
     close_by_id(c, id)?;
     let wiped = c.small(
         "could not clear the document for its rebuild",
-        &format!(
-            "function run() {{ const app = adsk.core.Application.get(); const file = \
-             app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
-             = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
-             doc.activate(); doc.updateAllReferences(); const d: any = \
-             app.activeDocument.products.itemByProductType('DesignProductType'); \
-             const root = d.rootComponent, tl = d.timeline; tl.moveToEnd(); let kept = 0; for (let i = \
-             0; i < root.jointOrigins.count; i++) {{ const j: any = root.jointOrigins.item(i); \
-             j.timelineObject.rollTo(true); j.geometry = \
-             adsk.fusion.JointGeometry.createByPoint(root.originConstructionPoint); try {{ \
-             j.zAxisEntity = null; }} catch (e) {{}} try {{ j.xAxisEntity = null; }} catch (e) {{}} \
-             j.isFlipped = false; j.angle.expression = '0 deg'; j.offsetX.expression = '0 mm'; \
-             j.offsetY.expression = '0 mm'; j.offsetZ.expression = '0 mm'; tl.moveToEnd(); kept++; }} \
-             let removed = 0; for (let i = tl.count - 1; i >= 0; i--) {{ const t = tl.item(i); const e: \
-             any = t.entity; if (e && e.objectType === adsk.fusion.JointOrigin.classType()) continue; \
-             if (!e || !e.deleteMe()) throw new Error('cannot delete timeline item ' + t.name); \
-             removed++; }} if (root.bRepBodies.count) throw new Error('bodies left after clearing the timeline'); \
-             adsk.result = JSON.stringify({{ ok: true, kept, removed }}); }} run();",
-            id = js_str(id)
-        ),
+        &wipe_part_js(id),
     )?;
     // Then — in a call of its own: a deleted derive's parameters turn into plain ones only
     // after the call — every parameter (the part's and those copies), datum's data
     // attributes; the marker to the start; stamped.
     c.small(
         "could not clear the document's parameters for its rebuild",
-        "function run() { const app = adsk.core.Application.get(); const d: any = \
-         app.activeProduct; for (let pass = 0; pass < 6; pass++) { let left = 0, gone = 0; for \
-         (let i = d.allParameters.count - 1; i >= 0; i--) { const p = d.allParameters.item(i); if \
-         (p.objectType === adsk.fusion.ModelParameter.classType()) continue; left++; if \
-         (p.deleteMe()) gone++; } if (!left) break; if (!gone || pass === 5) throw new \
-         Error('cannot delete the parameters of the part document'); } for (let i = d.attributes.count \
-         - 1; i >= 0; i--) { const a = d.attributes.item(i); if (a.groupName === 'datum_data' || \
-         (a.groupName === 'datum' && ['export', 'stage', 'rebuild'].indexOf(a.name) >= 0)) \
-         a.deleteMe(); } d.timeline.markerPosition = 0; d.attributes.add('datum', 'rebuild', '1'); \
-         adsk.result = JSON.stringify({ ok: true }); } run();",
+        WIPE_PARAMETERS_JS,
     )?;
     Ok(wiped)
+}
+
+/// The script of [`wipe_assembly`]: marked as datum's work (`sync::WORK_FN`), every joint,
+/// occurrence and timeline item deleted, stamped `datum` / `rebuild` = its file's latest
+/// version.
+fn wipe_assembly_js(id: &str) -> String {
+    format!(
+        "{WORK_FN}function run() {{ const app = adsk.core.Application.get(); const file = \
+         app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
+         = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
+         doc.activate(); datumWork(doc); const d: any = \
+         doc.products.itemByProductType('DesignProductType'); \
+         const root = d.rootComponent; d.timeline.moveToEnd(); for (const col of [root.joints, \
+         root.asBuiltJoints, root.rigidGroups]) for (let i = col.count - 1; i >= 0; i--) \
+         col.item(i).deleteMe(); for (let i = root.occurrences.count - 1; i >= 0; i--) \
+         root.occurrences.item(i).deleteMe(); const tl = d.timeline; for (let i = tl.count - 1; i \
+         >= 0; i--) {{ const e: any = tl.item(i).entity; if (e) e.deleteMe(); }} for (let i = \
+         d.attributes.count - 1; i >= 0; i--) {{ const a = d.attributes.item(i); if (a.groupName \
+         === 'datum' && ['export', 'rebuild'].indexOf(a.name) >= 0) a.deleteMe(); }} if \
+         (root.occurrences.count) throw new Error('occurrences left after clearing the \
+         assembly'); d.attributes.add('datum', 'rebuild', doc.dataFile ? \
+         String(doc.dataFile.latestVersionNumber) : '0'); adsk.result = JSON.stringify({{ ok: \
+         true }}); }} run();",
+        id = js_str(id)
+    )
 }
 
 /// Wipe assembly document `id` for a REBUILD in place: every joint and occurrence and every
@@ -2468,23 +2630,28 @@ fn wipe_assembly(c: &mut Conn, id: &str) -> Result<Value, PushError> {
     close_by_id(c, id)?;
     c.small(
         "could not clear the assembly for its rebuild",
-        &format!(
-            "function run() {{ const app = adsk.core.Application.get(); const file = \
-             app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
-             = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
-             doc.activate(); const d: any = doc.products.itemByProductType('DesignProductType'); \
-             const root = d.rootComponent; d.timeline.moveToEnd(); for (const col of [root.joints, \
-             root.asBuiltJoints, root.rigidGroups]) for (let i = col.count - 1; i >= 0; i--) \
-             col.item(i).deleteMe(); for (let i = root.occurrences.count - 1; i >= 0; i--) \
-             root.occurrences.item(i).deleteMe(); const tl = d.timeline; for (let i = tl.count - 1; i \
-             >= 0; i--) {{ const e: any = tl.item(i).entity; if (e) e.deleteMe(); }} for (let i = \
-             d.attributes.count - 1; i >= 0; i--) {{ const a = d.attributes.item(i); if (a.groupName \
-             === 'datum' && ['export', 'rebuild'].indexOf(a.name) >= 0) a.deleteMe(); }} if \
-             (root.occurrences.count) throw new Error('occurrences left after clearing the \
-             assembly'); d.attributes.add('datum', 'rebuild', '1'); adsk.result = JSON.stringify({{ \
-             ok: true }}); }} run();",
-            id = js_str(id)
-        ),
+        &wipe_assembly_js(id),
+    )
+}
+
+/// The script of [`open_assembly_updated`]: every reference brought up to date, then marked as
+/// datum's work (`sync::WORK_FN`) and stamped with the export's `identity`.
+fn assembly_refs_js(id: &str, identity: &str) -> String {
+    format!(
+        "{WORK_FN}function run() {{ const app = adsk.core.Application.get(); const file = \
+         app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const \
+         doc0 = app.documents.open(file, true); if (!doc0) throw new Error('cannot open ' + \
+         file.name); doc0.activate(); let n = 0; for (let pass = 0; pass < 4; pass++) {{ let left \
+         = 0; const doc = app.activeDocument; for (let i = 0; i < doc.documentReferences.count; \
+         i++) {{ const r = doc.documentReferences.item(i); if (!r.isOutOfDate) continue; left++; \
+         try {{ r.getLatestVersion(); n++; }} catch (err) {{ /* again in the next pass */ }} }} if \
+         (!left) break; if (pass === 3) throw new Error('datum: reference not updated: ' + \
+         doc.name); }} datumWork(app.activeDocument); const d: any = \
+         app.activeDocument.products.itemByProductType('DesignProductType'); \
+         d.attributes.add('datum', 'export', {identity}); d.computeAll(); adsk.result = \
+         JSON.stringify({{ ok: true, updated: n }}); }} run();",
+        id = js_str(id),
+        identity = js_str(identity)
     )
 }
 
@@ -2496,22 +2663,7 @@ fn open_assembly_updated(c: &mut Conn, id: &str, identity: &str) -> Result<Value
     close_by_id(c, id)?;
     c.small(
         "could not update the assembly's references",
-        &format!(
-            "function run() {{ const app = adsk.core.Application.get(); const file = \
-             app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const \
-             doc0 = app.documents.open(file, true); if (!doc0) throw new Error('cannot open ' + \
-             file.name); doc0.activate(); let n = 0; for (let pass = 0; pass < 4; pass++) {{ let left \
-             = 0; const doc = app.activeDocument; for (let i = 0; i < doc.documentReferences.count; \
-             i++) {{ const r = doc.documentReferences.item(i); if (!r.isOutOfDate) continue; left++; \
-             try {{ r.getLatestVersion(); n++; }} catch (err) {{ /* again in the next pass */ }} }} if \
-             (!left) break; if (pass === 3) throw new Error('datum: reference not updated: ' + \
-             doc.name); }} const d: any = \
-             app.activeDocument.products.itemByProductType('DesignProductType'); \
-             d.attributes.add('datum', 'export', {identity}); d.computeAll(); adsk.result = \
-             JSON.stringify({{ ok: true, updated: n }}); }} run();",
-            id = js_str(id),
-            identity = js_str(identity)
-        ),
+        &assembly_refs_js(id, identity),
     )
 }
 
@@ -2927,6 +3079,7 @@ fn incremental(
         }
     }
     let p = plan_scoped(&wanted, &found, args.force, scope.as_deref());
+    c.own = Own::of(&wanted, &found, &p, scope.as_deref());
     let tp = tree
         .as_ref()
         .map(|t| plan_tree(&wanted, &found, &p, &t.header, &tstate));
@@ -3150,7 +3303,8 @@ fn incremental(
     // does not follow is rebuilt.
     let mut rebuild: Vec<usize> = Vec::new();
     // (also a copy an earlier run in this session left open)
-    close_marked(&mut c.mcp, &c.session, "parameters")?;
+    let held: Vec<String> = c.params_open.take().into_iter().collect();
+    close_marked(c, "parameters", &held)?;
     let part_files = |k: usize| -> Option<(&String, &PathBuf)> {
         let name = &wanted[k].name;
         parts.iter().find(|(n, _)| n == name).map(|(n, p)| (n, p))
@@ -3288,8 +3442,8 @@ fn incremental(
             // The part's references to the parameters document brought up to date while that
             // is closed (a derive made later reuses the reference — an old version's values),
             // then the parameters document opened for the build's derive.
-            if c.params_open.take().is_some() {
-                close_marked(&mut c.mcp, &c.session, "parameters")?;
+            if let Some(pid) = c.params_open.take() {
+                close_marked(c, "parameters", &[pid])?;
             }
             // The unchanged groups of its build kept (FUSION.md §14.3): only the rest built.
             if let (Some(id), Some((_, rp))) = (&existing, resumes.iter().find(|(n, _)| n == name))
@@ -3372,8 +3526,9 @@ fn incremental(
         close_active(c)?;
         new_versions.push(name.clone());
     }
-    if c.params_open.take().is_some() || !rebuild.is_empty() {
-        close_marked(&mut c.mcp, &c.session, "parameters")?;
+    let held: Vec<String> = c.params_open.take().into_iter().collect();
+    if !held.is_empty() || !rebuild.is_empty() {
+        close_marked(c, "parameters", &held)?;
     }
     if !args.only.is_empty() {
         close_library(&mut c.mcp, &c.session, c.lib_open)?;
@@ -3652,12 +3807,14 @@ fn finalize(
         Target::Flat(f) => (scan(c, f)?, None),
         Target::Tree(root, scope) => (scan_tree(c, root)?.0, Some(scope.clone())),
     };
-    // (the parameters document closed: a part reads a derived value only from the saved
-    // version of a closed source, §13.6)
-    close_marked(&mut c.mcp, &c.session, "parameters")?;
     // (planned with the push's own --force: a document edited in Fusion is matched — it is
     // this export's — but never re-signed as datum's without it, `final_plan`)
     let p = plan_scoped(&wanted, &found, args.force, scope.as_deref());
+    c.own = Own::of(&wanted, &found, &p, scope.as_deref());
+    // (the parameters document closed: a part reads a derived value only from the saved
+    // version of a closed source, §13.6)
+    let held: Vec<String> = c.params_open.take().into_iter().collect();
+    close_marked(c, "parameters", &held)?;
     let fin = final_plan(&wanted, &found, &p, args.force);
     for name in &fin.edited {
         eprintln!(
@@ -4059,19 +4216,56 @@ mod tests {
         assert_eq!(s.matches(".close(").count(), 1, "{s}");
     }
 
+    // Value: protects=the scan before a push (and before the parameter checks) never closes a
+    // copy with someone's unsaved changes — refused E0929 — but closes datum's OWN unfinished
+    // copy (a run in a reused session stopped while changing it: stamped `datum` / `work` or
+    // `rebuild` at its file's latest version) unsaved, so running the same command again goes
+    // on instead of asking to save a half-wiped part; nothing is closed while anything is
+    // refused; fails_when=any modified copy is closed, or datum's leftover is refused again;
+    // why_new=fix-check review (E0929 after E0930's "run the same command again");
+    // seam=unsaved_js + sync::LEFTOVER_FN; no_claim=Fusion's isModified / latestVersionNumber
     #[test]
     fn the_scan_never_closes_a_document_with_unsaved_changes() {
         let ids = ["urn:a".to_string(), "urn:b".to_string()];
         let s = super::unsaved_js(&ids, false);
         assert!(s.contains("[\"urn:a\", \"urn:b\"]"), "{s}");
         assert!(s.contains("KEYS.indexOf(x.dataFile.id)"), "{s}");
-        assert!(s.contains("x.isModified"), "{s}");
-        assert!(!s.contains("close("), "it closes nothing: {s}");
+        assert!(s.contains("!x.isModified) continue;"), "{s}");
+        // only datum's own leftover is closed — and only when nothing is refused
+        assert!(
+            s.contains(datum_param::targets::fusion::sync::LEFTOVER_FN),
+            "{s}"
+        );
+        assert!(
+            s.contains(
+                "if (datumLeftover(x)) left.push(x); else unsaved.push(x.dataFile.name); } if \
+                 (!unsaved.length) for (const x of left) { closed.push(x.dataFile.name); \
+                 x.close(false); }"
+            ),
+            "{s}"
+        );
+        assert_eq!(s.matches(".close(").count(), 1, "{s}");
         // the parameter checks open documents by name (and close open copies of that name)
         let s = super::unsaved_js(&["O'Brien parameters".to_string()], true);
         assert!(s.contains("KEYS.indexOf(x.dataFile.name)"), "{s}");
         assert!(s.contains("[\"O'Brien parameters\"]"), "{s}");
-        assert!(!s.contains("close("), "{s}");
+        assert_eq!(s.matches(".close(").count(), 1, "{s}");
+        // datum's own: modified, saved before, its work stamp at the file's LATEST version (a
+        // stamp saved into a version names an older one: a user's edit of it is never datum's)
+        let l = datum_param::targets::fusion::sync::LEFTOVER_FN;
+        assert!(
+            l.contains("if (!x || !x.isModified || !x.dataFile) return false;")
+                && l.contains("const v = String(x.dataFile.latestVersionNumber);")
+                && l.contains("for (const n of ['work', 'rebuild'])")
+                && l.contains("if (a && a.value === v) return true;"),
+            "{l}"
+        );
+        assert!(
+            super::check_unsaved(&json!({ "ok": true, "unsaved": [], "closed": ["P"] })).is_ok()
+        );
+        assert!(
+            super::check_unsaved(&json!({ "ok": true, "unsaved": ["P"], "closed": [] })).is_err()
+        );
         assert_eq!(
             super::unsaved_names(&json!({ "ok": true, "unsaved": ["b", "a", "b"] })),
             ["a", "b"]
@@ -4090,6 +4284,217 @@ mod tests {
             "{e}"
         );
         assert!(!super::transient(&e), "a refusal is never tried again");
+    }
+
+    // Value: protects=closing "the parameters document" closes only THIS export's (the ids the
+    // plan matched, else its export stamp `<stem>.<tag> (…)` — in a tree its scope), never
+    // another export's open elsewhere in the session, and never a copy with someone's unsaved
+    // changes — that is refused (E0929); a copy datum itself opened in this run or datum's own
+    // unfinished copy is closed; fails_when=every document stamped `datum` / `parameters` is
+    // closed with `close(false)` again; why_new=fix-check review (close_marked discarded another
+    // export's unsaved parameter edits); seam=close_marked_js / refuse_marked / Own::of;
+    // no_claim=Fusion's isModified
+    #[test]
+    fn closing_the_parameters_document_touches_only_this_exports_and_no_unsaved_changes() {
+        use crate::fusion_sync::{plan_scoped, Found, Wanted};
+        use datum_param::targets::fusion::sync::LEFTOVER_FN;
+        let own = super::Own {
+            ids: vec!["urn:p".into()],
+            root: Some(("rig".into(), "fusion".into())),
+            scope: None,
+        };
+        let s = super::close_marked_js("parameters", &own, &["urn:held".to_string()]);
+        assert!(s.starts_with(LEFTOVER_FN), "{s}");
+        assert!(s.contains("itemByName('datum', \"parameters\")"), "{s}");
+        assert!(
+            s.contains("IDS: string[] = [\"urn:p\"], HELD: string[] = [\"urn:held\"]"),
+            "{s}"
+        );
+        assert!(
+            s.contains("const STEM: string = \"rig\", TAG: string = \"fusion\";"),
+            "{s}"
+        );
+        assert!(s.contains("const SCOPE: string | null = null;"), "{s}");
+        // this export's: its id, else its stamp's root (`rig.fusion (assembly) <hash>`), in a
+        // tree its scope; another export's is never touched
+        assert!(
+            s.contains("f[0] === STEM && f[f.length - 1] === TAG"),
+            "{s}"
+        );
+        assert!(
+            s.contains(
+                "const ours = (id !== null && IDS.indexOf(id) >= 0) || (SCOPE !== null && sc ? \
+                 sc.value === SCOPE : stamp); if (!ours) { other++; continue; }"
+            ),
+            "{s}"
+        );
+        // closed only unmodified, held by datum, or datum's own unfinished copy; else named
+        assert!(
+            s.contains(
+                "if (!d.isModified || (id !== null && HELD.indexOf(id) >= 0) || \
+                 datumLeftover(d)) shut.push(d); else unsaved.push("
+            ),
+            "{s}"
+        );
+        assert_eq!(s.matches(".close(").count(), 1, "{s}");
+        assert!(s.contains("for (const d of shut) d.close(false);"), "{s}");
+        // a tree push: the scope decides
+        let tree = super::Own {
+            scope: Some("name:m.datum:rig:r".into()),
+            ..own.clone()
+        };
+        assert!(super::close_marked_js("parameters", &tree, &[])
+            .contains("const SCOPE: string | null = \"name:m.datum:rig:r\";"));
+        // nothing known: nothing is this export's (no id, no root)
+        let none = super::close_marked_js("parameters", &super::Own::default(), &[]);
+        assert!(
+            none.contains("IDS: string[] = [], HELD: string[] = []; const STEM: string = \"\"")
+                && none.contains("STEM !== ''"),
+            "{none}"
+        );
+        // someone's unsaved changes: refused (E0929), never retried
+        assert!(super::refuse_marked(&[]).is_ok());
+        let e = super::refuse_marked(&["rig parameters".to_string()])
+            .err()
+            .unwrap()
+            .0;
+        assert!(e.starts_with(super::SYNC_MARK), "E0929: {e}");
+        assert!(
+            e.contains("`rig parameters` is open in the session with unsaved changes"),
+            "{e}"
+        );
+        assert!(!super::transient(&e));
+        // Own::of: the documents the plan matched, the export's root
+        let w = |kind: &str, key: &str, name: &str, identity: &str| Wanted {
+            kind: kind.into(),
+            key: key.into(),
+            name: name.into(),
+            legacy: None,
+            identity: identity.into(),
+            fp: "f".into(),
+            structure: "s2:s".into(),
+            counts: Some([1, 1, 1]),
+            folder: None,
+            folder_error: None,
+        };
+        let wanted = vec![
+            w(
+                "parameters",
+                "parameters",
+                "rig parameters",
+                "rig.fusion (assembly) 1",
+            ),
+            w("assembly", "assembly", "rig", "rig.fusion (assembly) 1"),
+        ];
+        let mut found: Vec<Found> = wanted
+            .iter()
+            .enumerate()
+            .map(|(i, w)| Found {
+                id: format!("urn:{i}"),
+                name: w.name.clone(),
+                key: Some(w.key.clone()),
+                fp: Some(w.fp.clone()),
+                structure: Some(w.structure.clone()),
+                export: (w.kind != "parameters").then(|| w.identity.clone()),
+                parameters: (w.kind == "parameters").then(|| w.identity.clone()),
+                ..Found::default()
+            })
+            .collect();
+        // another design's parameters document in the same folder: never this export's
+        found.push(Found {
+            id: "urn:zeug".into(),
+            name: "zeug parameters".into(),
+            key: Some("parameters".into()),
+            parameters: Some("zeug.fusion (assembly) 9".into()),
+            ..Found::default()
+        });
+        let p = plan_scoped(&wanted, &found, false, None);
+        let o = super::Own::of(&wanted, &found, &p, None);
+        assert_eq!(o.ids, ["urn:0", "urn:1"]);
+        assert_eq!(o.root, Some(("rig".to_string(), "fusion".to_string())));
+        assert_eq!(o.scope, None);
+    }
+
+    // Value: protects=every script fusion-push runs that changes a saved document marks it as
+    // datum's work (`sync::WORK_FN`) once its references are up to date and before it changes
+    // anything, and the wipe's `rebuild` stamp carries the version — so a run that stops (E0930,
+    // a lost engine) leaves a copy the next run in the same session closes unsaved
+    // (`LEFTOVER_FN`) instead of refusing it and asking to save a half-wiped part; fails_when=a
+    // script changes a document unmarked; why_new=fix-check review; seam=wipe_part_js /
+    // WIPE_PARAMETERS_JS / wipe_assembly_js / resume_marks_js / assembly_refs_js / stamp_js;
+    // no_claim=Fusion
+    #[test]
+    fn every_script_that_changes_a_saved_document_marks_it_as_datums_work() {
+        use datum_param::targets::fusion::sync::WORK_FN;
+        let order = |what: &str, s: &str, seq: &[&str]| {
+            assert!(s.starts_with(WORK_FN) || s.contains(WORK_FN), "{what}: {s}");
+            let run = &s[s.find("function run()").expect("run")..];
+            let at: Vec<usize> = seq
+                .iter()
+                .map(|n| {
+                    run.find(n)
+                        .unwrap_or_else(|| panic!("{what}: no `{n}`: {run}"))
+                })
+                .collect();
+            assert!(
+                at.windows(2).all(|p| p[0] < p[1]),
+                "{what}: {seq:?} out of order: {run}"
+            );
+        };
+        order(
+            "wipe",
+            &super::wipe_part_js("urn:x"),
+            &[
+                "updateAllReferences()",
+                "datumWork(app.activeDocument)",
+                "deleteMe()",
+            ],
+        );
+        assert!(super::WIPE_PARAMETERS_JS.contains(
+            "d.attributes.add('datum', 'rebuild', df ? String(df.latestVersionNumber) : '0')"
+        ));
+        order(
+            "wipe the assembly",
+            &super::wipe_assembly_js("urn:a"),
+            &[
+                "doc.activate()",
+                "datumWork(doc)",
+                "deleteMe()",
+                "'rebuild', doc.dataFile ? String(doc.dataFile.latestVersionNumber)",
+            ],
+        );
+        order(
+            "resume",
+            &super::resume_marks_js("urn:x"),
+            &["updateAllReferences()", "datumWork(app.activeDocument)"],
+        );
+        order(
+            "assembly update",
+            &super::assembly_refs_js("urn:a", "x (assembly) 1"),
+            &[
+                "getLatestVersion()",
+                "datumWork(app.activeDocument)",
+                "'datum', 'export'",
+                "computeAll()",
+            ],
+        );
+        let w = crate::fusion_sync::Wanted {
+            kind: "part".into(),
+            key: "name:a".into(),
+            name: "A".into(),
+            legacy: None,
+            identity: "m.A.fusion (component #0 A) 1".into(),
+            fp: "f".into(),
+            structure: "s2:s".into(),
+            counts: None,
+            folder: None,
+            folder_error: None,
+        };
+        order(
+            "stamp",
+            &super::stamp_js(&w, None, &[]),
+            &["datumWork(doc)", "set('key'", "datumSig(d)"],
+        );
     }
 
     #[test]
@@ -4243,6 +4648,7 @@ mod tests {
             lib: Vec::new(),
             lib_open: false,
             params_open: None,
+            own: super::Own::default(),
             hub: None,
         }
     }

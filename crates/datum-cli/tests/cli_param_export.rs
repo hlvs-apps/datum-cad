@@ -1327,3 +1327,96 @@ fn a_plate_on_moving_posts_follows_on_its_face_and_the_moved_holes_part_is_updat
         ]
     );
 }
+
+/// Every `// DATUM-DOC` manifest of the export in `dir`: (key, fp, structure), sorted by key.
+fn manifests(dir: &Path) -> Vec<(String, String, String)> {
+    let field = |l: &str, k: &str| -> String {
+        let at = format!("\"{k}\":\"");
+        l.split_once(at.as_str())
+            .and_then(|(_, r)| r.split_once('"'))
+            .map(|(v, _)| v.to_string())
+            .unwrap_or_default()
+    };
+    let mut out: Vec<(String, String, String)> = files(dir)
+        .iter()
+        .flat_map(|f| {
+            read(&dir.join(f))
+                .lines()
+                .filter(|l| l.starts_with("// DATUM-DOC "))
+                .map(|l| (field(l, "key"), field(l, "fp"), field(l, "structure")))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+// Value: protects=a parameter that moves joint origins on a RIM (the yoke's holes at ±s) and
+// on a FACE (the plate's frames at ±s) keeps every part's and the assembly's STRUCTURE — the
+// manifests `datum fusion-push` plans from (FUSION.md §14.1) —, so a parameter change UPDATES
+// the documents in place (every face and joint origin an outside joint holds kept) instead of
+// rebuilding nearly every part of a real assembly; the structure carries its recipe tag;
+// fails_when=a joint origin's anchor (rim point, normal, radius) is structure again;
+// why_new=fix-check review of ae8157f; seam=the binary (the documents manifests);
+// no_claim=Fusion (the update's joint-origin check, measured with `datum fusion-push`)
+#[test]
+fn joint_origins_a_parameter_moves_keep_every_structure() {
+    let dir = tmp("moving_anchors");
+    let export_at = |s: &str| {
+        let d = dir.join(s);
+        std::fs::create_dir_all(&d).unwrap();
+        let src = write(
+            &d,
+            "rig.datum",
+            &POST_PLATE.replace("s: Length = 30mm", &format!("s: Length = {s}")),
+        );
+        let out = d.join("out");
+        // minified, as `fusion-push` gets it (each part one script at both values: where a
+        // build is split between scripts is structure — not what this test is about)
+        let o = out.to_str().unwrap();
+        let args = [
+            "export",
+            &src,
+            "--target",
+            "fusion",
+            "-o",
+            o,
+            "--documents",
+            "--param",
+            "s",
+        ];
+        let (code, stdout, stderr) = run(&args, &[]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        assert!(!out.join("rig.joch.fusion.stage-01.ts").exists());
+        (manifests(&out), read(&out.join("rig.joch.fusion.ts")))
+    };
+    let ((a, joch_a), (b, joch_b)) = (export_at("30mm"), export_at("33mm"));
+    // the yoke's joint origins sit on its hole rims (kind 1), moved with s
+    assert!(joch_a.contains("[`datum:sockel_0`,1,-30,"), "{joch_a}");
+    assert!(joch_b.contains("[`datum:sockel_0`,1,-33,"), "{joch_b}");
+    let keys: Vec<&str> = a.iter().map(|(k, _, _)| k.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "assembly",
+            "member:joch",
+            "member:p1",
+            "member:platte",
+            "parameters"
+        ]
+    );
+    for ((k, fa, sa), (kb, fb, sb)) in a.iter().zip(&b) {
+        assert_eq!(k, kb);
+        assert!(sa.starts_with("s2:"), "{k}: {sa}");
+        if k == "parameters" {
+            continue; // never planned by its structure
+        }
+        assert_eq!(
+            sa, sb,
+            "{k}: the same structure at s = 30 / 33 mm (an update)"
+        );
+        if k == "member:joch" || k == "member:platte" {
+            assert_ne!(fa, fb, "{k} reads s: its fingerprint changes");
+        }
+    }
+}

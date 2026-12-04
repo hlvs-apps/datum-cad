@@ -245,8 +245,9 @@ function named(bs: BRepBody[], name: string): BRepBody[] {
   return bs;
 }
 // Edge key: the edge whose tangent at its midpoint is parallel to `dir` and whose midpoint
-// is nearest `p` (mm) — FUSION.md §5.
-function edgeByKey(bodies: BRepBody[], p: number[], dir: number[]): BRepEdge {
+// is nearest `p` (mm) — FUSION.md §5. `_ex`: the expressions `p` follows (only the structure
+// reads them, §14.1).
+function edgeByKey(bodies: BRepBody[], p: number[], dir: number[], _ex?: string[]): BRepEdge {
   let best: BRepEdge | null = null, bestD = 1e30;
   const q = P(p[0], p[1], p[2]), n = Math.hypot(dir[0], dir[1], dir[2]);
   for (const body of bodies) for (let i = 0; i < body.edges.count; i++) {
@@ -388,7 +389,7 @@ function run() {
   const f0_1 = extrude(root, s0_0, profileOf(s0_0, 1), '{t}', true, 0, null);
   b0_0 = named(bodiesOf(f0_1), 'probe_plate');
   // round corners: fillet
-  const f0_2 = fillet(root, [edgeByKey(b0_0, [0, 0, 4], [0, 0, 1]), edgeByKey(b0_0, [60, 0, 4], [0, 0, 1]), edgeByKey(b0_0, [60, 40, 4], [0, 0, 1]), edgeByKey(b0_0, [0, 40, 4], [0, 0, 1])], '{r}', false);
+  const f0_2 = fillet(root, [edgeByKey(b0_0, [0, 0, 4], [0, 0, 1], ['', '', '{t} / 2']), edgeByKey(b0_0, [60, 0, 4], [0, 0, 1], ['{w}', '', '{t} / 2']), edgeByKey(b0_0, [60, 40, 4], [0, 0, 1], ['{w}', '{d}', '{t} / 2']), edgeByKey(b0_0, [0, 40, 4], [0, 0, 1], ['', '{d}', '{t} / 2'])], '{r}', false);
   // through hole: hole
   const pl0_0 = offsetPlane(root, 0, '{t}', [0, 0, 1], 'plane pl0_0');
   const s0_3 = frame(root, pl0_0, 'through hole point', [0, 0, 8], [1, 0, 0], [0, 1, 0]);
