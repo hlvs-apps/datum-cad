@@ -176,10 +176,26 @@ impl Found {
     /// Edited in Fusion since datum saved it: its signature now is not the one datum stored
     /// (both by the same recipe, `<version>:<hash>`; one by another recipe is not compared).
     pub fn hand_edited(&self) -> bool {
-        let recipe = |s: &str| s.split_once(':').map(|(v, _)| v.to_string());
         matches!((&self.sig, &self.sig_now), (Some(a), Some(b))
             if recipe(a).is_some() && recipe(a) == recipe(b) && a != b)
     }
+
+    /// Whether the STRUCTURE it was saved with is `wanted`'s: `Some(true)` / `Some(false)` when
+    /// both are by the same recipe (`s2:<hash>`, `sync::STRUCTURE_RECIPE`), `None` when they
+    /// cannot be compared — stamped by another recipe (an older datum's, untagged) or not at
+    /// all: such a document is planned like a value change (an UPDATE, checked against datum's
+    /// build — one that does not follow is rebuilt) and then stamped with this recipe. Without
+    /// this, every document an older datum saved would be rebuilt once by the first push of a
+    /// datum with a new recipe — the assembly wiped and inserted again.
+    pub fn same_structure(&self, wanted: &str) -> Option<bool> {
+        let s = self.structure.as_deref()?;
+        (recipe(s).is_some() && recipe(s) == recipe(wanted)).then(|| s == wanted)
+    }
+}
+
+/// The recipe tag of a stamp `<recipe>:<hash>` (`None`: untagged — an older recipe).
+fn recipe(s: &str) -> Option<&str> {
+    s.split_once(':').map(|(v, _)| v)
 }
 
 /// What happens to one document.
@@ -305,6 +321,10 @@ pub fn parts_hash(wanted: &[Wanted]) -> String {
     }
     format!("{h:016x}")
 }
+
+/// Why a document whose structure an older datum stamped is updated ([`Found::same_structure`]).
+const OLDER_STRUCTURE: &str = "its structure was stamped by an older datum (another recipe): \
+                               updated and checked, rebuilt if it does not follow";
 
 /// Plan the push of `wanted` (their final names set) into a folder holding `found`. `force`:
 /// a document edited by hand is rebuilt instead of refused.
@@ -536,28 +556,32 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                 && !f.outdated
             {
                 (Action::Unchanged, "same scripts, same parts".to_string())
-            } else if f.structure.as_deref() == Some(w.structure.as_str()) {
-                (
-                    Action::Update,
-                    "same structure: references updated, poses checked".to_string(),
-                )
             } else {
-                (
-                    Action::Rebuild,
-                    "its occurrences or joints changed".to_string(),
-                )
+                match f.same_structure(&w.structure) {
+                    Some(true) => (
+                        Action::Update,
+                        "same structure: references updated, poses checked".to_string(),
+                    ),
+                    None => (Action::Update, OLDER_STRUCTURE.to_string()),
+                    Some(false) => (
+                        Action::Rebuild,
+                        "its occurrences or joints changed".to_string(),
+                    ),
+                }
             }
         } else if f.fp.as_deref() == Some(w.fp.as_str()) {
             (Action::Unchanged, "same scripts".to_string())
         } else if w.kind == "parameters" {
             (Action::Update, "parameter values changed".to_string())
-        } else if f.structure.as_deref() == Some(w.structure.as_str()) {
-            (
-                Action::Update,
-                "only values changed (parameters it reads)".to_string(),
-            )
         } else {
-            (Action::Rebuild, "its geometry changed".to_string())
+            match f.same_structure(&w.structure) {
+                Some(true) => (
+                    Action::Update,
+                    "only values changed (parameters it reads)".to_string(),
+                ),
+                None => (Action::Update, OLDER_STRUCTURE.to_string()),
+                Some(false) => (Action::Rebuild, "its geometry changed".to_string()),
+            }
         };
         out.steps.push(Step {
             wanted: wi,
@@ -866,6 +890,12 @@ pub fn plan_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datum_param::targets::fusion::sync::STRUCTURE_RECIPE;
+
+    /// A structure by this datum's recipe.
+    fn tagged(st: &str) -> String {
+        format!("{STRUCTURE_RECIPE}{st}")
+    }
 
     fn part(key: &str, name: &str, fp: &str, st: &str) -> Wanted {
         Wanted {
@@ -875,7 +905,7 @@ mod tests {
             legacy: Some(name.to_lowercase()),
             identity: format!("rig.{name}.fusion (component #0 {name}) 0123"),
             fp: fp.into(),
-            structure: st.into(),
+            structure: tagged(st),
             counts: None,
             folder: None,
             folder_error: None,
@@ -889,7 +919,7 @@ mod tests {
             legacy: None,
             identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
-            structure: "s".into(),
+            structure: tagged("s"),
             counts: None,
             folder: None,
             folder_error: None,
@@ -903,7 +933,7 @@ mod tests {
             legacy: None,
             identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
-            structure: st.into(),
+            structure: tagged(st),
             counts: Some([1, 1, 1]),
             folder: None,
             folder_error: None,
@@ -971,7 +1001,7 @@ mod tests {
         let w0 = base();
         let mut w = w0.clone();
         w[1].fp = "fa2".into();
-        w[1].structure = "sa2".into();
+        w[1].structure = tagged("sa2");
         let p = plan(&w, &saved(&w0), false);
         assert_eq!(actions(&p), ["unchanged", "rebuild", "unchanged", "update"]);
         assert_eq!(
@@ -1001,8 +1031,52 @@ mod tests {
         // Its structure changed: rebuilt.
         let mut w2 = w0.clone();
         w2[1].fp = "fa2".into();
-        w2[1].structure = "sa2".into();
+        w2[1].structure = tagged("sa2");
         assert_eq!(actions(&plan(&w2, &saved(&w0), false))[1], "rebuild");
+    }
+
+    // Value: protects=a folder an older datum saved (its `structure` stamped by another recipe:
+    // untagged) is UPDATED where its fingerprint changed — checked, rebuilt only when it does
+    // not follow — by the first push of this datum, never rebuilt (its faces new, the assembly
+    // wiped and inserted again) only because the recipe changed; a differing structure by this
+    // recipe is still a rebuild; fails_when=an untagged stored structure is compared as
+    // "another structure" again; why_new=the structure recipe changed without a version tag;
+    // seam=fusion_sync::plan / Found::same_structure; no_claim=Fusion (the update's checks)
+    #[test]
+    fn a_structure_stamped_by_an_older_recipe_is_an_update_not_a_rebuild() {
+        let w0 = base();
+        // the folder as an older datum saved it: 16 hex digits, no recipe tag
+        let mut old = saved(&w0);
+        for (i, f) in old.iter_mut().enumerate() {
+            f.structure = Some(format!("{i:016x}"));
+        }
+        let mut w = w0.clone();
+        w[1].fp = "fa2".into();
+        w[1].structure = tagged("sa2");
+        w[3].fp = "fx2".into();
+        w[3].structure = tagged("sx2");
+        let p = plan(&w, &old, false);
+        assert_eq!(actions(&p), ["unchanged", "update", "unchanged", "update"]);
+        assert!(p.steps[1].why.contains("older datum"), "{}", p.steps[1].why);
+        assert!(p.steps[3].why.contains("older datum"), "{}", p.steps[3].why);
+        // unchanged scripts stay unchanged, whatever recipe stamped the structure
+        assert_eq!(actions(&plan(&w0, &old, false)), ["unchanged"; 4]);
+        // stamped by THIS recipe, the other structures are rebuilt
+        assert_eq!(
+            actions(&plan(&w, &saved(&w0), false)),
+            ["unchanged", "rebuild", "unchanged", "rebuild"]
+        );
+        // a structure of another tagged recipe, or none at all, is not compared either
+        let mut f = saved(&w0);
+        f[1].structure = Some("s3:0123456789abcdef".into());
+        f[3].structure = None;
+        assert_eq!(
+            actions(&plan(&w, &f, false)),
+            ["unchanged", "update", "unchanged", "update"]
+        );
+        assert_eq!(old[1].same_structure(&w[1].structure), None);
+        assert_eq!(saved(&w)[1].same_structure(&w[1].structure), Some(true));
+        assert_eq!(saved(&w0)[1].same_structure(&w[1].structure), Some(false));
     }
 
     #[test]

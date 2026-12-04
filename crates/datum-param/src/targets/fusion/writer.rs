@@ -355,6 +355,28 @@ impl<'m> Writer<'m> {
         [self.val(v[0]), self.val(v[1]), self.val(v[2])]
     }
 
+    /// A geometric key's point as the expressions its numbers follow (`['{w} / 2', '', '{h}']`,
+    /// `''` a structural zero): written beside the numbers for the STRUCTURE only
+    /// (`sync::structure_masking` masks the numbers a parameter moves and keeps these — the
+    /// helper ignores them). An expression that does not print is its number at the export
+    /// values: structure, so a change of it is a rebuild (never an export failure).
+    fn key_exprs(&self, v: V3) -> String {
+        let parts: Vec<String> = v
+            .iter()
+            .map(|&id| {
+                let t = if self.is_const(id) && self.val(id) == 0.0 {
+                    String::new()
+                } else {
+                    self.printer
+                        .print(id, self.model.params.len())
+                        .unwrap_or_else(|_| number(self.val(id)))
+                };
+                js(&t)
+            })
+            .collect();
+        format!("[{}]", parts.join(", "))
+    }
+
     // ---- parameters ------------------------------------------------------------
 
     fn params(&mut self, fusion: &BTreeMap<String, String>, derived: bool) {
@@ -806,10 +828,11 @@ impl<'m> Writer<'m> {
                     .iter()
                     .map(|k| {
                         format!(
-                            "edgeByKey(b{ci}_{}, {}, {})",
+                            "edgeByKey(b{ci}_{}, {}, {}, {})",
                             body.0,
                             nums(&self.v3(k.point)),
-                            nums(&self.v3(k.direction))
+                            nums(&self.v3(k.direction)),
+                            self.key_exprs(k.point)
                         )
                     })
                     .collect();
@@ -981,10 +1004,11 @@ impl<'m> Writer<'m> {
                     .iter()
                     .map(|k| {
                         format!(
-                            "faceByKey({cv}, b{ci}_{}, {}, {})",
+                            "faceByKey({cv}, b{ci}_{}, {}, {}, {})",
                             body.0,
                             nums(&self.v3(k.point)),
-                            nums(&self.v3(k.normal))
+                            nums(&self.v3(k.normal)),
+                            self.key_exprs(k.point)
                         )
                     })
                     .collect();

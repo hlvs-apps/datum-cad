@@ -309,6 +309,12 @@ direction / normal. In the script:
   pocket followed the pocket when its position and size changed; volumes matched the
   analytic values to 1e-11 relative. Not tested: a change that splits/merges the keyed
   edge (topology change) — expect a timeline error there, not a silent re-pick.
+- Each key carries, as its last argument, the EXPRESSIONS its point follows
+  (`edgeByKey(b0_0, [60, 0, 4], [0, 0, 1], ['{w}', '', '{h} / 2'])`, `''` a structural zero,
+  a number where an expression does not print). The helper ignores them; the STRUCTURE of an
+  incremental push reads them (§14.1): a parameter that moves the keyed edge or face changes the
+  numbers only — an update in place —, another edge or face picked (another expression, the
+  other side of a symmetric box) is a rebuild.
 
 ## 6. Feature recipes (all expression-driven, all measured)
 
@@ -1000,7 +1006,7 @@ values as design attributes (group `datum`) on every document it saves:
 | --- | --- |
 | `key` | the datum IDENTITY: a named part's naming site `name:<file>:<fn>:<binding>` (LANGUAGE.md §7.5 — a rename via `datum names rename` keeps it), else its first occurrence's member path `member:<path>`; `parameters`; `assembly` |
 | `fp` | the FINGERPRINT: FNV-1a 64 of the document's scripts in run order, comment lines and the export identities left out (they hash the whole model), the values every parameter is declared with masked (its user-parameter COMMENT, §3.4, is kept: a changed description changes `fp`) — plus `name=value` of the parameters the part actually reads (a feature's or a joint origin's expression) |
-| `structure` | what the scripts BUILD, read as a syntax tree (`sync::structure_masking`): every top-level statement but datum's helpers (a declaration of a name the prelude or the frozen-body runtime declares: a datum upgrade that changes a helper is an update, checked) — the build, each frozen body and its data key, every data table (the assembly's insert / joint / check rows, the member table); the part's own name, the joint origins' names and keys and the group marks (`TLM(…)`, §14.3) left out. A number is masked only where an explicit ALLOW-LIST says an update of the parameters changes it or only a check reads it: a declared value, expected value and comment (`paramRef`, `param`), a sketch's default coordinates and sizes beside their expressions (`rect`, `circle`, `ellipse`, `poly`, `chain`, `halfDisc`, `hole`, `pathCircle`), a sketch frame and an angled plane's normal, datum's measured build (`checkPart`), a joint origin's frame at the export values (origin, z, x — every update checks it), an occurrence's pose in the insert / check / motion rows and a part's box (every update checks them). Every other number is structure — a constant box placed by `prismAt`, a fixed polygon (`polyAt`), a merged move (`moveM`), a frozen body's pose, a helix, a spline, an edge or face picked by its key, a joint origin's anchor, a joint's rows, document, kind, axis, twist and limits, a helper added later: a constant moved in datum, a joint changed, a part renamed or replaced in the assembly → `rebuild`. The rows of a table cut between scripts count as one run (where the cut falls is no structure). Equal while only VALUES or DESCRIPTIONS moved |
+| `structure` | what the scripts BUILD, read as a syntax tree (`sync::structure_masking`): every top-level statement but datum's helpers (a declaration of a name the prelude or the frozen-body runtime declares: a datum upgrade that changes a helper is an update, checked) — the build, each frozen body and its data key, every data table (the assembly's insert / joint / check rows, the member table); the part's own name, the joint origins' names and keys and the group marks (`TLM(…)`, §14.3) left out. A number is masked only where an explicit ALLOW-LIST says an update of the parameters changes it or only a check reads it: a declared value, expected value and comment (`paramRef`, `param`), a sketch's default coordinates and sizes beside their expressions (`rect`, `circle`, `ellipse`, `poly`, `chain`, `halfDisc`, `hole`, `pathCircle`), a sketch frame and an angled plane's normal, an edge's or face's KEY point beside the expressions it follows (`edgeByKey`, `faceByKey`, §5 — picked once on the default geometry, then Fusion's topology naming carries the entity through a parameter change), a joint origin's ANCHOR (its rim or face point, normal and radius — the entity it sits on, picked like a key) and its frame at the export values (origin, z, x — every update checks each joint origin is at datum's frame to 1e-4 mm), datum's measured build (`checkPart`), an occurrence's pose in the insert / check / motion rows and a part's box (every update checks them). Every other number is structure — a constant box placed by `prismAt`, a fixed polygon (`polyAt`), a merged move (`moveM`), a frozen body's pose, a helix, a spline, a key's expressions, direction and normal (another edge or face picked, also the mirror one of a symmetric box), a key without its expressions (an older script), a joint origin's anchor KIND (rim, face, component origin) and offset expressions, a joint's rows, document, kind, axis, twist and limits, a helper added later: a constant moved in datum, a joint changed, a part renamed or replaced in the assembly → `rebuild`. A keyed edge or face, or a joint origin's entity, that a change makes ANOTHER entity while the structure stays the same is caught on the update: `checkPart` (solids, volume, area, box to 1e-4 mm) and the joint-origin check fail, and the part is rebuilt. The rows of a table cut between scripts count as one run (where the cut falls is no structure; where a part's BUILD is cut between stage scripts is — a parameter that grows a part's script past the size of one call is a rebuild). Equal while only VALUES or DESCRIPTIONS moved. Stamped with its RECIPE: `s2:<hash>` (`sync::STRUCTURE_RECIPE`); a stored structure by another recipe — an older datum's, untagged — is not compared: such a document whose `fp` differs is planned as an `update` (checked; one that does not follow is rebuilt) and stamped `s2:` — never rebuilt only because datum's recipe changed. (The one push that meets an older stamp cannot see a joint changed or a constant moved that the checks do not see — and stamps it as done: make the first push with a new datum from the source as it was last pushed, then the change.) |
 | `sig` | the document's SIGNATURE when datum saved it, `2:<hash>`: its timeline items (name, kind, suppressed; a derive and an occurrence by kind only — their names carry the referenced document's name and version, which a rename or a new version of a part changes), its user and model parameters' expressions, its counts — the hand-edit check; a signature by another recipe (`2:` is the version) is not compared |
 | `parts` | the assembly: the hash of every part's and the parameters document's `fp` it was saved with |
 
@@ -1026,7 +1032,27 @@ attributes, its signature now, whether a reference is out of date), then plans
 the folder that is open in the session with UNSAVED changes is refused before anything is read
 (`E0929`: `document <name> has unsaved changes in Fusion — save or close it first`, also in a
 dry run) — datum never closes it, which would discard the changes, nor plans from an unsaved
-copy.
+copy. Only datum's OWN unfinished copy is closed unsaved instead (also in a dry run: the plan
+reads the saved version; and only when nothing is refused): every datum script that changes a
+saved document — an update, an edit in place, the wipe of a rebuild, a resumed rebuild, the
+assembly's update, the parameters document's update, a parameter-check step, the stamp before a
+save — first stamps it `datum` / `work` = the version it opened (`sync::WORK_FN`; the wipe's
+`datum` / `rebuild` likewise), once its references are up to date. A run in a reused session
+(`--session`, `--keep-session`) that stopped while changing a document (`E0930`, a lost engine,
+a failed check) leaves such a copy; the next run recognises it by that stamp naming its file's
+LATEST version (`sync::LEFTOVER_FN`) and closes it (`note: closed datum's own unfinished copy of
+… unsaved`) — running the same command again goes on. A stamp saved into a version names an
+older version than the one it is in, so a later edit of that document — a user's — is never
+taken for datum's.
+
+The parameters document is CLOSED before the updates and after the rebuilds (a part reads a
+derived value only from the saved version of a closed source, §13.6): only THIS export's — by
+the ids the plan matched, else its stamp `<stem>.<tag> (…)`, in a tree its scope — and only
+without unsaved changes, or when datum opened it itself in this run, or datum's own unfinished
+copy. Another export's parameters document open in the session is never touched; one of this
+export's with someone's unsaved changes stops the push (`E0929`: `this export's document … is
+open in the session with unsaved changes — save or close it in Fusion, then run the same
+command again`; what the run saved stays).
 
 Only THIS export's documents are candidates (`fusion_sync::owner`): the identities `assembly`,
 `parameters` and `member:<path>` are the same in every export, so a document is this export's
@@ -1046,11 +1072,11 @@ keeps):
 | the folder holds … | action | Fusion |
 | --- | --- | --- |
 | the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
-| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` |
+| a part, `structure` equal — or stamped by an older datum (another recipe, §14.1: not compared) —, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved, named at the end) |
 | a part, `structure` differs (its geometry changed) | `rebuild` | the SAME document, a NEW VERSION, in the first of these that follows (§14.3): EDITED in place (the same timeline structure: the new values set), else RESUMED (the timeline kept up to the first group of the build that changed), else rebuilt whole |
 | the parameters document, `fp` differs | `update` | every free parameter — found by its `datum` / `name` attribute, else an older export's `datum: <name>` comment — set to its value and its COMMENT (§3.4) and stamped with the attribute (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |
 | the assembly, `fp` and `parts` equal, no reference out of date | `unchanged` | untouched |
-| the assembly, `structure` equal | `update` | references to the latest versions one by one, recomputed, its CHECK and MOTION scripts run on it (every occurrence at datum's pose), saved; a check that fails → `rebuild` |
+| the assembly, `structure` equal — or stamped by an older datum (§14.1) | `update` | references to the latest versions one by one, recomputed, its CHECK and MOTION scripts run on it (every occurrence at datum's pose), saved; a check that fails → `rebuild` (a rebuild whose check fails: `E0926`) |
 | the assembly, `structure` differs (parts added / removed, other joints) | `rebuild` | every joint and occurrence deleted, the INSERT / JOINTS / CHECK / MOTION scripts run in it, saved: a new version |
 | no document of that identity | `new` | a new document (its name must be free, else `E0928` / `E0929`) |
 | a document of this export the export no longer has | — | NEVER deleted: a `note:` names it |
@@ -1059,7 +1085,7 @@ keeps):
 | a document of an older export (no `key`) | `update` | adopted: matched by its stamp (`datum` / `export` = `<stem>.<comp>.fusion (component #<i> <comp>) …` with this export's `<stem>`, the component name the export gave before part names — `legacy` in the manifest), checked, stamped, renamed; does not follow → `rebuild` |
 | a document of ANOTHER export (another scope, or an export stamp naming another export) | — | untouched, not reported; its name taken (`E0929`) — also with `--force` |
 | a datum document without an export stamp | refused | `E0929` when it carries a wanted identity or name — `--force`: adopted as this export's |
-| a document open in the session with unsaved changes | refused | `E0929` before anything is read — never closed (that would discard the changes) |
+| a document open in the session with unsaved changes | refused | `E0929` before anything is read — never closed (that would discard the changes); datum's own unfinished copy (stamped `datum` / `work` or `rebuild` at its file's latest version) is closed unsaved instead |
 
 Order: the parameters document; the updates (the parameters document CLOSED — a part reads a
 derived value only from the saved version of a closed source, §13.6); the rebuilds and new parts
@@ -1124,7 +1150,9 @@ marks' hashes to the export's (the same structure: the same groups).
    parameters only after the call that deleted the derive, and a copy left behind takes the name
    `<p>_Ref` the new derive needs (the derive then makes `<p>_Ref1` and the part follows a
    constant: found by the update check, 2026-12-03); datum's data attributes removed, the
-   timeline marker to the START, the design stamped `datum` / `rebuild`;
+   timeline marker to the START, the design stamped `datum` / `rebuild` (= its file's version:
+   a run that stops before the build leaves datum's own copy, closed unsaved by the next run,
+   §14.2);
 3. the part's scripts run with their `app.documents.add(…)` replaced by `sync::IN_PLACE` (the
    stamp must be there, it is consumed): everything is built BEFORE the kept joint origins;
 4. `jointOrigins` (the prelude) re-points each kept joint origin found by its site key (an older

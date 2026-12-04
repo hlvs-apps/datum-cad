@@ -887,7 +887,8 @@ pub fn parameter_check_scripts(
          r.getLatestVersion(); }} catch (err) {{ /* tried again in the next pass */ }} }}\n\
          \x20   if (!left) return;\n\
          \x20 }}\n\
-         \x20 throw new Error('datum: reference not updated: ' + doc.name);\n}}\n"
+         \x20 throw new Error('datum: reference not updated: ' + doc.name);\n}}\n{work}",
+        work = super::sync::WORK_FN
     );
     let set = |text: &str, expect: f64, tag: &str| -> String {
         format!(
@@ -895,6 +896,7 @@ pub fn parameter_check_scripts(
              type Design = import('@adsk/fusion').adsk.fusion.Design;\n{open}{nf}\
              function run() {{\n\
              \x20 const doc = openDoc('{PARAMETERS_DOC_MARK}');\n\
+             \x20 datumWork(doc);\n\
              \x20 const d = doc.products.itemByProductType('DesignProductType') as Design;\n\
              \x20 let p: any = null;\n\
              \x20 for (let i = 0; i < d.userParameters.count; i++) {{ const u = \
@@ -946,6 +948,7 @@ pub fn parameter_check_scripts(
              \x20 openDoc({n}).updateAllReferences();\n\
              \x20 // the update may reload the document: take it (and its design) again\n\
              \x20 const doc = adsk.core.Application.get().activeDocument;\n\
+             \x20 datumWork(doc);\n\
              \x20 const d = doc.products.itemByProductType('DesignProductType') as Design;\n\
              \x20 DESIGN = d;\n\
              \x20 let ref: any = null;\n\
@@ -998,6 +1001,7 @@ pub fn parameter_check_scripts(
              \x20 updateRefs(openDoc('{ASSEMBLY_DOC_MARK}'));\n\
              \x20 // the update reloads the referenced parts: take the document (and its design) again\n\
              \x20 const doc = adsk.core.Application.get().activeDocument;\n\
+             \x20 datumWork(doc);\n\
              \x20 const d = doc.products.itemByProductType('DesignProductType') as Design;\n\
              \x20 d.computeAll();\n\
              \x20 const root = d.rootComponent, occ: any[] = [];\n\
@@ -1531,6 +1535,38 @@ pub(crate) mod tests {
             );
             assert!(!s.contains("checkPart('base'"), "{s}");
             assert!(s.contains("doc.save("), "{s}");
+        }
+    }
+
+    // Value: protects=every parameter-check step marks the saved document it changes as datum's
+    // work (`datum` / `work` = the version it opened, `sync::WORK_FN`) right after opening it and
+    // bringing its references up to date — a step that fails leaves datum's own copy, which the
+    // next run closes unsaved instead of refusing it (E0929); fails_when=a step changes a
+    // document unmarked, or marks it before its references are updated (that may reload it);
+    // why_new=fix-check review (a failed check step blocked the rerun); seam=documents::
+    // parameter_check_scripts; no_claim=Fusion
+    #[test]
+    fn every_parameter_check_step_marks_what_it_changes_as_datums_work() {
+        let m = pegs();
+        let parts = part_documents(&m);
+        let steps = parameter_check_scripts(&m, &m, &parts, "w", Quantity::mm(30.0)).unwrap();
+        assert!(steps.len() >= 6);
+        for (label, s) in &steps {
+            assert!(s.contains(super::super::sync::WORK_FN), "{label}: {s}");
+            let run = &s[s.find("function run()").expect("run")..];
+            let mark = run
+                .find("datumWork(doc);")
+                .unwrap_or_else(|| panic!("{label}: unmarked\n{run}"));
+            for before in ["openDoc(", "updateAllReferences()", "updateRefs("] {
+                if let Some(i) = run.find(before) {
+                    assert!(i < mark, "{label}: `{before}` after the mark\n{run}");
+                }
+            }
+            for after in ["p.expression = ", "computeAll()", "doc.save("] {
+                if let Some(i) = run.find(after) {
+                    assert!(i > mark, "{label}: `{after}` before the mark\n{run}");
+                }
+            }
         }
     }
 

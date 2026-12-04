@@ -717,6 +717,54 @@ fn a_moved_constant_pocket_is_another_structure_and_a_parameter_value_is_not() {
     assert_eq!(plate("40mm"), plate("50mm"));
 }
 
+// Value: protects=a parameter that moves a KEYED face or edge — the shell's open top at (w/2,
+// d/2, h), the vertical edges a fillet rounds at x = w — keeps the part's STRUCTURE, so
+// `fusion-push` UPDATES its document in place (every face an outside joint holds kept; Fusion's
+// topology naming carries the picked entity, FUSION.md §5), while ANOTHER edge picked (the same
+// direction, the other side of a symmetric box: volume, area and box equal, so no update check
+// could see it) is still a rebuild; fails_when=the key point is structure again (every keyed
+// fillet / chamfer / shell rebuilt by a parameter change) or it is masked without the
+// expressions it follows; why_new=fix-check review of ae8157f; seam=lowering + Fusion writer +
+// sync::structure_masking; no_claim=Fusion itself
+#[test]
+fn a_keyed_face_or_edge_a_parameter_moves_is_no_structure_but_another_one_is() {
+    let shell = |w: &str| {
+        documents_part(
+            &format!("w: Length = {w}"),
+            "let t = box(w, 30mm, 20mm);\n    return shell(t, t.face_top, 2mm);",
+        )
+    };
+    let ((a, sa), (_, sb)) = (shell("40mm"), shell("50mm"));
+    assert_eq!(sa, sb, "the shell's open face moved with w: an update");
+    let main = a.last().expect("main script");
+    assert!(main.contains("faceByKey("), "{main}");
+    let round = |w: &str, edges: &str| {
+        documents_part(
+            &format!("w: Length = {w}, r: Length = 2mm"),
+            &format!("let b = box(w, 30mm, 10mm);\n    return fillet_edges({edges}, r);"),
+        )
+    };
+    let st = |w: &str, edges: &str| round(w, edges).1;
+    let all = "b.edge_vertical";
+    assert_eq!(
+        st("40mm", all),
+        st("50mm", all),
+        "the rounded edges moved with w"
+    );
+    let (xmin, xmax) = (
+        "edge_between(b.face_top, b.face_xmin)",
+        "edge_between(b.face_top, b.face_xmax)",
+    );
+    assert_eq!(st("40mm", xmax), st("50mm", xmax));
+    assert_ne!(
+        st("40mm", xmin),
+        st("40mm", xmax),
+        "another edge of the same direction: a rebuild"
+    );
+    let main = round("40mm", all).0.pop().expect("main script");
+    assert!(main.contains("edgeByKey("), "{main}");
+}
+
 /// The line of `s` (trimmed) that starts with `head`.
 fn line_of<'s>(s: &'s str, head: &str) -> &'s str {
     s.lines()
