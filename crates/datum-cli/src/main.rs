@@ -314,25 +314,6 @@ enum Command {
         fem: bool,
     },
 
-    /// Solve the assembly and report its instructions, loose/collision verdicts,
-    /// fastener ACCESSIBILITY, and collision-free INSERTION ORDER.
-    ///
-    /// Compiles the source (same checks as `check`), then derives every sub-part's
-    /// position from the connector graph (propagated from the ground part), runs the
-    /// no-loose-parts (DOF) check, the pairwise assembly-collision check, the
-    /// fastener/tool ACCESSIBILITY check (per bolted fastener: REACHABLE /
-    /// OBSTRUCTED-by-part), and the collision-free INSERTION-ORDER search (the
-    /// ordered part list, or the blocked parts), all in the solved positions, and
-    /// prints a deterministic, ordered assembly instruction sequence. Exits nonzero
-    /// if any part is LOOSE, any pair COLLIDES, any fastener is OBSTRUCTED, or no
-    /// insertion order exists. A form-fit `nest` is PROVEN retained (lift-out and
-    /// spin) with real geometry.
-    ///
-    /// With `-o out.step` it also writes ONE assembled STEP: every member at its
-    /// solved pose as a separate named, coloured solid (names from the
-    /// `assembly(a, b, …)` bindings) plus every bolted fastener's envelope, under a
-    /// top assembly product. The file is byte-deterministic. It is written even when
-    /// a check fails (it shows the solved assembly); the exit code reports the checks.
     /// Run a `datum export --target fusion` export in cloud Fusion and save it (optional).
     ///
     /// Sends the frozen-data scripts the main script's header lists, in order, then the
@@ -341,8 +322,9 @@ enum Command {
     /// part or assembly that Fusion built differently from datum's own geometry fails the
     /// scripts' datum check (`E0926`, docs/targets/FUSION.md §12).
     /// With `--project` the built document is saved into that project of the active hub
-    /// (created when missing). Login: `DATUM_FUSION_TOKEN` (a bearer token for the Fusion
-    /// MCP server); server: `DATUM_FUSION_MCP_URL` (default Autodesk's).
+    /// (created when missing — never by `--dry-run` or an `--into` lookup). Login:
+    /// `DATUM_FUSION_TOKEN` (a bearer token for the Fusion MCP server); server:
+    /// `DATUM_FUSION_MCP_URL` (default Autodesk's).
     FusionPush {
         /// The main script, `<design>.fusion.ts`.
         script: PathBuf,
@@ -376,11 +358,13 @@ enum Command {
         into: Option<String>,
         /// Update into an existing folder even where a datum document was edited in Fusion
         /// since datum saved it (E0929 otherwise): it is rebuilt — the edit stays in its version
-        /// history.
+        /// history. Also adopts a datum document that carries no export stamp naming this
+        /// export (never one of another export).
         #[arg(long)]
         force: bool,
-        /// Update into an existing folder: print what would change (the plan) and change
-        /// nothing.
+        /// A documents export: print what would change (the plan) and change nothing in
+        /// Fusion — no document, folder or project is made. Refused for a single-document
+        /// export and with `--checks-only` (both would save).
         #[arg(long = "dry-run")]
         dry_run: bool,
         /// A documents export: build and save ONLY this part (a `PART` name of the main
@@ -411,6 +395,25 @@ enum Command {
         hub: Option<String>,
     },
 
+    /// Solve the assembly and report its instructions, loose/collision verdicts,
+    /// fastener ACCESSIBILITY, and collision-free INSERTION ORDER.
+    ///
+    /// Compiles the source (same checks as `check`), then derives every sub-part's
+    /// position from the connector graph (propagated from the ground part), runs the
+    /// no-loose-parts (DOF) check, the pairwise assembly-collision check, the
+    /// fastener/tool ACCESSIBILITY check (per bolted fastener: REACHABLE /
+    /// OBSTRUCTED-by-part), and the collision-free INSERTION-ORDER search (the
+    /// ordered part list, or the blocked parts), all in the solved positions, and
+    /// prints a deterministic, ordered assembly instruction sequence. Exits nonzero
+    /// if any part is LOOSE, any pair COLLIDES, any fastener is OBSTRUCTED, or no
+    /// insertion order exists. A form-fit `nest` is PROVEN retained (lift-out and
+    /// spin) with real geometry.
+    ///
+    /// With `-o out.step` it also writes ONE assembled STEP: every member at its
+    /// solved pose as a separate named, coloured solid (names from the
+    /// `assembly(a, b, …)` bindings) plus every bolted fastener's envelope, under a
+    /// top assembly product. The file is byte-deterministic. It is written even when
+    /// a check fails (it shows the solved assembly); the exit code reports the checks.
     Assembly {
         /// The .datum source file to analyze.
         file: PathBuf,
@@ -5183,4 +5186,38 @@ fn run_lex(file: &Path) -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cli;
+    use clap::CommandFactory;
+
+    /// The `about` and the long help of subcommand `name`.
+    fn help(name: &str) -> (String, String) {
+        let cmd = Cli::command();
+        let sub = cmd
+            .find_subcommand(name)
+            .unwrap_or_else(|| panic!("no subcommand `{name}`"));
+        (
+            sub.get_about().map(|s| s.to_string()).unwrap_or_default(),
+            sub.get_long_about()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        )
+    }
+
+    #[test]
+    fn each_subcommand_keeps_its_own_help() {
+        let (about, long) = help("assembly");
+        assert!(about.starts_with("Solve the assembly"), "{about}");
+        assert!(!long.contains("Fusion"), "{long}");
+        let (about, long) = help("fusion-push");
+        assert!(
+            about.starts_with("Run a `datum export --target fusion` export"),
+            "{about}"
+        );
+        assert!(!long.contains("Solve the assembly"), "{long}");
+        Cli::command().debug_assert();
+    }
 }

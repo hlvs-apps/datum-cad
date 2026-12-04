@@ -527,6 +527,25 @@ fn csv(file: &Path, include_retired: bool, output: Option<&Path>) -> ExitCode {
             }
         }
         Some(out) => {
+            // Never over the files the part list is made from (a typo, a symlink, `..`).
+            let protected = [
+                (project.registry_path.as_path(), "the name registry"),
+                (project.path.as_path(), "the project file"),
+                (file, "the design"),
+            ];
+            if let Some(target) = resolved(out) {
+                if let Some((p, what)) = protected
+                    .iter()
+                    .find(|(p, _)| resolved(p).is_some_and(|r| r == target))
+                {
+                    return refuse(format!(
+                        "`{}` is {what} (`{}`) — the part list is never written over it: pass \
+                         another file to -o",
+                        out.display(),
+                        p.display()
+                    ));
+                }
+            }
             let dir = out
                 .parent()
                 .filter(|d| !d.as_os_str().is_empty())
@@ -551,6 +570,20 @@ fn csv(file: &Path, include_retired: bool, output: Option<&Path>) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// The file `path` names, resolved: canonical when it exists, else its canonical directory
+/// joined with its file name (`None` when neither resolves — then it names no existing file).
+fn resolved(path: &Path) -> Option<std::path::PathBuf> {
+    if let Ok(p) = path.canonicalize() {
+        return Some(p);
+    }
+    let name = path.file_name()?;
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Some(dir.canonicalize().ok()?.join(name))
 }
 
 fn backfill(

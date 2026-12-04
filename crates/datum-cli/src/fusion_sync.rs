@@ -221,6 +221,62 @@ pub struct Step {
     pub why: String,
 }
 
+/// Whose a document of the folder (or tree) is — decided before anything is matched: only
+/// THIS export's documents are ever matched, updated, rebuilt, renamed or reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// This export's: the same tree scope (`datum` / `scope`), or its export stamp (`datum` /
+    /// `export`, the parameters document's `datum` / `parameters`) names this export.
+    Ours,
+    /// Another datum export's: another tree scope, or a stamp naming another export. Never
+    /// matched, never reported; its name is taken (`E0929`).
+    Theirs,
+    /// A datum document whose stamps say nothing of its export (a `key` but no readable export
+    /// stamp): adopted only with `--force`, else treated as [`Owner::Theirs`].
+    Unproven,
+    /// Not made by datum: never touched; its name is taken (`E0928`).
+    Foreign,
+}
+
+/// The EXPORT a datum stamp names: the `<stem>` and `<tag>` of its file stem, the part before
+/// ` (` — `<stem>.<tag>` for the assembly and the parameters document, `<stem>.<part>.<tag>` for
+/// a part (`datum_param::targets::fusion::export_identity`; a sanitized stem and part name hold
+/// no `.`). `None` for anything else.
+pub fn export_root(identity: &str) -> Option<(&str, &str)> {
+    let file = identity.split_once(" (")?.0;
+    let parts: Vec<&str> = file.split('.').collect();
+    match parts.as_slice() {
+        [s, t] | [s, _, t] if !s.is_empty() && !t.is_empty() => Some((*s, *t)),
+        _ => None,
+    }
+}
+
+/// The export the wanted documents belong to (the root of the first identity that has one).
+fn wanted_root(wanted: &[Wanted]) -> Option<(&str, &str)> {
+    wanted.iter().find_map(|w| export_root(&w.identity))
+}
+
+/// Whose document `f` is, for a push of the export `root` (`None`: unknown — nothing is then
+/// provably this export's but by its scope) in tree scope `scope` (`None`: a flat push).
+pub fn owner(f: &Found, scope: Option<&str>, root: Option<(&str, &str)>) -> Owner {
+    if !f.is_datum() {
+        return Owner::Foreign;
+    }
+    if let (Some(a), Some(b)) = (scope, f.scope.as_deref()) {
+        return if a == b { Owner::Ours } else { Owner::Theirs };
+    }
+    let stamp = f
+        .export
+        .as_deref()
+        .or(f.parameters.as_deref())
+        .and_then(export_root);
+    match (stamp, root) {
+        (Some(s), Some(r)) if s == r => Owner::Ours,
+        (Some(_), Some(_)) => Owner::Theirs,
+        _ => Owner::Unproven,
+    }
+}
+
 /// The plan.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
@@ -232,6 +288,8 @@ pub struct Plan {
     pub refusals: Vec<String>,
     /// Whether a foreign document holds a wanted name (`E0928`).
     pub foreign: bool,
+    /// Per found document: whose it is ([`owner`]).
+    pub owner: Vec<Owner>,
 }
 
 /// The hash of the part and parameter fingerprints an assembly is saved with: when it
@@ -255,18 +313,31 @@ pub fn plan(wanted: &[Wanted], found: &[Found], force: bool) -> Plan {
     plan_scoped(wanted, found, force, None)
 }
 
-/// Whether `f` belongs to ANOTHER export of the same tree (its `datum` / `scope` differs from
-/// `scope`): never matched, never reported, its name taken.
-pub fn other_scope(f: &Found, scope: Option<&str>) -> bool {
-    matches!((scope, f.scope.as_deref()), (Some(a), Some(b)) if a != b)
-}
-
-/// [`plan`] in a folder TREE shared by several exports: the documents of another export
-/// (`other_scope`) are no candidates — only their names are taken.
+/// Plan the push of `wanted` into a folder — or a folder TREE shared by several exports, of
+/// which this one has `scope` — holding `found`. Only a document that provably belongs to THIS
+/// export ([`owner`]: the same scope, or an export stamp naming this export) is a candidate: the
+/// generic identities (`assembly`, `parameters`, `member:<path>`) of another export's documents,
+/// a flat push's or a tree push's, are never taken for this one's. Another export's documents
+/// are never matched, renamed, rebuilt or reported — only their names are taken. A datum
+/// document without a readable export stamp is adopted only with `force` (else refused when it
+/// carries a wanted identity). `force` also rebuilds a document edited by hand instead of
+/// refusing it.
 pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Option<&str>) -> Plan {
-    let mut out = Plan::default();
-    // Another export's documents count as taken from the start: never matched, never removed.
-    let mut taken: Vec<bool> = found.iter().map(|f| other_scope(f, scope)).collect();
+    let root = wanted_root(wanted);
+    let mut out = Plan {
+        owner: found.iter().map(|f| owner(f, scope, root)).collect(),
+        ..Plan::default()
+    };
+    // Whether a document may be matched at all: this export's (an unproven one with --force).
+    let eligible: Vec<bool> = out
+        .owner
+        .iter()
+        .map(|o| *o == Owner::Ours || (force && *o == Owner::Unproven))
+        .collect();
+    // Not eligible, or matched already: no candidate any more.
+    let mut taken: Vec<bool> = eligible.iter().map(|e| !e).collect();
+    // Matched to a wanted document (its name is then that one's).
+    let mut used: Vec<bool> = vec![false; found.len()];
     // By key first (every key once — a key on two documents is refused).
     let mut by_key: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, f) in found.iter().enumerate() {
@@ -293,6 +364,27 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
             if is.len() == 1 {
                 *m = Some(is[0]);
                 taken[is[0]] = true;
+                used[is[0]] = true;
+            }
+        }
+    }
+    // A datum document with this export's identity but no stamp that says it is this export's:
+    // never adopted silently.
+    let mut noted: Vec<bool> = vec![false; found.len()];
+    for (w, m) in wanted.iter().zip(&matched) {
+        if m.is_some() {
+            continue;
+        }
+        for (i, f) in found.iter().enumerate() {
+            if out.owner[i] == Owner::Unproven && !eligible[i] && f.key.as_deref() == Some(&w.key) {
+                noted[i] = true;
+                out.refusals.push(format!(
+                    "`{}` carries the datum identity `{}` but no export stamp naming this export \
+                     (`datum` / `export`) — datum cannot tell it is this export's `{}`: pass \
+                     --force to adopt it (it is then updated or rebuilt as this export's), or move \
+                     it out of the folder",
+                    f.name, w.key, w.name
+                ));
             }
         }
     }
@@ -321,6 +413,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
             [i] => {
                 matched[wi] = Some(*i);
                 taken[*i] = true;
+                used[*i] = true;
             }
             [] => {}
             many => {
@@ -340,40 +433,69 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
     let hash = parts_hash(wanted);
     for (wi, w) in wanted.iter().enumerate() {
         let Some(fi) = matched[wi] else {
-            // A new document: its name must be free.
-            if let Some(f) = found
+            // A new document: its name must be free (a document matched to another wanted one
+            // takes that one's name).
+            if let Some((i, f)) = found
                 .iter()
                 .enumerate()
-                .find(|(i, f)| (!taken[*i] || other_scope(f, scope)) && f.name == w.name)
+                .find(|(i, f)| !used[*i] && f.name == w.name)
             {
-                if other_scope(f.1, scope) {
-                    out.refusals.push(format!(
-                        "`{}` is the name of a document of another datum export in the tree \
-                         (scope `{}`, in `{}`) — a named part belongs to one export: push it \
-                         with that one, or rename one of them",
-                        w.name,
-                        f.1.scope.as_deref().unwrap_or("?"),
-                        if f.1.folder.is_empty() {
-                            "/"
-                        } else {
-                            &f.1.folder
-                        }
-                    ));
-                } else if f.1.is_datum() {
-                    out.refusals.push(format!(
-                        "`{}` is the name of a datum document of another part ({}) — rename it in \
-                         Fusion (or retire that part's name)",
-                        w.name,
-                        f.1.key.as_deref().unwrap_or("an older export")
-                    ));
+                let place = if f.folder.is_empty() {
+                    "/"
                 } else {
-                    out.foreign = true;
-                    out.refusals.push(format!(
-                        "name taken: the target folder already holds a document not made by \
-                         datum: `{}` — datum never saves over a document it did not make; rename \
-                         or move it in Fusion (or push into another folder)",
-                        w.name
-                    ));
+                    f.folder.as_str()
+                };
+                match out.owner[i] {
+                    Owner::Theirs if f.scope.is_some() && scope.is_some() => {
+                        out.refusals.push(format!(
+                            "`{}` is the name of a document of another datum export in the tree \
+                             (scope `{}`, in `{place}`) — a named part belongs to one export: \
+                             push it with that one, or rename one of them",
+                            w.name,
+                            f.scope.as_deref().unwrap_or("?"),
+                        ));
+                    }
+                    Owner::Theirs => {
+                        let theirs = f
+                            .export
+                            .as_deref()
+                            .or(f.parameters.as_deref())
+                            .and_then(export_root)
+                            .map_or("?".to_string(), |(s, t)| format!("{s}.{t}"));
+                        out.refusals.push(format!(
+                            "`{}` is the name of a document of another datum export (`{theirs}`, \
+                             in `{place}`) — datum never takes over another export's document: \
+                             push this export into another folder, or rename one of them",
+                            w.name,
+                        ));
+                    }
+                    // (refused above already when it carries this document's identity)
+                    Owner::Unproven if !eligible[i] && noted[i] => {}
+                    Owner::Unproven if !eligible[i] => {
+                        out.refusals.push(format!(
+                            "`{}` is the name of a datum document without an export stamp naming \
+                             this export (in `{place}`) — datum cannot tell it is this export's: \
+                             pass --force to adopt such documents, or rename or move it in Fusion",
+                            w.name,
+                        ));
+                    }
+                    Owner::Ours | Owner::Unproven => {
+                        out.refusals.push(format!(
+                            "`{}` is the name of a datum document of another part ({}) — rename \
+                             it in Fusion (or retire that part's name)",
+                            w.name,
+                            f.key.as_deref().unwrap_or("an older export")
+                        ));
+                    }
+                    Owner::Foreign => {
+                        out.foreign = true;
+                        out.refusals.push(format!(
+                            "name taken: the target folder already holds a document not made by \
+                             datum: `{}` — datum never saves over a document it did not make; \
+                             rename or move it in Fusion (or push into another folder)",
+                            w.name
+                        ));
+                    }
                 }
             }
             out.steps.push(Step {
@@ -445,8 +567,9 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
             why,
         });
     }
-    for (i, f) in found.iter().enumerate() {
-        if !taken[i] && f.is_datum() {
+    // Only this export's documents are reported (another export's are not this one's to miss).
+    for i in 0..found.len() {
+        if !used[i] && out.owner[i] == Owner::Ours {
             out.removed.push(i);
         }
     }
@@ -529,9 +652,9 @@ fn under(p: &str, f: &str) -> bool {
 }
 
 /// Plan the tree: `plan` is [`plan_scoped`]'s plan of the same documents, `h` the export's
-/// tree header, `st` the tree. Every datum document the export does not hold, whose name the
-/// registry retired (`h.discarded`, by its identity key or its name), goes to the retired
-/// folder. Every other datum document that recorded its rule folder (`Found::rule`) — of this
+/// tree header, `st` the tree. Every document of this export ([`Owner::Ours`]) the export does
+/// not hold any more, whose name the registry retired (`h.discarded`, by its identity key or its
+/// name), goes to the retired folder. Every other datum document that recorded its rule folder (`Found::rule`) — of this
 /// export or another — stays at that folder (it moves when the collapse decides so); a
 /// document datum did not make, and every file that is no design, never moves. With
 /// `h.collapse`, a subfolder below a top-level folder that would hold ONE document (counted
@@ -587,7 +710,9 @@ pub fn plan_tree(
         if seen[fi] {
             continue;
         }
-        let discarded = f.is_datum()
+        // (only this export's own: a document of another export — or of a flat push — is
+        // never moved for this one's registry)
+        let discarded = plan.owner.get(fi) == Some(&Owner::Ours)
             && h.discarded
                 .iter()
                 .any(|(n, k)| f.key.as_deref() == Some(k.as_str()) || f.name == *n);
@@ -748,7 +873,7 @@ mod tests {
             key: key.into(),
             name: name.into(),
             legacy: Some(name.to_lowercase()),
-            identity: String::new(),
+            identity: format!("rig.{name}.fusion (component #0 {name}) 0123"),
             fp: fp.into(),
             structure: st.into(),
             counts: None,
@@ -762,7 +887,7 @@ mod tests {
             key: "parameters".into(),
             name: "rig parameters".into(),
             legacy: None,
-            identity: String::new(),
+            identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
             structure: "s".into(),
             counts: None,
@@ -776,7 +901,7 @@ mod tests {
             key: "assembly".into(),
             name: "rig".into(),
             legacy: None,
-            identity: String::new(),
+            identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
             structure: st.into(),
             counts: Some([1, 1, 1]),
@@ -784,7 +909,8 @@ mod tests {
             folder_error: None,
         }
     }
-    /// The folder as datum saved `w`.
+    /// The folder as datum saved `w`: each document stamped with its export identity (the
+    /// parameters document's as `datum` / `parameters`).
     fn saved(w: &[Wanted]) -> Vec<Found> {
         let hash = parts_hash(w);
         w.iter()
@@ -799,10 +925,23 @@ mod tests {
                 sig: Some("2:sig".into()),
                 sig_now: Some("2:sig".into()),
                 parts: (w.kind == "assembly").then(|| hash.clone()),
-                export: Some("x".into()),
-                parameters: None,
+                export: (w.kind != "parameters").then(|| w.identity.clone()),
+                parameters: (w.kind == "parameters").then(|| w.identity.clone()),
                 outdated: false,
                 ..Found::default()
+            })
+            .collect()
+    }
+    /// Another design `zeug`: the same generic identities (`parameters`, `assembly`,
+    /// `member:b`) as [`base`], its own names and export stamp.
+    fn zeug() -> Vec<Wanted> {
+        base()
+            .into_iter()
+            .map(|mut w| {
+                w.identity = w.identity.replacen("rig.", "zeug.", 1);
+                w.name = format!("zeug {}", w.name);
+                w.fp.push('z');
+                w
             })
             .collect()
     }
@@ -972,6 +1111,77 @@ mod tests {
         let p = plan(&w, &f, false);
         assert!(p.foreign);
         assert!(p.refusals[0].starts_with("name taken"));
+    }
+
+    #[test]
+    fn an_export_stamp_names_its_export() {
+        assert_eq!(
+            export_root("rig.fusion (assembly) 0123"),
+            Some(("rig", "fusion"))
+        );
+        assert_eq!(
+            export_root("rig.3-A.fusion (component #2 3-A) 0123"),
+            Some(("rig", "fusion"))
+        );
+        assert_eq!(export_root("x"), None);
+        assert_eq!(export_root("a.b.c.d (assembly) 1"), None);
+    }
+
+    #[test]
+    fn a_flat_push_of_another_design_takes_none_of_the_folders_documents() {
+        // The folder holds design `zeug`'s export (pushed flat: no scope). Pushing `rig` into
+        // it: its `parameters`, `assembly`, `member:b` (and even an equal `name:a`) are
+        // `zeug`'s, never `rig`'s — every document new, nothing of `zeug` renamed, rebuilt or
+        // reported.
+        let w = base();
+        let f = saved(&zeug());
+        let p = plan(&w, &f, false);
+        assert_eq!(actions(&p), ["new"; 4]);
+        assert!(p.steps.iter().all(|s| s.found.is_none()));
+        assert!(p.refusals.is_empty(), "{:?}", p.refusals);
+        assert!(
+            p.removed.is_empty(),
+            "another export's documents are not reported"
+        );
+        assert_eq!(p.owner, [Owner::Theirs; 4]);
+        // --force adopts no other export's document either.
+        assert_eq!(actions(&plan(&w, &f, true)), ["new"; 4]);
+        // A wanted name that IS one of `zeug`'s documents: refused (E0929), no takeover.
+        let mut w2 = base();
+        w2[3].name = "zeug rig".into();
+        let p = plan(&w2, &f, false);
+        assert!(!p.foreign);
+        assert_eq!(p.refusals.len(), 1, "{:?}", p.refusals);
+        assert!(
+            p.refusals[0].contains(
+                "`zeug rig` is the name of a document of another datum export (`zeug.fusion`"
+            ),
+            "{:?}",
+            p.refusals
+        );
+    }
+
+    #[test]
+    fn a_datum_document_without_an_export_stamp_is_adopted_only_with_force() {
+        let w = base();
+        let mut f = saved(&w);
+        for f in &mut f {
+            f.export = None;
+            f.parameters = None;
+        }
+        // Without --force: never matched, refused once per document.
+        let p = plan(&w, &f, false);
+        assert_eq!(p.owner, [Owner::Unproven; 4]);
+        assert_eq!(p.refusals.len(), 4, "{:?}", p.refusals);
+        assert!(p.refusals[3]
+            .contains("`rig` carries the datum identity `assembly` but no export stamp"));
+        assert!(p.refusals[3].contains("pass --force"));
+        assert!(p.steps.iter().all(|s| s.found.is_none()));
+        // With --force: adopted (here: unchanged).
+        let p = plan(&w, &f, true);
+        assert!(p.refusals.is_empty(), "{:?}", p.refusals);
+        assert_eq!(actions(&p), ["unchanged"; 4]);
+        assert_eq!(p.steps[3].found, Some(3));
     }
 
     #[test]
@@ -1270,6 +1480,52 @@ mod tests {
             "{:?}",
             p.refusals
         );
+    }
+
+    #[test]
+    fn a_tree_push_beside_a_flat_export_leaves_it_untouched() {
+        // `--tree /` of the system over a project that holds design `zeug`, pushed flat (no
+        // scope, no rule folder) into `Alt`: its `parameters` and `assembly` are not the
+        // system's — every document of the system new, `zeug`'s neither matched, moved nor
+        // reported.
+        let mut fx = saved(&zeug());
+        for f in &mut fx {
+            f.folder = "Alt".into();
+        }
+        let st = tree(&[("Alt", "alt")], &[]);
+        let mut w = vec![at(params("p1"), "Subsysteme/V")];
+        w.extend(system());
+        let (p, t) = plan_both(&w, &fx, &st);
+        assert_eq!(actions(&p), ["new"; 5]);
+        assert!(p.refusals.is_empty(), "{:?}", p.refusals);
+        assert!(p.removed.is_empty());
+        assert_eq!(p.owner, [Owner::Theirs; 4]);
+        assert!(t.moves.is_empty(), "{:?}", moves(&t, &fx));
+        assert!(t.retired.is_empty());
+        // Not even when this export's registry retired a name `zeug` uses.
+        let mut h = header();
+        h.discarded = vec![
+            ("zeug b".into(), "member:b".into()),
+            ("zeug A-1".into(), "name:a".into()),
+        ];
+        let t = plan_tree(&w, &fx, &p, &h, &st);
+        assert!(t.moves.is_empty(), "{:?}", moves(&t, &fx));
+        // The system's own documents of an earlier tree push are still found by their scope,
+        // even with another export stamp (the design's model renamed since).
+        let mut fs = saved_in(
+            &system(),
+            &[
+                "Komponenten/V",
+                "Komponenten/V",
+                "Komponenten/V",
+                "Subsysteme",
+            ],
+        );
+        for f in &mut fs {
+            f.export = f.export.as_ref().map(|e| e.replacen("rig.", "alt.", 1));
+        }
+        let (p, _) = plan_both(&system(), &fs, &st);
+        assert_eq!(actions(&p), ["unchanged"; 4]);
     }
 
     #[test]

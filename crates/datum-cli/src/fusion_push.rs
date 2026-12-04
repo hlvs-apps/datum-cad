@@ -65,7 +65,8 @@ const NOPROJECT_MARK: &str = "no project: ";
 /// The script that lists which of `names` a document in folder `folder` already has that is
 /// NOT a datum document (its design carries no `datum` / `export` or `datum` / `parameters`
 /// attribute, the stamps every datum build script writes): each such file is opened
-/// invisibly, read and closed. `adsk.result` = `{ ok, foreign: [names] }`.
+/// invisibly, read and closed — a copy already open in the session is read as it is and left
+/// open (closing it would discard its unsaved changes). `adsk.result` = `{ ok, foreign: [names] }`.
 fn foreign_script(folder: &str, names: &[String]) -> String {
     let list: Vec<String> = names.iter().map(|n| js_str(n)).collect();
     format!(
@@ -73,15 +74,27 @@ fn foreign_script(folder: &str, names: &[String]) -> String {
          app.data.findFolderById({folder}); if (!f) throw new Error('no folder'); const want: \
          string[] = [{names}]; const foreign: string[] = []; for (let i = 0; i < \
          f.dataFiles.count; i++) {{ const file = f.dataFiles.item(i); if (want.indexOf(file.name) \
-         < 0) continue; let datum = false; const doc = app.documents.open(file, false); if (doc) \
-         {{ const d = doc.products.itemByProductType('DesignProductType') as adsk.fusion.Design; \
-         if (d && (d.attributes.itemByName('datum', 'export') || d.attributes.itemByName('datum', \
-         'parameters'))) datum = true; doc.close(false); }} if (!datum && foreign.indexOf(file.name) \
-         < 0) foreign.push(file.name); }} adsk.result = JSON.stringify({{ ok: true, foreign }}); }} \
+         < 0) continue; let datum = false; let open: any = null; for (let k = 0; k < \
+         app.documents.count; k++) {{ const x = app.documents.item(k); if (x.dataFile && \
+         x.dataFile.id === file.id) open = x; }} const doc = open || app.documents.open(file, \
+         false); if (doc) {{ const d = doc.products.itemByProductType('DesignProductType') as \
+         adsk.fusion.Design; if (d && (d.attributes.itemByName('datum', 'export') || \
+         d.attributes.itemByName('datum', 'parameters'))) datum = true; if (!open) \
+         doc.close(false); }} if (!datum && foreign.indexOf(file.name) < 0) \
+         foreign.push(file.name); }} adsk.result = JSON.stringify({{ ok: true, foreign }}); }} \
          run();",
         folder = js_str(folder),
         names = list.join(", ")
     )
+}
+
+/// Wait `secs` seconds between two tries (no wait in unit tests: they test the loops, not the
+/// clock).
+fn pause(secs: u64) {
+    #[cfg(not(test))]
+    std::thread::sleep(Duration::from_secs(secs));
+    #[cfg(test)]
+    let _ = secs;
 }
 
 /// Refuse (`E0928`) when folder `folder` holds a non-datum document named like one of
@@ -377,44 +390,36 @@ impl Mcp {
 
     /// POST one JSON-RPC message; for a request (`id`), its response message. A refused login
     /// (HTTP 401) with `DATUM_FUSION_TOKEN_CMD` set runs that command for a fresh token and
-    /// sends again — waiting (20 s steps, up to 15 minutes) while it still prints the old one.
+    /// sends again — waiting (20 s steps, up to 15 minutes) while it still prints the old one,
+    /// and at most [`MAX_FRESH_TOKENS`] fresh tokens for one message ([`relogin`]).
     fn post(&mut self, msg: &Value, id: Option<u64>) -> Result<Option<Value>, PushError> {
-        let mut waited = 0;
+        let (mut waited, mut taken) = (0u32, 0u32);
         loop {
             match self.post_once(msg, id) {
                 Err(PushError(m)) if m.contains("refused the login (HTTP 401)") => {
-                    let Ok(cmd) = std::env::var("DATUM_FUSION_TOKEN_CMD") else {
-                        return Err(PushError(format!(
-                            "{LOGIN_MARK}{m} — log in to the Fusion MCP server again (an MCP \
-                             client's call to it refreshes the login), set `DATUM_FUSION_TOKEN` \
-                             to the fresh token (or `DATUM_FUSION_TOKEN_CMD` to a command printing \
-                             it) and run the same command again: an update into the folder \
-                             goes on where it stopped"
-                        )));
-                    };
-                    let fresh = std::process::Command::new("sh")
-                        .arg("-c")
-                        .arg(&cmd)
-                        .output()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                        .unwrap_or_default();
-                    if !fresh.is_empty() && fresh != self.token {
-                        eprintln!("note: the login expired; took a fresh token");
-                        self.token = fresh;
-                        continue;
+                    let fresh = std::env::var("DATUM_FUSION_TOKEN_CMD").ok().map(|cmd| {
+                        std::process::Command::new("sh")
+                            .arg("-c")
+                            .arg(&cmd)
+                            .output()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            .unwrap_or_default()
+                    });
+                    match relogin(&m, fresh.as_deref(), &self.token, taken, waited) {
+                        Relogin::Take(t) => {
+                            eprintln!("note: the login expired; took a fresh token");
+                            self.token = t;
+                            taken += 1;
+                        }
+                        Relogin::Wait => {
+                            if waited == 0 {
+                                eprintln!("note: the login expired; waiting for a fresh token …");
+                            }
+                            waited += 1;
+                            pause(TOKEN_WAIT_SECS);
+                        }
+                        Relogin::Fail(e) => return Err(PushError(e)),
                     }
-                    if waited >= 45 {
-                        return Err(PushError(format!(
-                            "{LOGIN_MARK}{m} — `DATUM_FUSION_TOKEN_CMD` printed no fresh token in \
-                             15 minutes: log in to the Fusion MCP server again and run the same \
-                             command again"
-                        )));
-                    }
-                    if waited == 0 {
-                        eprintln!("note: the login expired; waiting for a fresh token …");
-                    }
-                    waited += 1;
-                    std::thread::sleep(Duration::from_secs(20));
                 }
                 other => return other,
             }
@@ -530,17 +535,87 @@ impl Mcp {
     }
 }
 
+/// How many fresh tokens one refused message takes before the login counts as lost (`E0930`):
+/// a token command that keeps printing new tokens the server refuses never loops.
+const MAX_FRESH_TOKENS: u32 = 3;
+/// How many [`TOKEN_WAIT_SECS`] waits for a fresh token (15 minutes).
+const MAX_TOKEN_WAITS: u32 = 45;
+const TOKEN_WAIT_SECS: u64 = 20;
+
+/// What to do after the server refused the login (HTTP 401).
+#[derive(Debug, PartialEq)]
+enum Relogin {
+    /// Send again with this fresh token.
+    Take(String),
+    /// Wait for the token command to print a fresh one.
+    Wait,
+    /// Give up: the `E0930` message.
+    Fail(String),
+}
+
+/// The next step after the refusal `m`: `fresh` is what `DATUM_FUSION_TOKEN_CMD` printed
+/// (`None`: it is not set), `token` the one refused, `taken` the fresh tokens this message took
+/// already, `waited` the waits done.
+fn relogin(m: &str, fresh: Option<&str>, token: &str, taken: u32, waited: u32) -> Relogin {
+    let Some(fresh) = fresh else {
+        return Relogin::Fail(format!(
+            "{LOGIN_MARK}{m} — log in to the Fusion MCP server again (an MCP client's call to it \
+             refreshes the login), set `DATUM_FUSION_TOKEN` to the fresh token (or \
+             `DATUM_FUSION_TOKEN_CMD` to a command printing it) and run the same command again: \
+             an update into the folder goes on where it stopped"
+        ));
+    };
+    if !fresh.is_empty() && fresh != token {
+        if taken >= MAX_FRESH_TOKENS {
+            return Relogin::Fail(format!(
+                "{LOGIN_MARK}{m} — the server refused {taken} fresh tokens of \
+                 `DATUM_FUSION_TOKEN_CMD` in a row (a token for another server?): log in to the \
+                 Fusion MCP server again and run the same command again"
+            ));
+        }
+        return Relogin::Take(fresh.to_string());
+    }
+    if waited >= MAX_TOKEN_WAITS {
+        return Relogin::Fail(format!(
+            "{LOGIN_MARK}{m} — `DATUM_FUSION_TOKEN_CMD` printed no fresh token in 15 minutes: log \
+             in to the Fusion MCP server again and run the same command again"
+        ));
+    }
+    Relogin::Wait
+}
+
+/// How many [`QUEUED_WAIT_SECS`] waits for a queued engine start (15 minutes).
+const MAX_QUEUED_WAITS: u32 = 60;
+const QUEUED_WAIT_SECS: u64 = 15;
+
 /// Start (or reuse) an engine session; its id.
 fn start(mcp: &mut Mcp) -> Result<String, PushError> {
+    start_with(|| mcp.tool("start_fusion", json!({ "toolMode": "Execute" })))
+}
+
+/// [`start`] with `call` the `start_fusion` call: a queued start is waited for, at most 15
+/// minutes (`E0925` then).
+fn start_with(mut call: impl FnMut() -> Result<Value, PushError>) -> Result<String, PushError> {
+    let mut waits = 0u32;
     loop {
-        let r = mcp.tool("start_fusion", json!({ "toolMode": "Execute" }))?;
+        let r = call()?;
         if let Some(id) = r.get("engine_session_id").and_then(Value::as_str) {
             return Ok(id.to_string());
         }
         let queued = r.pointer("/queuedStart/status").and_then(Value::as_str);
         if queued == Some("queued") {
-            eprintln!("note: Fusion start queued, waiting …");
-            std::thread::sleep(Duration::from_secs(15));
+            if waits >= MAX_QUEUED_WAITS {
+                return Err(PushError(
+                    "the Fusion engine start is still queued after 15 minutes (no engine became \
+                     free) — run the same command again later"
+                        .into(),
+                ));
+            }
+            if waits == 0 {
+                eprintln!("note: Fusion start queued, waiting (at most 15 minutes) …");
+            }
+            waits += 1;
+            pause(QUEUED_WAIT_SECS);
             continue;
         }
         return Err(PushError(format!("start_fusion returned no session: {r}")));
@@ -586,7 +661,7 @@ fn execute(mcp: &mut Mcp, session: &str, code: &str) -> Result<Value, PushError>
             Err(PushError(m)) if retries < 5 && !m.contains("failed:") => {
                 retries += 1;
                 eprintln!("note: waiting for call {call} again after: {m}");
-                std::thread::sleep(Duration::from_secs(5));
+                pause(5);
             }
             Err(PushError(m)) => return Err(PushError(format!("{STUCK}: {m}"))),
         }
@@ -616,9 +691,70 @@ fn script_failure(r: &Value) -> Option<String> {
     None
 }
 
-/// A JavaScript string literal.
+/// A JavaScript string literal (in `"`s).
 fn js_str(s: &str) -> String {
-    Value::String(s.to_string()).to_string()
+    js_quoted(s, '"')
+}
+
+/// `s` as a JavaScript string literal in `quote`s: the quote and `\` escaped, every control
+/// character (the newlines too) and the line terminators U+2028 / U+2029 as `\uXXXX` — a name
+/// put into a script ends neither its string nor its line.
+fn js_quoted(s: &str, quote: char) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(quote);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// `code` with every placeholder of `marks` — written as a string literal of its own,
+/// `'<mark>'` or `"<mark>"` — replaced by its value as a COMPLETE escaped literal in the same
+/// quotes (a document named `O'Brien` neither ends the string nor injects code). One pass: a
+/// value is never searched for another placeholder. A placeholder anywhere else is an error
+/// (the script was not written by this datum).
+fn fill_literals(code: &str, marks: &[(&str, &str)]) -> Result<String, String> {
+    let lits: Vec<(String, String)> = marks
+        .iter()
+        .flat_map(|(m, v)| {
+            ['\'', '"']
+                .into_iter()
+                .map(move |q| (format!("{q}{m}{q}"), js_quoted(v, q)))
+        })
+        .collect();
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    'scan: while let Some(c) = rest.chars().next() {
+        if c == '\'' || c == '"' {
+            for (lit, value) in &lits {
+                if let Some(r) = rest.strip_prefix(lit.as_str()) {
+                    out.push_str(value);
+                    rest = r;
+                    continue 'scan;
+                }
+            }
+        }
+        if let Some((m, _)) = marks.iter().find(|(m, _)| rest.starts_with(m)) {
+            return Err(format!(
+                "its placeholder `{m}` is not a string literal of its own — re-export with this \
+                 datum"
+            ));
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    Ok(out)
 }
 
 /// Run `order`'s scripts from the `start_at`-th (1-based) on, `subst` replaced in each; the
@@ -676,8 +812,9 @@ fn small(mcp: &mut Mcp, session: &str, what: &str, code: &str) -> Result<Value, 
 
 /// The script finding project `project`: in hub `hub` (by name; the active hub is never
 /// switched — `E0955` when no hub has that name, `E0956` when the hub has no such project:
-/// never created there), else in the active hub (created when missing).
-fn project_code(project: &str, hub: Option<&str>) -> String {
+/// never created there), else in the active hub — made there when missing only with `create`
+/// (a push that really writes into it; never a dry run or a lookup such as `--into`).
+fn project_code(project: &str, hub: Option<&str>, create: bool) -> String {
     let (find_hub, missing) = match hub {
         Some(h) => (
             format!(
@@ -694,39 +831,51 @@ fn project_code(project: &str, hub: Option<&str>) -> String {
                 name = js_str(project)
             ),
         ),
-        None => (
+        None if create => (
             "const hub = app.data.activeHub;".to_string(),
             format!(
                 "const created = !p; if (!p) p = ps.add({name});",
                 name = js_str(project)
             ),
         ),
+        None => (
+            "const hub = app.data.activeHub;".to_string(),
+            "const created = false;".to_string(),
+        ),
     };
     format!(
         "function run() {{ const app = adsk.core.Application.get(); {find_hub} const ps = \
          hub.dataProjects; let p: any = null; for (let i = 0; i < ps.count; i++) {{ if \
          (ps.item(i).name === {name}) p = ps.item(i); }} {missing} adsk.result = \
-         JSON.stringify({{ ok: !!p, hub: hub.name, folder: p ? p.rootFolder.id : null, created \
+         JSON.stringify({{ ok: {ok}, hub: hub.name, folder: p ? p.rootFolder.id : null, created \
          }}); }} run();",
-        name = js_str(project)
+        name = js_str(project),
+        ok = if create { "!!p" } else { "true" }
     )
 }
 
-/// The root folder of project `project` of hub `hub` (else the active hub, created when
-/// missing there).
+/// The root folder of project `project` of hub `hub` (else the active hub, made there when
+/// missing only with `create`). `None`: there is no such project (and `create` is off).
 fn project_folder(
     mcp: &mut Mcp,
     session: &str,
     project: &str,
     hub: Option<&str>,
-) -> Result<String, PushError> {
-    let code = project_code(project, hub);
-    let res = small(mcp, session, "could not find or create the project", &code)?;
-    let folder = res
-        .get("folder")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PushError(format!("the project has no root folder: {res}")))?
-        .to_string();
+    create: bool,
+) -> Result<Option<String>, PushError> {
+    let code = project_code(project, hub, create);
+    let what = if create {
+        "could not find or create the project"
+    } else {
+        "could not find the project"
+    };
+    let res = small(mcp, session, what, &code)?;
+    let Some(folder) = res.get("folder").and_then(Value::as_str) else {
+        if create {
+            return Err(PushError(format!("the project has no root folder: {res}")));
+        }
+        return Ok(None);
+    };
     println!(
         "project `{project}` in hub `{}`{}",
         res.get("hub").and_then(Value::as_str).unwrap_or("?"),
@@ -736,7 +885,23 @@ fn project_folder(
             ""
         }
     );
-    Ok(folder)
+    Ok(Some(folder.to_string()))
+}
+
+/// The root folder of project `project` that a LOOKUP needs (`--into`): never made — a missing
+/// project is `E0956`.
+fn existing_project(
+    mcp: &mut Mcp,
+    session: &str,
+    project: &str,
+    hub: Option<&str>,
+) -> Result<String, PushError> {
+    project_folder(mcp, session, project, hub, false)?.ok_or_else(|| {
+        PushError(format!(
+            "{NOPROJECT_MARK}the active hub has no project `{project}` — --into names a folder of \
+             an existing project (a lookup never makes one)"
+        ))
+    })
 }
 
 /// A NEW folder `name` (else `name 2`, `name 3`, …) in folder `parent`; its id and name.
@@ -871,69 +1036,188 @@ fn shared(script: &Path) -> Result<Shared, PushError> {
     Ok(out)
 }
 
-/// Run the parameter-check steps (`shared.checks`) on the saved documents: each script with
-/// the folder and the document names put in; a part whose derived parameter has not caught
-/// up with the saved PARAMETERS document yet (`datum: reference not updated`) is tried again
-/// after a pause. Prints every step's result; the first failure ends the run.
+/// Run the parameter-check steps (`checks`) on the saved documents, from the `start_at`-th
+/// on: each script with the folder and the document names put in (as escaped string literals,
+/// [`fill_literals`]), run by [`check_step`] (a transient failure run again, a part whose
+/// derived parameter has not caught up yet tried again after a pause); the run itself is
+/// [`check_steps`] — after a failure that left the documents at a check value, they are set
+/// back. `params_doc` is the parameters document's name (for the messages).
 fn run_checks(
-    mcp: &mut Mcp,
-    session: &str,
+    c: &mut Conn,
     checks: &[(String, PathBuf)],
     marks: &[(&str, &str)],
+    params_doc: &str,
     start_at: usize,
 ) -> Result<(), PushError> {
-    let n = checks.len();
+    // Every script read and filled in first: a bad one stops the checks before any runs.
+    let mut codes: Vec<String> = Vec::with_capacity(checks.len());
+    for (what, path) in checks {
+        let code = std::fs::read_to_string(path)?;
+        codes.push(fill_literals(&code, marks).map_err(|m| {
+            PushError(format!(
+                "parameter check {what} (`{}`): {m}",
+                path.display()
+            ))
+        })?);
+    }
+    let whats: Vec<String> = checks.iter().map(|(w, _)| w.clone()).collect();
+    // Each step closes an open copy of what it opens (by NAME) before it opens the saved one:
+    // a copy with unsaved changes is refused first, never discarded.
+    let mut names: Vec<String> = vec![params_doc.to_string()];
+    names.extend(
+        marks
+            .iter()
+            .filter(|(m, _)| *m == datum_param::targets::fusion::documents::ASSEMBLY_DOC_MARK)
+            .map(|(_, v)| v.to_string()),
+    );
+    for w in &whats {
+        if let Some(p) = check_label(w).2.strip_prefix("part ") {
+            names.push(p.strip_suffix(" back").unwrap_or(p).to_string());
+        }
+    }
+    names.sort();
+    names.dedup();
+    let r = retry(c, "looking for unsaved changes", |c| {
+        c.small(
+            "could not read the open documents",
+            &unsaved_js(&names, true),
+        )
+    })?;
+    refuse_unsaved(&unsaved_names(&r))?;
+    check_steps(&whats, start_at, params_doc, |k| {
+        let code = &codes[k];
+        check_step(c, &whats[k], |c| execute(&mut c.mcp, &c.session, code))
+    })
+}
+
+/// One parameter-check step `what`, run by `run`: a transient failure — a dropped connection,
+/// a transport error, `An API Object refers to a deleted Object` on the first part after a
+/// `set` (measured 2026-12-04), a lost engine — is run again by [`retry`] like every other step
+/// (§14.5: each step opens what it checks afresh); a part whose derived parameter has not caught
+/// up with the saved PARAMETERS document yet (`datum: reference not updated`) after a pause.
+fn check_step(
+    c: &mut Conn,
+    what: &str,
+    mut run: impl FnMut(&mut Conn) -> Result<Value, PushError>,
+) -> Result<Value, PushError> {
+    let mut tries = 0;
+    loop {
+        let r = retry(c, &format!("parameter check {what}"), |c| {
+            let r = run(c)?;
+            match script_failure(&r) {
+                Some(f) => Err(PushError(format!(
+                    "parameter check {what} failed in Fusion: {}",
+                    f.chars().take(4000).collect::<String>()
+                ))),
+                None => Ok(r),
+            }
+        });
+        match r {
+            Err(PushError(m)) if m.contains("reference not updated") && tries < 12 => {
+                tries += 1;
+                eprintln!(
+                    "note: parameter check {what}: a reference not updated yet — again ({tries}/12)"
+                );
+                pause(10);
+            }
+            other => return other,
+        }
+    }
+}
+
+/// A parameter-check step's parameter (its number in the export's list), `<param>=<value>` and
+/// what it does: `set`, `part <name>`, `assembly`, `reset`, `part <name> back`, `assembly back`
+/// (`// PCHECK <k> <param>=<value> <label>: <file>`, `documents::parameter_check_scripts`).
+fn check_label(what: &str) -> (&str, &str, &str) {
+    let mut it = what.splitn(3, ' ');
+    let k = it.next().unwrap_or("");
+    let pv = it.next().unwrap_or("");
+    (k, pv, it.next().unwrap_or(""))
+}
+
+/// What the parameter checks left at a CHECK value: the parameter whose `set` took effect and
+/// whose `assembly back` has not run, whether the parameters document is still saved at its
+/// check value (until `reset`), and the parts saved at it (until their `back` step).
+#[derive(Debug, Default)]
+struct Held {
+    group: Option<String>,
+    value: String,
+    params: bool,
+    parts: Vec<String>,
+}
+
+impl Held {
+    /// Step `what` ran.
+    fn ran(&mut self, what: &str) {
+        let (k, pv, label) = check_label(what);
+        match label {
+            "set" => {
+                *self = Held {
+                    group: Some(k.to_string()),
+                    value: pv.to_string(),
+                    params: true,
+                    parts: Vec::new(),
+                };
+            }
+            "reset" => self.params = false,
+            // the parameter is done once nothing holds its value any more
+            "assembly back" if !self.params && self.parts.is_empty() => *self = Held::default(),
+            "assembly back" => {}
+            l => {
+                if let Some(p) = l.strip_prefix("part ") {
+                    match p.strip_suffix(" back") {
+                        Some(p) => self.parts.retain(|x| x != p),
+                        None if !self.parts.iter().any(|x| x == p) => {
+                            self.parts.push(p.to_string())
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The parameter checks `whats` from the `start_at`-th on, each run by `step` (its reply);
+/// every step's result printed. The first failure ends the run — but when a `set` had taken
+/// effect (the PARAMETERS document saved at the check value, parts updated to it), that
+/// parameter's `reset` and `… back` steps run first, best-effort (each opens what it sets
+/// afresh), so the team's documents do not stay at a check value; the error then names what
+/// may still hold it (`params_doc`, the parts) and the `--start-at` that sets it back.
+fn check_steps(
+    whats: &[String],
+    start_at: usize,
+    params_doc: &str,
+    mut step: impl FnMut(usize) -> Result<Value, PushError>,
+) -> Result<(), PushError> {
+    let n = whats.len();
     let mut missed: Vec<String> = Vec::new();
-    for (k, (what, path)) in checks.iter().enumerate() {
+    let mut held = Held::default();
+    for (k, what) in whats.iter().enumerate() {
         if k + 1 < start_at {
+            // ran in an earlier run: what it left
+            held.ran(what);
             continue;
         }
-        let mut code = std::fs::read_to_string(path)?;
-        for (from, to) in marks {
-            code = code.replace(from, to);
-        }
         let t = std::time::Instant::now();
-        let mut tries = 0;
-        let mut again = 0u64;
-        let r = loop {
-            let r = execute(mcp, session, &code)?;
-            match script_failure(&r) {
-                Some(f) if f.contains("reference not updated") && tries < 12 => {
-                    tries += 1;
-                    std::thread::sleep(Duration::from_secs(10));
+        match step(k) {
+            Ok(r) => {
+                held.ran(what);
+                println!(
+                    "check {}/{n} {what} ({:.1} s): {}",
+                    k + 1,
+                    t.elapsed().as_secs_f64(),
+                    r.get("result").unwrap_or(&Value::Null)
+                );
+                print_checks(&r);
+                if r.pointer("/result/followed").and_then(Value::as_bool) == Some(false) {
+                    missed.push(what.clone());
                 }
-                // The transient cloud failures of §14.5 (`An API Object refers to a deleted
-                // Object` on the first part after a `set`, measured again 2026-12-04): every
-                // step opens what it checks afresh, so it is run again.
-                Some(f) if transient(&f) && again < 3 => {
-                    again += 1;
-                    let short: String = f.chars().take(200).collect();
-                    eprintln!("note: parameter check {what}: {short} — trying again ({again}/3)");
-                    std::thread::sleep(Duration::from_secs(5 * again * again));
-                }
-                Some(f) => {
-                    return Err(PushError(format!(
-                        "parameter check {what} failed in Fusion: {}",
-                        f.chars().take(4000).collect::<String>()
-                    )))
-                }
-                None => break r,
             }
-        };
-        println!(
-            "check {}/{n} {what} ({:.1} s{}): {}",
-            k + 1,
-            t.elapsed().as_secs_f64(),
-            if tries > 0 {
-                format!(", {tries} retries")
-            } else {
-                String::new()
-            },
-            r.get("result").unwrap_or(&Value::Null)
-        );
-        print_checks(&r);
-        if r.pointer("/result/followed").and_then(Value::as_bool) == Some(false) {
-            missed.push(what.clone());
+            Err(PushError(m)) => {
+                let back = set_back(whats, params_doc, &mut held, &mut step);
+                return Err(PushError(format!("{m}{back}")));
+            }
         }
     }
     if missed.is_empty() {
@@ -945,6 +1229,73 @@ fn run_checks(
             missed.len(),
             missed.join("; ")
         )))
+    }
+}
+
+/// After a failed check step: the held parameter's `reset` and `… back` steps run again,
+/// best-effort; what they leave, for the error message (empty when nothing was held).
+fn set_back(
+    whats: &[String],
+    params_doc: &str,
+    held: &mut Held,
+    step: &mut impl FnMut(usize) -> Result<Value, PushError>,
+) -> String {
+    let Some(g) = held.group.clone() else {
+        return String::new();
+    };
+    let Some(reset) = whats.iter().position(|w| {
+        let (k, _, l) = check_label(w);
+        k == g && l == "reset"
+    }) else {
+        return format!(
+            " — the documents may still hold {}: the export lists no `reset` step for it",
+            held.value
+        );
+    };
+    for (j, what) in whats.iter().enumerate().skip(reset) {
+        let (k, _, l) = check_label(what);
+        if k != g {
+            break;
+        }
+        if l != "reset" && !l.ends_with(" back") {
+            continue;
+        }
+        // the assembly is saved by its `back` step: only once every part is back
+        if l == "assembly back" && !held.parts.is_empty() {
+            continue;
+        }
+        eprintln!("note: setting the documents back: {what}");
+        match step(j) {
+            Ok(_) => held.ran(what),
+            Err(PushError(m)) => {
+                let short: String = m.chars().take(300).collect();
+                eprintln!("note: {what} did not run: {short}");
+                // the parameters document still at the check value: a `back` step would only
+                // read it again
+                if l == "reset" {
+                    break;
+                }
+            }
+        }
+    }
+    let mut still: Vec<String> = Vec::new();
+    if held.params {
+        still.push(format!("`{params_doc}`"));
+    }
+    still.extend(held.parts.iter().map(|p| format!("`{p}`")));
+    if still.is_empty() {
+        " — the documents were set back to the exported values (its `reset` and `back` steps ran \
+         again)"
+            .to_string()
+    } else {
+        format!(
+            " — these documents may still hold {} (saved at the check value; a push refuses \
+             them as edited in Fusion, E0929, until they are back): {} — set them back with the \
+             same command and `--checks-only --start-at {}`",
+            held.value,
+            still.join(", "),
+            reset + 1
+        )
     }
 }
 
@@ -992,19 +1343,17 @@ fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
     Ok(Some((lib, parts, asm, motion)))
 }
 
-fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
-    let docs = documents(args.script)?;
-    let order = if docs.is_none() {
-        run_order(args.script)?
-    } else {
-        Vec::new()
-    };
+/// The arguments checked before anything connects to Fusion (`docs`: the script is a
+/// documents export, with its lists). `--dry-run` changes nothing in Fusion, so it is refused
+/// where it has no plan to print: a single-document export (it would build and save) and
+/// `--checks-only` (the checks save new versions).
+fn check_args(args: &PushArgs<'_>, docs: Option<&Documents>) -> Result<(), PushError> {
     if docs.is_none() && !args.only.is_empty() {
         return Err(PushError(
             "--only selects parts of a documents export (`datum export --documents`)".into(),
         ));
     }
-    if let Some((_, parts, _, _)) = &docs {
+    if let Some((_, parts, _, _)) = docs {
         if let Some(bad) = args
             .only
             .iter()
@@ -1022,31 +1371,56 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             "a documents export saves every part: pass --project (or --folder)".into(),
         ));
     }
+    if args.tree.is_some() {
+        if docs.is_none() {
+            return Err(PushError(
+                "--tree places the documents of a documents export (`datum export --documents`)"
+                    .into(),
+            ));
+        }
+        if args.project.is_none()
+            || args.folder.is_some()
+            || args.into.is_some()
+            || !args.only.is_empty()
+            || args.checks_only
+        {
+            return Err(PushError(
+                "--tree <root> needs --project (the tree root is a folder of its root folder) \
+                 and goes with neither --folder, --into, --only nor --checks-only"
+                    .into(),
+            ));
+        }
+    }
+    if args.dry_run && docs.is_none() {
+        return Err(PushError(
+            "--dry-run prints the plan of a documents export's update (`datum export \
+             --documents`): this export is one document — it would be built and saved, so \
+             nothing ran; leave --dry-run off to push it"
+                .into(),
+        ));
+    }
+    if args.dry_run && args.checks_only {
+        return Err(PushError(
+            "--dry-run goes without --checks-only: the parameter checks save new versions of the \
+             documents (set, reset) — nothing ran; `--dry-run` alone prints the plan"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
+    let docs = documents(args.script)?;
+    let order = if docs.is_none() {
+        run_order(args.script)?
+    } else {
+        Vec::new()
+    };
+    check_args(args, docs.as_ref())?;
     // A push into a folder TREE: the export's placement checked before anything runs.
     let tree_header = match args.tree {
         None => None,
-        Some(_) => {
-            if docs.is_none() {
-                return Err(PushError(
-                    "--tree places the documents of a documents export (`datum export \
-                     --documents`)"
-                        .into(),
-                ));
-            }
-            if args.project.is_none()
-                || args.folder.is_some()
-                || args.into.is_some()
-                || !args.only.is_empty()
-                || args.checks_only
-            {
-                return Err(PushError(
-                    "--tree <root> needs --project (the tree root is a folder of its root \
-                     folder) and goes with neither --folder, --into, --only nor --checks-only"
-                        .into(),
-                ));
-            }
-            Some(tree_precheck(args.script)?)
-        }
+        Some(_) => Some(tree_precheck(args.script)?),
     };
     let design = args
         .script
@@ -1065,16 +1439,24 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
     let result = (|| -> Result<(), PushError> {
         let doc = args.name.unwrap_or(&design).to_string();
         if args.checks_only {
-            let (Some(folder), Some(_)) = (args.folder, &docs) else {
+            let (Some(folder), Some(d)) = (args.folder, &docs) else {
                 return Err(PushError(
                     "--checks-only needs a documents export and its --folder".into(),
                 ));
             };
             let shared = shared(args.script)?;
             let params_doc = format!("{doc} parameters");
-            run_checks(
-                &mut mcp,
-                &session,
+            let mut conn = Conn {
+                mcp: std::mem::replace(&mut mcp, Mcp::placeholder()),
+                session: session.clone(),
+                started,
+                lib: d.0.clone(),
+                lib_open: false,
+                params_open: None,
+                hub: args.hub.map(str::to_string),
+            };
+            let r = run_checks(
+                &mut conn,
                 &shared.checks,
                 &[
                     (datum_param::targets::fusion::documents::FOLDER_MARK, folder),
@@ -1087,35 +1469,29 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                         doc.as_str(),
                     ),
                 ],
+                &params_doc,
                 args.start_at,
-            )?;
-            // The checks gave the parameters document new versions: every reference brought
-            // up to date (FUSION.md §15.7). Several folders (a tree): its push does it.
-            if folder.contains(' ') {
-                println!(
-                    "note: the documents lie in several folders — run the `--tree` push once more \
-                     to bring every reference up to date"
-                );
-                return Ok(());
-            }
-            let Some(d) = &docs else { return Ok(()) };
-            let mut conn = Conn {
-                mcp: std::mem::replace(&mut mcp, Mcp::placeholder()),
-                session: session.clone(),
-                started,
-                lib: d.0.clone(),
-                lib_open: false,
-                params_open: None,
-                hub: args.hub.map(str::to_string),
-            };
-            let r = finalize(
-                &mut conn,
-                args,
-                d,
-                &doc,
-                &Target::Flat(folder.to_string()),
-                folder,
-            );
+            )
+            .and_then(|()| {
+                // The checks gave the parameters document new versions: every reference
+                // brought up to date (FUSION.md §15.7). Several folders (a tree): its push
+                // does it.
+                if folder.contains(' ') {
+                    println!(
+                        "note: the documents lie in several folders — run the `--tree` push once \
+                         more to bring every reference up to date"
+                    );
+                    return Ok(());
+                }
+                finalize(
+                    &mut conn,
+                    args,
+                    d,
+                    &doc,
+                    &Target::Flat(folder.to_string()),
+                    folder,
+                )
+            });
             mcp = conn.mcp;
             session = conn.session;
             return r;
@@ -1145,8 +1521,14 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                     let name = args.tree.unwrap_or_default();
                     let dry = args.dry_run;
                     retry(&mut conn, "finding the tree", |c| {
-                        let root = project_folder(&mut c.mcp, &c.session, project, args.hub)?;
-                        tree_root(c, &root, name, !dry)
+                        // a dry run makes nothing: no project, no tree root
+                        match project_folder(&mut c.mcp, &c.session, project, args.hub, !dry)? {
+                            Some(root) => tree_root(c, &root, name, !dry),
+                            None => {
+                                println!("--dry-run: the project `{project}` does not exist yet");
+                                Ok(None)
+                            }
+                        }
                     })
                     .map(|root| {
                         if root.is_none() {
@@ -1163,8 +1545,9 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                     })
                 }
                 (Some(f), _, _) => Ok(f.to_string()),
+                // a lookup: the project is never made for it (a mistyped one stays an error)
                 (None, Some(into), Some(project)) => retry(&mut conn, "finding the folder", |c| {
-                    let root = project_folder(&mut c.mcp, &c.session, project, args.hub)?;
+                    let root = existing_project(&mut c.mcp, &c.session, project, args.hub)?;
                     find_folder(&mut c.mcp, &c.session, &root, into)
                 }),
                 (None, None, Some(_)) if args.dry_run => {
@@ -1173,7 +1556,8 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 }
                 (None, None, Some(project)) => {
                     let root = retry(&mut conn, "finding the project", |c| {
-                        project_folder(&mut c.mcp, &c.session, project, args.hub)
+                        project_folder(&mut c.mcp, &c.session, project, args.hub, true)?
+                            .ok_or_else(|| PushError(format!("no project `{project}` made")))
                     });
                     root.and_then(|root| {
                         let (id, name) = new_folder(&mut conn.mcp, &conn.session, &root, &doc)?;
@@ -1181,7 +1565,9 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                         Ok(id)
                     })
                 }
-                _ => unreachable!("checked above"),
+                (None, _, None) => Err(PushError(
+                    "a documents export saves every part: pass --project (or --folder)".into(),
+                )),
             };
             let r = match folder {
                 Ok(folder) => incremental(&mut conn, args, d, &folder, &doc, tree_run.as_mut()),
@@ -1202,7 +1588,8 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             println!("built: {summary}");
         }
         if let Some(project) = args.project {
-            let folder = project_folder(&mut mcp, &session, project, args.hub)?;
+            let folder = project_folder(&mut mcp, &session, project, args.hub, true)?
+                .ok_or_else(|| PushError(format!("no project `{project}` made")))?;
             refuse_foreign(&mut mcp, &session, &folder, std::slice::from_ref(&doc))?;
             let saved = save_as(&mut mcp, &session, &doc, &folder)?;
             println!("saved `{doc}`: {saved}");
@@ -1359,7 +1746,7 @@ fn retry<T>(
                     }
                     c.restart()?;
                 } else {
-                    std::thread::sleep(Duration::from_secs(5 * tries * tries));
+                    pause(5 * tries * tries);
                 }
             }
             Err(e) => return Err(e),
@@ -1492,8 +1879,59 @@ fn scan(c: &mut Conn, folder: &str) -> Result<Vec<crate::fusion_sync::Found>, Pu
     read_found(c, found)
 }
 
+/// The script naming every document open in the session with UNSAVED changes whose file is
+/// one of `keys` — `DataFile.id`s, or with `by_name` file names (`adsk.result` = `{ ok,
+/// unsaved: [names] }`). It closes nothing.
+fn unsaved_js(keys: &[String], by_name: bool) -> String {
+    let keys: Vec<String> = keys.iter().map(|i| js_str(i)).collect();
+    format!(
+        "function run() {{ const app = adsk.core.Application.get(); const KEYS: string[] = [{}]; \
+         const unsaved: string[] = []; for (let i = 0; i < app.documents.count; i++) {{ const x = \
+         app.documents.item(i); if (x.dataFile && KEYS.indexOf(x.dataFile.{field}) >= 0 && \
+         x.isModified) unsaved.push(x.dataFile.name); }} adsk.result = JSON.stringify({{ ok: \
+         true, unsaved }}); }} run();",
+        keys.join(", "),
+        field = if by_name { "name" } else { "id" }
+    )
+}
+
+/// The names an [`unsaved_js`] reply lists, sorted, each once.
+fn unsaved_names(r: &Value) -> Vec<String> {
+    let mut names: Vec<String> = r
+        .get("unsaved")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// `E0929` when a document of the push is open in the session with unsaved changes
+/// (`unsaved`: their names): datum never discards an edit, nor plans from an unsaved copy.
+fn refuse_unsaved(unsaved: &[String]) -> Result<(), PushError> {
+    if unsaved.is_empty() {
+        return Ok(());
+    }
+    let each: Vec<String> = unsaved
+        .iter()
+        .map(|n| format!("document `{n}` has unsaved changes in Fusion — save or close it first"))
+        .collect();
+    Err(PushError(format!(
+        "{SYNC_MARK}{} (datum never closes a document with unsaved changes: that would discard \
+         them; nothing changed)",
+        each.join("; ")
+    )))
+}
+
 /// Read every listed design document (`found`: id, name, version, folder) — opened invisibly,
-/// a few per call: its datum attributes and its signature now. Sorted deterministically.
+/// a few per call: its datum attributes and its signature now. Sorted deterministically. A
+/// document open in the session with unsaved changes is refused ([`refuse_unsaved`]).
 fn read_found(
     c: &mut Conn,
     mut found: Vec<crate::fusion_sync::Found>,
@@ -1505,23 +1943,17 @@ fn read_found(
             .then(a.name.cmp(&b.name))
             .then(a.id.cmp(&b.id))
     });
-    // An open copy with unsaved changes (an earlier run in this session that stopped) is not
-    // what the folder holds: closed first — in a call of its own (closing and opening in one
-    // call can hang the engine).
-    let all: Vec<String> = found.iter().map(|f| js_str(&f.id)).collect();
-    retry(c, "closing changed copies", |c| {
+    // An open copy with unsaved changes is not what the folder holds — and its changes may be
+    // someone's work: datum never closes it (that would discard them), it refuses (E0929),
+    // also in a dry run. Checked in a call of its own, before any document is opened.
+    let all: Vec<String> = found.iter().map(|f| f.id.clone()).collect();
+    let r = retry(c, "looking for unsaved changes", |c| {
         c.small(
-            "could not close a document",
-            &format!(
-                "function run() {{ const app = adsk.core.Application.get(); const IDS: string[] = \
-                 [{}]; let n = 0; for (let i = app.documents.count - 1; i >= 0; i--) {{ if (i >= \
-                 app.documents.count) continue; const x = app.documents.item(i); if (x.dataFile && \
-                 IDS.indexOf(x.dataFile.id) >= 0 && x.isModified) {{ x.close(false); n++; }} }} \
-                 adsk.result = JSON.stringify({{ ok: true, closed: n }}); }} run();",
-                all.join(", ")
-            ),
+            "could not read the open documents",
+            &unsaved_js(&all, false),
         )
     })?;
+    refuse_unsaved(&unsaved_names(&r))?;
     let mut next = 0;
     while next < found.len() {
         let ids: Vec<String> = found[next..].iter().map(|f| js_str(&f.id)).collect();
@@ -1704,7 +2136,7 @@ fn save_version(c: &mut Conn, id: &str, before: u64, what: &str) -> Result<u64, 
             if v > before {
                 return Ok(v);
             }
-            std::thread::sleep(Duration::from_secs(5));
+            pause(5);
         }
         match r {
             Err(PushError(m)) if !transient(&m) => return Err(PushError(m)),
@@ -1740,7 +2172,7 @@ fn save_new(c: &mut Conn, name: &str, folder: &str) -> Result<String, PushError>
                     break;
                 }
                 Err(PushError(m)) if m.contains("still running an earlier call") => {
-                    std::thread::sleep(Duration::from_secs(5));
+                    pause(5);
                 }
                 Err(_) => break,
             }
@@ -1757,7 +2189,7 @@ fn save_new(c: &mut Conn, name: &str, folder: &str) -> Result<String, PushError>
             Err(PushError(m)) => eprintln!("note: saving `{name}`: {m} — again ({})", attempt + 1),
             Ok(_) => eprintln!("note: `{name}` is not saved yet — again ({})", attempt + 1),
         }
-        std::thread::sleep(Duration::from_secs(5));
+        pause(5);
     }
     Err(PushError(format!(
         "`{name}` could not be saved into the folder"
@@ -2771,7 +3203,7 @@ fn incremental(
             match r {
                 Err(PushError(m)) if m.contains("reference not updated") && tries < 12 => {
                     tries += 1;
-                    std::thread::sleep(Duration::from_secs(10));
+                    pause(10);
                 }
                 other => break other,
             }
@@ -3123,8 +3555,7 @@ fn incremental(
     // took its parts' latest versions changes no parameter's behaviour)
     if !shared.checks.is_empty() && new_versions.iter().any(|n| n != doc) {
         run_checks(
-            &mut c.mcp,
-            &c.session,
+            c,
             &shared.checks,
             &[
                 (FOLDER_MARK, folder),
@@ -3137,6 +3568,7 @@ fn incremental(
                     doc,
                 ),
             ],
+            &params_doc,
             1,
         )?;
     }
@@ -3191,8 +3623,10 @@ fn export_wanted(
 /// to the latest versions by its UPDATE script (recomputed, checked against datum's build,
 /// stamped) and saved; a document with a visible sketch is tidied (hidden) and saved; then the
 /// ASSEMBLY, last: every reference to its latest version, its pose check and motion checks,
-/// saved. A document already clean gets no new version. Finally every document is read again:
-/// one still out of date fails the push (`E0926`). `folders`: the ids the export's documents
+/// saved. A document already clean gets no new version. A document EDITED in Fusion since
+/// datum saved it is never tidied, stamped or re-signed without `--force` ([`final_plan`]; the
+/// assembly then waits too): the push ends `E0929` naming it. Finally every document is read
+/// again: one still out of date fails the push (`E0926`). `folders`: the ids the export's documents
 /// lie in (the insert / check scripts' folder mark).
 fn finalize(
     c: &mut Conn,
@@ -3202,7 +3636,7 @@ fn finalize(
     target: &Target,
     folders: &str,
 ) -> Result<(), PushError> {
-    use crate::fusion_sync::{plan_scoped, Action};
+    use crate::fusion_sync::plan_scoped;
     use datum_param::targets::fusion::documents::FOLDER_MARK;
     use datum_param::targets::fusion::sync::DOC_ID_MARK;
     let (_, _, asm, motion) = docs;
@@ -3213,29 +3647,30 @@ fn finalize(
         .map(|w| w.identity.clone())
         .unwrap_or_default();
     let updates = header_files(args.script, "UPDATE ")?;
-    // (the parameters document closed: a part reads a derived value only from the saved
-    // version of a closed source, §13.6)
-    close_marked(&mut c.mcp, &c.session, "parameters")?;
+    // (read first: a copy with unsaved changes is refused, never closed)
     let (found, scope) = match target {
         Target::Flat(f) => (scan(c, f)?, None),
         Target::Tree(root, scope) => (scan_tree(c, root)?.0, Some(scope.clone())),
     };
-    let p = plan_scoped(&wanted, &found, true, scope.as_deref());
+    // (the parameters document closed: a part reads a derived value only from the saved
+    // version of a closed source, §13.6)
+    close_marked(&mut c.mcp, &c.session, "parameters")?;
+    // (planned with the push's own --force: a document edited in Fusion is matched — it is
+    // this export's — but never re-signed as datum's without it, `final_plan`)
+    let p = plan_scoped(&wanted, &found, args.force, scope.as_deref());
+    let fin = final_plan(&wanted, &found, &p, args.force);
+    for name in &fin.edited {
+        eprintln!(
+            "warning: `{name}` was edited in Fusion since datum saved it — the final step leaves \
+             it as it is"
+        );
+    }
     let mut touched: Vec<String> = Vec::new();
-    let mut asm_step = None;
-    for st in &p.steps {
-        let w = &wanted[st.wanted];
-        let Some(fi) = st.found else { continue };
-        if st.action == Action::Create {
-            continue;
-        }
+    for &(k, fi, tidy) in &fin.docs {
+        let w = &wanted[k];
         let f = &found[fi];
-        if w.kind == "assembly" {
-            asm_step = Some((st.wanted, fi));
-            continue;
-        }
         let extra = tree_attrs(&scope, w);
-        if f.stale && w.kind == "part" {
+        if tidy == Tidy::Update {
             let Some(script) = updates
                 .iter()
                 .find(|(n, _)| *n == w.name)
@@ -3263,7 +3698,7 @@ fn finalize(
                 match r {
                     Err(PushError(m)) if m.contains("reference not updated") && tries < 12 => {
                         tries += 1;
-                        std::thread::sleep(Duration::from_secs(10));
+                        pause(10);
                     }
                     other => break other,
                 }
@@ -3274,7 +3709,7 @@ fn finalize(
             close_active(c)?;
             println!("saved part `{}` v{v} (references up to date)", w.name);
             touched.push(w.name.clone());
-        } else if f.visible_sketches > 0 {
+        } else {
             let id = f.id.clone();
             retry(c, "opening a document", |c| {
                 close_by_id(c, &id)?;
@@ -3291,47 +3726,45 @@ fn finalize(
         }
     }
     // The assembly, last.
-    if let Some((k, fi)) = asm_step {
+    if let Some((k, fi)) = fin.assembly {
         let w = &wanted[k];
         let f = &found[fi];
-        if !touched.is_empty() || f.stale || f.outdated || f.visible_sketches > 0 {
-            let counts = w.counts.unwrap_or([0, 0, asm.len()]);
-            let checks: Vec<PathBuf> = asm[asm.len().saturating_sub(counts[2])..].to_vec();
-            let id = f.id.clone();
+        let counts = w.counts.unwrap_or([0, 0, asm.len()]);
+        let checks: Vec<PathBuf> = asm[asm.len().saturating_sub(counts[2])..].to_vec();
+        let id = f.id.clone();
+        println!(
+            "assembly `{}`: references brought to the latest versions",
+            w.name
+        );
+        let last = retry(c, "updating the assembly", |c| {
+            let u = open_assembly_updated(c, &id, &identity)?;
             println!(
-                "assembly `{}`: references brought to the latest versions",
-                w.name
+                "  references updated: {}",
+                u.get("updated").unwrap_or(&Value::Null)
             );
-            let last = retry(c, "updating the assembly", |c| {
-                let u = open_assembly_updated(c, &id, &identity)?;
-                println!(
-                    "  references updated: {}",
-                    u.get("updated").unwrap_or(&Value::Null)
-                );
-                let last = run_scripts(
-                    &mut c.mcp,
-                    &c.session,
-                    &checks,
-                    1,
-                    &[(FOLDER_MARK, folders)],
-                )?;
-                for m in motion.iter() {
-                    let r = run_scripts(&mut c.mcp, &c.session, std::slice::from_ref(m), 1, &[])?;
-                    println!("  motion: {}", r.get("result").unwrap_or(&Value::Null));
-                }
-                Ok(last)
-            })?;
-            println!("assembly: {}", last.get("result").unwrap_or(&Value::Null));
-            let mut extra = tree_attrs(&scope, w);
-            if scope.is_some() {
-                extra.push(("folders", Some(f.ledger.join(" "))));
+            let last = run_scripts(
+                &mut c.mcp,
+                &c.session,
+                &checks,
+                1,
+                &[(FOLDER_MARK, folders)],
+            )?;
+            for m in motion.iter() {
+                let r = run_scripts(&mut c.mcp, &c.session, std::slice::from_ref(m), 1, &[])?;
+                println!("  motion: {}", r.get("result").unwrap_or(&Value::Null));
             }
-            stamp_with(c, w, Some(&hash), &extra)?;
-            let v = save_version(c, &id, f.version, "datum: references brought up to date")?;
-            close_active(c)?;
-            println!("saved `{}` v{v} (references up to date)", w.name);
-            touched.push(w.name.clone());
+            Ok(last)
+        })?;
+        println!("assembly: {}", last.get("result").unwrap_or(&Value::Null));
+        let mut extra = tree_attrs(&scope, w);
+        if scope.is_some() {
+            extra.push(("folders", Some(f.ledger.join(" "))));
         }
+        stamp_with(c, w, Some(&hash), &extra)?;
+        let v = save_version(c, &id, f.version, "datum: references brought up to date")?;
+        close_active(c)?;
+        println!("saved `{}` v{v} (references up to date)", w.name);
+        touched.push(w.name.clone());
     }
     // Every document of the export read again: none may be out of date.
     let ids: Vec<String> = p
@@ -3375,6 +3808,27 @@ fn finalize(
                 .join(", ")
         );
     }
+    if !fin.edited.is_empty() {
+        let names: Vec<String> = fin.edited.iter().map(|n| format!("`{n}`")).collect();
+        let (was, it, it_is) = if fin.edited.len() == 1 {
+            ("was", "it", "it is")
+        } else {
+            ("were", "them", "they are")
+        };
+        return Err(PushError(format!(
+            "{SYNC_MARK}{} {was} edited in Fusion since datum saved {it} — the final step left \
+             {it} as {it_is} (references and sketches not brought up to date, nothing re-signed \
+             as datum's work){}: undo the edit in Fusion (restore the version datum saved) and \
+             run the same command again, or pass --force to bring {it} up to date as datum's \
+             (the edit stays in the version history)",
+            names.join(", "),
+            if fin.waits {
+                ", and the assembly waits for it"
+            } else {
+                ""
+            },
+        )));
+    }
     if !stale.is_empty() {
         return Err(PushError(format!(
             "{CHECK_MARK}after the push {} document(s) still reference older versions: {} — \
@@ -3385,6 +3839,80 @@ fn finalize(
     }
     println!("final check: no document of the export has an out-of-date reference");
     Ok(())
+}
+
+/// What the final step does with one document of the export (FUSION.md §15.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tidy {
+    /// A part whose references are out of date: its UPDATE script (checked), stamped, saved.
+    Update,
+    /// A visible sketch: hidden, stamped, saved.
+    Hide,
+}
+
+/// The final step's plan (FUSION.md §15.7), from the push's plan `p` of the documents read
+/// afresh.
+#[derive(Debug, Default, PartialEq)]
+struct FinalPlan {
+    /// The parameters document and the parts to tidy: (wanted, found, what), in plan order.
+    docs: Vec<(usize, usize, Tidy)>,
+    /// The assembly (wanted, found), brought up to date after them.
+    assembly: Option<(usize, usize)>,
+    /// The assembly would be brought up to date but waits for a document edited in Fusion.
+    waits: bool,
+    /// Documents the step would touch that were EDITED in Fusion since datum saved them
+    /// (`Found::hand_edited`): without `force` left as they are — never re-signed (`sig`) as
+    /// datum's own, which the next push would then overwrite — and reported (`E0929`).
+    edited: Vec<String>,
+}
+
+fn final_plan(
+    wanted: &[crate::fusion_sync::Wanted],
+    found: &[crate::fusion_sync::Found],
+    p: &crate::fusion_sync::Plan,
+    force: bool,
+) -> FinalPlan {
+    use crate::fusion_sync::Action;
+    let mut out = FinalPlan::default();
+    let mut asm = None;
+    for st in &p.steps {
+        let w = &wanted[st.wanted];
+        let Some(fi) = st.found else { continue };
+        if st.action == Action::Create {
+            continue;
+        }
+        let f = &found[fi];
+        if w.kind == "assembly" {
+            asm = Some((st.wanted, fi));
+            continue;
+        }
+        let tidy = if f.stale && w.kind == "part" {
+            Tidy::Update
+        } else if f.visible_sketches > 0 {
+            Tidy::Hide
+        } else {
+            continue;
+        };
+        if f.hand_edited() && !force {
+            out.edited.push(f.name.clone());
+            continue;
+        }
+        out.docs.push((st.wanted, fi, tidy));
+    }
+    if let Some((k, fi)) = asm {
+        let f = &found[fi];
+        if !out.docs.is_empty() || f.stale || f.outdated || f.visible_sketches > 0 {
+            if f.hand_edited() && !force {
+                out.edited.push(f.name.clone());
+            } else if out.edited.is_empty() {
+                out.assembly = Some((k, fi));
+            } else {
+                // its pose check would judge the edit: it waits until that is resolved
+                out.waits = true;
+            }
+        }
+    }
+    out
 }
 
 /// The end of an incremental push: which documents got a new version, then `E0926` for
@@ -3522,7 +4050,390 @@ mod tests {
         assert!(s.contains("[\"3-BS-A-2001_Kopf\", \"a'b\"]"), "{s}");
         assert!(s.contains("itemByName('datum', 'export')"));
         assert!(s.contains("itemByName('datum', 'parameters')"));
-        assert!(s.contains("doc.close(false)"));
+        // only a copy it opened itself is closed: an open one may hold unsaved changes
+        assert!(
+            s.contains("const doc = open || app.documents.open(file, false)"),
+            "{s}"
+        );
+        assert!(s.contains("if (!open) doc.close(false)"), "{s}");
+        assert_eq!(s.matches(".close(").count(), 1, "{s}");
+    }
+
+    #[test]
+    fn the_scan_never_closes_a_document_with_unsaved_changes() {
+        let ids = ["urn:a".to_string(), "urn:b".to_string()];
+        let s = super::unsaved_js(&ids, false);
+        assert!(s.contains("[\"urn:a\", \"urn:b\"]"), "{s}");
+        assert!(s.contains("KEYS.indexOf(x.dataFile.id)"), "{s}");
+        assert!(s.contains("x.isModified"), "{s}");
+        assert!(!s.contains("close("), "it closes nothing: {s}");
+        // the parameter checks open documents by name (and close open copies of that name)
+        let s = super::unsaved_js(&["O'Brien parameters".to_string()], true);
+        assert!(s.contains("KEYS.indexOf(x.dataFile.name)"), "{s}");
+        assert!(s.contains("[\"O'Brien parameters\"]"), "{s}");
+        assert!(!s.contains("close("), "{s}");
+        assert_eq!(
+            super::unsaved_names(&json!({ "ok": true, "unsaved": ["b", "a", "b"] })),
+            ["a", "b"]
+        );
+        assert!(super::refuse_unsaved(&[]).is_ok());
+        let e = super::refuse_unsaved(&["3-BS-A-2001_Kopf".to_string()])
+            .err()
+            .unwrap()
+            .0;
+        assert!(e.starts_with(super::SYNC_MARK), "E0929: {e}");
+        assert!(
+            e.contains(
+                "document `3-BS-A-2001_Kopf` has unsaved changes in Fusion — save or close it \
+                 first"
+            ),
+            "{e}"
+        );
+        assert!(!super::transient(&e), "a refusal is never tried again");
+    }
+
+    #[test]
+    fn a_name_goes_into_a_check_script_as_a_complete_escaped_literal() {
+        use datum_param::targets::fusion::documents::{
+            ASSEMBLY_DOC_MARK, FOLDER_MARK, PARAMETERS_DOC_MARK,
+        };
+        let code = format!(
+            "for (const fid of '{FOLDER_MARK}'.split(' ')) {{}}\nconst doc = \
+             openDoc('{PARAMETERS_DOC_MARK}');\nupdateRefs(openDoc(\"{ASSEMBLY_DOC_MARK}\"));\n"
+        );
+        let marks = [
+            (FOLDER_MARK, "urn:f1 urn:f2"),
+            (PARAMETERS_DOC_MARK, "O'Brien parameters"),
+            (
+                ASSEMBLY_DOC_MARK,
+                "a\\b \"c\"\n\u{2028}@datum-parameters-doc@",
+            ),
+        ];
+        let out = super::fill_literals(&code, &marks).unwrap();
+        assert_eq!(
+            out,
+            "for (const fid of 'urn:f1 urn:f2'.split(' ')) {}\nconst doc = openDoc('O\\'Brien \
+             parameters');\nupdateRefs(openDoc(\"a\\\\b \\\"c\\\"\\u000a\\u2028@datum-parameters-doc@\"));\n"
+        );
+        // A placeholder that is no string literal of its own: refused, never half filled.
+        let bad = format!("openDoc('x {PARAMETERS_DOC_MARK}')");
+        assert!(super::fill_literals(&bad, &marks)
+            .unwrap_err()
+            .contains("is not a string literal of its own"));
+        assert_eq!(super::js_quoted("a'b\u{2029}", '\''), "'a\\'b\\u2029'");
+    }
+
+    #[test]
+    fn a_failed_check_step_sets_the_documents_back_and_names_what_holds_the_value() {
+        let whats: Vec<String> = [
+            "1 c.tb=4mm set",
+            "1 c.tb=4mm part P",
+            "1 c.tb=4mm assembly",
+            "1 c.tb=4mm reset",
+            "1 c.tb=4mm part P back",
+            "1 c.tb=4mm assembly back",
+            "2 c.ty=5mm set",
+            "2 c.ty=5mm assembly",
+            "2 c.ty=5mm reset",
+            "2 c.ty=5mm assembly back",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let ok = || Ok(json!({ "ok": true, "result": { "ok": true } }));
+        // The assembly check fails after `set` saved the parameters document and `part P` saved
+        // P at the check value: reset and the back steps run before the error returns.
+        let mut ran: Vec<usize> = Vec::new();
+        let e = super::check_steps(&whats, 1, "rig parameters", |k| {
+            ran.push(k);
+            if k == 2 {
+                Err(PushError(
+                    "parameter check 1 c.tb=4mm assembly failed in Fusion: x".into(),
+                ))
+            } else {
+                ok()
+            }
+        })
+        .err()
+        .unwrap()
+        .0;
+        assert_eq!(ran, [0, 1, 2, 3, 4, 5], "the second parameter never starts");
+        assert!(
+            e.starts_with("parameter check 1 c.tb=4mm assembly failed"),
+            "{e}"
+        );
+        assert!(e.contains("set back to the exported values"), "{e}");
+        // The set-back fails too — the reset: the back steps would only read the check value
+        // again; the error names what may still hold it and where to resume.
+        let mut ran: Vec<usize> = Vec::new();
+        let e = super::check_steps(&whats, 1, "rig parameters", |k| {
+            ran.push(k);
+            if [2, 3].contains(&k) {
+                Err(PushError("io: transport error".into()))
+            } else {
+                ok()
+            }
+        })
+        .err()
+        .unwrap()
+        .0;
+        assert_eq!(ran, [0, 1, 2, 3]);
+        assert!(
+            e.contains("may still hold c.tb=4mm") && e.contains("`rig parameters`, `P`"),
+            "{e}"
+        );
+        assert!(e.contains("--checks-only --start-at 4"), "{e}");
+        // … P's back step: the parameters document is back, P is not, and the assembly is not
+        // saved over it.
+        let mut ran: Vec<usize> = Vec::new();
+        let e = super::check_steps(&whats, 1, "rig parameters", |k| {
+            ran.push(k);
+            if [2, 4].contains(&k) {
+                Err(PushError("io: transport error".into()))
+            } else {
+                ok()
+            }
+        })
+        .err()
+        .unwrap()
+        .0;
+        assert_eq!(ran, [0, 1, 2, 3, 4]);
+        assert!(
+            e.contains("may still hold c.tb=4mm") && e.contains("): `P` —"),
+            "{e}"
+        );
+        // A failure before any `set` (or after a whole parameter is back): nothing to set back.
+        let mut ran: Vec<usize> = Vec::new();
+        let e = super::check_steps(&whats, 1, "rig parameters", |k| {
+            ran.push(k);
+            if k == 0 {
+                Err(PushError("x".into()))
+            } else {
+                ok()
+            }
+        })
+        .err()
+        .unwrap()
+        .0;
+        assert_eq!((ran, e.as_str()), (vec![0], "x"));
+        // Resumed (`--start-at 8`) inside the second parameter, after its `set`: a failure
+        // there sets the second one back.
+        let mut ran: Vec<usize> = Vec::new();
+        let e = super::check_steps(&whats, 8, "rig parameters", |k| {
+            ran.push(k);
+            if k == 7 {
+                Err(PushError("y".into()))
+            } else {
+                ok()
+            }
+        })
+        .err()
+        .unwrap()
+        .0;
+        assert_eq!(ran, [7, 8, 9]);
+        assert!(e.starts_with("y — the documents were set back"), "{e}");
+    }
+
+    /// A connection that never reaches Fusion (the step closures below do not use it).
+    fn offline() -> Conn {
+        Conn {
+            mcp: Mcp::placeholder(),
+            session: "s".into(),
+            started: false,
+            lib: Vec::new(),
+            lib_open: false,
+            params_open: None,
+            hub: None,
+        }
+    }
+
+    #[test]
+    fn a_check_step_runs_a_transport_failure_again() {
+        let mut c = offline();
+        let mut n = 0;
+        let r = super::check_step(&mut c, "1 c.tb=4mm set", |_| {
+            n += 1;
+            match n {
+                1 => Err(PushError("io: transport error: Peer disconnected".into())),
+                2 => {
+                    Ok(json!({ "ok": false, "error": "An API Object refers to a deleted Object" }))
+                }
+                3 => Ok(
+                    json!({ "ok": true, "result": { "ok": false, "error": "datum: reference not updated: P" } }),
+                ),
+                _ => Ok(json!({ "ok": true, "result": { "ok": true, "set": "c.tb = 4mm" } })),
+            }
+        });
+        assert!(r.is_ok(), "{:?}", r.err().map(|e| e.0));
+        assert_eq!(n, 4);
+        // A datum check failure is never repeated.
+        let mut n = 0;
+        let r = super::check_step(&mut c, "1 c.tb=4mm part P", |_| {
+            n += 1;
+            Ok(json!({ "ok": false, "error": "datum check: part P does not match" }))
+        });
+        assert!(r.is_err());
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn a_dry_run_is_refused_where_it_would_write() {
+        let script = std::path::Path::new("m.fusion.ts");
+        let args = |dry: bool, checks_only: bool| PushArgs {
+            script,
+            session: None,
+            project: Some("P"),
+            name: None,
+            keep_session: false,
+            start_at: 1,
+            folder: checks_only.then_some("urn:f"),
+            only: &[],
+            keep_going: false,
+            checks_only,
+            into: None,
+            force: false,
+            dry_run: dry,
+            tree: None,
+            hub: None,
+        };
+        let docs: Documents = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        // A single-document export would be built and saved into --project.
+        let e = super::check_args(&args(true, false), None).err().unwrap().0;
+        assert!(e.starts_with("--dry-run prints the plan"), "{e}");
+        assert!(super::check_args(&args(false, false), None).is_ok());
+        // --checks-only saves versions.
+        let e = super::check_args(&args(true, true), Some(&docs))
+            .err()
+            .unwrap()
+            .0;
+        assert!(e.starts_with("--dry-run goes without --checks-only"), "{e}");
+        assert!(super::check_args(&args(true, false), Some(&docs)).is_ok());
+        assert!(super::check_args(&args(false, true), Some(&docs)).is_ok());
+    }
+
+    #[test]
+    fn the_final_step_never_re_signs_a_document_edited_in_fusion() {
+        use crate::fusion_sync::{plan_scoped, Found, Wanted};
+        let w = |kind: &str, key: &str, name: &str| Wanted {
+            kind: kind.into(),
+            key: key.into(),
+            name: name.into(),
+            legacy: None,
+            identity: if kind == "part" {
+                format!("m.{name}.fusion (component #0 {name}) 1")
+            } else {
+                "m.fusion (assembly) 1".into()
+            },
+            fp: "f".into(),
+            structure: "s".into(),
+            counts: Some([1, 1, 1]),
+            folder: None,
+            folder_error: None,
+        };
+        let wanted = vec![
+            w("part", "name:a", "A"),
+            w("part", "name:b", "B"),
+            w("assembly", "assembly", "m"),
+        ];
+        let found: Vec<Found> = wanted
+            .iter()
+            .enumerate()
+            .map(|(i, w)| Found {
+                id: format!("id{i}"),
+                name: w.name.clone(),
+                key: Some(w.key.clone()),
+                fp: Some(w.fp.clone()),
+                structure: Some(w.structure.clone()),
+                sig: Some("2:s".into()),
+                sig_now: Some("2:s".into()),
+                export: Some(w.identity.clone()),
+                ..Found::default()
+            })
+            .collect();
+        // A is out of date, B has a visible sketch: both tidied, then the assembly.
+        let mut f = found.clone();
+        f[0].stale = true;
+        f[1].visible_sketches = 2;
+        let p = plan_scoped(&wanted, &f, false, None);
+        let fin = super::final_plan(&wanted, &f, &p, false);
+        assert_eq!(fin.docs, [(0, 0, Tidy::Update), (1, 1, Tidy::Hide)]);
+        assert_eq!(fin.assembly, Some((2, 2)));
+        assert!(fin.edited.is_empty());
+        // A was edited in Fusion (its signature differs): never updated, stamped or re-signed
+        // — reported; the assembly waits for it. With --force it is brought up to date.
+        f[0].sig_now = Some("2:edited".into());
+        let p = plan_scoped(&wanted, &f, false, None);
+        let fin = super::final_plan(&wanted, &f, &p, false);
+        assert_eq!(fin.docs, [(1, 1, Tidy::Hide)]);
+        assert_eq!(fin.edited, ["A"]);
+        assert_eq!(fin.assembly, None);
+        assert!(fin.waits);
+        let p = plan_scoped(&wanted, &f, true, None);
+        let fin = super::final_plan(&wanted, &f, &p, true);
+        assert_eq!(fin.docs, [(0, 0, Tidy::Update), (1, 1, Tidy::Hide)]);
+        assert!(fin.edited.is_empty() && fin.assembly == Some((2, 2)));
+        // An edited document the step would not touch is left alone, nothing reported.
+        let mut f = found.clone();
+        f[0].sig_now = Some("2:edited".into());
+        let p = plan_scoped(&wanted, &f, false, None);
+        assert_eq!(
+            super::final_plan(&wanted, &f, &p, false),
+            FinalPlan::default()
+        );
+        // The assembly edited in Fusion and out of date: left as it is, reported.
+        let mut f = found;
+        f[2].outdated = true;
+        f[2].sig_now = Some("2:edited".into());
+        let p = plan_scoped(&wanted, &f, false, None);
+        let fin = super::final_plan(&wanted, &f, &p, false);
+        assert_eq!((fin.assembly, fin.edited), (None, vec!["m".to_string()]));
+    }
+
+    #[test]
+    fn a_refused_login_takes_at_most_three_fresh_tokens() {
+        use super::{relogin, Relogin};
+        let m = "the Fusion MCP server refused the login (HTTP 401)";
+        assert!(matches!(relogin(m, None, "t0", 0, 0), Relogin::Fail(e) if e.contains(LOGIN_MARK)));
+        assert_eq!(
+            relogin(m, Some("t1"), "t0", 0, 0),
+            Relogin::Take("t1".into())
+        );
+        assert_eq!(
+            relogin(m, Some("t3"), "t2", 2, 0),
+            Relogin::Take("t3".into())
+        );
+        // a command that keeps printing new tokens the server refuses: no endless loop
+        assert!(matches!(
+            relogin(m, Some("t4"), "t3", 3, 0),
+            Relogin::Fail(e) if e.contains(LOGIN_MARK) && e.contains("refused 3 fresh tokens")
+        ));
+        // the old token again: wait, at most 15 minutes
+        assert_eq!(relogin(m, Some("t0"), "t0", 0, 44), Relogin::Wait);
+        assert!(
+            matches!(relogin(m, Some(""), "t0", 0, 45), Relogin::Fail(e) if e.contains("15 minutes"))
+        );
+    }
+
+    #[test]
+    fn a_queued_start_is_waited_for_at_most_fifteen_minutes() {
+        let mut calls = 0;
+        let r = super::start_with(|| {
+            calls += 1;
+            Ok(json!({ "queuedStart": { "status": "queued" } }))
+        });
+        let e = r.err().unwrap().0;
+        assert!(e.contains("still queued after 15 minutes"), "{e}");
+        assert_eq!(calls, super::MAX_QUEUED_WAITS + 1);
+        let mut calls = 0;
+        let r = super::start_with(|| {
+            calls += 1;
+            Ok(if calls < 3 {
+                json!({ "queuedStart": { "status": "queued" } })
+            } else {
+                json!({ "engine_session_id": "e1" })
+            })
+        });
+        assert_eq!(r.ok().as_deref(), Some("e1"));
     }
 
     #[test]
@@ -3537,13 +4448,27 @@ mod tests {
 
     #[test]
     fn hub_finds_the_project_and_never_creates_it_there() {
-        let code = super::project_code("MSUP", Some("Backverbot"));
-        assert!(code.contains("app.data.dataHubs"), "{code}");
-        assert!(code.contains(super::NOHUB_MARK) && code.contains(super::NOPROJECT_MARK));
+        for create in [true, false] {
+            let code = super::project_code("MSUP", Some("Backverbot"), create);
+            assert!(code.contains("app.data.dataHubs"), "{code}");
+            assert!(code.contains(super::NOHUB_MARK) && code.contains(super::NOPROJECT_MARK));
+            assert!(!code.contains("ps.add("), "{code}");
+            assert!(code.contains("app.data.activeHub = hub"), "{code}");
+        }
+        let code = super::project_code("MSUP", None, true);
+        assert!(
+            code.contains("activeHub") && code.contains("ps.add("),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn a_dry_run_or_a_lookup_never_creates_the_project() {
+        // `--dry-run`, `--into`: the project is looked up, never made (a missing one: none).
+        let code = super::project_code("MSUP", None, false);
+        assert!(code.contains("activeHub"), "{code}");
         assert!(!code.contains("ps.add("), "{code}");
-        assert!(code.contains("app.data.activeHub = hub"), "{code}");
-        let code = super::project_code("MSUP", None);
-        assert!(code.contains("activeHub") && code.contains("ps.add("), "{code}");
+        assert!(code.contains("ok: true"), "{code}");
     }
 
     #[test]

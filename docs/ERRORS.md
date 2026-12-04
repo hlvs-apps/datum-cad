@@ -432,9 +432,12 @@ in the registry yet (`W0200`). Exit 1, nothing written. **Fix:** `datum names re
 ### E0210 — `datum names` refused
 No project file governs the path, the project file or registry is broken, the name is not
 registered / already retired, the new name of a `rename` breaks the convention or its number is
-taken, the registry (or the part list of `csv -o`) could not be written, or `backfill` got no
-`--registered` / `--retired`, a date that is not `YYYY-MM-DD`, or a name the registry does not hold.
-Exit 2. **Fix:** as the message says.
+taken, the registry (or the part list of `csv -o`) could not be written, `csv -o` names the name
+registry, the project file `datum.toml` or the design itself (resolved: also through `..` or a
+symlink — `` `datum-names.toml` is the name registry (…) — the part list is never written over it
+``; nothing is written), or `backfill` got no `--registered` / `--retired`, a date that is not
+`YYYY-MM-DD`, or a name the registry does not hold. Exit 2. **Fix:** as the message says (for
+`csv -o`: another file name).
 
 ### W0200 — a name is not in the registry yet
 The design is accepted (exit 0), but the writing commands refuse the name (`E0209`) until it is
@@ -2540,13 +2543,24 @@ the server refused it (HTTP 401 / 403: expired, or for another server); the serv
 another HTTP error or no reply; a tool call failed; a script reported a failure in Fusion (its
 error and logs are printed — `Ran out of stack space trying to match the regular expression` at
 stage `transport` is a script over the Fusion MCP's ~30 KB per call: re-export with the default
-`DATUM_FUSION_CALL_BYTES`); the project could not be found or created. `--start-at <k>` (with
+`DATUM_FUSION_CALL_BYTES`); the project could not be found or created; the engine start stayed
+queued for 15 minutes (`the Fusion engine start is still queued after 15 minutes …`: no engine
+became free — run it again later); a parameter-check script whose placeholder is no string
+literal of its own (`` … its placeholder `@datum-parameters-doc@` is not a string literal of its
+own — re-export with this datum ``, before any step runs). `--start-at <k>` (with
 `--session`) resumes a single export at the `k`-th script after a failure (a documents export:
 run the same command again with `--folder` / `--into` — it skips what is up to date); `--only <part>` (repeatable) builds and
 saves only those parts of a documents export, and no assembly; `--only` on another export, or
-naming no part of it, is this error. A session the command started is stopped
-again unless `--keep-session`. **Fix:** the one the message names; a fresh token for an expired
-login.
+naming no part of it, is this error. `--dry-run` where it would write is this error, refused
+before Fusion is reached: on a single-document export (`--dry-run prints the plan of a documents
+export's update …`: it would be built and saved) and with `--checks-only` (`--dry-run goes
+without --checks-only …`: the checks save versions). A parameter-check step that fails after
+its parameter's `set` took effect first runs that parameter's `reset` and `back` steps
+(best-effort); the message ends either `… the documents were set back to the exported values …`
+or `` … these documents may still hold c.tb=4mm (…): `<name> parameters`, `<part>` — set them
+back with the same command and `--checks-only --start-at <k>` ``. A session the command started is
+stopped again unless `--keep-session`. **Fix:** the one the message names; a fresh token for an
+expired login.
 
 #### E0926 — the Fusion build does not match datum's geometry
 `datum fusion-push` ran an export's scripts and Fusion built them, but a part is not what datum
@@ -2599,17 +2613,38 @@ refuses before changing anything (exit 1) when:
 - two documents carry the same datum identity (`` 2 documents carry the datum identity
   `name:lib/m.datum:kopf_t:teil` … ``: a copy made in Fusion), or several documents of an older
   export could be the same part (`` 2 documents of an older datum export could be `kopf` … ``);
-- a NEW part's name is that of a datum document of another part (one the design no longer has).
+- a NEW part's name is that of a datum document of another part (one the design no longer has);
+- a wanted name is that of a document of ANOTHER datum export (`` `rig` is the name of a
+  document of another datum export (`zeug.fusion`, in `/`) … ``): only documents that provably
+  belong to this export — the same tree scope, or an export stamp (`datum` / `export`, `datum` /
+  `parameters`) naming this export — are ever matched; another export's, flat-pushed or
+  tree-pushed, is never matched, renamed or rebuilt (docs/targets/FUSION.md §14.2), also not with
+  `--force`;
+- a datum document carries a wanted identity or name but no export stamp naming any export (``
+  `rig` carries the datum identity `assembly` but no export stamp naming this export … pass
+  --force to adopt it … ``);
+- a document of the folder — or one the parameter checks open by name — is open in the session
+  with unsaved changes (`` document `3-BS-A-2001_Kopf` has unsaved changes in Fusion — save or
+  close it first ``) — datum never closes it (that would discard the changes); also in a dry run;
+- the FINAL step (docs/targets/FUSION.md §15.7 — also of `--checks-only`) would bring a document
+  edited in Fusion up to date (its references, its sketches): it is left as it is — never
+  re-signed as datum's work — and the assembly waits for it (`` `kopf` was edited in Fusion since
+  datum saved it — the final step left it as it is … ``); the other documents are done.
 
 **Fix:** an edit: undo it in Fusion (restore the version datum saved — the version history has it),
 or pass `--force` — the document is rebuilt from the export and the edit stays in its version
 history. Duplicates: keep one document per identity (move or rename the copies out of the folder).
-`--dry-run` prints the plan without changing anything.
+Another export's document: push into another folder, or rename one of them. A document without
+an export stamp that IS this export's: `--force` adopts it. Unsaved changes: save the document
+(or close it, discarding them yourself) in Fusion. `--dry-run` prints the plan without changing
+anything.
 
 #### E0930 — the Fusion login expired
 `datum fusion-push` got HTTP 401 from the Fusion MCP server and could not get a fresh login: no
-`DATUM_FUSION_TOKEN_CMD` is set, or it printed no new token within 15 minutes. Exit 1; what was
-saved stays saved. **Fix:** log in to the Fusion MCP server again (an MCP client's call to it
+`DATUM_FUSION_TOKEN_CMD` is set, it printed no new token within 15 minutes, or the server refused
+3 fresh tokens of it in a row for one call (`` … the server refused 3 fresh tokens of
+`DATUM_FUSION_TOKEN_CMD` in a row (a token for another server?) … ``). Exit 1; what was saved
+stays saved. **Fix:** log in to the Fusion MCP server again (an MCP client's call to it
 refreshes the login), set `DATUM_FUSION_TOKEN` to the fresh token — or `DATUM_FUSION_TOKEN_CMD` to
 a command that prints it, then the push refreshes it itself — and run the same command again:
 an update into a folder (every documents push is one) skips what is already up to date and goes
@@ -2687,8 +2722,11 @@ exit 1. **Fix:** pass one of the listed names.
 
 #### E0956 — `fusion-push --hub`: the hub has no such project
 `--project` names no project of that hub. With `--hub` a project is never created (without it a
-missing project is made in the active hub). Nothing changed, exit 1. **Fix:** the project's exact
-name, or make it in Fusion first.
+missing project is made in the active hub — only by a push that writes: `--project` alone or
+`--tree`, never by `--dry-run`). Also: `--into` names a folder of a project the active hub does not
+have (`` the active hub has no project `X` — --into names a folder of an existing project (a lookup
+never makes one) ``) — a lookup never makes the project. Nothing changed, exit 1. **Fix:** the
+project's exact name, or make it in Fusion first.
 
 ### Parameter descriptions — `E0960`, `W0960`–`W0962` (`///` doc comments, LANGUAGE.md §1.1, docs/targets/FUSION.md §3.4)
 
@@ -3661,7 +3699,8 @@ measured failure — not a false alarm.
 - **`datum fusion-push SCRIPT`** — runs an export's scripts in cloud Fusion: **0** every script ran
   (and, with `--project`, the document was saved; a documents export: the folder is up to date),
   **1** the first failure (`E0925`; a build that does not match datum's geometry: `E0926`; a
-  foreign document under a wanted name `E0928`; a datum document edited in Fusion or an
+  foreign document under a wanted name `E0928`; a datum document edited in Fusion, another
+  export's document under a wanted name, a document with unsaved changes in the session or an
   ambiguous folder `E0929`; an expired login `E0930`).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
