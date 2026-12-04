@@ -273,8 +273,10 @@ pub(crate) enum FlatRole {
     Fixed,
     /// The caller's own constructor call (`c: cfg(tb: 4mm)`).
     Passed,
-    /// The default call's argument, or the constructor's own default.
-    Default,
+    /// The default call's argument (no constructor call passed), or the constructor's own
+    /// default. `constant`: that expression is a constant (a FREE parameter at its value);
+    /// else it is the constructor's formula over its earlier parameters (DERIVED).
+    Default { constant: bool },
 }
 
 /// What a field of a flattened struct parameter is in a parametric record.
@@ -6082,10 +6084,13 @@ impl<'a> Evaluator<'a> {
     /// its constructor called with each constructor parameter `q` bound to — in this
     /// order — `fixed["<param>.<q>"]` (a pin, a `--set`, an override), the argument
     /// the caller's own constructor call `passed` gives it (evaluated in the caller's
-    /// scope), the default call's (constant) argument, else `q`'s own default in the
-    /// constructor's frame. With the parametric shadow on, `decide` says per field
-    /// whether it is a FREE parameter (its own `Param` leaf), a DERIVED one (declared
-    /// with its expression) or no parameter at all (its value, untouched).
+    /// scope), the default call's (constant) argument ONLY when the caller passed no
+    /// constructor call, else `q`'s own default in the constructor's frame. A passed call
+    /// REPLACES the default call, exactly as the ordinary call `f(c: cfg(tb: 4mm))` binds
+    /// it: a field it leaves out is the constructor's own default, never the default
+    /// call's. With the parametric shadow on, `decide` says per field whether it is a FREE
+    /// parameter (its own `Param` leaf), a DERIVED one (declared with its expression) or no
+    /// parameter at all (its value, untouched).
     fn eval_flat_struct<'p>(
         &mut self,
         sp: &crate::configure::StructParam,
@@ -6102,6 +6107,8 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         };
+        // The default call stands only where the caller passed no constructor call.
+        let default_call = passed.is_none();
         let (passed_args, mut caller_scope) = match passed {
             Some((args, scope)) => (args, Some(scope)),
             None => (&[][..], None),
@@ -6134,14 +6141,20 @@ impl<'a> Evaluator<'a> {
                     None => self.eval_expr(e, &mut Scope::new())?,
                 };
                 (v, FlatRole::Passed, Some(*e))
-            } else if let Some((_, e)) = sp.default_args.iter().find(|(n, _)| n == qn) {
+            } else if let Some((_, e)) = sp
+                .default_args
+                .iter()
+                .find(|(n, _)| default_call && n == qn)
+            {
                 // A constant (configure admits no other): it evaluates the same anywhere.
-                (self.eval_expr(e, &mut Scope::new())?, FlatRole::Default, None)
+                let v = self.eval_expr(e, &mut Scope::new())?;
+                (v, FlatRole::Default { constant: true }, None)
             } else if let Some(d) = &q.default {
                 let caller = std::mem::replace(&mut self.in_imported_module, ctor_module);
                 let v = self.eval_expr(d, &mut ctor_scope);
                 self.in_imported_module = caller;
-                (v?, FlatRole::Default, None)
+                let constant = crate::configure::is_constant(d);
+                (v?, FlatRole::Default { constant }, None)
             } else {
                 self.fatal(
                     format!(
@@ -6318,10 +6331,14 @@ impl<'a> Evaluator<'a> {
                                 .filter(|e| !is_number_literal(e))
                                 .map(crate::pretty::format_expr),
                         }),
-                        FlatRole::Default if constant_defaults.contains(key) => {
+                        // Judged by the expression that bound it, not by the row: with a
+                        // passed call a field the call leaves out is the constructor's own
+                        // default, which may be a formula where the default call's argument
+                        // was a constant.
+                        FlatRole::Default { constant: true } => {
                             FlatDecl::Free(ParamOrigin::Default)
                         }
-                        FlatRole::Default => FlatDecl::Derived,
+                        FlatRole::Default { constant: false } => FlatDecl::Derived,
                     }
                 };
                 let v = self.eval_flat_struct(

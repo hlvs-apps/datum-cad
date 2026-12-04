@@ -721,6 +721,9 @@ impl Loader {
         // Flatten: parse each file, rebase its spans, mangle its module's names,
         // rewrite its paths, and collect the items.
         let mut program: Program = Vec::new();
+        // The `<part>_configured` wrappers `datum configure` generated (their file opens
+        // with its header): they enter their module from outside, like `fn main`.
+        let mut entries: BTreeSet<String> = BTreeSet::new();
         let root = self.root.clone();
         for mi in 0..self.modules.len() {
             let prefix = self.modules[mi].prefix.clone();
@@ -762,6 +765,11 @@ impl Loader {
                         continue;
                     }
                     if let Some(item) = rw.rewrite_item(item) {
+                        if let Item::Fn(f) = &item {
+                            if crate::configure::generated_wrapper_fn(&text, &f.name.node) {
+                                entries.insert(f.name.node.clone());
+                            }
+                        }
                         program.push(item);
                     }
                 }
@@ -772,7 +780,7 @@ impl Loader {
         // across module boundaries). Only a cleanly loaded program is lowered.
         let mut contexts = Vec::new();
         if !self.has_errors() {
-            let report = crate::context::lower(&mut program);
+            let report = crate::context::lower_with_entries(&mut program, &entries);
             self.diagnostics.extend(report.diagnostics);
             contexts = report.contexts;
         }
