@@ -1410,7 +1410,8 @@ fn fem_indeterminate(
     }
 }
 
-/// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`, `W0806`).
+/// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`, `W0806`, `W0807`,
+/// `W0809`).
 pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
     match i {
         FemIndeterminate::NoKernel { .. }
@@ -1426,6 +1427,9 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         FemIndeterminate::RegionUnderResolved { .. } => "W0806",
         // An assembly's contact solve that never settled: not a source defect.
         FemIndeterminate::ContactNotConverged { .. } => "W0807",
+        // A fastener the mesh could not preload: the mesh size, not the case, is at
+        // fault — and a joint without its clamping is no measurement.
+        FemIndeterminate::PreloadNotApplied { .. } => "W0809",
     }
 }
 
@@ -1811,7 +1815,38 @@ pub fn fem_obligation_result(
                     ),
                 );
             };
-            let g = &asm.joint_gap;
+            // A gap nothing measured is no `0 mm`: no contact joint has faces that
+            // touch in the design on both levels (more play than the closed gap, nothing
+            // within the contact distance, or every joint tied — a tied face never opens).
+            let Some(g) = asm.joint_gap.as_ref() else {
+                let contact = asm.joints.iter().filter(|j| !j.tied).count();
+                return fem_indeterminate(
+                    obligation,
+                    pred,
+                    "W0808",
+                    format!(
+                        "load case `{case}`: no joint gap was measured — {}; `joint_gap` \
+                         measures how far faces that TOUCH in the design (a modelled play of \
+                         at most 0.1 mm, or a third of the contact distance when less) open, \
+                         so there was nothing to measure; left indeterminate, \
+                         not silently passed (model the joint's faces touching, or drop the \
+                         obligation)",
+                        if asm.joints.is_empty() {
+                            "no faces of two members lie within the contact distance (no \
+                             joint was found)"
+                                .to_string()
+                        } else if contact == 0 {
+                            "every joint is tied (a tied face never opens)".to_string()
+                        } else {
+                            format!(
+                                "no face of its {contact} contact joint{} touches in the \
+                                 design on both mesh levels (every face pair has more play)",
+                                if contact == 1 { "" } else { "s" }
+                            )
+                        }
+                    ),
+                );
+            };
             (
                 g.value,
                 matches!(

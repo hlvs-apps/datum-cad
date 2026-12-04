@@ -322,24 +322,33 @@ fn assembly_notes(who: &str, a: &datum_core::geom::FemAssemblyReport) -> Vec<Str
             ));
         } else {
             v.push(format!(
-                "{who}: joint `{}`–`{}`: contact, {} mm² ({} mm² touching), gap {} mm at {}, \
+                "{who}: joint `{}`–`{}`: contact, {} mm² ({} mm² touching), gap {}, \
                  slip {} mm, pressure {} MPa",
                 name(j.a),
                 name(j.b),
                 sig(j.area),
                 sig(j.closed_area),
-                sig(j.max_gap.value),
-                point(&j.max_gap.location),
+                j.max_gap.as_ref().map_or_else(
+                    || "not measured (nothing touches in the design)".to_string(),
+                    |g| format!("{} mm at {}", sig(g.value), point(&g.location))
+                ),
                 sig(j.max_slip),
                 sig(j.max_pressure)
             ));
         }
     }
-    v.push(format!(
-        "{who}: joint gap {} mm at {} (the largest opening of faces that touch in the design)",
-        sig(a.joint_gap.value),
-        point(&a.joint_gap.location)
-    ));
+    v.push(match &a.joint_gap {
+        Some(g) => format!(
+            "{who}: joint gap {} mm at {} (the largest opening of faces that touch in the \
+             design)",
+            sig(g.value),
+            point(&g.location)
+        ),
+        None => format!(
+            "{who}: joint gap not measured (W0808): no contact joint has faces that touch in \
+             the design on both mesh levels"
+        ),
+    });
     for f in &a.fasteners {
         let n = |x: Option<f64>| x.map_or("-".to_string(), |x| format!("{} N", sig(x)));
         v.push(format!(

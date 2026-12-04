@@ -1,16 +1,19 @@
 //! Assembly FEM (`datum_fem::assembly`): split cantilevers against beam theory and the
 //! one-piece part, contact vs tied ordering, a bolted lap joint opening under a pull,
-//! and a printed screw's preload.
+//! a printed screw's preload, and what is never reported as measured: a joint gap
+//! where nothing touches, a preload the mesh cannot apply, a gap that grows under
+//! refinement.
 
 mod common;
 
 use common::{box_geo, engine, pla};
 use datum_fem::assembly::{
-    AssemblyAnalysis, AssemblyProblem, Body, Fastener, FastenerKind, InterfaceModel,
+    assembly_convergence, AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, Body, Fastener,
+    FastenerKind, InterfaceModel, JOINT_GAP_FLOOR,
 };
 use datum_fem::{
-    CurvatureRefinement, FacetSelector, Geometry, LoadCase, NoClassifier, PrintModel, Problem,
-    Settings,
+    CurvatureRefinement, FacetSelector, FemError, Geometry, LoadCase, NoClassifier, PrintModel,
+    Problem, Quantity, Settings,
 };
 
 const L: f64 = 100.0;
@@ -53,11 +56,11 @@ fn report(label: &str, a: &AssemblyAnalysis) {
     }
     for (lvl, s) in [("h0", &a.coarse), ("h1", &a.refined)] {
         eprintln!(
-            "  {lvl} h={} tets={} defl={:?} gap={:.5} interfaces={} fasteners={:?}",
+            "  {lvl} h={} tets={} defl={:?} gap={:.5} (NaN: none measured) interfaces={} fasteners={:?}",
             s.mesh_size,
             s.elements,
             s.max_deflection().map(|(b, e)| (b, e.value)),
-            s.max_joint_gap().value,
+            s.max_joint_gap().map_or(f64::NAN, |g| g.value),
             s.interfaces.len(),
             s.fasteners
                 .iter()
@@ -66,12 +69,13 @@ fn report(label: &str, a: &AssemblyAnalysis) {
         );
         for i in &s.interfaces {
             eprintln!(
-                "    {}-{} tied={} area={:.1} closed={:.1} gap={:.5} slip={:.5} p={:.3}",
+                "    {}-{} tied={} area={:.1} closed={:.1} ({} points) gap={:.5} slip={:.5} p={:.3}",
                 i.a,
                 i.b,
                 i.tied,
                 i.area,
                 i.closed_area,
+                i.closed_points,
                 i.max_gap.value,
                 i.max_slip,
                 i.max_pressure
@@ -80,15 +84,13 @@ fn report(label: &str, a: &AssemblyAnalysis) {
     }
 }
 
-/// A cantilever split at mid-span and TIED is the one-piece beam: beam theory
-/// (PL³/3EI + shear) and the one-piece FEM within a few percent.
-#[test]
-fn tied_split_cantilever_is_the_one_piece_beam() {
-    let p = 10.0;
+/// The cantilever split at mid-span, TIED (`L × B × H`, clamped at x = 0, 10 N down at
+/// the tip), analysed at `h`.
+fn tied_split_cantilever(h: f64) -> AssemblyAnalysis {
     let case = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(
         "tip",
         plane_x(L),
-        [0.0, 0.0, -p],
+        [0.0, 0.0, -10.0],
     );
     let (m, print) = (pla(), PrintModel::solid());
     let left = geo(&format!("Box(1) = {{0, 0, 0, {}, {B}, {H}}};\n", L / 2.0));
@@ -119,18 +121,33 @@ fn tied_split_cantilever_is_the_one_piece_beam() {
         fasteners: Vec::new(),
         contact_distance: 0.3,
     };
-    let a = analyze(&problem, 5.0);
+    analyze(&problem, h)
+}
+
+/// A cantilever split at mid-span and TIED is the one-piece beam: beam theory
+/// (PL³/3EI + shear) and the one-piece FEM within a few percent.
+#[test]
+fn tied_split_cantilever_is_the_one_piece_beam() {
+    let p = 10.0;
+    let case = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(
+        "tip",
+        plane_x(L),
+        [0.0, 0.0, -p],
+    );
+    let (m, print) = (pla(), PrintModel::solid());
+    let a = tied_split_cantilever(5.0);
     report("tied split cantilever", &a);
     let r = a.result().expect("the tied split cantilever converges");
-    // One interface: the split plane, fully tied, nothing opens.
+    // One interface: the split plane, fully tied.
     assert_eq!(a.refined.interfaces.len(), 1);
     let i = &a.refined.interfaces[0];
     assert!(i.tied);
     assert!(rel(i.area, B * H) < 0.01, "split plane area {}", i.area);
+    // A tied joint never opens BY THE MODEL: its gap is no measurement, never a `0`.
     assert!(
-        r.joint_gap.value < 1e-3 * r.max_deflection.value,
-        "a tied joint does not open: {}",
-        r.joint_gap.value
+        r.joint_gap.is_none(),
+        "a tied joint measures no gap: {:?}",
+        r.joint_gap
     );
 
     // Hand calculation: Euler–Bernoulli + Timoshenko shear (κ = 5/6).
@@ -279,14 +296,231 @@ fn a_pull_opens_the_lap_joint() {
     report("lap pulled", &up);
     let r = up.result().expect("pulled lap converges");
     // The lap's far edge lifts off; the bolt picks up load above its preload.
-    assert!(
-        r.joint_gap.value > 1e-3,
-        "the joint should open: {}",
-        r.joint_gap.value
-    );
+    let gap = r.joint_gap.expect("the contact lap measures its gap");
+    assert!(gap.value > 1e-3, "the joint should open: {}", gap.value);
     let f = &up.refined.fasteners[0];
     assert!(f.force.unwrap() > f.preload.unwrap(), "{f:?}");
     let tied = lap(InterfaceModel::Tied, [0.0, 0.0, 100.0]);
     let t = tied.result().unwrap();
-    assert!(t.joint_gap.value < 1e-3 * t.max_deflection.value);
+    assert!(t.joint_gap.is_none(), "a tied lap measures no gap");
+}
+
+/// Two side-by-side bars `[0, 60] × [0, 10] × [0, 10]` and `[0, 60] × [10 + play, 20 +
+/// play] × [0, 10]`, both clamped at x = 0, the first pressed down at its tip: their
+/// facing sides are a joint only through the modelled `play`.
+fn side_by_side(play: f64, contact_distance: f64) -> AssemblyAnalysis {
+    let (m, print) = (pla(), PrintModel::solid());
+    let a = geo("Box(1) = {0, 0, 0, 60, 10, 10};\n");
+    let b = geo(&format!(
+        "Box(1) = {{0, {}, 0, 60, 10, 10}};\n",
+        10.0 + play
+    ));
+    let tip_a = FacetSelector::in_box(
+        [60.0 - 1e-6, -1e-6, -1e-6],
+        [60.0 + 1e-6, 10.0, 10.0 + 1e-6],
+    );
+    let case =
+        LoadCase::new("side")
+            .fix("root", plane_x(0.0))
+            .force("tip", tip_a, [0.0, 0.0, -20.0]);
+    let problem = AssemblyProblem {
+        bodies: vec![
+            Body {
+                name: "a",
+                geometry: &a,
+                material: &m,
+                print: &print,
+            },
+            Body {
+                name: "b",
+                geometry: &b,
+                material: &m,
+                print: &print,
+            },
+        ],
+        case: &case,
+        interface: InterfaceModel::Contact { friction: 0.3 },
+        bonded: Vec::new(),
+        fasteners: Vec::new(),
+        contact_distance,
+    };
+    analyze(&problem, 5.0)
+}
+
+// Value: protects=a joint gap is reported only where faces that touch in the design were
+// measured; fails_when=the gap starts at 0 mm and only grows, so a joint whose faces all
+// have more play than the closed gap (or lie out of the contact distance) reports a
+// measured 0 mm and `joint_gap <= x` passes on nothing; why_new=review finding 1;
+// seam=assembly_convergence ↔ discharge (W0808); no_claim=the contact solve's numbers.
+#[test]
+fn a_joint_with_only_play_or_nothing_in_reach_measures_no_gap() {
+    // 0.2 mm play inside the 0.3 mm contact distance: a contact joint, but nothing of it
+    // touches in the design (the closed gap is 0.1 mm).
+    let play = side_by_side(0.2, 0.3);
+    report("side by side, 0.2 mm play", &play);
+    for s in [&play.coarse, &play.refined] {
+        assert_eq!(s.interfaces.len(), 1, "the played faces are a joint");
+        let i = &s.interfaces[0];
+        assert!(!i.tied && i.closed_points == 0, "{i:?}");
+        assert!(s.max_joint_gap().is_none());
+    }
+    let r = play.result().expect("the played pair converges");
+    assert!(r.joint_gap.is_none(), "nothing touches: {:?}", r.joint_gap);
+    // Out of reach (0.2 mm apart, 0.15 mm contact distance): no joint at all.
+    let apart = side_by_side(0.2, 0.15);
+    report("side by side, out of reach", &apart);
+    assert!(apart.refined.interfaces.is_empty());
+    let r = apart.result().expect("the separate bars converge");
+    assert!(r.joint_gap.is_none(), "no joint: {:?}", r.joint_gap);
+}
+
+/// A printed screw (r = 3 mm, its thread zone the base's bore) through a `plate` mm
+/// plate's clearance hole into a base block, its head on the plate: base `[0, 40] × [0,
+/// 20] × [0, 10]` clamped at x = 0, the plate on top, pressed down at its free end.
+fn screwed_plate(plate: f64, h: f64) -> Result<AssemblyAnalysis, FemError> {
+    let (m, print) = (pla(), PrintModel::solid());
+    let top = 10.0 + plate;
+    let base = geo("Box(1) = {0, 0, 0, 40, 20, 10};\n\
+         Cylinder(2) = {20, 10, 2, 0, 0, 8, 3};\n\
+         BooleanDifference{ Volume{1}; Delete; }{ Volume{2}; Delete; }\n");
+    let lid = geo(&format!(
+        "Box(1) = {{0, 0, 10, 40, 20, {plate}}};\n\
+         Cylinder(2) = {{20, 10, 10, 0, 0, {plate}, 3.3}};\n\
+         BooleanDifference{{ Volume{{1}}; Delete; }}{{ Volume{{2}}; Delete; }}\n"
+    ));
+    let screw = geo(&format!(
+        "Cylinder(1) = {{20, 10, 3, 0, 0, {}, 3}};\n\
+         Cylinder(2) = {{20, 10, {top}, 0, 0, 3, 5}};\n\
+         BooleanUnion{{ Volume{{1}}; Delete; }}{{ Volume{{2}}; Delete; }}\n",
+        top - 3.0
+    ));
+    let end = FacetSelector::in_box(
+        [40.0 - 1e-6, -1e-6, 10.001],
+        [40.0 + 1e-6, 20.0 + 1e-6, top],
+    );
+    let case =
+        LoadCase::new("press")
+            .fix("root", plane_x(0.0))
+            .force("end", end, [0.0, 0.0, -20.0]);
+    let problem = AssemblyProblem {
+        bodies: vec![
+            Body {
+                name: "base",
+                geometry: &base,
+                material: &m,
+                print: &print,
+            },
+            Body {
+                name: "plate",
+                geometry: &lid,
+                material: &m,
+                print: &print,
+            },
+            Body {
+                name: "screw",
+                geometry: &screw,
+                material: &m,
+                print: &print,
+            },
+        ],
+        case: &case,
+        interface: InterfaceModel::Contact { friction: 0.3 },
+        bonded: Vec::new(),
+        fasteners: vec![Fastener {
+            name: "screw-1".into(),
+            kind: FastenerKind::PrintedScrew {
+                screw: 2,
+                receiver: 0,
+            },
+            origin: [20.0, 10.0, 10.0],
+            axis: [0.0, 0.0, -1.0],
+            engaged: 7.0,
+            radius: 3.05,
+            tie_tolerance: 0.6,
+            preload: 65.0,
+        }],
+        contact_distance: 0.45,
+    };
+    engine()
+        .keep_work_dirs(std::env::var_os("DATUM_FEM_KEEP").is_some())
+        .analyze_assembly_with(&problem, &coarse(h), &mut NoClassifier)
+}
+
+// Value: protects=a printed screw's preload is applied under contact or nothing is
+// reported as measured; fails_when=a free shank shorter than half an element skips the
+// preload with a note only `datum simulate` prints, and the case still reports a
+// measured safety factor / joint gap (check / verify PASS); why_new=review finding 2;
+// seam=measure_shanks ↔ datum-occt map_error (W0809); no_claim=the preload's value.
+#[test]
+fn a_printed_screw_the_mesh_cannot_preload_is_no_measurement() {
+    // A 2 mm plate: the free shank is 1.6 mm (the head face to the hole entry, less a
+    // 10 % margin at each end), shorter than half of h = 4 mm.
+    match screwed_plate(2.0, 4.0) {
+        Err(FemError::PreloadNotApplied {
+            name,
+            detail,
+            mesh_size,
+        }) => {
+            assert_eq!(name, "screw-1");
+            assert_eq!(mesh_size, 4.0);
+            assert!(
+                detail.contains("shorter than half an element") && detail.contains("3.200 mm"),
+                "{detail}"
+            );
+        }
+        Ok(a) => {
+            report("screwed 2 mm plate at h = 4", &a);
+            panic!(
+                "the unpreloaded screw was reported as a measurement: {:?}",
+                a.refined.fasteners
+            )
+        }
+        Err(e) => panic!("expected PreloadNotApplied, got {e}"),
+    }
+}
+
+// Value: protects=the joint gap converges on its own scale; fails_when=its change is
+// divided by the assembly's deflection, so a gap doubling from 0.02 to 0.04 mm on a 1 mm
+// cantilever reads as a 2 % change and is reported as settled; why_new=review finding 4;
+// seam=assembly_convergence; no_claim=the solver's gap values (they are set here).
+#[test]
+fn the_joint_gap_converges_on_its_own_scale() {
+    let a = tied_split_cantilever(5.0);
+    let (m, policy) = (pla(), coarse(5.0).convergence);
+    // The same two levels, the split plane a CONTACT joint whose gap is set by hand.
+    let with_gap = |gc: f64, gr: f64| {
+        let (mut c, mut r) = (a.coarse.clone(), a.refined.clone());
+        for (s, g) in [(&mut c, gc), (&mut r, gr)] {
+            let i = &mut s.interfaces[0];
+            i.tied = false;
+            i.closed_points = i.closed_points.max(1);
+            i.max_gap.value = g;
+        }
+        assembly_convergence(&c, &r, &policy, &[&m, &m])
+    };
+    let defl = a.refined.max_deflection().unwrap().1.value;
+    assert!(defl > 1.0, "a compliant cantilever: {defl}");
+    // 0.02 → 0.04 mm doubles: not converged, whatever the deflection.
+    match with_gap(0.02, 0.04) {
+        AssemblyConvergence::NonConverged { body: None, detail } => {
+            assert_eq!(detail.quantity, Quantity::JointGap);
+            assert!((detail.relative_change - 0.02 / JOINT_GAP_FLOOR).abs() < 1e-9);
+        }
+        other => panic!("a doubling gap converged: {other:?}"),
+    }
+    // A gap growing 10 % (0.20 → 0.22 mm) is no settled value either.
+    assert!(matches!(
+        with_gap(0.2, 0.22),
+        AssemblyConvergence::NonConverged { body: None, .. }
+    ));
+    // Micrometre noise below the floor (0.0086 → 0.0095 mm, the bolted lap's levels) and
+    // a gap that shrinks are converged, reported as the larger level.
+    for (gc, gr) in [(0.0086, 0.0095), (0.1, 0.09)] {
+        match with_gap(gc, gr) {
+            AssemblyConvergence::Converged(rep) => {
+                assert_eq!(rep.joint_gap.map(|g| g.value), Some(gc.max(gr)));
+            }
+            other => panic!("{gc} -> {gr}: {other:?}"),
+        }
+    }
 }

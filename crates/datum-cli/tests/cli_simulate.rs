@@ -532,7 +532,6 @@ fn main() {
     let upper = load_case(joint, [fixture(root)], [force(tip, (0N, 0N, -20N))], 6mm, tied());
     let one = load_case(whole, [fixture(root)], [force(tip, (0N, 0N, -20N))], 6mm);
     obligation(max_deflection(joint, bend) <= 3 * max_deflection(whole, one), fdm);
-    obligation(joint_gap(joint, upper) <= 0.01mm, fdm);
     obligation(joint_gap(joint, bend) <= 0.5mm, fdm);
     emit joint;
 }
@@ -607,16 +606,14 @@ fn a_split_part_is_compared_with_its_one_piece_part_contact_tied_and_screw() {
         "note: joint / bend: joint `up`–`bolt`: contact,",
         "note: joint / bend: fastener `screw-1`: preload ",
         "note: joint / upper: joint `low`–`up`: tied,",
+        // A tied case measures no gap (a tied face never opens; `joint_gap` on it is E0816).
+        "note: joint / upper: joint gap not measured (W0808)",
     ] {
         assert!(stdout.contains(want), "missing `{want}`:\n{all}");
     }
-    // The three obligations are measured: the comparison, the tied and the contact gap.
+    // Both obligations are measured: the comparison and the contact gap.
     assert!(
         stdout.contains("PASS: max_deflection(joint, bend) <= 3 * max_deflection(whole, one)"),
-        "{all}"
-    );
-    assert!(
-        stdout.contains("PASS: joint_gap(joint, upper) <= 0.01mm"),
         "{all}"
     );
     assert!(

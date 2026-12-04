@@ -13,10 +13,11 @@ use datum_core::discharge::{
 };
 use datum_core::fem_run::{run_fem_cases, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{
-    FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak, FemExtremum, FemForceReport,
-    FemGoverningEdge, FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemOutcome,
-    FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStressMode, FemTimings, FemTool, FemZone,
-    GeometryBackend, GeometryError, GeometryResult, Handle, StubBackend,
+    FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak, FemExtremum,
+    FemForceReport, FemGoverningEdge, FemIndeterminate, FemInvalid, FemJointReport, FemLayerPeak,
+    FemLevel, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStressMode,
+    FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle,
+    StubBackend,
 };
 use datum_core::ir::{CompareOp, Design, FemCaseId, Metric};
 use datum_core::pipeline::{compile, CompileResult};
@@ -290,6 +291,19 @@ fn bad_joint_models_and_a_single_part_joint_gap_are_e0815_e0816() {
         &beam_src("obligation(joint_gap(body, bend) <= 0.05mm, fdm);", ""),
         "E0816",
     );
+    // joint_gap on a `tied()` case: every joint bonded, its gap zero by the MODEL — a
+    // pass that measured nothing (review finding 1c).
+    let r = rejected_with(
+        &two_block_src(", tied()", "obligation(joint_gap(both, c) <= 0.05mm, fdm);"),
+        "E0816",
+    );
+    assert!(
+        r.diagnostics.iter().any(|d| d
+            .message
+            .contains("is `tied()`: every joint is bonded and never opens")),
+        "{:#?}",
+        r.diagnostics
+    );
     // joint_gap is an upper bound: only `<=` proves anything.
     rejected_with(
         &two_block_src("", "obligation(joint_gap(both, c) >= 0.05mm, fdm);"),
@@ -332,6 +346,93 @@ fn a_stiffness_comparison_reads_the_reference_s_smaller_level() {
     let r = with_levels(1.0, 0.9, 1.0);
     assert_eq!(r.results[0].status, Status::Indeterminate);
     assert_eq!(r.results[0].code, Some("W0802"));
+}
+
+/// A scripted ASSEMBLY report: [`report`]'s headline plus `joints` and the joint gap.
+fn assembly_outcome(joint_gap: Option<f64>, joints: Vec<FemJointReport>) -> FemOutcome {
+    let mut out = report(3.0, 1.0, FemBound::Settled, false);
+    if let FemOutcome::Measured(r) = &mut out {
+        r.assembly = Some(Box::new(FemAssemblyReport {
+            members: Vec::new(),
+            governing: 0,
+            deflection_member: 0,
+            joint_gap: joint_gap.map(|value| FemExtremum {
+                value,
+                location: [40.0, 5.0, 10.0],
+                zone: None,
+            }),
+            joints,
+            fasteners: Vec::new(),
+        }));
+    }
+    out
+}
+
+/// One joint between the two blocks: contact (or tied), `closed` mm² touching in the
+/// design, its gap when it measured one.
+fn joint(tied: bool, closed: f64, gap: Option<f64>) -> FemJointReport {
+    FemJointReport {
+        a: 0,
+        b: 1,
+        tied,
+        area: 400.0,
+        closed_area: closed,
+        max_gap: gap.map(|value| FemExtremum {
+            value,
+            location: [40.0, 5.0, 10.0],
+            zone: None,
+        }),
+        max_slip: 0.0,
+        max_pressure: 0.0,
+    }
+}
+
+// Value: protects=`joint_gap` decides only on a gap that was measured; fails_when=an
+// assembly whose joints all have play over the closed gap, or no joint within the contact
+// distance, reports a 0 mm gap and `joint_gap <= x` PASSES on nothing; why_new=review
+// finding 1; seam=datum-occt assembly_report → discharge; no_claim=the solver (scripted).
+#[test]
+fn a_joint_gap_nothing_measured_is_indeterminate_w0808_never_a_pass() {
+    let d = accepted(&two_block_src(
+        "",
+        "obligation(joint_gap(both, c) <= 0.05mm, fdm);",
+    ));
+    let run = |outcome: FemOutcome| {
+        let mut b = Scripted::new(outcome);
+        discharge_with(&d, &mut b, &fem_opts())
+    };
+    // A contact joint with only play (nothing touches in the design): not measured.
+    let r = run(assembly_outcome(None, vec![joint(false, 0.0, None)]));
+    let o = &r.results[0];
+    assert_eq!(o.status, Status::Indeterminate, "{}", o.detail);
+    assert_eq!(o.code, Some("W0808"));
+    assert!(o.measured.is_none());
+    assert!(
+        o.detail
+            .contains("no face of its 1 contact joint touches in the design"),
+        "{}",
+        o.detail
+    );
+    // No joint at all (nothing within the contact distance), or only tied ones.
+    let r = run(assembly_outcome(None, Vec::new()));
+    assert_eq!(r.results[0].code, Some("W0808"));
+    assert!(r.results[0].detail.contains("no joint was found"));
+    let r = run(assembly_outcome(None, vec![joint(true, 400.0, None)]));
+    assert_eq!(r.results[0].code, Some("W0808"));
+    assert!(r.results[0].detail.contains("every joint is tied"));
+    assert!(!r.is_all_pass() && !r.has_hard_failure());
+    // A MEASURED gap decides: 0.01 mm passes, 0.08 mm fails.
+    let r = run(assembly_outcome(
+        Some(0.01),
+        vec![joint(false, 400.0, Some(0.01))],
+    ));
+    assert!(r.is_all_pass(), "{:#?}", r.results);
+    assert_eq!(r.results[0].measured, Some(0.01));
+    let r = run(assembly_outcome(
+        Some(0.08),
+        vec![joint(false, 400.0, Some(0.08))],
+    ));
+    assert_eq!(r.failed(), 1, "{:#?}", r.results);
 }
 
 #[test]
@@ -746,12 +847,39 @@ fn an_indeterminate_case_carries_its_reason_and_code() {
             FemIndeterminate::RegionUnderResolved {
                 kind: FemRegionKind::Force,
                 name: "tip".into(),
+                member: None,
                 exact_area: 4.0,
                 selected_area: None,
                 mesh_size: 2.5,
             },
             "W0806",
             "a mesh size below about a third of the region's width",
+        ),
+        // An assembly member's share of a region the mesh misses names the member.
+        (
+            FemIndeterminate::RegionUnderResolved {
+                kind: FemRegionKind::Force,
+                name: "tip".into(),
+                member: Some("up".into()),
+                exact_area: 0.06,
+                selected_area: None,
+                mesh_size: 5.0,
+            },
+            "W0806",
+            "force region `tip` covers 0.060 mm² of member `up` but the mesh (h = 5.000 mm) \
+             has no surface facet in it",
+        ),
+        // A fastener the mesh could not preload: nothing of the case is a measurement.
+        (
+            FemIndeterminate::PreloadNotApplied {
+                fastener: "screw-1".into(),
+                detail: "the free shank (1.600 mm between the head and the hole) is shorter \
+                         than half an element"
+                    .into(),
+                mesh_size: 4.0,
+            },
+            "W0809",
+            "fastener `screw-1` got no preload at h = 4.000 mm",
         ),
     ];
     for (i, code, needle) in cases {
@@ -773,6 +901,7 @@ fn an_under_resolved_region_is_indeterminate_w0806_at_the_region() {
         FemIndeterminate::RegionUnderResolved {
             kind: FemRegionKind::Force,
             name: "tip".into(),
+            member: None,
             exact_area: 100.0,
             selected_area: Some(20.0),
             mesh_size: 4.0,
