@@ -1,0 +1,13 @@
+// Lap dovetail: the sharp printed neck corner (K_t ≈ 6) of a 4 mm neck cannot carry 300 N (E0797).
+fn main() {
+    process fdm;
+    let d = lap_dovetail(4mm, 6mm, 5mm, 14deg, 300N, supported);
+    let t = move(d.tail, 0mm, 0mm, 5mm);
+    let s = move(d.socket, 0mm, 0mm, 5mm);
+    let a = fuse(move(box(20mm, 30mm, 10mm), -20mm, -15mm, 0mm), t);
+    a.material = pla;
+    let b = cut(move(box(14mm, 30mm, 10mm), 0mm, -15mm, 0mm), s);
+    b.material = pla;
+    joint(s, t);
+    emit assembly(b, a);
+}

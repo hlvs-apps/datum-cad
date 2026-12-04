@@ -525,6 +525,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 | `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` / `tongue_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
 | `joint(socket: Solid, tail: Solid)` over a `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | a DOVETAIL: a split part's tail slid down into its socket onto a 45° stop; a screw / bolt must hold the slide back out (idiom 6.14) | `joint(move(d.socket, 0mm, 15mm, 0mm), move(d.tail, 0mm, 15mm, 0mm));` |
+| `joint(socket: Solid, tail: Solid)` over a `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` | a STACKED LAP's dovetail: a plain tail (no ledge, no fillet) in one layer of the lap, its socket a pocket whose floor is the lap plane; screws through both layers hold the lift (idiom 6.14) | `joint(move(d.socket, 12mm, 0mm, 5mm), move(d.tail, 12mm, 0mm, 5mm));` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
 
 Notes:
@@ -1261,7 +1262,7 @@ For a loose COLLECTION of solids that is not mounted (a print bed, a kit of sepa
 0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
 imports one product of a supplied STEP.
 
-### 6.14 Splitting a part that is too big for the printer — `dovetail_joint`
+### 6.14 Splitting a part that is too big for the printer — `dovetail_joint`, `lap_dovetail`
 
 Split the part at a seam plane into two halves (each fits the bed), join them with 2–3
 DOVETAILS along the seam and ONE screw / bolt (the dovetails hold everything but the slide back
@@ -1288,6 +1289,32 @@ out; the screw holds that). Recipe:
 Without the screw `datum assembly` reports the tail half loose (`E0366`, "not held in its
 dovetail"); a fit looser than the process' running clearance is `E0796`; a neck too thin for
 `hold` is `E0797` (the message names the width that carries it).
+
+**The stacked lap — `lap_dovetail` (the stronger split, no ledges).** Along the seam half A keeps
+the UPPER layer of the plate, half B the LOWER layer; the layers lie on each other (the lap) and
+each layer carries tails that reach past the lap into the other half; screws go vertically
+through BOTH layers (a clearance hole in A, the thread only in B). Recipe:
+
+1. Pick the lap `x1 ≤ x ≤ x2` (wide enough for the screws: hole + 2 × wall) and the lap plane
+   `zl`. Build A as the whole part ∩ (`x < x1`, all `z`) ∪ (`x1 ≤ x ≤ x2 − g`, `z ≥ zl`), B as the
+   whole part ∩ (`x > x2`) ∪ (`x1 + g ≤ x ≤ x2`, `z < zl`) — `g` = the fit, so only the lap face,
+   the flanks and the screws position the halves.
+2. One `lap_dovetail(neck, depth, layer, angle, hold [, supported])` per layer (`layer` = that
+   layer's thickness). UPPER tails (A's, into B): `move(d.tail, x2, y, zl)` /
+   `move(d.socket, x2, y, zl)`. LOWER tails (B's, into A): the same turned 180° about `y` —
+   `move(rotate(d.tail, 0, 1, 0, 180deg), x1, y, zl)`. Fuse the tails, cut the sockets LAST.
+3. Keep every socket in B's upper half free of B material ABOVE it (anything of B over a socket
+   traps A's tail — `datum assembly` then finds no insertion order).
+4. `joint(socket_k, tail_k);` per tail; `screw(hole, thread)` per printed screw (its thread
+   hole cut from B at the lap plane, its clearance hole from A, the head on A's top).
+5. Print both halves plate down. The upper-layer half's tails and its layer look down above the
+   bed: print it WITH SUPPORT there and say so with `supported` (else the measured printable
+   proof is `E0798`) — or print it upside down if its top is flat.
+6. `datum assembly`: zero DOF with the screws (loose without, `E0366`), "Lower `a` onto `b` (its
+   tails into their sockets … and its sockets over the tails …) until it rests on the lap", then
+   the screws; every dovetail proof per tail.
+
+`examples/lap_dovetail_block.datum` is the complete program (one tail per layer, two M6 screws).
 
 ## 7. The `..` spread
 

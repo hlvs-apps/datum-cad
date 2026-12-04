@@ -1891,7 +1891,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener[, washer])` | 3–4 | `Face`, `Face`, `StandardPart`[, `StandardPart`] | joins two provided interfaces. With four arguments, use a cap screw and matching plain washer. |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
-| `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third — or a `dovetail_joint`'s `socket` and `tail`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands); a DOVETAIL: a split part's tail slid into its socket onto a 45° stop (§9.3, `E0794`) |
+| `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third — or a `dovetail_joint`'s / `lap_dovetail`'s `socket` and `tail`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands); a DOVETAIL: a split part's tail slid into its socket onto a 45° stop, or a `lap_dovetail`'s tail onto its floor in the lap plane (§9.3, `E0794`) |
 | `ride(track, path, links, phase [, tensioner])` | 4–5 | `Solid`, `Path` (a `closed_point_path`), `[Solid]`, `Length`, optional `Tensioner` | a CLOSED CHAIN of `links` riding the track path, its loop closed by the tensioner (§9.4) — the links' poses are SOLVED, never stated |
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
@@ -2109,7 +2109,10 @@ fn main() {
   measured only by **`datum simulate`** and by `build` / `verify` / `export` **with `--fem`**. A
   plain `build` / `verify` of a design with FEM obligations reports each INDETERMINATE —
   `FEM obligations not run (datum simulate or --fem)` (`W0800`) — and exits **3**, never 0. A
-  FAIL whose value is a mesh-limited bound is INDETERMINATE (`W0805`: refine the mesh), a numerically
+  FAIL whose value is a mesh-limited bound is INDETERMINATE (`W0805`: refine the mesh), a
+  `max_deflection <=` obligation whose case only failed to converge in a STRESS (a sharp corner)
+  is decided on the deflection alone — the envelope of both mesh levels, which must itself have
+  converged (it grows ≤ 5 %, else `W0802`) — and says no safety factor is claimed, a numerically
   zero response under a nonzero load is INDETERMINATE (`W0804`, never a pass), and
   a governing stress at a fixture's edge is flagged `governed at fixture edge (idealized clamp)`
   (an all-DOF clamp concentrates stress at its rim; read it as a conservative value).
@@ -2571,6 +2574,71 @@ the tail overlaps the socket half by 70.9 mm³, pushed 0.55 mm further it meets 
 proof (no kernel) `W0789` and exit 3. A dovetail built but never joined is `W0788`. The
 measured proofs run in `datum assembly` only (like a nest's retention), not in the pre-write
 gate of `build -o` / `export`.
+
+#### Stacked laps — `lap_dovetail` (opposed dovetails in two layers)
+
+The stronger split: along the seam the two halves OVERLAP. Half A keeps the UPPER layer of the
+plate there, half B the LOWER layer, and the layers lie on each other (the LAP) over the whole
+seam. Each layer carries dovetail tails that reach past the lap into the other half's
+full-thickness region — A's upper tails into sockets in B's upper half, B's lower tails the other
+way into sockets in A's lower half — and printed screws go vertically through BOTH layers (a
+clearance hole in A, the thread only in B). A is lowered onto B: its tails drop into B's sockets,
+its sockets over B's tails, until its layer rests on B's — the LAP FACE is the stop. No ledge, no
+chamfer, no fillet.
+
+| Builder | Signature | Returns |
+|---|---|---|
+| `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` | `(Length, Length, Length[, Angle[, Force[, Length]]][, supported])` | `Dovetail` |
+
+- The arguments are `dovetail_joint`'s; `height` is the LAYER's thickness (the tail is that tall).
+  `depth`, `height` ≥ 1 mm (`E0793`). The optional last bare word `supported` says the halves are
+  printed WITH SUPPORT under the features' faces that look down above the bed (below).
+- **The builder frame**: origin on the SOCKET half's seam face at the LAP PLANE, `+x` into the
+  socket half, `y` along the seam, `+z` up through the layer. `d.tail` is the plain trapezoid
+  `0 ≤ z ≤ height` (reaching 1 mm back into its layer, its neck corners SHARP); `d.socket` the tail
+  grown by the fit (mitred at the tip), a POCKET from `z = 0` (its floor = the lap plane, the stop)
+  up through `z = height + 1`. Fields as `dovetail_joint` (`ledge` and `root_radius` are 0).
+- **The two layers**: an UPPER dovetail (A's tail into B) is placed with `move(d.tail, x2, y, zl)`
+  (`x2` = B's step, the lap's end); a LOWER dovetail (B's tail into A) is the SAME features turned
+  180° about the seam's `y`, `move(rotate(d.tail, 0, 1, 0, 180deg), x1, y, zl)` (`x1` = A's step):
+  its tail points the other way and hangs below the lap plane, its socket opens downward. Use one
+  `lap_dovetail` per layer thickness. Keep the vertical faces between the halves a fit apart
+  (A's layer ends at `x2 − fit`, B's starts at `x1 + fit`), so only the lap face, the flanks and
+  the screws position them.
+- **Joining** and **DOF**: `joint(socket, tail)` per tail (a `dovetail` connector, as above).
+  Both opposed dovetails hold everything but the SAME motion — A lifting off B; the screws hold
+  it (their heads on A), so the DOF check finds zero, and without them A is loose (`E0366`). The
+  mounting instructions read "Lower `a` onto `b` (its 3 dovetail tails into their sockets in `b`
+  and its 3 dovetail sockets over the tails of `b`) until it rests on the lap, moving down (−Z)",
+  then the screws.
+- **Proofs** (per tail, as above): retained (the tip overlaps the socket's mouth by the margin —
+  no fillet relief), fit (the sliding fit; the stop is the floor, no ledge overlap; MEASURED:
+  lifted 0.1 mm off its floor it slides 0.8 × the fit sideways freely, pushed 0.5 mm into its
+  floor it meets it), strength (the neck with the stress concentration of a SHARP printed corner
+  — the notch formula's cap, `K_t` ≈ 6 — the ears, the flanks over the whole layer), printable
+  (walls vertical; a flat face looking down — an upper tail's lap face, a lower socket's lap face
+  — on the bed, else `E0798`, or with `supported` "printed ON SUPPORT"), intact.
+- **Printing a lap.** In an upright upper-layer half its layer, its upper tails and the ceilings
+  of its lower sockets look DOWN above the bed: a stacked lap needs support under the upper
+  layer unless that half prints upside down (a flat top). B, the lower-layer half, prints
+  without support.
+- **Insertion.** Nothing of B may lie ABOVE a socket in B's upper half (a tube or boss over the
+  socket traps A's tail: no insertion order).
+
+```datum
+// examples/lap_dovetail_block.datum (excerpt): one dovetail per layer, two printed M6 screws.
+let d = lap_dovetail(10mm, 6mm, 5mm, 14deg, 60N, supported);
+let tail_o = move(d.tail, 12mm, 0mm, 5mm);                          // upper: A into B
+let sock_o = move(d.socket, 12mm, 0mm, 5mm);
+let tail_u = move(rotate(d.tail, 0, 1, 0, 180deg), 0mm, 0mm, 5mm);  // lower: B into A
+let sock_u = move(rotate(d.socket, 0, 1, 0, 180deg), 0mm, 0mm, 5mm);
+…
+joint(sock_o, tail_o);
+joint(sock_u, tail_u);
+screw(loch1, s1.gewinde);
+screw(loch2, s2.gewinde);
+emit assembly(lower_half, upper_half, schraube_1, schraube_2);
+```
 
 ---
 
@@ -3295,11 +3363,12 @@ material, `E0727`–`E0729` not assembleable, `E0730`–`E0732` not retained / t
 free); the kernel proofs before any write (`E0734` collision in range, `E0735` the real geometry
 lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeterminate.
 
-**Dovetails (`E0793`–`E0799`, `W0787`–`W0789`, §9.3)** — `E0793` a bad `dovetail_joint` argument
-or field, `E0794` bad `joint(socket, tail)` operands / a dovetail that joins nothing; the proofs
+**Dovetails (`E0793`–`E0799`, `W0787`–`W0789`, §9.3)** — `E0793` a bad `dovetail_joint` /
+`lap_dovetail` argument or field, `E0794` bad `joint(socket, tail)` operands / a dovetail that joins nothing; the proofs
 (analytic at check, measured in `datum assembly`): `E0795` the tail can be pulled out across the
 seam, `E0796` the fit jams / is too loose / cannot stop on its ledge, `E0797` the tail is too
-weak for its `hold`, `E0798` a half does not print in its `print_up`, `E0799` the built halves
+weak for its `hold`, `E0798` a half does not print in its `print_up` (a lap's face looking down
+above the bed without `supported`), `E0799` the built halves
 do not carry the features (tail not fused whole, material left in the socket). `W0787` proven
 on the default hold, `W0788` never joined, `W0789` a measured proof not decided.
 

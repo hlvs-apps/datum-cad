@@ -414,7 +414,7 @@ fn action(
         ConnectorKind::Glued => format!("Bond `{who}` to `{onto}` with adhesive"),
         ConnectorKind::Nested => format!("Seat `{who}` in its pocket in `{onto}`"),
         ConnectorKind::Dovetail { .. } => {
-            let tails = graph
+            let edges: Vec<_> = graph
                 .edges
                 .iter()
                 .filter(|e| (e.a == m && e.b == o) || (e.a == o && e.b == m))
@@ -424,7 +424,53 @@ fn action(
                         .get(e.connector)
                         .is_some_and(|k| matches!(k.kind, ConnectorKind::Dovetail { .. }))
                 })
-                .count();
+                .collect();
+            let tails = edges.len();
+            // A stacked LAP joint (`lap_dovetail`): the part is lowered onto the other, its
+            // tails into their sockets and its sockets over the other's tails at once, until
+            // its layer rests on the lap.
+            let is_lap = |c: usize| {
+                design.connectors.get(c).is_some_and(|k| match k.kind {
+                    ConnectorKind::Dovetail { dovetail } => {
+                        design.dovetails.get(dovetail).is_some_and(|d| d.dims.lap)
+                    }
+                    _ => false,
+                })
+            };
+            if !edges.is_empty() && edges.iter().all(|e| is_lap(e.connector)) {
+                let own = edges.iter().filter(|e| e.b == m).count();
+                let over = tails - own;
+                let plural = |n: usize, one: &str, many: &str| {
+                    if n == 1 {
+                        format!("its dovetail {one}")
+                    } else {
+                        format!("its {n} dovetail {many}")
+                    }
+                };
+                let mut what = Vec::new();
+                if own > 0 {
+                    let into = if own == 1 {
+                        "its socket"
+                    } else {
+                        "their sockets"
+                    };
+                    what.push(format!(
+                        "{} into {into} in `{onto}`",
+                        plural(own, "tail", "tails")
+                    ));
+                }
+                if over > 0 {
+                    what.push(format!(
+                        "{} over {} of `{onto}`",
+                        plural(over, "socket", "sockets"),
+                        if over == 1 { "the tail" } else { "the tails" }
+                    ));
+                }
+                return format!(
+                    "Lower `{who}` onto `{onto}` ({}) until it rests on the lap",
+                    what.join(" and ")
+                );
+            }
             match (tails, m_is_second) {
                 (1, true) => format!(
                     "Slide the dovetail tail of `{who}` into its socket in `{onto}` until it \

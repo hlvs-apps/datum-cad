@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/lap_dovetail__e0793_layer_too_thin.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2355 bytes, sha256 8e756831e724cfe4f5984ea6b9e8ca95279a30df78eea5b96fbab428c1f92eae
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0793] Error: the lap dovetail's height (argument 3) is 0.5mm, below the 1mm a printed tail needs
+   ╭─[ crates/datum-cli/tests/golden/negative/lap_dovetail__e0793_layer_too_thin.datum:4:13 ]
+   │
+ 4 │     let d = lap_dovetail(10mm, 6mm, 0.5mm, 14deg, 60N, supported);
+   │             ──────────────────────────┬──────────────────────────  
+   │                                       ╰──────────────────────────── the lap dovetail's height (argument 3) is 0.5mm, below the 1mm a printed tail needs
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/lap_dovetail__e0793_layer_too_thin.datum` rejected with 1 error
+----- end -----

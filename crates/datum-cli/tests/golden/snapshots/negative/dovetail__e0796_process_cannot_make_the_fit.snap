@@ -1971,10 +1971,12 @@ design: Design {
                 ledge: 1.2,
                 root_r: 1.0,
                 ext: 1.0,
+                lap: false,
             },
             hold: 60.0,
             hold_set: true,
             fit_set: false,
+            supported: false,
             tail: ShapeId(
                 18,
             ),

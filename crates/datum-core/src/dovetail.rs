@@ -56,6 +56,29 @@
 //! The kernel also checks that the features are really there: the tail intact in its part,
 //! nothing of the socket half left in the socket (`E0799`).
 //!
+//! THE LAP VARIANT — `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [,
+//! supported])`: the dovetails of a STACKED LAP JOINT. Along the seam half A keeps the upper
+//! layer of the plate and half B the lower one; the two layers lie on each other (the lap) and
+//! a tail of each layer reaches past the lap into the other half's full-thickness region: A's
+//! upper tail into a socket in B's upper half, B's lower tail (the same features turned 180°
+//! about the seam's `y`) into a socket in A's lower half. No ledge, no chamfer, no fillet:
+//!  - the TAIL is the plain trapezoid, `0 ≤ z ≤ height` (the layer), reaching
+//!    [`ROOT_EXTENSION_MM`] back into its layer; its neck corners stay SHARP (the printed
+//!    re-entrant corner: the strength proof takes the stress concentration of a sharp notch,
+//!    [`LAP_KT_Q`]);
+//!  - the SOCKET is the tail grown by the fit (mitred at the tip), a POCKET from `z = 0` up
+//!    through the layer's top (`z ≤ height + 1`): its FLOOR at `z = 0` is the lap plane — the
+//!    insertion STOP is the lap face (the top layer resting on the bottom one, the tail on the
+//!    floor in the same plane).
+//!
+//! The DOF model is the ledge variant's ([`crate::ir::ConnectorKind::Dovetail`]): everything but
+//! the lift back out; both opposed dovetails of a lap leave the SAME lift (A off B), which the
+//! screws through both layers hold. Printability: in an upright upper-layer half the tail's flat
+//! bottom (and in the lower dovetail the socket's ceiling) looks DOWN above the bed — a stacked
+//! lap needs support under its upper layer unless that half prints upside down. `supported`
+//! says the halves are printed with support there: the proof then names those faces "on
+//! support" instead of failing (`E0798`).
+//!
 //! Determinism: everything is a `Vec` in connector / dovetail order; no hashing.
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
@@ -93,6 +116,13 @@ pub const ROOT_EXTENSION_MM: f64 = 1.0;
 pub const MIN_ROOT_RADIUS_MM: f64 = 1.0;
 /// The smallest stop ledge (mm).
 pub const MIN_LEDGE_MM: f64 = 1.0;
+/// The smallest depth / height of a lap dovetail's tail (mm).
+pub const MIN_LAP_MM: f64 = 1.0;
+/// The notch ratio `r / neck` a lap tail's SHARP printed neck corner is taken at: the floor
+/// of [`stress_concentration`] (`K_t` ≈ 6) — a concave printed corner has no radius to count on.
+pub const LAP_KT_Q: f64 = 0.01;
+/// How far a lap tail is lifted off its floor in the measured sideways-slide check (mm).
+const LAP_LIFT_MM: f64 = 0.1;
 /// The largest length a dovetail takes (mm).
 const MAX_LENGTH_MM: f64 = 500.0;
 /// The largest force (N).
@@ -128,6 +158,9 @@ pub struct DovetailDims {
     pub root_r: f64,
     /// How far the tail reaches back into its own half.
     pub ext: f64,
+    /// The LAP variant (`lap_dovetail`): no ledge, no chamfer, no fillet (`ledge` and
+    /// `root_r` are 0); the socket is a pocket whose floor at `z = 0` is the stop.
+    pub lap: bool,
 }
 
 impl DovetailDims {
@@ -164,6 +197,10 @@ pub struct DovetailSpec {
     pub hold_set: bool,
     /// Whether the fit was given (else derived from the design-level tolerance).
     pub fit_set: bool,
+    /// `lap_dovetail(…, supported)`: the halves are printed with SUPPORT under a flat face
+    /// of the features that looks down above the bed (the printable proof names it instead
+    /// of failing).
+    pub supported: bool,
     /// The tail (`d.tail`), in the builder frame.
     pub tail: ShapeId,
     /// The socket cutter (`d.socket`), in the builder frame.
@@ -181,6 +218,8 @@ pub struct DovetailRequest {
     pub angle: Option<f64>,
     pub hold: Option<f64>,
     pub fit: Option<f64>,
+    /// `lap_dovetail` (else `dovetail_joint`).
+    pub lap: bool,
 }
 
 /// The worst-case size tolerance of a part (± on a printed size).
@@ -241,6 +280,32 @@ pub fn size(r: &DovetailRequest, s: &FdmSettings) -> Result<DovetailDims, String
         }
         None => tol + MIN_GAP_MM,
     };
+    if r.lap {
+        // The lap variant: a plain trapezoid, no ledge, no fillet.
+        for (v, what) in [
+            (depth, "depth (argument 2)"),
+            (height, "height (argument 3)"),
+        ] {
+            if v < MIN_LAP_MM - 1e-9 {
+                return Err(format!(
+                    "the lap dovetail's {what} is {}mm, below the {}mm a printed tail needs",
+                    num(v),
+                    num(MIN_LAP_MM)
+                ));
+            }
+        }
+        return Ok(DovetailDims {
+            neck,
+            depth,
+            height,
+            angle,
+            fit,
+            ledge: 0.0,
+            root_r: 0.0,
+            ext: ROOT_EXTENSION_MM,
+            lap: true,
+        });
+    }
     let ledge = (tol + 2.0 * lw).max(MIN_LEDGE_MM);
     let root_r = (2.0 * lw).max(MIN_ROOT_RADIUS_MM).max(2.0 * fit);
     let dims = DovetailDims {
@@ -252,6 +317,7 @@ pub fn size(r: &DovetailRequest, s: &FdmSettings) -> Result<DovetailDims, String
         ledge,
         root_r,
         ext: ROOT_EXTENSION_MM,
+        lap: false,
     };
     if height < 3.0 * ledge - 1e-9 {
         return Err(format!(
@@ -386,6 +452,36 @@ fn socket_outline(d: &DovetailDims) -> Vec<OPt> {
     ])
 }
 
+/// A lap tail's outline (counter-clockwise): the back extension, the sharp neck corners,
+/// the flanks and the tip.
+fn lap_tail_outline(d: &DovetailDims) -> Vec<OPt> {
+    let (w2, tw2) = (d.neck / 2.0, d.tip_half());
+    clean_outline(&[
+        ((-d.ext, -w2), None),
+        ((0.0, -w2), None),
+        ((d.depth, -tw2), None),
+        ((d.depth, tw2), None),
+        ((0.0, w2), None),
+        ((-d.ext, w2), None),
+    ])
+}
+
+/// A lap socket's outline: the tail's grown by the fit (the flanks and the tip offset, the
+/// corners mitred), reaching 1 mm back over the seam at the mouth's width.
+fn lap_socket_outline(d: &DovetailDims) -> Vec<OPt> {
+    let (c, s, f) = (d.angle.cos(), d.angle.sin(), d.fit);
+    let ym = d.neck / 2.0 + f / c;
+    let ytip = d.neck / 2.0 + (f + (d.depth + f) * s) / c;
+    clean_outline(&[
+        ((-1.0, -ym), None),
+        ((0.0, -ym), None),
+        ((d.depth + f, -ytip), None),
+        ((d.depth + f, ytip), None),
+        ((0.0, ym), None),
+        ((-1.0, ym), None),
+    ])
+}
+
 /// Build both features as IR shapes in the builder frame. Returns `(tail, socket)`.
 pub fn build(design: &mut Design, d: &DovetailDims, span: Span) -> (ShapeId, ShapeId) {
     let mut ir = crate::joint::Ir {
@@ -393,6 +489,13 @@ pub fn build(design: &mut Design, d: &DovetailDims, span: Span) -> (ShapeId, Sha
         span,
         axis: None,
     };
+    if d.lap {
+        // The tail: the layer-high trapezoid; the socket: its grown outline as a pocket from
+        // the floor (z = 0, the lap plane) up through the layer's top.
+        let tail = prism(&mut ir, &lap_tail_outline(d), 0.0, d.height);
+        let socket = prism(&mut ir, &lap_socket_outline(d), 0.0, d.height + 1.0);
+        return (tail, socket);
+    }
     // A (u, z) triangle (u the outward distance from an edge) extruded along that edge,
     // reaching `reach` beyond both of its ends.
     let reach = d.depth + 2.0 * d.tip_half() + d.ext + 5.0;
@@ -668,6 +771,16 @@ fn in_layer(frame: Option<&Transform>, up: [f64; 3], d: [f64; 3]) -> bool {
     }
 }
 
+/// The stress concentration at a tail's neck of width `w`: the root fillet's, or — a lap
+/// tail's SHARP printed corner — the floor of the notch formula ([`LAP_KT_Q`]).
+fn neck_kt(d: &DovetailDims, w: f64) -> f64 {
+    if d.lap {
+        stress_concentration(LAP_KT_Q * w, w)
+    } else {
+        stress_concentration(d.root_r, w)
+    }
+}
+
 /// The design-level FDM settings the dovetail was sized with (the fallback of a part made
 /// by no FDM process).
 pub fn sizing_settings(design: &Design) -> FdmSettings {
@@ -713,7 +826,7 @@ pub fn prove_analytic(design: &Design, spec: &DovetailSpec, site: &DovetailSite)
     };
     let hb = d.bearing_h();
     let a_neck = d.neck * hb;
-    let kt = stress_concentration(d.root_r, d.neck);
+    let kt = neck_kt(d, d.neck);
     let neck = LOCK_ALLOWABLE * s_neck * a_neck / kt;
     let ears = LOCK_ALLOWABLE * sm.tau * 2.0 * d.depth * hb;
     // The flank normals lie in the builder's x–y plane: in-layer for a part printed with
@@ -733,7 +846,14 @@ pub fn prove_analytic(design: &Design, spec: &DovetailSpec, site: &DovetailSite)
     });
     let bearing = LOCK_ALLOWABLE * bear_s * 2.0 * d.flank_len() * hb * sn;
     let modes = [
-        (neck, "the neck (tension, root fillet K_t)"),
+        (
+            neck,
+            if d.lap {
+                "the neck (tension, sharp-corner K_t)"
+            } else {
+                "the neck (tension, root fillet K_t)"
+            },
+        ),
         (ears, "the ears (shear)"),
         (bearing, "the flanks (bearing)"),
     ];
@@ -842,7 +962,7 @@ pub fn prove_analytic(design: &Design, spec: &DovetailSpec, site: &DovetailSite)
                 )
             },
         )
-    } else if stop < lw - 1e-9 {
+    } else if !d.lap && stop < lw - 1e-9 {
         ProofLine::fail(
             "E0796",
             Some(stop - lw),
@@ -858,18 +978,25 @@ pub fn prove_analytic(design: &Design, spec: &DovetailSpec, site: &DovetailSite)
                 .to_string(),
         )
     } else {
+        let seat = if d.lap {
+            "seats on its floor, the lap plane (the stop is the lap face)".to_string()
+        } else {
+            format!(
+                "seats on its 45° ledge ({}mm overlap ≥ a line width)",
+                num(stop)
+            )
+        };
         ProofLine::pass(
             Some(gap_min - MIN_GAP_MM),
             format!(
                 "sliding fit {}mm per side: {}–{}mm at worst case (≥ {}mm, nominal ≤ running \
-                 clearance {}mm); seats on its 45° ledge ({}mm overlap ≥ a line width); play \
-                 before the screws: {}mm apart, ±{}mm along the seam, ±{}° twist",
+                 clearance {}mm); {seat}; play before the screws: {}mm apart, ±{}mm along the \
+                 seam, ±{}° twist",
                 num(d.fit),
                 num(gap_min),
                 num(gap_max),
                 num(MIN_GAP_MM),
                 num(running),
-                num(stop),
                 num(pull_play),
                 num(slide_play),
                 num(twist_play.to_degrees())
@@ -882,13 +1009,14 @@ pub fn prove_analytic(design: &Design, spec: &DovetailSpec, site: &DovetailSite)
     } else {
         " (default, not derived from loads)"
     };
+    let corner = if d.lap { " (sharp corner)" } else { "" };
     let strength = if capacity >= need - 1e-9 {
         ProofLine::pass(
             Some(capacity - need),
             format!(
                 "carries the pull-apart {}N{default_note}: capacity {}N ≥ {} × {}N ({}, {}; \
-                 neck {}N with K_t {}, ears {}N, flanks {}N; safety factor {} on the tabulated \
-                 strength)",
+                 neck {}N with K_t {}{corner}, ears {}N, flanks {}N; safety factor {} on the \
+                 tabulated strength)",
                 num(spec.hold),
                 num(capacity),
                 num(LOCK_STRENGTH_SF),
@@ -924,8 +1052,7 @@ pub fn prove_analytic(design: &Design, spec: &DovetailSpec, site: &DovetailSite)
             {
                 // The neck width whose tension capacity (its K_t grows with it) carries the
                 // load: a bounded bisection (the capacity rises with the width).
-                let cap =
-                    |w: f64| LOCK_ALLOWABLE * s_neck * w * hb / stress_concentration(d.root_r, w);
+                let cap = |w: f64| LOCK_ALLOWABLE * s_neck * w * hb / neck_kt(d, w);
                 let (mut lo, mut hi) = (d.neck, (d.neck * 4.0).max(10.0));
                 for _ in 0..8 {
                     if cap(hi) >= need {
@@ -976,6 +1103,37 @@ fn faces(d: &DovetailDims, is_tail: bool) -> Vec<Face> {
     let h = std::f64::consts::FRAC_1_SQRT_2;
     let names = ["a flank", "the tip", "a flank"];
     let mut out = Vec::new();
+    if d.lap {
+        // The lap variant: vertical walls, the tail's flat bottom and top, the socket's
+        // flat floor (the lap plane, looking up into the pocket).
+        for (k, n) in edge_normals(d).iter().enumerate() {
+            let sign = if is_tail { 1.0 } else { -1.0 };
+            out.push(Face {
+                normal: [sign * n[0], sign * n[1], 0.0],
+                what: if is_tail { names[k] } else { "a socket wall" },
+                flat_z: None,
+            });
+        }
+        if is_tail {
+            out.push(Face {
+                normal: [0.0, 0.0, -1.0],
+                what: "the tail's lap face",
+                flat_z: Some(0.0),
+            });
+            out.push(Face {
+                normal: [0.0, 0.0, 1.0],
+                what: "the tail's outer face",
+                flat_z: Some(d.height),
+            });
+        } else {
+            out.push(Face {
+                normal: [0.0, 0.0, 1.0],
+                what: "the socket's lap face",
+                flat_z: Some(0.0),
+            });
+        }
+        return out;
+    }
     for (k, n) in edge_normals(d).iter().enumerate() {
         let (nx, ny) = (n[0], n[1]);
         if is_tail {
@@ -1118,6 +1276,11 @@ fn printable_analytic(spec: &DovetailSpec, site: &DovetailSite) -> ProofLine {
     }
     let bed_note = if bed.is_empty() {
         String::new()
+    } else if spec.supported {
+        format!(
+            "; on the bed or ON SUPPORT (`supported`; measured by `datum assembly`): {}",
+            bed.join(", ")
+        )
     } else {
         format!(
             "; on the bed (measured by `datum assembly`): {}",
@@ -1378,7 +1541,8 @@ pub fn report(
         let d = &spec.dims;
         rows.push(DovetailRow {
             label: format!(
-                "{}mm neck × {}mm deep × {}mm, {}°, fit {}mm",
+                "{}{}mm neck × {}mm deep × {}mm, {}°, fit {}mm",
+                if d.lap { "lap, " } else { "" },
                 num(d.neck),
                 num(d.depth),
                 num(d.height),
@@ -1547,7 +1711,14 @@ fn prove_kernel(
 
     // FIT: seated it clears; lifted off the ledge and pushed sideways by most of the fit it
     // clears (both ways); pushed half the ledge further in it meets the ledge.
-    let lift = scale(dir([0.0, 0.0, 1.0]), d.ledge + d.fit);
+    // The lap variant has no ledge: lifted a little off its floor; pushed half a millimetre
+    // into the floor.
+    let (lift_by, push_by, stop_what) = if d.lap {
+        (LAP_LIFT_MM, (0.5f64).min(0.5 * d.height), "its floor")
+    } else {
+        (d.ledge + d.fit, 0.5 * d.ledge, "the ledge")
+    };
+    let lift = scale(dir([0.0, 0.0, 1.0]), lift_by);
     let side = |sign: f64| {
         add(
             lift,
@@ -1560,7 +1731,7 @@ fn prove_kernel(
     let pushed = overlap(
         backend,
         tail,
-        scale(dir([0.0, 0.0, -1.0]), 0.5 * d.ledge),
+        scale(dir([0.0, 0.0, -1.0]), push_by),
         socket_part,
     );
     let fit = match (seated, left, right, pushed) {
@@ -1583,7 +1754,7 @@ fn prove_kernel(
                     "E0796",
                     Some(CLEAR_MM3 - b.max(c)),
                     format!(
-                        "MEASURED: lifted off its ledge and pushed {}mm along the seam the tail \
+                        "MEASURED: lifted off {stop_what} and pushed {}mm along the seam the tail \
                          overlaps `{}` by {}mm³ — the built socket is tighter than its fit",
                         num(SLIDE_SHARE * d.fit),
                         site.names.0,
@@ -1597,24 +1768,30 @@ fn prove_kernel(
                     "E0796",
                     Some(p - CLEAR_MM3),
                     format!(
-                        "MEASURED: pushed {}mm past its seat the tail meets no ledge of `{}`: \
-                         nothing stops the insertion",
-                        num(0.5 * d.ledge),
+                        "MEASURED: pushed {}mm past its seat the tail meets nothing of `{}` \
+                         ({stop_what}): nothing stops the insertion",
+                        num(push_by),
                         site.names.0
                     ),
-                    "the socket half must have material under the socket (its bottom on the \
-                     builder's z = 0 plane)"
-                        .to_string(),
+                    if d.lap {
+                        "the socket half must keep its lower layer under the socket (the floor on \
+                         the builder's z = 0 plane, the lap plane)"
+                            .to_string()
+                    } else {
+                        "the socket half must have material under the socket (its bottom on the \
+                         builder's z = 0 plane)"
+                            .to_string()
+                    },
                 )
             } else {
                 ProofLine::pass(
                     None,
                     format!(
-                        "seated it clears `{}`; lifted off the ledge it slides ±{}mm along the \
-                         seam freely; pushed {}mm further it meets the ledge ({}mm³)",
+                        "seated it clears `{}`; lifted off {stop_what} it slides ±{}mm along the \
+                         seam freely; pushed {}mm further it meets {stop_what} ({}mm³)",
                         site.names.0,
                         num(SLIDE_SHARE * d.fit),
-                        num(0.5 * d.ledge),
+                        num(push_by),
                         num(p)
                     ),
                 )
@@ -1706,6 +1883,13 @@ fn bed_proof(
             let p = frame.apply([0.0, 0.0, z]);
             let level = p[axis] * up[axis].signum();
             if level > lowest + 0.01 {
+                if spec.supported {
+                    shown.push(format!(
+                        "{what} of `{who}` {}mm above the bed: printed ON SUPPORT",
+                        num(level - lowest)
+                    ));
+                    continue;
+                }
                 return ProofLine::fail(
                     "E0798",
                     Some(lowest - level),
@@ -1714,9 +1898,15 @@ fn bed_proof(
                          lowest point along print_up) — an unsupported flat overhang",
                         num(level - lowest)
                     ),
-                    "put the plate's bottom on the builder's z = 0 plane (the tail flush with \
-                     it), or print the half the other way up"
-                        .to_string(),
+                    if spec.dims.lap {
+                        "print the half the other way up (its layer's top on the bed), or print \
+                         it with support there and say so: `lap_dovetail(…, supported)`"
+                            .to_string()
+                    } else {
+                        "put the plate's bottom on the builder's z = 0 plane (the tail flush with \
+                         it), or print the half the other way up"
+                            .to_string()
+                    },
                 );
             }
             shown.push(format!("{what} of `{who}` on the bed"));
@@ -1744,6 +1934,7 @@ mod tests {
             angle: None,
             hold: None,
             fit: None,
+            lap: false,
         }
     }
 
@@ -1767,6 +1958,37 @@ mod tests {
         let mut r = req(12.0, 10.0, 6.0);
         r.angle = Some(40f64.to_radians());
         assert!(size(&r, &s).unwrap_err().contains("flank angle"));
+    }
+
+    #[test]
+    fn a_lap_dovetail_has_no_ledge_no_fillet_and_a_sharp_corner() {
+        let s = FdmSettings::defaults();
+        let mut r = req(10.0, 6.0, 5.0);
+        r.lap = true;
+        let d = size(&r, &s).expect("sizes");
+        assert!(d.lap && d.ledge == 0.0 && d.root_r == 0.0, "{d:?}");
+        // No ledge: the bearing is the whole layer; the neck's K_t is the sharp notch's.
+        assert!((d.bearing_h() - 5.0).abs() < 1e-12);
+        assert!((neck_kt(&d, d.neck) - stress_concentration(0.1, 10.0)).abs() < 1e-12);
+        // A 2 mm layer is fine for a lap (the ledge variant needs 3 ledges)...
+        let mut low = req(10.0, 6.0, 2.0);
+        low.lap = true;
+        assert!(size(&low, &s).is_ok());
+        assert!(size(&req(10.0, 6.0, 2.0), &s).is_err());
+        // ...a sub-millimetre one is not.
+        low.height = 0.5;
+        assert!(size(&low, &s).unwrap_err().contains("lap dovetail"));
+        // The socket's tip corner lies the fit off both offset lines, its mouth the fit off
+        // the flanks.
+        let k = lap_socket_outline(&d);
+        assert_eq!(k.len(), 6);
+        let n = edge_normals(&d)[2];
+        let (x, y) = k[3].0;
+        let dist = (x - 0.0) * n[0] + (y - d.neck / 2.0) * n[1];
+        assert!((dist - d.fit).abs() < 1e-9, "{dist}");
+        let (x, y) = k[4].0;
+        let dist = (x - 0.0) * n[0] + (y - d.neck / 2.0) * n[1];
+        assert!((dist - d.fit).abs() < 1e-9, "{dist}");
     }
 
     #[test]

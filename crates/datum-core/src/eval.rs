@@ -4086,7 +4086,10 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             "tongue_joint" => (Some(self.eval_tongue_builder(args, span, scope)), untracked),
-            "dovetail_joint" => (Some(self.eval_dovetail_builder(args, span, scope)), untracked),
+            "dovetail_joint" | "lap_dovetail" => (
+                Some(self.eval_dovetail_builder(&name, args, span, scope)),
+                untracked,
+            ),
             "panel_mount" => (
                 Some(self.eval_frame_connector(
                     "panel_mount",
@@ -7978,24 +7981,37 @@ impl<'a> Evaluator<'a> {
 
     /// `j.<field>` on a joint: the two features (`ball`/`socket`, `pin`/`barrel`) and
     /// the attachment dimensions. A feature of the other kind is `E0724`.
-    /// `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` (see
+    /// `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` and its lap variant
+    /// `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` (see
     /// [`crate::dovetail`]): validate (`E0793`), derive the geometry from the design-level
     /// FDM settings, build the tail and the socket cutter and record the
     /// [`crate::dovetail::DovetailSpec`]. Returns a `Value::Dovetail`.
     fn eval_dovetail_builder(
         &mut self,
+        name: &str,
         args: &[Arg],
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
         use crate::units::Dimension;
-        let name = "dovetail_joint";
-        let exprs = self.positional_exprs(name, args)?;
+        let lap = name == "lap_dovetail";
+        let mut exprs = self.positional_exprs(name, args)?;
+        // `lap_dovetail(…, supported)`: the trailing bare word.
+        let mut supported = false;
+        if lap {
+            if let Some(Expr::Ident { name: n, .. }) = exprs.last() {
+                if n == "supported" && scope.lookup(n).is_none() {
+                    supported = true;
+                    exprs.pop();
+                }
+            }
+        }
         if !(3..=6).contains(&exprs.len()) {
             self.fatal(
                 format!(
                     "`{name}` takes 3 to 6 arguments (neck, depth, height [, angle [, hold [, \
-                     fit]]]), found {}",
+                     fit]]]{}), found {}",
+                    if lap { " [, supported]" } else { "" },
                     exprs.len()
                 ),
                 span,
@@ -8043,6 +8059,7 @@ impl<'a> Evaluator<'a> {
             angle: vals.get(3).copied(),
             hold: vals.get(4).copied(),
             fit: vals.get(5).copied(),
+            lap,
         };
         let sizing = crate::dovetail::sizing_settings(&self.design);
         let dims = match crate::dovetail::size(&request, &sizing) {
@@ -8059,6 +8076,7 @@ impl<'a> Evaluator<'a> {
             hold: request.hold.unwrap_or(crate::dovetail::DEFAULT_HOLD_N),
             hold_set: request.hold.is_some(),
             fit_set: request.fit.is_some(),
+            supported,
             tail,
             socket,
             span,

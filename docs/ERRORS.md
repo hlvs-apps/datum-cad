@@ -1577,11 +1577,15 @@ proofs reuse the joint codes, with these meanings:
   arms' flex room / the moving body above the mounting face;
 - `E0813` — `joint_tension` on a tongue's feature (it is no chain joint).
 
-### Dovetails — `dovetail_joint` (`E0793`–`E0799`, `W0787`–`W0789`)
+### Dovetails — `dovetail_joint`, `lap_dovetail` (`E0793`–`E0799`, `W0787`–`W0789`)
 
 A `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` joins the two halves of a
 split part: its tail slides down into the socket onto a 45° stop ledge, a screw / bolt holds the
-slide back out (LANGUAGE.md §9.3, "Dovetails"). The analytic proofs run in `datum check` (each
+slide back out (LANGUAGE.md §9.3, "Dovetails"). A `lap_dovetail(neck, depth, height [, angle [,
+hold [, fit]]] [, supported])` is the dovetail of a STACKED LAP: a plain tail (no ledge, no
+fillet, sharp corners) in one layer, its socket a pocket whose floor is the lap plane (the stop);
+screws through both layers hold the lift (LANGUAGE.md §9.3, "Stacked laps"). Both report the same
+codes. The analytic proofs run in `datum check` (each
 half's resolved tolerance, material and `print_up`); the measured ones on the built halves in
 `datum assembly`, which prints a proof table per dovetail.
 
@@ -1593,7 +1597,9 @@ A wrong number / kind of arguments (`neck`, `depth`, `height` lengths, `angle` a
 lower than 3 × the stop ledge (`d.ledge` ≈ tolerance + 2 line widths), a tail too short for a
 straight flank after its root fillets, or a field a dovetail does not have (it has `tail`,
 `socket`, `neck`, `tip`, `depth`, `height`, `angle`, `fit`, `ledge`, `root_radius`,
-`root_width`). **Fix:** what the message names.
+`root_width`). A `lap_dovetail` has no ledge and no fillet: its `depth` and `height` must be at
+least 1 mm, and anything after the 6th argument other than the bare word `supported` is refused.
+**Fix:** what the message names.
 
 #### E0794 — bad `joint(socket, tail)` operands, or a dovetail that joins nothing
 
@@ -1620,12 +1626,14 @@ fit at all: tighten `xy_tolerance` / `z_tolerance` or raise `running_clearance`)
 overlaps the stop ledge by less than a line width at worst case (DROPS PAST its stop). MEASURED:
 seated the tail overlaps the socket half (jams), lifted off the ledge it cannot slide 0.8 × the
 fit sideways, or pushed past its seat it meets no ledge (the half's bottom not on the builder's
-`z = 0`). **Fix:** leave `fit` out (it is derived from the process) or use the range the message
+`z = 0`; a `lap_dovetail`: lifted 0.1 mm off its floor it cannot slide, pushed 0.5 mm into its
+floor it meets nothing — the socket half's lower layer missing under the socket). **Fix:** leave `fit` out (it is derived from the process) or use the range the message
 names; cut the socket from the half with the same dovetail at the tail's place.
 
 #### E0797 — the tail is too weak for its pull-apart `hold`
 
-The governing capacity — the neck in tension (root fillet `K_t`), the ears in interlayer shear,
+The governing capacity — the neck in tension (root fillet `K_t`; a `lap_dovetail`'s SHARP printed
+neck corner at the notch formula's cap, `K_t` ≈ 6), the ears in interlayer shear,
 the flanks' bearing under `hold / (2 sin angle)` — at 70 % of the half's tabulated strength is
 below `1.25 × hold`. **Fix:** a wider neck (the message names the width that carries it), a
 taller plate, more tails (each carries its own `hold`) or a stronger material.
@@ -1635,9 +1643,12 @@ taller plate, more tails (each carries its own `hold`) or a stronger material.
 In the half's `print_up` a face of the tail / socket overhangs more than the process'
 `max_overhang` (45° for FDM: the chamfer and the ledge sit exactly at it, every flank and wall is
 vertical when the dovetail's `+z` is along `print_up`); or MEASURED: a flat face looking straight
-down (the tail's bottom) is not on the bed — above the part's lowest point along `print_up`.
-**Fix:** print both halves with the plate's normal (the builder's `z`) along `print_up`, either
-way up; put the plate's bottom on the builder's `z = 0`.
+down (the tail's bottom; a `lap_dovetail`'s tail lap face or socket lap face) is not on the bed —
+above the part's lowest point along `print_up`. **Fix:** print both halves with the plate's
+normal (the builder's `z`) along `print_up`, either way up; put the plate's bottom on the
+builder's `z = 0`. A stacked lap's upper-layer half has such a face by construction: print it
+upside down if its top is flat, else print it with support under the lap and say so —
+`lap_dovetail(…, supported)` (the proof then names the faces "printed ON SUPPORT").
 
 #### E0799 — the built halves do not carry the dovetail's features (`datum assembly`)
 
@@ -1890,7 +1901,10 @@ machine, not the source):** install the tools or fix `DATUM_GMSH` / `DATUM_CCX`.
 #### W0802 — FEM not converged (a stress singularity or an unresolved small face)
 A quantity GREW under mesh refinement beyond its tolerance (a sharp re-entrant corner, a point-like
 load, or a concentration the mesh does not resolve): no number is reported. The message names the
-quantity, both values and the location. Small curved faces are already refined automatically
+quantity, both values and the location. A `max_deflection <=` obligation on such a case is still
+decided when only a STRESS grew and the deflection converged (≤ 5 %): on the envelope of both mesh
+levels, its detail naming both and saying no safety factor is claimed (the same rule as the
+reference of a stiffness comparison); a deflection that grows is this warning. Small curved faces are already refined automatically
 (about 12 elements per turn, never below `h / 4`; LANGUAGE.md §9.2), and the hint reads the exact
 geometry within one refined element of the peak:
 - a sharp re-entrant edge there, or only flat faces: `` … (a stress singularity): fillet the sharp

@@ -1466,6 +1466,76 @@ pub fn fem_null_response(r: &FemReport) -> Option<String> {
     None
 }
 
+/// The deflection of a case from its two mesh levels (`coarse` at `h`, `refined` at
+/// `0.6 h`): `None` when it grows beyond [`crate::geom::FEM_DEFLECTION_TOLERANCE`] (not
+/// converged), else the envelope (the larger level) and whether it is a mesh-limited
+/// UPPER bound (it shrank beyond the tolerance).
+fn deflection_envelope(coarse: f64, refined: f64) -> Option<(f64, bool)> {
+    let tol = crate::geom::FEM_DEFLECTION_TOLERANCE;
+    if !(coarse > 0.0 && refined.is_finite() && refined <= coarse * (1.0 + tol)) {
+        return None;
+    }
+    Some((coarse.max(refined), refined < coarse * (1.0 - tol)))
+}
+
+/// A `max_deflection <=` obligation on a case whose STRESS did not converge (a sharp
+/// corner) but whose deflection did: decided on the envelope of both mesh levels.
+fn fem_deflection_despite_stress(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    case: &str,
+    levels: &crate::geom::FemRun,
+) -> ObligationResult {
+    let (c, f) = (levels.coarse.max_deflection, levels.refined.max_deflection);
+    let Some((measured, upper)) = deflection_envelope(c, f) else {
+        return fem_indeterminate(
+            obligation,
+            pred,
+            "W0802",
+            format!(
+                "load case `{case}`: its stress did not converge and its max deflection grows \
+                 under mesh refinement ({} -> {} mm); give it a smaller mesh size",
+                trim(c),
+                trim(f)
+            ),
+        );
+    };
+    let mut status = evaluate_predicate(measured, pred);
+    let mut code = None;
+    let mut detail = verdict_detail(status, measured, pred);
+    if status == Status::Fail && upper {
+        status = Status::Indeterminate;
+        code = Some("W0805");
+        detail = format!(
+            "measured max deflection {}mm is a mesh-limited UPPER bound (it shrank under mesh \
+             refinement) that violates the required {} {}mm: give `load_case` a smaller mesh \
+             size to decide",
+            trim(measured),
+            pred.op.symbol(),
+            trim(pred.threshold.value)
+        );
+    }
+    ObligationResult {
+        status,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: Some(measured),
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail: format!(
+            "{detail} — load case `{case}` (the envelope of {} mm at h = {} mm and {} mm at h = \
+             {} mm; its STRESS did not converge — a sharp corner — so no safety factor is \
+             claimed)",
+            trim(c),
+            trim(levels.coarse.mesh_size),
+            trim(f),
+            trim(levels.refined.mesh_size)
+        ),
+        span: pred.span,
+        code,
+    }
+}
+
 /// Decide one FEM obligation against its case's run (see the module docs' lattice and
 /// [`crate::geom::fem`]): MEASURED → PASS / FAIL on the safety factor or the max
 /// deflection (a FAIL whose value is a mesh-limited bound is INDETERMINATE `W0805`: the
@@ -1579,6 +1649,24 @@ pub fn fem_obligation_result(
         }
         FemRunOutcome::Outcome(o) => o,
     };
+    // A DEFLECTION needs only the deflection: a stress that did not converge (a sharp
+    // corner — infinite in theory, finite deflection) does not stop a `max_deflection <=`
+    // obligation, as it does not stop the reference of a comparison. Its value is the
+    // envelope of both mesh levels and must itself have converged (it grows ≤ 5 %).
+    if let FemOutcome::Indeterminate(i) = outcome {
+        if let FemIndeterminate::NonConverged {
+            quantity,
+            run: levels,
+            ..
+        } = i.as_ref()
+        {
+            if matches!(pred.metric, Metric::MaxDeflection(_))
+                && *quantity != crate::geom::FemQuantity::MaxDeflection
+            {
+                return fem_deflection_despite_stress(obligation, pred, case, levels);
+            }
+        }
+    }
     let report = match outcome {
         FemOutcome::Indeterminate(i) => {
             let mut r = fem_indeterminate(
@@ -2334,6 +2422,18 @@ fn round_sig(v: f64, sig: i32) -> f64 {
 mod tests {
     use super::*;
     use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, StubBackend};
+
+    #[test]
+    fn a_deflection_decides_despite_a_stress_singularity_only_when_it_converged() {
+        // Settled: the larger level, not a bound.
+        assert_eq!(deflection_envelope(1.0, 1.03), Some((1.03, false)));
+        // Shrinking (the print-shell model converges from above): the larger, an upper bound.
+        assert_eq!(deflection_envelope(4.4, 3.99), Some((4.4, true)));
+        // Growing beyond 5 %: no number.
+        assert_eq!(deflection_envelope(1.43, 1.71), None);
+        assert_eq!(deflection_envelope(0.0, 0.0), None);
+        assert_eq!(deflection_envelope(1.0, f64::NAN), None);
+    }
     use crate::pipeline::compile;
     use crate::units::Quantity;
 

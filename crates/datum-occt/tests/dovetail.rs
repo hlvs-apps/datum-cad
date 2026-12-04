@@ -211,3 +211,144 @@ fn the_stub_backend_never_passes_a_measured_proof() {
         "{diags:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The STACKED LAP (`lap_dovetail`): `examples/lap_dovetail_block.datum` — one dovetail per layer,
+// opposed, and two printed M6 screws through both layers.
+// ---------------------------------------------------------------------------------------------
+
+const LAP: &str = include_str!("../../../examples/lap_dovetail_block.datum");
+
+/// The lap fixture with `from` replaced by `to` (exactly once).
+fn lap_variant(from: &str, to: &str) -> String {
+    assert_eq!(LAP.matches(from).count(), 1, "{from}");
+    LAP.replace(from, to)
+}
+
+/// The lap fixture without its two screws.
+fn lap_without_screws() -> String {
+    let src = lap_variant("    screw(loch1, s1.gewinde);\n", "");
+    let src = src.replace("    screw(loch2, s2.gewinde);\n", "");
+    src.replace(
+        "emit assembly(lower_half, upper_half, schraube_1, schraube_2);",
+        "emit assembly(lower_half, upper_half);",
+    )
+}
+
+#[test]
+fn a_stacked_lap_with_its_screws_is_rigid_and_lowered_on() {
+    let d = design(LAP);
+    assert!(check_codes(LAP).is_empty(), "{:?}", check_codes(LAP));
+    // Two lap dovetails, no ledge, no fillet.
+    assert_eq!(d.dovetails.len(), 1);
+    let dims = d.dovetails[0].dims;
+    assert!(
+        dims.lap && dims.ledge == 0.0 && dims.root_r == 0.0,
+        "{dims:?}"
+    );
+    assert!(d.dovetails[0].supported);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    // Zero DOF: the opposed dovetails hold five, the screws (their heads on the upper layer) the lift.
+    let loose = loose_parts(&d, &graph, &solved);
+    let mut backend = OcctBackend::new();
+    let ret = datum_core::retention::prove_retention(&d, &graph, &solved, &loose, &mut backend);
+    assert!(
+        loose
+            .loose
+            .iter()
+            .all(|l| l.reason == LooseReason::PendingRetention),
+        "{loose:?}"
+    );
+    assert!(
+        ret.results.iter().all(|r| r.status == Status::Pass),
+        "{ret:?}"
+    );
+
+    // Every proof, analytic and measured, on both tails — one per layer, opposed.
+    let r = report(&d);
+    let table = r.render_table();
+    eprintln!("{table}");
+    assert_eq!(r.rows.len(), 2, "{table}");
+    assert_eq!(r.status(), Status::Pass, "{table}");
+    assert_eq!(
+        r.rows[0].site.names,
+        ("lower_half".into(), "upper_half".into())
+    );
+    assert_eq!(
+        r.rows[1].site.names,
+        ("upper_half".into(), "lower_half".into())
+    );
+    for row in &r.rows {
+        let n = &row.analytic.numbers;
+        assert!(n.undercut >= n.margin, "{n:?}");
+        assert!(n.kt > 5.9, "a sharp corner: {n:?}");
+        assert!(row.kernel.fit.detail.contains("its floor"), "{table}");
+    }
+    // The upper-layer half's down-facing faces are printed on support (`supported`).
+    assert!(
+        r.rows[0].kernel.bed.detail.contains("ON SUPPORT"),
+        "{table}"
+    );
+    assert!(
+        r.rows[1]
+            .kernel
+            .bed
+            .detail
+            .contains("of `lower_half` on the bed"),
+        "{table}"
+    );
+
+    // The order: the lower half, the upper half lowered on (−Z), then the screws.
+    let o = solve_order(&d, &graph, &solved, &mut backend);
+    assert_eq!(o.outcome, OrderOutcome::Ordered, "{}", o.detail);
+    assert_eq!(o.order[..2], [0, 1], "{:?}", o.order);
+    let m = datum_core::mounting::instructions(&d, &graph, &solved, &o).render();
+    assert!(
+        m.contains(
+            "Lower `upper_half` onto `lower_half` (its dovetail tail into its socket in \
+             `lower_half` and its dovetail socket over the tail of `lower_half`) until it rests \
+             on the lap, moving down (−Z)"
+        ),
+        "{m}"
+    );
+    assert!(m.contains("Screw `schraube_1` into `lower_half`"), "{m}");
+}
+
+#[test]
+fn a_stacked_lap_without_its_screws_lifts_off_e0366() {
+    let src = lap_without_screws();
+    let d = design(&src);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let loose = loose_parts(&d, &graph, &solved);
+    let lp = loose.loose.iter().find(|l| l.member == 1).expect("pending");
+    assert_eq!(lp.reason, LooseReason::PendingRetention, "{lp:?}");
+    let mut backend = OcctBackend::new();
+    let ret = datum_core::retention::prove_retention(&d, &graph, &solved, &loose, &mut backend);
+    assert!(
+        ret.results.iter().all(|r| r.status == Status::Fail),
+        "{ret:?}"
+    );
+    let diags = datum_core::retention::retention_diagnostics(&d, &ret);
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0366")
+            && d.message.contains("not held in its dovetail")),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn a_stacked_lap_printed_upright_without_support_is_e0798() {
+    let src = lap_variant("60N, supported)", "60N)");
+    let d = design(&src);
+    assert!(!d.dovetails[0].supported);
+    let r = report(&d);
+    let table = r.render_table();
+    // Both dovetails have a face of `upper_half` looking down 5 mm above its bed.
+    for row in &r.rows {
+        assert_eq!(row.kernel.bed.status, Status::Fail, "{table}");
+        assert_eq!(row.kernel.bed.code, "E0798", "{table}");
+        assert!(row.kernel.bed.fix.contains("supported"), "{table}");
+    }
+}
