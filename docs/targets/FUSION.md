@@ -599,6 +599,19 @@ added once a desktop run is verified.
     35th vertex of a 66 mm arc 5 mm off while its neighbours were 1.4 mm apart, and the solver
     met the unsigned distance pins with every other vertex on the MIRRORED side (the `joch`
     ear). After pinning, every vertex is checked at its target (`solvedAt`).
+19. The ORDER of a chain's / polygon's pins matters to Fusion's solver (measured 2026-12-04, the
+    lap dovetail of `3-BS-A-2030_Kopf_B`: the closed profile (-1, -5) (0, -5) (6, -6.496)
+    (6, 6.496) (0, 5) (-1, 5)). Pinned point by point (each vertex's x, then its y), the vertical
+    pin of (6, 6.496) — right after its x pin put it straight above (6, -6.496) — failed
+    `VCS_SKETCH_SOLVING_FAILED … INVALID_SKETCH_DIMENSION`, the solver having taken the vertex to
+    the MIRRORED side (y = -6.4955, onto its neighbour); every x pin first, then every y pin,
+    solves it (fully constrained, every vertex at its target, the extrusion 473.855 mm³ = area ×
+    6 mm) — as does every y pin first. A failed solve leaves the vertices wherever it left them,
+    so pinning again in the same sketch fails too (`VCS_SKETCH_OVER_CONSTRAINTS`). So `chain`
+    and `poly` try the orders point by point, all x then all y, all y then all x (`PIN_ORDERS`):
+    a solve that fails, or a vertex that does not end at its target (`solvedAt`), deletes what
+    this chain drew and draws it again in the next order; only when every order fails is the
+    error reported. The check is the same — every vertex at its target to 1e-6 mm.
 
 
 ### Signed sheet thickness
