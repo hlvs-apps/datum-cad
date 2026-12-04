@@ -46,16 +46,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -335,12 +337,12 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'sweep (assembly) df3746b74d5b746b');
+  DESIGN.attributes.add('datum', 'export', 'sweep (assembly) b98d656a8cf2abfc');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('pipe_d', 'pipe_d', '6 mm', 'mm', '', 0.6000000000000001);
-  param('bend_r', 'bend_r', '30 mm', 'mm', '', 3);
-  param('bend', 'bend', '90 deg', 'deg', '', 1.5707963267948966);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('pipe_d', 'pipe_d', '6 mm', 'mm', 'pipe_d → elbow', 0.6000000000000001);
+  param('bend_r', 'bend_r', '30 mm', 'mm', 'bend_r → elbow', 3);
+  param('bend', 'bend', '90 deg', 'deg', 'bend → elbow', 1.5707963267948966);
   // ---- component elbow (in the root)
   let b0_0: BRepBody[] = [];
   // path: sketch

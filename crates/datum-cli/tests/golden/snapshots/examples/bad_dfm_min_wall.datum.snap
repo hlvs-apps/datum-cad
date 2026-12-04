@@ -56,6 +56,11 @@ args of `tube`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1171..1195,
+                ),
             },
             ArgRow {
                 name: "bore_d",
@@ -68,6 +73,11 @@ args of `tube`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1197..1220,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -80,6 +90,11 @@ args of `tube`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1222..1245,
+                ),
             },
         ],
         structs: [],

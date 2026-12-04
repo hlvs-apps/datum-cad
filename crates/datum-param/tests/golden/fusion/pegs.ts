@@ -46,16 +46,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -270,13 +272,13 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'pegs (assembly) aa5d83ef084db4fa');
+  DESIGN.attributes.add('datum', 'export', 'pegs (assembly) 6e06b9fa503fdd5e');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('peg_d', 'peg_d', '4 mm', 'mm', '', 0.4);
-  param('peg_h', 'peg_h', '5 mm', 'mm', '', 0.5);
-  param('n_lin', 'n_lin', '4', '', '', 4);
-  param('pitch', 'pitch', '10 mm', 'mm', '', 1);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('peg_d', 'peg_d', '4 mm', 'mm', 'peg_d → pegs', 0.4);
+  param('peg_h', 'peg_h', '5 mm', 'mm', 'peg_h → pegs', 0.5);
+  param('n_lin', 'n_lin', '4', '', 'n_lin → pegs', 4);
+  param('pitch', 'pitch', '10 mm', 'mm', 'pitch → pegs', 1);
   // ---- component pegs (in the root)
   let b0_0: BRepBody[] = [];
   // peg: primitive

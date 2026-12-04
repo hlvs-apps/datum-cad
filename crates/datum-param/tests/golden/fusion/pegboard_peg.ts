@@ -47,16 +47,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -265,24 +267,24 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'pegboard_peg (component #1 peg) 1007d0958db3e4dc');
+  DESIGN.attributes.add('datum', 'export', 'pegboard_peg (component #1 peg) f60930c3627199de');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('w', 'w', '60 mm', 'mm', '', 6);
-  param('d', 'd', '30 mm', 'mm', '', 3);
-  param('t', 't', '5 mm', 'mm', '', 0.5);
-  param('peg_d', 'peg_d', '6 mm', 'mm', '', 0.6000000000000001);
-  param('peg_h', 'peg_h', '12 mm', 'mm', '', 1.2000000000000002);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('w', 'w', '60 mm', 'mm', 'Breite der Grundplatte – die Stifte sitzen bei ¼ und ¾ → base, pegboard', 6);
+  param('d', 'd', '30 mm', 'mm', 'd → base, pegboard', 3);
+  param('t', 't', '5 mm', 'mm', 't → base, pegboard', 0.5);
+  param('peg_d', 'peg_d', '6 mm', 'mm', 'Stiftdurchmesser → peg', 0.6000000000000001);
+  param('peg_h', 'peg_h', '12 mm', 'mm', 'peg_h (Stifte) → peg', 1.2000000000000002);
   // ---- component peg (in the root)
   let b1_0: BRepBody[] = [];
   // pin: primitive
-  TLM(0, '82a8b839da3d6771');
+  TLM(0, '75649d983b676a40');
   const s1_0 = frame(root, root.xYConstructionPlane, 'pin sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   circle(s1_0, 0, 0, 6, '', '', '{peg_d}');
   const f1_0 = extrude(root, s1_0, profileOf(s1_0, 1), '{peg_h}', true, 0, null);
   b1_0 = named(bodiesOf(f1_0), 'peg');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
-  TLM(1, '4aa969e1c757a411');
+  TLM(1, '5d9142ae61a9bfcc');
   upright(root);
   DESIGN.computeAll();
   checkHealth();

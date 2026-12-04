@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Describe a parameter with a `///` doc comment.** Write `///` above a function parameter,
+  struct field or module `context`, or once after it on its line (`tb: Length = 3mm, /// …`).
+  The parametric export carries the description verbatim: a Fusion user parameter's comment is
+  now the description, the documents the parameter changes and its range
+  (`Dicke der Schalbretter … → 1-BS-A-2001_Unterjoch, … (+12) [≥ 1 mm]`) instead of
+  `datum: c.tb`. Plain `//` comments are never exported. An item described twice is `E0960`; an
+  exported parameter without a description is `W0960`, a description over 160 characters `W0961`,
+  a parameter that changes no exported document `W0962` (its comment ends `→ –`).
+- Fusion user parameters are recognised by a `datum` / `name` attribute instead of their comment.
+  `datum fusion-push` updates a changed description in place (an `update`, never a rebuild) and
+  stamps documents of older exports on their next update.
+
 ## [0.17.0.0] - 2026-12-01
 
 ### Added

@@ -181,12 +181,57 @@ names. Accepted: `w d h t x y z n a b ch fr px pd pw dd hole_d pocket_depth w_2 
 true false sec rev hz` and non-ASCII. The unit table is Fusion's, so the writer must not
 hard-code it: **resolve names at run time** — try the datum name, on `param name is not
 valid` retry `name_`, `name__` — and build every expression from a lookup `N('<datum
-name>')` (`12-roundtrip.ts`: datum `r` became `r_`). Put the datum name in the
-parameter comment.
+name>')` (`12-roundtrip.ts`: datum `r` became `r_`). The datum name is the parameter's
+`datum` / `name` ATTRIBUTE (§3.4); the comment is for people.
 
 A driver change re-evaluates dependents at once (`w` 40 → 50 mm: `dd = w * 2 + 3 mm`
 8.3 → 10.3 cm). Dimension parameters created by features are model parameters
 (`d8`, `d9`, …) whose `.expression` the writer sets to user-parameter expressions.
+
+### 3.4 Parameter comments: the description (built 2026-12-04)
+
+Someone who has only the Fusion document sees a user parameter's name, value and COMMENT. Every
+user parameter datum writes — in the PARAMETERS document, as each part document's local
+`<name>` (its derived `<name>_Ref` shows the parameters document's comment), in a single-document
+export — carries one comment line (`targets::fusion::describe`):
+
+```text
+<the author's description> → <the documents it changes> [<its range>]
+Dicke der Schalbretter (radial, innen am Turm) – … → 1-BS-A-2001_Unterjoch, 3-BS-A-2003_Bodenplatte, … (+12)
+```
+
+- the DESCRIPTION is the parameter's `///` doc comment (LANGUAGE.md §1.1), verbatim — the
+  author's words in the author's language; without one, the datum name (`c.tb`, with its context's
+  description in parentheses when it has one) and `W0960` at export;
+- `→` the documents it changes: every part whose features or joint origins read it (directly or
+  through a derived parameter), in component order, then the assembly when it moves an occurrence
+  or a joint; cut to 240 characters with `… (+n)` (never the description: at least the first
+  document is named); `→ –` when it changes none of them — everything it drives is held at its
+  value at export (`W0962`: the Verschalung's `hub`, whose lift poses are solved, not
+  expressions);
+- `[…]` the constant range datum's conditions give it: `[2 mm … 5 mm]`, an excluded end `> 0 mm`,
+  one side `[≥ 0 mm]`; then datum's own note (` · computed in fn main: …`) when there is one.
+
+datum adds symbols and names only — no words of its own, so no language of its own. Line breaks
+and tabs of the description become spaces.
+
+**Measured** (2026-12-04, `Latest`, a scratch folder of the project, deleted afterwards):
+`userParameters.add(…, comment)` and `comment = …` keep 20 000 characters (no limit found); 4 070
+characters, umlauts (`äöüßÄÖÜ`), `– → … ≤ ≥ ± ° × · µ`, quotes, `; # & < >` and an emoji survive save
+and reopen unchanged; `\n` and `\t` are stored raw (datum writes one line). A derived `<name>_Ref`
+copies the source's comment (read-only: `parameter is read only`) and shows a changed one after
+`updateAllReferences()` of the part — a part's local `<name>` does not (the update sets it, §14.2).
+A comment-only change marks the document modified (`save` makes a version). The limit that
+matters is the dialog's single comment column: datum keeps the comment to about 240 characters and
+a description over 160 is `W0961`.
+
+**Recognised by an attribute, not the comment.** Each user parameter carries `datum` / `name` =
+its datum name (`UserParameter.attributes`, measured: kept through save and reopen; a derived
+parameter has none of its own). Every script that looks a parameter up — a later stage of a split
+build, a resumed or edited rebuild, the parameters script `<design>.fusion.params.ts`, the
+parameter check's `set`, the incremental updates — reads it with `datumName(p)`: the attribute,
+else the `datum: <name>` comment an export before descriptions wrote (so documents pushed before
+are found, and stamped on their next update).
 
 ## 4. Sketches
 
@@ -833,7 +878,8 @@ the part documents DERIVE from:
 1. `<design>.fusion.parameters.ts` (a documents export with free parameters,
    `documents::parameters_script`) opens a document stamped `datum` / `parameters` = the export's
    identity and adds every free, non-structural parameter as a FAVOURITE user parameter (the
-   writer's Fusion name: `c.tb` → `c_tb`, comment `datum: c.tb`). `datum fusion-push` runs it
+   writer's Fusion name: `c.tb` → `c_tb`, attribute `datum` / `name` = `c.tb`, its comment the
+   description, §3.4). `datum fusion-push` runs it
    after the library, saves it as `<name> parameters` into the folder and keeps it open while
    the parts build; it closes it before the assembly.
 2. Every part script derives it first (`deriveParams(identity)`: `deriveFeatures.createInput(
@@ -940,8 +986,8 @@ values as design attributes (group `datum`) on every document it saves:
 | attribute | what |
 | --- | --- |
 | `key` | the datum IDENTITY: a named part's naming site `name:<file>:<fn>:<binding>` (LANGUAGE.md §7.5 — a rename via `datum names rename` keeps it), else its first occurrence's member path `member:<path>`; `parameters`; `assembly` |
-| `fp` | the FINGERPRINT: FNV-1a 64 of the document's scripts in run order, comment lines and the export identities left out (they hash the whole model), the values every parameter is declared with masked — plus `name=value` of the parameters the part actually reads (a feature's or a joint origin's expression) |
-| `structure` | what the scripts BUILD — each from `function run()` on (datum's helper functions above it are no structure: a datum upgrade that changes a helper is an update, checked), every number outside a string, the part's own name, the joint origins' names and keys and the group marks (`TLM(…)`, §14.3) masked (`sync::structure_masking`): equal while only VALUES moved — placement defaults, datum's measured build, joint frames at the export values |
+| `fp` | the FINGERPRINT: FNV-1a 64 of the document's scripts in run order, comment lines and the export identities left out (they hash the whole model), the values every parameter is declared with masked (its user-parameter COMMENT, §3.4, is kept: a changed description changes `fp`) — plus `name=value` of the parameters the part actually reads (a feature's or a joint origin's expression) |
+| `structure` | what the scripts BUILD — each from `function run()` on (datum's helper functions above it are no structure: a datum upgrade that changes a helper is an update, checked), every number outside a string, every parameter's comment, the part's own name, the joint origins' names and keys and the group marks (`TLM(…)`, §14.3) masked (`sync::structure_masking`): equal while only VALUES or DESCRIPTIONS moved — placement defaults, datum's measured build, joint frames at the export values, the parameter comments |
 | `sig` | the document's SIGNATURE when datum saved it, `2:<hash>`: its timeline items (name, kind, suppressed; a derive and an occurrence by kind only — their names carry the referenced document's name and version, which a rename or a new version of a part changes), its user and model parameters' expressions, its counts — the hand-edit check; a signature by another recipe (`2:` is the version) is not compared |
 | `parts` | the assembly: the hash of every part's and the parameters document's `fp` it was saved with |
 
@@ -968,9 +1014,9 @@ attributes, its signature now, whether a reference is out of date), then plans
 | the folder holds … | action | Fusion |
 | --- | --- | --- |
 | the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
-| a part, `structure` equal, `fp` not (parameter values it reads, or a rename) | `update` | its references brought to the latest PARAMETERS document, recomputed, checked (`checkPart` 1e-4 mm, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` |
+| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` |
 | a part, `structure` differs (its geometry changed) | `rebuild` | the SAME document, a NEW VERSION, in the first of these that follows (§14.3): EDITED in place (the same timeline structure: the new values set), else RESUMED (the timeline kept up to the first group of the build that changed), else rebuilt whole |
-| the parameters document, `fp` differs | `update` | every free parameter set to its value (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |
+| the parameters document, `fp` differs | `update` | every free parameter — found by its `datum` / `name` attribute, else an older export's `datum: <name>` comment — set to its value and its COMMENT (§3.4) and stamped with the attribute (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |
 | the assembly, `fp` and `parts` equal, no reference out of date | `unchanged` | untouched |
 | the assembly, `structure` equal | `update` | references to the latest versions one by one, recomputed, its CHECK and MOTION scripts run on it (every occurrence at datum's pose), saved; a check that fails → `rebuild` |
 | the assembly, `structure` differs (parts added / removed, other joints) | `rebuild` | every joint and occurrence deleted, the INSERT / JOINTS / CHECK / MOTION scripts run in it, saved: a new version |
@@ -1024,7 +1070,10 @@ detached), everything after it deleted, the marker set there, the document stamp
 export identity and `datum` / `stage` = `1`, and the build's remaining groups run as STAGE
 scripts (written next to the export, `<part>.resume-NN.ts`) that take back what they need of the
 kept groups from the document — the body slots by their bodies' names, the parameter names from
-their comments — exactly as a later stage of a split build does. A feature added at the end, a
+their `datum` / `name` attributes (an older document's `datum: <name>` comments) — exactly as a
+later stage of a split build does. (The parameters are declared in the first group, comments
+included: a changed description changes its hash, so such a rebuild is the EDIT above, which
+copies every user parameter's comment from the new build, or a whole one.) A feature added at the end, a
 hole added, a feature removed or inserted: every face of the groups before the change stays.
 Not possible (the first group changed, no marks — a document saved before them —, the rest does
 not split, a part whose frozen bodies need data scripts): 3. An UPDATE that follows rewrites the

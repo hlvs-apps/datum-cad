@@ -232,6 +232,14 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 }
             };
             made.map_err(|e| internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0)))?;
+            self.builder
+                .describe(
+                    &decl.name,
+                    decl.description.as_deref(),
+                    decl.group.as_deref(),
+                    decl.declared_at,
+                )
+                .map_err(|e| internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0)))?;
             // A value `fn main` computed for the emitted call: the model holds the value,
             // not the formula — said in the parameter's comment.
             if let ParamOrigin::Emitted {

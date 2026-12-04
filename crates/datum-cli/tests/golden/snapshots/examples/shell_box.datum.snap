@@ -47,6 +47,11 @@ args of `cup`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1538..1560,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -59,6 +64,11 @@ args of `cup`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1566..1588,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -71,6 +81,11 @@ args of `cup`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1594..1617,
+                ),
             },
             ArgRow {
                 name: "wall",
@@ -83,6 +98,11 @@ args of `cup`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1623..1643,
+                ),
             },
         ],
         structs: [],

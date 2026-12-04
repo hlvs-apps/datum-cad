@@ -127,6 +127,9 @@ impl ModelBuilder {
             structural: false,
             range: ParamRange::default(),
             comment: String::new(),
+            description: None,
+            group: None,
+            declared_at: None,
         });
         Ok(leaf)
     }
@@ -155,8 +158,31 @@ impl ModelBuilder {
             structural: false,
             range: ParamRange::default(),
             comment: String::new(),
+            description: None,
+            group: None,
+            declared_at: None,
         });
         Ok(expr)
+    }
+
+    /// Set a parameter's DESCRIPTION (the author's `///` doc comment) and its group's.
+    pub fn describe(
+        &mut self,
+        name: &str,
+        description: Option<&str>,
+        group: Option<&str>,
+        declared_at: Option<datum_core::span::Span>,
+    ) -> Result<(), BuildError> {
+        let p = self
+            .m
+            .params
+            .iter_mut()
+            .find(|p| p.name == name)
+            .ok_or_else(|| BuildError::Unknown(name.to_string()))?;
+        p.description = description.map(str::to_string);
+        p.group = group.map(str::to_string);
+        p.declared_at = declared_at;
+        Ok(())
     }
 
     /// Set a parameter's comment.

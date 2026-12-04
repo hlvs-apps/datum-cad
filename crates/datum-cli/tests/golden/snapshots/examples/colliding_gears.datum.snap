@@ -51,6 +51,11 @@ args of `colliding_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1365..1387,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -63,6 +68,11 @@ args of `colliding_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1389..1403,
+                ),
             },
             ArgRow {
                 name: "z2",
@@ -75,6 +85,11 @@ args of `colliding_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1405..1419,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -87,6 +102,11 @@ args of `colliding_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1421..1438,
+                ),
             },
         ],
         structs: [],

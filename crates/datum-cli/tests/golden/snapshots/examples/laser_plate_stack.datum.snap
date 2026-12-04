@@ -50,6 +50,11 @@ args of `window_plate_stack`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    297..316,
+                ),
             },
         ],
         structs: [],

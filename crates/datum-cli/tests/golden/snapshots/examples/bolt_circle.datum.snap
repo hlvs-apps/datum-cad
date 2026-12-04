@@ -51,6 +51,11 @@ args of `bolt_circle`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1108..1124,
+                ),
             },
             ArgRow {
                 name: "flange_d",
@@ -63,6 +68,11 @@ args of `bolt_circle`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1126..1151,
+                ),
             },
         ],
         structs: [],

@@ -118,8 +118,17 @@ pub struct Parameter {
     pub structural: bool,
     /// The valid range the guards give, where known.
     pub range: ParamRange,
-    /// A human note (datum's doc comment, if any).
+    /// datum's own note on it (`computed in fn main: …`); empty when none.
     pub comment: String,
+    /// The author's DESCRIPTION — the parameter's `///` doc comment in the source
+    /// (LANGUAGE.md §1.1), verbatim: what it changes, in the author's words. Every target
+    /// shows it with the parameter (Fusion: the user parameter's comment, FUSION.md §3.4).
+    pub description: Option<String>,
+    /// Of a parameter flattened from a struct argument / module context (`c.tb`): the
+    /// description of that struct parameter / context.
+    pub group: Option<String>,
+    /// Where datum's source declares it (a missing description is reported there, `W0960`).
+    pub declared_at: Option<datum_core::span::Span>,
 }
 
 /// How a parameter gets its value.

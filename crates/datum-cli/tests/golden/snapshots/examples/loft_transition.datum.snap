@@ -47,6 +47,11 @@ args of `square_to_round`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1476..1498,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -59,6 +64,11 @@ args of `square_to_round`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1504..1526,
+                ),
             },
             ArgRow {
                 name: "top_diameter",
@@ -71,6 +81,11 @@ args of `square_to_round`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1532..1561,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -83,6 +98,11 @@ args of `square_to_round`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1567..1590,
+                ),
             },
         ],
         structs: [],

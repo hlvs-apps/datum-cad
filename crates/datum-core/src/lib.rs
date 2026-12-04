@@ -38,6 +38,8 @@ pub mod token;
 // Front end.
 pub mod lexer;
 pub mod parser;
+/// `///` doc comments: the DESCRIPTION of a parameter, struct field or module context.
+pub mod doc;
 
 // AST and semantic types.
 pub mod ast;

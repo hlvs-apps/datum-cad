@@ -6,6 +6,7 @@
 //! frozen bodies come from [`brep`].
 
 pub mod brep;
+pub mod describe;
 pub mod documents;
 mod expr;
 mod fold;

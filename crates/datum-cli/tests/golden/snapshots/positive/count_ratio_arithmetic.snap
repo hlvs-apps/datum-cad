@@ -47,6 +47,11 @@ args of `rack`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    314..335,
+                ),
             },
             ArgRow {
                 name: "span",
@@ -59,6 +64,11 @@ args of `rack`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    337..358,
+                ),
             },
         ],
         structs: [],

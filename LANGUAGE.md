@@ -85,6 +85,49 @@ Whitespace (space, tab, CR, LF, form-feed) separates tokens and is otherwise ins
 Line comments are `//` to end of line. **There are no block comments**: a `/* */` sequence
 lexes `/` and `*` as the division and multiplication operators.
 
+**Doc comments — describing a parameter.** A `///` comment (three slashes, not four) DESCRIBES
+the function parameter, struct field or module `context` it belongs to. The description is
+carried, verbatim, to every export target as that parameter's description — in Fusion the user
+parameter's comment (docs/targets/FUSION.md §3.4), which is all someone who has only the Fusion
+document sees. Two placements, one per item:
+
+```datum
+pub struct Cfg {
+    tb: Length,   /// Dicke der Schalbretter (radial, innen am Turm)
+    ty: Length,   // an ordinary note: never exported
+}
+pub fn cfg(
+    /// Dicke der Schalbretter — overrides the field's own description
+    tb: Length = 3mm,
+    ty: Length = 3mm, /// Dicke des Jochs
+) -> Cfg { return Cfg { tb: tb, ty: ty }; }
+/// Maschinenkonfiguration (the group: shown for a field that has no description of its own)
+context c: Cfg = cfg();
+pub fn maschine(
+    /// Hub des Jochs: 0 = Führung, 9,28 mm = Freigabe
+    hub: Length,
+) -> Part { … }
+```
+
+- **Leading:** the `///` lines directly above the item (only whitespace and comments between
+  them and it), joined by single spaces.
+- **Trailing:** a `///` on the same line right after the item, or after the `,` / `;` that ends
+  it. It always describes the item that ENDS on its line, never the next one — so
+  `a: Length, /// …` describes `a`.
+- An item described both ways is `E0960`. A struct field's description also describes the
+  constructor parameter of the same name (unless that parameter has its own), so a `context`'s
+  flattened parameters (`c.tb`, §3.7) can be described once, on the struct.
+- A plain `//` comment **never** describes anything — ordinary comments stay private notes and
+  never reach an export. A `///` anywhere else (before a `fn`, a `struct`, a statement) is an
+  ordinary comment.
+- Write the description in the team's language and say what physically changes, with the meaning
+  of special values (`0 = …`). datum adds only the documents the parameter changes and its range.
+  An exported parameter without one is `W0960` at export.
+
+Why `///` and not every trailing `//`: `///` is the doc-comment convention authors (and AI
+authors) already know, it is unambiguous to write, and it keeps every ordinary comment — English
+implementation notes, `≈ 25.5` reminders — out of a document a client or team mate reads.
+
 ### 1.2 Reserved words
 
 These cannot be used as identifiers:
@@ -3385,7 +3428,10 @@ interface struct, e.g. `Bore { d: 8.0mm, fit: H7 }`.
 
 **Front-end.** `E0001` lex (illegal character, e.g. `!`, `@`); `E0004` lex (numeric literal out
 of range); `E0002` parse (generic syntax error, plus targeted messages like the one-name
-`let (a)`). `N0001` is an advisory note (obligations deferred — not an error).
+`let (a)`); `E0960` a parameter / field / context described twice by `///` doc comments (§1.1).
+`N0001` is an advisory note (obligations deferred — not an error). At export, `W0960` names an
+exported parameter without a description, `W0961` a description over 160 characters, `W0962`
+an exported parameter that changes no document of the export.
 
 **Type checker.** The generic catch-all is **`E0100`** (dimension mismatch, annotation mismatch,
 unknown name/type, struct/field errors, argument arity/type, illegal assignment target). The

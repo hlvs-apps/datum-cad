@@ -243,6 +243,9 @@ pub struct ContextDecl {
     /// The mangling prefix of the declaring module (`""` for the entry module),
     /// filled by the module loader — functions of that module are `prefix·name`.
     pub module: String,
+    /// Its DESCRIPTION: the `///` doc comment written for it ([`crate::doc`]) — the
+    /// description of the group of parameters it flattens into.
+    pub doc: Option<String>,
     pub span: Span,
 }
 
@@ -263,6 +266,9 @@ pub struct StructDecl {
 pub struct StructField {
     pub name: Spanned<String>,
     pub ty: TypeExpr,
+    /// Its DESCRIPTION: the `///` doc comment written for it ([`crate::doc`]); it also
+    /// describes the constructor parameter of the same name.
+    pub doc: Option<String>,
     pub span: Span,
 }
 
@@ -303,6 +309,10 @@ pub struct FnParam {
     /// (never written in source): it is bound by NAME only — a positional argument
     /// never binds it — and its default is the context's declared default.
     pub context: bool,
+    /// Its DESCRIPTION: the `///` doc comment written for it ([`crate::doc`]) — what an
+    /// export shows next to the parameter (a Fusion user parameter's comment). A context
+    /// parameter carries its context's.
+    pub doc: Option<String>,
     pub span: Span,
 }
 

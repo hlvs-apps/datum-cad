@@ -54,16 +54,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -303,12 +305,12 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'nested (assembly) 7830ac98f0a3fd32');
+  DESIGN.attributes.add('datum', 'export', 'nested (assembly) f36aa1f0684fb1b7');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('plate_d', 'plate_d', '40 mm', 'mm', '', 4);
-  param('plate_h', 'plate_h', '6 mm', 'mm', '', 0.6000000000000001);
-  param('bore', 'bore', '8 mm', 'mm', '', 0.8);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('plate_d', 'plate_d', '40 mm', 'mm', 'plate_d → plate, lid', 4);
+  param('plate_h', 'plate_h', '6 mm', 'mm', 'plate_h → plate, lid, product', 0.6000000000000001);
+  param('bore', 'bore', '8 mm', 'mm', 'bore → plate', 0.8);
   // ---- occurrences (each distinct part is one component; copies are occurrences of it)
   // occurrence br
   const o0 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]))!;

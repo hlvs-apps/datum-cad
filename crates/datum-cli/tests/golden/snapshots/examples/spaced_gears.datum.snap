@@ -59,6 +59,11 @@ args of `spaced_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1811..1833,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -71,6 +76,11 @@ args of `spaced_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1835..1849,
+                ),
             },
             ArgRow {
                 name: "z2",
@@ -83,6 +93,11 @@ args of `spaced_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1851..1865,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -95,6 +110,11 @@ args of `spaced_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1867..1884,
+                ),
             },
         ],
         structs: [],

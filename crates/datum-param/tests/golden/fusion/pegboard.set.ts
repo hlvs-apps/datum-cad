@@ -40,6 +40,9 @@ function X(t: string, unit: string): string {
 }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
+// The datum name of user parameter `p`: its `datum` / `name` attribute (FUSION.md §3.4), else
+// the `datum: <name>` comment an export before descriptions wrote; `null` for none.
+function datumName(p: any): string | null { const a = p.attributes ? p.attributes.itemByName('datum', 'name') : null; if (a) return a.value; const m = /^datum: ([^;]+)/.exec(p.comment); return m ? m[1] : null; }
 function checkHealth() {
   for (let i = 0; i < DESIGN.timeline.count; i++) {
     const it = DESIGN.timeline.item(i);
@@ -125,14 +128,14 @@ const MEMBERS: [string, number[]][] = [['b', [0]], ['p1', [1]], ['p2', [2]]];
 function run() {
   const t0 = Date.now();
   DESIGN = adsk.core.Application.get().activeProduct as Design;
-  const ID = 'pegboard (assembly) 0787443512b88447';
+  const ID = 'pegboard (assembly) 23033c384745e313';
   const mark = DESIGN ? DESIGN.attributes.itemByName('datum', 'export') : null;
   if (!mark || mark.value !== ID) throw new Error('the active design is not the datum export ' + ID + ' (it is ' + (mark ? mark.value : 'no datum export') + '): open the document its build script made — nothing was changed');
   const ups = DESIGN.userParameters;
   for (let i = 0; i < ups.count; i++) {
     const p = ups.item(i);
-    const m = /^datum: ([^;]+)/.exec(p.comment);
-    if (m) NAMES[m[1]] = p.name;
+    const n = datumName(p);
+    if (n) NAMES[n] = p.name;
   }
   const SET: [string, string, string][] = [['peg_h', '15 mm', 'mm'], ['w', '80 mm', 'mm']];
   // Every parameter and value first: nothing is assigned unless all are valid.

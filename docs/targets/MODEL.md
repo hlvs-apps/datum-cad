@@ -21,7 +21,8 @@ it follows: [`FUSION.md`](FUSION.md).
   hash-consed expression graph): a constant, a parameter leaf, or an expression over the
   parameters (`+ − × ÷`, unary `−`, `sin cos tan asin acos sqrt min max`). The arena's
   recorded values are the **default point**.
-- `Parameter { name, dim, default, role, structural, range, comment }`:
+- `Parameter { name, dim, default, role, structural, range, comment, description, group,
+  declared_at }`:
   - `role` = `Free { leaf }` (a `Node::Param` of the arena) or `Derived { expr }` (an
     expression over EARLIER free parameters — `validate` enforces the order).
   - `structural`: it fixes HOW MUCH geometry there is (a loop bound, an index). No CAD
@@ -29,6 +30,15 @@ it follows: [`FUSION.md`](FUSION.md).
     no user parameter, a header note, `set_parameters_script` refuses it).
   - `range`: the constant bounds of the guards of the form `parameter op constant`
     (`ParamModel::derive_ranges`, tightest bound kept).
+  - `description`: the AUTHOR's description — the parameter's `///` doc comment (LANGUAGE.md
+    §1.1), verbatim, in the author's language: for `w` its own; for a flattened `c.tb` the
+    constructor parameter's, else the struct field's of the same name. `group`: of a flattened
+    parameter, the struct parameter's / context's own description. `declared_at`: the source
+    span of the declaration. Carried `ArgRow` (`datum_core::configure`) → `ParamDecl`
+    (`Design::param`) → `Parameter`; every target shows it with the parameter (Fusion: the user
+    parameter's comment with the documents it changes and its range, FUSION.md §3.4), and an
+    exported parameter without one is `W0960`. `comment` is datum's own note (a value `fn main`
+    computed), never the author's.
 - Where the parameters come from (`datum_core::param::compile_parametric`): every number
   parameter of the exported function, and every FIELD of a struct parameter / module `context`
   flattened through its constructor call (LANGUAGE.md §3.7): `c.tb` free when its value is a
@@ -274,7 +284,7 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 
 | Construct | Fusion 360 (proven) | Grasshopper / Rhino 8 (expected, unverified) | CATIA V5 Part Design (expected, unverified) | Creo (expected, unverified) |
 | --- | --- | --- | --- | --- |
-| parameter / derived / range | P (ranges as comments, every guard checked by the scripts; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
+| parameter / derived / range / description | P (the description, the documents it changes and the range as the comment; every guard checked by the scripts; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
 | sketch: line / 3-pt arc / circle / ellipse / rect / polygon | P (fully dimensioned) | P (curve components, recomputed) | P (sketcher constraints) | P (sketcher) |
 | spline path | p (fixed points) | P | p | p |
 | extrude | P | P | P (Pad / Pocket) | P |

@@ -47,6 +47,11 @@ args of `bevelled_block`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1145..1167,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -59,6 +64,11 @@ args of `bevelled_block`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1173..1195,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -71,6 +81,11 @@ args of `bevelled_block`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1201..1224,
+                ),
             },
             ArgRow {
                 name: "distance",
@@ -83,6 +98,11 @@ args of `bevelled_block`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1230..1254,
+                ),
             },
         ],
         structs: [],

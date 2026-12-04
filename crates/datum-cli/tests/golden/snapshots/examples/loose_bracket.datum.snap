@@ -51,6 +51,11 @@ args of `loose_bracket`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1748..1770,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -63,6 +68,11 @@ args of `loose_bracket`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1772..1786,
+                ),
             },
             ArgRow {
                 name: "z2",
@@ -75,6 +85,11 @@ args of `loose_bracket`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1788..1802,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -87,6 +102,11 @@ args of `loose_bracket`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1804..1821,
+                ),
             },
         ],
         structs: [],

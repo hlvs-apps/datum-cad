@@ -52,16 +52,18 @@ function neg(e: string) { return '-(' + e + ')'; }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
 // A user parameter: the Fusion name `fusion` (else `fusion_`, `fusion__` when Fusion
-// rejects it), its value checked against the writer's (`expect`, internal units).
+// rejects it), its comment `note` (the description, FUSION.md §3.4), recognised by its
+// `datum` / `name` attribute, its value checked against the writer's (`expect`, internal units).
 function param(datum: string, fusion: string, t: string, unit: string, note: string, expect: number) {
   const e = X(t, unit);
   const ups = DESIGN.userParameters;
   for (const cand of [fusion, fusion + '_', fusion + '__']) {
     if (ups.itemByName(cand)) continue;
     let p: any = null;
-    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, 'datum: ' + datum + note); }
+    try { p = ups.add(cand, adsk.core.ValueInput.createByString(e), unit, note); }
     catch (err) { if (String(err).indexOf('param name is not valid') < 0) throw err; continue; }
     if (!p) continue;
+    p.attributes.add('datum', 'name', datum);
     NAMES[datum] = cand;
     if (Math.abs(p.value - expect) > 1e-9 * Math.max(1, Math.abs(expect)))
       throw new Error('parameter ' + datum + ' = ' + p.value + ', expected ' + expect);
@@ -304,14 +306,14 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'pegboard (assembly) 0787443512b88447');
+  DESIGN.attributes.add('datum', 'export', 'pegboard (assembly) 23033c384745e313');
   const root = DESIGN.rootComponent;
-  // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
-  param('w', 'w', '60 mm', 'mm', '', 6);
-  param('d', 'd', '30 mm', 'mm', '', 3);
-  param('t', 't', '5 mm', 'mm', '', 0.5);
-  param('peg_d', 'peg_d', '6 mm', 'mm', '', 0.6000000000000001);
-  param('peg_h', 'peg_h', '12 mm', 'mm', '', 1.2000000000000002);
+  // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
+  param('w', 'w', '60 mm', 'mm', 'Breite der Grundplatte – die Stifte sitzen bei ¼ und ¾ → base, pegboard', 6);
+  param('d', 'd', '30 mm', 'mm', 'd → base, pegboard', 3);
+  param('t', 't', '5 mm', 'mm', 't → base, pegboard', 0.5);
+  param('peg_d', 'peg_d', '6 mm', 'mm', 'Stiftdurchmesser → peg', 0.6000000000000001);
+  param('peg_h', 'peg_h', '12 mm', 'mm', 'peg_h (Stifte) → peg', 1.2000000000000002);
   // ---- occurrences (each distinct part is one component; copies are occurrences of it)
   // occurrence b
   const o0 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]))!;
