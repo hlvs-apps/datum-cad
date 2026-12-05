@@ -942,9 +942,9 @@ fn a_circulation_collision_blocks_all_threaded_writes() {
     // the idler far enough into its seat to hit the stop.
     // Fusion resolves the function called by the emitted binding.
     let src = idler_with_stop(", thread_from(200mm)")
-        .replace("fn main() {", "fn conveyor() -> Part {")
+        .replace("fn main() {\n    process fdm;", "fn conveyor() -> Part {")
         .replace("emit chain;", "return chain;");
-    let src = format!("{src}\nfn main() {{ let chain = conveyor(); emit chain; }}\n");
+    let src = format!("{src}\nfn main() {{ process fdm; emit conveyor(); }}\n");
     let input = write("thread_gate_collision", &src);
     let output = Path::new(&input).with_extension("step");
     let parts = Path::new(&input).with_file_name("parts");

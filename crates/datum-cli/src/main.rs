@@ -685,7 +685,6 @@ fn main() -> ExitCode {
             !no_check_obligations,
             fem,
             motion,
-            output.is_some(),
         ),
         Command::Verify {
             file,
