@@ -3008,7 +3008,7 @@ now). The tensioner's certified envelope must stay inside its travel (else INDET
 `build -o … --motion` checks motion after writing the file.
 
 A **threaded ride** needs a passing circulation for assembly. Both `datum assembly` and the
-write commands (`build -o`, `export -o`, `assembly -o`) check each emitted assembly that
+write commands (`build -o`, `export -o`, including `--target fusion`, and `assembly -o`) check each emitted assembly that
 contains the ride, using that assembly's geometry.
 The same prerequisite applies when `verify` uses that assembly's insertion order to prove
 its retained joints. These commands can reuse the circulation verdict from `DATUM_GATE_CACHE`.
