@@ -471,12 +471,36 @@ fn clearance_lines(
                 "clockwise about +axis"
             },
             match w.symmetric {
-                Some(true) => "symmetric under that turn: checked over the pattern period",
+                Some(true) =>
+                    "symmetric under that turn: checked over the pattern period".to_string(),
                 Some(false) => {
-                    "NOT symmetric under the pattern period's turn: its pairs were checked over \
-                     the complete circulation"
+                    use datum_core::ride_motion::WheelCover;
+                    let how: Vec<String> = w
+                        .parts
+                        .iter()
+                        .map(|&(m, c)| {
+                            let m = member_name(names, m);
+                            match c {
+                                WheelCover::Outside { core } => format!(
+                                    "{m} outside a {} mm core over the pattern period (the core \
+                                     by its cylinder)",
+                                    datum_core::joint::num(core)
+                                ),
+                                WheelCover::Envelope => {
+                                    format!("{m} by its turning envelope over the pattern period")
+                                }
+                                WheelCover::Full => {
+                                    format!("{m} over the complete circulation")
+                                }
+                            }
+                        })
+                        .collect();
+                    format!(
+                        "NOT symmetric under the pattern period's turn: {}",
+                        how.join("; ")
+                    )
                 }
-                None => "checked over the complete circulation",
+                None => "checked over the complete circulation".to_string(),
             }
         ));
     }
@@ -566,55 +590,118 @@ fn clearance_lines(
     out
 }
 
-/// Run the motion check of every ride of `design` (see the module docs), print the report,
-/// the diagnostics and the timings, and return the verdict.
-pub fn run_motion(
+/// The motion check of every ride of `design`, computed and not printed: the report (the
+/// deterministic stdout text, the verdict line included), the diagnostics, the verdict, the
+/// timings, and the smallest certified clearance of a link (or a part it carries) against
+/// the structure over the circulation (`+inf` when there is no such pair, `NaN` when the
+/// clearance was not measured) — what a threaded chain's check relies on (the pre-write
+/// gate's requirement, `datum_core::ride_motion::SHARED_CLEARANCE_MARGIN`).
+pub struct MotionOutcome {
+    pub report: String,
+    pub diagnostics: Vec<Diagnostic>,
+    pub status: Status,
+    pub timings: Vec<String>,
+    pub shared_margin: f64,
+}
+
+/// Compute the [`MotionOutcome`] of every ride of `design`.
+pub fn motion_outcome(
     design: &Design,
     graph: &AssemblyGraph,
-    source: &SourceMap,
     backend: &mut impl datum_core::geom::GeometryBackend,
-) -> Status {
+) -> MotionOutcome {
     if design.rides.is_empty() {
-        println!("OK: no rides to simulate (define one with `ride(...)`)");
-        return Status::Pass;
+        return MotionOutcome {
+            report: "OK: no rides to simulate (define one with `ride(...)`)\n".into(),
+            diagnostics: Vec::new(),
+            status: Status::Pass,
+            timings: Vec::new(),
+            shared_margin: f64::INFINITY,
+        };
     }
     let names = datum_core::assembly::member_display_names(design, graph);
     let results = datum_core::ride_motion::check_rides(design, graph, backend);
     let mut diags: Vec<Diagnostic> = Vec::new();
     let mut status = Status::Pass;
     let mut timings = Vec::new();
+    let mut report = String::new();
+    let mut shared_margin = f64::INFINITY;
     for (r, res) in results.iter().enumerate() {
         match res {
             Ok(rm) => {
-                print!("{}", report_ride(design, &names, rm, &mut diags));
+                report.push_str(&report_ride(design, &names, rm, &mut diags));
                 status = datum_core::joint::worst(status, rm.status());
                 timings.push(format!(
                     "  ride #{r}: motion {:.3} s, clearance {:.3} s",
                     rm.timings.motion, rm.timings.clearance
                 ));
+                let margin = link_structure_margin(design, graph, rm);
+                if shared_margin.is_nan() || margin.is_nan() {
+                    shared_margin = f64::NAN;
+                } else {
+                    shared_margin = shared_margin.min(margin);
+                }
             }
             Err(d) => {
-                println!("MOTION: ride #{r} — NOT CHECKED ({})", d.message);
+                report.push_str(&format!(
+                    "MOTION: ride #{r} — NOT CHECKED ({})\n",
+                    d.message
+                ));
                 diags.push(d.clone());
                 status = Status::Fail;
+                shared_margin = f64::NAN;
             }
         }
     }
-    if !diags.is_empty() {
-        eprint!("{}", render_all_mapped(&diags, source));
-    }
-    println!(
-        "motion: {} ride(s) — {}",
+    report.push_str(&format!(
+        "motion: {} ride(s) — {}\n",
         results.len(),
         match status {
             Status::Pass => "every joint in range, the loop closes and every body clears over the whole circulation",
             Status::Fail => "FAILED",
             Status::Indeterminate => "INDETERMINATE (a bound could not be certified)",
         }
-    );
-    println!("timings (wall clock; not part of the deterministic report above):");
-    for t in timings {
-        println!("{t}");
+    ));
+    MotionOutcome {
+        report,
+        diagnostics: diags,
+        status,
+        timings,
+        shared_margin,
     }
-    status
+}
+
+/// The smallest certified clearance (mm) of a link or a part it carries against a STATIC
+/// part over ride `rm`'s circulation (`NaN` when its clearance was not measured).
+fn link_structure_margin(design: &Design, graph: &AssemblyGraph, rm: &RideMotion) -> f64 {
+    use datum_core::ride_motion::Carrier;
+    let Some(c) = rm.clearance.as_ref().filter(|c| c.unavailable.is_none()) else {
+        return f64::NAN;
+    };
+    let carriers = datum_core::ride_motion::ride_groups(design, graph, &rm.setup).carriers;
+    let kind = |m: usize| carriers.get(m).copied();
+    c.pairs
+        .iter()
+        .filter(|p| {
+            matches!(
+                (kind(p.a), kind(p.b)),
+                (Some(Carrier::Link(_)), Some(Carrier::Static))
+                    | (Some(Carrier::Static), Some(Carrier::Link(_)))
+            )
+        })
+        // A pair may be certified entirely by bounding boxes. Its sampled exact
+        // distance is then +inf, while the certified lower bound is still finite.
+        .map(|p| (p.status == Status::Pass && p.bound.is_finite()).then_some(p.bound))
+        .try_fold(f64::INFINITY, |margin, pair| {
+            pair.map(|pair| margin.min(pair))
+        })
+        .unwrap_or(f64::NAN)
+}
+
+/// Print the deterministic report and its source diagnostics.
+pub fn print_report(outcome: &MotionOutcome, source: &SourceMap) {
+    print!("{}", outcome.report);
+    if !outcome.diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&outcome.diagnostics, source));
+    }
 }

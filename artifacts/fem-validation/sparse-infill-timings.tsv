@@ -1,0 +1,10 @@
+backend	iteration	wall	analysis	load1
+direct	1	5.3623	4.982	60.26
+naive	1	6.6586	6.577	60.08
+spooles	1	18.1294	17.900	60.39
+naive	2	6.1005	6.062	61.59
+spooles	2	13.1805	12.956	58.81
+direct	2	3.6734	3.347	54.44
+spooles	3	14.5974	14.399	54.72
+direct	3	2.9635	2.639	56.64
+naive	3	4.9089	4.874	53.79

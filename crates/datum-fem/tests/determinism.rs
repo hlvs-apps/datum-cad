@@ -107,10 +107,10 @@ fn cached_rerun_returns_identical_numbers() {
     };
     assert!(!eng.analyze(&changed, &s).unwrap().from_cache);
 
-    // The key covers tool versions: an upgraded ccx misses.
+    // The key covers tool versions: a changed solver identity misses.
     let mut tools = eng.tools().clone();
     let k1 = cache_key(&problem, &s, &tools);
-    tools.ccx.version.push_str("-next");
+    tools.solver_version.push_str("-next");
     let k2 = cache_key(&problem, &s, &tools);
     assert_ne!(k1.hex, k2.hex);
     // …and predicate keys (the integrator's region identity).

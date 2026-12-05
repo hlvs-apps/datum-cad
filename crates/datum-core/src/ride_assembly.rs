@@ -117,6 +117,8 @@ pub struct ChainAssembly {
 
 impl ChainAssembly {
     /// The worst status over the steps (an unavailable check is Indeterminate).
+    /// For a threaded chain, a pass also requires the circulation certificate
+    /// for the same assembly described on [`crate::ride_motion::check_threading`].
     pub fn status(&self) -> Status {
         if self.unavailable.is_some() {
             return Status::Indeterminate;
@@ -320,8 +322,10 @@ fn thread_summary(t: &ThreadCheck, names: &[String]) -> String {
     format!(
         "threaded in at the entry (s = {} mm; {} {} clear there) and pulled along the path \
          head first until the head is back at the entry, the tensioner held at its slack end \
-         (t = {} mm): certified clear of the structure ({} pairs{closest}) with every joint \
-         in range",
+         (t = {} mm). The chain was certified clear of the structure where it differs from the \
+         circulation and at poses whose correspondence could not be certified. The check covers \
+         the idler and wheels along the whole path ({} pairs{closest}). Every joint stayed in \
+         range. The remaining poses use the required circulation clearance",
         crate::joint::num(t.entry),
         t.links.len(),
         {

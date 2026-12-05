@@ -1,6 +1,6 @@
 //! Shared helpers for the datum-fem integration tests.
 //!
-//! Decision D10: FEM tests FAIL (never skip) when gmsh / ccx are missing, and
+//! Decision D10: FEM tests FAIL (never skip) when Gmsh is missing, and
 //! the failure message carries the install hint.
 #![allow(dead_code)]
 
@@ -12,7 +12,7 @@ use datum_fem::{Engine, FacetSelector, Geometry, Material, Toolchain};
 pub fn tools() -> Toolchain {
     match Toolchain::discover() {
         Ok(t) => t,
-        Err(e) => panic!("datum-fem tests need gmsh and CalculiX (D10: fail, never skip): {e}"),
+        Err(e) => panic!("datum-fem tests need Gmsh (D10: fail, never skip): {e}"),
     }
 }
 

@@ -1,7 +1,6 @@
-//! # datum-fem — approximate print-aware FEM for datum (gmsh + CalculiX)
+//! # datum-fem — approximate print-aware FEM for datum (Gmsh + FieldCraft)
 //!
-//! A standalone engine wrapper (decision D4: gmsh mesh + CalculiX solve, both
-//! run as separate processes; no dependency on `datum-core`). The integration
+//! A standalone structural analysis engine with Gmsh meshing and a native FieldCraft solver. The integration
 //! layer (wave W4b: `GeometryBackend::structural`, E-codes, STEP export,
 //! region classification) drives it through typed Rust APIs and maps every
 //! [`FemError`] to its own diagnostics.
@@ -14,7 +13,7 @@
 //!   → TetMesh (own msh 4.1 parser) → boundary facets
 //!   → shell volume fraction per tet (within perimeters × line width of the boundary)
 //!   → LoadCase resolved on facets (fixtures: all DOF; forces: uniform traction, consistent loads)
-//!   → CalculiX .inp (C3D10, *STATIC, one material per shell-fraction level) → ccx (1 thread) → .dat
+//!   → FieldCraft Tet10 solve → nodal displacements and integration-point stresses
 //!   → per-element extrapolated, stiffness-weighted nodal material stress
 //!   → Solution (max von Mises, interlayer stress (layer normal + shear), safety factor, max deflection)
 //! Engine::analyze = Solution at h and at h × refinement + convergence gate → Analysis
@@ -25,7 +24,7 @@
 //! ```no_run
 //! use datum_fem::*;
 //! # fn main() -> Result<(), FemError> {
-//! let tools = Toolchain::discover()?; // DATUM_GMSH / DATUM_CCX / PATH, version-probed
+//! let tools = Toolchain::discover()?; // libgmsh, version-probed
 //! let engine = Engine::new(tools).with_cache(ResultCache::new("/var/cache/datum/fem"));
 //! let geometry = Geometry::step_file("link.step")?;
 //! let case = LoadCase::new("chain tension")
@@ -83,8 +82,7 @@
 //!   of the base- and refined-mesh values; a value that shrank under
 //!   refinement is reported as a [`Bound::MeshLimitedUpperBound`]. See
 //!   [`analysis`] for the rule.
-//! * **Deterministic**: gmsh and ccx pinned to one thread with fixed
-//!   options; all iteration is over `Vec`s / sorted keys. Identical inputs give
+//! * **Deterministic**: Gmsh uses one thread and the numerical backend uses deterministic ordering; all iteration is over `Vec`s / sorted keys. Identical inputs give
 //!   identical numbers run-to-run (tested).
 //! * **Units**: millimetres, newtons, megapascals throughout.
 //! * **Print strength in three modes**: in-plane von Mises vs XY strength,
@@ -120,11 +118,12 @@ pub mod analysis;
 pub mod assembly;
 pub mod cache;
 pub mod case;
-mod ccx;
 pub mod error;
 mod geom;
+mod gmsh_worker;
 pub mod material;
 pub mod mesh;
+mod native;
 mod process;
 pub mod solve;
 pub mod tools;

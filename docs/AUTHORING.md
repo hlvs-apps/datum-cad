@@ -1064,7 +1064,7 @@ A part carries a LOAD CASE: region solids (thin slabs flush with the faces) say 
 clamped and where the force acts, in the part's own frame (`+Z` = build direction, unless the
 part sets `p.print_up = (x, y, z);` — e.g. `(1, 0, 0)` printed standing on its end). The part
 MUST have a material (`E0804` otherwise). `datum check` validates it; `datum simulate` (or
-`build`/`verify --fem`) meshes and solves it with gmsh + CalculiX and gates the obligations.
+`build`/`verify --fem`) meshes and solves it with Gmsh + FieldCraft and gates the obligations.
 
 ```datum
 fn main() {
@@ -1259,6 +1259,11 @@ be lowered into (a roof, lips over the links — `E0764`) is THREADED instead: a
 where the channel is open (each link goes in there) — the open chain is then pulled along the
 path and certified clear of the structure (`E0765`) with every joint in range (`E0766`). A
 track open on one side takes `drop_in((x, y, z))` (the direction the links move in).
+
+For a threaded ride, assembly and geometry exports also require a passing circulation.
+Use `datum simulate --motion` to inspect the certified clearance between the links and
+fixed structure. A bound below 0.0002 mm gives `W0750` and exit 3. To write geometry
+with an indeterminate verdict, pass `--allow-indeterminate`. The command still exits 3.
 
 ### 6.13 A machine is an ASSEMBLY — never solids moved into place and `union`ed
 

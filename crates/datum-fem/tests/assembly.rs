@@ -52,7 +52,7 @@ fn analyze(problem: &AssemblyProblem<'_>, h: f64) -> AssemblyAnalysis {
 }
 
 fn report(label: &str, a: &AssemblyAnalysis) {
-    eprintln!("== {label}: {:?}", a.elapsed);
+    eprintln!("== {label}: {:?} ({})", a.elapsed, a.solver_work);
     if let datum_fem::assembly::AssemblyConvergence::NonConverged { body, detail } = &a.convergence
     {
         eprintln!("  NOT CONVERGED body {body:?}: {detail:?}");
@@ -87,13 +87,13 @@ fn report(label: &str, a: &AssemblyAnalysis) {
     }
 }
 
-/// The cantilever split at mid-span, TIED (`L × B × H`, clamped at x = 0, 10 N down at
+/// The cantilever split at mid-span, TIED (`L × B × H`, clamped at x = 0, loaded at
 /// the tip), analysed at `h`.
-fn tied_split_cantilever(h: f64) -> AssemblyAnalysis {
+fn tied_split_cantilever(h: f64, load: f64) -> AssemblyAnalysis {
     let case = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(
         "tip",
         plane_x(L),
-        [0.0, 0.0, -10.0],
+        [0.0, 0.0, -load],
     );
     let (m, print) = (pla(), PrintModel::solid());
     let left = geo(&format!("Box(1) = {{0, 0, 0, {}, {B}, {H}}};\n", L / 2.0));
@@ -138,7 +138,7 @@ fn tied_split_cantilever_is_the_one_piece_beam() {
         [0.0, 0.0, -p],
     );
     let (m, print) = (pla(), PrintModel::solid());
-    let a = tied_split_cantilever(5.0);
+    let a = tied_split_cantilever(5.0, 10.0);
     report("tied split cantilever", &a);
     let r = a.result().expect("the tied split cantilever converges");
     // One interface: the split plane, fully tied.
@@ -186,11 +186,91 @@ fn tied_split_cantilever_is_the_one_piece_beam() {
     assert!(rel(r.max_deflection.value, d1) < 0.02);
 }
 
+#[test]
+fn tied_cantilever_deflection_scales_with_small_load() {
+    let deflection = |load| {
+        let assembly = tied_split_cantilever(5.0, load);
+        assembly.result().unwrap().max_deflection.value
+    };
+    let expected = 1e-3 * deflection(1e-6);
+    let measured = deflection(1e-9);
+    assert!(expected > 0.0);
+    assert!(
+        rel(measured, expected) < 1e-6,
+        "small load: {measured} vs {expected}"
+    );
+}
+
+// Fix only the outward face on the fixture block (the loaded block has an
+// opposing face at the same x). The loaded member must reach the fixture
+// through the bond in either member order.
+#[test]
+fn tied_interface_transmits_a_fixture_in_either_member_order() {
+    let (m, print) = (pla(), PrintModel::solid());
+    let fixture = geo("Box(1) = {0, 0, 0, 10, 10, 10};");
+    let loaded = geo("Box(1) = {10, 0, 0, 30, 10, 10};");
+    let support = FacetSelector::predicate("fixture-facing-side", |f| {
+        (f.centroid[0] - 10.0).abs() < 1e-6 && f.normal[0] > 0.99
+    });
+    let case = LoadCase::new("interface-fixture")
+        .fix("support", support)
+        .force("tip", plane_x(40.0), [30.0, 0.0, 0.0]);
+    let run = |case: &LoadCase, order: [(&str, &Geometry); 2]| {
+        let problem = AssemblyProblem {
+            bodies: order
+                .into_iter()
+                .map(|(name, geometry)| Body {
+                    name,
+                    geometry,
+                    material: &m,
+                    print: &print,
+                })
+                .collect(),
+            case,
+            interface: InterfaceModel::Tied,
+            bonded: Vec::new(),
+            fasteners: Vec::new(),
+            contact_distance: 0.3,
+        };
+        analyze(&problem, 4.0)
+            .refined
+            .max_deflection()
+            .unwrap()
+            .1
+            .value
+    };
+    let fixture_first = run(&case, [("fixture", &fixture), ("loaded", &loaded)]);
+    let fixture_second = run(&case, [("loaded", &loaded), ("fixture", &fixture)]);
+    let axial_deflection = 30.0 * 30.0 / (100.0 * m.youngs_modulus);
+    assert!(
+        rel(fixture_first, axial_deflection) < 0.05,
+        "{fixture_first}"
+    );
+    assert!(
+        rel(fixture_second, fixture_first) < 0.02,
+        "{fixture_second} vs {fixture_first}"
+    );
+
+    // Some nodes on the loaded side are now fixed directly. Their tie rows are
+    // redundant because the fixture already holds the whole opposing face.
+    let partial = case.fix(
+        "partial support on the loaded face",
+        FacetSelector::predicate("loaded-facing-side-partial", |f| {
+            (f.centroid[0] - 10.0).abs() < 1e-6 && f.normal[0] < -0.99 && f.centroid[1] < 5.0
+        }),
+    );
+    let both_sides = run(&partial, [("fixture", &fixture), ("loaded", &loaded)]);
+    assert!(
+        rel(both_sides, fixture_first) < 1e-8,
+        "{both_sides} vs {fixture_first}"
+    );
+}
+
 /// A bolted lap joint: block A (fixed at x = 0) under block B, overlapping on
 /// x ∈ [40, 60]; an M5 bolt along −Z through B into A at x = 50. One piece ≈ tied ≤
 /// contact; a pull on B's free end opens the joint at the lap's far edge, the bolt force
 /// rises above its preload.
-fn lap(interface: InterfaceModel, force: [f64; 3]) -> AssemblyAnalysis {
+fn lap(interface: InterfaceModel, force: [f64; 3], preload: f64) -> AssemblyAnalysis {
     let (m, print) = (pla(), PrintModel::solid());
     let a = geo("Box(1) = {0, 0, 0, 60, 20, 10};\n\
          Box(2) = {48, 8, 2, 4, 4, 8};\n\
@@ -237,7 +317,7 @@ fn lap(interface: InterfaceModel, force: [f64; 3]) -> AssemblyAnalysis {
             engaged: 8.0,
             radius: 3.0,
             tie_tolerance: 0.3,
-            preload: 300.0,
+            preload,
         }],
         contact_distance: 0.3,
     };
@@ -247,9 +327,9 @@ fn lap(interface: InterfaceModel, force: [f64; 3]) -> AssemblyAnalysis {
 #[test]
 fn bolted_lap_joint_contact_vs_tied_vs_one_piece() {
     let down = [0.0, 0.0, -20.0];
-    let tied = lap(InterfaceModel::Tied, down);
+    let tied = lap(InterfaceModel::Tied, down, 300.0);
     report("lap tied", &tied);
-    let contact = lap(InterfaceModel::Contact { friction: 0.3 }, down);
+    let contact = lap(InterfaceModel::Contact { friction: 0.3 }, down, 300.0);
     report("lap contact", &contact);
     let (m, print) = (pla(), PrintModel::solid());
     let one = geo("Box(1) = {0, 0, 0, 60, 20, 10};\n\
@@ -294,8 +374,35 @@ fn bolted_lap_joint_contact_vs_tied_vs_one_piece() {
 }
 
 #[test]
+fn the_lap_joint_remains_in_equilibrium_under_a_negligible_service_load() {
+    let assembly = lap(
+        InterfaceModel::Contact { friction: 0.3 },
+        [0.0, 0.0, -1e-12],
+        300.0,
+    );
+    let fastener = &assembly.refined.fasteners[0];
+    assert!(rel(fastener.preload.unwrap(), 300.0) < 1e-8);
+    assert!(rel(fastener.force.unwrap(), 300.0) < 1e-8);
+}
+
+#[test]
+fn a_passive_bolt_does_not_absorb_the_first_small_load() {
+    let assembly = lap(
+        InterfaceModel::Contact { friction: 0.3 },
+        [0.0, 0.0, -1e-9],
+        0.0,
+    );
+    let deflection = assembly.refined.max_deflection().unwrap().1.value;
+    assert!(deflection > 0.0);
+}
+
+#[test]
 fn a_pull_opens_the_lap_joint() {
-    let up = lap(InterfaceModel::Contact { friction: 0.3 }, [0.0, 0.0, 100.0]);
+    let up = lap(
+        InterfaceModel::Contact { friction: 0.3 },
+        [0.0, 0.0, 100.0],
+        300.0,
+    );
     report("lap pulled", &up);
     let r = up.result().expect("pulled lap converges");
     // The lap's far edge lifts off; the bolt picks up load above its preload.
@@ -303,7 +410,7 @@ fn a_pull_opens_the_lap_joint() {
     assert!(gap.value > 1e-3, "the joint should open: {}", gap.value);
     let f = &up.refined.fasteners[0];
     assert!(f.force.unwrap() > f.preload.unwrap(), "{f:?}");
-    let tied = lap(InterfaceModel::Tied, [0.0, 0.0, 100.0]);
+    let tied = lap(InterfaceModel::Tied, [0.0, 0.0, 100.0], 300.0);
     let t = tied.result().unwrap();
     assert!(t.joint_gap.is_none(), "a tied lap measures no gap");
 }
@@ -488,7 +595,7 @@ fn a_printed_screw_the_mesh_cannot_preload_is_no_measurement() {
 // seam=assembly_convergence; no_claim=the solver's gap values (they are set here).
 #[test]
 fn the_joint_gap_converges_on_its_own_scale() {
-    let a = tied_split_cantilever(5.0);
+    let a = tied_split_cantilever(5.0, 10.0);
     let (m, policy) = (pla(), coarse(5.0).convergence);
     // The same two levels, the split plane a CONTACT joint whose gap is set by hand.
     let with_gap = |gc: f64, gr: f64| {
@@ -536,7 +643,7 @@ fn the_joint_gap_converges_on_its_own_scale() {
 // gaps are set here).
 #[test]
 fn the_joint_gap_floor_is_never_looser_than_a_stiff_assemblys_deflection() {
-    let a = tied_split_cantilever(5.0);
+    let a = tied_split_cantilever(5.0, 10.0);
     let (m, policy) = (pla(), coarse(5.0).convergence);
     let defl = a.refined.max_deflection().unwrap().1.value;
     // The same two levels scaled to a stiff assembly (largest deflection 0.02 mm, the

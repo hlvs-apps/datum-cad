@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.21.0.0] - 2026-12-05
+
+### Changed
+
+- Threaded chain assemblies can reuse circulation clearance along fixed sections of the
+  track. Assembly, geometry export and Fusion script export now require a passing circulation for
+  the emitted threaded ride, with at least 0.0002 mm of certified link-to-structure clearance.
+  The gate caches the motion report. A failed circulation blocks export. An undecided result
+  requires `--allow-indeterminate` to write. On a 72-link test track with a roof and a smooth
+  idler, the entry and pull checks took 166 kernel calls, down from 632, over the same
+  16,833 samples. Both versions passed.
+- The circulation check tests asymmetric wheel parts individually. A crank whose entire
+  turning envelope clears its neighbors can be certified over the link pattern's period.
+  Oversized contact intervals are subdivided to respect the slide and rotation sampling limits.
+
+## [0.20.0.0] - 2026-12-05
+
+### Changed
+
+- **Run structural simulations without installing CalculiX.** Single parts and assemblies now use the embedded FieldCraft solver. Datum meshes each part using the Gmsh shared library through a bundled worker. Existing FEM source files and obligations use the new backend automatically.
+
+### Added
+
+- **Accelerate larger structural solves on NVIDIA GPUs.** The default backend selects CPU or double-precision cuDSS. Set `DATUM_FEM_SOLVER=cpu` or `cuda` to choose explicitly. Large systems can use a two-level iterative solver that checks the residual of the original equations. The timings report which backend did the work.
+
+### Fixed
+
+- **Measure assemblies even at very small loads.** The solver checks equilibrium relative to the applied load so small forces remain visible to the convergence test.
+
 ## [0.19.0.0] - 2026-12-05
 
 ### Added

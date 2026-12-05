@@ -11,7 +11,7 @@
 //!    DOF in range, the loop closing, every body clear.
 //! 4. `datum simulate` — exit 0: the link's chain-tension case (`joint_tension`, 42 N: a
 //!    firm 20 N on a 40 mm crank through the 19.1 mm sprocket pitch radius) PASSES
-//!    `safety_factor >= 2` on real gmsh + CalculiX.
+//!    `safety_factor >= 2` on real Gmsh + FieldCraft.
 //!
 //! And the user's story, the NEGATIVE TWIN: the same chain with the original OPEN cups
 //! (hardware/cube-conveyor/conveyor/chain.py `_cup`: the cavity continues straight up
@@ -21,7 +21,7 @@
 //!
 //! The wall time of every step is printed (D12: measured and reported, never asserted). The
 //! FEM cache is off, so the FEM step is a real run every time. Like every FEM test these
-//! need gmsh + `ccx` (the `datum-tight-fem` image) and FAIL without them (D10).
+//! need Gmsh (the `datum-tight-fem` image) and FAIL without them (D10).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,7 +88,7 @@ fn codes(stderr: &str) -> Vec<String> {
     out
 }
 
-const TOOLS: &str = "the FEM step needs gmsh and CalculiX `ccx` (apt install gmsh calculix-ccx, \
+const TOOLS: &str = "the FEM step needs Gmsh (apt install libgmsh-dev, \
                      or the datum-tight-fem image) — D10: it fails, never skips";
 
 #[test]

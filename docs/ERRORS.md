@@ -1932,7 +1932,7 @@ bear on the clamped member and the shank reach into the base member, or seat the
 its hole with its head on the clamped member.
 
 #### W0807 — an assembly's contact solve did not converge
-CalculiX cut the contact increment back until it gave up (`too many cutbacks`): a member held only
+The contact solver could not reach equilibrium: a member held only
 by contact can slide or lift off (a frictionless face, a gap that never closes, a load that pulls
 a joint apart with nothing holding it), so there is no static answer. Exit 3, INDETERMINATE at the
 `load_case(...)` — never a number. A run that only takes long is `W0803` (the timeout).
@@ -1988,10 +1988,10 @@ The design has FEM obligations and the command ran without `--fem`. Each is INDE
 not the source):** `datum simulate <PATH>`, or add `--fem`.
 
 #### W0801 — FEM cannot run here (tools / kernel)
-gmsh or `ccx` was not found or failed its version probe (the message names the tool, where it
-looked — `DATUM_GMSH=…` / `DATUM_CCX=…` / `PATH` — and the install hint `apt install gmsh
-calculix-ccx`), or this `datum` has no geometry kernel (built without OCCT). Exit 3. **Fix (the
-machine, not the source):** install the tools or fix `DATUM_GMSH` / `DATUM_CCX`.
+The Gmsh library or explicitly selected executable could not be found or failed
+its version probe, or datum was built without the OCCT geometry kernel. Exit 3.
+Install the library with `apt install libgmsh-dev` or correct the
+`DATUM_GMSH_LIBRARY` file path or `DATUM_GMSH` executable override.
 
 #### W0802 — FEM not converged (a stress singularity or an unresolved small face)
 A quantity GREW under mesh refinement beyond its tolerance OUTSIDE the edge zones (a point-like
@@ -2021,11 +2021,12 @@ geometry within one refined element of the peak:
 Exit 3.
 
 #### W0803 — FEM resource limit (element cap / timeout)
-The mesh would exceed the element cap (1,000,000 tetrahedra) or a tool run exceeded its
-wall-clock limit (600 s) and was killed (A4). Exit 3. **Fix:** give `load_case` a larger mesh size.
+The mesh would exceed the element cap (1,000,000 tetrahedra), or a mesh or solve exceeded its
+deadline (600 s by default). Datum kills the Gmsh worker at the deadline. The native solver
+cancels at computation checkpoints and waits for an active library call to return. Exit 3. **Fix:** give `load_case` a larger mesh size.
 
 #### W0804 — FEM pipeline failure (or a numerically zero response)
-gmsh could not mesh the part, CalculiX failed, a part / region did not build, or another pipeline
+gmsh could not mesh the part, the structural solver failed, a part / region did not build, or another pipeline
 step failed. Also a MEASURED case whose stresses are numerically zero (below a millionth of the
 largest applied traction `|F| / area`) under a nonzero load — loads that cancel each other in a
 way `E0802` cannot see, e.g. opposite forces on two coincident region solids: `` … the stress is
@@ -2248,7 +2249,9 @@ the head is back at the entry, the tensioner held at its slack end; a link (the 
 kind — or every link when a wheel is not symmetric under one tooth) or a part it carries comes
 into contact with the structure (the track, a roof, the idler, a wheel turning with the chain)
 somewhere on the way — certified between samples like the motion check's clearance (run once
-every entry is clear: a blocked entry is `E0764` first). Message:
+every entry is clear: a blocked entry is `E0764` first). Where the open chain follows the
+fixed path, its proof against static structure can reuse the circulation. A collision detected
+during circulation is `E0759`. Message:
 `` threaded along the path from the entry (s = 200 mm, tensioner at -6 mm), link 7's b7 runs
 into cover (joint 0 at phase 59.921 mm) … ``.
 **Fix:** give the links room in the channel (lower the links, raise the roof), or thread from
@@ -2286,7 +2289,10 @@ between samples (the loop might not close there — the verdict is INDETERMINATE
 past it would have been `E0758`), or a
 clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
 resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap path, a lay-in /
-entry, a threaded clearance or joint range) could not be shown. Exit 3.
+entry, a threaded clearance or joint range) could not be shown. A threaded ride also needs
+the circulation to certify at least 0.0002 mm of clearance between each link body and static
+structure. A smaller or unmeasured margin blocks `assembly` and geometry writes with exit 3.
+The diagnostic reports the margin. With `--allow-indeterminate`, the command can write and still exits 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
 an OCCT build.
 
@@ -3086,7 +3092,7 @@ cannot be bounded by a direct planar load path or requested FEM has no
 validated load and fixture model.
 
 **Fix:** use a determinate load path or a requirement decided by the full
-certified interval. For FEM, use `--fem` or `datum simulate` with gmsh and CalculiX
+certified interval. For FEM, use `--fem` or `datum simulate` with the Gmsh shared library
 installed and keep the case within the small-displacement domain.
 
 #### W0834 — loaded living hinge requires an external hold
@@ -4044,7 +4050,7 @@ measured failure — not a false alarm.
 - **FEM obligations** (`safety_factor` / `max_deflection`) are measured only by `datum simulate`
   and by `build` / `verify` / `export` **with `--fem`**. Without `--fem` each is `W0800` and the
   command exits **3** ("FEM obligations not run (datum simulate or --fem)") — never a pass.
-- **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (gmsh + CalculiX), print
+- **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (Gmsh + FieldCraft), print
   the table, discharge the FEM obligations, write one VTU per case into `DIR`. **1** rejected, a
   defective load case (`E0806`–`E0810`, a fastener that cannot be modelled `E0817`) or a FAILED FEM obligation (or a VTU write failure,
   `E0811`); **3** a case / obligation not measured (`W0801`–`W0809`); **0** otherwise (also with

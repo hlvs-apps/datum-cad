@@ -433,9 +433,14 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     }
     export_profile("build export geometry", t0);
     let t0 = Instant::now();
-    if let Err(code) =
-        crate::pre_write_gate(design, &roots, &source, args.check_obligations, args.fem)
-    {
+    if let Err(code) = crate::pre_write_gate(
+        design,
+        &roots,
+        &source,
+        args.check_obligations,
+        args.fem,
+        None,
+    ) {
         eprintln!("error: the design was refused before writing — nothing was written");
         return code;
     }
@@ -804,7 +809,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         if written.len() == 1 { "" } else { "s" },
         output.display()
     );
-    crate::joint_exit(ExitCode::SUCCESS)
+    crate::gated_exit(ExitCode::SUCCESS)
 }
 
 /// The files of a `--documents` export: every part's own scripts (`<stem>.<part>.<tag>*`, built

@@ -165,7 +165,7 @@ pub struct Settings {
     /// (default on; [`CurvatureRefinement::at`] scales it per level like h).
     /// Part of the cache key.
     pub curvature: CurvatureRefinement,
-    /// Element cap and per-subprocess timeout.
+    /// Element cap and deadline per mesh or solve.
     pub limits: Limits,
     /// The convergence gate.
     pub convergence: ConvergencePolicy,
@@ -340,8 +340,10 @@ pub struct Analysis {
     pub refined: Solution,
     /// gmsh version used.
     pub gmsh_version: String,
-    /// ccx version used.
-    pub ccx_version: String,
+    /// Native solver identity.
+    pub solver_version: String,
+    /// Linear solves and factorization work actually performed, for timing reports.
+    pub solver_work: String,
     /// Wall-clock time of the whole analysis (both levels) when it was computed.
     pub elapsed: Duration,
     /// `true` when this value was loaded from the result cache (then
@@ -878,7 +880,7 @@ impl Engine {
         self
     }
 
-    /// Keep scratch directories (gmsh/ccx inputs, outputs and logs) for
+    /// Keep scratch directories (Gmsh inputs, outputs and logs) for
     /// debugging instead of deleting them.
     pub fn keep_work_dirs(mut self, keep: bool) -> Engine {
         self.keep_work_dirs = keep;
@@ -999,6 +1001,7 @@ impl Engine {
                 }
             }
         }
+        let before = datum_cudss::usage();
         let start = Instant::now();
         let scratch = self.scratch()?;
         let h = settings.mesh_size;
@@ -1038,18 +1041,24 @@ impl Engine {
             classifier,
         )?;
         let convergence = convergence(&coarse, &refined, &settings.convergence, problem.material);
+        let work = datum_cudss::usage().since(before);
         let mut analysis = Analysis {
             case: problem.case.name.clone(),
             convergence,
             coarse,
             refined,
             gmsh_version: self.tools.gmsh.version.clone(),
-            ccx_version: self.tools.ccx.version.clone(),
+            solver_version: self.tools.solver_version.clone(),
+            solver_work: crate::tools::describe_work(work),
             elapsed: start.elapsed(),
             from_cache: false,
             cache_warning: None,
         };
         // Best effort: a cache that cannot be written never costs the result.
+        if work.fallbacks > 0 {
+            analysis.solver_version.push_str(" (CPU fallback)");
+            return Ok(analysis);
+        }
         if let (Some(cache), Some(key)) = (&self.cache, &key) {
             if let Err(e) = cache.store(key, &analysis, self.cache_fields) {
                 analysis.cache_warning = Some(e.to_string());

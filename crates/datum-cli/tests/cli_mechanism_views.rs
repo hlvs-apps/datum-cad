@@ -92,7 +92,7 @@ fn main() {{
 // parts); fails_when=every obligation of a mechanism design is discharged on the check view
 // again (the volume reads the thread's major cylinder, the upper-bound clearance the turn
 // envelopes); why_new=no test measured a mechanism obligation against the real parts;
-// seam=none; no_claim=the FEM obligations' view (same rule, not run here: needs gmsh/ccx)
+// seam=none; no_claim=the FEM obligations' view (same rule, not run here: needs Gmsh)
 #[test]
 fn a_mechanism_measures_only_the_conservative_forms_on_its_check_view() {
     let dir = scratch("obligations");

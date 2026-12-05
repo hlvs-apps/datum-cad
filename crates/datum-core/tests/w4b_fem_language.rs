@@ -2,7 +2,7 @@
 //! the check-time E-codes (`E0800`–`E0805`, `E0313`), the `safety_factor` /
 //! `max_deflection` obligation predicates, and their discharge lattice against a
 //! SCRIPTED backend (every `FemOutcome` → PASS / FAIL / INDETERMINATE with its code),
-//! plus `concat`. The real gmsh + CalculiX runs are `datum-cli/tests/cli_simulate.rs`.
+//! plus `concat`. The real Gmsh + FieldCraft runs are `datum-cli/tests/cli_simulate.rs`.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -663,7 +663,8 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
                 fixture_share: 0.0,
             }],
             gmsh_version: "4.12.1".into(),
-            ccx_version: "2.21".into(),
+            solver_version: "FieldCraft".into(),
+            solver_work: "2 CPU solves".into(),
             elapsed: Duration::ZERO,
             from_cache: false,
             vtu: None,
@@ -807,10 +808,10 @@ fn an_indeterminate_case_carries_its_reason_and_code() {
             FemIndeterminate::ToolMissing {
                 tool: FemTool::Gmsh,
                 searched: "DATUM_GMSH=/nonexistent".into(),
-                hint: "apt install gmsh calculix-ccx".into(),
+                hint: "apt install libgmsh-dev".into(),
             },
             "W0801",
-            "apt install gmsh calculix-ccx",
+            "apt install libgmsh-dev",
         ),
         (
             FemIndeterminate::Timeout {

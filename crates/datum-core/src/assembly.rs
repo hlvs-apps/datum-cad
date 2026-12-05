@@ -1441,6 +1441,20 @@ pub fn frame_diagnostics(
     graph: &AssemblyGraph,
     solved: &SolveResult,
 ) -> Vec<Diagnostic> {
+    let mut diags = connector_frame_diagnostics(design, graph, solved);
+    if crate::ride::ride_in_graph(design, graph).is_some() {
+        diags.extend(crate::ride::ride_diagnostics(design, graph));
+    }
+    diags
+}
+
+/// Frame and range diagnostics for the connector graph. Entry compilation validates
+/// rides separately, using the emitted deliverables as the scopes.
+pub(crate) fn connector_frame_diagnostics(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let mut reported_iface: Vec<usize> = Vec::new();
     for e in &graph.edges {
@@ -1594,9 +1608,6 @@ pub fn frame_diagnostics(
             );
         }
     }
-    // Rides (W6b): a chain that cannot be resolved, a loop that does not close inside the
-    // tensioner travel at the build phase, a joint outside its range there.
-    diags.extend(crate::ride::ride_diagnostics(design, graph));
     diags.extend(crate::mechanism::range_diagnostics(design, graph, solved));
     diags
 }

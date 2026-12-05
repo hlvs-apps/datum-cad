@@ -115,6 +115,10 @@ pub const PLACE_TOL: f64 = 1e-11;
 /// Closure tolerance (mm): a solved loop's [`ClosureSolution::residual`] is within this.
 pub const CLOSURE_TOL: f64 = 1e-7;
 
+/// Limit on the closing joint's parameter error when reusing circulation for threading.
+/// A small spatial residual alone could occur at a different crossing of the path.
+const SHARED_SEAM_PARAM_TOL: f64 = 1e-6;
+
 /// The default angular resolution of [`Ride::simulate`] (rad): the certified worst angle
 /// is within this of the worst sampled angle unless refinement is capped. 0.5°.
 pub const DEFAULT_ANGLE_RESOLUTION: f64 = 0.5 * std::f64::consts::PI / 180.0;
@@ -2619,6 +2623,8 @@ impl RideSample {
 pub struct LinkMotion {
     /// Per link `k`: a bound on the path length of its frame's origin (joint `k`), mm.
     pub travel: Vec<f64>,
+    /// Per joint: a bound on the total variation of its base-spine parameter.
+    pub param_travel: Vec<f64>,
     /// Per link: a bound on the rotation path length of its frame (rad).
     pub turn: Vec<f64>,
     /// A bound on the tensioner travel's total variation (mm).
@@ -2648,6 +2654,7 @@ pub struct Ride<'a> {
     /// An OPEN chain at a FIXED tensioner travel ([`Ride::threading`]): `links + 1` joints
     /// walked forward from joint 0, no closing link, no closure solve.
     open: bool,
+    require_shared_seam: bool,
 }
 
 impl<'a> Ride<'a> {
@@ -2755,12 +2762,129 @@ impl<'a> Ride<'a> {
             aw,
             up_rate,
             open,
+            require_shared_seam: false,
         }
+    }
+
+    /// Require the closing chord to end near the seam in path parameter as well as space.
+    /// The threading shortcut depends on the circulating link using the same up field.
+    pub(crate) fn for_threading_clearance(mut self) -> Self {
+        self.require_shared_seam = true;
+        self
     }
 
     /// Whether this is an open chain being threaded ([`Ride::threading`]).
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The base-route ARC intervals `[s0, s1]` (ascending, within one lap) where the
+    /// tensioner can move the path by more than `eps` (mm) over a travel change of `reach`:
+    /// the spans whose `|W|` bound times `reach` exceeds `eps`, adjacent ones merged.
+    /// Elsewhere every tensioned path lies within `eps` of every other (the weight spline is
+    /// a global fit: it decays away from the moved points but is not exactly zero).
+    /// Empty when nothing moves that far.
+    pub fn tensioner_arcs(&self, reach: f64, eps: f64) -> Vec<(f64, f64)> {
+        let curve = &self.route.curve;
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        for i in 0..curve.spans() {
+            // (A NaN bound counts as moving.)
+            if self.w0.get(i).is_some_and(|w| w * reach <= eps) {
+                continue;
+            }
+            let (a, b) = (
+                self.route.arc_at_param(curve.knots[i]),
+                self.route.arc_at_param(curve.knots[i + 1]),
+            );
+            match out.last_mut() {
+                Some(l) if (l.1 - a).abs() <= 1e-9 => l.1 = b,
+                _ => out.push((a, b)),
+            }
+        }
+        out
+    }
+
+    /// Displacement bound from a threaded link pose to the circulating pose with the
+    /// same rear parameter, throughout one enclosed threading interval. Both eyes and
+    /// the chord walk between them (including a pitch of padding) must be on the fixed
+    /// path. Failure to establish the bound leaves the interval for direct checking.
+    pub(crate) fn shared_pose_bound(
+        &self,
+        start: &RideSample,
+        link: usize,
+        du: [f64; 2],
+        travel_reach: f64,
+        radius: f64,
+        eps: f64,
+    ) -> Option<f64> {
+        let a = &start.0;
+        let curve = &self.route.curve;
+        let pitch = self.chain.pitch;
+        let (rear, front) = (a.us[link], a.us[link + 1]);
+        let (lo, hi) = (
+            self.route
+                .param_at_arc(self.route.arc_at_param(rear) - pitch),
+            self.route
+                .param_at_arc(self.route.arc_at_param(front) + pitch),
+        );
+        let w = curve.range_max(&self.w0, lo, hi);
+        let shift = w * travel_reach;
+        if !shift.is_finite() || shift > eps {
+            return None;
+        }
+        let reach = a.pose.tension.abs() + travel_reach;
+        let speed = curve.range_max_by(lo, hi, |i| self.v0[i] + reach * self.vw[i]);
+        let accel = curve.range_max_by(lo, hi, |i| self.a0[i] + reach * self.aw[i]);
+        let wd = curve.range_max(&self.vw, lo, hi);
+        let up_rate = curve.range_max(&self.up_rate, lo, hi);
+
+        // A cone of tangents with half-angle θ < π/4 proves both that this is the
+        // first chord crossing (distance from the rear increases everywhere) and
+        // that its distance grows at ≥ (|P'|_min)·cos(2θ). Use the open front
+        // tangent for the cone axis, enclosing the entire prefix and a small pad
+        // past the front. The pad is verified against that derivative below.
+        let tangent = a.dp[link + 1];
+        let speed_ref = norm(tangent);
+        let error = 2.0 * shift + 2.0 * PLACE_TOL;
+        let pad = 16.0 * error / speed_ref + SHARED_SEAM_PARAM_TOL;
+        let min_u = rear - du[0];
+        let max_u = front + du[1] + pad;
+        if !(lo <= min_u && max_u <= hi && rear + du[0] < front - du[1] - pad) {
+            return None;
+        }
+        let tangent_delta = accel * (front - min_u).max(max_u - front) + wd * travel_reach;
+        if !tangent_delta.is_finite() || tangent_delta >= 0.5 * speed_ref {
+            return None;
+        }
+        let theta = (tangent_delta / speed_ref).asin();
+        let slope = (speed_ref - tangent_delta) * (2.0 * theta).cos();
+        let front_shift = error / slope + SHARED_SEAM_PARAM_TOL;
+        if !front_shift.is_finite() || front_shift >= pad {
+            return None;
+        }
+
+        // At fixed rear parameter its displacement is at most `shift`. The
+        // front moves additionally along the spine by at most `speed · front_shift`.
+        // Interpolate both the tensioner and front parameter. The frame amplifies chord
+        // and up-field turn by at most 1/sin(ψ) along this interpolation.
+        let front_motion = shift + speed * front_shift;
+        let chord_motion = shift + front_motion;
+        let min_chord = pitch - PLACE_TOL - chord_motion;
+        if min_chord <= 0.0 {
+            return None;
+        }
+        let alpha = chord_motion / min_chord;
+        let beta = 0.5 * up_rate * front_shift;
+        let open_chord = speed * (du[0] + du[1]) / (pitch - PLACE_TOL);
+        let open_up = 0.5 * up_rate * (du[0] + du[1]);
+        let psi = a.psi[link] - open_chord - open_up - alpha - beta;
+        if !psi.is_finite() || psi < PSI_MIN {
+            return None;
+        }
+        let turn = (alpha + beta) / psi.sin();
+        // The modeled link midpoint is offset half a pitch from its rear.
+        let bound = shift + 0.5 * pitch * alpha + turn * radius;
+        bound.is_finite().then_some(bound)
     }
 
     /// The number of joints: `links` on a closed chain, `links + 1` on an open one.
@@ -2797,6 +2921,13 @@ impl<'a> Ride<'a> {
         };
         let curve = &e.curve;
         let big_u = curve.period();
+        if self.require_shared_seam && (e.us[n] - u0 - big_u).abs() > SHARED_SEAM_PARAM_TOL {
+            return Err(RouteError::MotionIrregular {
+                phase,
+                joint: n - 1,
+                reason: "the closing link does not reach the same path station",
+            });
+        }
         let open = self.open;
         let param = |j: usize| {
             if j == n && !open {
@@ -3163,6 +3294,7 @@ impl<'a> Ride<'a> {
         let m = ctx.motion(&a.0, &b.0).ok()?;
         Some(LinkMotion {
             travel: m.tau,
+            param_travel: m.enc.du,
             turn: m.omega,
             tension: m.enc.dt,
         })
@@ -4309,6 +4441,32 @@ mod tests {
             .rate_bounds(r.curve.spans())
             .iter()
             .all(|m| m.is_finite()));
+    }
+
+    #[test]
+    fn tensioner_arcs_cover_only_spans_above_the_displacement_threshold() {
+        let path = Route::from_point_path(&circle(24, 50.0)).unwrap();
+        let tensioner = Tensioner::rigid(24, &[0], [1.0, 0.0, 0.0], (0.0, 1.0));
+        let chain = ChainSpec {
+            links: 24,
+            pitch: 10.0,
+            closed: false,
+        };
+        let ride =
+            Ride::threading(&path, &tensioner, 0.0, chain, LinkPattern::uniform("link")).unwrap();
+        assert!(ride.tensioner_arcs(0.0, 0.1).is_empty());
+        let moved = ride.tensioner_arcs(1.0, 0.1);
+        assert_eq!(moved.first().unwrap().0, 0.0);
+        assert_eq!(moved.last().unwrap().1, path.length());
+        assert!(moved.len() >= 2);
+        for (i, &weight) in ride.w0.iter().enumerate() {
+            let u = 0.5 * (path.curve.knots[i] + path.curve.knots[i + 1]);
+            let center = path.arc_at_param(u);
+            assert_eq!(
+                moved.iter().any(|&(a, b)| a < center && center < b),
+                weight > 0.1
+            );
+        }
     }
 
     #[test]
