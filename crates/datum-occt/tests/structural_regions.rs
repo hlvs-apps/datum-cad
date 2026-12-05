@@ -1,6 +1,6 @@
 //! Regressions from the independent review of the FEM kernel half (W4b): mesh
 //! pieces, best-effort cache, geometric region emptiness and flush curved regions.
-//! Real gmsh + CalculiX runs (D10: fail, never skip, without the tools).
+//! Real Gmsh + FieldCraft runs (D10: fail, never skip, without the tools).
 
 use std::f64::consts::PI;
 use std::path::PathBuf;
@@ -81,7 +81,7 @@ fn measured(what: &str, out: FemOutcome) -> FemReport {
             *r
         }
         FemOutcome::Indeterminate(i) => panic!(
-            "{what}: INDETERMINATE: {i} (fix: {}). FEM tests need gmsh + CalculiX (D10)",
+            "{what}: INDETERMINATE: {i} (fix: {}). FEM tests need Gmsh + FieldCraft (D10)",
             i.hint()
         ),
         FemOutcome::Invalid(e) => panic!("{what}: INVALID: {e}"),

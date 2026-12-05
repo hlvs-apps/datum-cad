@@ -6,7 +6,7 @@
 //! load case (names, selector boxes as exact float bits, predicate / external
 //! keys, force vectors as exact bits), the material, the print model, the
 //! analysis settings except the timeout (local refinement boxes included), and
-//! the gmsh / ccx versions. Values are the [`Analysis`] encoded with postcard
+//! the Gmsh version and numerical backend identity. Values are the [`Analysis`] encoded with postcard
 //! (floats stored bit-exact, so a cached rerun returns identical numbers).
 //!
 //! ## Compact entries, bounded size
@@ -45,12 +45,12 @@ use crate::tools::Toolchain;
 
 /// Bump when the stored format changes (the source hash below already
 /// covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 5;
+pub const CACHE_FORMAT_VERSION: u32 = 6;
 
 /// Default size cap of a cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-/// SHA-256 of this crate's source (`src/**`, `Cargo.toml`, `build.rs`),
+/// SHA-256 of datum-fem, the GPU adapter and the embedded solver sources,
 /// computed by the build script. Part of every cache key, so any change to
 /// the code that produces results invalidates cached results.
 pub const SOURCE_HASH: &str = env!("DATUM_FEM_SOURCE_HASH");
@@ -90,7 +90,7 @@ struct KeyMaterial<'a> {
     exclusion: &'a crate::solve::FixtureExclusion,
     reentrant_turn: u64,
     gmsh_version: &'a str,
-    ccx_version: &'a str,
+    solver_version: &'a str,
 }
 
 #[derive(serde::Serialize)]
@@ -120,7 +120,7 @@ struct AssemblyKeyMaterial<'a> {
     exclusion: &'a crate::solve::FixtureExclusion,
     reentrant_turn: u64,
     gmsh_version: &'a str,
-    ccx_version: &'a str,
+    solver_version: &'a str,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -199,7 +199,7 @@ pub fn assembly_cache_key(
         exclusion: &settings.exclusion,
         reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
         gmsh_version: &tools.gmsh.version,
-        ccx_version: &tools.ccx.version,
+        solver_version: &tools.solver_version,
     };
     let material = postcard::to_stdvec(&km).unwrap_or_default();
     let digest = Sha256::digest(&material);
@@ -227,7 +227,8 @@ fn compact(a: &Analysis, keep_refined_fields: bool) -> Analysis {
             a.refined.without_field()
         },
         gmsh_version: a.gmsh_version.clone(),
-        ccx_version: a.ccx_version.clone(),
+        solver_version: a.solver_version.clone(),
+        solver_work: a.solver_work.clone(),
         elapsed: a.elapsed,
         from_cache: false,
         cache_warning: None,
@@ -289,7 +290,7 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
         exclusion: &settings.exclusion,
         reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
         gmsh_version: &tools.gmsh.version,
-        ccx_version: &tools.ccx.version,
+        solver_version: &tools.solver_version,
     };
     // Encoding plain data into a Vec cannot fail; fall back to an empty
     // material (a guaranteed-unique-miss key) rather than panicking.
@@ -541,7 +542,7 @@ mod tests {
             exclusion: &crate::solve::FixtureExclusion::MeshSize,
             reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
             gmsh_version: "g",
-            ccx_version: "c",
+            solver_version: "c",
         };
         let bytes = postcard::to_stdvec(&km).unwrap();
         let needle = SOURCE_HASH.as_bytes();

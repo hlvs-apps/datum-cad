@@ -756,13 +756,18 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Retained joints / FEM / kinematics (deferred, 2026-11-24, eng-review on design-hand-cranked-conveyor-belt)
 
-### In-process Rust FEM engine
+### Remove the remaining Gmsh meshing dependency
 
-**What:** Replace the gmsh + CalculiX subprocess engine with an in-process Rust FEM (own Tet10 linear-elastic solver, e.g. on the `faer` sparse Cholesky).
+**What:** Replace the Gmsh shared library once a mesher can reproduce datum's Tet10 sizing,
+curvature refinement and structural test results.
 
-**Why:** No external tools to install; FEM would work wherever datum runs.
+**Why:** The structural solve now runs in Rust using FieldCraft, with optional cuDSS acceleration.
+Meshing still requires a separately installed native library.
 
-**Context:** The first FEM (wave W4) runs gmsh and CalculiX as separate processes behind `GeometryBackend::structural` and the `datum-fem` crate's data-only `mesh(step, opts)` / `solve(mesh, bcs, zones)` API. A Rust solver replaces `solve()` first; the analytic benchmark tests (cantilever deflection/stress, tension bar) are the acceptance bar. Pros: single binary, no temp files, full control of the print-zone logic. Cons: about 2,000 lines of numerics to verify, while the subprocess engine already works. User: "in the far future maybe our own rust based setup".
+**Context:** The Gmsh-free FieldCraft trial meshed a split contact assembly but failed its existing
+safety-factor regression. The socket-link trial exceeded its deadline. Keep these cases alongside
+the analytical beam tests when qualifying a replacement.
+[Mesher trials](artifacts/fem-validation/mesher-feasibility.txt)
 
 **Effort:** L
 **Priority:** P4
@@ -941,12 +946,10 @@ fails for TURNING wheel bodies — fix that first.
 **Why:** It CONVERGES now (`datum-fem`'s curvature refinement: 12 elements per turn on small
 curved faces, floor h / 4, scaled with the gate's 0.6 h step): settled, max von Mises 28.49 MPa,
 safety factor 1.461 layer-shear, 80 738 + 241 154 tets — it was `W0802` (+10.7 % on the 1.4 mm
-foot fillet, 48 405 + 129 702 tets, 217 s). But it takes ≈ 506 s (debug build; the refined
-CalculiX solve alone ≈ 350 s, single-threaded SPOOLES), far over a default test's budget.
+foot fillet, 48 405 + 129 702 tets, 217 s). The historical CalculiX debug run took ≈ 506 s, including ≈ 350 s in its refined SPOOLES solve.
 
-**Context:** Options: a smaller part for the same check (one socket on a short plate); a
-multi-threaded solver (must stay deterministic: CalculiX's SPOOLES / PaStiX thread counts change
-the summation order); a release-profile FEM test lane.
+**Context:** The FieldCraft release test passes on CPU and CUDA. It is still explicitly ignored
+in the default suite. Evaluate a smaller fixture or a separate release-profile FEM test lane.
 
 **Effort:** S (smaller fixture) / M (solver)
 **Priority:** P3

@@ -1,9 +1,9 @@
 //! `GeometryBackend::structural_assembly` through the REAL backend path: members as OCCT
-//! solids → STEP → gmsh per member → CalculiX, regions selected on every member's
+//! solids → STEP → Gmsh per member → FieldCraft, regions selected on every member's
 //! surface. What a region's coverage must hold for an assembly: every MEMBER's share of
 //! it, not only the sum.
 //!
-//! These tests need gmsh and CalculiX (`ccx`). Decision D10: without them they FAIL
+//! These tests need Gmsh. Decision D10: without them they FAIL
 //! (never skip), and the failure carries the install hint.
 
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ fn tmp_root() -> PathBuf {
 }
 
 /// A backend with scratch under the target dir and NO result cache (every test really
-/// runs gmsh + ccx).
+/// runs Gmsh + FieldCraft).
 fn backend() -> OcctBackend {
     let mut b = OcctBackend::new();
     b.set_fem_config(
@@ -128,7 +128,7 @@ fn a_member_s_share_of_a_region_the_mesh_misses_is_under_resolved() {
             }
             ref other => panic!(
                 "expected RegionUnderResolved on member `up`, got: {other} (fix: {}). FEM \
-                 tests need gmsh and CalculiX (D10: fail, never skip)",
+                 tests need Gmsh (D10: fail, never skip)",
                 other.hint()
             ),
         },

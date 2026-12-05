@@ -64,23 +64,13 @@ fn gmsh_override_to_nonexistent_path() {
     assert!(err.is_indeterminate());
     let msg = err.to_string();
     assert!(msg.contains("DATUM_GMSH=/nonexistent/gmsh"), "{msg}");
-    assert!(msg.contains("apt install gmsh calculix-ccx"), "{msg}");
+    assert!(msg.contains("apt install libgmsh-dev"), "{msg}");
 }
 
 #[test]
-fn ccx_override_to_nonexistent_path() {
-    let err = Toolchain::discover_with(fake_env("DATUM_CCX", "/nonexistent/ccx")).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            FemError::ToolNotFound {
-                tool: ToolKind::Ccx,
-                ..
-            }
-        ),
-        "{err:?}"
-    );
-    assert!(err.to_string().contains("DATUM_CCX"));
+fn native_solver_does_not_require_a_ccx_executable() {
+    let t = Toolchain::discover_with(fake_env("DATUM_CCX", "/nonexistent/ccx")).unwrap();
+    assert!(t.solver_version.starts_with("FieldCraft"));
 }
 
 #[test]
@@ -111,14 +101,14 @@ fn tool_that_is_not_gmsh_is_unusable() {
         ),
         "{err:?}"
     );
-    assert!(err.to_string().contains("apt install gmsh calculix-ccx"));
+    assert!(err.to_string().contains("apt install libgmsh-dev"));
 }
 
 #[test]
 fn real_tools_probe_versions() {
     let t = tools();
     assert!(t.gmsh.version.starts_with('4'), "gmsh {}", t.gmsh.version);
-    assert!(t.ccx.version.starts_with('2'), "ccx {}", t.ccx.version);
+    assert!(t.solver_version.starts_with("FieldCraft"));
 }
 
 #[test]
@@ -134,24 +124,6 @@ fn tiny_timeout_kills_gmsh() {
         }
     );
     assert!(err.is_indeterminate());
-}
-
-#[test]
-fn tiny_timeout_kills_ccx() {
-    // Meshing h = 1.2 takes well under a second; the solve takes several.
-    let mut s = Settings::with_mesh_size(1.2);
-    s.limits.timeout = Duration::from_millis(2500);
-    let err = analyze(&bar(), &good_case(), &s).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            FemError::Timeout {
-                stage: Stage::Solve,
-                ..
-            }
-        ),
-        "{err:?}"
-    );
 }
 
 #[test]

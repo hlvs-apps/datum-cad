@@ -7,9 +7,9 @@
 //! tetrahedra of a single physical volume are written. EVERY option that
 //! shapes the mesh is written explicitly, defaults included
 //! (`PINNED_IMPORT_OPTIONS`, `PINNED_MESH_OPTIONS`), so a changed gmsh
-//! default can never change a mesh silently, and gmsh runs with
-//! `GMSH_HOME` set to the work dir, so a user's `~/.gmshrc` /
-//! `~/.gmsh-options` (saved GUI options) cannot inject any either.
+//! default can never change a mesh silently. The library worker disables
+//! loading configuration files. An explicitly selected legacy executable
+//! uses the private work directory as `GMSH_HOME`.
 //!
 //! Pinned options make the run deterministic per gmsh build, not identical
 //! across builds: gmsh 4.12.1 and 4.14.0 have the same defaults for every
@@ -47,12 +47,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
-use crate::error::{FemError, Stage};
+use crate::error::FemError;
 use crate::geom::{cross, dot, norm, sub, Vec3};
-use crate::process::run_bounded;
 use crate::tools::Toolchain;
 
 /// Pre-mesh estimate of gmsh tetrahedra per unit `volume / h³`.
@@ -659,7 +657,7 @@ pub(crate) fn check_options(opts: &MeshOptions) -> Result<(), FemError> {
 /// `driver.geo`, `mesh.msh`, `gmsh.stdout/stderr`).
 ///
 /// Errors: [`FemError::InvalidInput`] (bad options), [`FemError::Timeout`]
-/// (stage [`Stage::Mesh`]), [`FemError::ElementCapExceeded`] (estimated or
+/// (stage [`crate::error::Stage::Mesh`]), [`FemError::ElementCapExceeded`] (estimated or
 /// counted), [`FemError::MeshFailed`], [`FemError::Parse`], [`FemError::Io`].
 pub fn mesh_geometry(
     tools: &Toolchain,
@@ -677,14 +675,7 @@ pub fn mesh_geometry(
     let msh = work_dir.join("mesh.msh");
     let _ = std::fs::remove_file(&msh);
 
-    let mut cmd = Command::new(&tools.gmsh.path);
-    cmd.arg("driver.geo").arg("-nt").arg("1").arg("-");
-    // gmsh reads `$GMSH_HOME` (else `$HOME`) `/.gmshrc` and, when the user ever
-    // ticked "save options", `/.gmsh-options` at startup — even in batch runs.
-    // Point it at the fresh work dir (`run_bounded` runs gmsh there), which
-    // holds neither: a user's saved GUI options never reach datum's meshes.
-    cmd.env("GMSH_HOME", ".");
-    let out = run_bounded(cmd, work_dir, "gmsh", Stage::Mesh, opts.timeout)?;
+    let out = tools.gmsh.mesh(work_dir, opts.timeout)?;
     let log = format!("{}\n{}", out.stdout, out.stderr);
 
     if let Some(est) = marker_value(&log, "DATUM_CAP_EXCEEDED") {
@@ -703,7 +694,7 @@ pub fn mesh_geometry(
         .lines()
         .filter(|l| l.trim_start().starts_with("Error"))
         .collect();
-    if !log.contains("DATUM_SAVED") || !msh.exists() || !errors.is_empty() {
+    if out.code != Some(0) || !log.contains("DATUM_SAVED") || !msh.exists() || !errors.is_empty() {
         let detail = if errors.is_empty() {
             format!(
                 "gmsh exited with {:?} without writing a mesh (see {})",

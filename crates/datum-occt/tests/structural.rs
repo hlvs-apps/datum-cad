@@ -1,9 +1,9 @@
 //! `GeometryBackend::structural` through the REAL backend path (W4b, T8): OCCT solid →
-//! deterministic STEP bytes → gmsh → CalculiX → convergence gate, with fixtures and
+//! deterministic STEP bytes → Gmsh → FieldCraft → convergence gate, with fixtures and
 //! forces selected by REGION SOLIDS (OCCT classification of every boundary-facet
 //! centroid; IN or ON ⇒ selected).
 //!
-//! These tests need gmsh and CalculiX (`ccx`). Decision D10: without them they FAIL
+//! These tests need Gmsh. Decision D10: without them they FAIL
 //! (never skip), and the failure carries the install hint.
 //!
 //! Beam-theory tolerances are datum-fem's (crates/datum-fem/tests/benchmarks.rs): tip
@@ -33,7 +33,7 @@ fn tmp_root() -> PathBuf {
 }
 
 /// A backend with scratch under the target dir and NO result cache (every test
-/// really runs gmsh + ccx).
+/// really runs Gmsh + FieldCraft).
 fn backend() -> OcctBackend {
     let mut b = OcctBackend::new();
     b.set_fem_config(
@@ -118,7 +118,7 @@ fn measured(what: &str, outcome: FemOutcome) -> FemReport {
         }
         FemOutcome::Indeterminate(i) => panic!(
             "{what}: expected a measurement, got INDETERMINATE: {i} (fix: {}). \
-             FEM tests need gmsh and CalculiX (D10: fail, never skip)",
+             FEM tests need Gmsh (D10: fail, never skip)",
             i.hint()
         ),
         FemOutcome::Invalid(e) => panic!("{what}: expected a measurement, got INVALID: {e}"),
@@ -205,7 +205,7 @@ fn cantilever_matches_beam_theory_through_the_backend() {
         assert!(p.safety_factor.value < r.safety_factor.value);
     }
     assert!(!r.run.from_cache);
-    assert!(!r.run.gmsh_version.is_empty() && !r.run.ccx_version.is_empty());
+    assert!(!r.run.gmsh_version.is_empty() && !r.run.solver_version.is_empty());
 }
 
 #[test]
@@ -402,11 +402,11 @@ fn missing_gmsh_is_indeterminate_with_the_install_hint() {
                             searched.contains("DATUM_GMSH=/nonexistent/gmsh"),
                             "{searched}"
                         );
-                        assert!(hint.contains("apt install gmsh calculix-ccx"), "{hint}");
+                        assert!(hint.contains("apt install libgmsh-dev"), "{hint}");
                     }
                     other => panic!("expected ToolMissing, got {other:?}"),
                 }
-                assert!(i.to_string().contains("apt install gmsh calculix-ccx"));
+                assert!(i.to_string().contains("apt install libgmsh-dev"));
             }
             other => panic!("expected Indeterminate, got {other:?}"),
         }

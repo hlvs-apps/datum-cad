@@ -2161,7 +2161,7 @@ fn main() {
 ### 9.2 FEM load cases and structural obligations
 
 A part can carry **load cases**: where it is held, where it is pushed, and how hard. They are
-measured by a finite-element analysis (gmsh meshes the part, CalculiX solves it; the print-aware
+measured by a finite-element analysis (gmsh meshes the part, FieldCraft solves it; the print-aware
 two-zone model reads the part's FDM settings and material) — and they gate the design through two
 **single-part obligation metrics**.
 
@@ -2361,7 +2361,7 @@ fn main() {
   thread, a dovetail).
 
   *The joint model* (the last argument):
-  - `contact()` (the default) / `contact(friction)`: CalculiX surface-to-surface contact —
+  - `contact()` (the default) / `contact(friction)`: surface contact —
     compression only, faces may open and slide; Coulomb friction 0.3 by default (printed PLA /
     PETG on itself is 0.3–0.5: the lower value slips more, the compliant side), `contact(0)`
     frictionless. Penalty stiffness `10 · E / h`.
@@ -2430,19 +2430,24 @@ fn main() {
   reference its SMALLER mesh level (a lower estimate), so a pass is never the mesh's doing.
   Give both cases the same supports, loads and mesh size.
 
-  *Cost:* contact is nonlinear (a Newton solve per increment, a few to a few dozen
-  iterations, one thread): minutes for a few 10 000 tetrahedra, far more for 100 000s. Give a
-  large part an explicit mesh size (3–5 mm), compare against `tied()` first (linear, fast), and
-  raise the per-tool timeout if needed; a run over it is `W0803`, a contact solve that cannot
-  find equilibrium (a member held only by frictionless contact, a joint pulled apart with
-  nothing holding it) is `W0807` — never a number, never a hang. The cache key covers every
+  *Cost:* nonlinear contact uses Newton iterations at each load increment. Give a
+  large part an explicit mesh size (3–5 mm) and compare against `tied()` first.
+  `DATUM_FEM_TIMEOUT` sets the deadline for each mesh or solve in seconds (default 600).
+  Datum kills the Gmsh worker at its deadline. The native solver cancels at computation
+  checkpoints and waits for an active library call to return. Exceeding a deadline reports
+  `W0803`. A contact solve that cannot find equilibrium reports `W0807`. The cache key covers every
   member's geometry and pose, material and print model, the joint model, the fasteners and the
   contact distance.
-- **Tools.** gmsh and CalculiX `ccx` must be installed (`apt install gmsh calculix-ccx`; or pin
-  `DATUM_GMSH` / `DATUM_CCX`). A missing tool is INDETERMINATE `W0801` with the install hint, exit
-  3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables; capped at
-  `DATUM_FEM_CACHE_MAX_MB`, default 256 MiB, least recently used evicted), so an unchanged rerun is
-  instant and gives identical numbers; a result that cannot be cached is only a note.
+- **Tools.** Install the Gmsh shared library (`apt install libgmsh-dev`). Set `DATUM_GMSH_LIBRARY`
+  to select a library file or `DATUM_GMSH` to opt into a legacy executable. The structural solver
+  is built into datum.
+  `DATUM_FEM_SOLVER=cpu|auto|cuda` selects CPU execution, automatic selection (the default),
+  or explicit NVIDIA cuDSS. The GPU path solves eligible symmetric positive-definite systems
+  in double precision. `DATUM_CUDSS_LIBRARY` selects a cuDSS shared library and
+  `DATUM_CUDART_LIBRARY` selects its CUDA runtime. A missing mesher is INDETERMINATE `W0801`
+  with the install hint, exit 3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables;
+  capped at `DATUM_FEM_CACHE_MAX_MB`, default 256 MiB, least recently used evicted), so an unchanged
+  rerun is instant and gives identical numbers; a result that cannot be cached is only a note.
 
 ### 9.3 Retained joints — `ball_joint`, `hinge_joint`, `joint`
 
@@ -4103,9 +4108,8 @@ Subcommands (each accepts a `.datum` file or a module directory):
   deflection, mesh, status: settled / mesh-limited upper bound / `edge` or `hot spot` when the
   safety factor governs next to an edge / `N edge peak(s) W0816`), per-case notes, the FEM
   obligations' PASS / FAIL / INDETERMINATE, one `<part>-<case>.vtu` per case into `DIR` (ParaView),
-  and LAST a `timings` block — the only non-deterministic lines (wall clock; whether the result
-  came from the cache). Exit `1` on a defective case / failed FEM obligation, `3` when something
-  could not be measured, else `0`.
+  and LAST a `timings` block with wall-clock times, cache status, and solver work. Exit `1` on a
+  defective case / failed FEM obligation, `3` when something could not be measured, else `0`.
 - `datum assembly FILE [-o out.step]` — solve the EMITTED assembly (with several `emit`s: each
   emitted assembly in turn, under an `== assembly <name> ==` header; never a shape that is
   built but not emitted; `-o` with several is a usage error, exit `2`): instructions, no-loose-parts (DOF +

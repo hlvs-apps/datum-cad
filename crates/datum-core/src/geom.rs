@@ -2151,7 +2151,7 @@ pub trait GeometryBackend {
     ///
     /// * `Ok(FemOutcome::Measured)` — real, convergence-gated values (never below the
     ///   refined value: a mesh-limited value is reported as an upper bound).
-    /// * `Ok(FemOutcome::Indeterminate)` — not measurable: no kernel, gmsh / ccx
+    /// * `Ok(FemOutcome::Indeterminate)` — not measurable: no kernel, Gmsh
     ///   missing (with the install hint), NOT CONVERGED (with the location), timeout,
     ///   element cap, tool failure. INDETERMINATE (exit 3), never a number.
     /// * `Ok(FemOutcome::Invalid)` — the case is defective (empty region, no fixture,

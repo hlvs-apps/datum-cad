@@ -774,11 +774,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "datum-cudss"
+version = "0.0.0"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "datum-fem"
 version = "0.0.0"
 dependencies = [
+ "datum-cudss",
  "datum-fem",
+ "feral-metis",
+ "fieldcraft-fem",
+ "fieldcraft-model",
+ "fieldcraft-solver",
+ "libc",
  "postcard",
+ "rayon",
  "rstar",
  "serde",
  "sha2 0.11.1",
@@ -1085,6 +1099,75 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
+]
+
+[[package]]
+name = "feral-amd"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59a1c1b8545f530f87934ce125e71087346903e17231ea5e66374619bfc89cd4"
+dependencies = [
+ "feral-ordering-core",
+]
+
+[[package]]
+name = "feral-metis"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff01f05bc879abcad9c24b95261446b3ebf01ecf0115abe44e522be27bbce172"
+dependencies = [
+ "feral-amd",
+ "feral-ordering-core",
+]
+
+[[package]]
+name = "feral-ordering-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9a85567f502089f42391c1745438892b4441a30ca79404a7cabc648a58155e6"
+
+[[package]]
+name = "fieldcraft-fem"
+version = "0.9.1"
+source = "git+https://github.com/tangency-labs/fieldcraft?rev=e7b62333049ea788043becac7cf16c454f9b75e0#e7b62333049ea788043becac7cf16c454f9b75e0"
+dependencies = [
+ "fieldcraft-model",
+ "libm",
+ "serde",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "fieldcraft-model"
+version = "0.9.1"
+source = "git+https://github.com/tangency-labs/fieldcraft?rev=e7b62333049ea788043becac7cf16c454f9b75e0#e7b62333049ea788043becac7cf16c454f9b75e0"
+dependencies = [
+ "libm",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "fieldcraft-parallel"
+version = "0.9.1"
+source = "git+https://github.com/tangency-labs/fieldcraft?rev=e7b62333049ea788043becac7cf16c454f9b75e0#e7b62333049ea788043becac7cf16c454f9b75e0"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
+name = "fieldcraft-solver"
+version = "0.9.1"
+source = "git+https://github.com/tangency-labs/fieldcraft?rev=e7b62333049ea788043becac7cf16c454f9b75e0#e7b62333049ea788043becac7cf16c454f9b75e0"
+dependencies = [
+ "fieldcraft-fem",
+ "fieldcraft-model",
+ "fieldcraft-parallel",
+ "libm",
+ "num-complex",
+ "serde",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1920,6 +2003,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-complex"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
+dependencies = [
  "num-traits",
 ]
 

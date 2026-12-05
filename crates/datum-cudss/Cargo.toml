@@ -1,0 +1,10 @@
+[package]
+name = "datum-cudss"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional CUDA sparse direct solver for datum FEM"
+
+[dependencies]
+libloading = "0.8"

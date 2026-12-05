@@ -151,24 +151,19 @@ fn tension_bar_matches_f_over_a_and_fl_over_ea() {
 /// gmsh/OCC and run the identical case through `Geometry::Step`.
 #[test]
 fn tension_bar_from_step_bytes() {
-    let dir = work_root().join("step-export");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("bar.geo"),
-        format!("SetFactory(\"OpenCASCADE\");\nBox(1) = {{0, 0, 0, {L}, {B}, {H}}};\nSave \"bar.step\";\n"),
-    )
-    .unwrap();
-    let status = std::process::Command::new(&tools().gmsh.path)
-        .current_dir(&dir)
-        .args(["bar.geo", "-0", "-nt", "1"])
-        .output()
-        .unwrap();
-    assert!(
-        status.status.success(),
-        "{}",
-        String::from_utf8_lossy(&status.stdout)
-    );
-    let step = Geometry::step_file(dir.join("bar.step")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let geometry = Geometry::GeoScript(format!(
+        "SetFactory(\"OpenCASCADE\");\nBox(1) = {{0, 0, 0, {L}, {B}, {H}}};\nSave \"bar.step\";\n"
+    ));
+    let options = MeshOptions {
+        size: 10.0,
+        local: Vec::new(),
+        curvature: None,
+        element_cap: 10_000,
+        timeout: std::time::Duration::from_secs(30),
+    };
+    mesh_geometry(&tools(), &geometry, &options, dir.path()).unwrap();
+    let step = Geometry::step_file(dir.path().join("bar.step")).unwrap();
     assert!(step.content_bytes().starts_with(b"ISO-10303-21"));
     let a = tension(&step);
     report("tension bar (step)", &a);
