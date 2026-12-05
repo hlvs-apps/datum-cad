@@ -238,7 +238,15 @@ fn invalid_stock_is_rejected_only_where_in_scope_and_the_selected_normal_reaches
     }
     fs::create_dir(dir.join("out")).unwrap();
     for selection in [&[][..], &["--part", "b"][..]] {
-        let mut args = vec!["export", "part.datum", "--target", "fusion", "--readable", "-o", "out"];
+        let mut args = vec![
+            "export",
+            "part.datum",
+            "--target",
+            "fusion",
+            "--readable",
+            "-o",
+            "out",
+        ];
         args.extend_from_slice(selection);
         assert!(run(dir, &args, 1).contains("E0512"));
         assert_eq!(fs::read_dir(dir.join("out")).unwrap().count(), 0);
@@ -534,7 +542,8 @@ fn an_unemitted_parent_cannot_turn_a_milled_member_into_laser_stock() {
         ("emit assembly(shared, extra);", 1),
     ] {
         for tail in ["", "outer.process = laser_cut;"] {
-            let source = format!("fn main() {{
+            let source = format!(
+                "fn main() {{
                 process cnc_mill;
                 let shared = sphere(10mm);
                 let extra = box(3mm, 4mm, 5mm);
@@ -543,7 +552,8 @@ fn an_unemitted_parent_cannot_turn_a_milled_member_into_laser_stock() {
                 outer.process = laser_cut;
                 {design}
                 {tail}
-            }}");
+            }}"
+            );
             fs::write(dir.join("scoped.datum"), source).unwrap();
             let result = run(dir, &["verify", "scoped.datum"], code);
             if code == 1 {

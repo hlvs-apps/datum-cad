@@ -1043,3 +1043,10 @@ the summation order); a release-profile FEM test lane.
 **Effort:** M
 **Priority:** P3
 **Depends on:** None
+
+### Editable Fusion Coil for round-wire compression springs
+
+Add an editable Fusion Coil feature for round-wire compression springs after Phase 1. The initial
+export supplies a frozen exact B-rep at the selected pose. Require geometric parity with datum’s
+closed and ground coil before exposing editable spring parameters.
+[Flexible parts design](docs/design/flexible-parts-springs.md#5-geometry-manufacturing-list-and-exports).

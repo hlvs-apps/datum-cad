@@ -14,9 +14,8 @@ use std::f64::consts::PI;
 /// Compile `fn part() -> Solid { <body> }` (plus a `main` that emits it) and lower it
 /// on a fresh OCCT backend. Panics if the source does not pass `datum check`.
 fn build(body: &str) -> Result<(OcctBackend, Handle), Vec<Diagnostic>> {
-    let src = format!(
-        "fn main() {{ process fdm; emit part(); }}\nfn part() -> Solid {{\n{body}\n}}"
-    );
+    let src =
+        format!("fn main() {{ process fdm; emit part(); }}\nfn part() -> Solid {{\n{body}\n}}");
     let result = compile(&src);
     assert!(result.accepted(), "{body}\n{:?}", result.diagnostics);
     let mut b = OcctBackend::new();
@@ -86,7 +85,11 @@ fn an_inward_offset_that_collapses_the_outline_is_e0487() {
         "return extrude(offset_profile(rect_profile(10.0mm, 10.0mm), -6.0mm), 1.0mm, datum_z());",
         "E0487",
     );
-    assert!(d.message.contains("offset_profile by -6mm"), "{}", d.message);
+    assert!(
+        d.message.contains("offset_profile by -6mm"),
+        "{}",
+        d.message
+    );
 }
 
 #[test]
@@ -95,20 +98,35 @@ fn fillet_profile_rounds_every_corner_or_the_listed_ones_exactly() {
     let r2 = volume_of(
         "return extrude(fillet_profile(rect_profile(10.0mm, 10.0mm), 2.0mm), 1.0mm, datum_z());",
     );
-    close(r2, 100.0 - (4.0 - PI) * 4.0, 1e-6, "uniformly filleted square");
+    close(
+        r2,
+        100.0 - (4.0 - PI) * 4.0,
+        1e-6,
+        "uniformly filleted square",
+    );
     // Per-corner on a 20×10 rect (CCW from the lower-left): r 2 and 3 on corners 0, 2.
     let per = volume_of(
         "return extrude(fillet_profile(rect_profile(20.0mm, 10.0mm), [2.0mm, 0.0mm, 3.0mm, 0.0mm]), \
          1.0mm, datum_z());",
     );
-    close(per, 200.0 - (1.0 - PI / 4.0) * (4.0 + 9.0), 1e-6, "per-corner filleted rect");
+    close(
+        per,
+        200.0 - (1.0 - PI / 4.0) * (4.0 + 9.0),
+        1e-6,
+        "per-corner filleted rect",
+    );
     // A polygon's corners in AUTHORED order: round only the L's concave corner (3).
     let concave = volume_of(&format!(
         "return extrude(fillet_profile(polygon_profile({L_SHAPE}), \
          [0.0mm, 0.0mm, 0.0mm, 2.0mm, 0.0mm, 0.0mm]), 1.0mm, datum_z());"
     ));
     // A concave 90° round ADDS (1 − π/4)·r² of material.
-    close(concave, 175.0 + (1.0 - PI / 4.0) * 4.0, 1e-6, "concave-corner fillet");
+    close(
+        concave,
+        175.0 + (1.0 - PI / 4.0) * 4.0,
+        1e-6,
+        "concave-corner fillet",
+    );
 }
 
 #[test]
@@ -132,7 +150,12 @@ fn a_kernel_decided_fillet_on_an_offset_rounds_only_sharp_vertices() {
         "return extrude(fillet_profile(offset_profile(polygon_profile({L_SHAPE}), 1.0mm), 1.0mm), \
          1.0mm, datum_z());"
     ));
-    close(rounded - grown, (1.0 - PI / 4.0) * 1.0, 1e-6, "material added at the one concave corner");
+    close(
+        rounded - grown,
+        (1.0 - PI / 4.0) * 1.0,
+        1e-6,
+        "material added at the one concave corner",
+    );
     // A grown CONVEX outline has no sharp vertex left at all.
     let d = lower_err(
         "return extrude(fillet_profile(offset_profile(rect_profile(10.0mm, 10.0mm), 2.0mm), 1.0mm), \
@@ -166,7 +189,11 @@ fn a_filleted_polygon_sweeps_and_rebuilds_identically() {
     let a = volume_of(body);
     let b = volume_of(body);
     assert!(a > 0.0, "a swept rounded triangle has volume");
-    assert_eq!(a.to_bits(), b.to_bits(), "the same source rebuilds the same solid");
+    assert_eq!(
+        a.to_bits(),
+        b.to_bits(),
+        "the same source rebuilds the same solid"
+    );
 }
 
 // ---- mirror ------------------------------------------------------------------------
@@ -179,7 +206,12 @@ fn mirror_reflects_the_bounding_box_and_keeps_a_valid_positive_volume() {
     .expect("mirror lowers");
     close(b.volume(h).expect("volume"), 80.0, 1e-9, "mirrored volume");
     let bb = b.measure_bbox(h).expect("bbox");
-    for (got, want) in [(bb.min[0], -15.0), (bb.max[0], -5.0), (bb.min[1], 1.0), (bb.max[1], 5.0)] {
+    for (got, want) in [
+        (bb.min[0], -15.0),
+        (bb.max[0], -5.0),
+        (bb.min[1], 1.0),
+        (bb.max[1], 5.0),
+    ] {
         assert!((got - want).abs() < 1e-6, "mirrored bbox {bb:?}");
     }
 }
@@ -193,7 +225,12 @@ fn a_mirrored_part_is_a_proper_boolean_operand() {
          let block = move(box(30.0mm, 30.0mm, 4.0mm), -30.0mm, 0.0mm, 0.0mm);\n\
          return cut(block, mirror(l, 1.0, 0.0, 0.0));"
     ));
-    close(v, 30.0 * 30.0 * 4.0 - 700.0, 1e-9, "block minus the mirrored L");
+    close(
+        v,
+        30.0 * 30.0 * 4.0 - 700.0,
+        1e-9,
+        "block minus the mirrored L",
+    );
 }
 
 // ---- intersect ---------------------------------------------------------------------
@@ -236,16 +273,20 @@ fn intersect_with_a_multi_body_union_keeps_each_bodys_overlap() {
          move(box(10.0mm, 10.0mm, 10.0mm), 20.0mm, 0.0mm, 0.0mm));\n\
          return intersect(pair, move(box(40.0mm, 10.0mm, 2.0mm), -5.0mm, 0.0mm, 4.0mm));",
     );
-    close(v, 2.0 * 10.0 * 10.0 * 2.0, 1e-9, "both bodies' slab overlaps");
+    close(
+        v,
+        2.0 * 10.0 * 10.0 * 2.0,
+        1e-9,
+        "both bodies' slab overlaps",
+    );
 }
 
 // ---- cut_opt -----------------------------------------------------------------------
 
 /// Lower the EMITTED deliverable with warnings (what `build -o` does).
 fn build_with_warnings(body: &str) -> (f64, Vec<Diagnostic>, String) {
-    let src = format!(
-        "fn main() {{ process fdm; emit part(); }}\nfn part() -> Solid {{\n{body}\n}}"
-    );
+    let src =
+        format!("fn main() {{ process fdm; emit part(); }}\nfn part() -> Solid {{\n{body}\n}}");
     let result = compile(&src);
     assert!(result.accepted(), "{body}\n{:?}", result.diagnostics);
     let root = result.emits[0].shape.expect("a made solid");
@@ -272,7 +313,11 @@ fn cut_opt_whose_tool_misses_returns_the_base_with_a_w0491_warning() {
     assert_eq!(w.code.as_deref(), Some("W0491"));
     assert_eq!(w.severity, datum_core::Severity::Warning);
     // The caret points at the `cut_opt(...)` call.
-    assert!(src[w.span.start..w.span.end].starts_with("cut_opt("), "span {:?}", w.span);
+    assert!(
+        src[w.span.start..w.span.end].starts_with("cut_opt("),
+        "span {:?}",
+        w.span
+    );
     // A tool that merely TOUCHES the base face-to-face also removes nothing: W0491.
     let (v, warnings, _) = build_with_warnings(
         "return cut_opt(box(10.0mm, 10.0mm, 10.0mm), move(box(5.0mm, 5.0mm, 5.0mm), 10.0mm, 0.0mm, 0.0mm));",
@@ -291,14 +336,23 @@ fn cut_opt_that_reaches_the_base_is_exactly_cut() {
     let (v_opt, warnings, _) = build_with_warnings(&body("cut_opt"));
     let v_cut = volume_of(&body("cut"));
     close(v_opt, 1000.0 - 160.0, 1e-9, "cut_opt through-hole");
-    assert_eq!(v_opt.to_bits(), v_cut.to_bits(), "cut_opt == cut when the tool reaches");
+    assert_eq!(
+        v_opt.to_bits(),
+        v_cut.to_bits(),
+        "cut_opt == cut when the tool reaches"
+    );
     assert!(warnings.is_empty(), "{warnings:?}");
     // A union base: each body is cut where the tool reaches it.
     let (v, warnings, _) = build_with_warnings(
         "let pair = union(box(10.0mm, 10.0mm, 10.0mm), move(box(10.0mm, 10.0mm, 10.0mm), 20.0mm, 0.0mm, 0.0mm));\n\
          return cut_opt(pair, move(box(4.0mm, 4.0mm, 20.0mm), 3.0mm, 3.0mm, -5.0mm));",
     );
-    close(v, 2000.0 - 160.0, 1e-9, "a union base is cut where the tool reaches");
+    close(
+        v,
+        2000.0 - 160.0,
+        1e-9,
+        "a union base is cut where the tool reaches",
+    );
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
@@ -321,7 +375,11 @@ fn cut_opt_that_swallows_the_base_is_still_e0467() {
         "return cut_opt(box(5.0mm, 5.0mm, 5.0mm), move(box(20.0mm, 20.0mm, 20.0mm), -5.0mm, -5.0mm, -5.0mm));",
         "E0467",
     );
-    assert!(d.message.contains("cut_opt removed all material"), "{}", d.message);
+    assert!(
+        d.message.contains("cut_opt removed all material"),
+        "{}",
+        d.message
+    );
 }
 
 /// A builder OUTLINE (how the joint builders draw their fillets and rounds) is EXACT: each
@@ -349,7 +407,12 @@ fn a_builder_outline_revolves_and_extrudes_into_exact_tori_spheres_and_cylinders
     let torus = b
         .revolve_profile(face, ProfileAxis::Y, std::f64::consts::TAU)
         .expect("torus");
-    close(b.volume(torus).unwrap(), 2.0 * PI * PI * big * r * r, 1e-9, "torus");
+    close(
+        b.volume(torus).unwrap(),
+        2.0 * PI * PI * big * r * r,
+        1e-9,
+        "torus",
+    );
     let kinds = b.face_surface_types(torus).unwrap();
     assert!(
         !kinds.is_empty() && kinds.iter().all(|&k| k == SurfaceType::Torus),
@@ -362,8 +425,16 @@ fn a_builder_outline_revolves_and_extrudes_into_exact_tori_spheres_and_cylinders
     let ball = b
         .revolve_profile(face, ProfileAxis::Y, std::f64::consts::TAU)
         .expect("sphere");
-    close(b.volume(ball).unwrap(), 4.0 / 3.0 * PI * 64.0, 1e-9, "sphere");
-    assert_eq!(b.face_surface_types(ball).unwrap(), vec![SurfaceType::Sphere]);
+    close(
+        b.volume(ball).unwrap(),
+        4.0 / 3.0 * PI * 64.0,
+        1e-9,
+        "sphere",
+    );
+    assert_eq!(
+        b.face_surface_types(ball).unwrap(),
+        vec![SurfaceType::Sphere]
+    );
     // A rounded slot 2a + 2r long, 2r wide, extruded 3: area 4ar + πr², two cylinders.
     let (a, r) = (5.0, 2.0);
     let face = b
@@ -375,17 +446,30 @@ fn a_builder_outline_revolves_and_extrudes_into_exact_tori_spheres_and_cylinders
         ])
         .expect("slot");
     let slot = b.extrude(face, 3.0).expect("prism");
-    close(b.volume(slot).unwrap(), 3.0 * (4.0 * a * r + PI * r * r), 1e-9, "slot");
+    close(
+        b.volume(slot).unwrap(),
+        3.0 * (4.0 * a * r + PI * r * r),
+        1e-9,
+        "slot",
+    );
     let kinds = b.face_surface_types(slot).unwrap();
     let count = |k: SurfaceType| kinds.iter().filter(|&&x| x == k).count();
     assert_eq!(
-        (count(SurfaceType::Cylinder), count(SurfaceType::Plane), kinds.len()),
+        (
+            count(SurfaceType::Cylinder),
+            count(SurfaceType::Plane),
+            kinds.len()
+        ),
         (2, 4, 6),
         "{kinds:?}"
     );
     // A degenerate arc (its three points collinear) is a clean Err, never a crash.
     assert!(b
-        .profile_outline(&[pt(0.0, 0.0, Some((1.0, 0.0))), pt(2.0, 0.0, None), pt(1.0, 3.0, None)])
+        .profile_outline(&[
+            pt(0.0, 0.0, Some((1.0, 0.0))),
+            pt(2.0, 0.0, None),
+            pt(1.0, 3.0, None)
+        ])
         .is_err());
 }
 
@@ -487,16 +571,29 @@ fn a_rounded_rect_profile_is_exact_in_every_consumer() {
     use datum_occt::SurfaceType;
     let area = |w: f64, h: f64, r: f64| w * h - (4.0 - PI) * r * r;
     // Extrude: (w·h − (4−π) r²)·height; four quarter cylinders, four flat sides, two caps.
-    let (mut b, h) = build("return extrude(rounded_rect_profile(40mm, 20mm, 9mm), 10mm, datum_z());")
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    close(b.volume(h).unwrap(), area(40.0, 20.0, 9.0) * 10.0, 1e-9, "extruded rounded rect");
+    let (mut b, h) =
+        build("return extrude(rounded_rect_profile(40mm, 20mm, 9mm), 10mm, datum_z());")
+            .unwrap_or_else(|e| panic!("{e:?}"));
+    close(
+        b.volume(h).unwrap(),
+        area(40.0, 20.0, 9.0) * 10.0,
+        1e-9,
+        "extruded rounded rect",
+    );
     let kinds = b.face_surface_types(h).unwrap();
     assert_eq!(
-        kinds.iter().filter(|&&k| k == SurfaceType::Cylinder).count(),
+        kinds
+            .iter()
+            .filter(|&&k| k == SurfaceType::Cylinder)
+            .count(),
         4,
         "{kinds:?}"
     );
-    assert_eq!(kinds.iter().filter(|&&k| k == SurfaceType::Plane).count(), 6, "{kinds:?}");
+    assert_eq!(
+        kinds.iter().filter(|&&k| k == SurfaceType::Plane).count(),
+        6,
+        "{kinds:?}"
+    );
     let bb = b.measure_bbox_tight(h).unwrap();
     close(bb.max[0], 20.0, 1e-9, "the outline reaches w/2 on x");
     close(bb.max[1], 10.0, 1e-9, "the outline reaches h/2 on y");
@@ -556,7 +653,12 @@ fn a_rounded_rect_profile_is_exact_in_every_consumer() {
     };
     close(offset("1mm"), area(42.0, 22.0, 4.0), 1e-9, "outward offset");
     close(offset("-2mm"), area(36.0, 16.0, 1.0), 1e-9, "inward offset");
-    close(offset("-4mm"), 32.0 * 12.0, 1e-9, "inward offset past the radius");
+    close(
+        offset("-4mm"),
+        32.0 * 12.0,
+        1e-9,
+        "inward offset past the radius",
+    );
     close(
         volume_of(
             "return extrude(fillet_profile(offset_profile(rounded_rect_profile(40mm, 20mm, 3mm), \
@@ -585,7 +687,10 @@ fn a_fillet_of_an_offset_round_profile_is_already_round_at_check() {
              return extrude(fillet_profile({base}, 0.5mm), 2mm, datum_z());\n}}"
         );
         let result = compile(&src);
-        assert!(!result.accepted(), "{base}: a fillet of a round base must be rejected");
+        assert!(
+            !result.accepted(),
+            "{base}: a fillet of a round base must be rejected"
+        );
         let d = result
             .diagnostics
             .iter()
@@ -807,14 +912,25 @@ fn varying_sweep_follows_the_curved_spine_and_meets_each_section() {
         "let path = point_path([(0mm, 0mm, 0mm), (20mm, 12mm, 0mm), (40mm, 0mm, 0mm)], (0,0,1));
          return sweep_sections([rect_profile(4mm, 2mm), rect_profile(6mm, 10mm),
                                 rect_profile(2mm, 4mm)], path);",
-    ).unwrap();
-    let mut hits = b.ray_hits(h, &[[20., 12., -20., 0., 0., 1.], [20., 0., -20., 0., 0., 1.]]).unwrap();
+    )
+    .unwrap();
+    let mut hits = b
+        .ray_hits(
+            h,
+            &[[20., 12., -20., 0., 0., 1.], [20., 0., -20., 0., 0., 1.]],
+        )
+        .unwrap();
     // A ray on a shared edge sees one hit on each adjacent face.
-    for ray in &mut hits { ray.dedup_by(|a, b| (*a - *b).abs() < 1e-6); }
+    for ray in &mut hits {
+        ray.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    }
     assert_eq!(hits[0].len(), 2, "{hits:?}");
     close(hits[0][0], 15., 1e-5, "middle bottom");
     close(hits[0][1], 25., 1e-5, "middle top");
-    assert!(hits[1].is_empty(), "the sweep must leave the straight chord clear");
+    assert!(
+        hits[1].is_empty(),
+        "the sweep must leave the straight chord clear"
+    );
 }
 
 #[test]
@@ -823,7 +939,12 @@ fn varying_sweep_between_two_circles_is_a_frustum_on_a_straight_path() {
         "return sweep_sections([circle_profile(4mm), circle_profile(8mm)],
                 point_path([(0mm, 0mm, 0mm), (30mm, 0mm, 0mm)], (0,0,1)));",
     );
-    close(v, PI * 30. * (4. + 8. + 16.) / 3., 1e-5, "tapered round sweep");
+    close(
+        v,
+        PI * 30. * (4. + 8. + 16.) / 3.,
+        1e-5,
+        "tapered round sweep",
+    );
 }
 
 #[test]
@@ -833,11 +954,18 @@ fn closed_varying_sweep_has_a_bore_and_meets_its_seam_section() {
                                        (-30mm,0mm,0mm), (0mm,-30mm,0mm)], (0,0,1));
          return sweep_sections([circle_profile(4mm), circle_profile(6mm),
                                 circle_profile(8mm), circle_profile(6mm)], ring);",
-    ).unwrap();
-    let rays = [[30.,0.,-20.,0.,0.,1.], [-30.,0.,-20.,0.,0.,1.], [0.,0.,-20.,0.,0.,1.]];
+    )
+    .unwrap();
+    let rays = [
+        [30., 0., -20., 0., 0., 1.],
+        [-30., 0., -20., 0., 0., 1.],
+        [0., 0., -20., 0., 0., 1.],
+    ];
     let mut hits = b.ray_hits(h, &rays).unwrap();
     // A ray on a shared edge sees one hit on each adjacent face.
-    for ray in &mut hits { ray.dedup_by(|a, b| (*a - *b).abs() < 1e-6); }
+    for ray in &mut hits {
+        ray.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    }
     assert_eq!(hits[0].len(), 2, "{hits:?}");
     assert_eq!(hits[1].len(), 2, "{hits:?}");
     close(hits[0][1] - hits[0][0], 4., 1e-5, "seam section");
@@ -847,10 +975,18 @@ fn closed_varying_sweep_has_a_bore_and_meets_its_seam_section() {
 
 #[test]
 fn varying_sweep_requires_one_section_per_point() {
-    let r = compile("fn main() { let p = circle_profile(4mm);
+    let r = compile(
+        "fn main() { let p = circle_profile(4mm);
         let path = point_path([(0mm,0mm,0mm), (10mm,0mm,0mm), (20mm,0mm,0mm)], (0,0,1));
-        emit sweep_sections([p,p], path); }");
-    assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0442")), "{:?}", r.diagnostics);
+        emit sweep_sections([p,p], path); }",
+    );
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0442")),
+        "{:?}",
+        r.diagnostics
+    );
 }
 
 #[test]
@@ -877,7 +1013,9 @@ fn closed_analytic_sweep_bounds_include_the_outer_rim_between_sections() {
         "let p = ellipse_profile(4mm, 4mm); return sweep_sections([p, p], arc_path(20mm, 360deg));",
     )
     .unwrap();
-    let crossings = backend.ray_hits(ring, &[[20., 0., 0., 0., 0., 1.]]).unwrap();
+    let crossings = backend
+        .ray_hits(ring, &[[20., 0., 0., 0., 0., 1.]])
+        .unwrap();
     let rim = crossings[0].iter().copied().max_by(f64::total_cmp).unwrap();
     close(rim, 22., 1e-6, "outer radius on the positive Z ray");
     let bounds = backend.measure_bbox_tight(ring).unwrap();
@@ -886,25 +1024,39 @@ fn closed_analytic_sweep_bounds_include_the_outer_rim_between_sections() {
 
 #[test]
 fn varying_analytic_arc_meets_its_middle_profile() {
-    let (mut b, h) = build("return sweep_sections([circle_profile(4mm), circle_profile(10mm),
-        circle_profile(6mm)], arc_path(20mm,180deg));").unwrap();
-    let mut hits = b.ray_hits(h, &[[20.,-20.,20.,0.,1.,0.]]).unwrap();
-    hits[0].dedup_by(|a,b| (*a-*b).abs() < 1e-6);
+    let (mut b, h) = build(
+        "return sweep_sections([circle_profile(4mm), circle_profile(10mm),
+        circle_profile(6mm)], arc_path(20mm,180deg));",
+    )
+    .unwrap();
+    let mut hits = b.ray_hits(h, &[[20., -20., 20., 0., 1., 0.]]).unwrap();
+    hits[0].dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     assert_eq!(hits[0].len(), 2);
-    close(hits[0][1] - hits[0][0], 10., 1e-5, "middle diameter on analytic arc");
+    close(
+        hits[0][1] - hits[0][0],
+        10.,
+        1e-5,
+        "middle diameter on analytic arc",
+    );
 }
 
 #[test]
 fn varying_helix_pins_the_middle_meridian_section() {
     // At half a turn the station lies at x=-40, y=0, z=10. A horizontal
     // ray cuts its full radial width in the helix's meridian plane.
-    let (mut b, h) = build("return sweep_sections([rect_profile(2mm,2mm), rect_profile(8mm,4mm),
-        rect_profile(4mm,2mm)], helix_path(20mm,20mm,1));").unwrap();
-    let mut hits = b.ray_hits(h, &[[-60.,0.,10.,1.,0.,0.]]).unwrap();
-    hits[0].dedup_by(|a,b| (*a-*b).abs() < 1e-6);
+    let (mut b, h) = build(
+        "return sweep_sections([rect_profile(2mm,2mm), rect_profile(8mm,4mm),
+        rect_profile(4mm,2mm)], helix_path(20mm,20mm,1));",
+    )
+    .unwrap();
+    let mut hits = b.ray_hits(h, &[[-60., 0., 10., 1., 0., 0.]]).unwrap();
+    hits[0].dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     assert_eq!(hits[0].len(), 2, "{hits:?}");
     close(hits[0][0], 16., 1e-5, "middle outside flank");
     close(hits[0][1], 24., 1e-5, "middle inside flank");
-    lower_err("return sweep_sections([circle_profile(4mm), circle_profile(12mm)],
-               helix_path(20mm,10mm,1));", "E0443");
+    lower_err(
+        "return sweep_sections([circle_profile(4mm), circle_profile(12mm)],
+               helix_path(20mm,10mm,1));",
+        "E0443",
+    );
 }

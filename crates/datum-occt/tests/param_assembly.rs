@@ -31,7 +31,7 @@ fn backend() -> OcctBackend {
 }
 
 /// The replay mapping of a lowered deliverable: every made / reference component to its
-/// first copy's shape, every member occurrence to its member shape, every fastener and nut
+/// first copy's shape, every member occurrence to its member shape, every hardware item
 /// to its item of datum's assembled STEP (by name).
 fn mapping(l: &Lowered) -> DatumMapping {
     let mut m = DatumMapping::default();
@@ -43,7 +43,7 @@ fn mapping(l: &Lowered) -> DatumMapping {
     for (occ, path) in l.plan.occurrences.iter().zip(&l.deliverable.paths) {
         match occ.placed {
             Placed::Member(i) => m.occurrences.push((path.clone(), l.plan.members[i])),
-            Placed::Fastener(_) | Placed::Nut(_) => {
+            Placed::Fastener(_) | Placed::Nut(_) | Placed::Spring(_) => {
                 m.hardware.push((path.clone(), occ.path.join("/")))
             }
         }

@@ -36,10 +36,16 @@ use crate::ir::{
     MateKind, Metric, NutRef, Obligation, ObligationPredicate, PanelNut, PartId, PartKind, PathId,
     Process, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind, SubShapeRef,
 };
+use crate::material::WireMaterialId;
 use crate::param::slots::{IrMark, IrObject};
 use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym};
 use crate::process::{is_process, seed_targets, BuiltinProcess, FdmSettings, SettingError};
 use crate::span::{Span, Spanned};
+use crate::spring::{
+    Compression, CompressionError, GuideKind, PartFrame, SpringEnd, SpringGuide, SpringId,
+    SpringKind, SpringMount, SpringSite, SpringSiteId, SpringSpec, Wire,
+};
+use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
 /// The default step budget for evaluation.
@@ -784,7 +790,10 @@ enum Value {
     /// the base solid; `tag` is the construction tag (`top`, `xmin`, …, `all`) with
     /// the `face_` prefix stripped. Consumed by `shell(...)`; resolved to concrete
     /// kernel faces by the canonical §3 rule at geometry lowering, never here.
-    FaceSet { shape: ShapeId, tag: String },
+    FaceSet {
+        shape: ShapeId,
+        tag: String,
+    },
     /// A deterministic SET of edges on one solid, named by a construction TAG
     /// (Pillar 2 Phase 2) — the result of a `.edge_<tag>` field access (`shape` is the
     /// base solid; `tag` is the construction tag `top`/`vertical`/…/`all` with the
@@ -792,7 +801,10 @@ enum Value {
     /// `between:<faceA>,<faceB>` tag). Consumed by `fillet_edges` / `chamfer_edges`;
     /// resolved to concrete kernel edges by the canonical §3 rule at geometry
     /// lowering, never here.
-    EdgeSet { shape: ShapeId, tag: String },
+    EdgeSet {
+        shape: ShapeId,
+        tag: String,
+    },
     /// A reference to a *provided* interface, by index into [`Design::interfaces`].
     Interface(usize),
     /// A fit-class symbol (`H7`, `g6`).
@@ -811,6 +823,16 @@ enum Value {
     },
     /// A tabulated material (`petg`) — W2.
     Material(&'static crate::material::Material),
+    /// Wire stock has diameter-dependent strength and uses the `Material` type.
+    WireMaterial(WireMaterialId),
+    /// A relaxed specification and whether its inputs are constant.
+    Spring(SpringId, bool),
+    /// An applied spring, by stable site ID.
+    SpringSite(SpringSiteId),
+    StopSite(StopSiteId),
+    /// Located rod or bore declaration.
+    SpringGuide(SpringGuide),
+    SpringStrip(crate::spring::strip::StripStock, bool),
     /// A retained-joint spec (W5), by index into [`Design::joints`].
     Joint(usize),
     /// A dovetail spec, by index into [`Design::dovetails`].
@@ -875,6 +897,12 @@ impl Value {
             Value::Target(_) => "process",
             Value::ProcessSettings { .. } => "process settings",
             Value::Material(_) => "material",
+            Value::WireMaterial(_) => "spring wire stock",
+            Value::Spring(..) => "spring",
+            Value::SpringSite(_) => "spring site",
+            Value::StopSite(_) => "stop site",
+            Value::SpringGuide(_) => "spring guide",
+            Value::SpringStrip(..) => "spring strip stock",
             Value::Joint(_) => "joint",
             Value::Dovetail(_) => "dovetail",
             Value::StandardPart(_) => "standard part",
@@ -1278,7 +1306,9 @@ impl<'a> Evaluator<'a> {
             let resolver = self.design.manufacturing_resolver();
             self.design.emitted_manufacturing = std::mem::take(&mut self.captured_parts)
                 .into_iter()
-                .filter_map(|(id, (made, _))| (resolver.observation(id) != made).then_some((id, made)))
+                .filter_map(|(id, (made, _))| {
+                    (resolver.observation(id) != made).then_some((id, made))
+                })
                 .collect();
         }
         self.check_material_process_compatibility();
@@ -1939,9 +1969,14 @@ impl<'a> Evaluator<'a> {
     /// even when the last statement is an emit. Trace ownership through unions
     /// once, so independent deliverables need no additional resolution passes.
     fn emits_need_manufacturing_comparison(&self) -> bool {
-        if self.emits.is_empty() || !self.design.manufacturing.parts.keys().any(|id| {
-            matches!(self.design.shapes[id.0].kind, ShapeKind::Union)
-        }) {
+        if self.emits.is_empty()
+            || !self
+                .design
+                .manufacturing
+                .parts
+                .keys()
+                .any(|id| matches!(self.design.shapes[id.0].kind, ShapeKind::Union))
+        {
             return false;
         }
         let mut owner = vec![None; self.design.shapes.len()];
@@ -1949,7 +1984,9 @@ impl<'a> Evaluator<'a> {
             owner[root.0] = Some(root);
         }
         for shape in self.design.shapes.iter().rev() {
-            let Some(root) = owner[shape.id.0] else { continue };
+            let Some(root) = owner[shape.id.0] else {
+                continue;
+            };
             if matches!(shape.kind, ShapeKind::Union) {
                 for input in &shape.inputs {
                     if *owner[input.0].get_or_insert(root) != root {
@@ -1986,16 +2023,22 @@ impl<'a> Evaluator<'a> {
             return Ok(());
         }
         let mut seen_roots = std::collections::BTreeSet::new();
-        let roots: Vec<_> = self.emits[self.captured_emits..].iter()
+        let roots: Vec<_> = self.emits[self.captured_emits..]
+            .iter()
             .filter_map(|e| Some((e.shape?, e.span)))
             .filter(|(root, _)| seen_roots.insert(*root))
             .collect();
         // Each emitted compound resolves its own membership and connector graph.
         // Single-part emits only need their own manufacturing lookup.
-        let compounds = roots.iter()
+        let compounds = roots
+            .iter()
             .filter(|(root, _)| matches!(self.design.shapes[root.0].kind, ShapeKind::Union))
             .count();
-        let scan = self.design.shapes.len().saturating_add(self.design.connectors.len());
+        let scan = self
+            .design
+            .shapes
+            .len()
+            .saturating_add(self.design.connectors.len());
         self.spend_n(scan.saturating_mul(1 + compounds) as u64, span)?;
         let has_panel_nuts = self.design.connectors.iter().any(|c| c.panel_nut.is_some());
         for (root, emit_span) in roots {
@@ -2014,7 +2057,8 @@ impl<'a> Evaluator<'a> {
             let scoped = matches!(self.design.shapes[root.0].kind, ShapeKind::Union)
                 .then(|| self.design.emitted_assembly_resolver(root));
             if let Some(conflict) = scoped.as_ref().and_then(|r| r.conflicts().first()) {
-                self.diagnostics.push(assembly_manufacturing_conflict(&self.design, conflict));
+                self.diagnostics
+                    .push(assembly_manufacturing_conflict(&self.design, conflict));
                 self.aborted = true;
                 return Err(Abort);
             }
@@ -2023,7 +2067,10 @@ impl<'a> Evaluator<'a> {
                     Some(resolver) => resolver.observation(member),
                     None => self.design.emitted_leaf_manufacturing(member),
                 };
-                let (prior, first) = self.captured_parts.entry(member).or_insert((made, emit_span));
+                let (prior, first) = self
+                    .captured_parts
+                    .entry(member)
+                    .or_insert((made, emit_span));
                 if prior.manufacturing != made.manufacturing {
                     let error = Diagnostic::error(
                         "two emits make the same part with different manufacturing settings; \
@@ -2572,7 +2619,10 @@ impl<'a> Evaluator<'a> {
         let resolver = self.design.manufacturing_resolver();
         let mut out: Vec<Diagnostic> = Vec::new();
         out.extend(
-            resolver.conflicts().iter().map(|c| assembly_manufacturing_conflict(&self.design, c)),
+            resolver
+                .conflicts()
+                .iter()
+                .map(|c| assembly_manufacturing_conflict(&self.design, c)),
         );
         let m = &self.design.manufacturing;
         let mut has_parent = vec![false; self.design.shapes.len()];
@@ -2931,9 +2981,7 @@ impl<'a> Evaluator<'a> {
                 None => "this is no part field".to_string(),
             };
             self.fatal(
-                format!(
-                    "a string literal is only a part's name (`part.name = \"…\";`): {what}"
-                ),
+                format!("a string literal is only a part's name (`part.name = \"…\";`): {what}"),
                 name.span,
                 "E0200",
             );
@@ -2993,14 +3041,14 @@ impl<'a> Evaluator<'a> {
         };
         for shape in shapes {
             self.spend(name.span)?;
-            let entry = self
-                .design
-                .part_names
-                .entry(shape)
-                .or_insert_with(|| crate::ir::PartName {
-                    name: name.node.clone(),
-                    sites: Vec::new(),
-                });
+            let entry =
+                self.design
+                    .part_names
+                    .entry(shape)
+                    .or_insert_with(|| crate::ir::PartName {
+                        name: name.node.clone(),
+                        sites: Vec::new(),
+                    });
             if entry.name != name.node {
                 let first = entry.sites.first().map(|s| s.literal);
                 let msg = format!(
@@ -3370,6 +3418,9 @@ impl<'a> Evaluator<'a> {
         if let Some(m) = crate::material::material_by_ident(name) {
             return Ok(Value::Material(m));
         }
+        if let Some(material) = WireMaterialId::from_ident(name) {
+            return Ok(Value::WireMaterial(material));
+        }
         if crate::units::is_fit_class(name) {
             return Ok(Value::FitClass(FitSymbol::new(name)));
         }
@@ -3566,6 +3617,38 @@ impl<'a> Evaluator<'a> {
                     Err(Abort)
                 }
             };
+        }
+        if let Value::Spring(id, constant) = base_v {
+            if let Some(q) = self
+                .design
+                .springs
+                .get(id.0)
+                .and_then(|s| s.kind.property(field))
+            {
+                return Ok(if constant {
+                    Value::konst(q)
+                } else {
+                    Value::opaque(q)
+                });
+            }
+            self.fatal(
+                format!("the spring kind has no field `{field}`"),
+                span,
+                "E0831",
+            );
+            return Err(Abort);
+        }
+        if let Value::WireMaterial(id) = base_v {
+            let material = id.material();
+            if let Some(q) = material.property(field) {
+                return Ok(Value::konst(q));
+            }
+            self.fatal(
+                format!("wire material `{}` tabulates no `{field}`", material.ident),
+                span,
+                "E0706",
+            );
+            return Err(Abort);
         }
         // W2: a material property (`petg.youngs_modulus`).
         if let Value::Material(m) = &base_v {
@@ -4038,6 +4121,14 @@ impl<'a> Evaluator<'a> {
         let untracked = Sym::Untracked;
         let (out, derived) = match name.as_str() {
             _ if user_shadows => (None, untracked),
+            "spring_force" | "spring_torque" | "stop_reaction" | "drive_force" | "drive_torque" => {
+                self.fatal(
+                    format!("`{name}` may only appear inside `obligation(...)`"),
+                    span,
+                    "E0313",
+                );
+                return Err(Abort);
+            }
             "require" => (Some(self.eval_require(args, span, scope)), untracked),
             "ensure" => (Some(self.eval_ensure(args, span, scope)), untracked),
             "obligation" => (Some(self.eval_obligation(args, span, scope)), untracked),
@@ -4507,6 +4598,26 @@ impl<'a> Evaluator<'a> {
         span: Span,
     ) -> EvalOut<Option<Value>> {
         match name {
+            "compression_spring"
+            | "extension_spring"
+            | "torsion_spring"
+            | "torsion_on"
+            | "spring_strip"
+            | "disc_spring"
+            | "wave_spring"
+            | "living_hinge"
+            | "flexure_joint"
+            | "printed_leaf"
+            | "printed_coil"
+            | "leaf_between"
+            | "spring_fem"
+            | "o_ring"
+            | "o_ring_gland"
+            | "spring"
+            | "spring_rod"
+            | "spring_bore"
+            | "wire_tensile_strength" => self.eval_spring_builtin(name, argv, span).map(Some),
+            "spring_stop" | "load" => self.eval_statics_builtin(name, argv, span).map(Some),
             "datum_z" => {
                 let id = geom_stub::datum_z(&mut self.design, span);
                 Ok(Some(Value::Shape(id)))
@@ -4760,10 +4871,16 @@ impl<'a> Evaluator<'a> {
                     self.arg_number(name, argv, 4, span)?,
                 ];
                 if !crate::geom::valid_trim(bounds.map(|q| q.value)) {
-                    self.fatal("trim_surface requires 0 <= min < max <= 1 on each axis", span, "E0515");
+                    self.fatal(
+                        "trim_surface requires 0 <= min < max <= 1 on each axis",
+                        span,
+                        "E0515",
+                    );
                     return Err(Abort);
                 }
-                let id = self.design.add_shape(ShapeKind::TrimSurface { bounds }, span, vec![surface]);
+                let id =
+                    self.design
+                        .add_shape(ShapeKind::TrimSurface { bounds }, span, vec![surface]);
                 self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
@@ -4787,7 +4904,13 @@ impl<'a> Evaluator<'a> {
             }
             "surface_patch" => {
                 let Some((Value::List(rows), at)) = argv.first() else {
-                    return self.bad_arg(name, 0, "a rectangular control net", "another value", span);
+                    return self.bad_arg(
+                        name,
+                        0,
+                        "a rectangular control net",
+                        "another value",
+                        span,
+                    );
                 };
                 let cols = match rows.first() {
                     Some(Value::List(row)) => row.len(),
@@ -4825,10 +4948,9 @@ impl<'a> Evaluator<'a> {
                             );
                         };
                         let point = [x, y, z];
-                        if !point
-                            .iter()
-                            .all(|q| q.dim == crate::units::Dimension::Length && q.value.is_finite())
-                        {
+                        if !point.iter().all(|q| {
+                            q.dim == crate::units::Dimension::Length && q.value.is_finite()
+                        }) {
                             self.fatal(
                                 "surface_patch needs finite length coordinates",
                                 *at,
@@ -4854,7 +4976,9 @@ impl<'a> Evaluator<'a> {
                     self.aborted = true;
                     return Err(Abort);
                 }
-                let id = self.design.add_profile(crate::ir::Profile::Ellipse { w, h });
+                let id = self
+                    .design
+                    .add_profile(crate::ir::Profile::Ellipse { w, h });
                 self.bind_args(IrObject::Profile(id), argv, &[0, 1], span);
                 Ok(Some(Value::Profile(id)))
             }
@@ -4893,7 +5017,8 @@ impl<'a> Evaluator<'a> {
                     return Err(Abort);
                 }
                 let id = if name == "spline_profile" {
-                    self.design.add_profile(crate::ir::Profile::Spline { points })
+                    self.design
+                        .add_profile(crate::ir::Profile::Spline { points })
                 } else {
                     geom_stub::polygon_profile(&mut self.design, points)
                 };
@@ -5065,12 +5190,27 @@ impl<'a> Evaluator<'a> {
                 };
                 let count = items.len();
                 if !(2..=crate::geom::MAX_PROFILE_SECTIONS).contains(&count) {
-                    self.fatal(format!("a varying sweep needs 2 to {} sections", crate::geom::MAX_PROFILE_SECTIONS), span, "E0442");
+                    self.fatal(
+                        format!(
+                            "a varying sweep needs 2 to {} sections",
+                            crate::geom::MAX_PROFILE_SECTIONS
+                        ),
+                        span,
+                        "E0442",
+                    );
                     return Err(Abort);
                 }
-                if let Some(crate::ir::Path::Points { points, .. }) = self.design.paths.get(path.0) {
+                if let Some(crate::ir::Path::Points { points, .. }) = self.design.paths.get(path.0)
+                {
                     if points.len() != count {
-                        self.fatal(format!("a varying sweep needs one profile for each of its {} path points", points.len()), span, "E0442");
+                        self.fatal(
+                            format!(
+                                "a varying sweep needs one profile for each of its {} path points",
+                                points.len()
+                            ),
+                            span,
+                            "E0442",
+                        );
                         return Err(Abort);
                     }
                 }
@@ -5934,7 +6074,11 @@ impl<'a> Evaluator<'a> {
             Override(Quantity),
             /// A flattened struct parameter with overridden fields (`c.tb`): its
             /// constructor call, the caller's own constructor arguments if it passed one.
-            Flat(crate::configure::StructParam, BTreeMap<String, Quantity>, Option<&'e [Arg]>),
+            Flat(
+                crate::configure::StructParam,
+                BTreeMap<String, Quantity>,
+                Option<&'e [Arg]>,
+            ),
         }
         let mut sources: Vec<(String, Source)> = Vec::with_capacity(params.len());
         for (i, p) in params.iter().enumerate() {
@@ -5956,9 +6100,7 @@ impl<'a> Evaluator<'a> {
                     };
                     let passed = match slot[i] {
                         None => None,
-                        Some(Expr::Call { callee, args, .. })
-                            if matches!(callee.as_ref(), Expr::Ident { name, .. } if *name == sp.ctor) =>
-                        {
+                        Some(Expr::Call { callee, args, .. }) if matches!(callee.as_ref(), Expr::Ident { name, .. } if *name == sp.ctor) => {
                             Some(args.as_slice())
                         }
                         Some(other) => {
@@ -5981,7 +6123,9 @@ impl<'a> Evaluator<'a> {
                         let field = &k[prefix.len()..];
                         let reference = ctor
                             .and_then(|c| c.params.iter().find(|q| q.name.node == field))
-                            .and_then(|q| self.param_reference_quantity(None, q.default.as_ref(), &q.ty));
+                            .and_then(|q| {
+                                self.param_reference_quantity(None, q.default.as_ref(), &q.ty)
+                            });
                         let Some(reference) = reference.or_else(|| {
                             ctor.and_then(|c| c.params.iter().find(|q| q.name.node == field))
                                 .and_then(|q| dimension_of_type(&q.ty))
@@ -6300,9 +6444,7 @@ impl<'a> Evaluator<'a> {
                 };
                 let passed = match bound {
                     None => None,
-                    Some(Expr::Call { callee, args, .. })
-                        if matches!(callee.as_ref(), Expr::Ident { name: n, .. } if *n == sp.ctor) =>
-                    {
+                    Some(Expr::Call { callee, args, .. }) if matches!(callee.as_ref(), Expr::Ident { name: n, .. } if *n == sp.ctor) => {
                         Some(args.as_slice())
                     }
                     Some(other) => {
@@ -6695,6 +6837,653 @@ impl<'a> Evaluator<'a> {
         });
     }
 
+    fn eval_spring_builtin(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        match (name, argv) {
+            (
+                "compression_spring",
+                [(Value::Number(d, ds), d_span), (Value::Number(mean, ms), _), (Value::Number(free, fs), _), (Value::Number(active, ns), _), (Value::WireMaterial(material), _)],
+            ) => {
+                self.spend_n(material.material().stock_lookup_fuel(), *d_span)?;
+                let wire = Wire {
+                    d: d.value,
+                    mean_d: mean.value,
+                    material: *material,
+                };
+                let coil = match Compression::new(wire, free.value, active.value) {
+                    Ok(coil) => coil,
+                    Err(error) => {
+                        let (code, at) = match error {
+                            CompressionError::Stock => ("E0830", *d_span),
+                            CompressionError::SolidStress { .. } => ("E0835", span),
+                            _ => ("E0830", span),
+                        };
+                        self.fatal(format!("invalid compression spring: {error}"), at, code);
+                        return Err(Abort);
+                    }
+                };
+                self.spend(span)?;
+                let id = SpringId(self.design.springs.len());
+                self.design.springs.push(SpringSpec {
+                    kind: SpringKind::Compression(coil),
+                    span,
+                });
+                let constant = [ds, ms, fs, ns]
+                    .into_iter()
+                    .all(|s| matches!(s, Sym::Const));
+                Ok(Value::Spring(id, constant))
+            }
+            (
+                "wire_tensile_strength",
+                [(Value::WireMaterial(material), _), (Value::Number(d, sym), at)],
+            ) => {
+                let material = material.material();
+                self.spend_n(material.stock_lookup_fuel(), *at)?;
+                let Some(stock) = material.stock(d.value) else {
+                    self.fatal(
+                        format!(
+                            "wire diameter {} mm is outside the tabulated range for `{}`",
+                            d.value, material.ident
+                        ),
+                        *at,
+                        "E0830",
+                    );
+                    return Err(Abort);
+                };
+                let stress = Quantity::new(stock.tensile_min, crate::units::Dimension::Stress);
+                Ok(if matches!(sym, Sym::Const) {
+                    Value::konst(stress)
+                } else {
+                    Value::opaque(stress)
+                })
+            }
+            ("spring_rod" | "spring_bore", [face, (Value::Number(play, _), at)]) => {
+                let frame = self.spring_frame(face)?;
+                if !play.value.is_finite() || play.value <= 0.0 {
+                    self.fatal(
+                        "spring guide maximum radial play must be finite and positive",
+                        *at,
+                        "E0830",
+                    );
+                    return Err(Abort);
+                }
+                let kind = if name == "spring_rod" {
+                    GuideKind::Rod
+                } else {
+                    GuideKind::Bore
+                };
+                Ok(Value::SpringGuide(SpringGuide {
+                    kind,
+                    frame,
+                    max_play: play.value,
+                }))
+            }
+            (
+                "printed_leaf" | "printed_coil" | "leaf_between" | "spring_fem" | "living_hinge"
+                | "flexure_joint",
+                _,
+            ) => self.eval_printed_spring(name, argv, span),
+            ("spring", [a, b, (Value::Spring(spring, _), _), rest @ ..]) => {
+                let a = self.spring_frame(a)?;
+                let b = self.spring_frame(b)?;
+                let guide = match rest {
+                    [] => None,
+                    [(Value::SpringGuide(guide), _)] => Some(*guide),
+                    _ => {
+                        self.fatal(
+                            "`spring` accepts one optional rod or bore guide",
+                            span,
+                            "E0831",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                let kind = self.design.springs.get(spring.0).map(|spec| spec.kind);
+                if !(matches!(
+                    kind,
+                    Some(SpringKind::Compression(_) | SpringKind::PrintedCoil(_))
+                ) || guide.is_none()
+                    && matches!(kind, Some(SpringKind::Extension(_) | SpringKind::Strip(_))))
+                {
+                    self.fatal("spring requires an axial kind; the optional guide is supported for round-wire and printed compression coils", span, "E0831");
+                    return Err(Abort);
+                }
+                self.register_spring_site(*spring, a, b, SpringMount::Axial { guide }, span)
+            }
+            (
+                "torsion_on",
+                [axle, hub, leg_a, leg_b, (Value::Spring(spring, _), at), (Value::Number(wind, _), _), rest @ ..],
+            ) => {
+                if !matches!(
+                    self.design.springs.get(spring.0).map(|spec| spec.kind),
+                    Some(SpringKind::Torsion(_))
+                ) {
+                    self.fatal("torsion_on requires a torsion spring", *at, "E0831");
+                    return Err(Abort);
+                }
+                let guide = match rest {
+                    [] => None,
+                    [(Value::SpringGuide(guide), _)] => Some(*guide),
+                    _ => {
+                        self.fatal("torsion_on accepts one optional guide", span, "E0831");
+                        return Err(Abort);
+                    }
+                };
+                let a = self.spring_frame(axle)?;
+                let b = self.spring_frame(hub)?;
+                let legs = [self.spring_frame(leg_a)?, self.spring_frame(leg_b)?];
+                self.register_spring_site(
+                    *spring,
+                    a,
+                    b,
+                    SpringMount::Pivot {
+                        legs,
+                        wind_at_zero: wind.value,
+                        guide,
+                    },
+                    span,
+                )
+            }
+            (
+                "o_ring_gland",
+                [floor, lid, (Value::Spring(spring, _), at), (Value::Number(d, _), _), (Value::Number(w, _), _), (Value::Number(swell, _), _)],
+            ) => {
+                if !matches!(
+                    self.design.springs.get(spring.0).map(|spec| spec.kind),
+                    Some(SpringKind::Ring(_))
+                ) {
+                    self.fatal("o_ring_gland requires an O-ring", *at, "E0831");
+                    return Err(Abort);
+                }
+                let gland = crate::spring::seal::Gland::new(d.value, w.value, swell.value)
+                    .map_err(|error| {
+                        self.fatal(error.to_string(), span, error.code());
+                        Abort
+                    })?;
+                let a = self.spring_frame(floor)?;
+                let b = self.spring_frame(lid)?;
+                self.register_spring_site(*spring, a, b, SpringMount::Gland(gland), span)
+            }
+            (
+                "extension_spring" | "torsion_spring" | "disc_spring" | "wave_spring" | "o_ring"
+                | "spring_strip",
+                _,
+            ) => self.eval_general_spring_builder(name, argv, span),
+            ("compression_spring" | "wire_tensile_strength", _) => {
+                let wire_at = if name == "compression_spring" { 4 } else { 0 };
+                let at = argv.get(wire_at).map_or(span, |(_, at)| *at);
+                self.fatal(format!("`{name}` requires `spring_wire_dh` or `spring_wire_14310` and valid dimensions"), at, "E0830");
+                Err(Abort)
+            }
+            _ => {
+                self.fatal(format!("invalid arguments to `{name}`"), span, "E0831");
+                Err(Abort)
+            }
+        }
+    }
+
+    fn eval_printed_spring(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        use crate::spring::printed::{self, Coil, Leaf};
+        match (name, argv) {
+            (
+                "printed_leaf",
+                [(Value::Number(l, _), _), (Value::Number(b, _), _), (Value::Number(t, _), _), (Value::Number(root, _), _), (Value::Number(r, _), _)],
+            ) => {
+                let Some(leaf) = Leaf::new([l.value, b.value, t.value, root.value, r.value]) else {
+                    self.fatal(
+                        "printed leaf needs len/t ≥ 10, width ≥ t and t ≤ nose radius < len",
+                        span,
+                        "E0848",
+                    );
+                    return Err(Abort);
+                };
+                self.spend_n(9, span)?;
+                let mark = self.ir_mark();
+                let shape = leaf.relaxed(&mut self.design, span);
+                let derived = if argv
+                    .iter()
+                    .all(|(v, _)| matches!(v, Value::Number(_, Sym::Const)))
+                {
+                    Sym::Const
+                } else {
+                    Sym::Untracked
+                };
+                self.bind_since(mark, derived, span);
+                self.design.printed_leaves.insert(shape, leaf);
+                Ok(Value::Shape(shape))
+            }
+            (
+                "printed_coil",
+                [(Value::Number(d, _), _), (Value::Number(b, _), _), (Value::Number(t, _), _), (Value::Number(l, _), _), (Value::Number(n, _), _), (Value::Material(material), _), (Value::Tuple(up), _)],
+            ) => {
+                let [Value::Number(x, _), Value::Number(y, _), Value::Number(z, _)] = up.as_slice()
+                else {
+                    self.fatal(
+                        "printed coil needs a nonzero print direction",
+                        span,
+                        "E0848",
+                    );
+                    return Err(Abort);
+                };
+                let Some(coil) = Coil::new(
+                    [d.value, b.value, t.value, l.value, n.value],
+                    material,
+                    [x.value, y.value, z.value],
+                ) else {
+                    self.fatal("printed coil dimensions, filament or print direction are outside the supported model", span, "E0848");
+                    return Err(Abort);
+                };
+                self.spend(span)?;
+                let id = SpringId(self.design.springs.len());
+                self.design.springs.push(SpringSpec {
+                    kind: SpringKind::PrintedCoil(coil),
+                    span,
+                });
+                let constant = argv.iter().all(|(v, _)| match v {
+                    Value::Material(_) | Value::Number(_, Sym::Const) => true,
+                    Value::Tuple(items) => items
+                        .iter()
+                        .all(|v| matches!(v, Value::Number(_, Sym::Const))),
+                    _ => false,
+                });
+                Ok(Value::Spring(id, constant))
+            }
+            ("leaf_between", [(placed, at), b]) => {
+                self.spend_n(self.design.shapes.len() as u64, span)?;
+                let Some(placed) = placed.as_shape() else {
+                    self.fatal(
+                        "leaf_between needs a placed printed_leaf feature",
+                        *at,
+                        "E0831",
+                    );
+                    return Err(Abort);
+                };
+                let Some((_, leaf, tf)) = printed::trace(&self.design, placed) else {
+                    self.fatal(
+                        "leaf_between needs a printed_leaf placed with move or rotate",
+                        *at,
+                        "E0831",
+                    );
+                    return Err(Abort);
+                };
+                self.spend_n(self.design.spring_sites.len() as u64, span)?;
+                if self.design.spring_sites.iter().any(|site| {
+                    let SpringEnd::Located(a) = site.a;
+                    site.mount == SpringMount::Leaf
+                        && self
+                            .design
+                            .interfaces
+                            .get(a.interface)
+                            .is_some_and(|i| i.face.shape == placed)
+                }) {
+                    self.fatal(
+                        "this placed leaf already has a pad application",
+                        *at,
+                        "E0831",
+                    );
+                    return Err(Abort);
+                }
+                let b = self.spring_frame(b)?;
+                self.spend_n(2, span)?;
+                let mark = self.ir_mark();
+                let interface = self.design.interfaces.len();
+                self.design.interfaces.push(crate::ir::Interface {
+                    face: crate::ir::FaceRef {
+                        shape: placed,
+                        name: "root".into(),
+                    },
+                    signature: crate::ir::Signature::Generic {
+                        struct_name: "printed_leaf".into(),
+                        fields: BTreeMap::new(),
+                    },
+                    span: *at,
+                    frame: Some(crate::ir::MateFrame {
+                        rot: tf.rot,
+                        origin: tf.trans,
+                    }),
+                    locator: None,
+                });
+                self.bind_since(mark, Sym::Untracked, span);
+                let id = SpringId(self.design.springs.len());
+                self.design.springs.push(SpringSpec {
+                    kind: SpringKind::Leaf(leaf),
+                    span,
+                });
+                self.register_spring_site(
+                    id,
+                    PartFrame {
+                        interface,
+                        span: *at,
+                    },
+                    b,
+                    SpringMount::Leaf,
+                    span,
+                )
+            }
+            (
+                "living_hinge",
+                [(Value::Number(l, ls), _), (Value::Number(w, ws), _), (Value::Number(t, ts), _), (Value::Material(material), _)],
+            ) => {
+                let Some(hinge) =
+                    crate::spring::flexure::Hinge::new([l.value, w.value, t.value], material)
+                else {
+                    self.fatal("living hinge requires FDM filament, printable width and thickness, and length at least ten times thickness", span, "E0848");
+                    return Err(Abort);
+                };
+                self.spend(span)?;
+                let id = SpringId(self.design.springs.len());
+                self.design.springs.push(SpringSpec {
+                    kind: SpringKind::Flexure(hinge),
+                    span,
+                });
+                Ok(Value::Spring(
+                    id,
+                    [ls, ws, ts].into_iter().all(|s| matches!(s, Sym::Const)),
+                ))
+            }
+            (
+                "flexure_joint",
+                [a, b, (Value::Spring(spring, _), at), (Value::Number(lo, _), _), (Value::Number(hi, _), _), pose @ ..],
+            ) => {
+                let a = self.spring_frame(a)?;
+                let b = self.spring_frame(b)?;
+                if !matches!(
+                    self.design.springs.get(spring.0).map(|s| s.kind),
+                    Some(SpringKind::Flexure(_))
+                ) {
+                    self.fatal("flexure_joint requires a living_hinge spring", *at, "E0831");
+                    return Err(Abort);
+                }
+                self.check_located_pair(
+                    "flexure_joint",
+                    a.interface,
+                    b.interface,
+                    span,
+                    true,
+                    false,
+                )?;
+                let at = match pose {
+                    [] => None,
+                    [(Value::Number(q, _), _)] => Some(q.value),
+                    [(other, at), ..] => {
+                        let at = *at;
+                        let message = if pose.len() > 1 {
+                            "flexure_joint takes at most one pose angle after its range".to_string()
+                        } else {
+                            format!(
+                                "flexure_joint's pose must be an angle, found {}",
+                                other.kind_name()
+                            )
+                        };
+                        self.fatal(message, at, "E0773");
+                        return Err(Abort);
+                    }
+                };
+                let (lo, hi) = (lo.value, hi.value);
+                let angle = at.unwrap_or(0.0);
+                if !(lo.is_finite() && hi.is_finite() && lo < hi && (lo..=hi).contains(&angle)) {
+                    self.fatal("flexure_joint requires a finite increasing angle range containing its pose (zero by default)", span, "E0773");
+                    return Err(Abort);
+                }
+                if lo.abs().max(hi.abs()) > crate::spring::flexure::ANGLE_LIMIT + 1e-9 {
+                    self.fatal("living hinge travel must stay within ±30°", span, "E0848");
+                    return Err(Abort);
+                }
+                self.spend_n(2, span)?;
+                let joint = self.design.mech_joints.len();
+                let site = SpringSiteId(self.design.spring_sites.len());
+                let value =
+                    self.register_spring_site(*spring, a, b, SpringMount::Flexure { joint }, span)?;
+                self.design.mech_joints.push(crate::ir::MechJoint {
+                    kind: crate::ir::MechKind::Flexure { site },
+                    range: Some((lo, hi)),
+                    at,
+                    fit: None,
+                    span,
+                });
+                self.design.add_connector(Connector::new(
+                    ConnectorKind::Flexure { joint },
+                    a.interface,
+                    b.interface,
+                    span,
+                ));
+                Ok(value)
+            }
+            ("spring_fem", [(Value::SpringSite(id), at)]) => {
+                let kind = self
+                    .design
+                    .spring_sites
+                    .get(id.0)
+                    .and_then(|s| self.design.springs.get(s.spring.0))
+                    .map(|s| s.kind);
+                if !matches!(
+                    kind,
+                    Some(SpringKind::Leaf(_) | SpringKind::PrintedCoil(_) | SpringKind::Flexure(_))
+                ) {
+                    self.fatal(
+                        "spring_fem requires a printed spring application",
+                        *at,
+                        "E0848",
+                    );
+                    return Err(Abort);
+                }
+                self.spend_n(self.design.fem_springs.len().saturating_add(1) as u64, span)?;
+                if !self.design.fem_springs.contains(id) {
+                    self.design.fem_springs.push(*id);
+                }
+                Ok(Value::Unit)
+            }
+            _ => {
+                self.fatal(format!("invalid arguments to `{name}`"), span, "E0848");
+                Err(Abort)
+            }
+        }
+    }
+
+    fn register_spring_site(
+        &mut self,
+        spring: SpringId,
+        a: PartFrame,
+        b: PartFrame,
+        mount: SpringMount,
+        span: Span,
+    ) -> EvalOut<Value> {
+        self.spend(span)?;
+        let id = SpringSiteId(self.design.spring_sites.len());
+        self.design.spring_sites.push(SpringSite {
+            spring,
+            a: SpringEnd::Located(a),
+            b,
+            mount,
+            span,
+        });
+        Ok(Value::SpringSite(id))
+    }
+
+    fn eval_general_spring_builder(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        use crate::spring::seal::Ring;
+        use crate::spring::strip::{DiscSpring, StripSpring, StripStock, WaveSpring};
+        use crate::spring::wire_ends::{Extension, Torsion};
+        let kind = match (name, argv) {
+            ("extension_spring" | "torsion_spring", [(Value::Number(d, _), at), (Value::Number(mean, _), _), (Value::Number(turns, _), _), (Value::Number(a, _), _), (Value::Number(b, _), _), (Value::WireMaterial(material), _)]) => {
+                self.spend_n(material.material().stock_lookup_fuel(), *at)?;
+                let wire = Wire { d: d.value, mean_d: mean.value, material: *material };
+                let spec = if name == "extension_spring" {
+                    Extension::new(wire, turns.value, a.value, b.value).map(SpringKind::Extension)
+                } else {
+                    Torsion::new(wire, turns.value, [a.value, b.value]).map(SpringKind::Torsion)
+                };
+                spec.map_err(|e| (e.code(), e.to_string()))
+            }
+            ("spring_strip", [(Value::Number(e, es), _), (Value::Number(nu, ns), _), (Value::Number(proof, ps), _)]) => {
+                let stock = StripStock::new(e.value, nu.value, proof.value).map_err(|error| {
+                    self.fatal(error.to_string(), span, error.code());
+                    Abort
+                })?;
+                return Ok(Value::SpringStrip(stock, [es, ns, ps].into_iter().all(|s| matches!(s, Sym::Const))));
+            }
+            ("disc_spring", [(Value::Number(od, _), _), (Value::Number(id, _), _), (Value::Number(t, _), _), (Value::Number(h, _), _), (Value::SpringStrip(stock, _), _)]) => {
+                DiscSpring::new(od.value, id.value, t.value, h.value, *stock)
+                    .map(|s| SpringKind::Strip(StripSpring::Disc(s))).map_err(|e| (e.code(), e.to_string()))
+            }
+            ("wave_spring", [(Value::Number(d, _), _), (Value::Number(w, _), _), (Value::Number(t, _), _), (Value::Number(free, _), _), (Value::Number(n, _), _), (Value::Number(gap, _), _), (Value::SpringStrip(stock, _), _)]) => {
+                WaveSpring::new(d.value, w.value, t.value, free.value, n.value, gap.value, *stock)
+                    .map(|s| SpringKind::Strip(StripSpring::Wave(s))).map_err(|e| (e.code(), e.to_string()))
+            }
+            ("o_ring", [(Value::Number(id, _), _), (Value::Number(cord, _), _)]) => {
+                Ring::new(id.value, cord.value).map(SpringKind::Ring).map_err(|e| (e.code(), e.to_string()))
+            }
+            _ => Err(("E0830", format!("invalid stock or dimensions for `{name}`"))),
+        }.map_err(|(code, message)| {
+            self.fatal(message, span, code);
+            Abort
+        })?;
+        self.spend(span)?;
+        let id = SpringId(self.design.springs.len());
+        self.design.springs.push(SpringSpec { kind, span });
+        let constant = argv.iter().all(|(value, _)| {
+            matches!(
+                value,
+                Value::Number(_, Sym::Const) | Value::WireMaterial(_) | Value::SpringStrip(_, true)
+            )
+        });
+        Ok(Value::Spring(id, constant))
+    }
+
+    fn spring_frame(&mut self, (value, span): &(Value, Span)) -> EvalOut<PartFrame> {
+        if let Value::Interface(interface) = value {
+            if self
+                .design
+                .interfaces
+                .get(*interface)
+                .is_some_and(|i| i.frame.is_some())
+            {
+                return Ok(PartFrame {
+                    interface: *interface,
+                    span: *span,
+                });
+            }
+        }
+        self.fatal(
+            "a spring seat or guide requires a located `provide(face, signature, locator)`",
+            *span,
+            "E0831",
+        );
+        Err(Abort)
+    }
+
+    fn eval_statics_builtin(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        use crate::units::Dimension;
+        match (name, argv) {
+            ("spring_stop", [support, hit]) => {
+                let support = self.statics_frame(support)?;
+                let hit = self.statics_frame(hit)?;
+                self.spend(span)?;
+                let id = StopSiteId(self.design.spring_stops.len());
+                self.design
+                    .spring_stops
+                    .push(SpringStop { support, hit, span });
+                Ok(Value::StopSite(id))
+            }
+            ("load", [site, force, rest @ ..]) => {
+                let site = self.statics_frame(site)?;
+                let force = self.load_vector(force, Dimension::Force)?;
+                let couple = match rest {
+                    [] => [0.0; 3],
+                    [couple] => self.load_vector(couple, Dimension::Torque)?,
+                    _ => {
+                        self.fatal("`load` accepts one optional couple", span, "E0841");
+                        return Err(Abort);
+                    }
+                };
+                self.spend(span)?;
+                self.design.applied_loads.push(AppliedLoad {
+                    site,
+                    force,
+                    couple,
+                    span,
+                });
+                Ok(Value::Unit)
+            }
+            _ => {
+                self.fatal(format!("invalid arguments to `{name}`"), span, "E0841");
+                Err(Abort)
+            }
+        }
+    }
+
+    fn load_vector(
+        &mut self,
+        (value, span): &(Value, Span),
+        dimension: crate::units::Dimension,
+    ) -> EvalOut<[f64; 3]> {
+        if let Some((x, y, z)) = triple(value) {
+            if [x, y, z]
+                .iter()
+                .all(|q| q.dim == dimension && q.value.is_finite())
+            {
+                return Ok([x.value, y.value, z.value].map(|v| if v == 0.0 { 0.0 } else { v }));
+            }
+        }
+        self.fatal(
+            format!(
+                "`load` needs three finite {} components",
+                dimension.type_name()
+            ),
+            *span,
+            "E0841",
+        );
+        Err(Abort)
+    }
+
+    fn statics_frame(&mut self, (value, span): &(Value, Span)) -> EvalOut<PartFrame> {
+        if let Value::Interface(interface) = value {
+            if self
+                .design
+                .interfaces
+                .get(*interface)
+                .is_some_and(|i| i.frame.is_some())
+            {
+                return Ok(PartFrame {
+                    interface: *interface,
+                    span: *span,
+                });
+            }
+        }
+        self.fatal(
+            "a load, stop or drive metric requires a located `provide` interface",
+            *span,
+            "E0841",
+        );
+        Err(Abort)
+    }
+
+    fn is_statics_metric(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "spring_force" | "spring_torque" | "stop_reaction" | "drive_force" | "drive_torque"
+        ) && (self.in_imported_module || !self.fns.contains_key(name))
+    }
+
     fn eval_obligation(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("obligation", args)?;
         if exprs.len() != 2 {
@@ -6706,7 +7495,35 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         let description = describe_expr(exprs[0]);
-        let predicate = self.normalize_obligation_predicate(exprs[0], scope)?;
+        let statics_metric = mentions_call(exprs[0], |name| self.is_statics_metric(name), true);
+        let predicate = if statics_metric {
+            let normalized = self.normalize_statics_metric(exprs[0], scope)?;
+            if normalized.is_none() {
+                let message = if mentions_call(
+                    exprs[0],
+                    |name| {
+                        !matches!(name, "spring_force" | "spring_torque")
+                            && self.is_statics_metric(name)
+                    },
+                    true,
+                ) {
+                    "a statics obligation must compare one stop or drive metric with a constant threshold of its dimension"
+                } else if mentions_call(
+                    exprs[0],
+                    |name| name == "spring_torque" && self.is_statics_metric(name),
+                    true,
+                ) {
+                    "a spring torque obligation must compare one `spring_torque(site)` with a constant Torque threshold"
+                } else {
+                    "a spring force obligation must compare one `spring_force(site)` with a constant Force threshold"
+                };
+                self.fatal(message, exprs[0].span(), "E0313");
+                return Err(Abort);
+            }
+            normalized
+        } else {
+            self.normalize_obligation_predicate(exprs[0], scope)?
+        };
         self.check_fem_obligation(exprs[0], predicate.as_ref())?;
         let target_v = self.eval_expr(exprs[1], scope)?;
         let target = match target_v {
@@ -6730,6 +7547,164 @@ impl<'a> Evaluator<'a> {
             span,
         });
         Ok(Value::Unit)
+    }
+
+    /// Compare exactly one spring, stop, or drive metric with a scalar threshold.
+    fn normalize_statics_metric(
+        &mut self,
+        pred: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<Option<ObligationPredicate>> {
+        let Expr::Binary { op, lhs, rhs, span } = pred else {
+            return Ok(None);
+        };
+        let compare = match op {
+            BinOp::Ge => (CompareOp::Ge, CompareOp::Le),
+            BinOp::Gt => (CompareOp::Gt, CompareOp::Lt),
+            BinOp::Le => (CompareOp::Le, CompareOp::Ge),
+            BinOp::Lt => (CompareOp::Lt, CompareOp::Gt),
+            BinOp::Eq => (CompareOp::Eq, CompareOp::Eq),
+            _ => return Ok(None),
+        };
+        for (metric, threshold, op) in [(lhs, rhs, compare.0), (rhs, lhs, compare.1)] {
+            let Expr::Call { callee, args, .. } = metric.as_ref() else {
+                continue;
+            };
+            let Expr::Ident { name, .. } = callee.as_ref() else {
+                continue;
+            };
+            if !self.is_statics_metric(name) {
+                continue;
+            }
+            if args.iter().any(Arg::is_named)
+                || mentions_call(threshold, |n| self.is_statics_metric(n), true)
+            {
+                return Ok(None);
+            }
+            use crate::units::Dimension;
+            let dimension = if matches!(name.as_str(), "drive_torque" | "spring_torque") {
+                Dimension::Torque
+            } else {
+                Dimension::Force
+            };
+            let Some(threshold) = self
+                .obligation_constant(threshold, scope)?
+                .filter(|q| q.dim == dimension)
+            else {
+                return Ok(None);
+            };
+            let (metric, frames) = match (name.as_str(), args.as_slice()) {
+                ("spring_force" | "spring_torque", [arg]) => {
+                    let Value::SpringSite(id) = self.eval_expr(&arg.value, scope)? else {
+                        self.fatal(
+                            format!("`{name}` requires a SpringSite"),
+                            arg.value.span(),
+                            "E0831",
+                        );
+                        return Err(Abort);
+                    };
+                    let kind = self
+                        .design
+                        .spring_sites
+                        .get(id.0)
+                        .and_then(|site| self.design.springs.get(site.spring.0))
+                        .map(|spec| spec.kind);
+                    let torque = name == "spring_torque";
+                    let matches_kind = if torque {
+                        matches!(kind, Some(SpringKind::Torsion(_) | SpringKind::Flexure(_)))
+                    } else {
+                        matches!(
+                            kind,
+                            Some(
+                                SpringKind::Compression(_)
+                                    | SpringKind::Extension(_)
+                                    | SpringKind::Strip(_)
+                                    | SpringKind::Leaf(_)
+                                    | SpringKind::PrintedCoil(_)
+                            )
+                        )
+                    };
+                    if !matches_kind {
+                        self.fatal(
+                            format!("`{name}` does not match the site's spring kind"),
+                            arg.value.span(),
+                            "E0846",
+                        );
+                        return Err(Abort);
+                    }
+                    (
+                        if torque {
+                            Metric::SpringTorque(id)
+                        } else {
+                            Metric::SpringForce(id)
+                        },
+                        self.design.spring_sites.get(id.0).map(|site| {
+                            let SpringEnd::Located(a) = site.a;
+                            (a, site.b)
+                        }),
+                    )
+                }
+                ("stop_reaction", [arg]) => {
+                    let Value::StopSite(id) = self.eval_expr(&arg.value, scope)? else {
+                        self.fatal(
+                            "`stop_reaction` requires a StopSite",
+                            arg.value.span(),
+                            "E0841",
+                        );
+                        return Err(Abort);
+                    };
+                    (
+                        Metric::StopReaction(id),
+                        self.design
+                            .spring_stops
+                            .get(id.0)
+                            .map(|s| (s.support, s.hit)),
+                    )
+                }
+                ("drive_force" | "drive_torque", [a, b]) => {
+                    let a = self
+                        .eval_expr(&a.value, scope)
+                        .and_then(|v| self.statics_frame(&(v, a.value.span())))?;
+                    let b = self
+                        .eval_expr(&b.value, scope)
+                        .and_then(|v| self.statics_frame(&(v, b.value.span())))?;
+                    let metric = if name == "drive_force" {
+                        Metric::DriveForce(a.interface, b.interface)
+                    } else {
+                        Metric::DriveTorque(a.interface, b.interface)
+                    };
+                    (metric, Some((a, b)))
+                }
+                _ => return Ok(None),
+            };
+            let seats = frames.and_then(|(a, b)| {
+                let a = self.design.interfaces.get(a.interface)?.face.shape;
+                let b = self.design.interfaces.get(b.interface)?.face.shape;
+                Some((a, b))
+            });
+            let Some((a, b)) = seats else {
+                if name == "spring_force" {
+                    self.fatal(
+                        "cannot resolve the spring force metric's site and seats",
+                        args.first().map_or(*span, |arg| arg.value.span()),
+                        "E0831",
+                    );
+                } else {
+                    self.fatal("cannot resolve the statics metric's site", *span, "E0841");
+                }
+                return Err(Abort);
+            };
+            return Ok(Some(ObligationPredicate {
+                metric,
+                a,
+                b,
+                op,
+                threshold,
+                span: *span,
+                reference: None,
+            }));
+        }
+        Ok(None)
     }
 
     fn normalize_obligation_predicate(
@@ -8204,7 +9179,11 @@ impl<'a> Evaluator<'a> {
             let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
                 Ok(tf) => tf.to_frame(),
                 Err(why) => {
-                    self.fatal(format!("cannot derive this feature's frame: {why}"), sp, "E0794");
+                    self.fatal(
+                        format!("cannot derive this feature's frame: {why}"),
+                        sp,
+                        "E0794",
+                    );
                     return Err(Abort);
                 }
             };
@@ -9647,7 +10626,12 @@ impl<'a> Evaluator<'a> {
         let mut parts = Vec::with_capacity(exprs.len());
         for e in exprs {
             match self.eval_expr(e, scope)? {
-                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => parts.push((id, e.span())),
+                Value::Shape(id)
+                | Value::Part {
+                    shape: id,
+                    part: None,
+                    ..
+                } => parts.push((id, e.span())),
                 other => {
                     self.fatal(
                         format!(
@@ -9752,6 +10736,7 @@ impl<'a> Evaluator<'a> {
                 matches!(exprs.len(), 4 | 5),
                 "4 or 5 arguments (guide, carriage, lo, hi[, at])",
             ),
+            MechKind::Flexure { .. } => return Err(Abort),
             MechKind::Rest => (exprs.len() == 2, "2 arguments (support, part)"),
         };
         if !arity_ok {
@@ -9902,6 +10887,7 @@ impl<'a> Evaluator<'a> {
             MechKind::Slide => ConnectorKind::Slide { joint: j },
             MechKind::Rail => ConnectorKind::Rail { joint: j },
             MechKind::Rest => ConnectorKind::Rest { joint: j },
+            MechKind::Flexure { .. } => return Err(Abort),
         };
         self.design.add_connector(Connector::new(ck, a, b, span));
         Ok(Value::Unit)
@@ -11226,7 +12212,14 @@ impl<'a> Evaluator<'a> {
         // An ASSEMBLY (LANGUAGE.md §9.2, assemblies): its members meshed separately and
         // joined by the interface model; anything else is the single-part case.
         let assembly_root = match argv.first() {
-            Some((Value::Part { shape, part: Some(_), .. }, _)) => Some(*shape),
+            Some((
+                Value::Part {
+                    shape,
+                    part: Some(_),
+                    ..
+                },
+                _,
+            )) => Some(*shape),
             Some((v, _)) => v
                 .as_shape()
                 .filter(|id| self.design.manufacturing.assemblies.contains(id)),
@@ -11303,9 +12296,7 @@ impl<'a> Evaluator<'a> {
         let mut interface = None;
         for (i, (v, at)) in argv.iter().enumerate().skip(3) {
             match v {
-                Value::Number(q, _)
-                    if i == 3 && q.dim == crate::units::Dimension::Length =>
-                {
+                Value::Number(q, _) if i == 3 && q.dim == crate::units::Dimension::Length => {
                     mesh_size = Some(q.value)
                 }
                 Value::FemInterface(m) if interface.is_none() && i + 1 == argv.len() => {
@@ -11460,7 +12451,11 @@ impl<'a> Evaluator<'a> {
                             "`joint_gap(…)` measures the joints of an ASSEMBLY load case, but \
                              load case `{}` is on the single part `{label}` (it has no joint); \
                              give `load_case` the assembly",
-                            if case_name.is_empty() { "<unnamed>" } else { &case_name }
+                            if case_name.is_empty() {
+                                "<unnamed>"
+                            } else {
+                                &case_name
+                            }
                         ),
                         p.span,
                         "E0816",
@@ -11481,7 +12476,11 @@ impl<'a> Evaluator<'a> {
                              case `{}` is `tied()`: every joint is bonded and never opens, so \
                              its gap is zero by the model, not a measurement; measure the gap \
                              on a `contact()` case of the same assembly",
-                            if case_name.is_empty() { "<unnamed>" } else { &case_name }
+                            if case_name.is_empty() {
+                                "<unnamed>"
+                            } else {
+                                &case_name
+                            }
                         ),
                         p.span,
                         "E0816",
@@ -11754,20 +12753,30 @@ const MEASUREMENTS: [&str; 8] = [
 /// Whether `e` calls a measurement ([`MEASUREMENTS`]) anywhere — such a side is never
 /// evaluated as an obligation constant.
 fn mentions_measurement(e: &Expr) -> bool {
+    mentions_call(e, |name| MEASUREMENTS.contains(&name), false)
+}
+
+fn mentions_call(e: &Expr, is_call: impl Fn(&str) -> bool + Copy, descend_all: bool) -> bool {
+    let nested = |e| mentions_call(e, is_call, descend_all);
     match e {
         Expr::Call { callee, args, .. } => {
-            matches!(callee.as_ref(), Expr::Ident { name, .. } if MEASUREMENTS.contains(&name.as_str()))
-                || args.iter().any(|a| mentions_measurement(&a.value))
+            matches!(callee.as_ref(), Expr::Ident { name, .. } if is_call(name))
+                || args.iter().any(|a| nested(&a.value))
         }
-        Expr::Binary { lhs, rhs, .. } => mentions_measurement(lhs) || mentions_measurement(rhs),
-        Expr::Unary { operand, .. } => mentions_measurement(operand),
-        Expr::Field { base, .. } => mentions_measurement(base),
-        Expr::Index { base, index, .. } => {
-            mentions_measurement(base) || mentions_measurement(index)
+        Expr::Binary { lhs, rhs, .. } => nested(lhs) || nested(rhs),
+        Expr::Unary { operand, .. } => nested(operand),
+        Expr::Field { base, .. } => nested(base),
+        Expr::Index { base, index, .. } => nested(base) || nested(index),
+        Expr::Tuple { elems, .. } | Expr::List { elems, .. } => elems.iter().any(nested),
+        Expr::ListComp { elem, iter, .. } if descend_all => {
+            nested(elem)
+                || match iter.as_ref() {
+                    ForIter::Range { start, end } => nested(start) || nested(end),
+                    ForIter::List(list) => nested(list),
+                }
         }
-        Expr::Tuple { elems, .. } | Expr::List { elems, .. } => {
-            elems.iter().any(mentions_measurement)
-        }
+        Expr::StructLit { fields, .. } if descend_all => fields.iter().any(|f| nested(&f.value)),
+        Expr::Spread { list, .. } if descend_all => nested(list),
         _ => false,
     }
 }
@@ -12044,6 +13053,27 @@ fn is_builtin(name: &str) -> bool {
     matches!(
         name,
         "datum_z"
+            | "compression_spring"
+            | "extension_spring"
+            | "torsion_spring"
+            | "torsion_on"
+            | "spring_strip"
+            | "disc_spring"
+            | "wave_spring"
+            | "living_hinge"
+            | "flexure_joint"
+            | "printed_leaf"
+            | "printed_coil"
+            | "leaf_between"
+            | "spring_fem"
+            | "o_ring"
+            | "o_ring_gland"
+            | "spring"
+            | "spring_rod"
+            | "spring_bore"
+            | "wire_tensile_strength"
+            | "spring_stop"
+            | "load"
             | "cylinder"
             | "cone"
             | "box"
@@ -15874,18 +16904,24 @@ mod manufacturing_tests {
     fn capturing_emits_checks_their_shared_member_in_each_assembly_context() {
         for (field, a, b) in [
             ("process", "laser_cut", "fdm"),
-            ("process", "laser_cut { kerf: 0.1mm }", "laser_cut { kerf: 0.2mm }"),
+            (
+                "process",
+                "laser_cut { kerf: 0.1mm }",
+                "laser_cut { kerf: 0.2mm }",
+            ),
             ("material", "pla", "petg"),
         ] {
-            let src = |emit: &str, second: &str| format!(
-                "fn main() {{
+            let src = |emit: &str, second: &str| {
+                format!(
+                    "fn main() {{
                     let leaf = box(8mm, 8mm, 3mm);
                     let left = assembly(leaf, box(7mm, 8mm, 3mm)); left.{field} = {a};
                     let right = assembly(leaf, box(6mm, 8mm, 3mm)); right.{field} = {second};
                     {emit}
                     right.{field} = {a};
                 }}"
-            );
+                )
+            };
             for emit in ["emit left; emit right;", "emit assembly(left, right);"] {
                 let r = eval(&src(emit, b));
                 assert_eq!(codes(&r), ["E0707"], "{emit}: {:?}", r.diagnostics);
@@ -15901,13 +16937,15 @@ mod manufacturing_tests {
     #[test]
     fn nested_and_standalone_emits_agree_with_or_without_a_trailing_assignment() {
         for tail in ["", "outer.process = laser_cut;"] {
-            let source = |default: &str| format!(
-                "fn main() {{ process {default};
+            let source = |default: &str| {
+                format!(
+                    "fn main() {{ process {default};
                     let leaf = box(10mm, 9mm, 3mm);
                     let inner = assembly(leaf); let outer = assembly(inner);
                     outer.process = laser_cut; emit inner; emit outer; {tail}
                 }}"
-            );
+                )
+            };
             let src = source("cnc_mill");
             let r = eval(&src);
             assert_eq!(codes(&r), ["E0707"], "{tail}: {:?}", r.diagnostics);

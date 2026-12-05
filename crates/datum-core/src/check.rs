@@ -21,10 +21,16 @@
 //! Determinism: the IR uses only `Vec`/`BTreeMap`, so every iteration here is in
 //! a stable (source / key) order. No `HashMap` in any output path.
 
+use std::collections::BTreeSet;
+
 use crate::diag::{Diagnostic, Label};
 use crate::fit::{self, FitClassKind};
-use crate::ir::{Connection, Design, Interface, Signature};
+use crate::ir::{Connection, Design, Interface, ShapeId, Signature};
 use crate::span::Span;
+use crate::spring::{
+    AxialGap, SpringBindings, SpringEnd, SpringKind, BUCKLING_MARGIN, SEAT_ANGLE_TOLERANCE,
+    SEAT_LINEAR_TOLERANCE,
+};
 use crate::units::{Dimension, Quantity};
 
 /// The result of static checking.
@@ -48,6 +54,19 @@ impl CheckResult {
 /// Run all static composition checks over the evaluated design. Frozen entry
 /// point.
 pub fn check_design(design: &Design) -> CheckResult {
+    let root = if design.spring_sites.is_empty() && !crate::spring_statics::requested(design) {
+        None
+    } else {
+        crate::history::assembly_root(design)
+    };
+    check_design_for_roots(design, root)
+}
+
+/// Check a compiled entry against its explicit deliverable roots.
+pub(crate) fn check_design_for_roots(
+    design: &Design,
+    roots: impl IntoIterator<Item = ShapeId>,
+) -> CheckResult {
     let mut cx = Checker {
         design,
         diagnostics: Vec::new(),
@@ -56,6 +75,20 @@ pub fn check_design(design: &Design) -> CheckResult {
     cx.check_requirements();
     cx.check_ensures();
     cx.check_connections();
+    if cx.diagnostics.is_empty()
+        && (!design.spring_sites.is_empty() || crate::spring_statics::requested(design))
+    {
+        let mut visited = BTreeSet::new();
+        let roots: Vec<_> = roots
+            .into_iter()
+            .filter(|root| visited.insert(*root))
+            .collect();
+        let statics = crate::spring_statics::check_roots(design, &roots);
+        cx.diagnostics.extend(statics.diagnostics);
+        if !design.spring_sites.is_empty() {
+            cx.check_spring_sites(roots, &statics.poses);
+        }
+    }
     let deferred = cx.report_obligations();
     CheckResult {
         diagnostics: cx.diagnostics,
@@ -80,6 +113,163 @@ impl Checker<'_> {
                 .with_code(code)
                 .with_label(label),
         );
+    }
+
+    /// Check every force element in each emit that contains both seats. Partial
+    /// views are valid when a complete emit exists. Each root uses its own solve.
+    fn check_spring_sites(
+        &mut self,
+        roots: Vec<ShapeId>,
+        settled: &std::collections::BTreeMap<ShapeId, Option<crate::assembly::SolveResult>>,
+    ) {
+        let design = self.design;
+        let mut found = vec![false; design.spring_sites.len()];
+        for root in roots {
+            let graph = crate::assembly::build_graph_for(design, root);
+            let bindings = SpringBindings::new(design, &graph);
+            let mut solved = None;
+            let mut printed = BTreeSet::new();
+            for (site_index, (site, found)) in
+                design.spring_sites.iter().zip(&mut found).enumerate()
+            {
+                let members = match bindings.resolve(site) {
+                    Ok(None) => continue,
+                    Ok(Some(members)) => members,
+                    Err(diagnostic) => {
+                        *found = true;
+                        if !self.diagnostics.contains(&diagnostic) {
+                            self.diagnostics.push(diagnostic);
+                        }
+                        continue;
+                    }
+                };
+                *found = true;
+                if matches!(site.mount, crate::spring::SpringMount::Flexure { .. })
+                    && (!printed.insert(members.a) | !printed.insert(members.b))
+                {
+                    self.diagnostics.push(site.diagnostic(
+                        design,
+                        "a member belongs to more than one living-hinge print group",
+                        "E0831",
+                    ));
+                    continue;
+                }
+                let solved = match settled.get(&root) {
+                    Some(Some(pose)) => pose,
+                    Some(None) => continue,
+                    None => solved.get_or_insert_with(|| crate::assembly::solve(design, &graph)),
+                };
+                let SpringEnd::Located(a) = site.a;
+                let guide = site.mount.guide();
+                let err = |message, code| site.diagnostic(design, message, code);
+                let (Some(a), Some(b)) = (
+                    bindings.world_frame(solved, a, members.a),
+                    bindings.world_frame(solved, site.b, members.b),
+                ) else {
+                    self.diagnostics.push(err(
+                        "both spring seats need unambiguous frames placed by the connector graph"
+                            .to_owned(),
+                        "E0831",
+                    ));
+                    continue;
+                };
+                if let Some((guide, member)) = guide.zip(members.guide) {
+                    if bindings.world_frame(solved, guide.frame, member).is_none() {
+                        self.diagnostics.push(err(
+                            "the spring guide needs an unambiguous placed frame".to_owned(),
+                            "E0831",
+                        ));
+                        continue;
+                    }
+                }
+                let Some(spec) = design.springs.get(site.spring.0) else {
+                    self.diagnostics.push(err(
+                        "the spring site does not resolve to a specification".to_owned(),
+                        "E0831",
+                    ));
+                    continue;
+                };
+                let SpringKind::Compression(coil) = spec.kind else {
+                    let result = crate::spring_pose::general::resolve(
+                        design,
+                        solved,
+                        &bindings,
+                        crate::spring::SpringSiteId(site_index),
+                        site,
+                        members,
+                    )
+                    .and_then(|pose| {
+                        crate::spring_pose::general::static_limits(design, spec.kind, pose.as_ref())
+                    });
+                    if let Err(diagnostic) = result {
+                        self.diagnostics.push(diagnostic);
+                    }
+                    continue;
+                };
+                let gap = AxialGap::between(a, b);
+                let length = gap.length;
+                let min_possible = length - 2.0 * SEAT_LINEAR_TOLERANCE;
+                let max_possible = length + 2.0 * SEAT_LINEAR_TOLERANCE;
+                let root_label = || {
+                    let pose = if settled.contains_key(&root) {
+                        "settled"
+                    } else {
+                        "modeled"
+                    };
+                    format!("at the {pose} pose of emit shape #{}", root.0)
+                };
+                let failure = if !(AxialGap {
+                    length: max_possible,
+                    ..gap
+                })
+                .is_aligned()
+                {
+                    Some(("E0832", format!(
+                        "spring seat gap {length:.6} mm, lateral offset {:.6} mm, tilt {:.6}° {}: require positive gap, lateral offset ≤ {SEAT_LINEAR_TOLERANCE} mm and tilt ≤ {}°",
+                        gap.lateral, gap.tilt.to_degrees(), root_label(), SEAT_ANGLE_TOLERANCE.to_degrees())))
+                } else if max_possible < coil.min_length() {
+                    Some((
+                        "E0833",
+                        format!(
+                            "maximum possible spring length {max_possible:.6} mm {} is below the working minimum {:.6} mm",
+                            root_label(),
+                            coil.min_length()
+                        ),
+                    ))
+                } else if min_possible > coil.max_operating_length() {
+                    Some(("E0834", format!("minimum possible spring length {min_possible:.6} mm {} exceeds the preloaded maximum {:.6} mm", root_label(), coil.max_operating_length())))
+                } else {
+                    let stress = coil.corrected_stress(max_possible);
+                    let deflection = coil.free_length() - max_possible;
+                    if stress > coil.operating_stress_limit() {
+                        Some(("E0835", format!("corrected spring stress {stress:.6} MPa {} exceeds the operating limit {:.6} MPa", root_label(), coil.operating_stress_limit())))
+                    } else {
+                        let play_limit = coil.guided_play_limit();
+                        coil.critical_deflection()
+                            .filter(|critical| {
+                                BUCKLING_MARGIN * deflection >= *critical
+                                    && guide.is_none_or(|guide| guide.max_play > play_limit)
+                            })
+                            .map(|critical| ("E0836", format!(
+                                "spring deflection {deflection:.6} mm {} with margin ×{BUCKLING_MARGIN} reaches the critical buckling deflection {critical:.6} mm. Reduce compression or declare a guide with maximum radial play ≤ {play_limit:.6} mm",
+                                root_label(),
+                            )))
+                    }
+                };
+                if let Some((code, message)) = failure {
+                    self.diagnostics.push(err(message, code));
+                }
+            }
+        }
+        for (site, found) in design.spring_sites.iter().zip(found) {
+            if !found {
+                self.diagnostics.push(site.diagnostic(
+                    design,
+                    "no emitted deliverable contains both spring seats",
+                    "E0831",
+                ));
+            }
+        }
     }
 
     // -- (a) datum / shape-graph well-formedness ---------------------------

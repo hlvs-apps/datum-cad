@@ -1,0 +1,34 @@
+struct Seat { d: Length }
+
+fn spring_fixture(obstruction: Length = 0mm) -> Part {
+    let wall = 20.5mm;
+    let width = 3.1mm;
+    let height = 1.55mm;
+    let outer = wall + 2 * width;
+    let blank = move(cylinder(36mm, height + 3mm, datum_z()), 0mm, 0mm, -3mm);
+    let groove = cut(cylinder(outer, 3mm, datum_z()), cylinder(wall, 3mm, datum_z()));
+    let floor = cut(blank, groove);
+    let plate = cylinder(36mm, 3mm, datum_z());
+    return seal_with_lid(floor, lid_detail(plate, obstruction), wall, width, height);
+}
+
+fn lid_detail(plate: Solid, obstruction: Length) -> Solid {
+    if obstruction > 0mm {
+        let detail = move(cylinder(obstruction, 0.5mm, datum_z()), 13mm, 0mm, -0.25mm);
+        return fuse(plate, detail);
+    }
+    return plate;
+}
+
+fn seal_with_lid(floor: Solid, lid: Solid, wall: Length, width: Length, height: Length) -> Part {
+    let outer = wall + 2 * width;
+    let origin = cylinder(1mm, 1mm, datum_z());
+    glue(provide(floor.mount, Seat { d: 1mm }, move(origin, 16mm, 0mm, height)),
+         provide(lid.mount, Seat { d: 1mm }, move(origin, 16mm, 0mm, 0mm)));
+    let ring = o_ring(18mm, 2mm);
+    o_ring_gland(provide(floor.groove, Seat { d: outer }, origin),
+                 provide(lid.seal, Seat { d: outer }, origin), ring, wall, width, 0.20);
+    return assembly(floor, lid);
+}
+
+fn main() { process fdm; emit spring_fixture(); }

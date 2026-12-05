@@ -488,7 +488,10 @@ fn a_rounded_rect_profile_lowers_to_the_exact_outline_datum_builds() {
         let r = check_bindings(input, Some(f), &BTreeMap::new());
         let low = lower(&c, &r, f).unwrap_or_else(|e| panic!("{f}: lowering failed: {e}"));
         assert_eq!(model_counts(&low.model).1, 0, "{f}: a frozen body");
-        assert!(!followed(&low.model).is_empty(), "{f}: follows no parameter");
+        assert!(
+            !followed(&low.model).is_empty(),
+            "{f}: follows no parameter"
+        );
         let n = check_geometry(input, f, &c, &r, &low, root, f, &mut problems);
         assert_eq!(n, 2, "{f}: the default and a moved point are compared");
     }
@@ -579,19 +582,33 @@ fn circular_ellipse_exports_guard_independent_diameters() {
     use datum_param::target::Scope;
     use datum_param::targets::fusion::set_parameters_script;
 
-    for (profile, guarded) in [("ellipse_profile(w, h)", true), ("ellipse_profile(w, w)", false)] {
-        let src = format!("fn main() {{ emit plate(); }}
+    for (profile, guarded) in [
+        ("ellipse_profile(w, h)", true),
+        ("ellipse_profile(w, w)", false),
+    ] {
+        let src = format!(
+            "fn main() {{ emit plate(); }}
             fn plate(w: Length = 8mm, h: Length = 8mm) -> Solid {{
                 return extrude({profile}, 4mm, datum_z());
-            }}");
+            }}"
+        );
         let input = CompileInput::Source(&src);
         let args = BTreeMap::new();
         let c = compile_parametric(input, Some("plate"), &args);
         let r = check_bindings(input, Some("plate"), &args);
         let low = lower(&c, &r, "plate").expect("equal diameters");
         assert_eq!(model_counts(&low.model).1, 0);
-        let ts = set_parameters_script(&low.model, &args, &Scope::Component(ComponentId(0)), "plate").unwrap();
-        assert_eq!(ts.contains("ellipse major axis must remain as exported"), guarded);
+        let ts = set_parameters_script(
+            &low.model,
+            &args,
+            &Scope::Component(ComponentId(0)),
+            "plate",
+        )
+        .unwrap();
+        assert_eq!(
+            ts.contains("ellipse major axis must remain as exported"),
+            guarded
+        );
         if guarded {
             assert!(ts.contains("if(({w}) == ({h}); 1; 0)"));
         }
@@ -756,7 +773,8 @@ fn the_fusion_thicken_feature_tracks_a_signed_thickness_on_a_curved_patch() {
         script.contains("thicken(root, b0_0[0], '{thickness}')"),
         "{script}"
     );
-    let points = [1., 2., -1.].map(|d| BTreeMap::from([("thickness".to_string(), Quantity::mm(d))]));
+    let points =
+        [1., 2., -1.].map(|d| BTreeMap::from([("thickness".to_string(), Quantity::mm(d))]));
     let mapping = DatumMapping {
         components: vec![(ComponentId(0), c.root.unwrap())],
         ..DatumMapping::default()
@@ -794,18 +812,39 @@ fn patch_control_net_and_nested_uv_trims_replay_but_fusion_reports_the_base_shee
     let mut low = lower(&c, &r, "tile").expect("lower nested trims into one sheet");
     let features = &low.model.components[0].features;
     assert_eq!(features.len(), 2);
-    let FeatureKind::SurfacePatch { net, trims, default_sheet, .. } = &features[0].kind else {
+    let FeatureKind::SurfacePatch {
+        net,
+        trims,
+        default_sheet,
+        ..
+    } = &features[0].kind
+    else {
         panic!("missing sheet feature");
     };
     assert_eq!((net.len(), net[0].len(), trims.len()), (2, 3, 2));
     assert_eq!(default_sheet.loose_faces.len(), 1);
     assert_eq!(default_sheet.faces.len(), 1);
-    let warning = low.diagnostics.iter().find(|d| d.code.as_deref() == Some("W0910")).unwrap();
-    assert!(warning.message.contains("w, inset") && !warning.message.contains("wall"), "{warning:?}");
+    let warning = low
+        .diagnostics
+        .iter()
+        .find(|d| d.code.as_deref() == Some("W0910"))
+        .unwrap();
+    assert!(
+        warning.message.contains("w, inset") && !warning.message.contains("wall"),
+        "{warning:?}"
+    );
 
-    let script = FusionTarget.emit(&low.model, &EmitOptions {
-        scope: Scope::Component(ComponentId(0)), ..Default::default()
-    }).expect("export trimmed NURBS sheet").remove(0).contents;
+    let script = FusionTarget
+        .emit(
+            &low.model,
+            &EmitOptions {
+                scope: Scope::Component(ComponentId(0)),
+                ..Default::default()
+            },
+        )
+        .expect("export trimmed NURBS sheet")
+        .remove(0)
+        .contents;
     assert!(script.contains(".NurbsSurface.create("));
     assert!(script.contains("faces.count !== 1"));
     assert!(script.contains("thicken(root, b0_0[0], '{wall}')"));
@@ -817,30 +856,73 @@ fn patch_control_net_and_nested_uv_trims_replay_but_fusion_reports_the_base_shee
         ("w".to_string(), Quantity::mm(24.)),
         ("inset".to_string(), Quantity::ratio(0.2)),
     ]);
-    let set = set_parameters_script(&low.model, &values, &Scope::Component(ComponentId(0)), "tile").unwrap();
-    let guards = set.lines().find(|line| line.contains("const GUARDS:")).unwrap();
+    let set = set_parameters_script(
+        &low.model,
+        &values,
+        &Scope::Component(ComponentId(0)),
+        "tile",
+    )
+    .unwrap();
+    let guards = set
+        .lines()
+        .find(|line| line.contains("const GUARDS:"))
+        .unwrap();
     for (name, value) in [("w", "20 mm"), ("inset", "0.1"), ("half", "10 mm")] {
-        assert!(guards.contains(&format!("abs(({{{name}}}) - ({value}))")), "{guards}");
+        assert!(
+            guards.contains(&format!("abs(({{{name}}}) - ({value}))")),
+            "{guards}"
+        );
     }
-    assert!(!guards.contains("{wall}"), "the thicken distance remains editable");
-    assert!(set.find("checkGuards(GUARDS, AT").unwrap() < set.find("expression = NEW[N(d)]").unwrap());
+    assert!(
+        !guards.contains("{wall}"),
+        "the thicken distance remains editable"
+    );
+    assert!(
+        set.find("checkGuards(GUARDS, AT").unwrap() < set.find("expression = NEW[N(d)]").unwrap()
+    );
 
     // A second component without sheets shares this design's parameters. Exporting it
     // alone must allow their edits, independently of the sheet in the other component.
-    low.model.components.push(Component { name: "unrelated".into(), role: ComponentRole::Made,
-        bodies: vec![], features: vec![], occurrences: vec![], expect: None });
-    let other = set_parameters_script(&low.model, &values, &Scope::Component(ComponentId(1)), "other").unwrap();
+    low.model.components.push(Component {
+        name: "unrelated".into(),
+        role: ComponentRole::Made,
+        bodies: vec![],
+        features: vec![],
+        occurrences: vec![],
+        expect: None,
+    });
+    let other = set_parameters_script(
+        &low.model,
+        &values,
+        &Scope::Component(ComponentId(1)),
+        "other",
+    )
+    .unwrap();
     assert!(!other.contains("requires re-export of its fixed NURBS sheet"));
     low.model.components.pop();
 
-    let points = [BTreeMap::new(), BTreeMap::from([
-        ("w".to_string(), Quantity::mm(24.)),
-        ("inset".to_string(), Quantity::ratio(0.18)),
-        ("wall".to_string(), Quantity::mm(0.6)),
-    ])];
-    let mapping = DatumMapping { components: vec![(ComponentId(0), c.root.unwrap())], ..Default::default() };
-    let copies = check_against_datum(&low.model, DatumSource { input, function: Some("tile") },
-        &mapping, &points, &mut backend());
+    let points = [
+        BTreeMap::new(),
+        BTreeMap::from([
+            ("w".to_string(), Quantity::mm(24.)),
+            ("inset".to_string(), Quantity::ratio(0.18)),
+            ("wall".to_string(), Quantity::mm(0.6)),
+        ]),
+    ];
+    let mapping = DatumMapping {
+        components: vec![(ComponentId(0), c.root.unwrap())],
+        ..Default::default()
+    };
+    let copies = check_against_datum(
+        &low.model,
+        DatumSource {
+            input,
+            function: Some("tile"),
+        },
+        &mapping,
+        &points,
+        &mut backend(),
+    );
     assert_eq!(copies.len(), 2);
     for cmp in copies {
         let (expected, replayed) = cmp.outcome.unwrap();

@@ -32,7 +32,9 @@ fn signature(b: &mut OcctBackend, h: datum_core::geom::Handle) -> ([f64; 3], f64
     (
         c,
         v,
-        [bb.min[0], bb.min[1], bb.min[2], bb.max[0], bb.max[1], bb.max[2]],
+        [
+            bb.min[0], bb.min[1], bb.min[2], bb.max[0], bb.max[1], bb.max[2],
+        ],
     )
 }
 
@@ -54,7 +56,11 @@ fn the_assembled_step_round_trips_through_import_assembly() {
         .collect();
 
     let (imported, _hash) = b.import_assembly(&path).expect("re-import the STEP");
-    assert_eq!(imported.len(), 8, "5 members + 3 fastener envelopes come back");
+    assert_eq!(
+        imported.len(),
+        8,
+        "5 members + 3 fastener envelopes come back"
+    );
     let mut back: Vec<_> = imported.iter().map(|&h| signature(&mut b, h)).collect();
     let key = |s: &([f64; 3], f64, [f64; 6])| {
         (
@@ -69,7 +75,10 @@ fn the_assembled_step_round_trips_through_import_assembly() {
         for k in 0..3 {
             assert!((e.0[k] - r.0[k]).abs() < 1e-4, "centroid {e:?} vs {r:?}");
         }
-        assert!((e.1 - r.1).abs() <= 1e-6 * e.1.max(1.0), "volume {e:?} vs {r:?}");
+        assert!(
+            (e.1 - r.1).abs() <= 1e-6 * e.1.max(1.0),
+            "volume {e:?} vs {r:?}"
+        );
         for k in 0..6 {
             assert!((e.2[k] - r.2[k]).abs() < 1e-3, "bbox {e:?} vs {r:?}");
         }
@@ -158,7 +167,10 @@ fn located_washers_bear_on_the_cover_at_each_hole() {
     // A 6 mm through-hole clears the entire 5 mm outside diameter of an M2 washer.
     let missing_seat = src.replace("2.4mm, 4.0mm", "6mm, 4.0mm");
     let errors = export(&missing_seat, &mut backend).unwrap_err();
-    assert!(errors.iter().any(|e| e.code.as_deref() == Some("E0504")), "{errors:?}");
+    assert!(
+        errors.iter().any(|e| e.code.as_deref() == Some("E0504")),
+        "{errors:?}"
+    );
 }
 
 #[test]

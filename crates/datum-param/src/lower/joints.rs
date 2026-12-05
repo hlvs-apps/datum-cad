@@ -751,7 +751,7 @@ pub fn lower_joints<B: GeometryBackend>(
     // The hardware, rigid on the member it is mounted on.
     for (oi, occ) in plan.occurrences.iter().enumerate() {
         let joint = match occ.placed {
-            Placed::Member(_) => continue,
+            Placed::Member(_) | Placed::Spring(_) => continue,
             Placed::Fastener(c) => fastener_joint(&mut sx, plan, paths, &s, oi, c),
             Placed::Nut(c) => nut_joint(&mut sx, plan, paths, &s, oi, c),
         }
@@ -995,6 +995,38 @@ fn member_joint<B: GeometryBackend>(
             _ => (sx.identity()?, sx.identity()?),
         }
     };
+    if matches!(conn.kind, ConnectorKind::Flexure { .. }) {
+        let span = conn.span;
+        sx.cx.diagnostics.push(
+            Diagnostic::warning(
+                "living hinge is frozen at its solved angle and curved translation",
+                span,
+            )
+            .with_code("W0920"),
+        );
+        let relative = p_base.inverse().compose(&p_placed);
+        let fb = sx.constant_frame(&relative)?;
+        let fp = sx.identity()?;
+        return build(
+            sx,
+            Spec {
+                name: placed_name(plan, paths, s.member_occ[m]),
+                kind: JointKind::Rigid,
+                base,
+                placed,
+                p_base,
+                p_placed,
+                fb,
+                fp,
+                angle: None,
+                limits: None,
+                turn: None,
+                connector: Some(ei),
+                note: "living hinge at its solved pose".into(),
+                labels: [iface_label(design, conn.a), iface_label(design, conn.b)],
+            },
+        );
+    }
     let kind = match joint_kind(conn.intended_free) {
         Some(k) => k,
         None => {
@@ -1418,10 +1450,16 @@ pub fn check_poses<B: GeometryBackend>(
         let names: Vec<String> = params.iter().map(|n| format!("`{n}`")).collect();
         let span = match occ.placed {
             Placed::Member(_) | Placed::Nut(_) => match plan.components[occ.component].source {
-                Source::Made(s) | Source::Reference(s) => design.shapes.get(s.0).map(|s| s.span),
+                Source::Made(s) | Source::Reference(s) | Source::LeafHost(s) => {
+                    design.shapes.get(s.0).map(|s| s.span)
+                }
                 Source::Purchased(p) => design.standard_parts.get(p).map(|p| p.span),
+                Source::DeformedElement(ref p) => {
+                    design.spring_sites.get(p.site().0).map(|s| s.span)
+                }
             },
             Placed::Fastener(c) => design.connectors.get(c).map(|c| c.span),
+            Placed::Spring(s) => design.spring_sites.get(s.0).map(|s| s.span),
         }
         .unwrap_or(Span::new(0, 0));
         let base = paths.get(oi).and_then(|p| {

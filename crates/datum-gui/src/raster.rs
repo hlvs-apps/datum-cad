@@ -266,7 +266,10 @@ struct Fit {
 }
 impl Fit {
     fn map(&self, p: (f64, f64)) -> (f64, f64) {
-        (self.cx + (p.0 - self.ox) * self.scale, self.cy - (p.1 - self.oy) * self.scale)
+        (
+            self.cx + (p.0 - self.ox) * self.scale,
+            self.cy - (p.1 - self.oy) * self.scale,
+        )
     }
 }
 
@@ -304,12 +307,22 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
     // line + a thin leader to its midpoint). Degenerate dims render as plain note rows.
     let s = 2;
     for d in &placed {
-        let tcol = if d.editable { (0, 80, 150) } else { (110, 110, 110) };
+        let tcol = if d.editable {
+            (0, 80, 150)
+        } else {
+            (110, 110, 110)
+        };
         let lp = fit.map(d.label);
         let lw = Image::text_w(&d.text, s);
         if d.is_note {
             // Note row: left-anchored `name = value` text, no geometry.
-            img.text(lp.0.round() as i64, lp.1.round() as i64 - 7 * s / 2, s, &d.text, tcol);
+            img.text(
+                lp.0.round() as i64,
+                lp.1.round() as i64 - 7 * s / 2,
+                s,
+                &d.text,
+                tcol,
+            );
             continue;
         }
         let la = fit.map(d.la);
@@ -317,7 +330,11 @@ pub fn render_plan(vr: &ViewRender, w: u32, h: u32) -> Image {
         // Extension lines from the feature out to the dimension line.
         img.line(fit.map(d.fa), la, (165, 165, 165));
         img.line(fit.map(d.fb), lb, (165, 165, 165));
-        let col = if d.editable { (0, 110, 190) } else { (120, 120, 120) };
+        let col = if d.editable {
+            (0, 110, 190)
+        } else {
+            (120, 120, 120)
+        };
         match d.leader {
             Some(anchor) => {
                 // Decluttered: full dimension line + a thin leader from the label's edge

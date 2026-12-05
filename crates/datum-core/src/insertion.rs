@@ -167,14 +167,16 @@
 //! verdicts. A pair's verdict never depends on the order it was computed in, so the order,
 //! the withdrawals and every verdict are those of the sequential search.
 
+use std::collections::BTreeMap;
+
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
     box_separation, member_box, trusted_box, CoaxialPairs, PREFILTER_MARGIN_MM, PRESS_FIT_ALLOWANCE,
 };
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{
-    lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, GeometryError, GeometryResult, Handle,
-    Placements,
+    lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, GeometryError,
+    GeometryResult, Handle, Placements,
 };
 use crate::ir::{ConnectorKind, Design};
 
@@ -350,7 +352,7 @@ pub struct InsertionOrder {
     /// When a ride's chain decided the outcome (the rest of the assembly ordered): its
     /// localized diagnostics (`E0763`–`E0767`, `W0750`), to report INSTEAD of a generic
     /// "no order"; when a screwed part the view could not turn left it INDETERMINATE: its
-    /// `W0771` — empty otherwise.
+    /// `W0771`. Spring mounting uses the same localized order-diagnostic channel.
     pub chain_diagnostics: Vec<crate::diag::Diagnostic>,
     /// For an ordered result of the located search: each member's CERTIFIED withdrawal
     /// direction (a unit world vector — it goes IN along the opposite), by member index
@@ -366,6 +368,8 @@ pub struct InsertionOrder {
     /// straight one: the member left along it first, then along its `withdrawals` axis
     /// (so it goes in the other way round). Empty when none was recorded.
     pub withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
+    /// Spring seating and preload actions, in mounting order.
+    pub spring_steps: Vec<crate::spring_mount::SpringStep>,
 }
 
 /// A certified withdrawal: its (last-leg) axis and an L-shaped path's first leg.
@@ -470,15 +474,31 @@ pub fn solve_order_with_unseeded_trials(
     uncertified: &[usize],
 ) -> InsertionOrder {
     if graph.parts.is_empty()
+        || !design.spring_sites.is_empty()
         || !design
             .connectors
             .iter()
             .any(|c| crate::assembly::connector_is_located(design, c))
     {
         // No located connector: no maneuver, nothing seeded.
-        return solve_order_with_search(design, graph, solved, backend, uncertified, OrderSearch::Pruned);
+        return solve_order_with_search(
+            design,
+            graph,
+            solved,
+            backend,
+            uncertified,
+            OrderSearch::Pruned,
+        );
     }
-    solve_order_located(design, graph, solved, backend, uncertified, OrderSearch::Pruned, false)
+    solve_order_located(
+        design,
+        graph,
+        solved,
+        backend,
+        uncertified,
+        OrderSearch::Pruned,
+        false,
+    )
 }
 
 /// [`solve_order_with`] with an explicit [`OrderSearch`] (no environment lookup): the
@@ -492,7 +512,15 @@ pub fn solve_order_with_search(
     search: OrderSearch,
 ) -> InsertionOrder {
     let mut untraced = Vec::new();
-    let order = solve_order_legacy(design, graph, solved, backend, uncertified, search, &mut untraced);
+    let order = solve_order_legacy(
+        design,
+        graph,
+        solved,
+        backend,
+        uncertified,
+        search,
+        &mut untraced,
+    );
     fold_untraced(design, graph.parts.len(), order, &untraced)
 }
 
@@ -525,6 +553,7 @@ fn fold_untraced(
         withdrawals: Vec::new(),
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
+        spring_steps: Vec::new(),
     }
 }
 
@@ -550,16 +579,18 @@ fn solve_order_legacy(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            spring_steps: Vec::new(),
         };
     }
 
     // An assembly with LOCATED (frame-mated) connectors inserts each such part along
     // its own mate axis — a general direction, not `+Z` — via the disassembly search
     // below. A legacy-only assembly takes the exact historical `+Z` path.
-    if design
-        .connectors
-        .iter()
-        .any(|c| crate::assembly::connector_is_located(design, c))
+    if !design.spring_sites.is_empty()
+        || design
+            .connectors
+            .iter()
+            .any(|c| crate::assembly::connector_is_located(design, c))
     {
         return solve_order_located(design, graph, solved, backend, uncertified, search, true);
     }
@@ -587,6 +618,7 @@ fn solve_order_legacy(
                 withdrawals: Vec::new(),
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
+                spring_steps: Vec::new(),
             };
         }
     };
@@ -619,6 +651,7 @@ fn solve_order_legacy(
                     withdrawals: Vec::new(),
                     maneuvers: Vec::new(),
                     withdrawal_pre: Vec::new(),
+                    spring_steps: Vec::new(),
                 };
             }
         }
@@ -647,6 +680,7 @@ fn solve_order_legacy(
                 withdrawals: Vec::new(),
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
+                spring_steps: Vec::new(),
             };
         }
     };
@@ -708,6 +742,7 @@ fn solve_order_legacy(
                 withdrawals: Vec::new(),
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
+                spring_steps: Vec::new(),
             };
         }
 
@@ -777,6 +812,7 @@ fn solve_order_legacy(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            spring_steps: Vec::new(),
         };
     }
 }
@@ -845,12 +881,31 @@ fn solve_order_located_on(
         outcome: OrderOutcome::Indeterminate,
         order: Vec::new(),
         blocked: (0..n).collect(),
+        chain_diagnostics: if design.spring_sites.is_empty() {
+            Vec::new()
+        } else {
+            crate::spring_mount::unavailable(design, solved, graph, &detail)
+        },
         detail,
-        chain_diagnostics: Vec::new(),
         withdrawals: Vec::new(),
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
+        spring_steps: Vec::new(),
     };
+    let hinges = crate::part_plan::hinge_prints(design, graph);
+    if !hinges.is_empty() {
+        return crate::spring::flexure::mount::order(design, graph, solved, &hinges, backend);
+    }
+    let spring_poses = crate::spring_pose::resolve_poses(design, graph, solved);
+    let with_springs = !spring_poses.elements.is_empty()
+        || !spring_poses.general.is_empty()
+        || !spring_poses.diagnostics.is_empty();
+    if with_springs
+        && (n > MAX_SPRING_MEMBERS
+            || spring_poses.elements.len() + spring_poses.general.len() > MAX_MOUNT_SITES)
+    {
+        return indeterminate("spring mounting exceeds the member or site cap".into());
+    }
     let placements = match lower_with_placements_with_warnings(design, backend) {
         Ok(l) => {
             *untraced = l.untraced;
@@ -1097,7 +1152,8 @@ fn solve_order_located_on(
         if !is_screw || e.a >= n || e.b >= n {
             continue;
         }
-        let Some(ex) = crate::mechanism::thread_exemption(design, graph, solved, backend, e.connector)
+        let Some(ex) =
+            crate::mechanism::thread_exemption(design, graph, solved, backend, e.connector)
         else {
             continue;
         };
@@ -1118,7 +1174,10 @@ fn solve_order_located_on(
         let out = (c, member_box(backend, c));
         let deeper = match ex.deeper {
             Some(r) if r == ex.region => Some(out),
-            Some(r) => backend.cut(handles[e.a], r).ok().map(|c| (c, member_box(backend, c))),
+            Some(r) => backend
+                .cut(handles[e.a], r)
+                .ok()
+                .map(|c| (c, member_box(backend, c))),
             None => None,
         };
         screw_cuts.push(ScrewCut {
@@ -1135,7 +1194,7 @@ fn solve_order_located_on(
     // their straight candidates only.
     let mut cands = cands;
     let mut diag_from: Vec<usize> = cands.iter().map(Vec::len).collect();
-    if crate::mounting::applies(design) {
+    if !with_springs && crate::mounting::applies(design) {
         const WORLD: [[f64; 3]; 6] = [
             [0.0, 0.0, 1.0],
             [0.0, 0.0, -1.0],
@@ -1150,7 +1209,10 @@ fn solve_order_located_on(
         const DIAGONALS: [[f64; 3]; 4] = [[H, H, 0.0], [H, -H, 0.0], [-H, H, 0.0], [-H, -H, 0.0]];
         let retraction_from = |b: &BBox, w: [f64; 3]| {
             let (lo, _) = project(b, w);
-            let far = boxes.iter().map(|b| project(b, w).1).fold(f64::NEG_INFINITY, f64::max);
+            let far = boxes
+                .iter()
+                .map(|b| project(b, w).1)
+                .fold(f64::NEG_INFINITY, f64::max);
             (far - lo).max(0.0) + RETRACTION_MARGIN_MM
         };
         for m in 1..n {
@@ -1161,7 +1223,8 @@ fn solve_order_located_on(
             // gone still drops out downward).
             for w in WORLD {
                 let dup = cands[m].iter().any(|c| {
-                    c.pre.is_none() && c.axis[0] * w[0] + c.axis[1] * w[1] + c.axis[2] * w[2] > 1.0 - 1e-9
+                    c.pre.is_none()
+                        && c.axis[0] * w[0] + c.axis[1] * w[1] + c.axis[2] * w[2] > 1.0 - 1e-9
                 });
                 if !dup {
                     cands[m].push(Candidate {
@@ -1216,6 +1279,9 @@ fn solve_order_located_on(
         coax: CoaxialPairs::new(design, graph),
         screw_cuts,
     };
+    if with_springs {
+        return solve_spring_order(&mut geom, solved, spring_poses, backend);
+    }
     crate::ride_assembly::note(
         &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
         t_order,
@@ -1331,6 +1397,7 @@ fn solve_order_located_on(
                 withdrawals: chosen,
                 maneuvers: maneuvers.clone(),
                 withdrawal_pre: chosen_pre,
+                spring_steps: Vec::new(),
             };
         }
         // The first clear LEAF in member order, else the first clear member.
@@ -1387,7 +1454,10 @@ fn solve_order_located_on(
         // (Debug) why is each remaining member stuck: its blocking parts per candidate.
         if insertion_debug() {
             for &m in &remaining {
-                eprintln!("[insertion-debug] #{m}: {}", debug_blockers(backend, &geom, &present, m));
+                eprintln!(
+                    "[insertion-debug] #{m}: {}",
+                    debug_blockers(backend, &geom, &present, m)
+                );
             }
         }
         // Stuck: try a MANEUVER — move a free rigid cluster along its free joint direction
@@ -1406,8 +1476,9 @@ fn solve_order_located_on(
                 .as_ref()
                 .filter(|_| seed_trials)
                 .map(|(memos, _, _)| memos.as_slice());
-            let found =
-                find_maneuver(design, graph, solved, backend, &geom, known, &present, &clusters, &maneuvers, hint);
+            let found = find_maneuver(
+                design, graph, solved, backend, &geom, known, &present, &clusters, &maneuvers, hint,
+            );
             crate::ride_assembly::note("  structure: maneuver search", t_mv);
             let found = match found {
                 Ok(found) => found,
@@ -1542,7 +1613,264 @@ fn solve_order_located_on(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            spring_steps: Vec::new(),
         };
+    }
+}
+
+const MAX_SPRING_MEMBERS: usize = 32;
+const MAX_MOUNT_SITES: usize = 16;
+
+/// Backtrack over straight located withdrawals. Branches with a certified
+/// spring path can still dead-end later. A failed subset is reusable because
+/// every remaining member and installed coil is in its original seated pose.
+fn solve_spring_order(
+    geom: &mut LocatedGeom<'_>,
+    solved: &SolveResult,
+    poses: crate::spring_pose::PoseSet,
+    backend: &mut impl GeometryBackend,
+) -> InsertionOrder {
+    const MAX_CANDIDATES: usize = 256;
+    let n = geom.graph.parts.len();
+    let failure = |diagnostic: crate::diag::Diagnostic| InsertionOrder {
+        outcome: if diagnostic.severity == crate::diag::Severity::Error {
+            OrderOutcome::Blocked
+        } else {
+            OrderOutcome::Indeterminate
+        },
+        blocked: (1..n).collect(),
+        detail: diagnostic.message.clone(),
+        chain_diagnostics: vec![diagnostic],
+        ..Default::default()
+    };
+    if let Some(d) = poses.diagnostics.first() {
+        return failure(d.clone());
+    }
+    let first_site = poses
+        .elements
+        .first()
+        .map(|p| p.site)
+        .or_else(|| poses.general.first().map(|p| p.site));
+    let Some(first) = first_site.and_then(|id| geom.design.spring_sites.get(id.0)) else {
+        return InsertionOrder::default();
+    };
+    let span = first.span;
+    // Only THIS assembly's connectors matter: a scoped design keeps the design-wide
+    // ride and screw tables, so a printed screw in another deliverable must not
+    // block this spring assembly.
+    let ride_or_screw = geom.graph.edges.iter().any(|e| {
+        geom.design.connectors.get(e.connector).is_some_and(|c| {
+            matches!(
+                c.kind,
+                crate::ir::ConnectorKind::Ride { .. } | crate::ir::ConnectorKind::Screw { .. }
+            )
+        })
+    });
+    if ride_or_screw {
+        return failure(first.diagnostic(
+            geom.design,
+            "spring mounting cannot bound a ride or printed screw transition",
+            "W0832",
+        ));
+    }
+    let scene = match crate::spring_mount::Scene::new(
+        geom.design,
+        geom.graph,
+        solved,
+        poses,
+        &geom.handles,
+        backend,
+    ) {
+        Ok(scene) => scene,
+        Err(d) => return failure(d),
+    };
+    if !geom.design.printed_leaves.is_empty() {
+        for (i, solid) in scene.rigid_members().enumerate() {
+            if let (Some(h), Some(b), Some(s)) = (
+                geom.handles.get_mut(i),
+                geom.boxes.get_mut(i),
+                geom.sboxes.get_mut(i),
+            ) {
+                *h = solid.0;
+                *b = solid.1;
+                *s = trusted_box(b);
+            }
+        }
+    }
+    let mut fixed = 1u64;
+    let mut present = 1u64;
+    for (m, part) in geom.graph.parts.iter().enumerate().skip(1) {
+        if environment(geom.design, part.shape) {
+            fixed |= 1 << m;
+        } else {
+            present |= 1 << m;
+        }
+    }
+    if let Some(d) = scene.fixed_seats(fixed) {
+        return failure(d);
+    }
+    if geom.graph.edges.iter().any(|e| {
+        let pair = (1 << e.a) | (1 << e.b);
+        pair & fixed & !1 != 0
+            && pair & !fixed != 0
+            && geom
+                .design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.kind == ConnectorKind::Attach)
+    }) {
+        if let Some(d) = scene
+            .unresolved("the path of reference geometry attached to a moving member is unbounded")
+        {
+            return failure(d);
+        }
+    }
+    let mut search = SpringSearch {
+        geom,
+        scene,
+        span,
+        fixed,
+        parents: crate::assembly::parent_edges(geom.graph),
+        attempts: MAX_CANDIDATES,
+        failed: BTreeMap::new(),
+        steps: Vec::new(),
+    };
+    match search.withdraw(backend, present) {
+        Err(d) => failure(d),
+        Ok(()) => {
+            let mut withdrawals = vec![None; n];
+            let mut order = vec![0];
+            let mut spring_steps = Vec::new();
+            for (m, axis, step) in search.steps.into_iter().rev() {
+                order.push(m);
+                if let Some(w) = withdrawals.get_mut(m) {
+                    *w = Some(axis);
+                }
+                spring_steps.extend(step);
+            }
+            InsertionOrder {
+                detail: order_detail(&order_excluding_ground(&order)),
+                order,
+                withdrawals,
+                spring_steps,
+                ..Default::default()
+            }
+        }
+    }
+}
+
+struct SpringSearch<'a> {
+    geom: &'a LocatedGeom<'a>,
+    scene: crate::spring_mount::Scene<'a>,
+    span: crate::span::Span,
+    fixed: u64,
+    parents: Vec<Option<usize>>,
+    attempts: usize,
+    failed: BTreeMap<u64, crate::diag::Diagnostic>,
+    steps: Vec<(usize, [f64; 3], Vec<crate::spring_mount::SpringStep>)>,
+}
+
+impl SpringSearch<'_> {
+    fn withdraw(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: u64,
+    ) -> Result<(), crate::diag::Diagnostic> {
+        if present == 1 {
+            return Ok(());
+        }
+        if let Some(d) = self.failed.get(&present) {
+            return Err(d.clone());
+        }
+        let here: Vec<_> = (0..self.parents.len())
+            .map(|m| present & (1 << m) != 0)
+            .collect();
+        let mut members: Vec<_> = (1..self.parents.len())
+            .filter(|&m| here.get(m) == Some(&true))
+            .collect();
+        members.sort_by_key(|&m| has_dependents(self.geom.graph, &self.parents, &here, m));
+        let mut blocked = None;
+        let mut unresolved = None;
+        for m in members {
+            let Some(candidates) = self.geom.cands.get(m) else {
+                continue;
+            };
+            for (k, candidate) in candidates.iter().enumerate() {
+                let Some(next) = self.attempts.checked_sub(1) else {
+                    return Err(
+                        self.warning("the bounded mounting search exhausted its candidate budget")
+                    );
+                };
+                self.attempts = next;
+                if !matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
+                    || self.geom.extra.get(m).is_some_and(|extra| {
+                        extra.unbuilt
+                            || extra.carved_self.is_some()
+                            || !extra.partners.is_empty()
+                            || !extra.press.is_empty()
+                            || !extra.locked_by.is_empty()
+                    })
+                {
+                    unresolved.get_or_insert_with(|| {
+                        self.warning("a keyed or elastic snap transition could not be bounded")
+                    });
+                    continue;
+                }
+                let rigid = self.geom.status_exhaustive_along(backend, m, k, &here);
+                if rigid != Status::Pass && !self.scene.torsion_hub(present | self.fixed, m) {
+                    if rigid == Status::Indeterminate {
+                        unresolved.get_or_insert_with(|| {
+                            self.warning("a rigid member approach could not be measured")
+                        });
+                    }
+                    continue;
+                }
+                let mark = backend.arena_mark();
+                let result = self.scene.transition(
+                    backend,
+                    present | self.fixed,
+                    m,
+                    candidate.axis,
+                    candidate.retraction,
+                    rigid == Status::Pass,
+                );
+                if let Err(e) = backend.arena_truncate(mark) {
+                    return Err(self.warning(&e.message));
+                }
+                let result = match result {
+                    Ok(step) => {
+                        self.steps.push((m, candidate.axis, step));
+                        let result = self.withdraw(backend, present & !(1 << m));
+                        if result.is_ok() {
+                            return Ok(());
+                        }
+                        self.steps.pop();
+                        result
+                    }
+                    Err(d) => Err(d),
+                };
+                if let Err(d) = result {
+                    if d.severity == crate::diag::Severity::Error {
+                        blocked.get_or_insert(d);
+                    } else {
+                        unresolved.get_or_insert(d);
+                    }
+                }
+            }
+        }
+        let d = if let Some(d) = unresolved.or(blocked) {
+            d
+        } else {
+            self.warning("no straight rigid withdrawal was available for the spring installation")
+        };
+        self.failed.insert(present, d.clone());
+        Err(d)
+    }
+
+    fn warning(&self, why: &str) -> crate::diag::Diagnostic {
+        self.scene
+            .unresolved(why)
+            .unwrap_or_else(|| crate::diag::Diagnostic::warning(why, self.span).with_code("W0832"))
     }
 }
 
@@ -1821,7 +2149,12 @@ fn joint_motions(
         if skip.get(m).copied().unwrap_or(false) {
             continue;
         }
-        let Some(edge) = parents.get(m).copied().flatten().and_then(|e| graph.edges.get(e)) else {
+        let Some(edge) = parents
+            .get(m)
+            .copied()
+            .flatten()
+            .and_then(|e| graph.edges.get(e))
+        else {
             continue;
         };
         let Some(conn) = design.connectors.get(edge.connector) else {
@@ -2360,8 +2693,15 @@ pub fn conservative_twist_clearance(
     if dbg {
         eprintln!(
             "[twist_clr] total={:.1}deg samples={} max_overlap={:.4}mm3 at phi={:.1}deg -> {}",
-            total_angle.to_degrees(), samples, max_v, max_phi.to_degrees(),
-            if saw_indeterminate { "Indeterminate" } else { "Pass" }
+            total_angle.to_degrees(),
+            samples,
+            max_v,
+            max_phi.to_degrees(),
+            if saw_indeterminate {
+                "Indeterminate"
+            } else {
+                "Pass"
+            }
         );
     }
     if saw_indeterminate {
@@ -2484,7 +2824,11 @@ fn member_axial_height(
 ) -> Option<f64> {
     // Exact IR height for an on-axis primitive: cheap, deterministic, unchanged path.
     if let Some(h) = crate::history::shape_height(design, shape) {
-        return if h.is_finite() && h >= 0.0 { Some(h) } else { None };
+        return if h.is_finite() && h >= 0.0 {
+            Some(h)
+        } else {
+            None
+        };
     }
     // No IR-readable height (imported B-rep / union): MEASURE the placed solid's
     // `+Z` extent rather than under-count it as 0.0. A missing placed handle, no
@@ -2902,7 +3246,10 @@ impl LocatedGeom<'_> {
     /// is its hole part, for the screw moving along `rel` relative to it (deeper into the
     /// hole: the deeper cut, else the way-out one). `None`: no exemption (the whole part).
     fn hole_cut(&self, a: usize, b: usize, rel: [f64; 3]) -> Option<(Handle, Option<BBox>)> {
-        let sc = self.screw_cuts.iter().find(|sc| sc.hole == a && sc.screw == b)?;
+        let sc = self
+            .screw_cuts
+            .iter()
+            .find(|sc| sc.hole == a && sc.screw == b)?;
         let into = sc.axis[0] * rel[0] + sc.axis[1] * rel[1] + sc.axis[2] * rel[2];
         if into > 1e-9 {
             sc.deeper
@@ -2982,10 +3329,16 @@ fn free_moves(
             continue;
         }
         seen.push(clusters[m]);
-        let members: Vec<usize> = (0..n).filter(|&x| present[x] && clusters[x] == clusters[m]).collect();
+        let members: Vec<usize> = (0..n)
+            .filter(|&x| present[x] && clusters[x] == clusters[m])
+            .collect();
         let mut joint: Option<(usize, [f64; 3], f64, f64)> = None; // (connector, axis, lo, hi)
         let mut ok = true;
-        for e in graph.edges.iter().filter(|e| members.contains(&e.a) != members.contains(&e.b)) {
+        for e in graph
+            .edges
+            .iter()
+            .filter(|e| members.contains(&e.a) != members.contains(&e.b))
+        {
             let other = if members.contains(&e.a) { e.b } else { e.a };
             if !present[other] {
                 continue;
@@ -2995,7 +3348,9 @@ fn free_moves(
                 break;
             };
             let cluster_is_b = members.contains(&e.b);
-            let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a) else {
+            let Some(w) =
+                crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)
+            else {
                 ok = false;
                 break;
             };
@@ -3003,7 +3358,12 @@ fn free_moves(
             let (lo, hi) = match conn.kind {
                 ConnectorKind::Rest { .. } if cluster_is_b => (0.0, 60.0),
                 ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint } if cluster_is_b => {
-                    let solved_q = values.get(joint).cloned().flatten().and_then(|v| v.first().copied()).unwrap_or(0.0);
+                    let solved_q = values
+                        .get(joint)
+                        .cloned()
+                        .flatten()
+                        .and_then(|v| v.first().copied())
+                        .unwrap_or(0.0);
                     // Where the carriage is now: earlier maneuvers moved it (or its guide).
                     let q = solved_q + moved_along(&members, z) - moved_along(&[other], z);
                     match design.mech_joints.get(joint).and_then(|s| s.range) {
@@ -3076,7 +3436,11 @@ fn clear_travel(
     if move_is_clear(backend, geom, present, members, axis, cap) {
         return cap;
     }
-    let rungs: Vec<f64> = MOVE_LADDER.iter().copied().filter(|&d| d < cap - 1e-9).collect();
+    let rungs: Vec<f64> = MOVE_LADDER
+        .iter()
+        .copied()
+        .filter(|&d| d < cap - 1e-9)
+        .collect();
     let (mut lo, mut hi) = (0usize, rungs.len()); // rungs[..lo] clear, rungs[hi..] not
     while lo < hi {
         let mid = (lo + hi) / 2;
@@ -3121,14 +3485,20 @@ fn debug_blockers(
             c.pre
                 .map(|(a, l)| format!(" after {l:.1}mm along {:?}", r(a)))
                 .unwrap_or_default(),
-            if blockers.is_empty() { "clear".into() } else { member_list(&blockers) }
+            if blockers.is_empty() {
+                "clear".into()
+            } else {
+                member_list(&blockers)
+            }
         ));
     }
     why.join("; ")
 }
 
 /// The rungs a maneuver tries (mm).
-const MOVE_LADDER: [f64; 14] = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0];
+const MOVE_LADDER: [f64; 14] = [
+    0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0,
+];
 
 fn move_is_clear(
     backend: &mut impl GeometryBackend,
@@ -3178,18 +3548,32 @@ fn move_is_clear(
 /// handles and boxes replaced. A solid the backend cannot locate is an error and `geom`
 /// is left as it was — a moved box over an unmoved solid would let the box gate and the
 /// kernel judge two different poses.
-fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv: &Maneuver) -> GeometryResult<()> {
-    let t = [mv.axis[0] * mv.distance, mv.axis[1] * mv.distance, mv.axis[2] * mv.distance];
+fn apply_move(
+    backend: &mut impl GeometryBackend,
+    geom: &mut LocatedGeom<'_>,
+    mv: &Maneuver,
+) -> GeometryResult<()> {
+    let t = [
+        mv.axis[0] * mv.distance,
+        mv.axis[1] * mv.distance,
+        mv.axis[2] * mv.distance,
+    ];
     // A location move (shared geometry, no copy): the same solid, moved.
     let mut handles: Vec<(usize, Handle)> = Vec::with_capacity(mv.members.len());
     let mut cuts: Vec<(usize, Handle, Option<Handle>)> = Vec::new();
     for &m in &mv.members {
-        let h = *geom
-            .handles
-            .get(m)
-            .ok_or_else(|| GeometryError::new(format!("the maneuver moves member #{m}, which has no solid")))?;
+        let h = *geom.handles.get(m).ok_or_else(|| {
+            GeometryError::new(format!(
+                "the maneuver moves member #{m}, which has no solid"
+            ))
+        })?;
         handles.push((m, backend.locate(h, [0.0; 3], 0.0, t)?));
-        for (i, sc) in geom.screw_cuts.iter().enumerate().filter(|(_, sc)| sc.hole == m) {
+        for (i, sc) in geom
+            .screw_cuts
+            .iter()
+            .enumerate()
+            .filter(|(_, sc)| sc.hole == m)
+        {
             let out = backend.locate(sc.out.0, [0.0; 3], 0.0, t)?;
             let deeper = match sc.deeper {
                 Some((h, _)) if h == sc.out.0 => Some(out),
@@ -3212,12 +3596,13 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
             carved_self,
         } = geom.motions[x]
         {
-            let mut relocate = |h: Option<Handle>, follows: usize| -> GeometryResult<Option<Handle>> {
-                match h {
-                    Some(h) if moves(follows) => backend.locate(h, [0.0; 3], 0.0, t).map(Some),
-                    other => Ok(other),
-                }
-            };
+            let mut relocate =
+                |h: Option<Handle>, follows: usize| -> GeometryResult<Option<Handle>> {
+                    match h {
+                        Some(h) if moves(follows) => backend.locate(h, [0.0; 3], 0.0, t).map(Some),
+                        other => Ok(other),
+                    }
+                };
             let cp = relocate(carved_partner, partner)?;
             let cs = relocate(carved_self, x)?;
             if (cp, cs) != (carved_partner, carved_self) {
@@ -3311,7 +3696,10 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
                 None => boxes[m],
             };
             let (lo, _) = project(&b, c.axis);
-            let far = boxes.iter().map(|b| project(b, c.axis).1).fold(f64::NEG_INFINITY, f64::max);
+            let far = boxes
+                .iter()
+                .map(|b| project(b, c.axis).1)
+                .fold(f64::NEG_INFINITY, f64::max);
             c.retraction = (far - lo).max(0.0) + RETRACTION_MARGIN_MM;
         }
     }
@@ -3340,7 +3728,9 @@ fn some_withdrawable(
     let mut memos: Vec<PairMemo> = (0..slots).map(|_| PairMemo::new(n)).collect();
     // The members the trial left where they were at the stall.
     let unmoved: Vec<bool> = match known {
-        Some((stall, _)) => (0..n).map(|o| stall.handles.get(o) == geom.handles.get(o)).collect(),
+        Some((stall, _)) => (0..n)
+            .map(|o| stall.handles.get(o) == geom.handles.get(o))
+            .collect(),
         None => Vec::new(),
     };
     // Copy every known cell of an unchanged pair (two unmoved members, the candidate as at
@@ -3348,7 +3738,8 @@ fn some_withdrawable(
     let carry = |from: &[PairMemo], to: &mut [PairMemo]| {
         let Some((stall, _)) = known else { return };
         for (k, (src, dst)) in from.iter().zip(to.iter_mut()).enumerate() {
-            for m in (0..n).filter(|&m| unmoved[m] && stall.cands[m].get(k) == geom.cands[m].get(k)) {
+            for m in (0..n).filter(|&m| unmoved[m] && stall.cands[m].get(k) == geom.cands[m].get(k))
+            {
                 for o in (0..n).filter(|&o| unmoved[o]) {
                     if let Some(st) = src.get(m, o) {
                         dst.set(m, o, st);
@@ -3382,7 +3773,12 @@ fn some_withdrawable(
 /// sweeps comes near the ORIGINAL box of a moved member was not blocked by it and stays
 /// stuck — the move took nothing out of its way. Kept whenever that cannot be shown: a
 /// changed candidate, a joint motion or snap of its own, an untrusted box.
-fn maneuver_tests(stall: &LocatedGeom<'_>, trial: &LocatedGeom<'_>, present: &[bool], members: &[usize]) -> Vec<usize> {
+fn maneuver_tests(
+    stall: &LocatedGeom<'_>,
+    trial: &LocatedGeom<'_>,
+    present: &[bool],
+    members: &[usize],
+) -> Vec<usize> {
     let n = present.len();
     let moved: Vec<usize> = (0..n)
         .filter(|&o| stall.handles.get(o) != trial.handles.get(o))
@@ -3413,11 +3809,16 @@ fn maneuver_tests(stall: &LocatedGeom<'_>, trial: &LocatedGeom<'_>, present: &[b
                 let swept = match c.pre {
                     Some((a, l)) => {
                         let corner = shifted_box(&b, a, l);
-                        union(&union(&b, &corner), &shifted_box(&corner, c.axis, c.retraction))
+                        union(
+                            &union(&b, &corner),
+                            &shifted_box(&corner, c.axis, c.retraction),
+                        )
                     }
                     None => union(&b, &shifted_box(&b, c.axis, c.retraction)),
                 };
-                moved.iter().any(|&o| stall.sboxes[o].is_none_or(|ob| near(&swept, &ob)))
+                moved
+                    .iter()
+                    .any(|&o| stall.sboxes[o].is_none_or(|ob| near(&swept, &ob)))
             }),
             _ => true,
         };
@@ -3466,7 +3867,12 @@ fn find_maneuver(
             Ok(()) => true,
             Err(e) => {
                 unapplied.borrow_mut().get_or_insert_with(|| {
-                    format!("moving {} by {:.1}mm failed: {}", member_list(&mv.members), mv.distance, e.message)
+                    format!(
+                        "moving {} by {:.1}mm failed: {}",
+                        member_list(&mv.members),
+                        mv.distance,
+                        e.message
+                    )
                 });
                 false
             }
@@ -3491,7 +3897,15 @@ fn find_maneuver(
                 connector: *c,
             };
             let mut trial = geom.clone();
-            if applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, known, present, &maneuver_tests(geom, &trial, present, members)) {
+            if applied(backend, &mut trial, &mv)
+                && some_withdrawable(
+                    backend,
+                    &trial,
+                    known,
+                    present,
+                    &maneuver_tests(geom, &trial, present, members),
+                )
+            {
                 return Ok(Some(vec![mv]));
             }
         }
@@ -3518,7 +3932,14 @@ fn find_maneuver(
             let unlocks = |backend: &mut _, d: f64| {
                 let mv = mk(members, *c, *axis, d);
                 let mut trial = g.clone();
-                applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, known, present, &maneuver_tests(geom, &trial, present, members))
+                applied(backend, &mut trial, &mv)
+                    && some_withdrawable(
+                        backend,
+                        &trial,
+                        known,
+                        present,
+                        &maneuver_tests(geom, &trial, present, members),
+                    )
             };
             let frees = unlocks(backend, reach);
             if insertion_debug() {
@@ -3528,12 +3949,20 @@ fn find_maneuver(
                     axis.map(|x| (x * 100.0).round() / 100.0),
                     reach,
                     cap,
-                    if frees { "frees a part" } else { "frees nothing" }
+                    if frees {
+                        "frees a part"
+                    } else {
+                        "frees nothing"
+                    }
                 );
                 if !frees {
                     let mut trial = g.clone();
-                    if let Err(e) = apply_move(backend, &mut trial, &mk(members, *c, *axis, reach)) {
-                        eprintln!("[insertion-debug]     the move could not be applied: {}", e.message);
+                    if let Err(e) = apply_move(backend, &mut trial, &mk(members, *c, *axis, reach))
+                    {
+                        eprintln!(
+                            "[insertion-debug]     the move could not be applied: {}",
+                            e.message
+                        );
                     }
                     for &m in members {
                         eprintln!(
@@ -3639,7 +4068,10 @@ fn both_ways_kind(kind: ConnectorKind) -> bool {
 /// `±Y`): a hub whose pin is out slides off its pivot across the axis; a part set down
 /// may be lifted off or slid off its support.
 fn sideways_kind(kind: ConnectorKind) -> bool {
-    matches!(kind, ConnectorKind::Pivot { .. } | ConnectorKind::Rest { .. })
+    matches!(
+        kind,
+        ConnectorKind::Pivot { .. } | ConnectorKind::Rest { .. }
+    )
 }
 
 /// The straight withdrawal directions of member `m` when EVERY connector it takes part in
@@ -3968,7 +4400,15 @@ impl LocatedGeom<'_> {
         let tier = self.diag_from.get(m).copied().unwrap_or(kmax).min(kmax);
         for k in 0..kmax {
             if let Some(batch) = tier_batch(k, tier) {
-                self.prefill(backend, memos, pending, &mv, m, k..batch.end.min(kmax), present);
+                self.prefill(
+                    backend,
+                    memos,
+                    pending,
+                    &mv,
+                    m,
+                    k..batch.end.min(kmax),
+                    present,
+                );
             }
             best = better(
                 best,
@@ -4309,18 +4749,52 @@ impl LocatedGeom<'_> {
         let fail = PairEval::Done(Status::Fail);
         match pre {
             Some((a, l)) => {
-                let p1 = mesh_sweep_plan(mi, si, mbox.as_ref(), sbox.as_ref(), a, l, sample_count(l), excused, PRESS_FIT_ALLOWANCE);
+                let p1 = mesh_sweep_plan(
+                    mi,
+                    si,
+                    mbox.as_ref(),
+                    sbox.as_ref(),
+                    a,
+                    l,
+                    sample_count(l),
+                    excused,
+                    PRESS_FIT_ALLOWANCE,
+                );
                 if !keep(p1, SweepStart::Seat(moving), a) {
                     return fail;
                 }
                 let (travel, samples) = near_seat(l);
-                let p2 = mesh_sweep_plan(mi, si, mbox.as_ref(), sbox.as_ref(), a, travel, samples, excused, PRESS_FIT_ALLOWANCE);
+                let p2 = mesh_sweep_plan(
+                    mi,
+                    si,
+                    mbox.as_ref(),
+                    sbox.as_ref(),
+                    a,
+                    travel,
+                    samples,
+                    excused,
+                    PRESS_FIT_ALLOWANCE,
+                );
                 if !keep(p2, SweepStart::Seat(moving), a) {
                     return fail;
                 }
-                let corner = mi.moved(&crate::assembly::Transform::translation(a[0] * l, a[1] * l, a[2] * l));
+                let corner = mi.moved(&crate::assembly::Transform::translation(
+                    a[0] * l,
+                    a[1] * l,
+                    a[2] * l,
+                ));
                 let cbox = mbox.map(|b| shifted_box(&b, a, l));
-                let p3 = mesh_sweep_plan(&corner, si, cbox.as_ref(), sbox.as_ref(), axis, r, sample_count(r), false, PRESS_FIT_ALLOWANCE);
+                let p3 = mesh_sweep_plan(
+                    &corner,
+                    si,
+                    cbox.as_ref(),
+                    sbox.as_ref(),
+                    axis,
+                    r,
+                    sample_count(r),
+                    false,
+                    PRESS_FIT_ALLOWANCE,
+                );
                 if !keep(
                     p3,
                     SweepStart::Corner {
@@ -4334,13 +4808,33 @@ impl LocatedGeom<'_> {
                 }
             }
             None => {
-                let p = mesh_sweep_plan(mi, si, mbox.as_ref(), sbox.as_ref(), axis, r, sample_count(r), excused, PRESS_FIT_ALLOWANCE);
+                let p = mesh_sweep_plan(
+                    mi,
+                    si,
+                    mbox.as_ref(),
+                    sbox.as_ref(),
+                    axis,
+                    r,
+                    sample_count(r),
+                    excused,
+                    PRESS_FIT_ALLOWANCE,
+                );
                 if !keep(p, SweepStart::Seat(moving), axis) {
                     return fail;
                 }
                 if self.both_ways[m] {
                     let (travel, samples) = near_seat(r);
-                    let p = mesh_sweep_plan(mi, si, mbox.as_ref(), sbox.as_ref(), axis, travel, samples, excused, PRESS_FIT_ALLOWANCE);
+                    let p = mesh_sweep_plan(
+                        mi,
+                        si,
+                        mbox.as_ref(),
+                        sbox.as_ref(),
+                        axis,
+                        travel,
+                        samples,
+                        excused,
+                        PRESS_FIT_ALLOWANCE,
+                    );
                     if !keep(p, SweepStart::Seat(moving), axis) {
                         return fail;
                     }
@@ -4370,7 +4864,10 @@ impl LocatedGeom<'_> {
         ks: std::ops::Range<usize>,
         present: &[bool],
     ) {
-        if !crate::collide::enabled() || mv.twist.is_some() || backend.collision_mesh(mv.moving).is_none() {
+        if !crate::collide::enabled()
+            || mv.twist.is_some()
+            || backend.collision_mesh(mv.moving).is_none()
+        {
             return;
         }
         // Stage 1: each slot's likeliest blockers (the parts that blocked most often so far,
@@ -4378,13 +4875,23 @@ impl LocatedGeom<'_> {
         // the slots stage 1 left undecided. A slot a memoized failing pair already decides
         // needs neither (the replay returns that `Fail` before reading any other pair).
         let open = |k: usize, o: usize, memos: &[PairMemo], pending: &PendingPairs| {
-            o != m && present[o] && memos[k].get(m, o).is_none() && !pending.map.contains_key(&(k, m, o))
+            o != m
+                && present[o]
+                && memos[k].get(m, o).is_none()
+                && !pending.map.contains_key(&(k, m, o))
         };
         let decided = |k: usize, memos: &[PairMemo]| {
-            (0..present.len()).any(|o| o != m && present[o] && memos[k].get(m, o) == Some(Status::Fail))
+            (0..present.len())
+                .any(|o| o != m && present[o] && memos[k].get(m, o) == Some(Status::Fail))
         };
-        let vol = |b: &BBox| (0..3).map(|i| (b.max[i] - b.min[i]).max(0.0)).product::<f64>();
-        let mut likely: Vec<usize> = (0..present.len()).filter(|&o| o != m && present[o]).collect();
+        let vol = |b: &BBox| {
+            (0..3)
+                .map(|i| (b.max[i] - b.min[i]).max(0.0))
+                .product::<f64>()
+        };
+        let mut likely: Vec<usize> = (0..present.len())
+            .filter(|&o| o != m && present[o])
+            .collect();
         likely.sort_by(|&x, &y| {
             pending
                 .blocks
@@ -4436,7 +4943,8 @@ impl LocatedGeom<'_> {
             return;
         }
         // The meshes (the backend, in a fixed order), then the pure part in parallel.
-        let mut table: std::collections::BTreeMap<usize, crate::collide::MeshInstance> = Default::default();
+        let mut table: std::collections::BTreeMap<usize, crate::collide::MeshInstance> =
+            Default::default();
         let mut want: Vec<Handle> = Vec::new();
         for &(k, o) in &tasks {
             want.push(self.static_of(mv, m, k, o).0);
@@ -4579,7 +5087,9 @@ pub(crate) fn sweep_pair(
     if crate::collide::enabled() {
         if let Some(mi) = backend.collision_mesh(moving) {
             if let Some(si) = backend.collision_mesh(stat) {
-                let plan = mesh_sweep_plan(&mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance);
+                let plan = mesh_sweep_plan(
+                    &mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance,
+                );
                 return settle(backend, plan, moving, axis, stat, allowance);
             }
         }
@@ -4755,7 +5265,10 @@ enum MeshSweep {
     /// No proven collision: the offsets the meshes left undecided, for the kernel (the
     /// deepest first, then the rest in sweep order; none = clear), and whether some sample
     /// was not even posable (non-finite).
-    Pending { offsets: Vec<f64>, indeterminate: bool },
+    Pending {
+        offsets: Vec<f64>,
+        indeterminate: bool,
+    },
 }
 
 /// The box gate and the sample window of a sweep (see [`sweep_pair`]); `None` when the
@@ -4929,7 +5442,9 @@ fn resolve_offsets(
         let m = SWEEP_CLIP_MARGIN_MM;
         let (t_lo, t_hi) = offsets
             .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &t| (lo.min(t), hi.max(t)));
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &t| {
+                (lo.min(t), hi.max(t))
+            });
         let (s0, s1) = (shifted_box(&a, axis, t_lo), shifted_box(&a, axis, t_hi));
         let col = BBox {
             min: std::array::from_fn(|k| s0.min[k].min(s1.min[k]) - m),
@@ -5002,12 +5517,18 @@ fn resolve_offsets(
 /// cannot be built or leaves nothing measurable (then the whole body is measured).
 fn clip_to(backend: &mut impl GeometryBackend, h: Handle, b: &BBox) -> GeometryResult<Handle> {
     let c = backend
-        .box3(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2])
+        .box3(
+            b.max[0] - b.min[0],
+            b.max[1] - b.min[1],
+            b.max[2] - b.min[2],
+        )
         .and_then(|bx| backend.translate(bx, b.min[0], b.min[1], b.min[2]))
         .and_then(|bx| backend.intersect(h, bx))?;
     match backend.measure_bbox(c) {
         Ok(cb) if (0..3).all(|k| cb.min[k].is_finite() && cb.max[k] >= cb.min[k]) => Ok(c),
-        _ => Err(crate::geom::GeometryError::new("the clip is empty or unmeasurable")),
+        _ => Err(crate::geom::GeometryError::new(
+            "the clip is empty or unmeasurable",
+        )),
     }
 }
 
@@ -5042,7 +5563,11 @@ fn settle(
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SweepStart {
     Seat(Handle),
-    Corner { base: Handle, axis: [f64; 3], dist: f64 },
+    Corner {
+        base: Handle,
+        axis: [f64; 3],
+        dist: f64,
+    },
 }
 
 /// One sweep of a pair with samples left to the kernel.
@@ -5218,59 +5743,67 @@ fn twist_pair(
     let mark = meshes.as_ref().map(|_| backend.arena_mark());
     let mut deferred: Vec<f64> = Vec::new();
     let st = (|| {
-    for k in 0..samples {
-        let phi = if samples <= 1 {
-            tw.angle
-        } else {
-            tw.angle * (k as f64) / ((samples - 1) as f64)
-        };
-        if !phi.is_finite() {
-            saw_indeterminate = true;
-            continue;
-        }
-        if let Some((b, s)) = gate {
-            if rotated_box(b, tw.axis, tw.loc, phi)
-                .is_some_and(|rb| box_separation(&rb, s).is_some())
-            {
+        for k in 0..samples {
+            let phi = if samples <= 1 {
+                tw.angle
+            } else {
+                tw.angle * (k as f64) / ((samples - 1) as f64)
+            };
+            if !phi.is_finite() {
+                saw_indeterminate = true;
                 continue;
             }
-        }
-        if let Some((mb, ms)) = &meshes {
-            let turn = crate::assembly::Transform::rotation(tw.axis[0], tw.axis[1], tw.axis[2], phi)
-                .map(|r| {
-                    crate::assembly::Transform::translation(tw.loc[0], tw.loc[1], tw.loc[2])
-                        .compose(&r)
-                        .compose(&crate::assembly::Transform::translation(
-                            -tw.loc[0], -tw.loc[1], -tw.loc[2],
-                        ))
-                });
-            if let Some(turn) = turn {
-                match crate::collide::judge_verdict(&mb.moved(&turn), ms, MOTION_CLEARANCE_ALLOWANCE, 1.0) {
-                    crate::collide::Verdict::Apart(_) | crate::collide::Verdict::Touch => continue,
-                    crate::collide::Verdict::Collide => return Status::Fail,
-                    // Measured by the kernel after the turn, unless a proven collision
-                    // decides it first.
-                    crate::collide::Verdict::Unsure => {
-                        deferred.push(phi);
-                        continue;
+            if let Some((b, s)) = gate {
+                if rotated_box(b, tw.axis, tw.loc, phi)
+                    .is_some_and(|rb| box_separation(&rb, s).is_some())
+                {
+                    continue;
+                }
+            }
+            if let Some((mb, ms)) = &meshes {
+                let turn =
+                    crate::assembly::Transform::rotation(tw.axis[0], tw.axis[1], tw.axis[2], phi)
+                        .map(|r| {
+                            crate::assembly::Transform::translation(tw.loc[0], tw.loc[1], tw.loc[2])
+                                .compose(&r)
+                                .compose(&crate::assembly::Transform::translation(
+                                    -tw.loc[0], -tw.loc[1], -tw.loc[2],
+                                ))
+                        });
+                if let Some(turn) = turn {
+                    match crate::collide::judge_verdict(
+                        &mb.moved(&turn),
+                        ms,
+                        MOTION_CLEARANCE_ALLOWANCE,
+                        1.0,
+                    ) {
+                        crate::collide::Verdict::Apart(_) | crate::collide::Verdict::Touch => {
+                            continue
+                        }
+                        crate::collide::Verdict::Collide => return Status::Fail,
+                        // Measured by the kernel after the turn, unless a proven collision
+                        // decides it first.
+                        crate::collide::Verdict::Unsure => {
+                            deferred.push(phi);
+                            continue;
+                        }
                     }
                 }
             }
+            if let Err(st) = measure_turn(backend, body, stat, tw, phi, &mut saw_indeterminate) {
+                return st;
+            }
         }
-        if let Err(st) = measure_turn(backend, body, stat, tw, phi, &mut saw_indeterminate) {
-            return st;
+        for phi in std::mem::take(&mut deferred) {
+            if let Err(st) = measure_turn(backend, body, stat, tw, phi, &mut saw_indeterminate) {
+                return st;
+            }
         }
-    }
-    for phi in std::mem::take(&mut deferred) {
-        if let Err(st) = measure_turn(backend, body, stat, tw, phi, &mut saw_indeterminate) {
-            return st;
+        if saw_indeterminate {
+            Status::Indeterminate
+        } else {
+            Status::Pass
         }
-    }
-    if saw_indeterminate {
-        Status::Indeterminate
-    } else {
-        Status::Pass
-    }
     })();
     if let Some(mk) = mark {
         let _ = backend.arena_truncate(mk);
@@ -5424,8 +5957,14 @@ mod tests {
         assert!(legacy.accepted(), "{:?}", legacy.diagnostics);
         let d = legacy.design.unwrap();
         let g = build_graph(&d);
-        assert!(d.is_reference(g.parts[2].shape), "an import is a reference by default");
-        assert!(!environment(&d, g.parts[2].shape), "but a legacy design keeps it in the search");
+        assert!(
+            d.is_reference(g.parts[2].shape),
+            "an import is a reference by default"
+        );
+        assert!(
+            !environment(&d, g.parts[2].shape),
+            "but a legacy design keeps it in the search"
+        );
         assert!(!environment(&d, g.parts[1].shape));
 
         let pivot = "provide(base.pin, S { d: 1mm }, move(cylinder(1mm, 2mm, datum_z()), 50mm, 30mm, 10mm));
@@ -5437,7 +5976,10 @@ mod tests {
         let d = mech.design.unwrap();
         assert!(crate::mounting::applies(&d));
         let g = build_graph(&d);
-        assert!(environment(&d, g.parts[2].shape), "a mechanism design leaves the import out");
+        assert!(
+            environment(&d, g.parts[2].shape),
+            "a mechanism design leaves the import out"
+        );
 
         let marked = compile(&GLUED_IMPORT.replace("EXTRA", "").replace(
             "let plate = box(20mm, 20mm, 4mm);",
@@ -5446,7 +5988,10 @@ mod tests {
         assert!(marked.accepted(), "{:?}", marked.diagnostics);
         let d = marked.design.unwrap();
         let g = build_graph(&d);
-        assert!(environment(&d, g.parts[1].shape), "a `reference(…)` is environment in any design");
+        assert!(
+            environment(&d, g.parts[1].shape),
+            "a `reference(…)` is environment in any design"
+        );
     }
 
     /// The prefill batches stop at the diagonal tier and grow again from it, covering every
@@ -5460,7 +6005,10 @@ mod tests {
                 if let Some(b) = tier_batch(k, tier) {
                     assert_eq!(b.start, k);
                     let end = b.end.min(kmax);
-                    assert!(k >= tier || end <= tier, "tier {tier}: batch {k}..{end} crosses it");
+                    assert!(
+                        k >= tier || end <= tier,
+                        "tier {tier}: batch {k}..{end} crosses it"
+                    );
                     for c in &mut covered[k..end] {
                         *c += 1;
                     }
@@ -5953,7 +6501,13 @@ mod tests {
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
             self.inner.volume(h)
         }
-        fn bounding_extent(&mut self, _h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
+        fn bounding_extent(
+            &mut self,
+            _h: Handle,
+            _dx: f64,
+            _dy: f64,
+            _dz: f64,
+        ) -> GeometryResult<f64> {
             // A real kernel CAN measure the span — return the scripted extent regardless
             // of direction (the retraction reads the +Z span).
             Ok(self.extent)
@@ -6209,7 +6763,11 @@ mod tests {
              through by the coaxial-seat exclusion: {}",
             report.detail
         );
-        assert_eq!(report.blocked, vec![1], "the over-wide pin (member #1) is blocked");
+        assert_eq!(
+            report.blocked,
+            vec![1],
+            "the over-wide pin (member #1) is blocked"
+        );
     }
 
     // ---- a blocked insertion is reported ----------------------------------
@@ -6304,7 +6862,10 @@ mod tests {
             report.detail
         );
         assert!(report.is_indeterminate());
-        assert!(!report.has_no_order(), "indeterminate is a soft, not hard, fail");
+        assert!(
+            !report.has_no_order(),
+            "indeterminate is a soft, not hard, fail"
+        );
         // The ground is still placed; the un-confirmable part is reported blocked.
         assert_eq!(report.order, vec![0]);
         assert_eq!(report.blocked, vec![1]);
@@ -6336,7 +6897,12 @@ mod tests {
         // confident order or a confident block.
         let mut b = FakeBackend::with_common_volume(PRESS_FIT_ALLOWANCE);
         let report = order(BOLTED, &mut b);
-        assert_eq!(report.outcome, OrderOutcome::Indeterminate, "{}", report.detail);
+        assert_eq!(
+            report.outcome,
+            OrderOutcome::Indeterminate,
+            "{}",
+            report.detail
+        );
     }
 
     // ---- determinism -------------------------------------------------------
@@ -6376,7 +6942,10 @@ mod tests {
         let samples = sample_count(retraction);
         let first = sample_offset(retraction, samples, 0);
         let last = sample_offset(retraction, samples, samples - 1);
-        assert!((first - retraction).abs() < 1e-9, "first sample is the retracted start");
+        assert!(
+            (first - retraction).abs() < 1e-9,
+            "first sample is the retracted start"
+        );
         assert!((last - 0.0).abs() < 1e-9, "last sample is the seat");
         // Monotonically decreasing.
         let mut prev = f64::INFINITY;
@@ -6459,7 +7028,11 @@ mod tests {
         let (kx, ky, kz) = axis;
         let (c, s) = (angle.cos(), angle.sin());
         // k × v
-        let cross = [ky * v[2] - kz * v[1], kz * v[0] - kx * v[2], kx * v[1] - ky * v[0]];
+        let cross = [
+            ky * v[2] - kz * v[1],
+            kz * v[0] - kx * v[2],
+            kx * v[1] - ky * v[0],
+        ];
         // k · v
         let dot = kx * v[0] + ky * v[1] + kz * v[2];
         // v cos + (k×v) sin + k (k·v)(1-cos)
@@ -6493,7 +7066,10 @@ mod tests {
         );
         // And applying it maps +Z onto +X.
         let mapped = rotate_vec((ax, ay, az), angle, [0.0, 0.0, 1.0]);
-        assert!(approx(mapped, [1.0, 0.0, 0.0], 1e-9), "+Z maps to +X, got {mapped:?}");
+        assert!(
+            approx(mapped, [1.0, 0.0, 0.0], 1e-9),
+            "+Z maps to +X, got {mapped:?}"
+        );
     }
 
     #[test]
@@ -6502,10 +7078,16 @@ mod tests {
         // product is zero), so the canonical +X is chosen and the angle is π.
         let (ax, ay, az, angle) = align_z_to([0.0, 0.0, -1.0]);
         assert_eq!((ax, ay, az), (1.0, 0.0, 0.0), "canonical +X axis");
-        assert!((angle - std::f64::consts::PI).abs() < 1e-12, "angle is π, got {angle}");
+        assert!(
+            (angle - std::f64::consts::PI).abs() < 1e-12,
+            "angle is π, got {angle}"
+        );
         // Applying it maps +Z onto −Z.
         let mapped = rotate_vec((ax, ay, az), angle, [0.0, 0.0, 1.0]);
-        assert!(approx(mapped, [0.0, 0.0, -1.0], 1e-9), "+Z maps to −Z, got {mapped:?}");
+        assert!(
+            approx(mapped, [0.0, 0.0, -1.0], 1e-9),
+            "+Z maps to −Z, got {mapped:?}"
+        );
     }
 
     #[test]
@@ -6522,9 +7104,15 @@ mod tests {
             let (ax, ay, az, angle) = align_z_to(t);
             // The returned axis is unit length (a clean rotation axis).
             let alen = (ax * ax + ay * ay + az * az).sqrt();
-            assert!((alen - 1.0).abs() < 1e-9, "axis must be unit, got len {alen}");
+            assert!(
+                (alen - 1.0).abs() < 1e-9,
+                "axis must be unit, got len {alen}"
+            );
             let mapped = rotate_vec((ax, ay, az), angle, [0.0, 0.0, 1.0]);
-            assert!(approx(mapped, t, 1e-9), "+Z must map onto {t:?}, got {mapped:?}");
+            assert!(
+                approx(mapped, t, 1e-9),
+                "+Z must map onto {t:?}, got {mapped:?}"
+            );
         }
     }
 
@@ -6714,18 +7302,40 @@ mod tests {
         let s2 = motion.cylinder(20.0, 6.0).expect("cylinder");
         let sep =
             conservative_separation_status(&mut motion, m2, &[s2], [0.0, 0.0, 1.0], 30.0, 0.5);
-        assert_ne!(sep, Status::Pass, "the motion path must NOT wave a 0.5 mm³ overlap through");
-        assert_eq!(sep, Status::Fail, "a 0.5 mm³ swept overlap is a confident foul on the motion path");
+        assert_ne!(
+            sep,
+            Status::Pass,
+            "the motion path must NOT wave a 0.5 mm³ overlap through"
+        );
+        assert_eq!(
+            sep,
+            Status::Fail,
+            "a 0.5 mm³ swept overlap is a confident foul on the motion path"
+        );
 
         // Inference intermediate-TWIST path: likewise a confident jam, never a silent clear.
         let mut twist = FakeBackend::with_common_volume(overlap);
         let m3 = twist.cylinder(8.0, 12.0).expect("cylinder");
         let s3 = twist.cylinder(20.0, 6.0).expect("cylinder");
         let tw = conservative_twist_clearance(
-            &mut twist, m3, &[s3], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05,
+            &mut twist,
+            m3,
+            &[s3],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+            0.5,
+            0.05,
         );
-        assert_ne!(tw, Status::Pass, "the twist path must NOT wave a 0.5 mm³ overlap through");
-        assert_eq!(tw, Status::Fail, "a 0.5 mm³ mid-twist overlap is a confident jam");
+        assert_ne!(
+            tw,
+            Status::Pass,
+            "the twist path must NOT wave a 0.5 mm³ overlap through"
+        );
+        assert_eq!(
+            tw,
+            Status::Fail,
+            "a 0.5 mm³ mid-twist overlap is a confident jam"
+        );
     }
 
     // ---- M3 rotate_about_axis + conservative_twist_clearance --------------------------
@@ -6853,7 +7463,15 @@ mod tests {
         let moving = clear.cylinder(8.0, 12.0).expect("cylinder");
         let stat = clear.cylinder(20.0, 6.0).expect("cylinder");
         assert_eq!(
-            conservative_twist_clearance(&mut clear, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05),
+            conservative_twist_clearance(
+                &mut clear,
+                moving,
+                &[stat],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                0.5,
+                0.05
+            ),
             Status::Pass,
             "an all-clear rotation is Pass"
         );
@@ -6862,7 +7480,15 @@ mod tests {
         let moving = jam.cylinder(8.0, 12.0).expect("cylinder");
         let stat = jam.cylinder(20.0, 6.0).expect("cylinder");
         assert_eq!(
-            conservative_twist_clearance(&mut jam, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05),
+            conservative_twist_clearance(
+                &mut jam,
+                moving,
+                &[stat],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                0.5,
+                0.05
+            ),
             Status::Fail,
             "a confidently interpenetrating rotation is Fail (a jam)"
         );
@@ -6883,7 +7509,15 @@ mod tests {
         let moving = coarse.cylinder(8.0, 12.0).expect("cylinder");
         let stat = coarse.cylinder(20.0, 6.0).expect("cylinder");
         assert_eq!(
-            conservative_twist_clearance(&mut coarse, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], total, 0.1),
+            conservative_twist_clearance(
+                &mut coarse,
+                moving,
+                &[stat],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                total,
+                0.1
+            ),
             Status::Pass,
             "a coarse angular step tunnels the narrow detent (the failure the M3 bound closes)"
         );
@@ -6894,7 +7528,15 @@ mod tests {
         let moving = fine.cylinder(8.0, 12.0).expect("cylinder");
         let stat = fine.cylinder(20.0, 6.0).expect("cylinder");
         assert_eq!(
-            conservative_twist_clearance(&mut fine, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], total, 0.01),
+            conservative_twist_clearance(
+                &mut fine,
+                moving,
+                &[stat],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                total,
+                0.01
+            ),
             Status::Fail,
             "the conservative angular step must catch the detent the coarse step tunneled"
         );
@@ -6908,7 +7550,15 @@ mod tests {
         let moving = b.cylinder(8.0, 12.0).expect("cylinder");
         let stat = b.cylinder(20.0, 6.0).expect("cylinder");
         assert_eq!(
-            conservative_twist_clearance(&mut b, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 0.5, 0.05),
+            conservative_twist_clearance(
+                &mut b,
+                moving,
+                &[stat],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                0.5,
+                0.05
+            ),
             Status::Indeterminate,
             "no kernel ⇒ Indeterminate"
         );
@@ -6918,7 +7568,15 @@ mod tests {
         let moving = clear.cylinder(8.0, 12.0).expect("cylinder");
         let stat = clear.cylinder(20.0, 6.0).expect("cylinder");
         assert_eq!(
-            conservative_twist_clearance(&mut clear, moving, &[stat], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 1.0e6, 1.0e-6),
+            conservative_twist_clearance(
+                &mut clear,
+                moving,
+                &[stat],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                1.0e6,
+                1.0e-6
+            ),
             Status::Indeterminate,
             "an un-honorable angular step is Indeterminate, not a coarse Pass"
         );
@@ -7379,14 +8037,25 @@ mod tests {
         fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
             self.0.write_stl(h, p, d)
         }
-        fn locate(&mut self, _h: Handle, _axis: [f64; 3], _angle: f64, _trans: [f64; 3]) -> GeometryResult<Handle> {
+        fn locate(
+            &mut self,
+            _h: Handle,
+            _axis: [f64; 3],
+            _angle: f64,
+            _trans: [f64; 3],
+        ) -> GeometryResult<Handle> {
             Err(GeometryError::new("scripted: the solid cannot be located"))
         }
     }
 
     /// A [`LocatedGeom`] over `design` with the given handles and boxes: one straight `+Z`
     /// candidate per member, no joint motions, no screws.
-    fn bare_geom<'a>(design: &'a Design, graph: &'a AssemblyGraph, handles: Vec<Handle>, boxes: Vec<BBox>) -> LocatedGeom<'a> {
+    fn bare_geom<'a>(
+        design: &'a Design,
+        graph: &'a AssemblyGraph,
+        handles: Vec<Handle>,
+        boxes: Vec<BBox>,
+    ) -> LocatedGeom<'a> {
         let n = handles.len();
         LocatedGeom {
             design,
@@ -7458,7 +8127,9 @@ mod tests {
         let d = design_of(BOLTED);
         let g = build_graph(&d);
         let mut stub = StubBackend::new();
-        let h: Vec<Handle> = (0..3).map(|_| stub.box3(10.0, 10.0, 10.0).expect("stub box")).collect();
+        let h: Vec<Handle> = (0..3)
+            .map(|_| stub.box3(10.0, 10.0, 10.0).expect("stub box"))
+            .collect();
         let boxes = vec![
             BBox {
                 min: [0.0; 3],
@@ -7484,7 +8155,12 @@ mod tests {
         let mut geom = bare_geom(&d, &g, h.clone(), boxes.clone());
         apply_move(&mut stub, &mut geom, &mv).expect("the stub locates");
         // #2 leaves along +Z on its one parent axis: out past the raised #1.
-        assert_eq!(geom.cands[2][0].retraction, 70.0 + RETRACTION_MARGIN_MM, "{:?}", geom.cands[2]);
+        assert_eq!(
+            geom.cands[2][0].retraction,
+            70.0 + RETRACTION_MARGIN_MM,
+            "{:?}",
+            geom.cands[2]
+        );
         // A lock collar keeps its slide travel.
         let mut geom = bare_geom(&d, &g, h, boxes);
         geom.slid[2] = true;
@@ -7498,7 +8174,9 @@ mod tests {
         let d = design_of(BOLTED);
         let g = build_graph(&d);
         let mut stub = StubBackend::new();
-        let h: Vec<Handle> = (0..7).map(|_| stub.box3(10.0, 10.0, 10.0).expect("stub box")).collect();
+        let h: Vec<Handle> = (0..7)
+            .map(|_| stub.box3(10.0, 10.0, 10.0).expect("stub box"))
+            .collect();
         let boxes = vec![
             BBox {
                 min: [0.0; 3],
@@ -7534,7 +8212,9 @@ mod tests {
         };
         let mut geom = geom_with(&h);
         apply_move(&mut stub, &mut geom, &mv).expect("the stub locates");
-        let JointMotion::Keyed { loc, .. } = geom.motions[1] else { panic!("keyed") };
+        let JointMotion::Keyed { loc, .. } = geom.motions[1] else {
+            panic!("keyed")
+        };
         assert_eq!(loc, [5.0, 5.0, 55.0], "the turn centre moves with #1");
         let JointMotion::Snap {
             carved_partner,
@@ -7544,19 +8224,36 @@ mod tests {
         else {
             panic!("snap")
         };
-        assert!(carved_partner.is_some_and(|c| c != h[3]), "#1's carved body moves with #1");
-        assert_eq!(carved_self, Some(h[4]), "#2 did not move: its own carved body stays");
+        assert!(
+            carved_partner.is_some_and(|c| c != h[3]),
+            "#1's carved body moves with #1"
+        );
+        assert_eq!(
+            carved_self,
+            Some(h[4]),
+            "#2 did not move: its own carved body stays"
+        );
         let (p, c, bx) = geom.extra[2].partners[0];
-        assert!(p == 1 && c != h[5], "the extra partner's carved body moves with #1");
+        assert!(
+            p == 1 && c != h[5],
+            "the extra partner's carved body moves with #1"
+        );
         assert_eq!(bx.map(|b| (b.min[2], b.max[2])), Some((50.0, 60.0)));
-        assert!(geom.extra[1].carved_self.is_some_and(|c| c != h[6]), "#1 carved for itself moves");
+        assert!(
+            geom.extra[1].carved_self.is_some_and(|c| c != h[6]),
+            "#1 carved for itself moves"
+        );
         // A backend that cannot locate moves none of it.
         let mut failing = LocateFails(stub);
         let mut geom = geom_with(&h);
         assert!(apply_move(&mut failing, &mut geom, &mv).is_err());
-        let JointMotion::Keyed { loc, .. } = geom.motions[1] else { panic!("keyed") };
+        let JointMotion::Keyed { loc, .. } = geom.motions[1] else {
+            panic!("keyed")
+        };
         assert_eq!(loc, [5.0, 5.0, 5.0]);
-        assert!(matches!(geom.motions[2], JointMotion::Snap { carved_partner: Some(c), .. } if c == h[3]));
+        assert!(
+            matches!(geom.motions[2], JointMotion::Snap { carved_partner: Some(c), .. } if c == h[3])
+        );
         assert_eq!(geom.extra[2].partners[0].1, h[5]);
         assert_eq!(geom.extra[1].carved_self, Some(h[6]));
     }
@@ -7587,12 +8284,21 @@ fn main() {
         let up = [0.0, 0.0, 1.0];
         let down = [0.0, 0.0, -1.0];
         let travel = |moves: &[(Vec<usize>, usize, [f64; 3], f64)], dir: [f64; 3]| -> Option<f64> {
-            moves.iter().find(|(m, _, a, _)| m == &vec![1] && *a == dir).map(|x| x.3)
+            moves
+                .iter()
+                .find(|(m, _, a, _)| m == &vec![1] && *a == dir)
+                .map(|x| x.3)
         };
         // At the build pose (25 mm): 35 mm up, 25 mm down.
         let fresh = free_moves(&d, &g, &s, &present, &clusters, &[]);
-        assert!((travel(&fresh, up).expect("up") - 35.0).abs() < 1e-9, "{fresh:?}");
-        assert!((travel(&fresh, down).expect("down") - 25.0).abs() < 1e-9, "{fresh:?}");
+        assert!(
+            (travel(&fresh, up).expect("up") - 35.0).abs() < 1e-9,
+            "{fresh:?}"
+        );
+        assert!(
+            (travel(&fresh, down).expect("down") - 25.0).abs() < 1e-9,
+            "{fresh:?}"
+        );
         // Raised 30 mm by a maneuver (to 55 mm): 5 mm up, 55 mm down.
         let raised = Maneuver {
             members: vec![1],
@@ -7601,13 +8307,32 @@ fn main() {
             after_removed: 0,
             connector: 0,
         };
-        let moved = free_moves(&d, &g, &s, &present, &clusters, std::slice::from_ref(&raised));
-        assert!((travel(&moved, up).expect("up") - 5.0).abs() < 1e-9, "{moved:?}");
-        assert!((travel(&moved, down).expect("down") - 55.0).abs() < 1e-9, "{moved:?}");
+        let moved = free_moves(
+            &d,
+            &g,
+            &s,
+            &present,
+            &clusters,
+            std::slice::from_ref(&raised),
+        );
+        assert!(
+            (travel(&moved, up).expect("up") - 5.0).abs() < 1e-9,
+            "{moved:?}"
+        );
+        assert!(
+            (travel(&moved, down).expect("down") - 55.0).abs() < 1e-9,
+            "{moved:?}"
+        );
         // Raised to the end of its range: no move further up at all.
-        let at_end = Maneuver { distance: 5.0, ..raised.clone() };
+        let at_end = Maneuver {
+            distance: 5.0,
+            ..raised.clone()
+        };
         let top = free_moves(&d, &g, &s, &present, &clusters, &[raised, at_end]);
         assert_eq!(travel(&top, up), None, "{top:?}");
-        assert!((travel(&top, down).expect("down") - 60.0).abs() < 1e-9, "{top:?}");
+        assert!(
+            (travel(&top, down).expect("down") - 60.0).abs() < 1e-9,
+            "{top:?}"
+        );
     }
 }

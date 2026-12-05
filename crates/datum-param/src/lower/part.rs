@@ -77,6 +77,51 @@ impl From<Vec<Diagnostic>> for Fail {
 
 type R<T> = Result<T, Fail>;
 
+/// A spring's exact operating B-rep, in the same seat frame as its occurrence.
+pub(crate) fn lower_spring<B: GeometryBackend>(
+    cx: &mut LowerCx<'_, B>,
+    component: ComponentId,
+    name: &str,
+    pose: &datum_core::assembly_export::SpringBody,
+    span: Span,
+    depends_on: &[String],
+) -> Result<(), Vec<Diagnostic>> {
+    let body = datum_core::assembly_export::lower_spring_body(cx.design(), pose, cx.backend)?;
+    let geometry = cx.backend.describe_brep(body).map_err(|e| {
+        vec![Diagnostic::error(
+            format!("cannot extract exact B-rep of `{name}`: {}", e.message),
+            span,
+        )
+        .with_code("E0845")]
+    })?;
+    let dependency = if depends_on.is_empty() {
+        String::new()
+    } else {
+        format!("; re-export to change {}", depends_on.join(", "))
+    };
+    let (deformation, unit) = pose.deformation();
+    cx.diagnostics.push(
+        Diagnostic::warning(
+            format!(
+                "`{name}` at {deformation:.6} {unit} is exported as an exact frozen spring body{dependency}"
+            ),
+            span,
+        )
+        .with_code("W0910"),
+    );
+    cx.add_frozen_body(
+        component,
+        name,
+        FrozenRef {
+            id: format!("{name} operating coil"),
+            brep: Some(Box::new(geometry)),
+        },
+        depends_on.to_vec(),
+        "a spring is exported as its solved operating body",
+    );
+    Ok(())
+}
+
 /// Fill the (already created, empty) component `component` with the part rooted at
 /// `root` (see the module docs).
 pub fn lower_part<B: GeometryBackend>(
@@ -337,7 +382,9 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 Ok(vec![body])
             }
             ShapeKind::Stitch => {
-                let sheets = shape.inputs.iter()
+                let sheets = shape
+                    .inputs
+                    .iter()
                     .map(|&patch| self.lower_one(patch, "stitch surface"))
                     .collect::<R<Vec<_>>>()?;
                 let body = self.new_body(id);
@@ -347,7 +394,9 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             ShapeKind::SweepSections { .. } => Err(Fail::Freeze(
                 "a varying sweep needs multiple sections on a guided spine".to_string(),
             )),
-            ShapeKind::SurfacePatch { .. } | ShapeKind::TrimSurface { .. } => self.surface_patch(id),
+            ShapeKind::SurfacePatch { .. } | ShapeKind::TrimSurface { .. } => {
+                self.surface_patch(id)
+            }
             ShapeKind::PlacedLoft { .. } => Err(Fail::Freeze(
                 "independently placed loft sections need general sketch frames".to_string(),
             )),
@@ -755,27 +804,44 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 ShapeKind::TrimSurface { .. } => {
                     let mut bound = |i| self.s(patch, ShapeField::TrimBound(i));
                     trims.push([bound(0)?, bound(1)?, bound(2)?, bound(3)?]);
-                    patch = *shape.inputs.first().ok_or_else(||
-                        internal("trimmed surface has no base", shape.span))?;
+                    patch = *shape
+                        .inputs
+                        .first()
+                        .ok_or_else(|| internal("trimmed surface has no base", shape.span))?;
                 }
                 ShapeKind::SurfacePatch { net } => break net,
                 _ => return Err(Fail::Freeze("trimmed sheet has no control net".into())),
             }
         };
         trims.reverse();
-        let net = net.iter().enumerate().map(|(row, points)| {
-            points.iter().enumerate().map(|(col, _)| {
-                let mut pole = |coord| self.s(patch, ShapeField::PatchPole { row, col, coord });
-                Ok([pole(Coord::X)?, pole(Coord::Y)?, pole(Coord::Z)?])
-            }).collect::<R<Vec<_>>>()
-        }).collect::<R<Vec<_>>>()?;
+        let net = net
+            .iter()
+            .enumerate()
+            .map(|(row, points)| {
+                points
+                    .iter()
+                    .enumerate()
+                    .map(|(col, _)| {
+                        let mut pole =
+                            |coord| self.s(patch, ShapeField::PatchPole { row, col, coord });
+                        Ok([pole(Coord::X)?, pole(Coord::Y)?, pole(Coord::Z)?])
+                    })
+                    .collect::<R<Vec<_>>>()
+            })
+            .collect::<R<Vec<_>>>()?;
         let span = design.shapes[root.0].span;
         let default_sheet = self.cx.describe_shape(root, span)?;
         let free = self.cx.subtree_params(root);
         // Sheet B-reps remain fixed in Fusion. In addition to free drivers, a
         // named derived expression can be edited directly in the open document.
         let model = self.cx.builder.model();
-        let mut pending: Vec<_> = net.iter().flatten().flatten().chain(trims.iter().flatten()).copied().collect();
+        let mut pending: Vec<_> = net
+            .iter()
+            .flatten()
+            .flatten()
+            .chain(trims.iter().flatten())
+            .copied()
+            .collect();
         let mut seen = BTreeSet::new();
         while let Some(expr) = pending.pop() {
             if seen.insert(expr) {
@@ -784,11 +850,21 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 }
             }
         }
-        let fixed_drivers: Vec<_> = model.params.iter()
-            .filter(|p| !p.structural && match p.role {
-                ParamRole::Free { .. } => free.contains(&p.name),
-                ParamRole::Derived { expr } => seen.contains(&expr)
-                    && !matches!(model.arena.get(expr).map(|n| &n.node), Some(Node::Const(_))),
+        let fixed_drivers: Vec<_> = model
+            .params
+            .iter()
+            .filter(|p| {
+                !p.structural
+                    && match p.role {
+                        ParamRole::Free { .. } => free.contains(&p.name),
+                        ParamRole::Derived { expr } => {
+                            seen.contains(&expr)
+                                && !matches!(
+                                    model.arena.get(expr).map(|n| &n.node),
+                                    Some(Node::Const(_))
+                                )
+                        }
+                    }
             })
             .map(|p| p.name.clone())
             .collect();
@@ -799,7 +875,17 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             ), span).with_code("W0910"));
         }
         let body = self.new_body(root);
-        self.feat(root, "", FeatureKind::SurfacePatch { body, net, trims, fixed_drivers, default_sheet });
+        self.feat(
+            root,
+            "",
+            FeatureKind::SurfacePatch {
+                body,
+                net,
+                trims,
+                fixed_drivers,
+                default_sheet,
+            },
+        );
         Ok(vec![body])
     }
 
@@ -1819,7 +1905,12 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     }
                 }
             }
-            Curve::Circle { center, diameter } | Curve::Ellipse { center, width: diameter, .. } => {
+            Curve::Circle { center, diameter }
+            | Curve::Ellipse {
+                center,
+                width: diameter,
+                ..
+            } => {
                 let (u, r) = (self.val(center.u), self.val(*diameter) / 2.0);
                 us.extend([u - r, u + r]);
             }
@@ -1893,7 +1984,11 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     segments: out,
                 }
             }
-            Curve::Ellipse { center, width, height } => Curve::Ellipse {
+            Curve::Ellipse {
+                center,
+                width,
+                height,
+            } => Curve::Ellipse {
                 center: m(self, center)?,
                 width,
                 height,

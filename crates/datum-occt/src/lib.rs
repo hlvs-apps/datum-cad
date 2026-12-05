@@ -129,19 +129,9 @@ mod ffi {
         fn set_x_authorization(cookie: &[u8]);
 
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
-        fn cone(
-            self: Pin<&mut OcctCtx>,
-            base_r: f64,
-            top_r: f64,
-            height: f64,
-        ) -> Result<usize>;
+        fn cone(self: Pin<&mut OcctCtx>, base_r: f64, top_r: f64, height: f64) -> Result<usize>;
         fn box3(self: Pin<&mut OcctCtx>, dx: f64, dy: f64, dz: f64) -> Result<usize>;
-        fn revolve(
-            self: Pin<&mut OcctCtx>,
-            width: f64,
-            height: f64,
-            angle: f64,
-        ) -> Result<usize>;
+        fn revolve(self: Pin<&mut OcctCtx>, width: f64, height: f64, angle: f64) -> Result<usize>;
         fn sphere(self: Pin<&mut OcctCtx>, diameter: f64) -> Result<usize>;
         fn revolve_profile(
             self: Pin<&mut OcctCtx>,
@@ -162,15 +152,17 @@ mod ffi {
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse_many(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn intersect(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
-        fn trim_surface(self: Pin<&mut OcctCtx>, h: usize, u0: f64, u1: f64, v0: f64, v1: f64) -> Result<usize>;
-        fn mirror(self: Pin<&mut OcctCtx>, h: usize, nx: f64, ny: f64, nz: f64) -> Result<usize>;
-        fn translate(
+        fn trim_surface(
             self: Pin<&mut OcctCtx>,
             h: usize,
-            dx: f64,
-            dy: f64,
-            dz: f64,
+            u0: f64,
+            u1: f64,
+            v0: f64,
+            v1: f64,
         ) -> Result<usize>;
+        fn mirror(self: Pin<&mut OcctCtx>, h: usize, nx: f64, ny: f64, nz: f64) -> Result<usize>;
+        fn translate(self: Pin<&mut OcctCtx>, h: usize, dx: f64, dy: f64, dz: f64)
+            -> Result<usize>;
         fn rotate_z(self: Pin<&mut OcctCtx>, h: usize, angle: f64) -> Result<usize>;
         #[allow(clippy::too_many_arguments)]
         fn locate(
@@ -320,8 +312,13 @@ mod ffi {
             turns: f64,
             path_pts: &[f64],
         ) -> Result<usize>;
-        fn analytic_sweep_sections(self: Pin<&mut OcctCtx>, profiles: &[usize], radius: f64,
-                                   angle: f64, pitch: f64) -> Result<usize>;
+        fn analytic_sweep_sections(
+            self: Pin<&mut OcctCtx>,
+            profiles: &[usize],
+            radius: f64,
+            angle: f64,
+            pitch: f64,
+        ) -> Result<usize>;
         fn sweep_point_path(
             self: Pin<&mut OcctCtx>,
             profiles: &[usize],
@@ -338,7 +335,11 @@ mod ffi {
         ) -> Result<Vec<f64>>;
         fn stitch(self: Pin<&mut OcctCtx>, faces: &[usize]) -> Result<usize>;
         fn thicken(self: Pin<&mut OcctCtx>, face: usize, distance: f64) -> Result<usize>;
-        fn loft(self: Pin<&mut OcctCtx>, sections: &[usize], check_intersections: bool) -> Result<usize>;
+        fn loft(
+            self: Pin<&mut OcctCtx>,
+            sections: &[usize],
+            check_intersections: bool,
+        ) -> Result<usize>;
         // FEM region queries: 0 = OUT, 1 = ON, 2 = IN per point; and the faces of `h`
         // inside `region` as flat [index, cx, cy, cz, area] records.
         fn classify_points(
@@ -394,6 +395,22 @@ mod ffi {
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn separation(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        fn valid_single_solid(self: Pin<&mut OcctCtx>, body: usize) -> Result<bool>;
+        fn planar_bearing(
+            self: Pin<&mut OcctCtx>,
+            coil: usize,
+            seat: usize,
+            plane: &[f64],
+            tolerance: f64,
+            area: &mut f64,
+            offset: &mut f64,
+        ) -> Result<usize>;
+        fn cylindrical_spans(
+            self: Pin<&mut OcctCtx>,
+            member: usize,
+            nominal_radius: f64,
+            bore: bool,
+        ) -> Result<Vec<f64>>;
         fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
@@ -751,7 +768,10 @@ impl OcctBackend {
     /// containment rule documented on [`GeometryBackend::fillet_in`]) — a measurement for
     /// tests and diagnostics; it builds nothing. An empty/non-solid region is an `Err`.
     pub fn edges_in_region(&mut self, h: Handle, region: Handle) -> GeometryResult<usize> {
-        self.ctx.pin_mut().edges_in_region(h.0, region.0).map_err(err)
+        self.ctx
+            .pin_mut()
+            .edges_in_region(h.0, region.0)
+            .map_err(err)
     }
 
     /// The surface type of every face of `h`, in its canonical face map order (the
@@ -1272,11 +1292,23 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().intersect(a.0, b.0).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .intersect(a.0, b.0)
+            .map(Handle)
+            .map_err(err)
     }
 
-    fn trim_surface(&mut self, surface: Handle, [u0, u1, v0, v1]: [f64; 4]) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().trim_surface(surface.0, u0, u1, v0, v1).map(Handle).map_err(err)
+    fn trim_surface(
+        &mut self,
+        surface: Handle,
+        [u0, u1, v0, v1]: [f64; 4],
+    ) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .trim_surface(surface.0, u0, u1, v0, v1)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn mirror(&mut self, h: Handle, nx: f64, ny: f64, nz: f64) -> GeometryResult<Handle> {
@@ -1294,13 +1326,26 @@ impl GeometryBackend for OcctBackend {
             .translate(h.0, dx, dy, dz)
             .map(Handle)
             .map_err(err)?;
-        self.alias_mesh(h, out, Some(datum_core::assembly::Transform::translation(dx, dy, dz)));
+        self.alias_mesh(
+            h,
+            out,
+            Some(datum_core::assembly::Transform::translation(dx, dy, dz)),
+        );
         Ok(out)
     }
 
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
-        let out = self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)?;
-        self.alias_mesh(h, out, datum_core::assembly::Transform::rotation(0.0, 0.0, 1.0, angle));
+        let out = self
+            .ctx
+            .pin_mut()
+            .rotate_z(h.0, angle)
+            .map(Handle)
+            .map_err(err)?;
+        self.alias_mesh(
+            h,
+            out,
+            datum_core::assembly::Transform::rotation(0.0, 0.0, 1.0, angle),
+        );
         Ok(out)
     }
 
@@ -1345,16 +1390,28 @@ impl GeometryBackend for OcctBackend {
             .rotate(h.0, ax, ay, az, angle)
             .map(Handle)
             .map_err(err)?;
-        self.alias_mesh(h, out, datum_core::assembly::Transform::rotation(ax, ay, az, angle));
+        self.alias_mesh(
+            h,
+            out,
+            datum_core::assembly::Transform::rotation(ax, ay, az, angle),
+        );
         Ok(out)
     }
 
     fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().fillet(h.0, radius).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .fillet(h.0, radius)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn chamfer(&mut self, h: Handle, distance: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().chamfer(h.0, distance).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .chamfer(h.0, distance)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn profile(&mut self, polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
@@ -1378,12 +1435,20 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn profile_ellipse(&mut self, rx: f64, ry: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().profile_ellipse(rx, ry).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .profile_ellipse(rx, ry)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn profile_spline(&mut self, points: &[(f64, f64)]) -> GeometryResult<Handle> {
         let flat: Vec<_> = points.iter().flat_map(|&(x, y)| [x, y]).collect();
-        self.ctx.pin_mut().profile_spline(&flat).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .profile_spline(&flat)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn profile_outline(
@@ -1400,7 +1465,11 @@ impl GeometryBackend for OcctBackend {
             };
             flat.extend_from_slice(&[v.at.0, v.at.1, arc, t.0, t.1]);
         }
-        self.ctx.pin_mut().profile_outline(&flat).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .profile_outline(&flat)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn offset_profile(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {
@@ -1430,7 +1499,11 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().extrude(h.0, height).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .extrude(h.0, height)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn prism_solid(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
@@ -1562,7 +1635,12 @@ impl GeometryBackend for OcctBackend {
             .map_err(err)
     }
 
-    fn shell(&mut self, h: Handle, open_faces: &[FaceKey], thickness: f64) -> GeometryResult<Handle> {
+    fn shell(
+        &mut self,
+        h: Handle,
+        open_faces: &[FaceKey],
+        thickness: f64,
+    ) -> GeometryResult<Handle> {
         // Flatten each resolved face key to [px, py, pz, nx, ny, nz] — the centroid
         // (the backend matches the kernel face nearest to it) plus the outward normal
         // (a disambiguator). The SELECTION was already done deterministically by the
@@ -1583,7 +1661,12 @@ impl GeometryBackend for OcctBackend {
             .map_err(err)
     }
 
-    fn fillet_edges(&mut self, h: Handle, edges: &[EdgeKey], radius: f64) -> GeometryResult<Handle> {
+    fn fillet_edges(
+        &mut self,
+        h: Handle,
+        edges: &[EdgeKey],
+        radius: f64,
+    ) -> GeometryResult<Handle> {
         // Flatten each resolved edge key to [px, py, pz, length] — the midpoint (the
         // backend matches the kernel edge nearest to it) plus the length. The
         // SELECTION was already done deterministically by the lowerer (datum-core);
@@ -1673,7 +1756,12 @@ impl GeometryBackend for OcctBackend {
         })
     }
 
-    fn section_plane_on_face(&mut self, h: Handle, axis: usize, offset: f64) -> GeometryResult<bool> {
+    fn section_plane_on_face(
+        &mut self,
+        h: Handle,
+        axis: usize,
+        offset: f64,
+    ) -> GeometryResult<bool> {
         self.ctx
             .pin_mut()
             .section_plane_on_face(h.0, axis, offset)
@@ -1715,17 +1803,35 @@ impl GeometryBackend for OcctBackend {
         self.point_sweep(&[profile], path)
     }
 
-    fn analytic_sweep_sections(&mut self, faces: &[Handle], path: &PathSpecKind) -> GeometryResult<Handle> {
+    fn analytic_sweep_sections(
+        &mut self,
+        faces: &[Handle],
+        path: &PathSpecKind,
+    ) -> GeometryResult<Handle> {
         let ids: Vec<_> = faces.iter().map(|h| h.0).collect();
         let (r, angle, pitch) = match *path {
             PathSpecKind::Arc { radius, angle } => (radius, angle, 0.0),
-            PathSpecKind::Helix { radius, pitch, turns } => (radius, turns * std::f64::consts::TAU, pitch),
+            PathSpecKind::Helix {
+                radius,
+                pitch,
+                turns,
+            } => (radius, turns * std::f64::consts::TAU, pitch),
         };
-        self.ctx.pin_mut().analytic_sweep_sections(&ids, r, angle, pitch).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .analytic_sweep_sections(&ids, r, angle, pitch)
+            .map(Handle)
+            .map_err(err)
     }
 
-    fn sweep_sections(&mut self, profiles: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
-        if profiles.len() != path.points.len() || profiles.len() > datum_core::geom::MAX_PROFILE_SECTIONS {
+    fn sweep_sections(
+        &mut self,
+        profiles: &[Handle],
+        path: &PointPathSpec,
+    ) -> GeometryResult<Handle> {
+        if profiles.len() != path.points.len()
+            || profiles.len() > datum_core::geom::MAX_PROFILE_SECTIONS
+        {
             return Err(GeometryError::new("one section per point is required"));
         }
         self.point_sweep(profiles, path)
@@ -1813,6 +1919,14 @@ impl GeometryBackend for OcctBackend {
 
     fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
         fem::structural(self, case)
+    }
+
+    fn structural_leaf(
+        &mut self,
+        case: &FemCase,
+        gauge: datum_core::geom::FemLeafGauge,
+    ) -> GeometryResult<datum_core::geom::FemLeafRun> {
+        fem::structural_leaf(self, case, gauge)
     }
 
     fn structural_assembly(
@@ -1922,7 +2036,11 @@ impl GeometryBackend for OcctBackend {
         // The sections are already PLACED at their heights by datum-core; the shim
         // only blends them. Pass the section handles through.
         let idx: Vec<usize> = sections.iter().map(|h| h.0).collect();
-        self.ctx.pin_mut().loft(&idx, false).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .loft(&idx, false)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn stitch(&mut self, faces: &[Handle]) -> GeometryResult<Handle> {
@@ -1931,7 +2049,11 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn thicken(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().thicken(face.0, distance).map(Handle).map_err(err)
+        self.ctx
+            .pin_mut()
+            .thicken(face.0, distance)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn loft_placed(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
@@ -2002,6 +2124,66 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
     }
 
+    fn valid_single_solid(&mut self, body: Handle) -> GeometryResult<bool> {
+        self.ctx.pin_mut().valid_single_solid(body.0).map_err(err)
+    }
+
+    fn planar_bearing(
+        &mut self,
+        coil: Handle,
+        seat: Handle,
+        center: [f64; 3],
+        coil_outward: [f64; 3],
+        seat_inward: [f64; 3],
+        tolerance: f64,
+    ) -> GeometryResult<Option<(f64, Handle, f64)>> {
+        let [x, y, z] = center;
+        let [nx, ny, nz] = coil_outward;
+        let [sx, sy, sz] = seat_inward;
+        let mut area = 0.0;
+        let mut offset = 0.0;
+        let h = self
+            .ctx
+            .pin_mut()
+            .planar_bearing(
+                coil.0,
+                seat.0,
+                &[x, y, z, nx, ny, nz, sx, sy, sz],
+                tolerance,
+                &mut area,
+                &mut offset,
+            )
+            .map_err(err)?;
+        Ok((area > 0.0).then_some((area, Handle(h), offset)))
+    }
+
+    fn cylindrical_spans(
+        &mut self,
+        member: Handle,
+        nominal_radius: f64,
+        bore: bool,
+    ) -> GeometryResult<Vec<datum_core::geom::CylindricalSpan>> {
+        let spans = self
+            .ctx
+            .pin_mut()
+            .cylindrical_spans(member.0, nominal_radius, bore)
+            .map_err(err)?;
+        spans
+            .chunks(8)
+            .map(|row| match row {
+                [r, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::CylindricalSpan {
+                    radius: *r,
+                    origin: [*x, *y, 0.0],
+                    axis: [*nx, *ny, *nz],
+                    axial: [*lo, *hi],
+                }),
+                _ => Err(GeometryError::new(
+                    "could not read cylindrical spring guide",
+                )),
+            })
+            .collect()
+    }
+
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.pin_mut().volume(h.0).map_err(err)
     }
@@ -2015,7 +2197,10 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
-        self.ctx.pin_mut().bounding_extent(h.0, dx, dy, dz).map_err(err)
+        self.ctx
+            .pin_mut()
+            .bounding_extent(h.0, dx, dy, dz)
+            .map_err(err)
     }
 
     fn import_step(&mut self, path: &Path) -> GeometryResult<(Handle, String)> {
@@ -2088,7 +2273,9 @@ impl GeometryBackend for OcctBackend {
     fn survey(&mut self, h: Handle) -> GeometryResult<datum_core::inspect::Survey> {
         let v = self.ctx.pin_mut().survey(h.0).map_err(err)?;
         if v.len() != 42 {
-            return Err(GeometryError::new("survey: the kernel answered a malformed record"));
+            return Err(GeometryError::new(
+                "survey: the kernel answered a malformed record",
+            ));
         }
         let p3 = |i: usize| [v[i], v[i + 1], v[i + 2]];
         let mut face_kinds = [0usize; 11];
@@ -2284,7 +2471,12 @@ impl GeometryBackend for OcctBackend {
         })
     }
 
-    fn write_stl(&mut self, h: Handle, path: &Path, linear_deflection: f64) -> GeometryResult<usize> {
+    fn write_stl(
+        &mut self,
+        h: Handle,
+        path: &Path,
+        linear_deflection: f64,
+    ) -> GeometryResult<usize> {
         path_str(path)?;
         write_atomically(path, |staged| {
             self.ctx
@@ -2450,8 +2642,10 @@ mod tests {
             .expect("fillet one edge");
         b.chamfer_edges(block, &[bottom_edge], 2.0)
             .expect("chamfer one edge");
-        b.fillet_in(drilled, region, 0.5).expect("fillet the top edges");
-        b.chamfer_in(drilled, region, 0.5).expect("chamfer the top edges");
+        b.fillet_in(drilled, region, 0.5)
+            .expect("fillet the top edges");
+        b.chamfer_in(drilled, region, 0.5)
+            .expect("chamfer the top edges");
         b.shell(block, &[top], 1.0).expect("shell a box");
         b.shell(drilled, &[drilled_top], 1.0)
             .expect("shell a drilled block");
@@ -2509,13 +2703,19 @@ mod tests {
         let mut b = OcctBackend::new();
         let spur = b.gear_prism(&profile, 6.0, 0.0).expect("spur prism");
         let v_spur = b.volume(spur).expect("spur volume");
-        assert!(v_spur > 0.0, "a gear prism has positive volume, got {v_spur}");
+        assert!(
+            v_spur > 0.0,
+            "a gear prism has positive volume, got {v_spur}"
+        );
 
         let helical = b
             .gear_prism(&profile, 10.0, 0.3)
             .expect("helical loft (twist 0.3 rad)");
         let v_hel = b.volume(helical).expect("helical volume");
-        assert!(v_hel > 0.0, "a helical gear has positive volume, got {v_hel}");
+        assert!(
+            v_hel > 0.0,
+            "a helical gear has positive volume, got {v_hel}"
+        );
 
         // The straight prism exports a valid STL with many triangles (teeth).
         let stl = tmp("gear.stl");
@@ -2881,10 +3081,14 @@ mod tests {
         let lo = b
             .profile(&[(-20.0, -10.0), (20.0, -10.0), (20.0, 10.0), (-20.0, 10.0)])
             .expect("profile");
-        let hi = b.profile(&[(-1.0, -2.0), (9.0, -2.0), (9.0, 2.0), (-1.0, 2.0)]).expect("profile");
+        let hi = b
+            .profile(&[(-1.0, -2.0), (9.0, -2.0), (9.0, 2.0), (-1.0, 2.0)])
+            .expect("profile");
         let hi = b.translate(hi, 0.0, 0.0, 25.0).expect("move");
         let horn = b.loft(&[lo, hi]).expect("loft");
-        let inst = b.collision_mesh(horn).expect("a planar-sided loft keeps its collision mesh");
+        let inst = b
+            .collision_mesh(horn)
+            .expect("a planar-sided loft keeps its collision mesh");
         assert!(
             inst.mesh.deviation <= datum_core::collide::MESH_DEFLECTION_MM + 1e-3,
             "its deviation stays at the meshing deflection: {}",
@@ -2894,7 +3098,11 @@ mod tests {
         // deflection, never 0.
         let ball = b.sphere(10.0).expect("sphere");
         let m = b.collision_mesh(ball).expect("a sphere mesh");
-        assert!(m.mesh.deviation > 1e-4, "a sphere's deviation is real: {}", m.mesh.deviation);
+        assert!(
+            m.mesh.deviation > 1e-4,
+            "a sphere's deviation is real: {}",
+            m.mesh.deviation
+        );
     }
 
     // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----
@@ -2994,7 +3202,10 @@ mod tests {
         let mut b = OcctBackend::new();
         let cube = b.box3(20.0, 20.0, 20.0).expect("box");
         let v_orig = b.volume(cube).expect("orig volume");
-        assert!((v_orig - 8000.0).abs() < 1.0, "20mm cube ~ 8000 mm³, got {v_orig}");
+        assert!(
+            (v_orig - 8000.0).abs() < 1.0,
+            "20mm cube ~ 8000 mm³, got {v_orig}"
+        );
         b.write_step(cube, &step).expect("write step");
 
         // Fresh backend: import into a clean arena (no leftover handles).
@@ -3157,7 +3368,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         let second = write();
         let text = String::from_utf8_lossy(&first);
-        assert!(text.contains("'1970-01-01T00:00:00'"), "pinned time stamp:\n{text}");
+        assert!(
+            text.contains("'1970-01-01T00:00:00'"),
+            "pinned time stamp:\n{text}"
+        );
         assert!(
             text.contains("PRODUCT('datum_occt_test_deterministic_part'"),
             "the product is named after the file, not a per-process counter:\n{text}"
@@ -3166,7 +3380,10 @@ mod tests {
             text.contains("FILE_NAME('datum_occt_test_deterministic_part.step'"),
             "the header names the output file:\n{text}"
         );
-        assert!(first == second, "two exports of the same part must be byte-identical");
+        assert!(
+            first == second,
+            "two exports of the same part must be byte-identical"
+        );
         let _ = std::fs::remove_file(&step);
     }
 
@@ -3229,7 +3446,10 @@ mod tests {
         let mut b2 = OcctBackend::new();
         let (imported, hash) = b2.import_stl(&stl).expect("import stl");
         let v_read = b2.volume(imported).expect("read mesh volume");
-        assert!(v_read > 0.0, "the imported mesh has positive volume, got {v_read}");
+        assert!(
+            v_read > 0.0,
+            "the imported mesh has positive volume, got {v_read}"
+        );
         assert_eq!(hash.len(), 16, "FNV-1a content hash is 16 hex chars");
         let _ = std::fs::remove_file(&stl);
     }
@@ -3295,8 +3515,13 @@ mod tests {
 
         let mut b2 = OcctBackend::new();
         let (imported, _) = b2.import_step(&step).expect("import");
-        let face = b2.measure_mate(imported, 2).expect("box has a planar seating face");
-        assert!(face.diameter > 0.0, "a planar mate has a positive inscribed Ø");
+        let face = b2
+            .measure_mate(imported, 2)
+            .expect("box has a planar seating face");
+        assert!(
+            face.diameter > 0.0,
+            "a planar mate has a positive inscribed Ø"
+        );
         // A box has no analytic cylinder, so mate_outer is a clean Err, never a guess.
         assert!(
             b2.measure_mate(imported, 0).is_err(),
@@ -3325,7 +3550,9 @@ mod tests {
 
         // (a) CUT a 10mm cutter out of the imported solid -> strictly less volume.
         let cutter = b2.box3(10.0, 10.0, 30.0).expect("cutter");
-        let bored = b2.cut(imported, cutter).expect("cut against an imported solid");
+        let bored = b2
+            .cut(imported, cutter)
+            .expect("cut against an imported solid");
         let v_bored = b2.volume(bored).expect("bored volume");
         assert!(
             v_bored < v_imported,
@@ -3338,7 +3565,9 @@ mod tests {
         let v_imported2 = b3.volume(imported2).expect("imported2 volume");
         let extra = b3.box3(20.0, 20.0, 20.0).expect("extra");
         let shifted = b3.translate(extra, 10.0, 0.0, 0.0).expect("translate");
-        let fused = b3.fuse(imported2, shifted).expect("fuse with an imported solid");
+        let fused = b3
+            .fuse(imported2, shifted)
+            .expect("fuse with an imported solid");
         let v_fused = b3.volume(fused).expect("fused volume");
         assert!(
             v_fused > v_imported2,
@@ -3371,7 +3600,9 @@ mod tests {
         );
 
         // DETERMINISM: the same sweep yields a bit-identical measured volume.
-        let swept2 = b.prism_solid(cube, 20.0, 0.0, 0.0).expect("second prism_solid");
+        let swept2 = b
+            .prism_solid(cube, 20.0, 0.0, 0.0)
+            .expect("second prism_solid");
         let v_swept2 = b.volume(swept2).expect("second swept volume");
         assert_eq!(
             v_swept, v_swept2,
@@ -3412,7 +3643,10 @@ mod tests {
         // A non-unit direction is normalized internally: +X scaled by 5 gives the same
         // extent.
         let ex5 = b.bounding_extent(bx, 5.0, 0.0, 0.0).expect("extent 5*+X");
-        assert_eq!(ex, ex5, "the direction is normalized: same extent for k*dir");
+        assert_eq!(
+            ex, ex5,
+            "the direction is normalized: same extent for k*dir"
+        );
 
         // Guarded failures, never panics: a zero/non-finite direction, a bad handle.
         assert!(
@@ -3472,7 +3706,10 @@ mod tests {
     // and confirm determinism across two calls.
     #[test]
     fn swept_outline_carves_the_exact_round_silhouette_of_a_cylinder_fast() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/plug.step");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/vendor/plug.step"
+        );
         let mut b = OcctBackend::new();
         let (h, _hash) = b
             .import_step(std::path::Path::new(path))
@@ -3525,12 +3762,18 @@ mod tests {
             .swept_outline(h, 0.0, 0.0, 1.0, length, clearance)
             .expect("second swept_outline");
         let vol2 = b.volume(cutter2).expect("second cutter volume");
-        assert_eq!(vol, vol2, "swept_outline must be deterministic: {vol} == {vol2}");
+        assert_eq!(
+            vol, vol2,
+            "swept_outline must be deterministic: {vol} == {vol2}"
+        );
     }
 
     #[test]
     fn swept_outline_carves_the_exact_square_silhouette_of_a_cube_fast() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/cube.step");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/vendor/cube.step"
+        );
         let mut b = OcctBackend::new();
         let (h, _hash) = b
             .import_step(std::path::Path::new(path))
@@ -3566,7 +3809,9 @@ mod tests {
         // Guarded failures: a zero direction, a non-positive length, a bad handle.
         assert!(b.swept_outline(h, 0.0, 0.0, 0.0, 25.0, 0.3).is_err());
         assert!(b.swept_outline(h, 0.0, 0.0, 1.0, 0.0, 0.3).is_err());
-        assert!(b.swept_outline(Handle(99), 0.0, 0.0, 1.0, 25.0, 0.3).is_err());
+        assert!(b
+            .swept_outline(Handle(99), 0.0, 0.0, 1.0, 25.0, 0.3)
+            .is_err());
     }
 
     // ---- The EMPIRICAL OFFSET SPIKE on the real vendor STEP fixtures ------------
@@ -3581,11 +3826,17 @@ mod tests {
         let fixtures = [
             (
                 "plug.step",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/plug.step"),
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../examples/vendor/plug.step"
+                ),
             ),
             (
                 "cube.step",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/cube.step"),
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../examples/vendor/cube.step"
+                ),
             ),
         ];
         for (name, path) in fixtures {
@@ -3640,7 +3891,10 @@ mod tests {
     use datum_core::span::Span;
     use datum_core::units::Quantity;
 
-    const CUBE_STEP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/cube.step");
+    const CUBE_STEP: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/vendor/cube.step"
+    );
 
     /// Build a `box(60, 40, 25)` base + an imported `cube.step` insert + an
     /// `insertion_channel` carved on `entry_tag` (depth 8mm, explicit clearance 0.2mm),
@@ -3694,7 +3948,10 @@ mod tests {
             .unwrap_or_else(|e| panic!("insertion_channel(face_top) failed to lower: {e:?}"));
         let carved = b.volume(h).expect("carved volume");
 
-        assert!(carved > 0.0, "the carved body must be a valid solid, got {carved}");
+        assert!(
+            carved > 0.0,
+            "the carved body must be a valid solid, got {carved}"
+        );
         assert!(
             carved < BASE_BOX_VOL,
             "insertion_channel must CARVE material: carved {carved} < base {BASE_BOX_VOL}"
@@ -3729,7 +3986,10 @@ mod tests {
             .unwrap_or_else(|e| panic!("insertion_channel(face_xmax) failed to lower: {e:?}"));
         let carved = b.volume(h).expect("carved volume");
 
-        assert!(carved > 0.0, "the carved body must be a valid solid, got {carved}");
+        assert!(
+            carved > 0.0,
+            "the carved body must be a valid solid, got {carved}"
+        );
         assert!(
             carved < BASE_BOX_VOL,
             "insertion_channel(face_xmax) must CARVE material: carved {carved} < base {BASE_BOX_VOL}"
@@ -3781,8 +4041,8 @@ mod tests {
         );
 
         let mut b = OcctBackend::new();
-        let err = lower_shape_to(&design, &mut b, channel)
-            .expect_err("an STL insert must be rejected");
+        let err =
+            lower_shape_to(&design, &mut b, channel).expect_err("an STL insert must be rejected");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0463")),
             "expected E0463 for an STL insert, got {err:?}"
@@ -3883,7 +4143,11 @@ mod tests {
             "a well-formed channel must VERIFY against the real kernel: {}",
             c.detail
         );
-        assert!(c.path == Status::Pass, "the path sweep must be clear: {}", c.detail);
+        assert!(
+            c.path == Status::Pass,
+            "the path sweep must be clear: {}",
+            c.detail
+        );
         // The seat overlap is measured and ~0 (the carved channel clears the seat).
         let seat = c.seat_overlap.expect("a real-kernel seat measurement");
         assert!(
@@ -3892,7 +4156,10 @@ mod tests {
         );
         assert!(!report.has_blocked());
         assert_eq!(report.verified(), 1);
-        eprintln!("CHANNEL CHECK [face_top]: PASS, seat_overlap={seat}mm³ — {}", c.detail);
+        eprintln!(
+            "CHANNEL CHECK [face_top]: PASS, seat_overlap={seat}mm³ — {}",
+            c.detail
+        );
     }
 
     #[test]
@@ -3911,7 +4178,11 @@ mod tests {
             c.detail
         );
         // The derived insertion direction is the +X entry normal.
-        assert_eq!(c.axis, Some([1.0, 0.0, 0.0]), "the insertion axis is the +X entry normal");
+        assert_eq!(
+            c.axis,
+            Some([1.0, 0.0, 0.0]),
+            "the insertion axis is the +X entry normal"
+        );
         eprintln!("CHANNEL CHECK [face_xmax]: PASS — {}", c.detail);
     }
 
@@ -3924,7 +4195,10 @@ mod tests {
         let mut b2 = OcctBackend::new();
         let r1 = check_channels(&d1, &mut b1);
         let r2 = check_channels(&d2, &mut b2);
-        assert_eq!(r1, r2, "channel verification must be reproducible across runs");
+        assert_eq!(
+            r1, r2,
+            "channel verification must be reproducible across runs"
+        );
     }
 
     #[test]
@@ -3959,14 +4233,16 @@ mod tests {
             .expect("seat the oversized insert");
 
         // PATH: sweeping the oversized body down the carved channel fouls it.
-        let path = straight_path_is_clear(&mut b, big, &[build.carved], build.axis, build.retraction);
+        let path =
+            straight_path_is_clear(&mut b, big, &[build.carved], build.axis, build.retraction);
         // SEAT: the carved body still overlaps the oversized seated body.
         let seat = b.common_volume(build.carved, big).expect("seat overlap");
 
         assert!(
             path == Status::Fail
-                || seat > datum_core::assembly_collision::PRESS_FIT_ALLOWANCE
-                    + datum_core::discharge::NEAR_BOUNDARY_EPSILON,
+                || seat
+                    > datum_core::assembly_collision::PRESS_FIT_ALLOWANCE
+                        + datum_core::discharge::NEAR_BOUNDARY_EPSILON,
             "an oversized insert must foul the carved channel (path={path:?}, seat={seat}mm³): \
              this proves the channel check is not tautological"
         );
@@ -3992,8 +4268,10 @@ mod tests {
     // (a) Fail and (b) Pass on the SAME spool + base is the demonstration that the
     // channel is doing real work a pocket cannot — and that the check is not tautological.
 
-    const WIDGET_STEP: &str =
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/widget.step");
+    const WIDGET_STEP: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/vendor/widget.step"
+    );
 
     /// A `box(60, 40, 40)` base + the imported re-entrant `widget.step` spool insert +
     /// an `insertion_channel` carved on `top` (depth 14mm). The spool spans insert-z
@@ -4090,7 +4368,12 @@ mod tests {
             "the SWEPT channel must CLEAR the spool a naive pocket trapped: {}",
             c.detail
         );
-        assert_eq!(c.path, Status::Pass, "the channel path sweep must be clear: {}", c.detail);
+        assert_eq!(
+            c.path,
+            Status::Pass,
+            "the channel path sweep must be clear: {}",
+            c.detail
+        );
         assert!(report.verified() == 1 && !report.has_blocked());
 
         eprintln!(
@@ -4111,14 +4394,23 @@ mod tests {
             .unwrap_or_else(|e| panic!("spool insertion_channel failed to lower: {e:?}"));
         let carved = b.volume(h).expect("carved volume");
         const BASE: f64 = 60.0 * 40.0 * 40.0;
-        assert!(carved > 0.0 && carved < BASE, "the spool channel must carve material: {carved}");
+        assert!(
+            carved > 0.0 && carved < BASE,
+            "the spool channel must carve material: {carved}"
+        );
 
         let (design2, _b2, _i2, channel2) = widget_channel_design();
         let mut b2 = OcctBackend::new();
         let (h2, _) = lower_shape_to(&design2, &mut b2, channel2).expect("second spool lowering");
         let carved2 = b2.volume(h2).expect("second carved volume");
-        assert_eq!(carved, carved2, "the spool channel must be deterministic: {carved} == {carved2}");
-        eprintln!("SPOOL CHANNEL: base={BASE} carved={carved} removed={}", BASE - carved);
+        assert_eq!(
+            carved, carved2,
+            "the spool channel must be deterministic: {carved} == {carved2}"
+        );
+        eprintln!(
+            "SPOOL CHANNEL: base={BASE} carved={carved} removed={}",
+            BASE - carved
+        );
     }
 
     // ---- E-code matrix: each insertion_channel guard fires (and `_through` waives ----
@@ -4143,7 +4435,13 @@ mod tests {
         let sp = Span::new(0, 0);
         let mut design = Design::default();
         let axis = geom_stub::datum_z(&mut design, sp);
-        let base = geom_stub::cylinder(&mut design, Quantity::mm(40.0), Quantity::mm(25.0), axis, sp);
+        let base = geom_stub::cylinder(
+            &mut design,
+            Quantity::mm(40.0),
+            Quantity::mm(25.0),
+            axis,
+            sp,
+        );
         let asset = design.add_imported_asset(ImportedAsset {
             path: CUBE_STEP.to_string(),
             format: AssetFormat::Step,
@@ -4169,8 +4467,8 @@ mod tests {
             sp,
         );
         let mut b = OcctBackend::new();
-        let err = lower_shape_to(&design, &mut b, channel)
-            .expect_err("a non-box base must be rejected");
+        let err =
+            lower_shape_to(&design, &mut b, channel).expect_err("a non-box base must be rejected");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0461")),
             "expected E0461 for a non-box base, got {err:?}"
@@ -4272,7 +4570,10 @@ mod tests {
         let (h, _) = lower_shape_to(&design_t, &mut b2, channel_t)
             .unwrap_or_else(|e| panic!("insertion_channel_through must allow the breach: {e:?}"));
         let carved = b2.volume(h).expect("through-channel volume");
-        assert!(carved > 0.0, "the through-channel must carve a valid solid, got {carved}");
+        assert!(
+            carved > 0.0,
+            "the through-channel must carve a valid solid, got {carved}"
+        );
         eprintln!("E0462: plain breach rejected; _through allowed (carved={carved})");
     }
 
@@ -4283,8 +4584,10 @@ mod tests {
     fn e0463_interference_fit_rejected_clearance_fit_succeeds() {
         use datum_core::ir::FitSymbol;
 
-        const PLUG_STEP: &str =
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vendor/plug.step");
+        const PLUG_STEP: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/vendor/plug.step"
+        );
 
         // A box base + the imported cylindrical plug + an `insertion_channel_fit` with the
         // given fit class on its Outer mate Ø.
@@ -4339,12 +4642,14 @@ mod tests {
         // the channel lowers AND verifies (clears the plug with a clean seat).
         let (design_g6, channel_g6) = build_fit_design("g6");
         let mut b2 = OcctBackend::new();
-        let (h, _) = lower_shape_to(&design_g6, &mut b2, channel_g6).unwrap_or_else(|e| {
-            panic!("a g6 clearance fit must lower a valid channel: {e:?}")
-        });
+        let (h, _) = lower_shape_to(&design_g6, &mut b2, channel_g6)
+            .unwrap_or_else(|e| panic!("a g6 clearance fit must lower a valid channel: {e:?}"));
         let carved = b2.volume(h).expect("g6 channel volume");
         const BASE: f64 = 60.0 * 40.0 * 25.0;
-        assert!(carved > 0.0 && carved < BASE, "g6 channel must carve material: {carved}");
+        assert!(
+            carved > 0.0 && carved < BASE,
+            "g6 channel must carve material: {carved}"
+        );
 
         let mut b3 = OcctBackend::new();
         let report = check_channels(&design_g6, &mut b3);
@@ -4458,7 +4763,9 @@ mod tests {
         // and the result is deterministic across two calls (canonicalize fixes order).
         let mut b = OcctBackend::new();
         let cube = b.box3(20.0, 20.0, 20.0).expect("cube");
-        let segs = b.project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0).expect("iso view");
+        let segs = b
+            .project_hlr(cube, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
+            .expect("iso view");
         assert!(
             segs.iter().any(|s| s.kind == EdgeKind::Visible),
             "the iso view of a box has visible edges"
@@ -4529,13 +4836,14 @@ mod tests {
             "a zero view direction is a clean Err, not a crash"
         );
         assert!(
-            b.project_hlr(cube, f64::NAN, 0.0, 1.0, 0.0, 0.0, 1.0).is_err(),
+            b.project_hlr(cube, f64::NAN, 0.0, 1.0, 0.0, 0.0, 1.0)
+                .is_err(),
             "a non-finite view direction is a clean Err, not a crash"
         );
         assert!(
-            b.project_hlr(Handle(99), 0.0, -1.0, 0.0, 0.0, 0.0, 1.0).is_err(),
+            b.project_hlr(Handle(99), 0.0, -1.0, 0.0, 0.0, 0.0, 1.0)
+                .is_err(),
             "an out-of-range handle is a clean Err, not a crash"
         );
     }
-
 }

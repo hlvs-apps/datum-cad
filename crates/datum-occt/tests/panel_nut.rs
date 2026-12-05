@@ -25,7 +25,10 @@ fn example_with(edit: &str) -> Design {
     // `edit` overrides one default of `socket_block` via the emit.
     let src = std::fs::read_to_string(example())
         .expect("the example exists")
-        .replace("emit socket_block();", &format!("emit socket_block({edit});"));
+        .replace(
+            "emit socket_block();",
+            &format!("emit socket_block({edit});"),
+        );
     let r = compile(&src);
     assert!(r.accepted(), "{:?}", r.diagnostics);
     r.design.unwrap()
@@ -43,7 +46,12 @@ fn the_panel_mount_nut_example_places_exports_and_clears_its_nut() {
 
     // The nut clears the nut room (member 0); it is never measured against the socket.
     let col = check_collisions(&d, &g, &mut b);
-    assert!(!col.has_collision() && col.indeterminate() == 0, "{:?} {:?}", col.pairs, col.nuts);
+    assert!(
+        !col.has_collision() && col.indeterminate() == 0,
+        "{:?} {:?}",
+        col.pairs,
+        col.nuts
+    );
     assert_eq!(col.nuts.len(), 1, "{:?}", col.nuts);
     assert_eq!((col.nuts[0].part, col.nuts[0].member), (1, 0));
     assert_eq!(col.nuts[0].status, Status::Pass, "{}", col.nuts[0].detail);
@@ -58,9 +66,15 @@ fn the_panel_mount_nut_example_places_exports_and_clears_its_nut() {
     let names: Vec<&str> = plan.items.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["block", "socket", "socket nut"]);
     let bb = b.measure_bbox(plan.items[2].handle).expect("nut bbox");
-    assert!((bb.max[2] - 28.0).abs() < 1e-3, "nut top on the plate underside: {bb:?}");
+    assert!(
+        (bb.max[2] - 28.0).abs() < 1e-3,
+        "nut top on the plate underside: {bb:?}"
+    );
     assert!((bb.min[2] - 23.0).abs() < 1e-3, "5 mm nut: {bb:?}");
-    assert!((bb.min[0] + bb.max[0]).abs() < 1e-3, "coaxial with the hole: {bb:?}");
+    assert!(
+        (bb.min[0] + bb.max[0]).abs() < 1e-3,
+        "coaxial with the hole: {bb:?}"
+    );
 }
 
 #[test]
@@ -73,7 +87,11 @@ fn a_nut_too_big_for_its_nut_room_collides_with_the_panel_part() {
     assert!(col.has_collision(), "{:?}", col.nuts);
     assert_eq!(col.nuts[0].status, Status::Fail, "{}", col.nuts[0].detail);
     // The member pair itself is still clear: only the nut fouls the block.
-    assert!(col.pairs.iter().all(|p| p.status == Status::Pass), "{:?}", col.pairs);
+    assert!(
+        col.pairs.iter().all(|p| p.status == Status::Pass),
+        "{:?}",
+        col.pairs
+    );
 }
 
 #[test]
@@ -98,11 +116,21 @@ fn a_norm_hex_nut_is_placed_under_the_panel_and_named_by_its_designation() {
     let s = solve(&d, &g);
     let mut b = OcctBackend::new();
     let col = check_collisions(&d, &g, &mut b);
-    assert!(!col.has_collision() && col.indeterminate() == 0, "{:?}", col.nuts);
+    assert!(
+        !col.has_collision() && col.indeterminate() == 0,
+        "{:?}",
+        col.nuts
+    );
     let plan = plan_assembly_export(&d, &g, &s, &mut b).expect("export plan");
     assert_eq!(plan.items[2].name, "ISO 4032 M8");
     let bb = b.measure_bbox(plan.items[2].handle).expect("nut bbox");
     // ISO 4032 M8: m = 6.8; its top on the plate underside (z 0), centred on the hole.
-    assert!(bb.max[2].abs() < 1e-3 && (bb.min[2] + 6.8).abs() < 1e-3, "{bb:?}");
-    assert!(((bb.min[0] + bb.max[0]) / 2.0 - 20.0).abs() < 1e-3, "{bb:?}");
+    assert!(
+        bb.max[2].abs() < 1e-3 && (bb.min[2] + 6.8).abs() < 1e-3,
+        "{bb:?}"
+    );
+    assert!(
+        ((bb.min[0] + bb.max[0]) / 2.0 - 20.0).abs() < 1e-3,
+        "{bb:?}"
+    );
 }

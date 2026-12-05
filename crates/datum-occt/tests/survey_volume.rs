@@ -186,7 +186,11 @@ fn an_open_body_names_what_bounds_no_volume() {
     let closed = dir.join("closed.stl");
     box_stl(&closed, lo, hi, &[]);
     let s = surveys(&closed);
-    assert_eq!(s[0].open, OpenParts::default(), "a watertight mesh is closed");
+    assert_eq!(
+        s[0].open,
+        OpenParts::default(),
+        "a watertight mesh is closed"
+    );
     // The same mesh with its first triangle wound inward: closed, but its three edges run
     // the same way in both triangles that share them.
     let text = std::fs::read_to_string(&closed).expect("read STL");
@@ -223,7 +227,9 @@ fn an_open_body_names_what_bounds_no_volume() {
     assert!((s.volume - 24000.0).abs() < 1e-6, "volume {}", s.volume);
     assert_eq!(s.open, OpenParts::default(), "a closed solid: {:?}", s.open);
 
-    let bodies = b.import_step_bodies(&bad).expect("import the defective STEP");
+    let bodies = b
+        .import_step_bodies(&bad)
+        .expect("import the defective STEP");
     assert_eq!(bodies.len(), 1);
     let s = b.survey(bodies[0].0).expect("survey");
     assert_eq!((s.shells, s.faces), (1, 5), "the five faces left: {s:?}");

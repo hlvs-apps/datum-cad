@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.19.0.0] - 2026-12-05
+
+### Added
+
+- Define a round-wire compression spring between two located seats using DH or
+  1.4310 wire. Check operating preload and stress, measure bearings and guide fit,
+  certify clearance and force over declared motion, and verify installation under
+  preload before writing geometry. Use `spring_force` obligations to check the
+  emitted poses.
+- Show the operating coil in assembled CAD and drawings, list its purchase
+  specification in the BOM, and export the solved coil as an exact frozen body
+  to Fusion. See the [fixed-cap example](examples/compression_spring.datum) and
+  [two-pose plunger](examples/compression_spring_travel.datum).
+
+- Add pull springs on measured pins, torsion springs on pivots, single-disc and
+  single-turn wave springs, and geometry-only O-ring face glands. Check
+  kind-specific force, torque, capture and fit, and include the working shapes in
+  assembled STEP, Fusion export and the BOM.
+- Fuse a printed leaf spring into its host or apply a separate rectangular printed
+  coil. Check finished root attachment, installed clearance, repeated strain and
+  layer orientation, and request a linear cross-check with `spring_fem`. Assembled
+  STEP shows the working shape. Fabrication STEP/STL preserves the relaxed print.
+  [Integral leaf](examples/printed_leaf_spring.datum) · [Printed coil](examples/printed_coil_spring.datum)
+- Use `living_hinge` and `flexure_joint` for a one-piece FDM hinge with curved
+  working poses. Verify both finished roots, repeated strain and clearance over
+  the supported range, and measure its moment with `spring_torque`. Export one
+  relaxed STEP/STL print and the bent assembly. [Example](examples/printed_living_hinge.datum)
+- Settle passive spring mechanisms under `load` and unilateral `spring_stop` contact.
+  Assembly verifies finished stop bearings and reports preload-held contact, reaction
+  and signed holding effort. Use `stop_reaction`, `drive_force` and `drive_torque`
+  obligations to check emitted poses before writing geometry.
+  [Settled plunger example](examples/spring_plunger.datum)
+
 ## [0.18.0.0] - 2026-12-04
 
 ### Added

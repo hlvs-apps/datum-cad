@@ -54,7 +54,9 @@ fn box_facets(o: [f64; 3], s: [f64; 3]) -> String {
 }
 
 fn body_block<'a>(out: &'a str, header: &str) -> &'a str {
-    let i = out.find(header).unwrap_or_else(|| panic!("no `{header}` in:\n{out}"));
+    let i = out
+        .find(header)
+        .unwrap_or_else(|| panic!("no `{header}` in:\n{out}"));
     let rest = &out[i..];
     match rest[1..].find("\nbody ") {
         Some(j) => &rest[..j + 1],
@@ -93,18 +95,32 @@ fn an_stl_of_two_meshes_is_two_bodies_and_body_2_selects_the_second() {
         ),
         "{one}"
     );
-    assert!(one.contains("box x 0.0000..10.0000  y 0.0000..20.0000  z 0.0000..30.0000"), "{one}");
+    assert!(
+        one.contains("box x 0.0000..10.0000  y 0.0000..20.0000  z 0.0000..30.0000"),
+        "{one}"
+    );
     let two = body_block(&out, "body 2: pair #2\n");
     assert!(
-        two.contains("  volume 64.0000 mm³   area 96.0000 mm²   centroid (52.0000, 2.0000, 2.0000)\n"),
+        two.contains(
+            "  volume 64.0000 mm³   area 96.0000 mm²   centroid (52.0000, 2.0000, 2.0000)\n"
+        ),
         "{two}"
     );
-    assert!(two.contains("box x 50.0000..54.0000  y 0.0000..4.0000  z 0.0000..4.0000"), "{two}");
+    assert!(
+        two.contains("box x 50.0000..54.0000  y 0.0000..4.0000  z 0.0000..4.0000"),
+        "{two}"
+    );
 
     let (code, out, err) = run(&["inspect", path, "--body", "2", "--ray", "0,2,2:1,0,0"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains(": 2 bodies (STL)\n") && out.contains("body 2: pair #2\n"), "{out}");
-    assert!(!out.contains("body 1:") && !out.contains("6000.0000"), "{out}");
+    assert!(
+        out.contains(": 2 bodies (STL)\n") && out.contains("body 2: pair #2\n"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("body 1:") && !out.contains("6000.0000"),
+        "{out}"
+    );
     assert!(out.contains("centroid (52.0000, 2.0000, 2.0000)"), "{out}");
     // `--body 3` names the two bodies there are.
     let (code, _, err) = run(&["inspect", path, "--body", "3"]);
@@ -133,7 +149,10 @@ fn the_gear_pair_stl_is_its_two_gears() {
 
     let (code, out, err) = run(&["inspect", path, "--body", "2"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains("body 2: gear_pair #2\n") && !out.contains("body 1:"), "{out}");
+    assert!(
+        out.contains("body 2: gear_pair #2\n") && !out.contains("body 1:"),
+        "{out}"
+    );
     assert!(out.contains("centroid (48.0000, 0.0000, 3.0000)"), "{out}");
 }
 
@@ -181,7 +200,10 @@ fn a_hollow_cube_stl_is_one_body_and_its_void_is_not_material() {
     let path = stl.to_str().expect("utf-8");
     let (code, out, err) = run(&["inspect", path, "--ray=-5,5,5:1,0,0"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(!out.contains("2 bodies") && !out.contains("body 2"), "{out}");
+    assert!(
+        !out.contains("2 bodies") && !out.contains("body 2"),
+        "{out}"
+    );
     assert!(out.contains("  volume 936.0000 mm³"), "{out}");
     assert!(
         out.contains("in material: 5.0000..8.0000 (3.0000), 12.0000..15.0000 (3.0000)\n"),
@@ -209,7 +231,13 @@ fn a_zero_area_facet_is_no_body() {
     .expect("write STL");
     let path = stl.to_str().expect("utf-8");
     let (code, out, err) = run(&["inspect", path]);
-    assert!(!out.contains("2 bodies") && !out.contains("body 2"), "{out}\n{err}");
-    assert!(out.contains("  volume 6000.0000 mm³"), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        !out.contains("2 bodies") && !out.contains("body 2"),
+        "{out}\n{err}"
+    );
+    assert!(
+        out.contains("  volume 6000.0000 mm³"),
+        "stdout:\n{out}\nstderr:\n{err}"
+    );
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
 }

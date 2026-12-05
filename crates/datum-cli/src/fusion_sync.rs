@@ -1061,7 +1061,10 @@ mod tests {
         // its structure cannot be compared and an update's checks cannot see every change:
         // a changed document of an older recipe is rebuilt (edited in place first)
         let p = plan(&w, &old, false);
-        assert_eq!(actions(&p), ["unchanged", "rebuild", "unchanged", "rebuild"]);
+        assert_eq!(
+            actions(&p),
+            ["unchanged", "rebuild", "unchanged", "rebuild"]
+        );
         assert!(p.steps[1].why.contains("older datum"), "{}", p.steps[1].why);
         assert!(p.steps[3].why.contains("older datum"), "{}", p.steps[3].why);
         // unchanged scripts stay unchanged, whatever recipe stamped the structure

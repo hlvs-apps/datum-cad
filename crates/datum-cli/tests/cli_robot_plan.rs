@@ -153,10 +153,16 @@ fn stage_infer_fixture(source: &str) -> (PathBuf, PathBuf) {
         .args(["build", src.to_str().unwrap(), "-o", step.to_str().unwrap()])
         .status()
         .expect("run datum build");
-    assert!(status.success(), "building the inference fixture STEP should exit 0");
+    assert!(
+        status.success(),
+        "building the inference fixture STEP should exit 0"
+    );
     let text = std::fs::read_to_string(&step).expect("fixture STEP written");
     let solids = text.matches("MANIFOLD_SOLID_BREP").count();
-    assert_eq!(solids, 2, "the fixture must export exactly two separable solids, saw {solids}");
+    assert_eq!(
+        solids, 2,
+        "the fixture must export exactly two separable solids, saw {solids}"
+    );
 
     let infer = dir.join("infer.datum");
     std::fs::write(
@@ -195,7 +201,11 @@ fn infer_bayonet_recovers_an_insert_then_twist_manifest() {
     let (dir, infer) = stage_infer_fixture(INFER_BAYONET_SRC);
     let out = unique_dir();
     let (code, _stdout, stderr) = run_infer(&infer, &out);
-    assert_eq!(code, Some(0), "infer bayonet should exit 0; stderr:\n{stderr}");
+    assert_eq!(
+        code,
+        Some(0),
+        "infer bayonet should exit 0; stderr:\n{stderr}"
+    );
 
     let bytes = std::fs::read(out.join("plan.json")).expect("plan.json written");
     let plan: serde_json::Value = serde_json::from_slice(&bytes).expect("plan.json parses");
@@ -212,7 +222,10 @@ fn infer_bayonet_recovers_an_insert_then_twist_manifest() {
     );
     // The moving part's path is Insert then Twist, and the recovered lock angle is in the valid
     // ~30° unlock window (magnitude — the physical sign is fixture-specific).
-    let moving = parts.iter().find(|p| has_twist(p)).expect("a twisting part");
+    let moving = parts
+        .iter()
+        .find(|p| has_twist(p))
+        .expect("a twisting part");
     let path = moving["path"].as_array().expect("path");
     assert_eq!(path.len(), 2, "the moving path is Insert then Twist");
     assert_eq!(path[0]["type"], "Insert");
@@ -250,11 +263,18 @@ fn infer_slip_fit_recovers_a_single_insert() {
     let parts = plan["parts"].as_array().expect("parts is an array");
     assert_eq!(parts.len(), 2, "plate + peg are two members");
     for part in parts {
-        assert!(!has_twist(part), "a slip fit has NO twist, got {:?}", part["path"]);
+        assert!(
+            !has_twist(part),
+            "a slip fit has NO twist, got {:?}",
+            part["path"]
+        );
     }
     // No twist anywhere ⇒ every build step is an insert.
     for step in plan["steps"].as_array().expect("steps") {
-        assert_eq!(step["motion"], "insert", "a slip fit's steps are all inserts");
+        assert_eq!(
+            step["motion"], "insert",
+            "a slip fit's steps are all inserts"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -269,13 +289,20 @@ fn infer_an_un_inferrable_assembly_is_indeterminate_exit_3() {
     let (dir, infer) = stage_infer_fixture(INFER_CLOSED_ROOF_SRC);
     let out = unique_dir();
     let (code, _stdout, stderr) = run_infer(&infer, &out);
-    assert_eq!(code, Some(3), "an un-inferrable assembly is Indeterminate (exit 3); stderr:\n{stderr}");
+    assert_eq!(
+        code,
+        Some(3),
+        "an un-inferrable assembly is Indeterminate (exit 3); stderr:\n{stderr}"
+    );
     assert!(
         stderr.contains("E0604"),
         "the give-up carries the localized 'no unlocking twist' E06xx code; stderr:\n{stderr}"
     );
     // No plan was produced (never a fabricated one).
-    assert!(!out.join("plan.json").exists(), "no plan.json is written on an Indeterminate infer");
+    assert!(
+        !out.join("plan.json").exists(),
+        "no plan.json is written on an Indeterminate infer"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out);
@@ -299,7 +326,12 @@ fn inferred_bayonet_manifest_structurally_matches_the_declared_bayonet() {
     let (ddir, dfile) = write_source();
     let dout = unique_dir();
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["robot-plan", dfile.to_str().unwrap(), "-o", dout.to_str().unwrap()])
+        .args([
+            "robot-plan",
+            dfile.to_str().unwrap(),
+            "-o",
+            dout.to_str().unwrap(),
+        ])
         .status()
         .expect("run declared robot-plan");
     assert!(status.success(), "declared robot-plan exit 0");
@@ -312,16 +344,31 @@ fn inferred_bayonet_manifest_structurally_matches_the_declared_bayonet() {
     let summarize = |plan: &serde_json::Value| -> (usize, usize, f64) {
         let parts = plan["parts"].as_array().expect("parts");
         let twisting = parts.iter().filter(|p| has_twist(p)).count();
-        let moving = parts.iter().find(|p| has_twist(p)).expect("a twisting part");
+        let moving = parts
+            .iter()
+            .find(|p| has_twist(p))
+            .expect("a twisting part");
         let path = moving["path"].as_array().expect("path");
         assert_eq!(path[0]["type"], "Insert", "the moving part inserts first");
         assert_eq!(path[1]["type"], "Twist", "then twists to lock");
-        assert_eq!(path[1]["axis"], serde_json::json!([0.0, 0.0, 1.0]), "twist about +Z");
-        (parts.len(), twisting, path[1]["angle_deg"].as_f64().expect("angle").abs())
+        assert_eq!(
+            path[1]["axis"],
+            serde_json::json!([0.0, 0.0, 1.0]),
+            "twist about +Z"
+        );
+        (
+            parts.len(),
+            twisting,
+            path[1]["angle_deg"].as_f64().expect("angle").abs(),
+        )
     };
     let (dp, dt, dang) = summarize(&declared);
     let (ip, it, iang) = summarize(&inferred);
-    assert_eq!((ip, it), (dp, dt), "same part count + same number of twisting parts");
+    assert_eq!(
+        (ip, it),
+        (dp, dt),
+        "same part count + same number of twisting parts"
+    );
     assert_eq!((ip, it), (2, 1), "two parts, exactly one twisting");
     assert!(
         (18.0..=42.0).contains(&dang) && (18.0..=42.0).contains(&iang),
@@ -347,7 +394,10 @@ fn inferred_plan_json_is_byte_identical_across_two_runs() {
     }
     let a = std::fs::read(out1.join("plan.json")).expect("plan.json #1");
     let b = std::fs::read(out2.join("plan.json")).expect("plan.json #2");
-    assert_eq!(a, b, "the inferred plan.json must be byte-identical across runs");
+    assert_eq!(
+        a, b,
+        "the inferred plan.json must be byte-identical across runs"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out1);
@@ -360,7 +410,12 @@ fn robot_plan_bayonet_writes_manifest_and_two_part_sheets() {
     let out = unique_dir();
 
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .args([
+            "robot-plan",
+            file.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum robot-plan");
     assert!(status.success(), "robot-plan should exit 0");
@@ -374,7 +429,10 @@ fn robot_plan_bayonet_writes_manifest_and_two_part_sheets() {
     // The socket (member 0, ground) assembles with NO twist; the plug (member 1, bayonet)
     // adds the locking Twist.
     assert!(!has_twist(&parts[0]), "the socket path has no Twist");
-    assert!(has_twist(&parts[1]), "the plug path has a Twist (the bayonet lock)");
+    assert!(
+        has_twist(&parts[1]),
+        "the plug path has a Twist (the bayonet lock)"
+    );
 
     // Each part's declared image is written and non-empty (the shaded sheets are per-machine
     // GPU renders — NOT byte-gated — so we assert only that they exist and carry bytes).
@@ -396,7 +454,12 @@ fn robot_plan_writes_a_grab_sheet_per_part_with_a_gripper() {
     let out = unique_dir();
 
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .args([
+            "robot-plan",
+            file.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum robot-plan");
     assert!(status.success(), "robot-plan should exit 0");
@@ -410,8 +473,14 @@ fn robot_plan_writes_a_grab_sheet_per_part_with_a_gripper() {
         // plan.json carries a grab_image distinct from the plain image.
         let grab = part["grab_image"].as_str().expect("grab_image filename");
         let img = part["image"].as_str().expect("image filename");
-        assert_ne!(grab, img, "the grab sheet is separate from the plain part sheet");
-        assert!(grab.starts_with("grab-"), "grab image named grab-<part>.png: {grab}");
+        assert_ne!(
+            grab, img,
+            "the grab sheet is separate from the plain part sheet"
+        );
+        assert!(
+            grab.starts_with("grab-"),
+            "grab image named grab-<part>.png: {grab}"
+        );
         // The grab sheet is written and non-empty (shaded GPU render — not byte-gated).
         let png = std::fs::read(out.join(grab)).expect("grab sheet written");
         assert!(!png.is_empty(), "grab sheet {grab} is non-empty");
@@ -429,7 +498,12 @@ fn robot_plan_writes_the_build_sequence_images_start_then_insert_then_twist() {
     let out = unique_dir();
 
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .args([
+            "robot-plan",
+            file.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum robot-plan");
     assert!(status.success(), "robot-plan should exit 0");
@@ -442,7 +516,10 @@ fn robot_plan_writes_the_build_sequence_images_start_then_insert_then_twist() {
     let steps = plan["steps"].as_array().expect("steps is an array");
     assert_eq!(steps.len(), 2, "the plug's Insert + Twist are two steps");
     assert_eq!(steps[0]["motion"], "insert", "first step seats the plug");
-    assert_eq!(steps[1]["motion"], "twist", "the sequence ends on the locking twist");
+    assert_eq!(
+        steps[1]["motion"], "twist",
+        "the sequence ends on the locking twist"
+    );
 
     // start.png and every declared step image are written and non-empty (shaded GPU renders,
     // so NOT byte-gated — only existence + non-emptiness).
@@ -467,10 +544,18 @@ fn robot_plan_on_the_shipped_bayonet_mount_example_writes_a_two_part_twist_manif
     let out = unique_dir();
 
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .args([
+            "robot-plan",
+            file.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum robot-plan on the shipped example");
-    assert!(status.success(), "robot-plan on bayonet_mount.datum should exit 0");
+    assert!(
+        status.success(),
+        "robot-plan on bayonet_mount.datum should exit 0"
+    );
 
     let bytes = std::fs::read(out.join("plan.json")).expect("plan.json written");
     let plan: serde_json::Value = serde_json::from_slice(&bytes).expect("plan.json parses");
@@ -480,7 +565,10 @@ fn robot_plan_on_the_shipped_bayonet_mount_example_writes_a_two_part_twist_manif
     // The socket (member 0, ground) has no twist; the plug (member 1, bayonet) locks
     // with a Twist. One shaded grip sheet per part is written and non-empty.
     assert!(!has_twist(&parts[0]), "the socket path has no Twist");
-    assert!(has_twist(&parts[1]), "the plug path has the bayonet-lock Twist");
+    assert!(
+        has_twist(&parts[1]),
+        "the plug path has the bayonet-lock Twist"
+    );
     for part in parts {
         let img = part["image"].as_str().expect("image filename");
         let png = std::fs::read(out.join(img)).expect("part sheet written");
@@ -501,14 +589,26 @@ fn robot_plan_shipped_bayonet_declared_motion_is_unchanged() {
     let out = unique_dir();
 
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .args([
+            "robot-plan",
+            file.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum robot-plan on the shipped example");
-    assert!(status.success(), "robot-plan on bayonet_mount.datum should exit 0");
+    assert!(
+        status.success(),
+        "robot-plan on bayonet_mount.datum should exit 0"
+    );
 
     let bytes = std::fs::read(out.join("plan.json")).expect("plan.json written");
     let plan: serde_json::Value = serde_json::from_slice(&bytes).expect("plan.json parses");
-    assert_eq!(plan["order"], serde_json::json!(["part-0", "part-1"]), "solved order");
+    assert_eq!(
+        plan["order"],
+        serde_json::json!(["part-0", "part-1"]),
+        "solved order"
+    );
 
     let parts = plan["parts"].as_array().expect("parts is an array");
     assert_eq!(parts.len(), 2, "socket + plug");
@@ -530,7 +630,10 @@ fn robot_plan_shipped_bayonet_declared_motion_is_unchanged() {
     assert_eq!(plug[1]["axis"], serde_json::json!([0.0, 0.0, 1.0]));
     assert_eq!(plug[1]["center"], serde_json::json!([0.0, 0.0, 0.0]));
     let angle = plug[1]["angle_deg"].as_f64().expect("twist angle");
-    assert!((angle - 30.0).abs() < 1e-6, "the declared bayonet lock is 30°, got {angle}");
+    assert!(
+        (angle - 30.0).abs() < 1e-6,
+        "the declared bayonet lock is 30°, got {angle}"
+    );
 
     let _ = std::fs::remove_dir_all(&out);
 }
@@ -543,7 +646,12 @@ fn robot_plan_manifest_is_byte_identical_across_two_runs() {
 
     for out in [&out1, &out2] {
         let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-            .args(["robot-plan", file.to_str().unwrap(), "-o", out.to_str().unwrap()])
+            .args([
+                "robot-plan",
+                file.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ])
             .status()
             .expect("run datum robot-plan");
         assert!(status.success(), "robot-plan should exit 0");

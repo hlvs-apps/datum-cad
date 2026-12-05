@@ -891,6 +891,7 @@ pub(crate) fn relative_transform(
         // anything else), so `located_relative` places them.
         | ConnectorKind::Screw { .. }
         | ConnectorKind::Pivot { .. }
+        | ConnectorKind::Flexure { .. }
         | ConnectorKind::Slide { .. }
         | ConnectorKind::Rail { .. }
         | ConnectorKind::Rest { .. }
@@ -1611,7 +1612,19 @@ fn mechanism_closure_diagnostic(
     let edge = graph.edges.iter().find(|e| e.connector == ci)?;
     let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
     let wb = world_interface_frame(design, graph, solved, conn.b, edge.b)?;
-    let want = wa.compose(&located_twist(design, conn, &solved.coords));
+    let k = if let ConnectorKind::Flexure { joint } = conn.kind {
+        let local = wa.inverse().compose(&wb);
+        let measured = local.rot[1][0].atan2(local.rot[0][0]);
+        let angle = design
+            .mech_joints
+            .get(joint)
+            .and_then(|j| j.at)
+            .unwrap_or(measured);
+        crate::mechanism::joint_motion(design, joint, &[angle])
+    } else {
+        located_twist(design, conn, &solved.coords)
+    };
+    let want = wa.compose(&k);
     let (off, ang) = crate::mechanism::closure_residual(conn.kind, &want, &wb);
     let name = |i: usize| {
         design
@@ -1664,18 +1677,14 @@ fn driver_conflict_diagnostic(
     // The coordinate's error: `(W_a·K(at))⁻¹·W_b` is the joint's own motion past its `at`.
     let e = want.inverse().compose(wb);
     let (err, show): (f64, fn(f64) -> String) = match spec.kind {
-        MechKind::Pivot => (e.rot[1][0].atan2(e.rot[0][0]), |v| {
+        MechKind::Pivot | MechKind::Flexure { .. } => (e.rot[1][0].atan2(e.rot[0][0]), |v| {
             format!("{:.3}°", v.to_degrees())
         }),
         MechKind::Slide | MechKind::Rail => (e.trans[2], |v| format!("{v:.4}mm")),
         // A rest's pose is not a driver.
         MechKind::Rest => return None,
     };
-    let tol = if spec.kind == MechKind::Pivot {
-        1e-6
-    } else {
-        1e-3
-    };
+    let tol = if spec.kind.is_angular() { 1e-6 } else { 1e-3 };
     if !err.is_finite() || err.abs() <= tol {
         return None;
     }
@@ -1736,7 +1745,7 @@ fn driver_conflict_diagnostic(
                 c.kind.name(),
                 name(c.a),
                 name(c.b),
-                if k == MechKind::Pivot {
+                if k.is_angular() {
                     format!("{:.3}°", a.to_degrees())
                 } else {
                     format!("{a:.4}mm")
@@ -1921,6 +1930,17 @@ impl LooseReport {
 /// meshed gear (whose `GearMesh` connector declares its spin intentional) is NOT
 /// flagged. The ground is never loose (it defines the frame).
 pub fn loose_parts(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> LooseReport {
+    loose_parts_with_preload(design, graph, solved, &[])
+}
+
+/// Account for verified normal preload without altering connector connectivity
+/// or the mandatory mechanical proofs for a pin or rail.
+pub fn loose_parts_with_preload(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    stops: &[crate::spring_statics::VerifiedStop],
+) -> LooseReport {
     let n = graph.parts.len();
     let mut loose = Vec::new();
 
@@ -2001,7 +2021,7 @@ pub fn loose_parts(design: &Design, graph: &AssemblyGraph, solved: &SolveResult)
         // A member held by LOCATED connectors is analysed in WORLD coordinates (the
         // connector-local DOF labels of differently-oriented frames cannot be merged
         // by set-union without false passes) — see `located_dof`.
-        if let Some(verdict) = located_dof(design, graph, solved, member) {
+        if let Some(verdict) = located_dof(design, graph, solved, member, stops) {
             if let Some(lp) = verdict {
                 loose.push(lp);
             }
@@ -2064,6 +2084,7 @@ fn located_dof(
     graph: &AssemblyGraph,
     solved: &SolveResult,
     member: usize,
+    stops: &[crate::spring_statics::VerifiedStop],
 ) -> Option<Option<LoosePart>> {
     let located = located_edges(design, graph, member);
     if located.is_empty() {
@@ -2085,7 +2106,7 @@ fn located_dof(
             claims: Vec::new(),
         }));
     }
-    located_dof_held(design, graph, solved, member, shape, located)
+    located_dof_held(design, graph, solved, member, shape, located, stops)
 }
 
 /// The LOCATED connectors incident to `member` (both ends members of the graph), in edge
@@ -2133,12 +2154,12 @@ fn holding_edges<'g>(
     // or only nests whose partner hangs on it) may still ride on a nested partner:
     // that partner stays pending and is probed itself.
     let is_nest = |e: &AssemblyEdge| {
-        design
-            .connectors
-            .get(e.connector)
-            .is_some_and(|c| {
-                matches!(c.kind, ConnectorKind::Nested | ConnectorKind::Dovetail { .. })
-            })
+        design.connectors.get(e.connector).is_some_and(|c| {
+            matches!(
+                c.kind,
+                ConnectorKind::Nested | ConnectorKind::Dovetail { .. }
+            )
+        })
     };
     let reach = reach_avoiding(graph, member);
     let partner_of = |e: &AssemblyEdge| if e.a == member { e.b } else { e.a };
@@ -2167,6 +2188,18 @@ fn holding_edges<'g>(
         .collect()
 }
 
+/// Whether a nest contributes ordinary retention claims for this member.
+pub(crate) fn held_by_nest(design: &Design, graph: &AssemblyGraph, member: usize) -> bool {
+    holding_edges(design, graph, member, located_edges(design, graph, member))
+        .iter()
+        .any(|e| {
+            design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.kind == ConnectorKind::Nested)
+        })
+}
+
 /// [`located_dof`] over the connectors that hold `member` ([`holding_edges`], not empty).
 fn located_dof_held(
     design: &Design,
@@ -2175,6 +2208,7 @@ fn located_dof_held(
     member: usize,
     shape: ShapeId,
     located: Vec<&AssemblyEdge>,
+    stops: &[crate::spring_statics::VerifiedStop],
 ) -> Option<Option<LoosePart>> {
     // Gather each located connector's world frame on THIS member's side.
     let mut frames: Vec<(usize, Transform, &Connector, usize, bool)> = Vec::new();
@@ -2232,7 +2266,23 @@ fn located_dof_held(
             0.0,
         ]
     };
-    let mut hard: Vec<TwistRow> = Vec::new();
+    let mut hard: Vec<TwistRow> = stops
+        .iter()
+        .filter_map(|s| {
+            let [_, hit] = s.state.members;
+            if !s.preload_held || hit != member {
+                return None;
+            }
+            let [normal, point] = s.state.frames;
+            Some(row_t(
+                &Transform {
+                    trans: point.trans,
+                    ..normal
+                },
+                2,
+            ))
+        })
+        .collect();
     let mut claims: Vec<(RetentionClaim, TwistRow)> = Vec::new();
     // A pivot's hub / a slide's or rail's carriage must be PROVEN unable to slide off its
     // pin / guide (both ways along the axis) — always, whatever the rank says. The proof
@@ -2735,6 +2785,9 @@ fn mate_step(
         _ => iface,
     };
     match kind {
+        ConnectorKind::Flexure { .. } => {
+            return format!("Place {who} and {onto_name} together as one living-hinge print.");
+        }
         ConnectorKind::Glued => {
             return format!(
                 "Bond {who} to {onto_name} at `{iface}` with adhesive (adhesive bond — \

@@ -478,7 +478,9 @@ pub fn simulate(
     backend: &mut impl datum_core::geom::GeometryBackend,
 ) -> ExitCode {
     if design.fem_cases.is_empty() {
-        println!("OK: no FEM load cases to simulate (define one with `load_case(...)`)");
+        if design.fem_springs.is_empty() {
+            println!("OK: no FEM load cases to simulate (define one with `load_case(...)`)");
+        }
         return ExitCode::SUCCESS;
     }
     let opts = FemRunOptions {

@@ -93,6 +93,78 @@ Language property names: `density`, `youngs_modulus`, `poisson_ratio`,
   (repeated 0.39 %). For every material the permissible strain is below the break strain in
   the same direction (a unit test enforces it).
 
+Printed leaf and rectangular coil springs reuse the repeated snap-fit strain
+data, including the across-layer knockdown and cap. The leaf uses its host's
+resolved filament and print direction. The coil uses its specified filament and
+print direction and also screens the projected interlayer stresses. These data
+screen recoverable elastic deformation. PETG inputs are provisional as
+described above, and creep and fatigue life require separate data.
+
+
+## Formed spring strip
+
+Use `spring_strip(E, nu, Rp02)` for a disc or wave spring. Specify Young's
+modulus, Poisson's ratio and the minimum 0.2% proof stress of the finished
+stock. The screen allows up to 80% of that proof stress in operation. The
+BOM records all three stock properties with the spring dimensions. Use
+formed-stock data for the chosen sheet or flat wire and its treatment.
+[Strip spring forms and limits](../LANGUAGE.md#general-spring-kinds-and-seals)
+
+## Round spring wire
+
+Select these stock materials explicitly in `compression_spring`, `extension_spring`, or
+`torsion_spring`. Their language properties
+are `density`, `youngs_modulus`, and `shear_modulus`. `wire_tensile_strength(wire, d)` reads
+the minimum tensile strength of the drawing grade at the selected nominal diameter. The
+stock records are separate from bulk fabrication materials and optimizer candidates.
+Installed springs appear in the BOM with their wire grade, geometry and axial rating.
+See [Springs](../LANGUAGE.md#96-springs) for the builder and the operating proofs.
+
+| ident | grade and condition | E MPa | G MPa | density g/cm³ | corrected static operating limit |
+|---|---|---:|---:|---:|---|
+| `spring_wire_dh` | EN 10270-1:2024 DH, patented cold drawn | 206000 | 81500 | 7.85 | `0.45 * Rm` [estimated] |
+| `spring_wire_14310` | EN 10270-3:2011 1.4310 NS, cold drawn, coiled/spooled T12 | 185000 | 70000 | 7.90 | `0.40 * Rm` [estimated] |
+
+- **DH stock** uses EN 10270-1:2024 Table 3 column 7 for minimum tensile strength and
+  column 2 for coiled-stock diameter deviation. Verified across 0.05–20 mm against the
+  pinned table. At 2 mm the minimum is 1980 MPa and the deviation is ±0.025 mm. The
+  older supplier excerpt has different tolerance boundaries, so the 2024 edition controls.
+  [EN 10270-1:2024 Table 3](https://www.china-gauges.com/Uploads/download/67e9eb0c25aa2.pdf#page=10)
+  · [Stahl-Becker strength excerpt](https://stahlbecker.de/en/tabellenanzeige?TableId=4527)
+  · [Stahl-Becker tolerance excerpt](https://stahlbecker.de/en/tabellenanzeige?TableId=4526)
+- **1.4310 NS stock** uses EN 10270-3:2011 Table 2 for the minimum drawn strength and
+  Table 5 for coiled/spooled class T12 diameter deviation. At 2 mm the minimum is 1700 MPa
+  and the deviation is ±0.025 mm. The upper limit is 10 mm. The first T12 tolerance is
+  ±0.010 mm, so a supported nominal diameter must exceed 0.010 mm to give a positive lower bound.
+  [EN 10270-3:2011 Table 2](https://cdn.standards.iteh.ai/samples/30610/31b68f42283b43fea884746f7a6a080f/SIST-EN-10270-3-2012.pdf#page=9)
+  · [EN 10270-3:2011 Table 5, p. 11](https://www.scribd.com/document/689077342/BS-EN-10270-3-2011-1-092808)
+  · [Stahl-Becker strength excerpt](https://stahlbecker.de/en/tabellenanzeige?TableId=4522)
+- **Room-temperature design moduli and densities.** Gutekunst gives both E and G pairs.
+  SCHERDEL supplies density and independently lists the same DH moduli. SCHERDEL lists
+  G = 73000 MPa for 1.4310 NS and notes that G varies with condition and temperature.
+  Datum uses Gutekunst's G = 70000 MPa for this model.
+  [Gutekunst design moduli](https://blog.federnshop.com/en/design-of-metal-springs-part-1-basics/)
+  · [SCHERDEL DH](https://federfibel.scherdel.com/English/50_Werkstoffe/D_DH_DIN.htm)
+  · [SCHERDEL 1.4310 NS](https://federfibel.scherdel.com/English/50_Werkstoffe/D_1.4310NS_DIN.htm)
+- **Compression model.** `d_max` and `d_min` are nominal diameter plus and minus the
+  tabulated deviation [derived]. Each diameter interval is lower-open and upper-closed,
+  with 0.05 mm included for DH. The spring index `D/d` is limited to 4–20. Datum uses
+  EN 13906-1's nominal solid screen `0.56 * Rm` and the corrected operating screens
+  above. Both use the drawn-stock minimum `Rm` with zero strengthening credit. The
+  buckling deflection multiplier of 1.1, the guided maximum radial play of `d/2`, and
+  the linear interpolation of diameter growth between free and solid are [estimated].
+  [EN 13906-1:2013, §§7–10](https://cdn.standards.iteh.ai/samples/38074/dc919140f4c049d693d94831cb248018/SIST-EN-13906-1-2014.pdf)
+  · [SCHERDEL Compression Springs, pp. 6–10](https://federfibel.scherdel.com/English/90_Druckversion/compression_springs.pdf)
+
+Living hinges use the filament's tabulated Young's modulus for the web's
+rotational stiffness and its repeated snap-strain limit for the bending
+screen. Classify the fibres along +X in the relaxed web frame. A flat print
+builds through the web thickness (+Y), so bending runs along the layers.
+Building along the hinge axis (+Z) also keeps those fibres along the layers.
+Use the across-layer allowance when the build direction has a component
+along the relaxed span. Both printed halves must resolve to the same
+filament, relaxed print direction and FDM settings.
+
 ## FDM process settings
 
 `process fdm { … };` (first statement of `fn main`) and `part.process = fdm { … };`. A part's

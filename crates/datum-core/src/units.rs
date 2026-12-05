@@ -31,6 +31,7 @@
 //! | Torque | N·mm | |
 //! | Area / Volume | mm² / mm³ | |
 //! | Stiffness | N/mm | |
+//! | RotationalStiffness | N·mm/rad | no literal suffix |
 //! | Density | t/mm³ | 1 g/cm³ = 1e-9 t/mm³ |
 //!
 //! # Algebra rules
@@ -60,7 +61,8 @@
 //! (`Length`, `Force`, `Stress`, …), which is also writable as a type annotation.
 //! Any other dimension displays as its canonical unit spelling built from `N`, `t`,
 //! `mm`, `s`, `rad` with `·` products, Unicode superscript exponents and one `/`
-//! (`N·mm/rad`, `1/mm`, `mm/s²`, `1/(mm·rad)`) — see [`Dimension::type_name`].
+//! (`1/mm`, `mm/s²`, `1/(mm·rad)`) — see [`Dimension::type_name`].
+//! `RotationalStiffness` keeps the historical `N·mm/rad` spelling in reports.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -115,7 +117,7 @@ struct Named {
 /// annotation ([`Dimension::from_type_name`]); every other dimension displays as its
 /// computed unit spelling. One table, scanned linearly (deterministic).
 #[rustfmt::skip]
-const NAMED: [Named; 13] = [
+const NAMED: [Named; 14] = [
     Named { dim: Dimension::Length, name: "Length", unit: "mm" },
     Named { dim: Dimension::Angle, name: "Angle", unit: "rad" },
     Named { dim: Dimension::Count, name: "Count", unit: "(count)" },
@@ -129,6 +131,7 @@ const NAMED: [Named; 13] = [
     Named { dim: Dimension::Torque, name: "Torque", unit: "N·mm" },
     Named { dim: Dimension::Stiffness, name: "Stiffness", unit: "N/mm" },
     Named { dim: Dimension::Density, name: "Density", unit: "t/mm³" },
+    Named { dim: Dimension::RotationalStiffness, name: "RotationalStiffness", unit: "N·mm/rad" },
 ];
 
 // The constants deliberately keep the CamelCase spelling of the enum they replace
@@ -165,6 +168,8 @@ impl Dimension {
     pub const Torque: Dimension = Dimension::from_exponents(1, 2, -2, 0);
     /// `N/mm` (a linear spring rate).
     pub const Stiffness: Dimension = Dimension::from_exponents(1, 0, -2, 0);
+    /// `N·mm/rad` (a torsional spring rate).
+    pub const RotationalStiffness: Dimension = Dimension::from_exponents(1, 2, -2, -1);
     /// `t/mm³`.
     pub const Density: Dimension = Dimension::from_exponents(1, -3, 0, 0);
 }
@@ -190,7 +195,7 @@ impl Dimension {
     }
 
     /// The type name of a NAMED dimension (`Length`, `Force`, `Stress`, …), or
-    /// `None` for an anonymous derived dimension (`N·mm/rad`).
+    /// `None` for an anonymous derived dimension (`mm/rad`).
     pub fn named(self) -> Option<&'static str> {
         self.named_row().map(|n| n.name)
     }
@@ -208,7 +213,7 @@ impl Dimension {
 
     /// The canonical unit of this dimension's runtime magnitude, for diagnostics:
     /// `mm`, `rad`, `N`, `MPa`, `N·mm`, `mm²`, `(count)`, `(ratio)`, or the
-    /// computed spelling of an anonymous dimension (`N·mm/rad`).
+    /// computed spelling of an anonymous dimension (`mm/rad`).
     pub fn canonical_unit(self) -> Cow<'static, str> {
         match self.named_row() {
             Some(n) => Cow::Borrowed(n.unit),
@@ -218,8 +223,12 @@ impl Dimension {
 
     /// Human-readable name for diagnostics: the type name of a named dimension
     /// (matching the source annotation), else the canonical unit spelling of the
-    /// anonymous dimension (`N·mm/rad`, `1/mm`, `mm·rad`).
+    /// anonymous dimension (`1/mm`, `mm·rad`). Rotational stiffness retains its
+    /// established display spelling `N·mm/rad`.
     pub fn type_name(self) -> Cow<'static, str> {
+        if self == Self::RotationalStiffness {
+            return self.canonical_unit();
+        }
         match self.named_row() {
             Some(n) => Cow::Borrowed(n.name),
             None => Cow::Owned(self.spelling()),
@@ -1475,24 +1484,30 @@ mod tests {
                 "Stress",
                 "Torque",
                 "Stiffness",
-                "Density"
+                "Density",
+                "RotationalStiffness",
             ]
         );
         for name in names {
             let d = Dimension::from_type_name(name).expect("a named dimension");
             assert_eq!(d.named(), Some(name));
-            assert_eq!(d.type_name(), name);
-            assert_eq!(format!("{d:?}"), name);
+            let display = if d == Dimension::RotationalStiffness {
+                "N·mm/rad"
+            } else {
+                name
+            };
+            assert_eq!(d.type_name(), display);
+            assert_eq!(format!("{d:?}"), display);
         }
         assert_eq!(Dimension::from_type_name("Solid"), None);
         assert_eq!(Dimension::Force.canonical_unit(), "N");
         assert_eq!(Dimension::Stress.canonical_unit(), "MPa");
         assert_eq!(Dimension::Torque.canonical_unit(), "N·mm");
         // An anonymous dimension's unit IS its name.
-        let d = Dimension::from_exponents(1, 2, -2, -1);
+        let d = Dimension::from_exponents(0, 1, 0, -1);
         assert_eq!(d.named(), None);
-        assert_eq!(d.type_name(), "N·mm/rad");
-        assert_eq!(d.canonical_unit(), "N·mm/rad");
+        assert_eq!(d.type_name(), "mm/rad");
+        assert_eq!(d.canonical_unit(), "mm/rad");
         // Count and the cancelled ratio share the zero vector but stay distinct.
         assert_ne!(Dimension::Count, Dimension::Dimensionless);
         assert_eq!(

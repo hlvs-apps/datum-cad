@@ -1,0 +1,21 @@
+struct Seat { d: Length }
+
+fn spring_fixture(force_min: Force = 39N) -> Part {
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 36mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));
+    obligation(spring_force(bias) >= force_min, fdm);
+    return assembly(base, cap);
+}
+
+fn main() { process fdm; emit spring_fixture(); }

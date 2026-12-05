@@ -117,6 +117,7 @@
 #include <ChFi2d_ConstructionError.hxx>
 #include <gp_Pln.hxx>
 #include <vector>
+#include <tuple>
 #include <BRepOffset_Mode.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
@@ -6938,6 +6939,293 @@ static std::vector<PathSolid> fuse_groups(const std::vector<PathSolid>& side,
     }
   }
   return out;
+}
+
+bool OcctCtx::valid_single_solid(std::size_t body) {
+  try {
+    const TopoDS_Shape& shape = at(body);
+    TopTools_IndexedMapOfShape solids, faces, solid_faces;
+    TopExp::MapShapes(shape, TopAbs_SOLID, solids);
+    if (solids.Extent() != 1) {
+      return false;
+    }
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    TopExp::MapShapes(solids(1), TopAbs_FACE, solid_faces);
+    return faces.Extent() == solid_faces.Extent() &&
+           BRepCheck_Analyzer(shape).IsValid() && signed_volume(solids(1)) > 0.0;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT solid validation: ") + e.GetMessageString());
+  }
+}
+
+// Both the bearing overlap and its exemption are bounded by the exact trimmed
+// ground face. A ledge elsewhere on the same seat plane cannot enlarge them.
+static TopoDS_Shape bearing_common(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  BRepAlgoAPI_Common op;
+  TopTools_ListOfShape objects, tools;
+  objects.Append(a);
+  tools.Append(b);
+  op.SetArguments(objects);
+  op.SetTools(tools);
+  op.SetNonDestructive(Standard_True);
+  op.Build();
+  if (!op.IsDone() || op.HasErrors()) {
+    throw std::runtime_error("spring bearing intersection failed");
+  }
+  return op.Shape();
+}
+
+static TopoDS_Shape bearing_prism(const TopoDS_Shape& face, const gp_Dir& axis, double half) {
+  gp_Trsf offset;
+  offset.SetTranslation(gp_Vec(axis) * -half);
+  BRepPrimAPI_MakePrism prism(face.Moved(TopLoc_Location(offset)), gp_Vec(axis) * (2.0 * half));
+  prism.Build();
+  if (!prism.IsDone() || prism.Shape().IsNull()) {
+    throw std::runtime_error("spring bearing extrusion failed");
+  }
+  return prism.Shape();
+}
+
+static std::vector<TopoDS_Face> bearing_faces(const TopoDS_Shape& shape,
+                                             const gp_Dir& outward, double cosine) {
+  TopTools_IndexedMapOfShape faces;
+  for (TopExp_Explorer solid(shape, TopAbs_SOLID); solid.More(); solid.Next()) {
+    TopExp::MapShapes(solid.Current(), TopAbs_FACE, faces);
+  }
+  if (faces.IsEmpty()) {
+    throw std::runtime_error("spring bearing needs a solid with oriented faces");
+  }
+  std::vector<TopoDS_Face> result;
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    const TopoDS_Face face = TopoDS::Face(faces(i));
+    const BRepAdaptor_Surface surface(face);
+    if (surface.GetType() != GeomAbs_Plane) {
+      continue;
+    }
+    const gp_Ax3 plane = surface.Plane().Position();
+    gp_Dir normal = plane.XDirection().Crossed(plane.YDirection());
+    if (face.Orientation() == TopAbs_REVERSED) {
+      normal.Reverse();
+    }
+    if (normal.Dot(outward) >= cosine) {
+      result.push_back(face);
+    }
+  }
+  return result;
+}
+
+std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
+                                   rust::Slice<const double> plane, double tolerance,
+                                   double& area, double& offset) {
+  try {
+    if (plane.size() != 9 || !std::isfinite(tolerance) || tolerance <= 0.0) {
+      throw std::runtime_error("invalid spring bearing plane");
+    }
+    const gp_Pnt origin(plane[0], plane[1], plane[2]);
+    const gp_Dir axis(plane[3], plane[4], plane[5]);
+    const gp_Dir inward(plane[6], plane[7], plane[8]);
+    constexpr double eps = 1e-6;
+    const auto pads = bearing_faces(at(coil), axis, 1.0 - 1e-10);
+    const auto seats = bearing_faces(at(seat), inward.Reversed(), std::cos(M_PI / 1800.0));
+    TopoDS_Compound mask;
+    BRep_Builder builder;
+    builder.MakeCompound(mask);
+    area = 0.0;
+    offset = 0.0;
+    for (const TopoDS_Face& pad : pads) {
+      const gp_Pnt pos = BRepAdaptor_Surface(pad).Plane().Location();
+      const double delta = gp_Vec(pos, origin).Dot(gp_Vec(axis));
+      if (std::abs(delta) > eps) {
+        continue;
+      }
+      gp_Trsf to_plane;
+      to_plane.SetTranslation(gp_Vec(axis) * delta);
+      const TopoDS_Shape prism = bearing_prism(pad.Moved(TopLoc_Location(to_plane)), axis, tolerance);
+      for (const TopoDS_Face& base : seats) {
+        Bnd_Box pad_box, seat_box;
+        BRepBndLib::Add(prism, pad_box);
+        BRepBndLib::Add(base, seat_box);
+        if (pad_box.IsOut(seat_box)) {
+          continue;
+        }
+        const gp_Pln plane = BRepAdaptor_Surface(base).Plane();
+        const gp_Dir normal = plane.Axis().Direction();
+        const double signed_offset =
+            gp_Vec(origin, plane.Location()).Dot(gp_Vec(normal)) / normal.Dot(axis);
+        const bool parallel = gp_Vec(normal).Crossed(gp_Vec(axis)).Magnitude() <= 1e-10;
+        if (parallel && std::abs(signed_offset) > tolerance) {
+          continue;
+        }
+        const TopoDS_Shape overlap = bearing_common(base, prism);
+        for (TopExp_Explorer f(overlap, TopAbs_FACE); f.More(); f.Next()) {
+          GProp_GProps props;
+          BRepGProp::SurfaceProperties(f.Current(), props);
+          const double patch_area = props.Mass();
+          if (!std::isfinite(patch_area)) {
+            throw std::runtime_error("non-finite spring bearing area");
+          }
+          if (patch_area > eps * eps) {
+            if (!parallel || !std::isfinite(signed_offset)) {
+              throw std::runtime_error("finished spring bearing is tilted relative to the coil plane");
+            }
+            if (area > 0.0 && std::abs(signed_offset - offset) > eps) {
+              throw std::runtime_error("finished spring bearing has more than one height");
+            }
+            offset = signed_offset;
+            builder.Add(mask, bearing_prism(f.Current(), axis, tolerance));
+            area += patch_area;
+          }
+        }
+      }
+    }
+    return area > 0.0 ? push(mask) : 0;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT spring bearing: ") + e.GetMessageString());
+  }
+}
+
+rust::Vec<double> OcctCtx::cylindrical_spans(std::size_t member, double nominal_radius,
+                                             bool bore) {
+  try {
+    struct Cylinder {
+      double radius;
+      gp_Pnt origin;
+      gp_Dir axis;
+      std::vector<std::pair<double, double>> covered;
+      std::vector<TopoDS_Face> faces;
+      std::vector<double> trims;
+    };
+    constexpr double eps = 1e-7;
+    const double two_pi = 2.0 * M_PI;
+    const double cos_limit = std::cos(M_PI / 1800.0);
+    std::vector<Cylinder> cylinders;
+    TopTools_IndexedMapOfShape faces;
+    for (TopExp_Explorer solid(at(member), TopAbs_SOLID); solid.More(); solid.Next()) {
+      TopExp::MapShapes(solid.Current(), TopAbs_FACE, faces);
+    }
+    if (faces.IsEmpty()) {
+      throw std::runtime_error("spring guide needs a solid with oriented faces");
+    }
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces(i));
+      const BRepAdaptor_Surface surface(face);
+      if (surface.GetType() != GeomAbs_Cylinder) {
+        continue;
+      }
+      const gp_Cylinder cylinder = surface.Cylinder();
+      const bool inward = cylinder.Direct() == (face.Orientation() == TopAbs_REVERSED);
+      if (inward != bore) {
+        continue;
+      }
+      const gp_Dir dir = cylinder.Axis().Direction();
+      if (std::abs(dir.Z()) < cos_limit) {
+        continue;
+      }
+      const gp_Pnt base = cylinder.Location();
+      const gp_Pnt origin = base.Translated(gp_Vec(dir) * (-base.Z() / dir.Z()));
+      if (std::hypot(origin.X(), origin.Y()) > 0.025 + eps) {
+        continue;
+      }
+      const gp_Dir axis = dir.Z() > 0.0 ? dir : dir.Reversed();
+      const double radius = cylinder.Radius();
+      auto same = std::find_if(cylinders.begin(), cylinders.end(), [&](const Cylinder& c) {
+        return std::abs(radius - c.radius) < eps &&
+               origin.Distance(c.origin) < eps && axis.Angle(c.axis) < eps;
+      });
+      if (same == cylinders.end()) {
+        cylinders.push_back({radius, origin, axis, {}, {}, {}});
+        same = std::prev(cylinders.end());
+      }
+      same->faces.push_back(face);
+      double u0, u1, v0, v1;
+      BRepTools::UVBounds(face, u0, u1, v0, v1);
+      const auto to_z = [&](double v) { return base.Z() + dir.Z() * v; };
+      const double z0 = to_z(v0), z1 = to_z(v1);
+      const double full_area = two_pi * radius * (v1 - v0);
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(face, props, 1e-10);
+      if (std::abs(u1 - u0 - two_pi) <= eps && full_area > 0.0 &&
+          std::abs(props.Mass() - full_area) <= eps * std::max(1.0, full_area)) {
+        same->covered.emplace_back(std::min(z0, z1), std::max(z0, z1));
+        continue;
+      }
+      // A trimmed face can still cover complete rings away from the cuts.
+      // Split at the axial limits of its edge curves and check the whole
+      // resulting bands against the actual (possibly split) cylinder faces.
+      same->trims.insert(same->trims.end(), {z0, z1});
+      for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+        BRepTools::UVBounds(face, TopoDS::Edge(edges.Current()), u0, u1, v0, v1);
+        same->trims.insert(same->trims.end(), {to_z(v0), to_z(v1)});
+      }
+    }
+    std::sort(cylinders.begin(), cylinders.end(), [nominal_radius](const Cylinder& a, const Cylinder& b) {
+      const auto key = [nominal_radius](const Cylinder& c) {
+        return std::tuple(std::abs(c.radius - nominal_radius), c.radius, c.origin.X(),
+                          c.origin.Y(), c.axis.X(), c.axis.Y());
+      };
+      return key(a) < key(b);
+    });
+    rust::Vec<double> result;
+    for (Cylinder& c : cylinders) {
+      if (!c.trims.empty()) {
+        TopoDS_Compound walls;
+        BRep_Builder builder;
+        builder.MakeCompound(walls);
+        for (const TopoDS_Face& face : c.faces) {
+          builder.Add(walls, face);
+        }
+        for (const auto& [lo, hi] : c.covered) {
+          c.trims.insert(c.trims.end(), {lo, hi});
+        }
+        std::sort(c.trims.begin(), c.trims.end());
+        c.trims.erase(std::unique(c.trims.begin(), c.trims.end()), c.trims.end());
+        if (c.trims.size() > 256 || c.faces.size() > 256) {
+          throw std::runtime_error("trimmed spring guide exceeds the measurement budget");
+        }
+        const gp_Cylinder copy(gp_Ax3(c.origin, c.axis), c.radius);
+        for (std::size_t k = 1; k < c.trims.size(); ++k) {
+          const double lo = c.trims[k - 1], hi = c.trims[k];
+          if (hi - lo <= eps || std::any_of(c.covered.begin(), c.covered.end(),
+                [lo, hi](const auto& span) { return lo >= span.first && hi <= span.second; })) {
+            continue;
+          }
+          BRepBuilderAPI_MakeFace band(copy, 0.0, two_pi, lo / c.axis.Z(), hi / c.axis.Z());
+          if (!band.IsDone()) {
+            throw std::runtime_error("could not construct a spring guide measurement band");
+          }
+          const TopoDS_Shape overlap = bearing_common(band.Face(), walls);
+          const double wanted = two_pi * c.radius * (hi - lo) / c.axis.Z();
+          GProp_GProps measure;
+          BRepGProp::SurfaceProperties(overlap, measure, 1e-10);
+          const double area = measure.Mass();
+          if (!std::isfinite(area) || area > wanted + eps * std::max(1.0, wanted)) {
+            throw std::runtime_error("ambiguous surface coverage on the spring guide");
+          }
+          if (area >= wanted - eps * std::max(1.0, wanted)) {
+            c.covered.emplace_back(lo, hi);
+          }
+        }
+      }
+      std::sort(c.covered.begin(), c.covered.end());
+      std::vector<std::pair<double, double>> merged;
+      for (const auto& [lo, hi] : c.covered) {
+        if (!merged.empty() && lo <= merged.back().second + eps) {
+          merged.back().second = std::max(merged.back().second, hi);
+        } else {
+          merged.emplace_back(lo, hi);
+        }
+      }
+      for (const auto& [lo, hi] : merged) {
+        for (double value : {c.radius, c.origin.X(), c.origin.Y(), c.axis.X(), c.axis.Y(),
+                             c.axis.Z(), lo, hi}) {
+          result.push_back(value);
+        }
+      }
+    }
+    return result;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT spring guide: ") + e.GetMessageString());
+  }
 }
 
 double OcctCtx::common_volume(std::size_t a, std::size_t b) {

@@ -167,7 +167,10 @@ fn discharge_without_a_kernel_is_indeterminate_never_a_silent_pass() {
         !report.has_hard_failure(),
         "indeterminate is a soft, not hard, fail"
     );
-    assert!(report.results[0].measured.is_none(), "no kernel, no measurement");
+    assert!(
+        report.results[0].measured.is_none(),
+        "no kernel, no measurement"
+    );
 }
 
 #[test]
@@ -181,7 +184,11 @@ fn shipped_pass_and_interference_examples_compile_and_carry_predicates() {
     ] {
         let src = example(file);
         let r = compile(&src);
-        assert!(r.accepted(), "{file} must compile: {:?}", error_messages(&r));
+        assert!(
+            r.accepted(),
+            "{file} must compile: {:?}",
+            error_messages(&r)
+        );
         let design = r.design.expect("IR");
         let p = design.obligations[0]
             .predicate
@@ -339,7 +346,11 @@ fn derived_center_distance_mm(src: &str) -> f64 {
     let lexed = lex(src);
     assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
     let parsed = parse(lexed.tokens, src.len());
-    assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
     let ev = evaluate(&parsed.program);
     assert!(!ev.has_errors(), "eval errors: {:?}", ev.diagnostics);
 
@@ -482,24 +493,24 @@ fn garbage_input_returns_diagnostics_and_does_not_panic() {
         "}{}{}{",
         "fn f() -> Solid { return cylinder( }",
         "require(((((",
-        "param module: Length = 2.0mm",      // missing semicolon
-        "fn f() { connect(mesh(, ), ) ; }",  // malformed args
+        "param module: Length = 2.0mm",     // missing semicolon
+        "fn f() { connect(mesh(, ), ) ; }", // malformed args
         "🦀 not even ascii 🦀",
-        "\u{0}\u{1}\u{2}",                    // control characters
-        "",                                   // empty input
-        "   \n\t  ",                          // whitespace only
+        "\u{0}\u{1}\u{2}", // control characters
+        "",                // empty input
+        "   \n\t  ",       // whitespace only
         "// just a comment",
         "fn f() -> Length { return 9999999999999999999999999999999; }",
         "param p: Count = -;",
-        "fn f() { for }",                    // truncated for
-        "fn f() { if {} }",                  // if with no condition
-        "fn f() { for i in 0.. { } }",       // range missing upper bound
-        "fn f() { if a { } else }",          // else with no block
-        "fn f() { let (a) = x; }",           // 1-name tuple destructuring
-        "fn f() { let x = (1,,2); }",        // empty element in tuple literal
-        "fn f() { let x = [ ; }",            // truncated list literal
-        "fn f() { let x = ..xs; }",          // spread outside an arg list
-        "fn f() { let x = [..xs]; }",        // spread inside a list literal
+        "fn f() { for }",              // truncated for
+        "fn f() { if {} }",            // if with no condition
+        "fn f() { for i in 0.. { } }", // range missing upper bound
+        "fn f() { if a { } else }",    // else with no block
+        "fn f() { let (a) = x; }",     // 1-name tuple destructuring
+        "fn f() { let x = (1,,2); }",  // empty element in tuple literal
+        "fn f() { let x = [ ; }",      // truncated list literal
+        "fn f() { let x = ..xs; }",    // spread outside an arg list
+        "fn f() { let x = [..xs]; }",  // spread inside a list literal
     ];
 
     for (i, src) in garbage.iter().enumerate() {
@@ -629,7 +640,10 @@ fn bolted_plate_pairs_a_made_part_with_a_norm_part() {
     assert_eq!(design.standard_parts.len(), 1, "one cap screw");
     assert!(design.standard_parts[0].is_purchased());
     assert!(
-        design.shapes.iter().any(|s| matches!(s.kind, ShapeKind::BoreHole { .. })),
+        design
+            .shapes
+            .iter()
+            .any(|s| matches!(s.kind, ShapeKind::BoreHole { .. })),
         "the made plate must carry a bored clearance hole"
     );
     // The plate is a real, lowerable solid: lower it through the dependency-free
@@ -688,7 +702,11 @@ fn standard_part_dimension_field_reads_a_norm_dimension() {
         }
     "#;
     let r = compile(ok);
-    assert!(r.accepted(), "reading a known dimension compiles: {:?}", error_messages(&r));
+    assert!(
+        r.accepted(),
+        "reading a known dimension compiles: {:?}",
+        error_messages(&r)
+    );
 
     let bad = r#"
         fn main() { emit f(); }
@@ -725,7 +743,11 @@ fn small_metric_sizes_compile_from_source_tokens() {
     let r = compile(src);
     assert!(r.accepted(), "M2 / M2_5 compile: {:?}", error_messages(&r));
     let d = r.design.expect("an IR");
-    let desig: Vec<&str> = d.standard_parts.iter().map(|p| p.designation.as_str()).collect();
+    let desig: Vec<&str> = d
+        .standard_parts
+        .iter()
+        .map(|p| p.designation.as_str())
+        .collect();
     assert_eq!(desig, vec!["M2x6", "M2.5", "M2.5x10"]);
 }
 
@@ -787,9 +809,14 @@ fn for_over_huge_range_is_budget_error_not_hang() {
         fn main() { process fdm; emit loopy(); }
     "#;
     let r = compile(src);
-    assert!(r.has_errors(), "a 2M-iteration loop must exhaust the budget");
     assert!(
-        r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0300")),
+        r.has_errors(),
+        "a 2M-iteration loop must exhaust the budget"
+    );
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0300")),
         "expected the budget error E0300, got: {:?}",
         r.diagnostics
     );
@@ -821,7 +848,9 @@ fn spur_gear_with_zero_module_is_rejected_e0404() {
     assert!(result.is_err(), "lower() must reject a zero-module gear");
     let diags = result.unwrap_err();
     assert!(
-        diags.iter().any(|d| d.code.as_deref() == Some("E0404") || d.message.contains("positive")),
+        diags
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0404") || d.message.contains("positive")),
         "expected E0404 or 'positive' message, got: {:?}",
         diags
     );
@@ -1106,7 +1135,10 @@ fn shell_with_zero_thickness_is_rejected_e0437() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject a zero-thickness shell");
+    assert!(
+        result.is_err(),
+        "lower() must reject a zero-thickness shell"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags.iter().any(|d| d.code.as_deref() == Some("E0437")),
@@ -1221,7 +1253,10 @@ fn fillet_with_negative_radius_is_rejected_e0429() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject a negative-radius fillet");
+    assert!(
+        result.is_err(),
+        "lower() must reject a negative-radius fillet"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags
@@ -1253,7 +1288,10 @@ fn chamfer_with_zero_distance_is_rejected_e0432() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject a zero-distance chamfer");
+    assert!(
+        result.is_err(),
+        "lower() must reject a zero-distance chamfer"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags
@@ -1282,7 +1320,10 @@ fn chamfer_with_negative_distance_is_rejected_e0432() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject a negative-distance chamfer");
+    assert!(
+        result.is_err(),
+        "lower() must reject a negative-distance chamfer"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags
@@ -1532,7 +1573,11 @@ fn fillet_edges_compiles_and_lowers_a_selective_fillet() {
         }
     "#;
     let r = compile(src);
-    assert!(r.accepted(), "selective fillet must compile: {:?}", r.diagnostics);
+    assert!(
+        r.accepted(),
+        "selective fillet must compile: {:?}",
+        r.diagnostics
+    );
     let design = r.design.expect("a design");
     let mut backend = StubBackend::new();
     lower(&design, &mut backend).expect("the selective fillet lowers");
@@ -1585,7 +1630,10 @@ fn fillet_edges_with_zero_radius_is_rejected_e0435() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject a zero-radius selective fillet");
+    assert!(
+        result.is_err(),
+        "lower() must reject a zero-radius selective fillet"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags
@@ -1614,7 +1662,10 @@ fn chamfer_edges_with_negative_distance_is_rejected_e0435() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject a negative-distance selective chamfer");
+    assert!(
+        result.is_err(),
+        "lower() must reject a negative-distance selective chamfer"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags
@@ -1639,7 +1690,11 @@ fn edge_between_naming_one_edge_compiles_and_lowers() {
         }
     "#;
     let r = compile(src);
-    assert!(r.accepted(), "edge_between fillet must compile: {:?}", r.diagnostics);
+    assert!(
+        r.accepted(),
+        "edge_between fillet must compile: {:?}",
+        r.diagnostics
+    );
     let design = r.design.expect("a design");
     let mut backend = StubBackend::new();
     lower(&design, &mut backend).expect("the edge_between fillet lowers");
@@ -1665,7 +1720,10 @@ fn edge_between_of_opposite_faces_is_rejected_e0444() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject an opposite-faces edge_between");
+    assert!(
+        result.is_err(),
+        "lower() must reject an opposite-faces edge_between"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags.iter().any(|d| d.code.as_deref() == Some("E0444")),
@@ -1694,7 +1752,9 @@ fn edge_between_on_different_solids_is_rejected_e0444() {
         "edge_between across two solids must be rejected"
     );
     assert!(
-        r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0444")),
+        r.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0444")),
         "expected E0444, got: {:?}",
         r.diagnostics
     );
@@ -1748,7 +1808,10 @@ fn extrude_of_a_degenerate_rect_profile_is_rejected_e0439() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject a degenerate rect_profile");
+    assert!(
+        result.is_err(),
+        "lower() must reject a degenerate rect_profile"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags.iter().any(|d| d.code.as_deref() == Some("E0439")),
@@ -1775,7 +1838,10 @@ fn extrude_of_a_two_sided_regular_profile_is_rejected_e0439() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject a 2-sided regular_profile");
+    assert!(
+        result.is_err(),
+        "lower() must reject a 2-sided regular_profile"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags.iter().any(|d| d.code.as_deref() == Some("E0439")),
@@ -1849,7 +1915,10 @@ fn revolve_with_negative_width_is_rejected_e0427() {
     };
     let mut backend = StubBackend::new();
     let result = lower(&design, &mut backend);
-    assert!(result.is_err(), "lower() must reject a negative-width revolve");
+    assert!(
+        result.is_err(),
+        "lower() must reject a negative-width revolve"
+    );
     let diags = result.unwrap_err();
     assert!(
         diags
@@ -1936,7 +2005,9 @@ fn empty_assembly_call_is_rejected_e0313() {
     let r = compile(src);
     assert!(!r.accepted(), "assembly() with no args must be rejected");
     assert!(
-        error_messages(&r).iter().any(|m| m.contains("E0313") || m.contains("argument") || m.contains("member")),
+        error_messages(&r)
+            .iter()
+            .any(|m| m.contains("E0313") || m.contains("argument") || m.contains("member")),
         "expected E0313 or argument-count error, got: {:?}",
         error_messages(&r)
     );
@@ -1968,7 +2039,9 @@ fn zero_center_distance_override_is_rejected_e0331() {
     let r = compile(src);
     assert!(!r.accepted(), "zero center distance must be rejected");
     assert!(
-        error_messages(&r).iter().any(|m| m.contains("E0331") || m.contains("positive") || m.contains("distance")),
+        error_messages(&r)
+            .iter()
+            .any(|m| m.contains("E0331") || m.contains("positive") || m.contains("distance")),
         "expected E0331 or a positive-distance error, got: {:?}",
         error_messages(&r)
     );
@@ -2012,7 +2085,11 @@ fn bolt_circle_compiles_and_emits() {
         "bolt_circle must compile, got errors: {:?}",
         error_messages(&r)
     );
-    assert_eq!(r.emits.len(), 1, "bolt_circle emits exactly one deliverable");
+    assert_eq!(
+        r.emits.len(),
+        1,
+        "bolt_circle emits exactly one deliverable"
+    );
     assert_eq!(r.part_name(), Some("bolt_circle"));
 }
 
@@ -2035,10 +2112,7 @@ fn bolt_circle_connector_count_scales_with_holes() {
             "bolt_circle(holes: {holes}) must compile, got: {:?}",
             error_messages(&r)
         );
-        r.design
-            .expect("bolt_circle lowers to IR")
-            .connectors
-            .len()
+        r.design.expect("bolt_circle lowers to IR").connectors.len()
     };
 
     let c4 = count_connectors(4);
@@ -2065,7 +2139,11 @@ fn bayonet_mount_example_composes_two_parts_via_one_bayonet() {
         "bayonet_mount.datum must compose clean, got errors: {:?}",
         error_messages(&r)
     );
-    assert_eq!(r.emits.len(), 1, "bayonet_mount emits exactly one deliverable");
+    assert_eq!(
+        r.emits.len(),
+        1,
+        "bayonet_mount emits exactly one deliverable"
+    );
     assert_eq!(r.part_name(), Some("bayonet_mount"));
 
     let design = r.design.expect("bayonet_mount lowers to IR");
@@ -2092,7 +2170,11 @@ fn gear_chain_compiles_and_emits() {
         "gear_chain must compile, got errors: {:?}",
         error_messages(&r)
     );
-    assert_eq!(r.emits.len(), 1, "gear_chain emits exactly one Part deliverable");
+    assert_eq!(
+        r.emits.len(),
+        1,
+        "gear_chain emits exactly one Part deliverable"
+    );
     assert_eq!(r.part_name(), Some("gear_chain"));
 }
 
@@ -2124,7 +2206,11 @@ fn gear_chain_matches_hand_unrolled_gear_train() {
         dtrain.connectors.len(),
         "the looped chain must emit the SAME connector count as the unrolled train"
     );
-    assert_eq!(dchain.connectors.len(), 2, "a 3-gear chain has exactly 2 mesh joints");
+    assert_eq!(
+        dchain.connectors.len(),
+        2,
+        "a 3-gear chain has exactly 2 mesh joints"
+    );
 
     // Same derived centre distances at each consecutive joint, byte-for-byte.
     let cds_chain = consecutive_gear_center_distances(&dchain);
@@ -2159,7 +2245,9 @@ fn dfm_min_wall_ok_example_is_accepted() {
     );
     // No E0500 in the diagnostics.
     assert!(
-        !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0500")),
+        !r.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0500")),
         "the ok example must not raise any min-wall violation"
     );
 }
@@ -2231,7 +2319,9 @@ fn no_existing_example_regresses_to_a_min_wall_violation() {
     for name in names {
         let r = compile(&example(name));
         assert!(
-            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0500")),
+            !r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0500")),
             "{name} must not raise a min-wall (E0500) violation — DFM regressed it"
         );
     }
@@ -2239,7 +2329,9 @@ fn no_existing_example_regresses_to_a_min_wall_violation() {
     for dir in ["gear_pair", "drivetrain", "gearbox", "bolted_assembly"] {
         let r = compile_example(dir);
         assert!(
-            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0500")),
+            !r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0500")),
             "module example {dir} must not raise a min-wall (E0500) violation"
         );
     }
@@ -2348,7 +2440,9 @@ mod import_geometry {
         );
         let r = compile_path(&entry);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0389")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0389")),
             "an asset path escaping the project root must be E0389, got: {:?}",
             error_messages(&r)
         );
@@ -2365,7 +2459,9 @@ mod import_geometry {
         );
         let r = compile_path(&entry);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0389")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0389")),
             "an absolute asset path must be E0389, got: {:?}",
             error_messages(&r)
         );
@@ -2381,7 +2477,9 @@ mod import_geometry {
             "#,
         );
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0447")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0447")),
             "a `.txt` asset must be E0447, got: {:?}",
             error_messages(&r)
         );
@@ -2472,7 +2570,11 @@ mod import_geometry {
             root: None,
             span: Span::new(0, 0),
         });
-        design.add_shape(ShapeKind::ImportedAssembly { asset }, Span::new(0, 0), Vec::new());
+        design.add_shape(
+            ShapeKind::ImportedAssembly { asset },
+            Span::new(0, 0),
+            Vec::new(),
+        );
         let mut backend = StubBackend::new();
         let err = lower(&design, &mut backend).expect_err("a missing asset must not lower");
         assert!(
@@ -2504,7 +2606,11 @@ mod import_geometry {
             root: None,
             span: Span::new(0, 0),
         });
-        design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        design.add_shape(
+            ShapeKind::ImportedSolid { asset },
+            Span::new(0, 0),
+            Vec::new(),
+        );
         let mut backend = StubBackend::new();
         let err = lower(&design, &mut backend).expect_err("a missing asset must not lower");
         assert!(
@@ -2551,7 +2657,10 @@ mod import_geometry {
         // path (`<root>/main/vendor/secret.step`) plus the load-time project root. The
         // file IS reachable (is_file() true) THROUGH the swapped symlink.
         let asset_path = module_dir.join("vendor").join("secret.step");
-        assert!(asset_path.is_file(), "the asset is reachable through the symlink");
+        assert!(
+            asset_path.is_file(),
+            "the asset is reachable through the symlink"
+        );
         // The real (symlink-resolved) target must indeed be outside the project root —
         // exactly the escape the lowerer's E0458 re-check must catch before reading.
         let real = std::fs::canonicalize(&asset_path).expect("canon real");
@@ -2568,7 +2677,11 @@ mod import_geometry {
             root: Some(root.to_string_lossy().into_owned()),
             span: Span::new(0, 0),
         });
-        design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        design.add_shape(
+            ShapeKind::ImportedSolid { asset },
+            Span::new(0, 0),
+            Vec::new(),
+        );
         let mut backend = StubBackend::new();
         let err = lower(&design, &mut backend)
             .expect_err("a symlink-swapped out-of-tree asset must NOT lower");
@@ -2600,7 +2713,11 @@ mod import_geometry {
             root: Some(root.to_string_lossy().into_owned()),
             span: Span::new(0, 0),
         });
-        design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        design.add_shape(
+            ShapeKind::ImportedSolid { asset },
+            Span::new(0, 0),
+            Vec::new(),
+        );
         let mut backend = StubBackend::new();
         let h = lower(&design, &mut backend)
             .expect("a genuinely in-tree asset must lower under the E0458 guard");
@@ -2636,7 +2753,10 @@ mod import_geometry {
         let h = lower(&design, &mut backend).expect("the fixture lowers through the stub");
         match backend.node(h) {
             Some(StubNode::Imported { hash, .. }) => {
-                assert!(!hash.is_empty(), "the stub synthesizes a non-empty content hash");
+                assert!(
+                    !hash.is_empty(),
+                    "the stub synthesizes a non-empty content hash"
+                );
             }
             other => panic!("the imported root must be an Imported node, got {other:?}"),
         }
@@ -2731,7 +2851,11 @@ mod import_geometry_phase2 {
             root: None,
             span: Span::new(0, 0),
         });
-        let leaf = design.add_shape(ShapeKind::ImportedSolid { asset }, Span::new(0, 0), Vec::new());
+        let leaf = design.add_shape(
+            ShapeKind::ImportedSolid { asset },
+            Span::new(0, 0),
+            Vec::new(),
+        );
         (design, leaf)
     }
 
@@ -2970,7 +3094,7 @@ mod import_geometry_phase3 {
     use super::*;
     use datum_core::geom::{lower, StubBackend, StubNode};
     use datum_core::ir::{
-        AssetFormat, Design, ImportedAsset, MateKind, Metric, Quantity, ShapeKind, ShapeId,
+        AssetFormat, Design, ImportedAsset, MateKind, Metric, Quantity, ShapeId, ShapeKind,
         SubShapeKind, SubShapeRef,
     };
     use datum_core::span::Span;
@@ -3065,7 +3189,10 @@ mod import_geometry_phase3 {
         };
         let a = cutter_d();
         let b = cutter_d();
-        assert_eq!(a, b, "the same part must size the same pocket Ø across lowers");
+        assert_eq!(
+            a, b,
+            "the same part must size the same pocket Ø across lowers"
+        );
         assert!(a > 0.0, "the derived pocket Ø is positive");
     }
 
@@ -3126,7 +3253,11 @@ mod import_geometry_phase3 {
         let r = compile_source_in_repo(src);
         let design = r.design.expect("compiles");
         // Two auto-emitted obligations: an interference gate + a clearance companion.
-        assert_eq!(design.obligations.len(), 2, "pocket_to_fit emits 2 obligations");
+        assert_eq!(
+            design.obligations.len(),
+            2,
+            "pocket_to_fit emits 2 obligations"
+        );
         assert!(
             design.obligations.iter().any(|o| matches!(
                 o.predicate.as_ref().map(|p| p.metric),
@@ -3496,7 +3627,8 @@ mod cut_builtin {
         );
         // Sanity: the graph actually contains the Cut keystone.
         assert!(
-            a.iter().any(|(kind, inputs)| kind == "Cut" && inputs.len() == 2),
+            a.iter()
+                .any(|(kind, inputs)| kind == "Cut" && inputs.len() == 2),
             "the deterministic graph must contain the Cut node"
         );
     }
@@ -3520,7 +3652,9 @@ fn the_hinge_derived_defaults_resolve_to_the_old_literals() {
     let program = datum_core::parser::parse_source(&src).program;
     let cfg = evaluate_for_configure(&program, "cabinet_hinge_mount", &BTreeMap::new());
     assert!(
-        cfg.diagnostics.iter().all(|d| d.severity != Severity::Error),
+        cfg.diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error),
         "the hinge must evaluate cleanly in configure mode: {:?}",
         cfg.diagnostics
     );
@@ -3565,11 +3699,18 @@ fn profiles_trig_mirror_example_compiles_with_every_new_construct() {
     assert!(has(&|k| matches!(k, ShapeKind::Intersect)), "intersect");
     assert!(has(&|k| matches!(k, ShapeKind::CutOpt)), "cut_opt");
     let Some(Profile::Polygon { points }) = design.profiles.first() else {
-        panic!("the first profile is the sketched outline: {:?}", design.profiles);
+        panic!(
+            "the first profile is the sketched outline: {:?}",
+            design.profiles
+        );
     };
     // The leaning front vertex: len − h·tan(lean) = 60 − 24·tan(12°).
     let want = 60.0 - 24.0 * 12f64.to_radians().tan();
-    assert!((points[2].0.value - want).abs() < 1e-9, "x2 = {}", points[2].0.value);
+    assert!(
+        (points[2].0.value - want).abs() < 1e-9,
+        "x2 = {}",
+        points[2].0.value
+    );
     assert!(design.profiles.iter().any(|p| matches!(
         p,
         Profile::Fillet { radii: FilletRadii::PerCorner(rs), .. } if rs.len() == 4
@@ -3580,7 +3721,10 @@ fn profiles_trig_mirror_example_compiles_with_every_new_construct() {
         .any(|p| matches!(p, Profile::Offset { distance, .. } if distance.value == -5.0)));
     // The deliverable is the mirror (the left-hand cleat).
     let root = r.emits[0].shape.expect("a made solid");
-    assert!(matches!(design.shapes[root.0].kind, ShapeKind::Mirror { .. }));
+    assert!(matches!(
+        design.shapes[root.0].kind,
+        ShapeKind::Mirror { .. }
+    ));
 }
 
 #[test]
@@ -3631,11 +3775,19 @@ fn a_file_with_its_own_fn_main_is_importable_and_its_main_is_inert() {
     assert!(r.accepted(), "the importer compiles: {:?}", r.diagnostics);
     assert_eq!(r.emits.len(), 1, "only the entry's emit is a deliverable");
     assert_eq!(r.emits[0].name, "plate");
-    assert_eq!(r.default_process.as_deref(), Some("fdm"), "only the entry's process");
+    assert_eq!(
+        r.default_process.as_deref(),
+        Some("fdm"),
+        "only the entry's process"
+    );
 
     // The imported file still builds on its own (its main is the entry there).
     let own = compile_path(&dir.join("part_with_main.datum"));
-    assert!(own.accepted(), "the part file builds alone: {:?}", own.diagnostics);
+    assert!(
+        own.accepted(),
+        "the part file builds alone: {:?}",
+        own.diagnostics
+    );
     assert_eq!(own.emits.len(), 1);
     assert_eq!(own.default_process.as_deref(), Some("cnc_mill"));
 
@@ -3689,33 +3841,53 @@ fn configure_resolves_a_part_in_an_imported_module_through_the_loader() {
     assert_eq!(t.import.as_deref(), Some("lib/parts.datum"));
     assert_ne!(t.symbol, "widget", "the evaluator runs the mangled symbol");
     // `--fn alias::name` resolves the same function; a private one does not.
-    assert_eq!(resolve_target(program, imports, Some("parts::widget")).unwrap(), t);
+    assert_eq!(
+        resolve_target(program, imports, Some("parts::widget")).unwrap(),
+        t
+    );
     assert!(resolve_target(program, imports, Some("parts::slab")).is_err());
     assert!(resolve_target(program, imports, Some("nope::widget")).is_err());
     let local = resolve_target(program, imports, Some("local_part")).unwrap();
-    assert_eq!((local.callee.as_str(), local.import.as_deref()), ("local_part", None));
+    assert_eq!(
+        (local.callee.as_str(), local.import.as_deref()),
+        ("local_part", None)
+    );
 
     // Discover + render: the wrapper names `widget_configured`, calls `parts::widget`
     // and carries exactly its import; it round-trips and compiles as a sibling.
-    let model = discover_args(program, &t.symbol).expect("tunable").for_target(&t);
+    let model = discover_args(program, &t.symbol)
+        .expect("tunable")
+        .for_target(&t);
     assert_eq!(model.fn_name, "widget");
     let mut pins = std::collections::BTreeMap::new();
     pins.insert("w".to_string(), Quantity::mm(25.0));
     let text = render_wrapper(&model, &pins);
     assert!(text.contains("import \"lib/parts.datum\";\n"), "{text}");
     assert!(text.contains("fn widget_configured() -> Solid {"), "{text}");
-    assert!(text.contains("    return parts::widget(\n        w: 25mm,\n"), "{text}");
-    assert!(!text.contains("pub ") && !text.contains("fn main"), "{text}");
+    assert!(
+        text.contains("    return parts::widget(\n        w: 25mm,\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("pub ") && !text.contains("fn main"),
+        "{text}"
+    );
     assert_eq!(parse_generated_wrapper(&text, &model), Some(pins));
     let eval = datum_core::eval::evaluate_for_configure(program, &t.symbol, &Default::default());
     assert!(
-        eval.diagnostics.iter().all(|d| d.severity != Severity::Error),
+        eval.diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error),
         "the imported part evaluates (no E0376): {:?}",
         eval.diagnostics
     );
     let wrapper = dir.join("tuned.gen.datum");
     let check = datum_core::pipeline::compile_path_with_sibling(&entry, &wrapper, &text);
-    assert!(check.accepted(), "the wrapper compiles as a sibling: {:?}", check.diagnostics);
+    assert!(
+        check.accepted(),
+        "the wrapper compiles as a sibling: {:?}",
+        check.diagnostics
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3732,18 +3904,27 @@ fn module_dir_with(tag: &str, src: &str) -> (PathBuf, PathBuf) {
 /// The configure model of the module at `entry`'s first emitted part, as the CLI builds it.
 fn configure_model(
     entry: &std::path::Path,
-) -> (datum_core::module::LoadedModule, String, datum_core::configure::ArgModel) {
+) -> (
+    datum_core::module::LoadedModule,
+    String,
+    datum_core::configure::ArgModel,
+) {
     use datum_core::configure::{discover_args, resolve_target};
     let loaded = datum_core::module::load(entry);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     let t = resolve_target(&loaded.program, &loaded.entry_imports, None).expect("the emit");
-    let model = discover_args(&loaded.program, &t.symbol).expect("tunable").for_target(&t);
+    let model = discover_args(&loaded.program, &t.symbol)
+        .expect("tunable")
+        .for_target(&t);
     (loaded, t.symbol, model)
 }
 
 /// A design's shapes without their spans / ids: what two builds of one model agree on.
 fn shape_kinds(d: &datum_core::ir::Design) -> Vec<(ShapeKind, Vec<ShapeId>)> {
-    d.shapes.iter().map(|s| (s.kind.clone(), s.inputs.clone())).collect()
+    d.shapes
+        .iter()
+        .map(|s| (s.kind.clone(), s.inputs.clone()))
+        .collect()
 }
 
 // claim=the wrapper `datum configure` writes for a part reading its OWN (entry) module's
@@ -3788,17 +3969,36 @@ fn configure_wrapper_sets_its_entry_modules_context() {
         assert!(text.contains(written), "{name}: {text}");
         let wrapper = dir.join("board.gen.datum");
         let check = datum_core::pipeline::compile_path_with_sibling(&entry, &wrapper, &text);
-        assert!(check.accepted(), "{name}: the wrapper compiles\n{text}\n{:?}", check.diagnostics);
+        assert!(
+            check.accepted(),
+            "{name}: the wrapper compiles\n{text}\n{:?}",
+            check.diagnostics
+        );
 
         // Saved beside the entry, the folder builds with `fn main` emitting the wrapper —
         // and builds the configure preview.
         std::fs::write(&wrapper, &text).unwrap();
-        std::fs::write(&entry, src.replace("emit board();", "emit board_configured();")).unwrap();
+        std::fs::write(
+            &entry,
+            src.replace("emit board();", "emit board_configured();"),
+        )
+        .unwrap();
         let built = compile_path(&dir);
-        assert!(built.accepted(), "{name}: the folder builds\n{:?}", built.diagnostics);
+        assert!(
+            built.accepted(),
+            "{name}: the folder builds\n{:?}",
+            built.diagnostics
+        );
         let preview = datum_core::eval::evaluate_for_configure(&loaded.program, &symbol, &pins);
-        assert!(preview.diagnostics.iter().all(|d| d.severity != Severity::Error));
-        assert_eq!(shape_kinds(&built.design.unwrap()), shape_kinds(&preview.design), "{name}");
+        assert!(preview
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error));
+        assert_eq!(
+            shape_kinds(&built.design.unwrap()),
+            shape_kinds(&preview.design),
+            "{name}"
+        );
         std::fs::write(&entry, src).unwrap();
         std::fs::remove_file(&wrapper).unwrap();
 
@@ -3807,7 +4007,10 @@ fn configure_wrapper_sets_its_entry_modules_context() {
         let hand_file = dir.join("hand.datum");
         let check = datum_core::pipeline::compile_path_with_sibling(&entry, &hand_file, &hand);
         assert!(
-            check.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0123")),
+            check
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0123")),
             "{name}: {:?}",
             check.diagnostics
         );
@@ -3832,7 +4035,10 @@ fn configure_wrapper_keeps_the_default_calls_argument_of_an_unpinned_field() {
         fn main() { process fdm; emit board(); }\n";
     let param = context
         .replace("context c: Cfg = cfg(n: 4);\n", "")
-        .replace("fn board() -> Solid", "fn board(c: Cfg = cfg(n: 4)) -> Solid");
+        .replace(
+            "fn board() -> Solid",
+            "fn board(c: Cfg = cfg(n: 4)) -> Solid",
+        );
     for (name, src) in [("context", context.to_string()), ("param", param)] {
         let (dir, entry) = module_dir_with(&format!("ctx_unpinned_{name}"), &src);
         let (loaded, symbol, model) = configure_model(&entry);
@@ -3840,11 +4046,21 @@ fn configure_wrapper_keeps_the_default_calls_argument_of_an_unpinned_field() {
         let mut pins = std::collections::BTreeMap::new();
         pins.insert("c.tb".to_string(), Quantity::mm(4.0));
         let preview = datum_core::eval::evaluate_for_configure(&loaded.program, &symbol, &pins);
-        assert!(preview.diagnostics.iter().all(|d| d.severity != Severity::Error));
-        assert_eq!(preview.resolved_args.get("c.n"), Some(&Quantity::count(4.0)), "{name}");
+        assert!(preview
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error));
+        assert_eq!(
+            preview.resolved_args.get("c.n"),
+            Some(&Quantity::count(4.0)),
+            "{name}"
+        );
 
         let text = render_wrapper(&model, &pins);
-        assert!(text.contains("        c: cfg(tb: 4mm, n: 4),\n"), "{name}: {text}");
+        assert!(
+            text.contains("        c: cfg(tb: 4mm, n: 4),\n"),
+            "{name}: {text}"
+        );
         let wrapper = dir.join("board.gen.datum");
         let with = datum_core::module::load_with_sibling(&entry, &wrapper, &text);
         assert!(!with.has_errors(), "{name}: {:?}", with.diagnostics);
@@ -3853,8 +4069,18 @@ fn configure_wrapper_keeps_the_default_calls_argument_of_an_unpinned_field() {
             "board_configured",
             &std::collections::BTreeMap::new(),
         );
-        assert!(built.diagnostics.iter().all(|d| d.severity != Severity::Error), "{name}");
-        assert_eq!(shape_kinds(&built.design), shape_kinds(&preview.design), "{name}");
+        assert!(
+            built
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != Severity::Error),
+            "{name}"
+        );
+        assert_eq!(
+            shape_kinds(&built.design),
+            shape_kinds(&preview.design),
+            "{name}"
+        );
 
         // Parsed back: the pin, and the written default-call field at its value — which
         // renders the same call again.
@@ -3869,7 +4095,11 @@ fn configure_wrapper_keeps_the_default_calls_argument_of_an_unpinned_field() {
 /// A panel + socket with `panel_mount(plate.hole, socket.flange, <nut>)`; `sig` is
 /// the hole's signature literal, `nut` the third argument (empty = 2-argument form).
 fn panel_nut_src(sig: &str, nut: &str) -> String {
-    let third = if nut.is_empty() { String::new() } else { format!(", {nut}") };
+    let third = if nut.is_empty() {
+        String::new()
+    } else {
+        format!(", {nut}")
+    };
     format!(
         r#"
         struct Panel {{ d: Length, t: Length }}
@@ -3893,7 +4123,10 @@ fn panel_nut_src(sig: &str, nut: &str) -> String {
 fn panel_mount_carries_an_optional_nut_and_the_panel_thickness() {
     use datum_core::ir::{ConnectorKind, NutRef};
     // A norm nut: recorded on the connector with the hole signature's `t`.
-    let r = compile(&panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "hex_nut(M8)"));
+    let r = compile(&panel_nut_src(
+        "Panel { d: 8.4mm, t: 2.0mm }",
+        "hex_nut(M8)",
+    ));
     assert!(r.accepted(), "{:?}", r.diagnostics);
     let d = r.design.unwrap();
     let c = d
@@ -3908,11 +4141,19 @@ fn panel_mount_carries_an_optional_nut_and_the_panel_thickness() {
     let r = compile(&panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "nut_solid"));
     assert!(r.accepted(), "{:?}", r.diagnostics);
     let d = r.design.unwrap();
-    let c = d.connectors.iter().find(|c| c.kind == ConnectorKind::PanelMount).unwrap();
+    let c = d
+        .connectors
+        .iter()
+        .find(|c| c.kind == ConnectorKind::PanelMount)
+        .unwrap();
     let NutRef::Solid(nut_id) = c.panel_nut.unwrap().nut else {
         panic!("a solid nut");
     };
-    assert_ne!(r.emits[0].shape, Some(nut_id), "the nut is not the deliverable");
+    assert_ne!(
+        r.emits[0].shape,
+        Some(nut_id),
+        "the nut is not the deliverable"
+    );
     // The 2-argument form is unchanged (no nut).
     let r = compile(&panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", ""));
     assert!(r.accepted(), "{:?}", r.diagnostics);
@@ -3930,7 +4171,10 @@ fn a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506() {
             .collect()
     };
     // A screw is not a nut (eval), a number is not a nut (typeck).
-    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "cap_screw(M8, 20)"));
+    let c = codes(panel_nut_src(
+        "Panel { d: 8.4mm, t: 2.0mm }",
+        "cap_screw(M8, 20)",
+    ));
     assert!(c.contains(&"E0505".to_string()), "{c:?}");
     let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "3.0mm"));
     assert!(c.contains(&"E0505".to_string()), "{c:?}");
@@ -3941,6 +4185,9 @@ fn a_panel_nut_that_is_not_a_nut_is_e0505_and_a_missing_thickness_is_e0506() {
     let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 0.0mm }", "hex_nut(M8)"));
     assert!(c.contains(&"E0506".to_string()), "{c:?}");
     // Four arguments: an arity error.
-    let c = codes(panel_nut_src("Panel { d: 8.4mm, t: 2.0mm }", "hex_nut(M8), hex_nut(M8)"));
+    let c = codes(panel_nut_src(
+        "Panel { d: 8.4mm, t: 2.0mm }",
+        "hex_nut(M8), hex_nut(M8)",
+    ));
     assert!(!c.is_empty(), "four arguments are rejected");
 }

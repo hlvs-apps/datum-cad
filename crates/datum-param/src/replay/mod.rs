@@ -597,7 +597,11 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
         let mut out = Vec::with_capacity(s.curves.len());
         for (i, c) in s.curves.iter().enumerate() {
             let lp = match c {
-                Curve::Ellipse { center, width, height } => Loop::Ellipse {
+                Curve::Ellipse {
+                    center,
+                    width,
+                    height,
+                } => Loop::Ellipse {
                     c: self.p2(*center)?,
                     rx: self.num(*width)? / 2.0,
                     ry: self.num(*height)? / 2.0,
@@ -885,7 +889,10 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
                 st.set(*body, vec![out])
             }
             FeatureKind::Stitch { sheets, body } => {
-                let faces = sheets.iter().map(|&s| st.single(s)).collect::<Result<Vec<_>, _>>()?;
+                let faces = sheets
+                    .iter()
+                    .map(|&s| st.single(s))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let solid = kernel(self.backend.stitch(&faces))?;
                 st.set(*body, vec![solid])?;
                 for sheet in sheets {
@@ -1010,12 +1017,23 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
             }
             FeatureKind::Pattern { of, layout } => self.pattern(st, of, layout),
             FeatureKind::Hole(h) => self.hole(st, fi, h),
-            FeatureKind::SurfacePatch { body, net, trims, .. } => {
+            FeatureKind::SurfacePatch {
+                body, net, trims, ..
+            } => {
                 let cols = net.first().map_or(0, Vec::len);
-                let poles = net.iter().flatten().map(|p| self.v3(*p)).collect::<Result<Vec<_>, _>>()?;
+                let poles = net
+                    .iter()
+                    .flatten()
+                    .map(|p| self.v3(*p))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let mut face = kernel(self.backend.surface_patch(cols, &poles))?;
                 for b in trims {
-                    let bounds = [self.num(b[0])?, self.num(b[1])?, self.num(b[2])?, self.num(b[3])?];
+                    let bounds = [
+                        self.num(b[0])?,
+                        self.num(b[1])?,
+                        self.num(b[2])?,
+                        self.num(b[3])?,
+                    ];
                     face = kernel(self.backend.trim_surface(face, bounds))?;
                 }
                 self.made(st, fi, BodyOp::New(*body), face)
@@ -1101,7 +1119,12 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
         profile: FeatureId,
         path: FeatureId,
     ) -> Result<Handle, String> {
-        if let [Curve::Helix { radius, pitch, turns }] = sketch_of(comp, path)?.curves.as_slice() {
+        if let [Curve::Helix {
+            radius,
+            pitch,
+            turns,
+        }] = sketch_of(comp, path)?.curves.as_slice()
+        {
             // datum's `sweep(profile, helix_path(…))`: the profile is the helix's axial
             // section on XZ (u radial, v axial) — the backend's helix sweep takes it as its
             // z = 0 profile (x, y) and builds the very solid in model space.

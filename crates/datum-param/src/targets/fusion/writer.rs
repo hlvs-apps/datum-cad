@@ -146,7 +146,10 @@ pub(crate) fn free_param_rows(model: &ParamModel) -> Vec<(String, String, String
         let (Some((unit, factor)), Ok((text, _))) = (param_unit(p.dim), literal(p.default)) else {
             continue;
         };
-        let fname = fusion.get(&p.name).cloned().unwrap_or_else(|| p.name.clone());
+        let fname = fusion
+            .get(&p.name)
+            .cloned()
+            .unwrap_or_else(|| p.name.clone());
         out.push((
             p.name.clone(),
             fname,
@@ -626,14 +629,21 @@ impl<'m> Writer<'m> {
         for (k, c) in s.curves.iter().enumerate() {
             let cs = format!("{site}.curves[{k}]");
             match c {
-                Curve::Ellipse { center, width, height } => {
+                Curve::Ellipse {
+                    center,
+                    width,
+                    height,
+                } => {
                     let (u, v) = (self.coord(&cs, center.u), self.coord(&cs, center.v));
                     let (w, h) = (self.ex(&cs, *width), self.ex(&cs, *height));
                     let center = nums(&[self.val(center.u), self.val(center.v)]);
                     let sizes = nums(&[self.val(*width), self.val(*height)]);
                     self.line(&format!(
                         "ellipse({fv}, {center}, {sizes}, [{}, {}], [{}, {}]);",
-                        js(&u), js(&v), js(&w), js(&h)
+                        js(&u),
+                        js(&v),
+                        js(&w),
+                        js(&h)
                     ));
                 }
                 Curve::Circle { center, diameter } => {
@@ -670,9 +680,15 @@ impl<'m> Writer<'m> {
                     );
                     self.line(&l);
                 }
-                Curve::Polygon { vertices } if !self.varies(&vertices.iter().flat_map(|v| [v.u, v.v]).collect::<Vec<_>>()) => {
+                Curve::Polygon { vertices }
+                    if !self
+                        .varies(&vertices.iter().flat_map(|v| [v.u, v.v]).collect::<Vec<_>>()) =>
+                {
                     // No parameter moves it: drawn exactly at its vertices, no dimensions.
-                    let uv: Vec<f64> = vertices.iter().flat_map(|v| [self.val(v.u), self.val(v.v)]).collect();
+                    let uv: Vec<f64> = vertices
+                        .iter()
+                        .flat_map(|v| [self.val(v.u), self.val(v.v)])
+                        .collect();
                     self.line(&format!("polyAt({fv}, {});", nums(&uv)));
                 }
                 Curve::Polygon { vertices } => {
@@ -710,7 +726,11 @@ impl<'m> Writer<'m> {
                         self.path_start.insert((ci, fi), p);
                     }
                 }
-                Curve::Helix { radius, pitch, turns } => {
+                Curve::Helix {
+                    radius,
+                    pitch,
+                    turns,
+                } => {
                     if self.varies(&[*radius, *pitch, *turns]) {
                         self.note(format!(
                             "{site}: the helix path is a NURBS curve FIXED at export (its radius, pitch and turns do not follow)"
@@ -728,9 +748,7 @@ impl<'m> Writer<'m> {
                         number(ru),
                         number(rv)
                     ));
-                    self.line(&format!(
-                        "const pa{ci}_{fi} = pathOf({cv}, k{ci}_{fi}[0]);"
-                    ));
+                    self.line(&format!("const pa{ci}_{fi} = pathOf({cv}, k{ci}_{fi}[0]);"));
                 }
                 Curve::Spline { points } => {
                     let pts: Vec<String> = points.iter().map(|p| nums(&self.v3(*p))).collect();
@@ -772,22 +790,10 @@ impl<'m> Writer<'m> {
     fn op_args(&self, ci: usize, op: BodyOp) -> (&'static str, String) {
         let b = op.body().0;
         match op {
-            BodyOp::New(_) => (
-                "0",
-                "null".to_string(),
-            ),
-            BodyOp::Join(_) => (
-                "1",
-                format!("b{ci}_{b}"),
-            ),
-            BodyOp::Cut(_) => (
-                "2",
-                format!("b{ci}_{b}"),
-            ),
-            BodyOp::Intersect(_) => (
-                "3",
-                format!("b{ci}_{b}"),
-            ),
+            BodyOp::New(_) => ("0", "null".to_string()),
+            BodyOp::Join(_) => ("1", format!("b{ci}_{b}")),
+            BodyOp::Cut(_) => ("2", format!("b{ci}_{b}")),
+            BodyOp::Intersect(_) => ("3", format!("b{ci}_{b}")),
         }
     }
 
@@ -860,7 +866,10 @@ impl<'m> Writer<'m> {
         let site = format!("{}/{}", comp.name, f.name);
         let fv = format!("f{ci}_{fi}");
         if self.plan.skip.contains(&fi) {
-            self.line(&format!("// {}: move (folded into an earlier feature)", comment(&f.name)));
+            self.line(&format!(
+                "// {}: move (folded into an earlier feature)",
+                comment(&f.name)
+            ));
             return;
         }
         self.line(&format!(
@@ -868,13 +877,20 @@ impl<'m> Writer<'m> {
             comment(&f.name),
             f.kind.construct().name()
         ));
-        if let (Some(m), FeatureKind::Primitive { shape, body }) = (self.plan.placed.get(&fi).copied(), &f.kind) {
+        if let (Some(m), FeatureKind::Primitive { shape, body }) =
+            (self.plan.placed.get(&fi).copied(), &f.kind)
+        {
             self.placed_primitive(ci, cv, shape, *body, &m);
             return;
         }
-        if let (Some(m), FeatureKind::Move { bodies, .. }) = (self.plan.merged.get(&fi).copied(), &f.kind) {
+        if let (Some(m), FeatureKind::Move { bodies, .. }) =
+            (self.plan.merged.get(&fi).copied(), &f.kind)
+        {
             let bl = self.bodies_list(ci, bodies);
-            self.line(&format!("const {fv} = moveM({cv}, {bl}, {});", rigid_ts(&m)));
+            self.line(&format!(
+                "const {fv} = moveM({cv}, {bl}, {});",
+                rigid_ts(&m)
+            ));
             return;
         }
         match &f.kind {
@@ -973,7 +989,8 @@ impl<'m> Writer<'m> {
             }
             FeatureKind::Stitch { sheets, body } => {
                 self.line(&format!(
-                    "const {fv} = stitch({cv}, {});", self.bodies_list(ci, sheets)
+                    "const {fv} = stitch({cv}, {});",
+                    self.bodies_list(ci, sheets)
                 ));
                 self.result(ci, &fv, BodyOp::New(*body));
                 for sheet in sheets {
@@ -1165,8 +1182,15 @@ impl<'m> Writer<'m> {
                 }
             }
             FeatureKind::Hole(h) => self.hole(ci, cv, fi, &site, &f.name, h),
-            FeatureKind::SurfacePatch { body, default_sheet, .. } => {
-                if self.exact_body(ci, cv, &site, *body, default_sheet, Construct::SurfacePatch).is_none() {
+            FeatureKind::SurfacePatch {
+                body,
+                default_sheet,
+                ..
+            } => {
+                if self
+                    .exact_body(ci, cv, &site, *body, default_sheet, Construct::SurfacePatch)
+                    .is_none()
+                {
                     return;
                 }
                 self.line(&format!(
@@ -1184,7 +1208,8 @@ impl<'m> Writer<'m> {
                     return;
                 };
                 self.frozen_at = self.plan.frozen.get(&fi).copied();
-                let Some(name) = self.exact_body(ci, cv, &site, fz.body, desc, Construct::Frozen) else {
+                let Some(name) = self.exact_body(ci, cv, &site, fz.body, desc, Construct::Frozen)
+                else {
                     return;
                 };
                 let ignores = if fz.ignores.is_empty() {
@@ -1218,21 +1243,39 @@ impl<'m> Writer<'m> {
 
     /// A constant `box` / `cylinder` built at its final pose `m` (vertical, [`super::fold`]):
     /// its footprint drawn where it ends up and extruded up from its final bottom.
-    fn placed_primitive(&mut self, ci: usize, cv: &str, shape: &Primitive, body: BodyId, m: &super::fold::Rigid) {
+    fn placed_primitive(
+        &mut self,
+        ci: usize,
+        cv: &str,
+        shape: &Primitive,
+        body: BodyId,
+        m: &super::fold::Rigid,
+    ) {
         let name = js(&self.body_name(ci, body));
         let (foot, circ, lo, hi) = match *shape {
             Primitive::Box { x, y, z } => {
                 let (x, y, z) = (self.val(x), self.val(y), self.val(z));
                 let corners = [[0.0, 0.0], [x, 0.0], [x, y], [0.0, y]];
-                let bottom: Vec<Vec3> = corners.iter().map(|c| m.apply([c[0], c[1], 0.0])).collect();
+                let bottom: Vec<Vec3> =
+                    corners.iter().map(|c| m.apply([c[0], c[1], 0.0])).collect();
                 let top = m.apply([0.0, 0.0, z]);
                 let uv: Vec<f64> = bottom.iter().flat_map(|p| [p[0], p[1]]).collect();
-                (nums(&uv), "null".to_string(), bottom[0][2].min(top[2]), bottom[0][2].max(top[2]))
+                (
+                    nums(&uv),
+                    "null".to_string(),
+                    bottom[0][2].min(top[2]),
+                    bottom[0][2].max(top[2]),
+                )
             }
             Primitive::Cylinder { diameter, height } => {
                 let (d, h) = (self.val(diameter), self.val(height));
                 let (b, t) = (m.apply([0.0; 3]), m.apply([0.0, 0.0, h]));
-                ("null".to_string(), nums(&[b[0], b[1], d]), b[2].min(t[2]), b[2].max(t[2]))
+                (
+                    "null".to_string(),
+                    nums(&[b[0], b[1], d]),
+                    b[2].min(t[2]),
+                    b[2].max(t[2]),
+                )
             }
             _ => return,
         };
@@ -1244,8 +1287,15 @@ impl<'m> Writer<'m> {
         ));
     }
 
-    fn exact_body(&mut self, ci: usize, cv: &str, site: &str, body: BodyId,
-                  desc: &datum_core::geom::BrepDesc, construct: Construct) -> Option<String> {
+    fn exact_body(
+        &mut self,
+        ci: usize,
+        cv: &str,
+        site: &str,
+        body: BodyId,
+        desc: &datum_core::geom::BrepDesc,
+        construct: Construct,
+    ) -> Option<String> {
         // The frozen body's name doubles as its function's identifier
         // (`datumFrozen_<name>`): an identifier, unique in the script.
         let base: String = self
@@ -1282,8 +1332,12 @@ impl<'m> Writer<'m> {
         if !self.data_keys.contains(&key) {
             self.data_keys.push(key.clone());
             match (&self.library, self.data_mode) {
-                (Some(lib), _) => self.frozen_fns.push(super::brep::data_fn_library(&key, lib)),
-                (None, None) => self.frozen_fns.push(super::brep::data_fn_inline(&key, &packed)),
+                (Some(lib), _) => self
+                    .frozen_fns
+                    .push(super::brep::data_fn_library(&key, lib)),
+                (None, None) => self
+                    .frozen_fns
+                    .push(super::brep::data_fn_inline(&key, &packed)),
                 (None, Some(max)) => {
                     let (f, slices) = super::brep::data_fn_reader(&key, &packed, max);
                     self.frozen_fns.push(f);
@@ -1292,7 +1346,8 @@ impl<'m> Writer<'m> {
             }
         }
         self.frozen_names.push(name.clone());
-        self.frozen_fns.push(super::brep::body_fn(desc, &name, &key));
+        self.frozen_fns
+            .push(super::brep::body_fn(desc, &name, &key));
         match self.frozen_at.take() {
             Some(m) => self.line(&format!(
                 "b{ci}_{} = [datumFrozen_{name}({cv}, {})];",
@@ -1490,6 +1545,12 @@ impl<'m> Writer<'m> {
                 if comp.features.is_empty() {
                     self.note(format!("component {}: PURCHASED ({designation}) — an empty, marked component (no envelope geometry in the model)", comp.name));
                 }
+            }
+            ComponentRole::DeformedElement { .. } => {
+                self.line(&format!(
+                    "{cv}.description = {};",
+                    js("spring at its operating pose (frozen)")
+                ));
             }
             ComponentRole::Reference => {
                 self.line(&format!(
@@ -1919,7 +1980,7 @@ impl Writer<'_> {
             return;
         }
         self.line("// ---- every occurrence where the model puts it (rows of [R | t], mm): positions to 1e-4 mm, rotation entries to 1e-6 (0.1 µm at 100 mm)");
-        self.line("function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > ((i % 4 === 3) ? 1e-4 : 1e-6)) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }");
+        self.line(POSE_CHECK);
         let vars = self.occurrence_vars();
         let mut proxies: BTreeMap<Vec<usize>, String> = BTreeMap::new();
         // (the empty path marks this table: its proxies are `r…`, not the joints' `q…`)
@@ -1928,14 +1989,26 @@ impl Writer<'_> {
             let Some(q) = self.proxy(&p.path.0, &vars, &mut proxies) else {
                 continue;
             };
-            let (rot, trans) = (up_rot(p.pose.rot), up(p.pose.trans));
-            let e: Vec<f64> = (0..3)
-                .flat_map(|r| [rot[r][0], rot[r][1], rot[r][2], trans[r]])
-                .map(|v| if v.abs() < 1e-12 { 0.0 } else { v })
-                .collect();
-            self.line(&format!("POSE({q}, {}, {});", nums(&e), js(&p.name)));
+            self.line(&format!(
+                "POSE({q}, {}, {});",
+                pose_matrix(&p.pose),
+                js(&p.name)
+            ));
         }
     }
+}
+
+const POSE_CHECK: &str = "function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > ((i % 4 === 3) ? 1e-4 : 1e-6)) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }";
+
+/// A datum pose as the 12 row-major `[R | t]` entries an occurrence has in Fusion's frame
+/// ([`up_rot`], [`up`]).
+fn pose_matrix(t: &datum_core::assembly::Transform) -> String {
+    let (rot, trans) = (up_rot(t.rot), up(t.trans));
+    let e: Vec<f64> = (0..3)
+        .flat_map(|r| [rot[r][0], rot[r][1], rot[r][2], trans[r]])
+        .map(|v| if v.abs() < 1e-12 { 0.0 } else { v })
+        .collect();
+    nums(&e)
 }
 
 impl Writer<'_> {
@@ -2167,7 +2240,10 @@ fn root_component(model: &ParamModel, scope: &Scope) -> Result<Option<usize>, Em
 /// Fusion can move (only constants or structural ones) is left out: it cannot change.
 /// Second: every guard that CANNOT be checked in Fusion (no Fusion unit for its dimension,
 /// an expression it cannot print), as `note (why)` with the guard's source span.
-fn guard_table(model: &ParamModel, component: Option<usize>) -> (Vec<String>, Vec<(String, Option<Span>)>) {
+fn guard_table(
+    model: &ParamModel,
+    component: Option<usize>,
+) -> (Vec<String>, Vec<(String, Option<Span>)>) {
     let printer = Printer::new(model);
     let all = model.params.len();
     let mut rows = Vec::new();
@@ -2233,20 +2309,35 @@ fn guard_table(model: &ParamModel, component: Option<usize>) -> (Vec<String>, Ve
         // OLD+NEW substitution as datum's ordinary guards, before the first assignment.
         let mut seen = std::collections::BTreeSet::new();
         for f in &comp.features {
-            let FeatureKind::SurfacePatch { fixed_drivers, .. } = &f.kind else { continue };
+            let FeatureKind::SurfacePatch { fixed_drivers, .. } = &f.kind else {
+                continue;
+            };
             for driver in fixed_drivers {
-                if !seen.insert(driver) { continue; }
-                let Some(p) = model.param(driver) else { continue };
-                let note = format!("{}/{}: changing {driver} requires re-export of its fixed NURBS sheet", comp.name, f.name);
+                if !seen.insert(driver) {
+                    continue;
+                }
+                let Some(p) = model.param(driver) else {
+                    continue;
+                };
+                let note = format!(
+                    "{}/{}: changing {driver} requires re-export of its fixed NURBS sheet",
+                    comp.name, f.name
+                );
                 // Fusion computes in cm/radians. Allow conversion roundoff, while
                 // comparing far more tightly than a geometric require/ensure.
-                let roundoff = Quantity::new(64. * f64::EPSILON * p.default.value.abs().max(1.), p.dim);
+                let roundoff =
+                    Quantity::new(64. * f64::EPSILON * p.default.value.abs().max(1.), p.dim);
                 match (literal(p.default), literal(roundoff)) {
                     (Ok((value, _)), Ok((tol, _))) => rows.push(format!(
                         "[{}, '==', '1', '', 1, 0, true, {}]",
-                        js(&format!("if(abs(({{{driver}}}) - ({value})) <= ({tol}); 1; 0)")), js(&note)
+                        js(&format!(
+                            "if(abs(({{{driver}}}) - ({value})) <= ({tol}); 1; 0)"
+                        )),
+                        js(&note)
                     )),
-                    (Err(e), _) | (_, Err(e)) => unchecked.push((format!("{note} ({})", e.message()), None)),
+                    (Err(e), _) | (_, Err(e)) => {
+                        unchecked.push((format!("{note} ({})", e.message()), None))
+                    }
                 }
             }
         }
@@ -2304,6 +2395,18 @@ fn guard_table(model: &ParamModel, component: Option<usize>) -> (Vec<String>, Ve
         }
     }
     (rows, unchecked)
+}
+
+fn guard_check(model: &ParamModel) -> &'static str {
+    if model
+        .guards
+        .iter()
+        .any(|g| g.cond.op == CmpOp::Exact && !g.structural)
+    {
+        "checkPinnedGuards"
+    } else {
+        "checkGuards"
+    }
 }
 
 /// The guards of `model` a Fusion script cannot check (see [`guard_table`]): `note (why)`
@@ -2435,7 +2538,11 @@ fn primitive_exprs(p: &Primitive) -> Vec<ExprId> {
     match *p {
         Primitive::Box { x, y, z } => vec![x, y, z],
         Primitive::Cylinder { diameter, height } => vec![diameter, height],
-        Primitive::Cone { base_diameter, top_diameter, height } => vec![base_diameter, top_diameter, height],
+        Primitive::Cone {
+            base_diameter,
+            top_diameter,
+            height,
+        } => vec![base_diameter, top_diameter, height],
         Primitive::Sphere { diameter } => vec![diameter],
     }
 }
@@ -2466,7 +2573,10 @@ fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
                 Some(FeatureKind::Sketch(s)) => Some(s),
                 _ => None,
             };
-            if !matches!(sketch(*path).and_then(|s| s.curves.first()), Some(Curve::Helix { .. })) {
+            if !matches!(
+                sketch(*path).and_then(|s| s.curves.first()),
+                Some(Curve::Helix { .. })
+            ) {
                 continue;
             }
             // The profile's points that bound it (vertices, arc points, a circle's extremes).
@@ -2484,7 +2594,11 @@ fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
                             }
                         }
                     }
-                    Curve::Rect { corner, width, height } => {
+                    Curve::Rect {
+                        corner,
+                        width,
+                        height,
+                    } => {
                         let (u, v) = p(corner);
                         pts.extend([(u, v), (u + val(*width), v + val(*height))]);
                     }
@@ -2492,7 +2606,11 @@ fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
                         let ((u, v), r) = (p(center), val(*diameter) / 2.0);
                         pts.extend([(u - r, v - r), (u + r, v + r)]);
                     }
-                    Curve::Ellipse { center, width, height } => {
+                    Curve::Ellipse {
+                        center,
+                        width,
+                        height,
+                    } => {
                         let ((u, v), a, b) = (p(center), val(*width) / 2.0, val(*height) / 2.0);
                         pts.extend([(u - a, v - b), (u + a, v + b)]);
                     }
@@ -2502,9 +2620,15 @@ fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
             // The rail runs through the centre of the profile's box: through a vertex
             // Fusion's sweep fails (ASM_SWEEP_INTERNAL_ERROR, measured 2026-12-02); inside
             // or outside the section it turns the profile the same.
-            let pts: Vec<(f64, f64)> = pts.into_iter().filter(|q| q.0.is_finite() && q.1.is_finite()).collect();
+            let pts: Vec<(f64, f64)> = pts
+                .into_iter()
+                .filter(|q| q.0.is_finite() && q.1.is_finite())
+                .collect();
             if !pts.is_empty() {
-                let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+                let (mut lo, mut hi) = (
+                    (f64::INFINITY, f64::INFINITY),
+                    (f64::NEG_INFINITY, f64::NEG_INFINITY),
+                );
                 for q in pts {
                     lo = (lo.0.min(q.0), lo.1.min(q.1));
                     hi = (hi.0.max(q.0), hi.1.max(q.1));
@@ -2595,7 +2719,10 @@ fn build_script_mode(
     };
     let mut elsewhere = 0usize;
     for f in &model.fixed {
-        if own.as_ref().is_some_and(|o| !f.site.starts_with(o.as_str())) {
+        if own
+            .as_ref()
+            .is_some_and(|o| !f.site.starts_with(o.as_str()))
+        {
             elsewhere += 1;
             continue;
         }
@@ -2634,7 +2761,10 @@ fn build_script_mode(
     w.line("DESIGN.computeAll();");
     w.line("checkHealth();");
     if guards.is_some() {
-        w.line("checkGuards(GUARDS, {}, 'after the recompute');");
+        w.line(&format!(
+            "{}(GUARDS, {{}}, 'after the recompute');",
+            guard_check(model)
+        ));
     }
     if flatten.is_none() && options.scope == Scope::Assembly {
         w.pose_checks();
@@ -2794,7 +2924,10 @@ fn split_calls(
     let (main, scripts) = if data.is_empty() {
         (single, Vec::new())
     } else {
-        (main, super::brep::frozen_data_scripts(&data, budget, &identity))
+        (
+            main,
+            super::brep::frozen_data_scripts(&data, budget, &identity),
+        )
     };
     // A FIXED zero-pad width (`data-01` …), so the run order is the names' order and a
     // re-export never writes the same script under another name.
@@ -2810,7 +2943,12 @@ fn split_calls(
     // Still too large: the build itself in STAGES (whole sections per call), when it splits.
     // (Room for the run-order lines and the `// datum export` mark a caller puts first.)
     let staged = if measure(&main) > max_bytes {
-        super::stages::split_stages_measured(&main, max_bytes.saturating_sub(512), DATA_SCRIPTS_MARK, measure)
+        super::stages::split_stages_measured(
+            &main,
+            max_bytes.saturating_sub(512),
+            DATA_SCRIPTS_MARK,
+            measure,
+        )
     } else {
         None
     };
@@ -2975,7 +3113,16 @@ pub fn set_parameters_script(
     }
     let head = s;
     let identity = export_identity(model, stem, scope);
-    let mut s = members_ts(&members(model, flatten));
+    let assembly_members = members(model, flatten);
+    let mut s = members_ts(&assembly_members);
+    let check_spring_seats = *scope == Scope::Assembly
+        && model
+            .components
+            .iter()
+            .any(|c| matches!(c.role, ComponentRole::DeformedElement { .. }));
+    if check_spring_seats {
+        let _ = writeln!(s, "\n{POSE_CHECK}");
+    }
     s.push_str("\n\nfunction run() {\n");
     s.push_str("  const t0 = Date.now();\n");
     s.push_str("  DESIGN = adsk.core.Application.get().activeProduct as Design;\n");
@@ -3003,18 +3150,45 @@ pub fn set_parameters_script(
     s.push_str("  for (const d of Object.keys(NAMES)) OLD[NAMES[d]] = ups.itemByName(NAMES[d])!.expression;\n");
     s.push_str("  for (const [d, e, u] of SET) NEW[N(d)] = X(e, u);\n");
     let guards = guards_ts(&guard_rows);
+    let check = guard_check(model);
     if let Some(g) = &guards {
         let _ = writeln!(s, "  {g}");
         s.push_str("  // Decided on ALL the new values together (a value or a derived parameter that refers to another one sees its new value).\n");
         s.push_str("  for (const n of Object.keys(OLD)) AT[n] = has(NEW, n) ? NEW[n] : OLD[n];\n");
-        s.push_str("  checkGuards(GUARDS, AT, 'the new values (nothing was changed)');\n");
+        let _ = writeln!(
+            s,
+            "  {check}(GUARDS, AT, 'the new values (nothing was changed)');"
+        );
     }
     s.push_str("  try {\n");
     s.push_str("    for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[N(d)];\n");
     s.push_str("    DESIGN.computeAll();\n");
     s.push_str("    checkHealth();\n");
     if guards.is_some() {
-        s.push_str("    checkGuards(GUARDS, {}, 'after the recompute');\n");
+        let _ = writeln!(s, "    {check}(GUARDS, {{}}, 'after the recompute');");
+    }
+    if check_spring_seats {
+        // The guards keep the seat frames fixed within their members. Verify the
+        // members and the operating coil in the assembly frame after recompute.
+        let ev = model.evaluate(&model.default_point());
+        let poses: BTreeMap<_, _> = ev
+            .poses
+            .iter()
+            .map(|p| (p.name.as_str(), &p.pose))
+            .collect();
+        for (i, (name, _)) in assembly_members.iter().enumerate() {
+            let pose = poses.get(name.as_str()).ok_or_else(|| {
+                EmitError::Options(format!(
+                    "cannot verify the spring assembly pose of `{name}`"
+                ))
+            })?;
+            let _ = writeln!(
+                s,
+                "    POSE(occAt(MEMBERS[{i}][1]), {}, {});",
+                pose_matrix(pose),
+                js(name)
+            );
+        }
     }
     s.push_str("  } catch (err) {\n");
     s.push_str("    // Put EVERY parameter back as it was, recompute, then fail.\n");

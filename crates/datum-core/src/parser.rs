@@ -616,7 +616,11 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
         // `for x in xs { }` -> `xs {}`) would otherwise swallow the body. Struct
         // literals remain reachable via parentheses inside the bound.
         let range_or_list = expr_no_struct_parser()
-            .then(just(Token::DotDot).ignore_then(expr_no_struct_parser()).or_not())
+            .then(
+                just(Token::DotDot)
+                    .ignore_then(expr_no_struct_parser())
+                    .or_not(),
+            )
             .map(|(lo, hi)| match hi {
                 Some(end) => ForIter::Range { start: lo, end },
                 None => ForIter::List(lo),
@@ -643,9 +647,7 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
         // `part.name = "…";` (LANGUAGE.md §7.5): the right-hand side may be a STRING
         // LITERAL — the only place outside an `import` path; typeck / eval accept it on
         // `.name` alone.
-        let rhs = expr_parser()
-            .map(Ok)
-            .or(string_lit().map(Err));
+        let rhs = expr_parser().map(Ok).or(string_lit().map(Err));
         let expr_or_assign = expr_parser()
             .then(just(Token::Eq).ignore_then(rhs).or_not())
             .then_ignore(just(Token::Semi))
@@ -692,11 +694,13 @@ fn type_parser() -> impl Parser<Token, TypeExpr, Error = PErr> + Clone {
         let path = ident()
             .then_ignore(just(Token::ColonColon))
             .then(ident())
-            .map_with_span(|(module, name), span: std::ops::Range<usize>| TypeExpr::Path {
-                module,
-                name,
-                span: span.into(),
-            });
+            .map_with_span(
+                |(module, name), span: std::ops::Range<usize>| TypeExpr::Path {
+                    module,
+                    name,
+                    span: span.into(),
+                },
+            );
         let named = ident().map(|s| TypeExpr::Named {
             name: s.node,
             span: s.span,
@@ -838,14 +842,14 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
             .then_ignore(just(Token::ColonColon))
             .then(ident())
             .then(struct_body)
-            .map_with_span(
-                |((module, name), fields), span: std::ops::Range<usize>| Expr::StructLit {
+            .map_with_span(|((module, name), fields), span: std::ops::Range<usize>| {
+                Expr::StructLit {
                     module: Some(module),
                     name,
                     fields,
                     span: span.into(),
-                },
-            );
+                }
+            });
 
         // qualified path: module::name  (an imported `pub` item).
         let path = ident()
@@ -1019,7 +1023,9 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
             Call(Vec<Arg>, Span),
             Index(Box<Expr>, Span),
         }
-        let field_access = just(Token::Dot).ignore_then(field_name()).map(Postfix::Field);
+        let field_access = just(Token::Dot)
+            .ignore_then(field_name())
+            .map(Postfix::Field);
         let call_args = arg
             .separated_by(just(Token::Comma))
             .allow_trailing()
@@ -1242,9 +1248,7 @@ mod tests {
     fn import_keyword_still_parses_after_adding_import_geometry() {
         // Adding `import_geometry` must not break the plain `import` item — they are
         // distinguished by the longest-match lexer.
-        let prog = parse_ok(
-            "import \"a/b\";\nimport_geometry part \"vendor/p.stl\";\n",
-        );
+        let prog = parse_ok("import \"a/b\";\nimport_geometry part \"vendor/p.stl\";\n");
         assert_eq!(prog.len(), 2);
         assert!(matches!(prog[0], Item::Import(_)));
         match &prog[1] {
@@ -1344,7 +1348,7 @@ mod tests {
                 assert!(!f.params[1].has_default()); // teeth
                 assert!(f.params[2].has_default()); // pa = 20deg
                 assert!(f.params[3].has_default()); // bore = 8.0mm
-                // The pa default is 20deg.
+                                                    // The pa default is 20deg.
                 match f.params[2].default.as_ref().unwrap() {
                     Expr::Number { value, unit, .. } => {
                         assert_eq!(*value, 20.0);
@@ -2087,7 +2091,10 @@ mod tests {
         match &stmts[0] {
             Stmt::For { iter, body, .. } => {
                 assert!(matches!(iter, ForIter::Range { .. }));
-                assert!(body.stmts.is_empty(), "body should be the (empty) loop block");
+                assert!(
+                    body.stmts.is_empty(),
+                    "body should be the (empty) loop block"
+                );
             }
             other => panic!("expected For, got {:?}", other),
         }
@@ -2105,7 +2112,10 @@ mod tests {
                     ForIter::List(e) => assert!(matches!(e, Expr::Ident { .. })),
                     other => panic!("expected List iter, got {:?}", other),
                 }
-                assert!(body.stmts.is_empty(), "body should be the (empty) loop block");
+                assert!(
+                    body.stmts.is_empty(),
+                    "body should be the (empty) loop block"
+                );
             }
             other => panic!("expected For, got {:?}", other),
         }
@@ -2118,7 +2128,11 @@ mod tests {
         // THEN body, not a struct literal.
         let stmts = stmts_of("fn f() { if a > b { } else { } }");
         match &stmts[0] {
-            Stmt::If { then_block, else_block, .. } => {
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
                 assert!(then_block.stmts.is_empty());
                 assert!(else_block.as_ref().unwrap().stmts.is_empty());
             }
@@ -2131,8 +2145,7 @@ mod tests {
         // The no-struct restriction applies ONLY to the OUTERMOST atom of a
         // for-iterable / if-condition. A struct literal inside any delimiter (here
         // a call argument) must still parse, even when that call sits in a for body.
-        let stmts =
-            stmts_of("fn f() { for i in 0..3 { provide(a, S { x: 1, y: 2 }); } }");
+        let stmts = stmts_of("fn f() { for i in 0..3 { provide(a, S { x: 1, y: 2 }); } }");
         match &stmts[0] {
             Stmt::For { body, .. } => {
                 assert_eq!(body.stmts.len(), 1);

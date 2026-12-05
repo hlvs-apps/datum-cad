@@ -1,0 +1,25 @@
+// One-piece PETG clip. The two arms locate the clip while the thin
+// web lets the toe lift during removal. Print with the hinge axis vertical.
+struct WebEnd { w: Length }
+
+fn clip(angle: Angle = 10deg) -> Part {
+    let base = move(box(24mm, 7mm, 8mm), -24mm, -3.5mm, 0mm);
+    let jaw = move(box(22mm, 7mm, 8mm), 0mm, -3.5mm, 0mm);
+    let toe = move(box(4mm, 2mm, 8mm), 18mm, 3.5mm, 0mm);
+    let lid = fuse(jaw, toe);
+    base.material = petg;
+    lid.material = petg;
+
+    let root = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 4mm);
+    let a = provide(base.web, WebEnd { w: 8mm }, root);
+    let b = provide(lid.web, WebEnd { w: 8mm }, root);
+    let web = living_hinge(12mm, 8mm, 1mm, petg);
+    let hinge = flexure_joint(a, b, web, 0deg, 20deg, angle);
+    obligation(spring_torque(hinge) >= 14N * 1mm, fdm);
+    return assembly(base, lid);
+}
+
+fn main() {
+    process fdm;
+    emit clip();
+}

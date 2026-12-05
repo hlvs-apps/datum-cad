@@ -262,13 +262,15 @@ struct sla { w: Length }               // [E0120]
 ```
 **Fix:** rename the struct (`struct Footprint { w: Length, h: Length }`).
 
-### E0121 — a struct has no such field (typeck / eval)
+### E0121 — a struct or spring has no such field (typeck / eval)
 A field read `s.f` on a struct value whose struct does not declare `f`. Message:
 `` struct `Seat` has no field `width` (its fields: d, depth, n) ``.
 ```
 struct Seat { d: Length }
 fn w(s: Seat) -> Length { return s.width; }   // [E0121]
 ```
+A field unavailable on the supported spring kind also triggers this error at type check.
+
 **Fix:** read a declared field, or add it to the struct (and to every literal of it).
 
 ### Module contexts — `E0122`–`E0128` (`context.rs`, LANGUAGE.md §3.7)
@@ -566,7 +568,7 @@ Message: `center_distance(...): the parts have no derivable pitch diameter`. (In
 **Fix:** call `center_distance` only on parts that are gears (carry a `GearMesh`), or whose pitch is
 derivable.
 
-#### E0313 — a measurement (`clearance`/`interference`/`volume`/`mass`/`weight`/`safety_factor`/`max_deflection`) used outside `obligation`, or empty `assembly` (genuinely fires)
+#### E0313 — a metric used outside `obligation`, malformed spring force predicate, or empty `assembly`
 `clearance(...)`/`interference(...)`, the physical properties `volume(...)`/`mass(...)`/`weight(...)`
 (B14: measured on the built geometry's exact kernel volume) and the FEM metrics
 `safety_factor(...)`/`max_deflection(...)` are **measurement-only**: they may appear **only inside
@@ -575,6 +577,8 @@ kernel volume); it may only appear inside obligation(...) … ``). Also covers `
 needs at least one part to compose` / `clearance(...) cannot be evaluated without geometry; it may
 only appear inside obligation(...)` / `interference(...) …` / `safety_factor(...) is a FEM
 measurement; it may only appear inside obligation(...) …`.
+A spring force predicate must compare one `spring_force(site)` directly with a constant
+Force threshold, for example `obligation(spring_force(bias) >= 39N, fdm);`.
 ```
 fn main() { let g = cylinder(2.0mm, 3.0mm, datum_z()); let c = clearance(g, g); emit g; }   // [E0313]
 ```
@@ -1240,6 +1244,8 @@ silently. **Fix:** do not cut or fuse over the placed joint features; keep the b
 socket / barrel intact around its opening.
 
 #### E0736 — a joint feature is not intact in its part (kernel)
+
+An integral printed leaf also fails here if a cut removes material from the flexible gauge, if host material enters that gauge, or if the split and recombination cannot reproduce the relaxed host.
 A placed joint feature (ball, socket — its fingers and lips —, pin, barrel) lost material in
 its final part: a later `cut` or trim removed part of it, so the analytic proofs (which read
 the builder's geometry) no longer describe the part. The message names the feature, the
@@ -1269,6 +1275,8 @@ keep the part's other material out of the joint's space (do not fuse collars, po
 bodies into the socket / barrel or the room its fingers flex into).
 
 #### E0740 — a jointed part is not one piece (kernel)
+
+For an integral leaf, the relaxed host and leaf must print as one connected solid.
 `build -o` / `export` / `assembly` / `verify`: a part that carries a joint feature is two or
 more separate pieces of material — typically the socket / ball placed so it does not meet
 the part's body (`move(j.socket, …, 5mm + j.receiver_bottom)` over a 4 mm plate leaves a
@@ -1284,7 +1292,15 @@ let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);  // [E0740] 2 
 `z = −j.receiver_bottom` below the joint centre on (or into) the body, the ball's neck top at
 `z = j.mover_top` above it — or remove the stray piece.
 
+For a living hinge this diagnostic also covers either finished half or the complete
+relaxed fabrication group failing to form one connected solid.
+
 #### E0741 — a joint feature is barely attached to its part (kernel)
+
+For an integral leaf, keep the full root overlap intact, back both broad faces of
+the overlap with host material, and fuse the complete designed beam section at
+the start of the flexible span. A root fused by its far end face leaves the
+overlap free to bend and fails this check.
 The part is one piece, but a joint feature shares only a hairline interface with the rest of
 it (a thin stem, a sliver of overlap). The contact area is measured exactly —
 `(A(feature) + A(rest) − A(part)) / 2` from the kernel's face areas — and must reach the
@@ -1302,6 +1318,10 @@ The floor rules out hairline / edge / point contact; it is not a strength proof 
 measured contact and the floor.
 **Fix:** fuse the feature onto the part's body over its attachment face (or embed it
 deeper).
+
+A living hinge checks the full designed `width × thickness` section at each
+root with at least 0.1 mm of overlap into the rigid half. Leave finished host
+material backing both broad faces throughout that overlap.
 
 #### E0737 — a jointed assembly cannot be put together (before a write)
 The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's
@@ -1339,7 +1359,7 @@ pattern, a mirror) keeps `min(length, depth)`. **Fix:** a longer screw thread or
 part thick enough around it.
 
 #### E0773 — bad mechanism-joint range or pose (eval)
-`pivot` / `slide` / `rail` / `rest` got the wrong arity, a range with `lo ≥ hi`, a pivot range
+`pivot` / `slide` / `rail` / `rest` / `flexure_joint` got the wrong arity, a range with `lo ≥ hi`, a pivot range
 over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
 does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
 around the pose, or the pose as `at`.
@@ -1360,7 +1380,11 @@ linkage cannot reach that pose. **Fix:** check the feature positions and the dri
 
 #### E0777 — a joint is pushed out of its range (check)
 In the solved pose a ranged joint the drivers move through its loop lies outside its range.
-**Fix:** widen the range or change the drivers.
+A passive living hinge can also reach the limit of its range as the applied load increases.
+The declared range supplies no reaction torque.
+
+**Fix:** widen the range within the hinge's strain limit, change the drivers or load,
+or model a physical hold.
 
 #### E0782 — `attach` to something that is not a reference (eval)
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
@@ -1954,8 +1978,9 @@ affected: such a screw is analysed with its force unmeasured.)
 
 #### E0811 — `datum simulate -o` output problem
 `-o` names an existing non-directory (exit 2, before anything runs), or a VTU file could not be
-written (exit 1; the analysis and the obligations still stand). **Fix:** pass a writable
-directory.
+written (exit 1; the analysis and the obligations still stand). A printed spring's FEM
+cross-check (`spring_fem`) writes its field the same way and fails the same way, at the spring.
+**Fix:** pass a writable directory.
 
 #### W0800 — FEM obligations not run (plain `build` / `verify` / `export`)
 The design has FEM obligations and the command ran without `--fem`. Each is INDETERMINATE with
@@ -2354,6 +2379,14 @@ program leaves the body as it was. Message: ``gear #4 is exported as a FROZEN bo
 geometry at export): it does not follow parameters `m`, `w` — a change of them needs a
 re-export``. **Fix:** none needed to export. Re-export after changing those parameters, or build
 the shape from parametric constructs (boxes, profiles, extrudes, cuts …).
+
+Every installed spring element always emits `W0910`: a purchased spring of any form
+(compression, extension, torsion, disc, wave, O-ring), a separate printed coil and a
+living-hinge web are each frozen at their operating pose (length, angle or squeeze) and
+seat pose, and a printed host whose integral leaf is deflected is frozen as one exact
+body. The Fusion parameter script requires the free parameters to stay at their export
+values while the model contains such a frozen spring body. Re-export with `--set` to
+change those values.
 
 #### W0911 — a derived parameter is not expressible (warning)
 A parameter's default formula reads other parameters but is computed by something no expression
@@ -2794,6 +2827,275 @@ ends `→ –` to say so. The caret is on its declaration. The export is written
 unchanged. (The Verschalung's `hub`: the yoke's lift poses are solved, not expressions — the
 motion checks `--motion hub=…` show the lifted machine instead.) **Fix:** re-export at the value
 you need (`--set`), or leave the parameter out of the export (`--param` the others).
+
+## 4f. Springs — the `E083x` band
+
+#### E0830 — invalid spring dimensions or wire stock
+
+`compression_spring` needs finite positive lengths, wire diameter at most 20 mm, at
+least two active turns, `4 ≤ D/d ≤ 20`, and a free length above the working minimum.
+`compression_spring` and `wire_tensile_strength` need supported wire stock and a nominal
+diameter in its [tabulated range](MATERIALS.md#round-spring-wire). Guide maximum radial
+play must be finite and positive.
+
+**Fix:** use the dimensions and stock limits above, and specify a positive guide play.
+
+#### E0831 — spring field, seat, guide, or deliverable binding does not resolve
+
+A spring needs two located `provide(face, signature, locator)` interfaces on distinct,
+unambiguous members placed by the connector graph in at least one emitted deliverable.
+A complete root also needs the guide's located interface on one of the seats' rigid
+clusters. A field accessed through a `Spring` parameter must belong to its concrete kind.
+A living hinge also requires that each emit containing either half contains both, with
+one group per member, matching FDM settings, the builder filament and compatible print
+directions in the relaxed root frames.
+
+**Fix:** emit an assembly containing both seats and the guide, connect the members with
+positioning connectors, and use the accessor for the spring's kind.
+
+#### E0832 — spring seat frames misaligned
+
+The signed axial separation must be positive, the lateral offset at most 0.025 mm, and
+the tilt between the two +Z axes at most 0.1°. Twist about the axis is unrestricted.
+
+**Fix:** place the locators on a common axis, with both +Z axes pointing from seat A to
+seat B, and place B above A along that axis.
+
+#### E0833 — spring is shorter than its minimum working length
+
+The finished seat gap is below `min_length`, which includes both the theoretical solid length and
+the static gap allowance. At `check`, even the longest gap allowed by the locator tolerances is too short.
+
+**Fix:** increase the working gap or use a spring with a shorter minimum length.
+
+#### E0834 — spring lacks operating preload
+
+A compression, disc or wave spring needs at least 0.025 mm of compression. An extension spring
+needs at least 0.025 mm of extension. A torsion spring needs closing wind of at least
+`0.025 mm / min(leg_a, leg_b)` radians. Finished wire-end bearings must also maintain contact.
+Static axial checks allow for the seat locator tolerances.
+
+**Fix:** increase the operating deflection or wind, or correct the bearing surfaces.
+
+#### E0835 — spring exceeds its shear stress screen
+
+The theoretical nominal solid stress exceeds `0.56 * Rm`, or the corrected stress at the
+modeled or sampled operating length exceeds the [wire-specific limit](MATERIALS.md#round-spring-wire).
+A printed leaf, printed coil or living hinge exceeds its repeated strain or interlayer
+stress limits, or its material has no tabulated repeated strain limit for the loaded
+layer direction (the message names the material and the direction).
+
+**Fix:** reduce the travel or change the wire and coil dimensions, turn count, or material.
+
+#### E0836 — unguided spring exceeds its buckling margin
+
+At an operating pose, `1.1 * (free_length - length)` reaches the theoretical flat-seat
+critical deflection, with no eligible guide. A candidate guide must declare a maximum
+radial play at most half the nominal wire diameter. Its finished coverage and fit require
+geometry evidence.
+
+**Fix:** reduce compression or slenderness, or declare an aligned full-span rod or bore
+with sufficient running clearance and bounded radial play.
+
+#### E0837 — finished spring guide cannot maintain its fit
+
+The measured rod or bore does not continuously cover the active coils, its axis
+drifts outside the guide tolerance, or its radial gap is outside the running
+clearance and declared maximum play. The gap includes stock diameter tolerance
+and compression-induced diameter growth. Torsion mandrel checks also bound diameter
+contraction and axial growth during winding. The finished torsion mandrel and any optional guide
+must match their cylindrical locators and supply the running clearance of their owning parts.
+
+**Fix:** align and extend the finished guide, resize the rod or bore, or reduce
+the spring's required lateral clearance.
+
+#### E0838 — spring or stop has no finished bearing patch
+
+The kernel finds no correctly facing planar seat within 0.025 mm of its locator,
+or the ground end has no positive-area contact at the finished plane. A stop
+locator can miss the measured plane by more than the 0.000001 mm contact tolerance.
+An active stop also fails when the finished faces lack overlap at the contact
+point or the two finished solids interpenetrate. For strip springs the rim or crest must
+have backed line contact. An extension hook needs a measurable finished pin bearing. Both
+gland walls and lid coverage must be measurable for an O-ring.
+
+**Fix:** put the locators on the finished bearing planes and provide material
+under the grounded coil end or at the stop contact.
+
+#### E0839 — spring interferes with another body
+
+The posed stock-tolerance envelope overlaps a member, fastener, nut or other spring.
+An overlap confined to a seat's terminal slice is checked against the exact ground coil
+and its verified local bearing allowance. An obstruction can also enter the verified guide's
+active-turn bow envelope.
+
+**Fix:** remove the intrusion or increase clearance throughout the working travel.
+
+#### E0840 — spring mounting is obstructed
+
+Every supported installation order has a witnessed obstruction or impossible
+stroke. The diagnostic identifies the spring and the blocked action.
+
+**Fix:** clear the relaxed entry, change the closure order, or provide enough
+travel to preload the spring.
+
+#### E0841 — invalid spring statics binding or contact model
+
+A load or stop needs unambiguous located, placed operands in an emitted assembly.
+A drive metric must select one joint with an explicit `at`. Active stop normals
+must agree within 0.1°. A dead couple needs a coaxial rotation. A seated
+`nest` must balance without tension along its lift axis, and a `rest` cannot
+carry a normal reaction or tipping moment. Statics also rejects connectors
+whose free motion it cannot represent.
+
+**Fix:** use placed bearing sites and a named driver. Provide an independent
+load path or model separating contact with a rail or pivot and a separate
+`spring_stop`.
+
+#### E0842 — no admissible spring equilibrium
+
+The geometric loop failed to close, the bounded statics solve failed its
+residual or workspace limits, or the equilibrium lies outside a coordinate
+range. Range endpoints supply no reactions.
+
+**Fix:** provide a physical stop or restoring load path, adjust the load or
+range, simplify the mechanism, or prescribe the driver.
+
+#### E0843 — ambiguous or unstable spring equilibrium
+
+The closure rank changes along the settled branch, or a passive coupled mode
+has negative or unresolved restoring curvature at the equilibrium.
+
+**Fix:** stabilize the mechanism or prescribe the ambiguous driver.
+
+#### E0844 — a stop supplies no restoring preload for an otherwise loose member
+
+A member lacks independent retention and its declared stop is open or has a
+certified zero reaction. A released stop supplies no preload-held normal.
+
+**Fix:** restore positive preload for the holding pose or provide independent
+mechanical retention through the released pose.
+
+#### E0845 — spring geometry cannot form a valid solid
+
+The pose or installation length is outside the coil construction domain, the
+helical sweep or grinding operation failed, the result is not one valid solid, or
+the exact operating coil could not be extracted as a B-rep for parametric export.
+
+**Fix:** adjust the coil dimensions, pitch or travel within the construction limits.
+
+#### E0846 — metric has the wrong effort dimension
+
+The selected joint is a pivot for `drive_force`, or a rail or slide for
+`drive_torque`. A force or torque obligation can also select the wrong kind of spring.
+An O-ring application has no effort metric.
+
+**Fix:** use `drive_torque` for a pivot and `drive_force` for axial drivers. Use
+`spring_torque` for torsion and `spring_force` for axial springs.
+
+#### E0847 — wire end cannot be captured or coiled
+
+An extension spring exceeds the automatic-coiling initial-tension screen, a
+finished pin does not fit or cannot retain its hook, or a finished torsion slot
+does not retain its leg.
+
+**Fix:** reduce initial tension, or resize the pin, retainer or slot so the wire
+end can engage and stay captured through travel.
+
+#### E0848 — printed spring outside its print or analytical domain
+
+The leaf or rectangular coil has dimensions outside its documented ratios,
+the selected material or process lacks the FDM filament settings, the section
+is below the FDM minimum wall, or a leaf bends more than 10% of its span.
+A living hinge requires a span of at least ten thicknesses, travel within
+±30°, and web dimensions large enough for the two-extrusion-width and
+two-layer minima projected into the relaxed print orientation.
+`spring_fem` also requires a printed application.
+
+**Fix:** assign a supported filament and manufacturing process, resize the
+section and working range, or request FEM on a printed spring site.
+
+#### E0849 — O-ring gland exceeds its geometry limits
+
+The ring ID stretches outside 0–5%, its installed cord squeezes outside
+15–30%, the maximum swell fills more than 85% of the gland volume, or the
+swell-inflated section exceeds the measured radial width. Static checking rejects these
+limits when even favorable dimensional and locator tolerances fail.
+
+**Fix:** resize the ring or gland, or use the supported swell for the service conditions.
+
+#### E0850 — spring or seal dimensions exceed the analytical domain
+
+The dimensions or deformation are outside the model of the spring kind:
+
+- **extension / torsion spring** — the deformation or interval is outside the
+  stated domain of the spring law, including excessive pitch relative to the
+  coil diameter.
+- **disc / wave spring** — the diameter or height ratio, count, gap angle, or
+  wave slope is outside the supported model; derived dimensions and stiffness
+  must be representable, and length intervals must be finite and ordered.
+- **O-ring** — the positive dimensions or service swell exceed the range in
+  which the ring volume, section solve or gland ratios can be represented.
+
+**Fix:** use positive stock properties and bring the specified dimensions,
+travel or service swell into the supported range of the kind.
+
+#### W0830 — spring motion interval could not be certified
+
+A passive loop, unswept or combined driver, or an unresolved bearing/guide/obstacle
+interaction prevented a conservative bound between samples. A sampled failure
+still rejects the operating range. A successful force or torque calculation alone cannot
+certify hook or leg capture, wave sweep containment, or clearance over a changing gland.
+When the settled-spring check view cannot be built at all, W0830 carries the reason: on
+the first posed spring, else the first declared spring, else the first `spring_stop`, load or
+drive obligation.
+
+**Fix:** bound or constrain the driver, simplify the spring seats or guides, or
+increase moving clearance over the reported interval.
+
+#### W0831 — finished spring proof could not be measured
+
+The geometry backend could not validate the coil or measure the finished bearing,
+guide, or clearance against an obstacle at the reported pose. A tilted bearing or
+several candidate bearing heights also prevent measurement of a single finished gap.
+A measured gap that shifts the settled placement beyond the pose tolerance also remains
+indeterminate. Align the bearing locators to the finished planes in that case.
+
+**Fix:** provide measurable finished solids and run with a geometry backend.
+
+#### W0832 — spring mounting path could not be certified
+
+The bounded mounting search could not establish clearance or a supported
+transition, prove that the closure can hold preload, or finish within its cap.
+
+**Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
+and secure the closing member before releasing the preload hold. For a supported axial
+carriage, provide a bonded stop with a finished contact face at the opening end of
+the rail and install it while holding preload. Hook-on requires a common removable keeper
+and an unobstructed slide. Strip and O-ring closure require a straight axial path. A
+torsion winding transition without a swept clearance certificate remains indeterminate.
+
+#### W0833 — settled effort or requested spring FEM is unresolved
+
+The equilibrium leaves multiple allocations of the contact reactions or driver
+efforts, and the certified bounds cannot decide the comparison. A requested
+printed-spring FEM check also reports W0833 when it was skipped, the operating
+load or mesh could not be resolved, or the available linear result did not
+corroborate the model. A living hinge reports W0833 if its root forces
+cannot be bounded by a direct planar load path or requested FEM has no
+validated load and fixture model.
+
+**Fix:** use a determinate load path or a requirement decided by the full
+certified interval. For FEM, use `--fem` or `datum simulate` with gmsh and CalculiX
+installed and keep the case within the small-displacement domain.
+
+#### W0834 — loaded living hinge requires an external hold
+
+A load acts on a living hinge whose angle is prescribed by `at`. The external
+hold must carry the drive torque reported by the statics solve.
+
+**Fix:** provide a hold sized for the reported torque, or omit `at` to solve
+for a passive equilibrium within the operating range.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
@@ -3664,6 +3966,13 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its
 specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
 `W0800`–`W0809` for an INDETERMINATE one.
+
+A `spring_force(site)`, `stop_reaction(site)`, `drive_force(a,b)`, or
+`drive_torque(a,b)` obligation uses the verified effort at the applicable emitted poses.
+The report gives the worst pose verdict. A failed spring-force obligation blocks geometry
+writes before any files are committed. Fix a force failure by changing the installed gap,
+coil rate, or justified requirement. For an undecided result, resolve the seat poses and
+check whether the comparison is too close to the determinism band.
 
 **Fix for D0001:** the design genuinely violates the obligation as built. Change the design so the
 measured predicate holds (e.g. increase the gap so `clearance >= 0.2mm`). A `D0001` is a real,

@@ -356,7 +356,8 @@ pub fn maschine(
 ## 3. The type system (what is assignable to what)
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
-`Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`, any declared
+`Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`,
+`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, any declared
 **struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
 list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
 `s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
@@ -489,6 +490,8 @@ All three accept the `..list` spread in their variadic slot (§7).
 |---|---|---|
 | `mesh(part: Solid)` | `Face` | `connect(mesh(g1), mesh(g2))` — the gear-mesh interface (needs a provided `GearMesh`; else `E0311`) |
 | `center_distance(a: Solid, b: Solid)` | `Length` | `ensure(center_distance(g1, g2) == module*(z1+z2)/2)` |
+| `spring_force(site: SpringSite)` | `Force` | compare the solved pose force in an obligation (§6.14) |
+| `wire_tensile_strength(wire: Material, d: Length)` | `Stress` | tabulated tensile minimum for round spring wire |
 | `clearance(a: Solid, b: Solid)` | `Length` | **only inside `obligation(...)`** — `obligation(clearance(a,b) >= 0.2mm, fdm)`. Direct use is `E0313` |
 | `interference(a: Solid, b: Solid)` | `Count` | **only inside `obligation(...)`** — `obligation(interference(g1,g2) <= 0.0, fdm)`. Direct use is `E0313` |
 | `interference(x: Solid)` | `Count` | **only inside `obligation(...)`** — the solids of `x` against EACH OTHER, every pair: `obligation(interference(layout) <= 0.0, fdm)` (§6.13). Direct use is `E0313` |
@@ -552,8 +555,8 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `bolt(a: Face, b: Face, fastener: StandardPart[, washer: StandardPart])` | join two interfaces through a fastener, optionally seating a matching washer beneath a cap screw head | `bolt(plate_a.inner, plate_b.inner, cap_screw(M8, 20), plain_washer(M8));` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 | `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` / `tongue_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
-| `joint(socket: Solid, tail: Solid)` over a `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | a DOVETAIL: a split part's tail slid down into its socket onto a 45° stop; a screw / bolt must hold the slide back out (idiom 6.14) | `joint(move(d.socket, 0mm, 15mm, 0mm), move(d.tail, 0mm, 15mm, 0mm));` |
-| `joint(socket: Solid, tail: Solid)` over a `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` | a STACKED LAP's dovetail: a plain tail (no ledge, no fillet) in one layer of the lap, its socket a pocket whose floor is the lap plane; screws through both layers hold the lift (idiom 6.14) | `joint(move(d.socket, 12mm, 0mm, 5mm), move(d.tail, 12mm, 0mm, 5mm));` |
+| `joint(socket: Solid, tail: Solid)` over a `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | a DOVETAIL: a split part's tail slid down into its socket onto a 45° stop; a screw / bolt must hold the slide back out (idiom 6.16) | `joint(move(d.socket, 0mm, 15mm, 0mm), move(d.tail, 0mm, 15mm, 0mm));` |
+| `joint(socket: Solid, tail: Solid)` over a `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` | a STACKED LAP's dovetail: a plain tail (no ledge, no fillet) in one layer of the lap, its socket a pocket whose floor is the lap plane; screws through both layers hold the lift (idiom 6.16) | `joint(move(d.socket, 12mm, 0mm, 5mm), move(d.tail, 12mm, 0mm, 5mm));` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
 
 Notes:
@@ -1312,7 +1315,165 @@ For a loose COLLECTION of solids that is not mounted (a print bed, a kit of sepa
 0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
 imports one product of a supplied STEP.
 
-### 6.14 Splitting a part that is too big for the printer — `dovetail_joint`, `lap_dovetail`
+### 6.14 A spring-loaded part
+
+Assemble the base and cap with a rigid connector. Locate the coil on two planar seats with
+both locator +Z axes pointing toward the cap. The pin's finished surface guides the
+spring. Its 0.7 mm limit is radial play. Tie the force requirement to the installed site
+and check the assembly before exporting it.
+
+```datum
+struct Seat { d: Length }
+
+fn spring_fixture(force_min: Force = 39N) -> Part {
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 36mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));
+    obligation(spring_force(bias) >= force_min, fdm);
+    return assembly(base, cap);
+}
+
+fn main() { process fdm; emit spring_fixture(); }
+```
+
+Use `datum check` for alignment, stock and operating limits, then `datum assembly`
+for finished bearings, clearance and relaxed insertion under preload. For travel, use a
+real `rail` or `slide` range, place the assembly at each desired driver coordinate, and
+read the certified bounds with `datum simulate --motion`. The two-pose
+[plunger example](../examples/compression_spring_travel.datum) gives 39.794922 N at
+32 mm and 66.324870 N at 28 mm. See [Springs](../LANGUAGE.md#96-springs).
+
+#### A printed leaf spring in one piece with its part
+
+Use `printed_leaf` to build the relaxed cantilever. Place it with `move` or
+`rotate`, fuse its full embedded root into the host, and keep that placed
+binding for `leaf_between`. Apply `process fdm` and assign the host filament and
+`print_up`. The leaf's +X runs along the beam, +Y across its width and +Z
+toward the pad.
+
+- Keep the flexible span at least ten thicknesses long and meet the FDM minimum wall.
+- Back both broad faces of the root overlap with host material over its full length and width.
+- Locate the second part's finished pad with +Z toward the pad material. Leave
+  0.025 mm edge margin around the crown contact throughout travel.
+- Keep the leaf preloaded and the deflection at or below 10% of the span.
+  Check the repeated strain throughout travel. Printing with the beam axis in
+  the layer plane gives the along-layer allowance.
+- Keep the beam gauge and crown intact and leave space for the full bend.
+  Provide a straight pad approach and retain the pad mechanically.
+
+The [complete sliding-pad example](../examples/printed_leaf_spring.datum)
+mounts the pad on a rail with a keeper. Run `datum check` and `datum assembly`
+to verify the root, force and mounting order. `datum export` writes the relaxed
+host for printing and the deflected host in the assembled STEP. Add
+`spring_fem(site)` and run `datum assembly --fem` to request the linear cross-check.
+
+#### A box with a printed living hinge
+
+Model the box and lid as two members. Put a located root at each edge, with
+both +Z axes along the intended hinge axis and relaxed +X pointing from the
+box toward the lid. Reserve the full web's width and thickness at each root.
+Put the box behind A's root plane and the lid beyond B's root plane, and leave
+space for the web and lid to sweep. Use matching FDM settings and filament on
+both parts.
+
+Inside the design function, after defining the two located faces `ra` and `rb`,
+add the web and hinge as follows.
+
+```datum
+let web = living_hinge(12mm, 8mm, 1mm, petg);
+let hinge = flexure_joint(ra, rb, web, 0deg, 20deg, 10deg);
+obligation(spring_torque(hinge) >= 14N * 1mm, fdm);
+```
+
+- Keep the flexible span at least ten times the thickness. For a flat print,
+  use at least two layers of thickness and two extrusion widths of web width.
+  When printing with the hinge axis vertical, use at least two extrusion
+  widths of thickness and two layers of web width.
+- Keep the full operating range within ±30°. A longer web reduces strain for
+  the same angle within that range. The repeated strain limit can narrow the
+  range further.
+- For along-layer bending, keep both resolved build directions perpendicular
+  to the relaxed web span. A build direction with a component along that span
+  incurs the across-layer knockdown.
+- Supplying `at` holds the angle externally. Under an applied load, the
+  external hold must supply the drive torque reported by `datum assembly`
+  (W0834). Omit `at` to solve for a passive equilibrium.
+- Emit both members in one `assembly`. Verify with `datum check` and
+  `datum assembly`. Use `datum export` for the one connected, straight print
+  and the separate working assembly with the curved web.
+
+The [complete clip example](../examples/printed_living_hinge.datum) uses the
+same root and print layout. Its 10° pose requires 14.544410 N·mm of bending
+moment, and assembly certifies the 0–20° operating range.
+
+#### A pull spring on two pins
+
+Place the pins with ordinary rigid connectors. Locate the bearing points with +Z along
+the pull and +Y along both pins. Use `spring(a, b, pull)` and leave a common pin end
+accessible until both hooks are seated. Install the backing keeper before releasing
+the preload. [Extension fixture](../examples/extension_spring.datum)
+
+#### A torsion-sprung lid
+
+Reuse the axle and hub from a ranged `pivot`. Put one locator inside each slot
+with +X across the slot and +Y perpendicular to the axle. Use `torsion_on` to
+set the preload at the closed stop, then compare `spring_torque(site)` with a
+`Torque` threshold. Allow the tip to move inside the backed slot as the spring
+shrinks radially and grows axially. A sloped bearing wall can follow the leg's
+transverse movement as it rises.
+
+The example uses a 1.2 mm wire spring with a 6 mm mean diameter, eight active
+turns, and 25 mm and 10 mm legs. Its 60° flap has a bore sized with
+`fdm.running_clearance`. The cheek and covers leave an axial entry for the
+relaxed coil and go on after the coil and flap. `datum assembly` certifies its
+54–190 N·mm torque range and reports the winding angle and torque in the
+verified mounting order. [Torsion-sprung flap](../examples/torsion_spring.datum)
+
+#### A disc spring under a cap
+
+Apply one `disc_spring` between the lower outer rim seat and the upper inner rim seat.
+Make both planes continuous across their respective rims, and leave the full insertion
+stroke before fastening the cap. Disc stacks and multi-turn wave springs are outside
+the supported model. [Disc fixture](../examples/disc_spring.datum), [wave fixture](../examples/wave_spring.datum)
+
+#### An O-ring face seal
+
+Cut a rectangular groove with uninterrupted cylindrical walls in the floor member.
+Locate the floor and lid on their finished planes. Use `o_ring_gland` with a fractional
+service swell and allow straight lid closure from the open groove. The report checks
+geometry and leaves sealing pressure unspecified. [Face seal fixture](../examples/spring_o_ring.datum)
+
+### 6.15 A plunger held closed by its spring
+
+Use a captive rail with a round guide and an anti-rotation key. Omit `at` so the
+carriage settles under the coil force and the declared dead load. Put a located
+bearing on the cap and another on the carriage. Point both stop axes into the
+allowed half-space and use `spring_stop` on those faces. Bond the cap to the base
+through its own connector so the supporting path reaches ground independently of
+the carriage. Put the hit face on the spring-loaded body or on a member rigidly
+fixed to it. Keep the rail mechanically captive if the load opens the stop.
+
+Run `datum check examples/spring_plunger.datum`, then
+`datum assembly examples/spring_plunger.datum`. The latter reports the measured
+stop reaction and its bearing. With the 10 N load applied, the upper stop carries
+3.265 N and passes the `>= 3N` obligation. Assembly credits preload only when
+the stop has a certified positive lower reaction bound at the same pose with all
+`load(...)` calls removed from the balance. To check a released plunger, use 20 N and compare
+its upper reaction with `== 0N`. The carriage settles at about 6.985 mm. To check
+the effort needed to hold a pose, prescribe `at` on the rail and use
+`drive_force` on its two located interfaces. [Complete plunger example](../examples/spring_plunger.datum)
+
+### 6.16 Splitting a part that is too big for the printer — `dovetail_joint`, `lap_dovetail`
 
 Split the part at a seam plane into two halves (each fits the bed), join them with 2–3
 DOVETAILS along the seam and ONE screw / bolt (the dovetails hold everything but the slide back
@@ -1460,6 +1621,11 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No named arguments to builtins/contracts/standard-part builders** (positional
   only; named ⇒ `E0100`). Named arguments to **your own** `fn`s are fine and
   encouraged (`gear_pair(module: 2.0mm, z1: 17, …)`).
+- **Spring forms are the documented ones only:** purchased round-wire compression,
+  extension and torsion springs, disc and wave springs, O-rings, and printed leaves,
+  printed rectangular coils and living hinges (LANGUAGE.md). Use the dedicated wire or
+  filament stock and position both seats with ordinary assembly connectors. Spring specs and installed sites
+  are separate values. `spring_force(site)` is an obligation-only metric.
 - **No block comments** (`/* */`); only `//` line comments.
 - **Empty list `[]`, empty tuple `()`, 1-element tuple `(a)`** as a tuple — rejected
   / collapses. Tuple arity is always ≥ 2.
@@ -1647,6 +1813,16 @@ the safety factor (a warning, exit unchanged).
       `Solid`.
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
       does not.
+- [ ] Emit the whole spring application in one assembly with both seats, any guide and both torsion leg slots.
+- [ ] Fuse each printed leaf by its full root and keep its span and layer strain within the limits above.
+- [ ] Use `spring_force` for axial springs and leaves and `spring_torque` for torsion. Use geometry checks for O-rings.
+- [ ] Keep hook-on, winding or groove entry accessible before installing the last keeper or lid.
+- [ ] Put stop locators on finished bearing planes and use a support rigidly anchored to ground.
+- [ ] Apply operating loads in the ground axes. Use a separate emitted pose for each load case.
+- [ ] Keep pin and rail retention when a stop opens. Run `datum assembly` to verify it.
+- [ ] Read the stop reaction or signed drive effort against the intended pose obligation.
+      Check prescribed ranges with `datum simulate --motion` and resolve any W0830.
+      Check preload through the full range and leave room for relaxed installation.
 - [ ] Each face gets at most one `provide` (or several LOCATED ones, each with its own locator).
 - [ ] Every parameter an export exposes (part-function arguments, `context` fields) has a `///`
       description of what it changes (`W0960`).

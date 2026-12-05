@@ -112,9 +112,15 @@ fn frame_key(shape: ShapeId, frame: &Xform) -> (usize, [i64; 3], [i64; 9]) {
         shape.0,
         [q(frame.t[0]), q(frame.t[1]), q(frame.t[2])],
         [
-            q(r[0][0]), q(r[0][1]), q(r[0][2]),
-            q(r[1][0]), q(r[1][1]), q(r[1][2]),
-            q(r[2][0]), q(r[2][1]), q(r[2][2]),
+            q(r[0][0]),
+            q(r[0][1]),
+            q(r[0][2]),
+            q(r[1][0]),
+            q(r[1][1]),
+            q(r[1][2]),
+            q(r[2][0]),
+            q(r[2][1]),
+            q(r[2][2]),
         ],
     )
 }
@@ -493,7 +499,14 @@ fn emit_linear_spacing(
     let a = f.apply([0.0, 0.0, 0.0]);
     let b = f.apply([0.0, 0.0, spacing.value]);
     push(
-        out, design, id, 1, *spacing, DimKind::Linear, a, b,
+        out,
+        design,
+        id,
+        1,
+        *spacing,
+        DimKind::Linear,
+        a,
+        b,
         unit_dir(f, [1.0, 0.0, 0.0]),
     );
 }
@@ -510,7 +523,14 @@ fn emit_circular_radius(
     let a = f.apply([0.0, 0.0, 0.0]);
     let b = f.apply([radius.value, 0.0, 0.0]);
     push(
-        out, design, id, 1, *radius, DimKind::Radius, a, b,
+        out,
+        design,
+        id,
+        1,
+        *radius,
+        DimKind::Radius,
+        a,
+        b,
         unit_dir(f, [0.0, 0.0, 1.0]),
     );
 }
@@ -572,8 +592,8 @@ pub fn project_dims(dims: &[DrivenDim], view: ViewDir) -> Vec<ProjectedDim> {
     let dir = norm(view.dir());
     let up = norm(view.up());
     let vx = norm3(cross(up, dir)); // page-X
-    // page-Y = dir × page-X — the projector's frame (`draw::frame_project`). It equals
-    // `up` only when `up ⊥ dir` (the orthographic views); for the ISO it does not.
+                                    // page-Y = dir × page-X — the projector's frame (`draw::frame_project`). It equals
+                                    // `up` only when `up ⊥ dir` (the orthographic views); for the ISO it does not.
     let vy = cross(dir, vx);
     let page = |p: [f64; 3]| (dot(p, vx), dot(p, vy));
 
@@ -681,15 +701,15 @@ mod tests {
 
     /// Parse `src`, evaluate `fn_name` in configure mode with `pinned` values, and
     /// return `(design, root)` — asserting a clean lex/parse and no eval errors.
-    fn configure(
-        src: &str,
-        fn_name: &str,
-        pinned: &[(&str, Quantity)],
-    ) -> (Design, ShapeId) {
+    fn configure(src: &str, fn_name: &str, pinned: &[(&str, Quantity)]) -> (Design, ShapeId) {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         let map: BTreeMap<String, Quantity> =
             pinned.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         let c = evaluate_for_configure(&parsed.program, fn_name, &map);
@@ -792,7 +812,8 @@ mod tests {
         let top = project_dims(&dims, ViewDir::Top);
         // The dz value (40) must not survive as a linear dim in TOP.
         assert!(
-            !top.iter().any(|p| p.kind == DimKind::Linear && p.value.value == 40.0),
+            !top.iter()
+                .any(|p| p.kind == DimKind::Linear && p.value.value == 40.0),
             "dz should be dropped in TOP, got {top:?}"
         );
         // dx (20) and dy (30) lie in the XY page ⇒ both present in TOP.
@@ -866,8 +887,11 @@ mod tests {
                 return linear_pattern(box(2.0mm, 2.0mm, 2.0mm), n, s, z);
             }
         "#;
-        let (design, root) =
-            configure(src, "part", &[("n", Quantity::count(3.0)), ("s", Quantity::mm(5.0))]);
+        let (design, root) = configure(
+            src,
+            "part",
+            &[("n", Quantity::count(3.0)), ("s", Quantity::mm(5.0))],
+        );
         let dims = driven_dimensions(&design, root);
 
         // The pattern's own count + spacing dims.
@@ -885,7 +909,10 @@ mod tests {
             .collect();
         assert_eq!(box_dx.len(), 3, "one box-dx per copy");
         let zs: Vec<f64> = box_dx.iter().map(|d| d.a[2]).collect();
-        assert!(zs.contains(&0.0) && zs.contains(&5.0) && zs.contains(&10.0), "zs={zs:?}");
+        assert!(
+            zs.contains(&0.0) && zs.contains(&5.0) && zs.contains(&10.0),
+            "zs={zs:?}"
+        );
     }
 
     #[test]

@@ -20,9 +20,7 @@
 //! builds with NO OCCT. [`project_drawing`] is generic over the backend trait, so the
 //! real `OcctBackend` drives it in production and a mock drives it in tests.
 
-use crate::geom::{
-    EdgeKind, GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D,
-};
+use crate::geom::{EdgeKind, GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D};
 use crate::ir::format_value;
 use std::fmt::Write as _;
 
@@ -176,7 +174,11 @@ impl SectionSpec {
     /// The view label, e.g. `SECTION X=0` / `SECTION Z=-12.5` (offset via
     /// [`format_value`], like the title block).
     pub fn label(&self) -> String {
-        format!("SECTION {}={}", self.axis.letter(), format_value(self.offset))
+        format!(
+            "SECTION {}={}",
+            self.axis.letter(),
+            format_value(self.offset)
+        )
     }
 }
 
@@ -481,11 +483,20 @@ pub fn project_drawing_with(
         let segments = match backend.project_hlr(root, dx, dy, dz, ux, uy, uz) {
             Ok(segments) => segments,
             Err(e) => {
-                warnings.push(format!("view {} could not be projected: {}", dir.label(), e));
+                warnings.push(format!(
+                    "view {} could not be projected: {}",
+                    dir.label(),
+                    e
+                ));
                 Vec::new()
             }
         };
-        views.push(ProjectedView { dir, segments, shaded: None, placed: None });
+        views.push(ProjectedView {
+            dir,
+            segments,
+            shaded: None,
+            placed: None,
+        });
     }
 
     // A drawing with ZERO visible edges anywhere is degenerate — a hard error, never a
@@ -542,7 +553,11 @@ pub fn project_drawing_with(
             let (ux, uy, uz) = view.dir.up();
             match backend.render_shaded(root, dx, dy, dz, ux, uy, uz, w_px, h_px) {
                 Ok(rgb) if rgb.len() == (w_px as usize) * (h_px as usize) * 3 => {
-                    view.shaded = Some(RasterImage { w: w_px, h: h_px, rgb });
+                    view.shaded = Some(RasterImage {
+                        w: w_px,
+                        h: h_px,
+                        rgb,
+                    });
                 }
                 Ok(rgb) => {
                     warnings.push(format!(
@@ -555,8 +570,11 @@ pub fn project_drawing_with(
                     ));
                 }
                 Err(e) => {
-                    warnings
-                        .push(format!("view {} could not be shaded-rendered: {}", view.dir.label(), e));
+                    warnings.push(format!(
+                        "view {} could not be shaded-rendered: {}",
+                        view.dir.label(),
+                        e
+                    ));
                 }
             }
         }
@@ -684,11 +702,18 @@ pub fn project_sections(
             GeometryError::new(format!("{label}: could not probe the plane: {}", e.message))
                 .with_code(e.code.clone().unwrap_or_else(|| "E0484".to_string()))
         };
-        let on_face = backend.section_plane_on_face(root, i, spec.offset).map_err(probe_err)?;
+        let on_face = backend
+            .section_plane_on_face(root, i, spec.offset)
+            .map_err(probe_err)?;
         if !on_face {
             let (segments, faces) =
                 section_at(backend, root, spec, spec.offset, &label).map_err(|(e, _)| e)?;
-            out.push(ProjectedSection { spec: *spec, cut_offset: spec.offset, segments, faces });
+            out.push(ProjectedSection {
+                spec: *spec,
+                cut_offset: spec.offset,
+                segments,
+                faces,
+            });
             continue;
         }
         let mut tried: Vec<String> = Vec::new();
@@ -701,13 +726,21 @@ pub fn project_sections(
                 tried.push(format!("{shown} (outside the part)"));
                 continue;
             }
-            if backend.section_plane_on_face(root, i, cand).map_err(probe_err)? {
+            if backend
+                .section_plane_on_face(root, i, cand)
+                .map_err(probe_err)?
+            {
                 tried.push(format!("{shown} (also on a face)"));
                 continue;
             }
             match section_at(backend, root, spec, cand, &label) {
                 Ok((segments, faces)) => {
-                    out.push(ProjectedSection { spec: *spec, cut_offset: cand, segments, faces });
+                    out.push(ProjectedSection {
+                        spec: *spec,
+                        cut_offset: cand,
+                        segments,
+                        faces,
+                    });
                     done = true;
                     break;
                 }
@@ -715,7 +748,10 @@ pub fn project_sections(
                 // beside a body) — try the other side. A kernel failure is reported as
                 // is, never hidden behind a retry.
                 Err((e, true)) => {
-                    let why = e.message.strip_prefix(&format!("{label}: ")).unwrap_or(&e.message);
+                    let why = e
+                        .message
+                        .strip_prefix(&format!("{label}: "))
+                        .unwrap_or(&e.message);
                     tried.push(format!("{shown} ({why})"));
                 }
                 Err((e, false)) => return Err(e),
@@ -761,7 +797,10 @@ fn section_at(
     let wrap = |what: &str, e: GeometryError| {
         let plane_refused = e.code.as_deref() == Some("E0484");
         let code = e.code.clone().unwrap_or_else(|| "E0484".to_string());
-        (GeometryError::new(format!("{label}: {what}: {}", e.message)).with_code(code), plane_refused)
+        (
+            GeometryError::new(format!("{label}: {what}: {}", e.message)).with_code(code),
+            plane_refused,
+        )
     };
     let cut = backend
         .section(root, spec.axis.index(), offset, spec.axis.keep_above())
@@ -1272,7 +1311,12 @@ fn gripper_segments_3d(g: &GripperOverlay) -> Vec<[[f64; 3]; 2]> {
         segs.extend_from_slice(&rect(s - fw * 0.5, 0.0, s + fw * 0.5, fl));
     }
     // The back-bar body joins the finger tops, spanning the full outer width beyond them.
-    segs.extend_from_slice(&rect(-half_open - fw * 0.5, fl, half_open + fw * 0.5, fl + bh));
+    segs.extend_from_slice(&rect(
+        -half_open - fw * 0.5,
+        fl,
+        half_open + fw * 0.5,
+        fl + bh,
+    ));
     segs
 }
 
@@ -1317,8 +1361,7 @@ fn escape_xml(s: &str) -> String {
 /// encoder (std ships none) used only to inline a shaded PNG into an SVG `data:` URI. Pure
 /// byte math, no allocation churn beyond the output `String`, fully deterministic.
 fn base64_encode(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     let (chunks, rem) = data.as_chunks::<3>();
     for c in chunks {
@@ -1399,7 +1442,13 @@ impl Drawing {
         // = FRONT over TOP (share center-x); right column = RIGHT under ISO. Top row = TOP
         // / ISO; bottom row = FRONT / RIGHT. `max` keeps both members of a column/row
         // inside it.
-        let max2 = |a: f64, b: f64| -> f64 { if a > b { a } else { b } };
+        let max2 = |a: f64, b: f64| -> f64 {
+            if a > b {
+                a
+            } else {
+                b
+            }
+        };
         let left_col_w = max2(front_w, top_w);
         let right_col_w = max2(right_w, iso_w);
         let top_row_h = max2(top_h, iso_h);
@@ -1426,7 +1475,11 @@ impl Drawing {
                 f64::INFINITY
             };
             let s = FILL * if s_w < s_h { s_w } else { s_h };
-            if s.is_finite() && s > 0.0 { s } else { 1.0 }
+            if s.is_finite() && s > 0.0 {
+                s
+            } else {
+                1.0
+            }
         };
         let scale = crate::geom::quantize(scale);
 
@@ -1504,7 +1557,14 @@ impl Drawing {
                     grow(x2, y2);
                     // Carry the segment's visibility through to the line so the serializer
                     // draws hidden edges dashed; visible edges solid.
-                    lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: s.kind });
+                    lines.push(LineP {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        width: EDGE_WIDTH,
+                        kind: s.kind,
+                    });
                 }
 
                 // Project each robot-grasp overlay into THIS view (the same HLR page frame as
@@ -1599,7 +1659,12 @@ impl Drawing {
             let half_text = 0.5 * label.chars().count() as f64 * 0.6 * label_size;
             let lx = crate::geom::quantize(label_cx - half_text);
             let ly = crate::geom::quantize(label_bottom + LABEL_GAP + label_size);
-            let texts = vec![TextP { x: lx, y: ly, size: label_size, content: label.to_string() }];
+            let texts = vec![TextP {
+                x: lx,
+                y: ly,
+                size: label_size,
+                content: label.to_string(),
+            }];
 
             sections.push(LayoutSection {
                 kind: SectionKind::View(dir),
@@ -1663,8 +1728,18 @@ impl Drawing {
         let row = |i: f64| -> f64 { crate::geom::quantize(tb_y + 5.0 + i * 5.0) };
         let tx = crate::geom::quantize(tb_x + 3.0);
         let texts = vec![
-            TextP { x: tx, y: row(0.0), size: 3.5, content: self.title.clone() },
-            TextP { x: tx, y: row(1.0), size: 3.0, content: format!("overall: {dims}") },
+            TextP {
+                x: tx,
+                y: row(0.0),
+                size: 3.5,
+                content: self.title.clone(),
+            },
+            TextP {
+                x: tx,
+                y: row(1.0),
+                size: 3.0,
+                content: format!("overall: {dims}"),
+            },
             TextP {
                 x: tx,
                 y: row(2.0),
@@ -1727,7 +1802,11 @@ impl Drawing {
             let mut all: Vec<Segment2D> = sec.segments.clone();
             for face in &sec.faces {
                 for &(a, b) in face {
-                    all.push(Segment2D { a, b, kind: EdgeKind::Visible });
+                    all.push(Segment2D {
+                        a,
+                        b,
+                        kind: EdgeKind::Visible,
+                    });
                 }
             }
             view_bbox(&all)
@@ -1751,7 +1830,11 @@ impl Drawing {
             }
         }
         let sec_scale = crate::geom::quantize(sec_scale);
-        let sec_scale = if sec_scale.is_finite() && sec_scale > 0.0 { sec_scale } else { main_scale };
+        let sec_scale = if sec_scale.is_finite() && sec_scale > 0.0 {
+            sec_scale
+        } else {
+            main_scale
+        };
 
         let mut out = Vec::with_capacity(n);
         for (k, sec) in self.sections.iter().enumerate() {
@@ -1784,7 +1867,14 @@ impl Drawing {
                     let (x2, y2) = place(s.b.0, s.b.1);
                     grow(x1, y1);
                     grow(x2, y2);
-                    lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: EdgeKind::Visible });
+                    lines.push(LineP {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        width: EDGE_WIDTH,
+                        kind: EdgeKind::Visible,
+                    });
                 }
                 let mut hatch: Vec<LineP> = Vec::new();
                 for face in &sec.faces {
@@ -1803,7 +1893,14 @@ impl Drawing {
                     // edge — the HLR outline tessellates curves more coarsely.
                     for &((x1, y1), (x2, y2)) in &placed_face {
                         if (x1, y1) != (x2, y2) {
-                            lines.push(LineP { x1, y1, x2, y2, width: EDGE_WIDTH, kind: EdgeKind::Visible });
+                            lines.push(LineP {
+                                x1,
+                                y1,
+                                x2,
+                                y2,
+                                width: EDGE_WIDTH,
+                                kind: EdgeKind::Visible,
+                            });
                         }
                     }
                     hatch.extend(hatch_face(&placed_face));
@@ -1863,7 +1960,12 @@ impl Drawing {
                 placed,
                 lines,
                 rects: Vec::new(),
-                texts: vec![TextP { x: tx, y: ty, size: label_size, content: text }],
+                texts: vec![TextP {
+                    x: tx,
+                    y: ty,
+                    size: label_size,
+                    content: text,
+                }],
                 overlay: Vec::new(),
             });
         }
@@ -2117,7 +2219,10 @@ mod tests {
         // origin, or unmeasurable.
         fn measure_bbox(&mut self, _h: Handle) -> GeometryResult<crate::geom::BBox> {
             match self.extent {
-                Some(e) => Ok(crate::geom::BBox { min: [0.0; 3], max: [e; 3] }),
+                Some(e) => Ok(crate::geom::BBox {
+                    min: [0.0; 3],
+                    max: [e; 3],
+                }),
                 None => Err(GeometryError::new("mock: unmeasurable")),
             }
         }
@@ -2185,7 +2290,10 @@ mod tests {
     fn decode_rgb_png(png: &[u8]) -> (usize, usize, Vec<u8>) {
         // IHDR data starts at byte 16 (sig 8 + len 4 + type 4); width/height are BE u32s.
         let be = |b: &[u8]| {
-            ((b[0] as usize) << 24) | ((b[1] as usize) << 16) | ((b[2] as usize) << 8) | b[3] as usize
+            ((b[0] as usize) << 24)
+                | ((b[1] as usize) << 16)
+                | ((b[2] as usize) << 8)
+                | b[3] as usize
         };
         let w = be(&png[16..20]);
         let h = be(&png[20..24]);
@@ -2227,10 +2335,26 @@ mod tests {
     /// so the rendered SVG / overall dims are checkable.
     fn square_segments(side: f64) -> Vec<Segment2D> {
         vec![
-            Segment2D { a: (0.0, 0.0), b: (side, 0.0), kind: EdgeKind::Visible },
-            Segment2D { a: (side, 0.0), b: (side, side), kind: EdgeKind::Visible },
-            Segment2D { a: (side, side), b: (0.0, side), kind: EdgeKind::Visible },
-            Segment2D { a: (0.0, side), b: (0.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (side, 0.0),
+                kind: EdgeKind::Visible,
+            },
+            Segment2D {
+                a: (side, 0.0),
+                b: (side, side),
+                kind: EdgeKind::Visible,
+            },
+            Segment2D {
+                a: (side, side),
+                b: (0.0, side),
+                kind: EdgeKind::Visible,
+            },
+            Segment2D {
+                a: (0.0, side),
+                b: (0.0, 0.0),
+                kind: EdgeKind::Visible,
+            },
         ]
     }
 
@@ -2264,7 +2388,11 @@ mod tests {
         assert!(svg.contains("widget"), "title in the block");
         assert!(svg.contains("20"), "overall dims show the 20mm extent");
         for &dir in &PHASE1_VIEWS {
-            assert!(svg.contains(dir.label()), "view label {} present", dir.label());
+            assert!(
+                svg.contains(dir.label()),
+                "view label {} present",
+                dir.label()
+            );
         }
     }
 
@@ -2273,7 +2401,12 @@ mod tests {
         // Determinism: rendering the SAME drawing twice yields byte-identical SVG (the
         // bom.rs render byte-identity discipline, applied to the drawing writer).
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing(
             &mut backend,
@@ -2328,7 +2461,9 @@ mod tests {
         assert_eq!(drawing.views.len(), 4);
         // Two failed views ⇒ two warnings (empty-but-Ok views are not warned).
         assert_eq!(warnings.len(), 2, "one warning per FAILED view");
-        assert!(warnings.iter().all(|w| w.contains("could not be projected")));
+        assert!(warnings
+            .iter()
+            .all(|w| w.contains("could not be projected")));
         // It still renders a valid sheet (no E0470).
         let svg = drawing.render_svg();
         assert!(svg.contains("<svg") && svg.contains("<line"));
@@ -2337,7 +2472,12 @@ mod tests {
     #[test]
     fn overall_none_renders_an_em_dash_never_a_number() {
         // bounding_extent errors ⇒ overall=None ⇒ the title block shows "—".
-        let per_view = vec![Ok(square_segments(5.0)), Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+        let per_view = vec![
+            Ok(square_segments(5.0)),
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+        ];
         let mut backend = MockBackend::new(per_view, None);
         let (drawing, _w) = project_drawing(
             &mut backend,
@@ -2348,7 +2488,10 @@ mod tests {
         .expect("projection succeeds even without a measurable extent");
         assert_eq!(drawing.overall, None);
         let svg = drawing.render_svg();
-        assert!(svg.contains("overall: —"), "unmeasurable dims render an em-dash");
+        assert!(
+            svg.contains("overall: —"),
+            "unmeasurable dims render an em-dash"
+        );
     }
 
     #[test]
@@ -2357,7 +2500,12 @@ mod tests {
         // PHASE1_VIEWS view (4) then the title block (1), and the title block carries
         // the overall-dims text row.
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing(
             &mut backend,
@@ -2372,13 +2520,21 @@ mod tests {
         // The first four sections are the views, in PHASE1_VIEWS order.
         for (sec, &dir) in layout.sections.iter().zip(PHASE1_VIEWS.iter()) {
             assert_eq!(sec.kind, SectionKind::View(dir));
-            assert!(!sec.lines.is_empty(), "view {} has placed edges", dir.label());
+            assert!(
+                !sec.lines.is_empty(),
+                "view {} has placed edges",
+                dir.label()
+            );
         }
         // The last is the title block: the sheet border + the title-block strip frame +
         // the dims text row.
         let tb = &layout.sections[4];
         assert_eq!(tb.kind, SectionKind::TitleBlock);
-        assert_eq!(tb.rects.len(), 2, "the sheet border + the title-block frame");
+        assert_eq!(
+            tb.rects.len(),
+            2,
+            "the sheet border + the title-block frame"
+        );
         assert!(
             tb.texts.iter().any(|t| t.content.contains("overall: 20")),
             "the title block carries the dims text",
@@ -2389,10 +2545,26 @@ mod tests {
     /// dashed render path end-to-end.
     fn hidden_square_segments(side: f64) -> Vec<Segment2D> {
         vec![
-            Segment2D { a: (0.0, 0.0), b: (side, 0.0), kind: EdgeKind::Hidden },
-            Segment2D { a: (side, 0.0), b: (side, side), kind: EdgeKind::Hidden },
-            Segment2D { a: (side, side), b: (0.0, side), kind: EdgeKind::Hidden },
-            Segment2D { a: (0.0, side), b: (0.0, 0.0), kind: EdgeKind::Hidden },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (side, 0.0),
+                kind: EdgeKind::Hidden,
+            },
+            Segment2D {
+                a: (side, 0.0),
+                b: (side, side),
+                kind: EdgeKind::Hidden,
+            },
+            Segment2D {
+                a: (side, side),
+                b: (0.0, side),
+                kind: EdgeKind::Hidden,
+            },
+            Segment2D {
+                a: (0.0, side),
+                b: (0.0, 0.0),
+                kind: EdgeKind::Hidden,
+            },
         ]
     }
 
@@ -2402,10 +2574,23 @@ mod tests {
         // layout where the matching LineP carries the SAME kind — the layout is the single
         // source the three serializers read, so kind must round-trip through it.
         let segs = vec![
-            Segment2D { a: (0.0, 0.0), b: (20.0, 0.0), kind: EdgeKind::Visible },
-            Segment2D { a: (0.0, 5.0), b: (20.0, 5.0), kind: EdgeKind::Hidden },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (20.0, 0.0),
+                kind: EdgeKind::Visible,
+            },
+            Segment2D {
+                a: (0.0, 5.0),
+                b: (20.0, 5.0),
+                kind: EdgeKind::Hidden,
+            },
         ];
-        let per_view = vec![Ok(segs.clone()), Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+        ];
         let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing(
             &mut backend,
@@ -2477,7 +2662,12 @@ mod tests {
         // The PDF path runs over the SAME layout as the SVG: a happy-path projection
         // renders non-empty bytes with the PDF magic.
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing(
             &mut backend,
@@ -2497,7 +2687,12 @@ mod tests {
         // The PNG path runs over the SAME layout as the SVG/PDF: a happy-path projection
         // renders non-empty bytes with the 8-byte PNG signature.
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing(
             &mut backend,
@@ -2522,7 +2717,12 @@ mod tests {
         // every view carries a shaded raster + a placed rect, and the layout's view sections
         // carry the raster + placed.
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::with_render(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
@@ -2551,7 +2751,10 @@ mod tests {
             .filter(|s| matches!(s.kind, SectionKind::View(_)))
             .filter(|s| s.shaded.is_some() && s.placed.is_some())
             .count();
-        assert!(shaded_views > 0, "the view sections carry the shaded raster + placed rect");
+        assert!(
+            shaded_views > 0,
+            "the view sections carry the shaded raster + placed rect"
+        );
         // The title block never carries a raster.
         let tb = layout.sections.last().unwrap();
         assert_eq!(tb.kind, SectionKind::TitleBlock);
@@ -2563,7 +2766,12 @@ mod tests {
         // `shaded = false` (the default project_drawing path) ⇒ no render_shaded call ⇒
         // every view's shaded is None ⇒ no raster in the layout (wireframe-only, unchanged).
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         // Even though the mock COULD render, shaded=false must not call it.
         let mut backend = MockBackend::with_render(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
@@ -2574,7 +2782,10 @@ mod tests {
             false,
         )
         .expect("projection succeeds");
-        assert!(drawing.views.iter().all(|v| v.shaded.is_none()), "no raster when shaded=false");
+        assert!(
+            drawing.views.iter().all(|v| v.shaded.is_none()),
+            "no raster when shaded=false"
+        );
         let layout = drawing.layout();
         assert!(
             layout.sections.iter().all(|s| s.shaded.is_none()),
@@ -2589,7 +2800,12 @@ mod tests {
         // success (the no-silent-failure invariant). The message carries the first
         // shaded-render warning so the user sees WHY.
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         // `new` ⇒ render disabled ⇒ render_shaded is always Err, while project_hlr succeeds.
         let mut backend = MockBackend::new(per_view, Some(20.0));
         let err = project_drawing_with(
@@ -2610,7 +2826,12 @@ mod tests {
         // The non-shaded (shaded=false) path is UNAFFECTED: the same backend renders a plain
         // wireframe drawing with no error.
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
@@ -2627,7 +2848,12 @@ mod tests {
     fn render_svg_emits_image_iff_shaded() {
         // SHADED: the SVG embeds a base64 PNG `<image … data:image/png;base64,` per view.
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::with_render(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
@@ -2639,13 +2865,24 @@ mod tests {
         .expect("projection succeeds");
         let svg = drawing.render_svg();
         assert!(svg.contains("<image "), "a shaded view embeds an <image>");
-        assert!(svg.contains("data:image/png;base64,"), "the image is a base64 PNG data URI");
+        assert!(
+            svg.contains("data:image/png;base64,"),
+            "the image is a base64 PNG data URI"
+        );
         // A shaded view draws the raster INSTEAD of wireframe lines.
-        assert!(!svg.contains("<line"), "a shaded view draws no wireframe lines");
+        assert!(
+            !svg.contains("<line"),
+            "a shaded view draws no wireframe lines"
+        );
 
         // WITHOUT shaded (no-color path): no `<image>` anywhere — the wireframe-only SVG.
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing(
             &mut backend,
@@ -2656,7 +2893,10 @@ mod tests {
         .expect("projection succeeds");
         let svg = drawing.render_svg();
         assert!(!svg.contains("<image"), "no shaded ⇒ no <image>");
-        assert!(svg.contains("<line"), "the no-color path draws wireframe lines");
+        assert!(
+            svg.contains("<line"),
+            "the no-color path draws wireframe lines"
+        );
     }
 
     #[test]
@@ -2681,7 +2921,10 @@ mod tests {
         assert_eq!(escape_xml("<part>"), "&lt;part&gt;");
         assert_eq!(escape_xml("x\"y"), "x&quot;y");
         // The amp introduced by a later replacement must not be re-escaped.
-        assert_eq!(escape_xml(r#"R&D <part> "x""#), "R&amp;D &lt;part&gt; &quot;x&quot;");
+        assert_eq!(
+            escape_xml(r#"R&D <part> "x""#),
+            "R&amp;D &lt;part&gt; &quot;x&quot;"
+        );
         // No metacharacters ⇒ unchanged.
         assert_eq!(escape_xml("plain title"), "plain title");
     }
@@ -2691,7 +2934,12 @@ mod tests {
         // A title carrying `&`, `<`, `>`, `"` must be XML-escaped in the SVG: the escaped
         // forms appear and the RAW `<part>` does NOT (which would corrupt the markup).
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing(
             &mut backend,
@@ -2705,7 +2953,10 @@ mod tests {
             svg.contains("R&amp;D &lt;part&gt; &quot;x&quot;"),
             "the title is XML-escaped in the SVG",
         );
-        assert!(!svg.contains("<part>"), "the raw <part> must not appear (it would be malformed)");
+        assert!(
+            !svg.contains("<part>"),
+            "the raw <part> must not appear (it would be malformed)"
+        );
         // The dynamic title introduces no stray `&`: every `&` in the SVG begins a known
         // entity (`&amp;`/`&lt;`/`&gt;`/`&quot;`), so the document stays well-formed.
         for (i, _) in svg.match_indices('&') {
@@ -2725,7 +2976,12 @@ mod tests {
         // End-to-end shaded PNG: color_type 2 (RGB), and a pixel inside a placed view rect
         // is the mock render color (the blit ran).
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::with_render(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
@@ -2738,7 +2994,10 @@ mod tests {
         let png = drawing.render_png();
         // color_type byte is at IHDR offset 9 (after the 8-byte sig + 4 len + 4 type + 8
         // w/h + 1 depth). Locate the IHDR data start: sig(8)+len(4)+type(4) = 16, +9 = 25.
-        assert_eq!(png[25], 2, "a shaded drawing renders an RGB PNG (color_type 2)");
+        assert_eq!(
+            png[25], 2,
+            "a shaded drawing renders an RGB PNG (color_type 2)"
+        );
         // Find a placed view rect (FRONT) and check a pixel near its center is the mock RGB.
         let layout = drawing.layout();
         let front = layout
@@ -2765,7 +3024,12 @@ mod tests {
         // End-to-end shaded PDF: an image XObject (`/Subtype /Image`), and the dynamic xref
         // still has each entry pointing at its `N 0 obj` header.
         let segs = square_segments(20.0);
-        let per_view = vec![Ok(segs.clone()), Ok(segs.clone()), Ok(segs.clone()), Ok(segs)];
+        let per_view = vec![
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs.clone()),
+            Ok(segs),
+        ];
         let mut backend = MockBackend::with_render(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
@@ -2777,17 +3041,24 @@ mod tests {
         .expect("projection succeeds");
         let pdf = drawing.render_pdf();
         let find = |needle: &[u8]| {
-            (0..=pdf.len().saturating_sub(needle.len())).any(|i| &pdf[i..i + needle.len()] == needle)
+            (0..=pdf.len().saturating_sub(needle.len()))
+                .any(|i| &pdf[i..i + needle.len()] == needle)
         };
-        assert!(find(b"/Subtype /Image"), "the shaded PDF embeds an image XObject");
+        assert!(
+            find(b"/Subtype /Image"),
+            "the shaded PDF embeds an image XObject"
+        );
         // Parse the xref entry count + assert each offset points at its `N 0 obj` header.
         let xref_kw = (0..pdf.len() - 7)
             .find(|&i| &pdf[i..i + 7] == b"xref\n0 ")
             .expect("xref subsection");
         let count_start = xref_kw + 7;
         let nl = count_start + pdf[count_start..].iter().position(|&b| b == b'\n').unwrap();
-        let n_entries: usize =
-            std::str::from_utf8(&pdf[count_start..nl]).unwrap().trim().parse().unwrap();
+        let n_entries: usize = std::str::from_utf8(&pdf[count_start..nl])
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         let entries_start = nl + 1;
         for n in 1..n_entries {
             let off = entries_start + n * 20;
@@ -2866,7 +3137,8 @@ mod tests {
             "FRONT center-x {front_cx} must align with TOP center-x {top_cx}",
         );
         // And TOP is genuinely ABOVE FRONT (smaller Y = higher on the sheet).
-        let (_, _, _, front_maxy) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (_, _, _, front_maxy) =
+            section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
         let (_, top_miny, _, _) = section_line_bbox(view_section(&layout, ViewDir::Top)).unwrap();
         assert!(top_miny < front_maxy, "TOP sits above FRONT on the sheet");
     }
@@ -2886,8 +3158,10 @@ mod tests {
             "FRONT center-y {front_cy} must align with RIGHT center-y {right_cy}",
         );
         // And RIGHT is genuinely to the RIGHT of FRONT (larger X).
-        let (_, _, front_maxx, _) = section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
-        let (right_minx, _, _, _) = section_line_bbox(view_section(&layout, ViewDir::Right)).unwrap();
+        let (_, _, front_maxx, _) =
+            section_line_bbox(view_section(&layout, ViewDir::Front)).unwrap();
+        let (right_minx, _, _, _) =
+            section_line_bbox(view_section(&layout, ViewDir::Right)).unwrap();
         assert!(right_minx > front_maxx, "RIGHT sits to the right of FRONT");
     }
 
@@ -2950,8 +3224,16 @@ mod tests {
         // Determinism end-to-end: the SVG and PNG of the same drawing are byte-identical
         // across runs (the new centered/aligned placement preserves it).
         let drawing = distinct_drawing();
-        assert_eq!(drawing.render_svg(), drawing.render_svg(), "SVG byte-identical");
-        assert_eq!(drawing.render_png(), drawing.render_png(), "PNG byte-identical");
+        assert_eq!(
+            drawing.render_svg(),
+            drawing.render_svg(),
+            "SVG byte-identical"
+        );
+        assert_eq!(
+            drawing.render_png(),
+            drawing.render_png(),
+            "PNG byte-identical"
+        );
     }
 
     #[test]
@@ -2967,9 +3249,7 @@ mod tests {
             if let Some((lx, ly, hx, hy)) = section_line_bbox(view_section(&layout, dir)) {
                 union = Some(match union {
                     None => (lx, ly, hx, hy),
-                    Some((ux, uy, uxx, uyy)) => {
-                        (ux.min(lx), uy.min(ly), uxx.max(hx), uyy.max(hy))
-                    }
+                    Some((ux, uy, uxx, uyy)) => (ux.min(lx), uy.min(ly), uxx.max(hx), uyy.max(hy)),
                 });
             }
         }
@@ -3038,8 +3318,14 @@ mod tests {
             let t0 = i as f64 * 0.25;
             let t1 = (i + 1) as f64 * 0.25;
             arc.push(s(
-                (crate::geom::quantize(30.0 + 6.0 * t0.cos()), crate::geom::quantize(10.0 + 6.0 * t0.sin())),
-                (crate::geom::quantize(30.0 + 6.0 * t1.cos()), crate::geom::quantize(10.0 + 6.0 * t1.sin())),
+                (
+                    crate::geom::quantize(30.0 + 6.0 * t0.cos()),
+                    crate::geom::quantize(10.0 + 6.0 * t0.sin()),
+                ),
+                (
+                    crate::geom::quantize(30.0 + 6.0 * t1.cos()),
+                    crate::geom::quantize(10.0 + 6.0 * t1.sin()),
+                ),
                 v,
             ));
         }
@@ -3122,7 +3408,11 @@ mod tests {
     #[test]
     fn parse_section_spec_accepts_the_documented_forms() {
         let ok = |s: &str, axis, offset: f64| {
-            assert_eq!(parse_section_spec(s), Ok(SectionSpec { axis, offset }), "{s}");
+            assert_eq!(
+                parse_section_spec(s),
+                Ok(SectionSpec { axis, offset }),
+                "{s}"
+            );
         };
         ok("x=0", SectionAxis::X, 0.0);
         ok("y=12.5mm", SectionAxis::Y, 12.5);
@@ -3136,14 +3426,27 @@ mod tests {
         ] {
             assert!(parse_section_spec(bad).is_err(), "`{bad}` must be rejected");
         }
-        assert!(parse_section_spec("q=1").unwrap_err().contains("x=0"), "names the forms");
+        assert!(
+            parse_section_spec("q=1").unwrap_err().contains("x=0"),
+            "names the forms"
+        );
     }
 
     #[test]
     fn section_labels_and_view_conventions() {
-        let s = SectionSpec { axis: SectionAxis::Z, offset: -12.5 };
+        let s = SectionSpec {
+            axis: SectionAxis::Z,
+            offset: -12.5,
+        };
         assert_eq!(s.label(), "SECTION Z=-12.5");
-        assert_eq!(SectionSpec { axis: SectionAxis::X, offset: 40.0 }.label(), "SECTION X=40");
+        assert_eq!(
+            SectionSpec {
+                axis: SectionAxis::X,
+                offset: 40.0
+            }
+            .label(),
+            "SECTION X=40"
+        );
         // The kept half is the one AWAY from the eye (which sits at +dir).
         for axis in [SectionAxis::X, SectionAxis::Y, SectionAxis::Z] {
             let d = axis.dir();
@@ -3181,14 +3484,20 @@ mod tests {
             let (dx, dy) = (l.x2 - l.x1, l.y2 - l.y1);
             assert!((dx + dy).abs() < 1e-3, "45° line: {l:?}");
             for (x, y) in [(l.x1, l.y1), (l.x2, l.y2)] {
-                assert!((-1e-3..=20.001).contains(&x) && (-1e-3..=20.001).contains(&y), "{l:?}");
+                assert!(
+                    (-1e-3..=20.001).contains(&x) && (-1e-3..=20.001).contains(&y),
+                    "{l:?}"
+                );
             }
             assert_eq!(l.width, HATCH_WIDTH);
             covered += (dx * dx + dy * dy).sqrt();
         }
         // Total hatch length ≈ area / pitch.
         let expected = 400.0 / HATCH_PITCH_MM;
-        assert!((covered - expected).abs() < 0.1 * expected, "{covered} vs {expected}");
+        assert!(
+            (covered - expected).abs() < 0.1 * expected,
+            "{covered} vs {expected}"
+        );
         // Deterministic.
         assert_eq!(lines, hatch_face(&rect_loop(0.0, 0.0, 20.0, 20.0)));
     }
@@ -3209,7 +3518,10 @@ mod tests {
             length += ((l.x2 - l.x1).powi(2) + (l.y2 - l.y1).powi(2)).sqrt();
         }
         let expected = (900.0 - 100.0) / HATCH_PITCH_MM;
-        assert!((length - expected).abs() < 0.1 * expected, "{length} vs {expected}");
+        assert!(
+            (length - expected).abs() < 0.1 * expected,
+            "{length} vs {expected}"
+        );
         // Reversed / shuffled boundary segments hatch identically (the fill is
         // order- and orientation-free).
         let mut shuffled: Vec<_> = face.iter().rev().map(|&(a, b)| (b, a)).collect();
@@ -3231,10 +3543,26 @@ mod tests {
             spec: SectionSpec { axis, offset },
             cut_offset: offset,
             segments: vec![
-                Segment2D { a: (0.0, 0.0), b: (40.0, 0.0), kind: v },
-                Segment2D { a: (40.0, 0.0), b: (40.0, 20.0), kind: v },
-                Segment2D { a: (40.0, 20.0), b: (0.0, 20.0), kind: v },
-                Segment2D { a: (0.0, 20.0), b: (0.0, 0.0), kind: v },
+                Segment2D {
+                    a: (0.0, 0.0),
+                    b: (40.0, 0.0),
+                    kind: v,
+                },
+                Segment2D {
+                    a: (40.0, 0.0),
+                    b: (40.0, 20.0),
+                    kind: v,
+                },
+                Segment2D {
+                    a: (40.0, 20.0),
+                    b: (0.0, 20.0),
+                    kind: v,
+                },
+                Segment2D {
+                    a: (0.0, 20.0),
+                    b: (0.0, 0.0),
+                    kind: v,
+                },
             ],
             faces: vec![rect_loop(0.0, 0.0, 40.0, 20.0)],
         }
@@ -3251,7 +3579,11 @@ mod tests {
                 .collect();
             let layout = d.layout();
             let rows = n.div_ceil(SECTION_COLS);
-            assert_eq!(layout.sheet_h, SHEET_H + rows as f64 * SECTION_ROW_H, "n={n}");
+            assert_eq!(
+                layout.sheet_h,
+                SHEET_H + rows as f64 * SECTION_ROW_H,
+                "n={n}"
+            );
             // The four views are placed exactly as without sections.
             assert_eq!(&layout.sections[..4], &base_layout.sections[..4]);
             // Then the sections in request order, then the title block LAST.
@@ -3266,7 +3598,11 @@ mod tests {
             for sec in &layout.sections[4..4 + n] {
                 let (x, y, w, h) = sec.placed.expect("placed");
                 assert!(x >= MARGIN && x + w <= SHEET_W - MARGIN, "{:?}", sec.placed);
-                assert!(y >= SHEET_H - MARGIN - TITLE_H && y + h <= tb_y, "{:?}", sec.placed);
+                assert!(
+                    y >= SHEET_H - MARGIN - TITLE_H && y + h <= tb_y,
+                    "{:?}",
+                    sec.placed
+                );
                 assert!(sec.lines.iter().any(|l| l.width == HATCH_WIDTH), "hatched");
             }
         }
@@ -3285,7 +3621,11 @@ mod tests {
         d.sections = vec![big];
         let layout = d.layout();
         let sec = &layout.sections[4];
-        assert!(sec.texts[0].content.starts_with("SECTION Y=5  (scale "), "{:?}", sec.texts);
+        assert!(
+            sec.texts[0].content.starts_with("SECTION Y=5  (scale "),
+            "{:?}",
+            sec.texts
+        );
         let (_, _, _, h) = sec.placed.unwrap();
         assert!(h <= SECTION_ROW_H - GAP, "scaled to fit its row: {h}");
     }
@@ -3296,8 +3636,14 @@ mod tests {
         d.sections = vec![fixture_section(SectionAxis::Z, 7.5)];
         let svg = d.render_svg();
         assert!(svg.contains(r#"<g data-section="SECTION Z=7.5">"#), "{svg}");
-        assert!(svg.contains(r#"stroke-width="0.13""#), "hatch lines present");
-        assert!(svg.contains(&format!(r#"viewBox="0 0 297 {}""#, format_value(SHEET_H + SECTION_ROW_H))));
+        assert!(
+            svg.contains(r#"stroke-width="0.13""#),
+            "hatch lines present"
+        );
+        assert!(svg.contains(&format!(
+            r#"viewBox="0 0 297 {}""#,
+            format_value(SHEET_H + SECTION_ROW_H)
+        )));
         assert_eq!(svg, d.render_svg());
         assert_eq!(d.render_pdf(), d.render_pdf());
         let png = d.render_png();
@@ -3321,7 +3667,8 @@ mod tests {
     }
 
     fn plane_in(list: &[(usize, f64)], axis: usize, offset: f64) -> bool {
-        list.iter().any(|&(a, o)| a == axis && (o - offset).abs() < 1e-9)
+        list.iter()
+            .any(|&(a, o)| a == axis && (o - offset).abs() < 1e-9)
     }
 
     impl GeometryBackend for SectionMock {
@@ -3355,11 +3702,20 @@ mod tests {
         fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
             Ok(0.0)
         }
-        fn bounding_extent(&mut self, _h: Handle, _x: f64, _y: f64, _z: f64) -> GeometryResult<f64> {
+        fn bounding_extent(
+            &mut self,
+            _h: Handle,
+            _x: f64,
+            _y: f64,
+            _z: f64,
+        ) -> GeometryResult<f64> {
             Ok(1.0)
         }
         fn measure_bbox(&mut self, _h: Handle) -> GeometryResult<crate::geom::BBox> {
-            Ok(crate::geom::BBox { min: [0.0, 0.0, 0.0], max: [40.0, 30.0, 20.0] })
+            Ok(crate::geom::BBox {
+                min: [0.0, 0.0, 0.0],
+                max: [40.0, 30.0, 20.0],
+            })
         }
         fn section(
             &mut self,
@@ -3370,7 +3726,9 @@ mod tests {
         ) -> GeometryResult<crate::geom::SectionCut> {
             self.calls.push((axis, offset, keep_above));
             if plane_in(&self.no_material, axis, offset) {
-                return Err(GeometryError::new("the section plane cuts no material").with_code("E0484"));
+                return Err(
+                    GeometryError::new("the section plane cuts no material").with_code("E0484")
+                );
             }
             if plane_in(&self.kernel_fail, axis, offset) {
                 return Err(GeometryError::new("OCCT section: BOP failed"));
@@ -3388,9 +3746,17 @@ mod tests {
                 [p(10.0, 5.0), p(0.0, 5.0)],
                 [p(0.0, 5.0), p(0.0, 0.0)],
             ];
-            Ok(crate::geom::SectionCut { remainder: Handle(7), faces: vec![face] })
+            Ok(crate::geom::SectionCut {
+                remainder: Handle(7),
+                faces: vec![face],
+            })
         }
-        fn section_plane_on_face(&mut self, _h: Handle, axis: usize, offset: f64) -> GeometryResult<bool> {
+        fn section_plane_on_face(
+            &mut self,
+            _h: Handle,
+            axis: usize,
+            offset: f64,
+        ) -> GeometryResult<bool> {
             Ok(plane_in(&self.on_face, axis, offset))
         }
         #[allow(clippy::too_many_arguments)]
@@ -3404,16 +3770,33 @@ mod tests {
             _uy: f64,
             _uz: f64,
         ) -> GeometryResult<Vec<Segment2D>> {
-            assert_eq!(h, Handle(7), "the REMAINDER is projected, not the whole part");
+            assert_eq!(
+                h,
+                Handle(7),
+                "the REMAINDER is projected, not the whole part"
+            );
             Ok(vec![
-                Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
-                Segment2D { a: (0.0, 1.0), b: (10.0, 1.0), kind: EdgeKind::Hidden },
+                Segment2D {
+                    a: (0.0, 0.0),
+                    b: (10.0, 0.0),
+                    kind: EdgeKind::Visible,
+                },
+                Segment2D {
+                    a: (0.0, 1.0),
+                    b: (10.0, 1.0),
+                    kind: EdgeKind::Hidden,
+                },
             ])
         }
         fn write_step(&mut self, _h: Handle, _p: &std::path::Path) -> GeometryResult<()> {
             Ok(())
         }
-        fn write_stl(&mut self, _h: Handle, _p: &std::path::Path, _d: f64) -> GeometryResult<usize> {
+        fn write_stl(
+            &mut self,
+            _h: Handle,
+            _p: &std::path::Path,
+            _d: f64,
+        ) -> GeometryResult<usize> {
             Ok(0)
         }
     }
@@ -3422,21 +3805,38 @@ mod tests {
     fn project_sections_cuts_projects_and_drops_hidden_edges() {
         let mut b = SectionMock::default();
         let specs = [
-            SectionSpec { axis: SectionAxis::X, offset: 20.0 },
-            SectionSpec { axis: SectionAxis::Y, offset: 15.0 },
-            SectionSpec { axis: SectionAxis::Z, offset: 10.0 },
+            SectionSpec {
+                axis: SectionAxis::X,
+                offset: 20.0,
+            },
+            SectionSpec {
+                axis: SectionAxis::Y,
+                offset: 15.0,
+            },
+            SectionSpec {
+                axis: SectionAxis::Z,
+                offset: 10.0,
+            },
         ];
         let secs = project_sections(&mut b, Handle(0), &specs).expect("sections project");
-        assert_eq!(b.calls, vec![(0, 20.0, false), (1, 15.0, true), (2, 10.0, false)]);
+        assert_eq!(
+            b.calls,
+            vec![(0, 20.0, false), (1, 15.0, true), (2, 10.0, false)]
+        );
         assert_eq!(secs.len(), 3);
         for sec in &secs {
-            assert!(sec.segments.iter().all(|s| s.kind == EdgeKind::Visible), "hidden dropped");
+            assert!(
+                sec.segments.iter().all(|s| s.kind == EdgeKind::Visible),
+                "hidden dropped"
+            );
             assert_eq!(sec.faces.len(), 1);
             assert_eq!(sec.faces[0].len(), 4);
         }
         // Z (plan view): the face's page coords are its (x, y).
         assert_eq!(secs[2].faces[0][1], ((10.0, 0.0), (10.0, 5.0)));
-        assert!(project_sections(&mut b, Handle(0), &[]).expect("none").is_empty());
+        assert!(project_sections(&mut b, Handle(0), &[])
+            .expect("none")
+            .is_empty());
     }
 
     #[test]
@@ -3457,29 +3857,56 @@ mod tests {
         let err = project_sections(
             &mut b,
             Handle(0),
-            &[SectionSpec { axis: SectionAxis::X, offset: 120.0 }],
+            &[SectionSpec {
+                axis: SectionAxis::X,
+                offset: 120.0,
+            }],
         )
         .unwrap_err();
-        assert!(err.message.contains("X extent is 0..40 mm"), "{}", err.message);
-        let too_many = vec![SectionSpec { axis: SectionAxis::X, offset: 1.0 }; MAX_SECTIONS + 1];
+        assert!(
+            err.message.contains("X extent is 0..40 mm"),
+            "{}",
+            err.message
+        );
+        let too_many = vec![
+            SectionSpec {
+                axis: SectionAxis::X,
+                offset: 1.0
+            };
+            MAX_SECTIONS + 1
+        ];
         let err = project_sections(&mut b, Handle(0), &too_many).unwrap_err();
         assert_eq!(err.code.as_deref(), Some("E0484"));
     }
 
-    fn one_section(b: &mut SectionMock, axis: SectionAxis, offset: f64) -> GeometryResult<ProjectedSection> {
+    fn one_section(
+        b: &mut SectionMock,
+        axis: SectionAxis,
+        offset: f64,
+    ) -> GeometryResult<ProjectedSection> {
         project_sections(b, Handle(0), &[SectionSpec { axis, offset }]).map(|mut v| v.remove(0))
     }
 
     #[test]
     fn a_plane_on_a_face_is_nudged_plus_first_and_labelled() {
         // z = 10 lies on a pocket floor: cut just above it instead, and SAY so.
-        let mut b = SectionMock { on_face: vec![(2, 10.0)], ..Default::default() };
+        let mut b = SectionMock {
+            on_face: vec![(2, 10.0)],
+            ..Default::default()
+        };
         let sec = one_section(&mut b, SectionAxis::Z, 10.0).expect("an on-face plane is nudged");
         assert_eq!(b.calls.len(), 1, "{:?}", b.calls);
-        assert!((b.calls[0].1 - 10.01).abs() < 1e-12, "cut at +0.01: {:?}", b.calls);
+        assert!(
+            (b.calls[0].1 - 10.01).abs() < 1e-12,
+            "cut at +0.01: {:?}",
+            b.calls
+        );
         assert!(sec.nudged());
         assert_eq!(sec.spec.offset, 10.0, "the REQUESTED plane is kept");
-        assert_eq!(sec.label(), "SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)");
+        assert_eq!(
+            sec.label(),
+            "SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)"
+        );
         // Off a face: cut exactly as asked, plain label.
         let mut b = SectionMock::default();
         let sec = one_section(&mut b, SectionAxis::Z, 10.0).expect("plain cut");
@@ -3499,7 +3926,10 @@ mod tests {
         let sec = one_section(&mut b, SectionAxis::X, 20.0).expect("the minus nudge sections it");
         assert_eq!(b.calls.len(), 2, "{:?}", b.calls);
         assert!((sec.cut_offset - 19.99).abs() < 1e-12, "{}", sec.cut_offset);
-        assert_eq!(sec.label(), "SECTION X=20 (CUT AT X=19.99: PLANE ON A FACE)");
+        assert_eq!(
+            sec.label(),
+            "SECTION X=20 (CUT AT X=19.99: PLANE ON A FACE)"
+        );
     }
 
     #[test]
@@ -3513,13 +3943,28 @@ mod tests {
         assert_eq!(err.code.as_deref(), Some("E0484"), "{err:?}");
         let m = &err.message;
         assert!(m.contains("lies on a planar face"), "{m}");
-        assert!(m.contains("X=20.01 (could not cut the part: the section plane cuts no material)"), "{m}");
+        assert!(
+            m.contains("X=20.01 (could not cut the part: the section plane cuts no material)"),
+            "{m}"
+        );
         assert!(m.contains("X=19.99 (also on a face)"), "{m}");
         // A nudge past the extent is skipped, never cut (x extent 0..40).
-        let mut b = SectionMock { on_face: vec![(0, 39.995)], ..Default::default() };
+        let mut b = SectionMock {
+            on_face: vec![(0, 39.995)],
+            ..Default::default()
+        };
         let sec = one_section(&mut b, SectionAxis::X, 39.995).expect("the inward nudge");
-        assert_eq!(b.calls.len(), 1, "the outward candidate is never cut: {:?}", b.calls);
-        assert!((sec.cut_offset - 39.985).abs() < 1e-12, "{}", sec.cut_offset);
+        assert_eq!(
+            b.calls.len(),
+            1,
+            "the outward candidate is never cut: {:?}",
+            b.calls
+        );
+        assert!(
+            (sec.cut_offset - 39.985).abs() < 1e-12,
+            "{}",
+            sec.cut_offset
+        );
     }
 
     #[test]
@@ -3531,7 +3976,12 @@ mod tests {
         };
         let err = one_section(&mut b, SectionAxis::X, 20.0).expect_err("a kernel failure surfaces");
         assert!(err.message.contains("BOP failed"), "{}", err.message);
-        assert_eq!(b.calls.len(), 1, "the other side is NOT tried: {:?}", b.calls);
+        assert_eq!(
+            b.calls.len(),
+            1,
+            "the other side is NOT tried: {:?}",
+            b.calls
+        );
     }
 
     #[test]
@@ -3542,6 +3992,9 @@ mod tests {
         d.sections.push(sec);
         let svg = d.render_svg();
         assert!(svg.contains(r#"<g data-section="SECTION Z=10">"#), "{svg}");
-        assert!(svg.contains("SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)"), "{svg}");
+        assert!(
+            svg.contains("SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)"),
+            "{svg}"
+        );
     }
 }

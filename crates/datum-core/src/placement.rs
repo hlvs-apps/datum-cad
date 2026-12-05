@@ -33,11 +33,7 @@ impl Xform {
     /// The identity transform: `r` = the identity matrix, `t` = the origin.
     pub fn identity() -> Self {
         Xform {
-            r: [
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ],
+            r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             t: [0.0, 0.0, 0.0],
         }
     }
@@ -65,11 +61,17 @@ impl Xform {
         }
         // t = R_self * t_inner + t_self.
         let t = [
-            self.r[0][0] * inner.t[0] + self.r[0][1] * inner.t[1] + self.r[0][2] * inner.t[2]
+            self.r[0][0] * inner.t[0]
+                + self.r[0][1] * inner.t[1]
+                + self.r[0][2] * inner.t[2]
                 + self.t[0],
-            self.r[1][0] * inner.t[0] + self.r[1][1] * inner.t[1] + self.r[1][2] * inner.t[2]
+            self.r[1][0] * inner.t[0]
+                + self.r[1][1] * inner.t[1]
+                + self.r[1][2] * inner.t[2]
                 + self.t[1],
-            self.r[2][0] * inner.t[0] + self.r[2][1] * inner.t[1] + self.r[2][2] * inner.t[2]
+            self.r[2][0] * inner.t[0]
+                + self.r[2][1] * inner.t[1]
+                + self.r[2][2] * inner.t[2]
                 + self.t[2],
         ];
         Xform { r, t }
@@ -81,11 +83,7 @@ impl Xform {
     /// (`frame ∘ T`), which is what a dimension anchor must follow.
     pub fn translation(dx: f64, dy: f64, dz: f64) -> Self {
         Xform {
-            r: [
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ],
+            r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             t: [dx, dy, dz],
         }
     }
@@ -123,7 +121,10 @@ impl Xform {
                 *cell = if i == j { 1.0 } else { 0.0 } - 2.0 * n[i] * n[j];
             }
         }
-        Xform { r, t: [0.0, 0.0, 0.0] }
+        Xform {
+            r,
+            t: [0.0, 0.0, 0.0],
+        }
     }
 }
 
@@ -144,7 +145,10 @@ fn rotation_matrix(ax: f64, ay: f64, az: f64, angle: f64) -> Xform {
         [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
         [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
     ];
-    Xform { r, t: [0.0, 0.0, 0.0] }
+    Xform {
+        r,
+        t: [0.0, 0.0, 0.0],
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +207,10 @@ mod tests {
         let twice = d.compose(&d);
         assert!(close(twice.apply([1.5, -2.5, 3.5]), [1.5, -2.5, 3.5]));
         // A zero normal degrades to the identity (never NaN).
-        assert!(close(Xform::mirror(0.0, 0.0, 0.0).apply([1.0, 2.0, 3.0]), [1.0, 2.0, 3.0]));
+        assert!(close(
+            Xform::mirror(0.0, 0.0, 0.0).apply([1.0, 2.0, 3.0]),
+            [1.0, 2.0, 3.0]
+        ));
     }
 
     #[test]
@@ -230,8 +237,12 @@ mod tests {
         // Rotate +90° about +Z, THEN translate +X by 5 (translate applied in WORLD,
         // i.e. AFTER the rotation): T ∘ R. A point at +X (1,0,0) rotates to (0,1,0),
         // then translates to (5,1,0).
-        let x = Xform::translation(5.0, 0.0, 0.0)
-            .compose(&Xform::rotation(0.0, 0.0, 1.0, std::f64::consts::FRAC_PI_2));
+        let x = Xform::translation(5.0, 0.0, 0.0).compose(&Xform::rotation(
+            0.0,
+            0.0,
+            1.0,
+            std::f64::consts::FRAC_PI_2,
+        ));
         assert!(close(x.apply([1.0, 0.0, 0.0]), [5.0, 1.0, 0.0]));
     }
 

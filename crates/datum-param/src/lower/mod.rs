@@ -12,9 +12,9 @@
 //! - [`part`]: one part's shape tree as a component's bodies and features
 //!   ([`part::lower_part`]), in the part's own modeling frame.
 
+pub mod anchor;
 pub mod assembly;
 pub mod cx;
-pub mod anchor;
 pub mod joints;
 pub mod part;
 

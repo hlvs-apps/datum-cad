@@ -651,7 +651,8 @@ fn fusion_script(params: &str, body: &str) -> String {
         report: true,
         parameters: None,
     };
-    let files = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false).expect("emitted");
+    let files = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false)
+        .expect("emitted");
     files.into_iter().map(|f| f.contents).collect()
 }
 
@@ -702,10 +703,16 @@ fn a_moved_constant_pocket_is_another_structure_and_a_parameter_value_is_not() {
     let ((a, sa), (_, sb)) = (pocket("5mm"), pocket("15mm"));
     assert_ne!(sa, sb, "the pocket moved 5 mm → 15 mm: a rebuild");
     let main = a.last().expect("main script");
-    assert!(main.contains("prismAt("), "the pocket is placed at its pose: {main}");
+    assert!(
+        main.contains("prismAt("),
+        "the pocket is placed at its pose: {main}"
+    );
     // The scripts parse: datum's helpers are no structure, the build is.
     let text = crate::targets::fusion::sync::structure_text(main);
-    assert!(!text.contains("function prismAt(") && text.contains("prismAt("), "{text}");
+    assert!(
+        !text.contains("function prismAt(") && text.contains("prismAt("),
+        "{text}"
+    );
     // Only a parameter's value: the same structure (an update).
     let plate = |w: &str| {
         documents_part(
@@ -824,7 +831,10 @@ fn a_cut_by_a_pattern_of_copies_takes_every_copy() {
     assert!(pat.contains("), 'cylinder"), "{pat}");
     let mv = at_line(&s, "= translate(root, b0_1, '5 mm', '5 mm', '5 mm');");
     let cut = at_line(&s, "b0_0 = named(combine(root, b0_0, b0_1, 2, false)");
-    assert!(at_line(&s, "b0_1 = named(uniqueBodies(") < mv && mv < cut, "{s}");
+    assert!(
+        at_line(&s, "b0_1 = named(uniqueBodies(") < mv && mv < cut,
+        "{s}"
+    );
 }
 
 #[test]
@@ -832,7 +842,13 @@ fn a_group_that_crosses_a_stage_boundary_is_taken_back_whole() {
     // Forty cutters fused into one group (bodies that do not touch: several in Fusion),
     // then cut: too large for one call, so the group crosses into a later stage.
     let cutters: Vec<String> = (0..40)
-        .map(|k| format!("move(cylinder(2mm, 10mm, z), {}mm, {}mm, -1mm)", 5 + (k % 8) * 10, 5 + (k / 8) * 10))
+        .map(|k| {
+            format!(
+                "move(cylinder(2mm, 10mm, z), {}mm, {}mm, -1mm)",
+                5 + (k % 8) * 10,
+                5 + (k / 8) * 10
+            )
+        })
         .collect();
     let (m, _) = part(
         "",
@@ -847,10 +863,12 @@ fn a_group_that_crosses_a_stage_boundary_is_taken_back_whole() {
         report: true,
         parameters: None,
     };
-    let one = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false).expect("one")[0]
+    let one = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false)
+        .expect("one")[0]
         .contents
         .len();
-    let files = crate::targets::fusion::emit_calls_with(&m, &opts, one / 2, None, false).expect("staged");
+    let files =
+        crate::targets::fusion::emit_calls_with(&m, &opts, one / 2, None, false).expect("staged");
     assert!(files.len() >= 2, "{}", files.len());
     let last = &files.last().expect("main").contents;
     // The stage that cuts takes the fused group back by its name — EVERY body of it: the
@@ -861,7 +879,10 @@ fn a_group_that_crosses_a_stage_boundary_is_taken_back_whole() {
         .iter()
         .find(|s| s.contains(&format!("let b0_1: BRepBody[] = BN(root, '{group}');")))
         .unwrap_or_else(|| panic!("no stage takes `{group}` back: {staged:#?}"));
-    assert!(taker.contains("return r.concat(m.map((x) => x[1]));"), "{taker}");
+    assert!(
+        taker.contains("return r.concat(m.map((x) => x[1]));"),
+        "{taker}"
+    );
     assert!(taker.contains("b0_0 = named(combine(root, b0_0, b0_1, 2, false)"));
     assert!(last.contains("report({") && staged.iter().any(|s| s.contains("upright(root);")));
 }

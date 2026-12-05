@@ -611,7 +611,10 @@ pub enum ShapeKind {
     /// (E0422) positivity guard.
     Sweep { profile: ProfileId, path: PathId },
     /// A guided sweep with profiles at each authored point or at equally spaced angles.
-    SweepSections { profiles: Vec<ProfileId>, path: PathId },
+    SweepSections {
+        profiles: Vec<ProfileId>,
+        path: PathId,
+    },
     /// `loft(profiles, height, axis)` — blend between 2+ 2D [`Profile`] sections
     /// (by `profiles`, indices into [`Design::profiles`]) placed evenly along the
     /// `axis` (`inputs[0]`, the `+Z` datum) over `height`, producing a smoothly
@@ -1115,7 +1118,10 @@ impl MountingInterface {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Envelope {
     /// A right circular cylinder (`diameter` × `height`).
-    Cylinder { diameter: Quantity, height: Quantity },
+    Cylinder {
+        diameter: Quantity,
+        height: Quantity,
+    },
     /// A stack of coaxial cylinders along `+Z`, in order from the base up. Each
     /// `(diameter, height)` is one segment; the segments are fused into one
     /// stepped solid. A cap screw is `[(shank_d, length), (head_d, head_h)]`.
@@ -1479,6 +1485,8 @@ pub enum ConnectorKind {
         /// Index into [`Design::screws`].
         screw: usize,
     },
+    /// Integral printed web with one bounded angular coordinate.
+    Flexure { joint: usize },
     /// A HUB TURNING ON A PIN (`pivot(axle, hub [, lo, hi [, at]])`): the hub's part
     /// turns about the axle frame's `+Z`; everything else is held. The turn is a JOINT
     /// COORDINATE (index into [`Design::mech_joints`]).
@@ -1544,6 +1552,7 @@ impl ConnectorKind {
             ConnectorKind::Ride { .. } => "ride",
             ConnectorKind::Screw { .. } => "printed screw",
             ConnectorKind::Pivot { .. } => "pivot",
+            ConnectorKind::Flexure { .. } => "flexure_joint",
             ConnectorKind::Slide { .. } => "slide",
             ConnectorKind::Rail { .. } => "rail",
             ConnectorKind::Rest { .. } => "rest",
@@ -1557,6 +1566,7 @@ impl ConnectorKind {
     pub fn mech_joint(self) -> Option<usize> {
         match self {
             ConnectorKind::Pivot { joint }
+            | ConnectorKind::Flexure { joint }
             | ConnectorKind::Slide { joint }
             | ConnectorKind::Rail { joint }
             | ConnectorKind::Rest { joint } => Some(joint),
@@ -1623,11 +1633,11 @@ impl ConnectorKind {
     /// | dovetail  | Tx Ty Rx Ry Rz          | Tz OUT along the slide — another connector must hold it |
     pub fn removed_dof(self) -> DofSet {
         match self {
-            ConnectorKind::Coaxial => {
-                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
-            }
+            ConnectorKind::Coaxial => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
             ConnectorKind::FaceMate => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
-            ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } | ConnectorKind::GearMesh => {
+            ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
+            | ConnectorKind::GearMesh => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
             }
             // A bayonet seats like a bolt (Tx Ty Tz Rx Ry) AND its twist LOCKS the
@@ -1662,11 +1672,13 @@ impl ConnectorKind {
             ConnectorKind::Screw { .. } | ConnectorKind::Attach => DofSet::ALL,
             // A pivot holds the hub on its axis (the axial hold is a retention claim the
             // geometry must prove, `crate::retention`); the turn about +Z is free.
-            ConnectorKind::Pivot { .. } => {
+            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
             }
             // A round slide holds the carriage on the axis; travel and spin stay free.
-            ConnectorKind::Slide { .. } => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
+            ConnectorKind::Slide { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
+            }
             // A keyed rail also holds the spin.
             ConnectorKind::Rail { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
@@ -1760,7 +1772,9 @@ impl Connector {
             // A mechanism joint's coordinates are its purpose: the pivot's turn, the
             // travel of a slide / rail (NOT a round slide's spin), a rest's in-plane
             // freedom (set down — reported as such, not loose).
-            ConnectorKind::Pivot { .. } => DofSet::from_slice(&[Dof::Rz]),
+            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
+                DofSet::from_slice(&[Dof::Rz])
+            }
             ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => {
                 DofSet::from_slice(&[Dof::Tz])
             }
@@ -1769,7 +1783,8 @@ impl Connector {
             // like every non-gear kind, it declares nothing intentionally free.
             ConnectorKind::Coaxial
             | ConnectorKind::FaceMate
-            | ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. }
+            | ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
             | ConnectorKind::Bayonet { .. }
             | ConnectorKind::Glued
             | ConnectorKind::Nested
@@ -1864,7 +1879,8 @@ impl Connector {
     /// [`ConnectorKind::Bolted`]; `None` otherwise.
     pub fn fastener(&self) -> Option<usize> {
         match self.kind {
-            ConnectorKind::Bolted { fastener } | ConnectorKind::BoltedWithWasher { fastener, .. } => Some(fastener),
+            ConnectorKind::Bolted { fastener }
+            | ConnectorKind::BoltedWithWasher { fastener, .. } => Some(fastener),
             _ => None,
         }
     }
@@ -1953,16 +1969,22 @@ impl ScrewSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MechKind {
     Pivot,
+    Flexure { site: crate::spring::SpringSiteId },
     Slide,
     Rail,
     Rest,
 }
 
 impl MechKind {
+    pub fn is_angular(self) -> bool {
+        matches!(self, Self::Pivot | Self::Flexure { .. })
+    }
+
     /// The source form (`pivot`, `slide`, …).
     pub fn form(self) -> &'static str {
         match self {
             MechKind::Pivot => "pivot",
+            MechKind::Flexure { .. } => "flexure_joint",
             MechKind::Slide => "slide",
             MechKind::Rail => "rail",
             MechKind::Rest => "rest",
@@ -2220,6 +2242,17 @@ pub enum Metric {
     /// `weight(part)` (B14) — the mass times standard gravity
     /// ([`crate::units::STANDARD_GRAVITY`]), in N. Single-part, like [`Metric::Volume`].
     Weight,
+    /// `spring_force(site)` — axial load magnitude at each applicable emitted pose.
+    /// The predicate's `a` and `b` identify the seats' provided shapes.
+    SpringForce(crate::spring::SpringSiteId),
+    /// Measured magnitude of a torsional element’s elastic moment.
+    SpringTorque(crate::spring::SpringSiteId),
+    /// Compressive normal reaction of an emitted stop.
+    StopReaction(crate::spring_statics::StopSiteId),
+    /// Signed force holding an axial driver, identified by its two interface IDs.
+    DriveForce(usize, usize),
+    /// Signed torque holding a pivot driver, identified by its two interface IDs.
+    DriveTorque(usize, usize),
 }
 
 impl Metric {
@@ -2234,6 +2267,11 @@ impl Metric {
             Metric::Volume => "volume",
             Metric::Mass => "mass",
             Metric::Weight => "weight",
+            Metric::SpringForce(_) => "spring force",
+            Metric::SpringTorque(_) => "spring torque",
+            Metric::StopReaction(_) => "stop reaction",
+            Metric::DriveForce(..) => "drive force",
+            Metric::DriveTorque(..) => "drive torque",
         }
     }
 
@@ -2251,7 +2289,11 @@ impl Metric {
             Metric::Interference | Metric::InterferenceWithin | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
             Metric::Mass => "t",
-            Metric::Weight => "N",
+            Metric::Weight
+            | Metric::SpringForce(_)
+            | Metric::StopReaction(_)
+            | Metric::DriveForce(..) => "N",
+            Metric::DriveTorque(..) | Metric::SpringTorque(_) => "N·mm",
         }
     }
 
@@ -2266,7 +2308,12 @@ impl Metric {
             | Metric::InterferenceWithin
             | Metric::Volume
             | Metric::Mass
-            | Metric::Weight => None,
+            | Metric::Weight
+            | Metric::SpringForce(_)
+            | Metric::SpringTorque(_)
+            | Metric::StopReaction(_)
+            | Metric::DriveForce(..)
+            | Metric::DriveTorque(..) => None,
         }
     }
 }
@@ -2614,6 +2661,19 @@ pub struct Design {
     /// RIDES (W6b): every `ride(...)`, in evaluation order. A
     /// [`ConnectorKind::Ride`] connector indexes into it. See [`crate::ride`].
     pub rides: Vec<RideSpec>,
+    /// Relaxed spring specifications, indexed by [`crate::spring::SpringId`].
+    pub springs: Vec<crate::spring::SpringSpec>,
+    /// Physical force elements, indexed by [`crate::spring::SpringSiteId`].
+    /// The indices remain stable in a [`Design::scoped_to`] copy.
+    pub spring_sites: Vec<crate::spring::SpringSite>,
+    /// Relaxed leaf builders, keyed by their feature shape before placement.
+    pub printed_leaves: BTreeMap<ShapeId, crate::spring::printed::Leaf>,
+    /// Printed spring applications explicitly requesting a linear FEM check.
+    pub fem_springs: Vec<crate::spring::SpringSiteId>,
+    /// Unilateral contacts with stable site IDs across scoped copies.
+    pub spring_stops: Vec<crate::spring_statics::SpringStop>,
+    /// Dead wrenches in each applicable deliverable's ground axes.
+    pub applied_loads: Vec<crate::spring_statics::AppliedLoad>,
     /// The deliverable this design's single-root analyses are SCOPED to
     /// ([`Design::scoped_to`]): the root [`crate::assembly::build_graph`], the inferred
     /// lowering ([`crate::geom::lower_with_placements`]) and the insertion order read.
@@ -2751,7 +2811,9 @@ impl Design {
             }
             let s = self.shapes.get(cur.0)?;
             match &s.kind {
-                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => cur = *s.inputs.first()?,
+                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => {
+                    cur = *s.inputs.first()?
+                }
                 _ => return None,
             }
         }
@@ -2809,6 +2871,12 @@ impl std::fmt::Debug for Design {
             joints,
             fem_cases,
             rides,
+            springs,
+            spring_sites,
+            printed_leaves,
+            fem_springs,
+            spring_stops,
+            applied_loads,
             scope_root,
             // Presentation metadata (STEP product names), never read by the lowering:
             // not rendered, so the golden IR dumps stay byte-identical.
@@ -2866,6 +2934,24 @@ impl std::fmt::Debug for Design {
         // Omitted while empty (W6b): every ride-free design's IR dump is unchanged.
         if !rides.is_empty() {
             d.field("rides", rides);
+        }
+        if !springs.is_empty() {
+            d.field("springs", springs);
+        }
+        if !spring_sites.is_empty() {
+            d.field("spring_sites", spring_sites);
+        }
+        if !printed_leaves.is_empty() {
+            d.field("printed_leaves", printed_leaves);
+        }
+        if !fem_springs.is_empty() {
+            d.field("fem_springs", fem_springs);
+        }
+        if !spring_stops.is_empty() {
+            d.field("spring_stops", spring_stops);
+        }
+        if !applied_loads.is_empty() {
+            d.field("applied_loads", applied_loads);
         }
         // Omitted while empty: only a design with printed threads / mechanism
         // connectors renders them, so every other IR dump is unchanged (D9).
@@ -2948,9 +3034,10 @@ impl Manufacturing {
     /// `Debug` to render this record.
     pub fn uses_settings_or_materials(&self) -> bool {
         !self.default_settings.is_empty()
-            || self.parts.values().any(|p| {
-                !p.settings.is_empty() || p.material.is_some() || p.print_up.is_some()
-            })
+            || self
+                .parts
+                .values()
+                .any(|p| !p.settings.is_empty() || p.material.is_some() || p.print_up.is_some())
     }
 }
 
@@ -3684,7 +3771,11 @@ mod tests {
         // a clearance hole at the nominal diameter.
         let screw = m8x20_cap_screw();
         let reqs: Vec<&MountingInterface> = screw.requirements().collect();
-        assert_eq!(reqs.len(), 1, "a cap screw requires exactly the clearance hole");
+        assert_eq!(
+            reqs.len(),
+            1,
+            "a cap screw requires exactly the clearance hole"
+        );
         let hole = reqs[0];
         assert_eq!(hole.role, MountingRole::Requires);
         assert_eq!(hole.label, "clearance_hole");
@@ -3703,7 +3794,10 @@ mod tests {
         // The envelope is a coarse shank+head stack — explicitly NOT a thread.
         let screw = m8x20_cap_screw();
         let Envelope::StackedCylinders { segments } = &screw.envelope else {
-            panic!("cap screw envelope should be stacked cylinders, got {:?}", screw.envelope);
+            panic!(
+                "cap screw envelope should be stacked cylinders, got {:?}",
+                screw.envelope
+            );
         };
         assert_eq!(segments.len(), 2, "shank + head");
         // Shank: nominal diameter 8mm, length 20mm.
@@ -3723,12 +3817,18 @@ mod tests {
         let reqs: Vec<&MountingInterface> = bearing.requirements().collect();
         assert_eq!(reqs.len(), 2, "shaft seat + housing bore");
 
-        let seat = reqs.iter().find(|m| m.label == "shaft_seat").expect("a shaft seat");
+        let seat = reqs
+            .iter()
+            .find(|m| m.label == "shaft_seat")
+            .expect("a shaft seat");
         match &seat.signature {
             Signature::Shaft { d, .. } => assert_eq!(d.value, 8.0, "608 bore = 8mm shaft seat"),
             other => panic!("shaft seat should be a Shaft, got {:?}", other),
         }
-        let housing = reqs.iter().find(|m| m.label == "housing_bore").expect("a housing bore");
+        let housing = reqs
+            .iter()
+            .find(|m| m.label == "housing_bore")
+            .expect("a housing bore");
         match &housing.signature {
             Signature::Bore { d, .. } => assert_eq!(d.value, 22.0, "608 OD = 22mm housing bore"),
             other => panic!("housing bore should be a Bore, got {:?}", other),
@@ -3745,7 +3845,10 @@ mod tests {
             width,
         } = &bearing.envelope
         else {
-            panic!("bearing envelope should be an annular ring, got {:?}", bearing.envelope);
+            panic!(
+                "bearing envelope should be an annular ring, got {:?}",
+                bearing.envelope
+            );
         };
         assert_eq!(outer_diameter.value, 22.0);
         assert_eq!(bore.value, 8.0);

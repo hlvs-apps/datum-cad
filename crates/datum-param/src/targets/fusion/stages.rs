@@ -29,7 +29,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-
 /// The identifiers of `text` outside string literals and comments.
 fn identifiers(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
@@ -82,7 +81,14 @@ fn declared(line: &str, indent: usize) -> Vec<String> {
     if line[..indent].bytes().any(|c| c != b' ') || rest.starts_with(' ') {
         return Vec::new();
     }
-    for kw in ["function ", "const ", "type ", "interface ", "class ", "var "] {
+    for kw in [
+        "function ",
+        "const ",
+        "type ",
+        "interface ",
+        "class ",
+        "var ",
+    ] {
         if let Some(r) = rest.strip_prefix(kw) {
             let w = word(r);
             return if w.is_empty() { Vec::new() } else { vec![w] };
@@ -257,7 +263,11 @@ pub fn with_marks(main: &str) -> String {
     let lines: Vec<&str> = main.lines().collect();
     let setup: String = setup
         .lines()
-        .filter(|l| !l.contains("'datum', 'export'") && !l.contains("deriveParams(") && !l.contains("checkData("))
+        .filter(|l| {
+            !l.contains("'datum', 'export'")
+                && !l.contains("deriveParams(")
+                && !l.contains("checkData(")
+        })
         .map(|l| format!("{l}\n"))
         .collect();
     let mut h = super::sync::chain(0, &super::sync::mask_declared(&setup));
@@ -399,10 +409,7 @@ fn analyze(
         .filter(|l| !l.trim_start().starts_with("//"))
         .map(|l| format!("{l}\n"))
         .collect();
-    let setup_names: BTreeSet<String> = body[..first]
-        .iter()
-        .flat_map(|l| declared(l, 2))
-        .collect();
+    let setup_names: BTreeSet<String> = body[..first].iter().flat_map(|l| declared(l, 2)).collect();
     // The export identity the setup stores, checked by every later stage.
     let identity = body[..first].iter().find_map(|l| {
         l.trim()
@@ -553,7 +560,11 @@ fn analyze(
             return None;
         }
         let c = format!("c{k}");
-        Some(if def_unit.contains_key(&c) { c } else { "root".to_string() })
+        Some(if def_unit.contains_key(&c) {
+            c
+        } else {
+            "root".to_string()
+        })
     };
     let mut owners: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for (slot, states) in &slot_states {
@@ -813,7 +824,8 @@ mod tests {
     const MARK: &str = "//@order@\n";
 
     fn script() -> String {
-        let mut s = String::from("// datum header\n// more\n// Model: m\n//   [0] bolted a <-> b\n");
+        let mut s =
+            String::from("// datum header\n// more\n// Model: m\n//   [0] bolted a <-> b\n");
         s.push_str("type Design = import('@adsk/fusion').adsk.fusion.Design;\n");
         s.push_str("type Component = import('@adsk/fusion').adsk.fusion.Component;\n");
         s.push_str("type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;\n");
@@ -835,7 +847,9 @@ mod tests {
         s.push_str("  b0_1 = [datumFrozen_fuse_7(c0)];\n");
         for k in 0..200 {
             // A sketch frame and its use stay together; the body slot crosses stages.
-            s.push_str(&format!("  // f{k}: extrude\n  const s0_{k} = frame(c0);\n"));
+            s.push_str(&format!(
+                "  // f{k}: extrude\n  const s0_{k} = frame(c0);\n"
+            ));
             s.push_str(&format!(
                 "  b0_0 = named([s0_{k}, b0_1, 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'], 'plate');\n"
             ));
@@ -852,7 +866,10 @@ mod tests {
         let out = split_stages(&s, 1 << 20, MARK).expect("split");
         assert_eq!(out.len(), 1);
         assert!(out[0].contains(MARK));
-        assert!(!out[0].contains("function unused"), "an unused helper is dropped");
+        assert!(
+            !out[0].contains("function unused"),
+            "an unused helper is dropped"
+        );
     }
 
     #[test]
@@ -866,7 +883,10 @@ mod tests {
             assert!(st.len() <= limit);
             assert!(st.contains("function run() {") && st.ends_with("run();\n"));
             if k > 0 {
-                assert!(st.contains(&format!("a.value !== '{k}'")), "stage order check");
+                assert!(
+                    st.contains(&format!("a.value !== '{k}'")),
+                    "stage order check"
+                );
                 assert!(st.contains("a.value !== 'm (assembly) 1234'"));
             }
             // Every sketch frame is used in the stage that makes it.
@@ -881,17 +901,26 @@ mod tests {
         let last = out.last().unwrap();
         assert!(last.contains(MARK) && last.contains("report({ model: 'm'"));
         // The header's account of the model stays at the top of the main script only.
-        assert!(last.contains("// Model: m\n//   [0] bolted a <-> b\n"), "{last}");
-        assert!(out[..out.len() - 1].iter().all(|s| !s.contains("// Model: m")));
+        assert!(
+            last.contains("// Model: m\n//   [0] bolted a <-> b\n"),
+            "{last}"
+        );
+        assert!(out[..out.len() - 1]
+            .iter()
+            .all(|s| !s.contains("// Model: m")));
         // Later stages find the occurrence, its component and the body slots again.
         let later = &out[1..];
-        assert!(later.iter().any(|s| s.contains("const c0 = OCC(0).component;")));
         assert!(later
             .iter()
-            .any(|s| s.contains(&format!("let b0_1: BRepBody[] = BN(c0, {});", super::super::writer::js("fuse_7")))));
-        assert!(later
-            .iter()
-            .any(|s| s.contains(&format!("let b0_0: BRepBody[] = BN(c0, {});", super::super::writer::js("plate")))));
+            .any(|s| s.contains("const c0 = OCC(0).component;")));
+        assert!(later.iter().any(|s| s.contains(&format!(
+            "let b0_1: BRepBody[] = BN(c0, {});",
+            super::super::writer::js("fuse_7")
+        ))));
+        assert!(later.iter().any(|s| s.contains(&format!(
+            "let b0_0: BRepBody[] = BN(c0, {});",
+            super::super::writer::js("plate")
+        ))));
         // The joint helper is repeated where it is used.
         assert!(last.contains("function JO(c: Component)"));
         assert!(last.contains("const o0 = OCC(0);"));
@@ -907,7 +936,10 @@ mod tests {
     #[test]
     fn declarations_name_every_declarator() {
         assert_eq!(
-            declared("  let b0_0: BRepBody[] = [], b0_1: BRepBody[] = [f(a, b)];", 2),
+            declared(
+                "  let b0_0: BRepBody[] = [], b0_1: BRepBody[] = [f(a, b)];",
+                2
+            ),
             ["b0_0", "b0_1"]
         );
         assert_eq!(declared("  const o1 = x(1, 2);", 2), ["o1"]);

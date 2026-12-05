@@ -1565,7 +1565,13 @@ fn parse_ascii_stl(bytes: &[u8]) -> Result<Vec<MeshTriangle>, String> {
 /// A corner as an exact key: its coordinates' bits, `-0.0` read as `0.0` (equal corners
 /// are one vertex, as the kernel merges them).
 fn corner_key(p: [f64; 3]) -> [u64; 3] {
-    p.map(|x| if x == 0.0 { 0.0f64.to_bits() } else { x.to_bits() })
+    p.map(|x| {
+        if x == 0.0 {
+            0.0f64.to_bits()
+        } else {
+            x.to_bits()
+        }
+    })
 }
 
 /// The kernel's sewing tolerance when it reads an STL (mm): OCCT's `StlAPI_Reader` sews the
@@ -1843,8 +1849,8 @@ pub fn mesh_bodies(tris: &[MeshTriangle]) -> Result<Vec<Vec<usize>>, String> {
             .iter()
             .copied()
             .max_by_key(|&a| (depth[a], std::cmp::Reverse(a)));
-        host[c] = innermost
-            .filter(|&p| host[p].is_none() && comps[c].volume * comps[p].volume < 0.0);
+        host[c] =
+            innermost.filter(|&p| host[p].is_none() && comps[c].volume * comps[p].volume < 0.0);
     }
     let mut bodies: Vec<Vec<usize>> = Vec::new();
     let mut body_of: Vec<usize> = vec![0; comps.len()];
@@ -2430,7 +2436,10 @@ mod tests {
                         lo = lo.max(a.min(b));
                         hi = hi.min(a.max(b));
                     }
-                    [lo, hi].into_iter().filter(|t| *t >= 0.0 && lo <= hi).collect()
+                    [lo, hi]
+                        .into_iter()
+                        .filter(|t| *t >= 0.0 && lo <= hi)
+                        .collect()
                 })
                 .collect())
         };
@@ -2449,7 +2458,10 @@ mod tests {
         assert_eq!(unit_dir([1e200, 0.0, 0.0]), Some([1.0, 0.0, 0.0]));
         assert_eq!(unit_dir([0.0, -1e-200, 0.0]), Some([0.0, -1.0, 0.0]));
         let d = unit_dir([3e300, 4e300, 0.0]).expect("a direction");
-        assert!((d[0] - 0.6).abs() < 1e-15 && (d[1] - 0.8).abs() < 1e-15, "{d:?}");
+        assert!(
+            (d[0] - 0.6).abs() < 1e-15 && (d[1] - 0.8).abs() < 1e-15,
+            "{d:?}"
+        );
         assert_eq!(unit_dir([0.0, 0.0, 0.0]), None);
         assert_eq!(unit_dir([f64::INFINITY, 0.0, 0.0]), None);
         assert_eq!(unit_dir([f64::NAN, 1.0, 0.0]), None);
@@ -2458,7 +2470,10 @@ mod tests {
             seen.extend_from_slice(r);
             Ok(vec![vec![2.0], vec![]])
         };
-        assert_eq!(ray_report(&mut cast, [0.0; 3], [1e200, 0.0, 0.0]), Ok(vec![2.0]));
+        assert_eq!(
+            ray_report(&mut cast, [0.0; 3], [1e200, 0.0, 0.0]),
+            Ok(vec![2.0])
+        );
         assert_eq!(seen[0], [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
     }
 
@@ -2509,7 +2524,10 @@ mod tests {
         ];
         assert_eq!(mesh_bodies(&fan), Ok(vec![vec![0, 1]]));
         // One connected mesh is one body.
-        assert_eq!(mesh_bodies(&tetra([0.0, 0.0, 0.0])), Ok(vec![vec![0, 1, 2, 3]]));
+        assert_eq!(
+            mesh_bodies(&tetra([0.0, 0.0, 0.0])),
+            Ok(vec![vec![0, 1, 2, 3]])
+        );
         assert_eq!(mesh_bodies(&[]), Ok(Vec::new()));
     }
 
@@ -2545,7 +2563,10 @@ mod tests {
         let mut hollow = void.clone();
         hollow.extend(cube.iter().copied());
         // The cavity first in the file: still one body, its triangles in file order.
-        assert_eq!(mesh_bodies(&hollow), Ok(vec![(0..24).collect::<Vec<usize>>()]));
+        assert_eq!(
+            mesh_bodies(&hollow),
+            Ok(vec![(0..24).collect::<Vec<usize>>()])
+        );
         // A loose ball (a box wound outward) inside the cavity is a body of its own.
         let mut rattle = hollow.clone();
         rattle.extend(box_tris([4.0; 3], [1.0; 3], true));
@@ -2563,15 +2584,27 @@ mod tests {
         // A facet whose three distinct corners lie on one line, far off: no body.
         let mut flat = cube.clone();
         flat.push([[50.0, 0.0, 0.0], [51.0, 1.0, 1.0], [53.0, 3.0, 3.0]]);
-        assert_eq!(mesh_bodies(&flat), Ok(vec![(0..12).collect::<Vec<usize>>()]));
+        assert_eq!(
+            mesh_bodies(&flat),
+            Ok(vec![(0..12).collect::<Vec<usize>>()])
+        );
         // The top side's corners written 1e-7 higher (its two triangles share no exact corner
         // with the rest): the same vertices, one body.
         let cracked: Vec<MeshTriangle> = cube
             .iter()
             .enumerate()
-            .map(|(i, t)| if i >= 10 { t.map(|p| [p[0], p[1], p[2] + 1e-7]) } else { *t })
+            .map(|(i, t)| {
+                if i >= 10 {
+                    t.map(|p| [p[0], p[1], p[2] + 1e-7])
+                } else {
+                    *t
+                }
+            })
             .collect();
-        assert_eq!(mesh_bodies(&cracked), Ok(vec![(0..12).collect::<Vec<usize>>()]));
+        assert_eq!(
+            mesh_bodies(&cracked),
+            Ok(vec![(0..12).collect::<Vec<usize>>()])
+        );
     }
 
     // Value: protects=an STL body written back by `ascii_stl` reads as the very same corners
@@ -2581,8 +2614,16 @@ mod tests {
     #[test]
     fn an_stl_body_round_trips_exactly_and_both_formats_parse() {
         let tris: Vec<MeshTriangle> = vec![
-            [[0.1, -2.5e-7, 1.0 / 3.0], [123456.789, 0.0, -0.0], [1e-300, 7.0, 2.0]],
-            [[0.1, -2.5e-7, 1.0 / 3.0], [5.0, 6.0, 7.0], [1e-300, 7.0, 2.0]],
+            [
+                [0.1, -2.5e-7, 1.0 / 3.0],
+                [123456.789, 0.0, -0.0],
+                [1e-300, 7.0, 2.0],
+            ],
+            [
+                [0.1, -2.5e-7, 1.0 / 3.0],
+                [5.0, 6.0, 7.0],
+                [1e-300, 7.0, 2.0],
+            ],
         ];
         let text = ascii_stl(&tris, &[0, 1]);
         let back = parse_stl(text.as_bytes()).expect("parse");

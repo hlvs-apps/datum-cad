@@ -58,7 +58,10 @@ fn a_post_beside_a_swept_track_overlaps_only_by_its_pegs() {
     // The common is the pegs' overlap only — in both operand orders.
     for (x, y) in [(post, track), (track, post)] {
         let v = b.common_volume(x, y).expect("a consistent common");
-        assert!(v > 160.0 && v < 170.0, "common {v} (the whole post is 102223)");
+        assert!(
+            v > 160.0 && v < 170.0,
+            "common {v} (the whole post is 102223)"
+        );
     }
 }
 

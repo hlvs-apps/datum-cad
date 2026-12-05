@@ -239,7 +239,9 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                     decl.group.as_deref(),
                     decl.declared_at,
                 )
-                .map_err(|e| internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0)))?;
+                .map_err(|e| {
+                    internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0))
+                })?;
             // A value `fn main` computed for the emitted call: the model holds the value,
             // not the formula — said in the parameter's comment.
             if let ParamOrigin::Emitted {
@@ -498,6 +500,34 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         self.subtrees_params(&[root])
     }
 
+    /// There is no analytic binding for the coil and both solved seats yet.
+    /// Keep every free parameter at its export value, including any upstream
+    /// driver of a derived parameter.
+    pub(crate) fn guard_spring_parameters(
+        &mut self,
+        span: Span,
+    ) -> Result<Vec<String>, Vec<Diagnostic>> {
+        let mut depends_on = Vec::new();
+        let params = self.builder.model().params.clone();
+        for p in params {
+            let ParamRole::Free { leaf } = p.role else {
+                continue;
+            };
+            if !p.structural {
+                let fixed = self.constant(p.default).map_err(|d| vec![d])?;
+                self.builder.push_guard(ModelGuard {
+                    cond: crate::model::Cond { op: crate::model::CmpOp::Exact, lhs: leaf, rhs: fixed },
+                    outcome: true,
+                    structural: false,
+                    note: format!("frozen spring pose requires `{}` at its export value; re-export to change it", p.name),
+                    span: Some(span),
+                });
+            }
+            depends_on.push(p.name);
+        }
+        Ok(depends_on)
+    }
+
     /// [`LowerCx::subtree_params`] of several subtrees together (each free parameter once,
     /// in declaration order).
     pub fn subtrees_params(&self, roots: &[ShapeId]) -> Vec<String> {
@@ -580,7 +610,11 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     }
 
     /// The kernel's exact default boundary geometry, shared by fixed bodies and sheets.
-    pub fn describe_shape(&mut self, root: ShapeId, span: Span) -> Result<Box<BrepDesc>, Vec<Diagnostic>> {
+    pub fn describe_shape(
+        &mut self,
+        root: ShapeId,
+        span: Span,
+    ) -> Result<Box<BrepDesc>, Vec<Diagnostic>> {
         let design = self.design;
         Ok(match self.described.get(&root) {
             Some(d) => d.clone(),
@@ -601,7 +635,8 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     /// datum's own build of shape `root` measured as a [`PartExpect`] (`None`: the backend
     /// cannot build or measure it — the stub backend).
     pub fn measure_shape(&mut self, root: ShapeId) -> Option<PartExpect> {
-        let (h, _) = datum_core::geom::lower_shape_to(self.design, &mut *self.backend, root).ok()?;
+        let (h, _) =
+            datum_core::geom::lower_shape_to(self.design, &mut *self.backend, root).ok()?;
         self.measure_handle(h)
     }
 
@@ -612,7 +647,11 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         let area = b.surface_area(h).ok()?;
         let bbox = b.measure_bbox_tight(h).ok()?;
         let solids = b.solids_of(h).ok()?.len();
-        let finite = bbox.min.iter().chain(bbox.max.iter()).all(|v| v.is_finite());
+        let finite = bbox
+            .min
+            .iter()
+            .chain(bbox.max.iter())
+            .all(|v| v.is_finite());
         // The surface's turning (the area bound of the check, `PartExpect::tolerances`),
         // on a mesh fine enough for a thread's flanks.
         let turning = b
@@ -654,7 +693,14 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             )]);
         }
         let desc = self.describe_shape(root, shape.span)?;
-        let ignores = self.subtree_params(root);
+        // A flattened spring assembly also freezes connector-driven member poses.
+        // Shape slots alone cannot account for changes to those poses.
+        let ignores = if datum_core::assembly_export::spring_assembly_graph(design, root).is_some()
+        {
+            self.guard_spring_parameters(shape.span)?
+        } else {
+            self.subtree_params(root)
+        };
         let what = shape_kind_name(&shape.kind);
         if !ignores.is_empty() {
             let names: Vec<String> = ignores.iter().map(|n| format!("`{n}`")).collect();
@@ -675,6 +721,26 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 .with_code("W0910"),
             );
         }
+        Ok(self.add_frozen_body(
+            component,
+            name,
+            FrozenRef {
+                id: format!("{what} #{}", root.0),
+                brep: Some(desc),
+            },
+            ignores,
+            why.unwrap_or(""),
+        ))
+    }
+
+    pub(crate) fn add_frozen_body(
+        &mut self,
+        component: ComponentId,
+        name: &str,
+        geometry: FrozenRef,
+        ignores: Vec<String>,
+        reason: &str,
+    ) -> BodyId {
         let body_name = self.unique_name(component, name, false);
         let body = self.builder.body(component, &body_name);
         let feature_name = self.unique_name(component, &format!("frozen_{body_name}"), true);
@@ -683,15 +749,12 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             &feature_name,
             FeatureKind::Frozen(Frozen {
                 body,
-                geometry: FrozenRef {
-                    id: format!("{what} #{}", root.0),
-                    brep: Some(desc),
-                },
+                geometry,
                 ignores,
-                reason: why.unwrap_or("").to_string(),
+                reason: reason.to_string(),
             }),
         );
-        Ok(body)
+        body
     }
 
     /// Derive the ranges, validate and return the model with every diagnostic raised.

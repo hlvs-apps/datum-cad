@@ -925,7 +925,12 @@ pub fn compile_parametric_only(
                 format!(
                     "`{name}` is not a parameter of `{}` (its parameters: {})",
                     model.fn_name,
-                    model.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")
+                    model
+                        .rows
+                        .iter()
+                        .map(|r| r.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             );
         }

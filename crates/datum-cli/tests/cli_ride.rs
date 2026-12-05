@@ -800,7 +800,9 @@ fn per_part_export_of_a_ride_builds_each_part_alone_in_print_orientation() {
     let (code, stdout, stderr) = run(&["export", &path, "-o", out.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     assert!(!stderr.contains("E0751"), "{stderr}");
-    for part in ["track", "post", "a0", "b1", "a2", "b3", "a4", "b5", "a6", "b7"] {
+    for part in [
+        "track", "post", "a0", "b1", "a2", "b3", "a4", "b5", "a6", "b7",
+    ] {
         assert!(out.join(format!("{part}.stl")).exists(), "{part}: {stdout}");
         assert!(out.join(format!("{part}.step")).exists(), "{part}");
     }
@@ -809,7 +811,10 @@ fn per_part_export_of_a_ride_builds_each_part_alone_in_print_orientation() {
         .lines()
         .find(|l| l.starts_with("part `b1`"))
         .expect("the b1 line");
-    assert!(b1.contains("STL in print orientation, part (0, 0, -1) up"), "{b1}");
+    assert!(
+        b1.contains("STL in print orientation, part (0, 0, -1) up"),
+        "{b1}"
+    );
 }
 
 /// The stand-in chain with its ball links' two lightening holes cut by ONE `union` tool (a
@@ -825,7 +830,10 @@ fn union_link_stand_in() -> String {
     body.print_up = (0, 0, -1);
     return (body, rear, front);",
     );
-    assert!(src.contains("let holes = union("), "the stand-in's ball link changed");
+    assert!(
+        src.contains("let holes = union("),
+        "the stand-in's ball link changed"
+    );
     src
 }
 
@@ -852,7 +860,10 @@ fn a_load_case_on_a_ride_link_builds_the_link_alone() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-    assert!(!stdout.contains("W0804") && !stderr.contains("W0804"), "{stdout}\n{stderr}");
+    assert!(
+        !stdout.contains("W0804") && !stderr.contains("W0804"),
+        "{stdout}\n{stderr}"
+    );
     assert!(!stdout.contains("could not be built"), "{stdout}");
     // The link was built, meshed and solved: a measured verdict (this bare stand-in link
     // has a sharp ball-to-bar corner, so its stress may not converge — W0802 names the
@@ -865,6 +876,8 @@ fn a_load_case_on_a_ride_link_builds_the_link_alone() {
         line.starts_with("PASS") || line.contains("NOT CONVERGED"),
         "Gmsh is required (D10: FEM tests fail, never skip)\n{line}\n{stderr}"
     );
-    assert!(line.contains(" at h = ") || line.starts_with("PASS"), "{line}");
+    assert!(
+        line.contains(" at h = ") || line.starts_with("PASS"),
+        "{line}"
+    );
 }
-

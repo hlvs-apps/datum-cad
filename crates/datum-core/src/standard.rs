@@ -283,10 +283,7 @@ pub fn ball_bearing(designation: &str, span: Span) -> Result<StandardPart, Build
 
     let mut dimensions = BTreeMap::new();
     dimensions.insert("bore".to_string(), Quantity::mm(b.bore));
-    dimensions.insert(
-        "outer_diameter".to_string(),
-        Quantity::mm(b.outer_diameter),
-    );
+    dimensions.insert("outer_diameter".to_string(), Quantity::mm(b.outer_diameter));
     dimensions.insert("width".to_string(), Quantity::mm(b.width));
 
     // A bearing PROVIDES rotation and REQUIRES a shaft seat (d) + a housing bore
@@ -412,7 +409,10 @@ mod tests {
     fn cap_screw_envelope_is_a_two_segment_stack_not_a_thread() {
         let screw = cap_screw("M8x20", span()).expect("M8x20 builds");
         let Envelope::StackedCylinders { segments } = &screw.envelope else {
-            panic!("cap screw envelope should be stacked cylinders, got {:?}", screw.envelope);
+            panic!(
+                "cap screw envelope should be stacked cylinders, got {:?}",
+                screw.envelope
+            );
         };
         assert_eq!(segments.len(), 2, "shank + head");
         assert_eq!(segments[0].0.value, 8.0); // shank diameter
@@ -472,7 +472,10 @@ mod tests {
         // the across-flats 13mm) — a conservative bound on the hex prism.
         let nut = hex_nut("M8", span()).expect("M8 nut builds");
         let Envelope::Cylinder { diameter, height } = &nut.envelope else {
-            panic!("hex nut envelope should be a cylinder, got {:?}", nut.envelope);
+            panic!(
+                "hex nut envelope should be a cylinder, got {:?}",
+                nut.envelope
+            );
         };
         assert!(diameter.value > 13.0, "across-corners exceeds across-flats");
         assert!((diameter.value - 13.0 * norms::ACROSS_CORNERS_FACTOR).abs() < 1e-9);
@@ -562,7 +565,10 @@ mod tests {
             width,
         } = &b.envelope
         else {
-            panic!("bearing envelope should be an annular ring, got {:?}", b.envelope);
+            panic!(
+                "bearing envelope should be an annular ring, got {:?}",
+                b.envelope
+            );
         };
         assert_eq!(outer_diameter.value, 22.0);
         assert_eq!(bore.value, 8.0);

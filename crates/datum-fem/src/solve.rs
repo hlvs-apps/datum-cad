@@ -343,6 +343,79 @@ pub struct Field {
     pub excluded: Vec<bool>,
 }
 
+impl Field {
+    /// Evaluate CalculiX's quadratic displacement field at an interior point
+    /// in a straight-sided Tet10. A curved element needs an isoparametric
+    /// inverse map, so it supplies no evidence here.
+    pub fn displacement_in_straight_tet(&self, point: Vec3) -> Option<Vec3> {
+        use crate::geom::{cross, dot, norm, sub};
+
+        const EDGES: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)];
+        for ids in &self.mesh.elements {
+            let [Some(a), Some(b), Some(c), Some(d)] =
+                [0, 1, 2, 3].map(|i| self.mesh.nodes.get(ids[i] as usize).copied())
+            else {
+                return None;
+            };
+            let corners = [a, b, c, d];
+            if point.into_iter().enumerate().any(|(axis, v)| {
+                let (lo, hi) = corners
+                    .iter()
+                    .map(|p| p[axis])
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                        (lo.min(x), hi.max(x))
+                    });
+                v < lo - 1e-9 || v > hi + 1e-9
+            }) {
+                continue;
+            }
+            let [u, v, w, r] = [b, c, d, point].map(|p| sub(p, a));
+            let det = dot(u, cross(v, w));
+            if !det.is_finite() || det <= 0.0 {
+                continue;
+            }
+            let [l1, l2, l3] = [
+                dot(r, cross(v, w)),
+                dot(u, cross(r, w)),
+                dot(u, cross(v, r)),
+            ]
+            .map(|x| x / det);
+            let l = [1.0 - l1 - l2 - l3, l1, l2, l3];
+            if !l.iter().all(|v| (-1e-8..=1.0 + 1e-8).contains(v)) {
+                continue;
+            }
+            if !EDGES.into_iter().zip(&ids[4..]).all(|((i, j), &id)| {
+                let midpoint = std::array::from_fn(|k| (corners[i][k] + corners[j][k]) / 2.0);
+                let length = norm(sub(corners[i], corners[j]));
+                self.mesh
+                    .nodes
+                    .get(id as usize)
+                    .is_some_and(|&p| norm(sub(p, midpoint)) <= 1e-6 * length)
+            }) {
+                continue;
+            }
+            let weights = l
+                .map(|v| v * (2.0 * v - 1.0))
+                .into_iter()
+                .chain(EDGES.into_iter().map(|(i, j)| 4.0 * l[i] * l[j]));
+            let mut displacement = [0.0; 3];
+            for (&id, weight) in ids.iter().zip(weights) {
+                for (u, x) in displacement
+                    .iter_mut()
+                    .zip(self.displacement.get(id as usize)?)
+                {
+                    *u += weight * x;
+                }
+            }
+            return displacement
+                .into_iter()
+                .all(f64::is_finite)
+                .then_some(displacement);
+        }
+        None
+    }
+}
+
 /// Everything measured by one solve at one mesh size.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Solution {

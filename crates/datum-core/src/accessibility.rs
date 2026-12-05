@@ -91,7 +91,9 @@
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{box_separation, member_box, PairFilter, PRESS_FIT_ALLOWANCE};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle, Placements};
+use crate::geom::{
+    lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle, Placements,
+};
 use crate::ir::{Design, ShapeId, StandardPart};
 
 /// The fixed tool STICK-OUT (mm) added beyond the screw length when sweeping the
@@ -316,7 +318,10 @@ pub fn check_accessibility_with(
             .collect();
         if let Some(note) = crate::mechanism::untraced_note(&untraced, &scanned) {
             f.status = Status::Indeterminate;
-            f.detail = format!("{}; but {note}: not proven clear at every angle, left indeterminate", f.detail);
+            f.detail = format!(
+                "{}; but {note}: not proven clear at every angle, left indeterminate",
+                f.detail
+            );
         }
     }
     AccessibilityReport { fasteners: out }
@@ -454,11 +459,11 @@ fn check_one_fastener(
     let washer_height = design.connectors[f.connector].washer_thickness(design);
     if let Some((origin, axis)) = located_axis {
         let tool_length = tool_length + washer_height;
-        let tool = match build_located_tool_volume(backend, tool_diameter, tool_length, origin, axis)
-        {
-            Ok(h) => h,
-            Err(detail) => return indeterminate_fastener(f, joined, &detail),
-        };
+        let tool =
+            match build_located_tool_volume(backend, tool_diameter, tool_length, origin, axis) {
+                Ok(h) => h,
+                Err(detail) => return indeterminate_fastener(f, joined, &detail),
+            };
         return scan_tool_volume(graph, placements, boxes, f, joined, part, tool, backend);
     }
 
@@ -658,7 +663,12 @@ fn tool_clearance_dims(part: &StandardPart) -> Option<(f64, f64)> {
     // Length: the screw length (so the tool clears the head's own stack height and
     // the room above) plus the fixed stick-out. Fall back to just the stick-out if
     // no length is recorded (still a positive, conservative working length).
-    let length = part.dimensions.get("length").map(|q| q.value).unwrap_or(0.0) + TOOL_STICKOUT_MM;
+    let length = part
+        .dimensions
+        .get("length")
+        .map(|q| q.value)
+        .unwrap_or(0.0)
+        + TOOL_STICKOUT_MM;
     if !(diameter.is_finite() && diameter > 0.0 && length.is_finite() && length > 0.0) {
         return None;
     }
@@ -725,9 +735,12 @@ fn build_tool_volume(
     if base_z == 0.0 {
         return Ok(cyl);
     }
-    backend
-        .translate(cyl, 0.0, 0.0, base_z)
-        .map_err(|e| format!("could not position the tool-clearance cylinder: {}", e.message))
+    backend.translate(cyl, 0.0, 0.0, base_z).map_err(|e| {
+        format!(
+            "could not position the tool-clearance cylinder: {}",
+            e.message
+        )
+    })
 }
 
 /// The tool-clearance cylinder for a LOCATED bolt: `diameter × length`, its base on
@@ -749,15 +762,23 @@ fn build_located_tool_volume(
         .map_err(|e| format!("could not build the tool-clearance cylinder: {}", e.message))?;
     let (ax, ay, az, angle) = crate::insertion::align_z_to(axis);
     let turned = if angle.abs() > 1e-12 {
-        backend
-            .rotate(cyl, ax, ay, az, angle)
-            .map_err(|e| format!("could not orient the tool-clearance cylinder: {}", e.message))?
+        backend.rotate(cyl, ax, ay, az, angle).map_err(|e| {
+            format!(
+                "could not orient the tool-clearance cylinder: {}",
+                e.message
+            )
+        })?
     } else {
         cyl
     };
     backend
         .translate(turned, origin[0], origin[1], origin[2])
-        .map_err(|e| format!("could not position the tool-clearance cylinder: {}", e.message))
+        .map_err(|e| {
+            format!(
+                "could not position the tool-clearance cylinder: {}",
+                e.message
+            )
+        })
 }
 
 /// The placed handle of a member's geometry, by the [`ShapeId`] it was built from.
@@ -1099,7 +1120,10 @@ mod tests {
                 fastener.detail
             );
         }
-        assert!(!report.has_obstruction(), "indeterminate is a soft, not hard, fail");
+        assert!(
+            !report.has_obstruction(),
+            "indeterminate is a soft, not hard, fail"
+        );
         assert_eq!(report.indeterminate(), 2);
     }
 
@@ -1133,7 +1157,12 @@ mod tests {
         let report = access(BOLTED_3, &mut b);
         assert!(!report.fasteners.is_empty());
         for fastener in &report.fasteners {
-            assert_eq!(fastener.status, Status::Indeterminate, "{}", fastener.detail);
+            assert_eq!(
+                fastener.status,
+                Status::Indeterminate,
+                "{}",
+                fastener.detail
+            );
         }
     }
 
