@@ -437,7 +437,9 @@ fn reverse_reseats(
     if std::env::var("DATUM_INFER_DEBUG").is_ok() {
         eprintln!(
             "[reseat] theta={:.1}deg common/vol={:.4} (need >= {}) -> {}",
-            theta.to_degrees(), common / vol, REVERSE_RESEAT_FRACTION,
+            theta.to_degrees(),
+            common / vol,
+            REVERSE_RESEAT_FRACTION,
             common >= REVERSE_RESEAT_FRACTION * vol
         );
     }
@@ -555,7 +557,11 @@ pub fn twist_to_unlock(
         let nclear = extract_clear.iter().filter(|&&c| c).count();
         eprintln!(
             "[twist] samples={} extract_clear={} windows={} angle_step={:.2}deg saw_indet={}",
-            n, nclear, windows.len(), angle_step.to_degrees(), saw_indeterminate
+            n,
+            nclear,
+            windows.len(),
+            angle_step.to_degrees(),
+            saw_indeterminate
         );
     }
     if windows.is_empty() {
@@ -728,7 +734,11 @@ fn volume_centroid(backend: &mut impl GeometryBackend, h: Handle) -> Option<[f64
 /// corners — the conservative bound the M3 angular step needs (an over-estimate is SAFE: it
 /// only makes the angular step finer). `None` if the box is unmeasurable. Correct for a `+Z`
 /// axis (the tests' case) and conservative for any tilted axis.
-fn moving_radius_from_axis(backend: &mut impl GeometryBackend, h: Handle, axis: MatingAxis) -> Option<f64> {
+fn moving_radius_from_axis(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    axis: MatingAxis,
+) -> Option<f64> {
     let bb = backend.measure_bbox(h).ok()?;
     let dir = normalized(axis.dir)?;
     let mut r: f64 = 0.0;
@@ -823,18 +833,34 @@ pub fn infer_pair_motion(
         }
     };
     let Some(static_c) = volume_centroid(backend, static_h) else {
-        return indet("could not measure the static part's volumetric centroid (no kernel / backend error)".into());
+        return indet(
+            "could not measure the static part's volumetric centroid (no kernel / backend error)"
+                .into(),
+        );
     };
     let Some(moving_c) = volume_centroid(backend, moving_h) else {
-        return indet("could not measure the moving part's volumetric centroid (no kernel / backend error)".into());
+        return indet(
+            "could not measure the moving part's volumetric centroid (no kernel / backend error)"
+                .into(),
+        );
     };
     let distance = match backend.distance(static_h, moving_h) {
         Ok(d) => d,
-        Err(e) => return indet(format!("could not measure the pair's surface gap: {}", e.message)),
+        Err(e) => {
+            return indet(format!(
+                "could not measure the pair's surface gap: {}",
+                e.message
+            ))
+        }
     };
     let common_volume = match backend.common_volume(static_h, moving_h) {
         Ok(v) => v,
-        Err(e) => return indet(format!("could not measure the pair's interference: {}", e.message)),
+        Err(e) => {
+            return indet(format!(
+                "could not measure the pair's interference: {}",
+                e.message
+            ))
+        }
     };
 
     let axis = match infer_mating_axis(
@@ -1160,14 +1186,17 @@ mod tests {
     fn sign_points_static_to_moving_regardless_of_raw_kernel_orientation() {
         let static_c = [0.0, 0.0, 5.0];
         let moving_c = [0.0, 0.0, 15.0]; // moving is ABOVE the static one along +Z
-        // Kernel hands +Z: already static→moving, kept.
+                                         // Kernel hands +Z: already static→moving, kept.
         let up = canonicalize_axis_sign([0.0, 0.0, 1.0], static_c, moving_c, 1e-3).unwrap();
         assert!((up[2] - 1.0).abs() < 1e-12, "kept +Z: {up:?}");
         // Kernel hands −Z (the SAME physical axis, opposite convention): FLIPPED to +Z, so
         // the result is a fact of the geometry, not the kernel's arbitrary sign.
         let dn = canonicalize_axis_sign([0.0, 0.0, -1.0], static_c, moving_c, 1e-3).unwrap();
         assert!((dn[2] - 1.0).abs() < 1e-12, "flipped −Z to +Z: {dn:?}");
-        assert_eq!(up, dn, "both kernel conventions canonicalize to the same axis");
+        assert_eq!(
+            up, dn,
+            "both kernel conventions canonicalize to the same axis"
+        );
     }
 
     #[test]
@@ -1239,7 +1268,7 @@ mod tests {
     #[test]
     fn coaxial_respects_the_angle_and_colinear_tolerances() {
         let tol = MateTol::default(); // 1°, 0.2 mm
-        // 0.5° tilt is within the 1° band and on-line ⇒ coaxial.
+                                      // 0.5° tilt is within the 1° band and on-line ⇒ coaxial.
         let a = 0.5_f64.to_radians();
         assert!(axes_coaxial(
             [a.sin(), 0.0, a.cos()],
@@ -1267,7 +1296,10 @@ mod tests {
         assert_eq!(classify_contact(0.0, 0.0, &tol), ContactClass::Contact);
         assert_eq!(classify_contact(0.1, 0.0, &tol), ContactClass::Contact);
         assert_eq!(classify_contact(2.0, 0.0, &tol), ContactClass::Separated);
-        assert_eq!(classify_contact(0.0, 50.0, &tol), ContactClass::Interpenetrating);
+        assert_eq!(
+            classify_contact(0.0, 50.0, &tol),
+            ContactClass::Interpenetrating
+        );
         // A non-finite common volume is the UNSAFE case, never a silent Contact/pass.
         assert_eq!(
             classify_contact(0.0, f64::NAN, &tol),
@@ -1293,7 +1325,11 @@ mod tests {
         match out {
             MateInference::Mated { axis, contact } => {
                 assert_eq!(contact, ContactClass::Contact);
-                assert!((axis.dir[2] - 1.0).abs() < 1e-12, "axis is +Z: {:?}", axis.dir);
+                assert!(
+                    (axis.dir[2] - 1.0).abs() < 1e-12,
+                    "axis is +Z: {:?}",
+                    axis.dir
+                );
             }
             other => panic!("expected Mated, got {other:?}"),
         }
@@ -1383,7 +1419,10 @@ mod tests {
         // A small feature (1 mm depth) yields a step FINER than the flat 2 mm ceiling —
         // depth / SAFE_STEP_SUBDIVISIONS = 1/4 = 0.25.
         let step = safe_sample_step(&[10.0, 1.0, 4.0]).expect("a positive feature is usable");
-        assert!((step - 0.25).abs() < 1e-12, "step is depth/4 of the smallest, got {step}");
+        assert!(
+            (step - 0.25).abs() < 1e-12,
+            "step is depth/4 of the smallest, got {step}"
+        );
         // A large feature is capped at the flat ceiling (never coarser than the base sweep).
         let big = safe_sample_step(&[100.0]).expect("usable");
         assert!(
@@ -1412,7 +1451,10 @@ mod tests {
     }
     impl FixedBackend {
         fn new(common_volume: f64) -> Self {
-            FixedBackend { inner: StubBackend::new(), common_volume }
+            FixedBackend {
+                inner: StubBackend::new(),
+                common_volume,
+            }
         }
     }
     impl GeometryBackend for FixedBackend {
@@ -1468,7 +1510,10 @@ mod tests {
     }
 
     fn axis_z() -> MatingAxis {
-        MatingAxis { dir: [0.0, 0.0, 1.0], loc: [0.0, 0.0, 0.0] }
+        MatingAxis {
+            dir: [0.0, 0.0, 1.0],
+            loc: [0.0, 0.0, 0.0],
+        }
     }
 
     #[test]
@@ -1480,9 +1525,15 @@ mod tests {
         let stat = b.cylinder(20.0, 6.0).expect("cylinder");
         let out = straight_separation(&mut b, moving, &[stat], axis_z(), 30.0, 0.5);
         match out {
-            SeparationOutcome::Slip { axis, insert_distance_mm } => {
+            SeparationOutcome::Slip {
+                axis,
+                insert_distance_mm,
+            } => {
                 assert!((axis.dir[2] - 1.0).abs() < 1e-12, "extraction axis is +Z");
-                assert!((insert_distance_mm - 30.0).abs() < 1e-9, "insert covers the travel");
+                assert!(
+                    (insert_distance_mm - 30.0).abs() < 1e-9,
+                    "insert covers the travel"
+                );
             }
             other => panic!("a clear straight pull is a Slip, got {other:?}"),
         }
@@ -1537,16 +1588,28 @@ mod tests {
         let n = 72;
         let first = candidate_twist(0, n);
         let last = candidate_twist(n - 1, n);
-        assert!(first > 0.0, "the first candidate is strictly positive: {first}");
-        assert!((first - TWO_PI / n as f64).abs() < 1e-12, "first is one step in");
-        assert!((last - TWO_PI).abs() < 1e-12, "the last candidate is a full turn (2π)");
+        assert!(
+            first > 0.0,
+            "the first candidate is strictly positive: {first}"
+        );
+        assert!(
+            (first - TWO_PI / n as f64).abs() < 1e-12,
+            "first is one step in"
+        );
+        assert!(
+            (last - TWO_PI).abs() < 1e-12,
+            "the last candidate is a full turn (2π)"
+        );
     }
 
     #[test]
     fn conservative_angle_step_bounds_the_arc_by_the_measured_safe_step() {
         // arc-length at radius R ≤ safe_step ⇒ angle_step = safe_step / R.
         let s = conservative_angle_step(1.25, 20.0).expect("a real radius + step is usable");
-        assert!((s - 1.25 / 20.0).abs() < 1e-12, "angle step is safe_step/R, got {s}");
+        assert!(
+            (s - 1.25 / 20.0).abs() < 1e-12,
+            "angle step is safe_step/R, got {s}"
+        );
         // Any unusable input ⇒ None (routed to Indeterminate, never a fabricated step).
         assert_eq!(conservative_angle_step(f64::NAN, 20.0), None);
         assert_eq!(conservative_angle_step(1.25, 0.0), None);
@@ -1563,7 +1626,10 @@ mod tests {
         assert_eq!(runs, vec![(2, 3)], "one contiguous window");
         // Its canonical twist is the MIDPOINT sample (index 3), not the first-clear (index 2).
         let theta = window_canonical_twist(2, 3, n);
-        assert!((theta - candidate_twist(3, n)).abs() < 1e-12, "midpoint index 3");
+        assert!(
+            (theta - candidate_twist(3, n)).abs() < 1e-12,
+            "midpoint index 3"
+        );
     }
 
     #[test]
@@ -1572,7 +1638,11 @@ mod tests {
         // single unlock window would be misread as an ambiguity.
         let clear = [true, true, false, false, false, false, false, true];
         let runs = clear_runs(&clear);
-        assert_eq!(runs.len(), 1, "a wrapped window is a single run, got {runs:?}");
+        assert_eq!(
+            runs.len(),
+            1,
+            "a wrapped window is a single run, got {runs:?}"
+        );
         let (start, len) = runs[0];
         assert_eq!(len, 3, "the wrapped window has length 3");
         assert_eq!(start, 7, "the wrapped run starts at index 7 (…,7,0,1)");
@@ -1580,15 +1650,25 @@ mod tests {
 
     #[test]
     fn clear_runs_handles_the_all_and_none_boundaries() {
-        assert!(clear_runs(&[false, false, false]).is_empty(), "none clear ⇒ no windows");
-        assert_eq!(clear_runs(&[true, true, true]), vec![(0, 3)], "all clear ⇒ one whole run");
+        assert!(
+            clear_runs(&[false, false, false]).is_empty(),
+            "none clear ⇒ no windows"
+        );
+        assert_eq!(
+            clear_runs(&[true, true, true]),
+            vec![(0, 3)],
+            "all clear ⇒ one whole run"
+        );
     }
 
     // ---- M3 twist_to_unlock (Indeterminate / guard paths; the geometry-driven success,
     //      ambiguity, and mid-twist-jam paths are OCCT integration tests) -----------------
 
     fn axis_z_at_origin() -> MatingAxis {
-        MatingAxis { dir: [0.0, 0.0, 1.0], loc: [0.0, 0.0, 0.0] }
+        MatingAxis {
+            dir: [0.0, 0.0, 1.0],
+            loc: [0.0, 0.0, 0.0],
+        }
     }
 
     #[test]
@@ -1623,7 +1703,15 @@ mod tests {
         let mut b = FixedBackend::new(0.0);
         let moving = b.cylinder(8.0, 12.0).expect("cylinder");
         let stat = b.cylinder(20.0, 6.0).expect("cylinder");
-        let out = twist_to_unlock(&mut b, moving, &[stat], axis_z_at_origin(), 30.0, 1.0, f64::NAN);
+        let out = twist_to_unlock(
+            &mut b,
+            moving,
+            &[stat],
+            axis_z_at_origin(),
+            30.0,
+            1.0,
+            f64::NAN,
+        );
         assert!(
             matches!(out, TwistUnlock::Indeterminate { code, .. } if code == E_TWIST_SEARCH_UNDECIDABLE),
             "an unmeasurable radius ⇒ Indeterminate(E0606), got {out:?}"
@@ -1711,7 +1799,10 @@ mod tests {
         // reduction is well-defined.
         let (ax, ay, az, angle) = reduce_axis_to_z([0.0, 0.0, -3.0]).expect("−Z reduces");
         let mapped = rotate_vec([0.0, 0.0, 1.0], ax, ay, az, angle);
-        assert!(mapped[2] < -1.0 + 1e-9, "the reduction carries +Z onto −Z, got {mapped:?}");
+        assert!(
+            mapped[2] < -1.0 + 1e-9,
+            "the reduction carries +Z onto −Z, got {mapped:?}"
+        );
         // A norm-too-small (degenerate) axis has NO direction ⇒ None (the guard this wrapper adds
         // over the raw `align_z_to`), never a fabricated frame.
         assert!(reduce_axis_to_z([0.0, 0.0, 0.0]).is_none());
@@ -1748,7 +1839,10 @@ mod tests {
     }
     impl AsymCentroidBackend {
         fn new() -> Self {
-            AsymCentroidBackend { inner: StubBackend::new(), parts: Vec::new() }
+            AsymCentroidBackend {
+                inner: StubBackend::new(),
+                parts: Vec::new(),
+            }
         }
         /// Register a part with a scripted true centroid and a (deliberately different) AABB
         /// midpoint, returning its handle.
@@ -1758,7 +1852,10 @@ mod tests {
             h
         }
         fn scripted_centroid(&self, h: Handle) -> Option<[f64; 3]> {
-            self.parts.iter().find(|(ph, _, _)| *ph == h).map(|(_, c, _)| *c)
+            self.parts
+                .iter()
+                .find(|(ph, _, _)| *ph == h)
+                .map(|(_, c, _)| *c)
         }
     }
     impl GeometryBackend for AsymCentroidBackend {
@@ -1780,7 +1877,14 @@ mod tests {
         fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.translate(h, dx, dy, dz)
         }
-        fn rotate(&mut self, h: Handle, ax: f64, ay: f64, az: f64, angle: f64) -> GeometryResult<Handle> {
+        fn rotate(
+            &mut self,
+            h: Handle,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> GeometryResult<Handle> {
             self.inner.rotate(h, ax, ay, az, angle)
         }
         fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -1812,7 +1916,13 @@ mod tests {
             self.inner.volume(h)
         }
         /// A finite positive axial extent so the full-clear retraction is measurable.
-        fn bounding_extent(&mut self, _h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
+        fn bounding_extent(
+            &mut self,
+            _h: Handle,
+            _dx: f64,
+            _dy: f64,
+            _dz: f64,
+        ) -> GeometryResult<f64> {
             Ok(20.0)
         }
         fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
@@ -1837,11 +1947,19 @@ mod tests {
 
         // The two centroid sources genuinely DISAGREE on the sign (the bug the fix closes).
         let by_centroid =
-            canonicalize_axis_sign([0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 6.0], 1e-3).unwrap();
+            canonicalize_axis_sign([0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 6.0], 1e-3)
+                .unwrap();
         let by_bbox =
-            canonicalize_axis_sign([0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, -8.0], 1e-3).unwrap();
-        assert!(by_centroid[2] > 0.0, "the true centroid puts the moving part ABOVE (+Z)");
-        assert!(by_bbox[2] < 0.0, "the AABB midpoint would (wrongly) flip the sign to −Z");
+            canonicalize_axis_sign([0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, -8.0], 1e-3)
+                .unwrap();
+        assert!(
+            by_centroid[2] > 0.0,
+            "the true centroid puts the moving part ABOVE (+Z)"
+        );
+        assert!(
+            by_bbox[2] < 0.0,
+            "the AABB midpoint would (wrongly) flip the sign to −Z"
+        );
 
         // The pipeline must take the CENTROID sign: the extraction axis is +Z.
         match infer_pair_motion(&mut b, static_h, moving_h, &MateTol::default()) {

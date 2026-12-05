@@ -25,7 +25,11 @@ fn tmp(name: &str) -> PathBuf {
 /// single deliverable handle. `CARGO_MANIFEST_DIR` points at the `datum-occt` crate, so the
 /// examples sit two directories up.
 fn lower_example(name: &str, backend: &mut OcctBackend) -> datum_core::geom::Handle {
-    let path = PathBuf::from(format!("{}/../../examples/{}", env!("CARGO_MANIFEST_DIR"), name));
+    let path = PathBuf::from(format!(
+        "{}/../../examples/{}",
+        env!("CARGO_MANIFEST_DIR"),
+        name
+    ));
     let result = compile_path(&path);
     assert!(
         result.accepted(),
@@ -48,7 +52,9 @@ fn bayonet_roundtrip_explodes_to_exactly_two_members() {
     let handle = lower_example("bayonet_mount.datum", &mut backend);
 
     let step = tmp("bayonet_roundtrip.step");
-    backend.write_step(handle, &step).expect("STEP export of the bayonet assembly");
+    backend
+        .write_step(handle, &step)
+        .expect("STEP export of the bayonet assembly");
     // Sanity: the export really is a 2-solid compound (not a single fused shape).
     let step_text = std::fs::read_to_string(&step).expect("read STEP");
     let solid_breps = step_text.matches("MANIFOLD_SOLID_BREP").count();
@@ -66,13 +72,19 @@ fn bayonet_roundtrip_explodes_to_exactly_two_members() {
         "import_assembly must recover exactly the 2 authored members, got {}",
         members.len()
     );
-    assert!(!hash.is_empty(), "the content hash must be recorded (§4.2 determinism guard)");
+    assert!(
+        !hash.is_empty(),
+        "the content hash must be recorded (§4.2 determinism guard)"
+    );
 
     // The members are DISTINCT, non-fused solids: each has positive volume, and their
     // volumes differ (a fused single body would collapse to one member).
     let v0 = backend.volume(members[0]).expect("member 0 volume");
     let v1 = backend.volume(members[1]).expect("member 1 volume");
-    assert!(v0 > 0.0 && v1 > 0.0, "both members must have positive volume: {v0}, {v1}");
+    assert!(
+        v0 > 0.0 && v1 > 0.0,
+        "both members must have positive volume: {v0}, {v1}"
+    );
     assert!(
         (v0 - v1).abs() > 1e-6,
         "the socket and plug are different bodies, so their volumes differ: {v0} vs {v1}"
@@ -88,14 +100,23 @@ fn single_solid_step_imports_as_one_member() {
     let mut backend = OcctBackend::new();
     let cyl = backend.cylinder(20.0, 6.0).expect("cylinder");
     let step = tmp("single_solid.step");
-    backend.write_step(cyl, &step).expect("STEP export of a single solid");
+    backend
+        .write_step(cyl, &step)
+        .expect("STEP export of a single solid");
 
     let (members, _hash) = backend
         .import_assembly(&step)
         .expect("a single-solid STEP imports as one member, not an error");
-    assert_eq!(members.len(), 1, "a one-solid STEP must yield exactly one member");
+    assert_eq!(
+        members.len(),
+        1,
+        "a one-solid STEP must yield exactly one member"
+    );
     let v = backend.volume(members[0]).expect("member volume");
-    assert!(v > 0.0, "the single member must have positive volume, got {v}");
+    assert!(
+        v > 0.0,
+        "the single member must have positive volume, got {v}"
+    );
 
     let _ = std::fs::remove_file(&step);
 }
@@ -115,15 +136,23 @@ fn import_assembly_member_order_is_deterministic() {
     let c = backend.translate(c, 0.0, 20.0, 0.0).expect("place c");
     let comp = backend.compound(&[a, b, c]).expect("compound of three");
     let step = tmp("determinism_three.step");
-    backend.write_step(comp, &step).expect("STEP export of three solids");
+    backend
+        .write_step(comp, &step)
+        .expect("STEP export of three solids");
 
     let (m1, _) = backend.import_assembly(&step).expect("first import");
     let (m2, _) = backend.import_assembly(&step).expect("second import");
     assert_eq!(m1.len(), 3, "three solids explode to three members");
-    assert_eq!(m2.len(), 3, "three solids explode to three members (second import)");
+    assert_eq!(
+        m2.len(),
+        3,
+        "three solids explode to three members (second import)"
+    );
 
     let vols = |ms: &[datum_core::geom::Handle], b: &mut OcctBackend| -> Vec<f64> {
-        ms.iter().map(|&h| b.volume(h).expect("member volume")).collect()
+        ms.iter()
+            .map(|&h| b.volume(h).expect("member volume"))
+            .collect()
     };
     let seq1 = vols(&m1, &mut backend);
     let seq2 = vols(&m2, &mut backend);
@@ -161,7 +190,11 @@ fn stl_mesh_has_no_separable_members_e0448() {
         root: None,
         span: Span::new(0, 0),
     });
-    let shape = design.add_shape(ShapeKind::ImportedAssembly { asset }, Span::new(0, 0), Vec::new());
+    let shape = design.add_shape(
+        ShapeKind::ImportedAssembly { asset },
+        Span::new(0, 0),
+        Vec::new(),
+    );
 
     let err = lower_shape_to(&design, &mut backend, shape)
         .expect_err("exploding an STL mesh into distinct members must fail");
@@ -188,7 +221,9 @@ fn symmetric_twins_are_ambiguous_e0466() {
     let b = backend.translate(b, -1.0, -5.0, -1.0).expect("center b"); // centroid (0,0,0), vol 40
     let comp = backend.compound(&[a, b]).expect("compound of twins");
     let step = tmp("twins.step");
-    backend.write_step(comp, &step).expect("STEP export of the twins");
+    backend
+        .write_step(comp, &step)
+        .expect("STEP export of the twins");
 
     let err = backend
         .import_assembly(&step)

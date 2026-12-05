@@ -301,7 +301,10 @@ pub fn discharge_with(
             // built pose by construction).
             let fit_pocket = matches!(
                 design.shapes.get(pred.a.0).map(|s| &s.kind),
-                Some(crate::ir::ShapeKind::PocketToFit { .. } | crate::ir::ShapeKind::InsertionBevel { .. })
+                Some(
+                    crate::ir::ShapeKind::PocketToFit { .. }
+                        | crate::ir::ShapeKind::InsertionBevel { .. }
+                )
             );
             if pred.a != pred.b && !fit_pocket && !same_frame(&frames, pred.a, pred.b) {
                 unframed[i] = true;
@@ -321,7 +324,14 @@ pub fn discharge_with(
     // on its own, and each obligation is measured within ONE pose's placements — never a
     // member of one pose against a member of another ([`Poses`]).
     let mut poses = if crate::mounting::applies(design) || !design.printed_leaves.is_empty() {
-        Some(Poses::lower(design, backend, opts, &placements, &mut warnings, &mut untraced))
+        Some(Poses::lower(
+            design,
+            backend,
+            opts,
+            &placements,
+            &mut warnings,
+            &mut untraced,
+        ))
     } else {
         None
     };
@@ -351,10 +361,15 @@ pub fn discharge_with(
                 let reads = |id: crate::ir::ShapeId, s: crate::ir::ShapeId| {
                     id == s || crate::assembly::leaf_members(design, id).contains(&s)
                 };
-                untraced.iter().find(|u| reads(p.a, u.shape) || reads(p.b, u.shape))
+                untraced
+                    .iter()
+                    .find(|u| reads(p.a, u.shape) || reads(p.b, u.shape))
             });
         if let Some(u) = on_untraced {
-            let detail = format!("{}: not measured at every angle; left indeterminate", u.note());
+            let detail = format!(
+                "{}: not measured at every angle; left indeterminate",
+                u.note()
+            );
             results.push(indeterminate_obligation(obligation, &detail));
             continue;
         }
@@ -446,9 +461,13 @@ pub fn is_spring_force(obligation: &Obligation) -> bool {
 
 /// Whether an obligation must be discharged before a geometry write.
 pub fn is_spring_metric(obligation: &Obligation) -> bool {
-    is_spring_force(obligation) || obligation.predicate.as_ref().is_some_and(|p| {
-        matches!(p.metric, Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..))
-    })
+    is_spring_force(obligation)
+        || obligation.predicate.as_ref().is_some_and(|p| {
+            matches!(
+                p.metric,
+                Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..)
+            )
+        })
 }
 
 /// Discharge the spring and statics obligations against the finished pose of
@@ -460,7 +479,10 @@ pub fn discharge_spring_forces(
 ) -> DischargeReport {
     let forces = SpringMetrics::collect(design, roots, backend);
     DischargeReport {
-        results: design.obligations.iter().enumerate()
+        results: design
+            .obligations
+            .iter()
+            .enumerate()
             .filter(|(_, o)| is_spring_metric(o))
             .map(|(i, o)| forces.discharge(i, o))
             .collect(),
@@ -489,63 +511,110 @@ impl SpringMetrics {
             statics: Default::default(),
             warnings: Vec::new(),
         };
-        let statics: Vec<_> = design.obligations.iter().enumerate()
+        let statics: Vec<_> = design
+            .obligations
+            .iter()
+            .enumerate()
             .filter(|(_, o)| is_spring_metric(o) && !is_spring_force(o))
             .filter_map(|(i, o)| Some((i, o, o.predicate.as_ref()?)))
             .collect();
         if statics.is_empty() {
             return metrics;
         }
-        let roots = if roots.is_empty() { vec![None] } else { roots.iter().copied().map(Some).collect() };
+        let roots = if roots.is_empty() {
+            vec![None]
+        } else {
+            roots.iter().copied().map(Some).collect()
+        };
         let mut seen = std::collections::BTreeSet::new();
-        for (root_id, root) in roots.into_iter().enumerate().filter(|(_, r)| seen.insert(*r)) {
+        for (root_id, root) in roots
+            .into_iter()
+            .enumerate()
+            .filter(|(_, r)| seen.insert(*r))
+        {
             let scoped = crate::joint::scoped_design(design, root);
             let graph = crate::assembly::build_graph(&scoped);
             let bindings = SpringBindings::new(&scoped, &graph);
-            let applicable: Vec<_> = statics.iter().filter_map(|&(i, o, p)| {
-                let driver = match p.metric {
-                    Metric::StopReaction(id) => {
-                        let stop = scoped.spring_stops.get(id.0)?;
-                        if [stop.support, stop.hit].iter().any(|&f| bindings.owner(f) == Owner::Missing) {
-                            return None;
+            let applicable: Vec<_> = statics
+                .iter()
+                .filter_map(|&(i, o, p)| {
+                    let driver = match p.metric {
+                        Metric::StopReaction(id) => {
+                            let stop = scoped.spring_stops.get(id.0)?;
+                            if [stop.support, stop.hit]
+                                .iter()
+                                .any(|&f| bindings.owner(f) == Owner::Missing)
+                            {
+                                return None;
+                            }
+                            None
                         }
-                        None
-                    }
-                    _ => Some(spring_statics::drive_joint(&scoped, &graph, p.metric, p.span).ok()??),
-                };
-                Some((i, o, p, driver))
-            }).collect();
+                        _ => Some(
+                            spring_statics::drive_joint(&scoped, &graph, p.metric, p.span)
+                                .ok()??,
+                        ),
+                    };
+                    Some((i, o, p, driver))
+                })
+                .collect();
             if applicable.is_empty() {
                 continue;
             }
 
             let mark = backend.arena_mark();
-            let proof = lower_with_placements(&scoped, backend).ok().map(|(_, placements)| {
-                let base = crate::assembly::solve(&scoped, &graph);
-                let members: Vec<_> = graph.parts.iter().map(|p| placement_of(&placements, p.shape)).collect();
-                FinishedStatics::measure(&scoped, &graph, &base, &members, backend).1
-            });
+            let proof = lower_with_placements(&scoped, backend)
+                .ok()
+                .map(|(_, placements)| {
+                    let base = crate::assembly::solve(&scoped, &graph);
+                    let members: Vec<_> = graph
+                        .parts
+                        .iter()
+                        .map(|p| placement_of(&placements, p.shape))
+                        .collect();
+                    FinishedStatics::measure(&scoped, &graph, &base, &members, backend).1
+                });
             let arena_ok = backend.arena_truncate(mark).is_ok();
             for (i, o, p, driver) in applicable {
                 let mut result = None;
-                if let Some(eq) = proof.as_ref().and_then(|p| p.equilibrium.as_ref()).filter(|_| arena_ok) {
+                if let Some(eq) = proof
+                    .as_ref()
+                    .and_then(|p| p.equilibrium.as_ref())
+                    .filter(|_| arena_ok)
+                {
                     result = match p.metric {
-                        Metric::StopReaction(id) => eq.stops.iter().find(|s| s.site == id)
+                        Metric::StopReaction(id) => eq
+                            .stops
+                            .iter()
+                            .find(|s| s.site == id)
                             .map(|s| bounded_reaction(o, p, s.bounds, s.reaction.value())),
-                        _ => eq.drivers.iter().find(|d| Some(d.joint) == driver && d.component == 0)
-                            .and_then(|d| d.effort.value()).map(|value| measured_obligation(o, p, value)),
+                        _ => eq
+                            .drivers
+                            .iter()
+                            .find(|d| Some(d.joint) == driver && d.component == 0)
+                            .and_then(|d| d.effort.value())
+                            .map(|value| measured_obligation(o, p, value)),
                     };
-                    if result.as_ref().is_none_or(|r| r.status == Status::Indeterminate && r.measured.is_none()) {
+                    if result
+                        .as_ref()
+                        .is_none_or(|r| r.status == Status::Indeterminate && r.measured.is_none())
+                    {
                         metrics.warnings.push(Diagnostic::warning(
                             format!("{} has no unique effort or decisive reaction bound in emitted pose #{}", p.metric.name(), root_id + 1),
                             p.span,
                         ).with_code("W0833"));
                     }
                 }
-                let result = result.unwrap_or_else(|| indeterminate_obligation(
-                    o, "could not measure the effort at the verified settled pose",
-                ));
-                metrics.statics.entry(i).or_default().push((root_id + 1, result));
+                let result = result.unwrap_or_else(|| {
+                    indeterminate_obligation(
+                        o,
+                        "could not measure the effort at the verified settled pose",
+                    )
+                });
+                metrics
+                    .statics
+                    .entry(i)
+                    .or_default()
+                    .push((root_id + 1, result));
             }
         }
         metrics
@@ -583,7 +652,8 @@ fn bounded_reaction(
             return measured_obligation(obligation, pred, value);
         }
     }
-    let mut result = indeterminate_obligation(obligation, "the reaction interval straddles the threshold");
+    let mut result =
+        indeterminate_obligation(obligation, "the reaction interval straddles the threshold");
     let lower = evaluate_predicate(bounds.lower, pred);
     let upper = bounds.upper.map(|v| evaluate_predicate(v, pred));
     result.status = match pred.op {
@@ -592,15 +662,25 @@ fn bounded_reaction(
         CompareOp::Le | CompareOp::Lt if upper == Some(Status::Pass) => Status::Pass,
         CompareOp::Le | CompareOp::Lt if lower == Status::Fail => Status::Fail,
         CompareOp::Eq if lower == Status::Pass && upper == Some(Status::Pass) => Status::Pass,
-        CompareOp::Eq if bounds.lower > pred.threshold.value + NEAR_BOUNDARY_EPSILON
-            || bounds.upper.is_some_and(|v| v < pred.threshold.value - NEAR_BOUNDARY_EPSILON) => Status::Fail,
+        CompareOp::Eq
+            if bounds.lower > pred.threshold.value + NEAR_BOUNDARY_EPSILON
+                || bounds
+                    .upper
+                    .is_some_and(|v| v < pred.threshold.value - NEAR_BOUNDARY_EPSILON) =>
+        {
+            Status::Fail
+        }
         _ => Status::Indeterminate,
     };
     result.measured = estimate;
-    let upper = bounds.upper.map_or_else(|| "unbounded".into(), |v| format!("{v:.6} N"));
+    let upper = bounds
+        .upper
+        .map_or_else(|| "unbounded".into(), |v| format!("{v:.6} N"));
     result.detail = format!(
         "certified stop reaction interval [{:.6} N, {upper}] against required {} {}N",
-        bounds.lower, pred.op.symbol(), trim(pred.threshold.value),
+        bounds.lower,
+        pred.op.symbol(),
+        trim(pred.threshold.value),
     );
     result
 }
@@ -656,7 +736,10 @@ impl SpringForces {
                 let statics_verified = !crate::spring_statics::requested(&scoped)
                     || crate::spring_statics::FinishedStatics::measure(
                         &scoped, &graph, &solved, &members, backend,
-                    ).1.status() == Status::Pass;
+                    )
+                    .1
+                    .status()
+                        == Status::Pass;
                 let poses = resolve_finished_poses(&scoped, &graph, &solved, &members, backend);
                 for p in &poses.elements {
                     let Effort::Force(force) = p.effort else {
@@ -804,7 +887,10 @@ impl Pose {
         let mut owned = vec![false; design.shapes.len()];
         if let Some(r) = root {
             let members = crate::assembly::leaf_members(design, r);
-            for (i, o) in crate::assembly::member_owner_map(design, &members).into_iter().enumerate() {
+            for (i, o) in crate::assembly::member_owner_map(design, &members)
+                .into_iter()
+                .enumerate()
+            {
                 if o.is_some() {
                     owned[i] = true;
                 }
@@ -817,7 +903,11 @@ impl Pose {
         if !design.screws.is_empty() {
             let graph = crate::assembly::build_graph(&scoped);
             for e in &graph.edges {
-                if !design.connectors.get(e.connector).is_some_and(|c| c.kind.screw().is_some()) {
+                if !design
+                    .connectors
+                    .get(e.connector)
+                    .is_some_and(|c| c.kind.screw().is_some())
+                {
                     continue;
                 }
                 if let (Some(h), Some(s)) = (graph.parts.get(e.a), graph.parts.get(e.b)) {
@@ -848,8 +938,12 @@ impl Pose {
         if owned(id) {
             return true;
         }
-        matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union))
-            && crate::assembly::leaf_members(design, id).into_iter().any(owned)
+        matches!(
+            design.shapes.get(id.0).map(|s| &s.kind),
+            Some(crate::ir::ShapeKind::Union)
+        ) && crate::assembly::leaf_members(design, id)
+            .into_iter()
+            .any(owned)
     }
 
     /// The thread exemption of `screw` connector `ci` in this pose (built once).
@@ -1007,17 +1101,26 @@ impl Poses {
     ) -> ObligationResult {
         let within = pred.metric == Metric::InterferenceWithin;
         let holding = |id: crate::ir::ShapeId| -> Vec<usize> {
-            (0..self.poses.len()).filter(|&i| self.poses[i].holds(design, id)).collect()
+            (0..self.poses.len())
+                .filter(|&i| self.poses[i].holds(design, id))
+                .collect()
         };
         let in_a = holding(pred.a);
-        let in_b = if within { in_a.clone() } else { holding(pred.b) };
+        let in_b = if within {
+            in_a.clone()
+        } else {
+            holding(pred.b)
+        };
         let candidates: Vec<Option<usize>> = match (in_a.is_empty(), in_b.is_empty()) {
             (true, true) => vec![None],
             (true, false) => in_b.into_iter().map(Some).collect(),
             (false, true) => in_a.into_iter().map(Some).collect(),
             (false, false) => {
-                let both: Vec<Option<usize>> =
-                    in_a.into_iter().filter(|i| in_b.contains(i)).map(Some).collect();
+                let both: Vec<Option<usize>> = in_a
+                    .into_iter()
+                    .filter(|i| in_b.contains(i))
+                    .map(Some)
+                    .collect();
                 if both.is_empty() {
                     return indeterminate_obligation(obligation, NO_COMMON_POSE);
                 }
@@ -1101,7 +1204,10 @@ impl Poses {
         if let Some(c) = self.poses[i].compounds.get(&id) {
             return *c;
         }
-        let c = if matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union)) {
+        let c = if matches!(
+            design.shapes.get(id.0).map(|s| &s.kind),
+            Some(crate::ir::ShapeKind::Union)
+        ) {
             self.leaf_handles(design, Some(i), id, backend)
                 .filter(|hs| !hs.is_empty())
                 .and_then(|hs| backend.compound(&hs).ok())
@@ -1124,10 +1230,12 @@ impl Poses {
     ) -> Option<Vec<Handle>> {
         crate::assembly::leaf_members(design, id)
             .into_iter()
-            .map(|l| match pose.and_then(|i| placement_of(&self.poses[i].placements, l)) {
-                Some(h) => Some(h),
-                None => self.free_handle(design, l, backend),
-            })
+            .map(
+                |l| match pose.and_then(|i| placement_of(&self.poses[i].placements, l)) {
+                    Some(h) => Some(h),
+                    None => self.free_handle(design, l, backend),
+                },
+            )
             .collect()
     }
 
@@ -1144,7 +1252,9 @@ impl Poses {
         let h = if self.poses.iter().any(|p| p.holds(design, id)) {
             None
         } else {
-            crate::geom::lower_shape_to(design, backend, id).ok().map(|(h, _)| h)
+            crate::geom::lower_shape_to(design, backend, id)
+                .ok()
+                .map(|(h, _)| h)
         };
         self.free.insert(id, h);
         h
@@ -1165,9 +1275,13 @@ impl Poses {
         backend: &mut impl GeometryBackend,
     ) -> ObligationResult {
         let x = pred.a;
-        let is_union = matches!(design.shapes.get(x.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union));
+        let is_union = matches!(
+            design.shapes.get(x.0).map(|s| &s.kind),
+            Some(crate::ir::ShapeKind::Union)
+        );
         let unmeasured = |why: String| indeterminate_obligation(obligation, &why);
-        let unresolved = "could not resolve a referenced part to built geometry; left indeterminate";
+        let unresolved =
+            "could not resolve a referenced part to built geometry; left indeterminate";
         if !is_union {
             let Some(h) = self.resolve(design, pose, x, backend) else {
                 return unmeasured(unresolved.to_string());
@@ -1215,7 +1329,9 @@ impl Poses {
                     .exemption(ci, backend)
                     .ok_or_else(|| screw_zone_unbuilt(ci))?;
                 let outside = backend.cut(handles[lj], ex.region).map_err(|e| e.message)?;
-                let v = backend.common_volume(outside, handles[li]).map_err(|e| e.message)?;
+                let v = backend
+                    .common_volume(outside, handles[li])
+                    .map_err(|e| e.message)?;
                 let mut first = true;
                 for p in pairs.iter_mut().filter(|p| between(p)) {
                     p.volume = if std::mem::take(&mut first) { v } else { 0.0 };
@@ -1266,7 +1382,9 @@ impl Poses {
             .screws
             .iter()
             .copied()
-            .filter(|(h, s, _)| (la.contains(h) && lb.contains(s)) || (la.contains(s) && lb.contains(h)))
+            .filter(|(h, s, _)| {
+                (la.contains(h) && lb.contains(s)) || (la.contains(s) && lb.contains(h))
+            })
             .collect();
         if pairs.is_empty() {
             return None;
@@ -1274,13 +1392,19 @@ impl Poses {
         let clearance = pred.metric == Metric::Clearance;
         let measured = (|| -> Result<(f64, Option<String>), String> {
             let unresolved = || "could not resolve a referenced part to built geometry".to_string();
-            let mut ha = self.leaf_handles(design, Some(i), pred.a, backend).ok_or_else(unresolved)?;
-            let mut hb = self.leaf_handles(design, Some(i), pred.b, backend).ok_or_else(unresolved)?;
+            let mut ha = self
+                .leaf_handles(design, Some(i), pred.a, backend)
+                .ok_or_else(unresolved)?;
+            let mut hb = self
+                .leaf_handles(design, Some(i), pred.b, backend)
+                .ok_or_else(unresolved)?;
             let (oa, ob) = (ha.clone(), hb.clone());
             let mut pieces: Vec<(bool, usize, Handle)> = Vec::new();
             let mut unproven = None;
             for &(h, s, ci) in &pairs {
-                let ex = self.poses[i].exemption(ci, backend).ok_or_else(|| screw_zone_unbuilt(ci))?;
+                let ex = self.poses[i]
+                    .exemption(ci, backend)
+                    .ok_or_else(|| screw_zone_unbuilt(ci))?;
                 let keep_out = if clearance { ex.zone } else { ex.region };
                 if !clearance {
                     if let Some(why) = &ex.unbounded {
@@ -1290,16 +1414,33 @@ impl Poses {
                 // The screwed part on its side, less the zone; its inside piece is measured
                 // against the hole side's other parts.
                 let s_on_a = la.contains(&s) && lb.contains(&h);
-                let (side, orig, leaves) = if s_on_a { (&mut ha, &oa, &la) } else { (&mut hb, &ob, &lb) };
+                let (side, orig, leaves) = if s_on_a {
+                    (&mut ha, &oa, &la)
+                } else {
+                    (&mut hb, &ob, &lb)
+                };
                 let k = leaves.iter().position(|&l| l == s).ok_or_else(unresolved)?;
                 side[k] = backend.cut(side[k], keep_out).map_err(|e| e.message)?;
-                let inside = backend.intersect(orig[k], keep_out).map_err(|e| e.message)?;
+                let inside = backend
+                    .intersect(orig[k], keep_out)
+                    .map_err(|e| e.message)?;
                 let hole_leaves = if s_on_a { &lb } else { &la };
-                let hk = hole_leaves.iter().position(|&l| l == h).ok_or_else(unresolved)?;
+                let hk = hole_leaves
+                    .iter()
+                    .position(|&l| l == h)
+                    .ok_or_else(unresolved)?;
                 pieces.push((s_on_a, hk, inside));
             }
-            let a = if ha.len() == 1 { ha[0] } else { backend.compound(&ha).map_err(|e| e.message)? };
-            let b = if hb.len() == 1 { hb[0] } else { backend.compound(&hb).map_err(|e| e.message)? };
+            let a = if ha.len() == 1 {
+                ha[0]
+            } else {
+                backend.compound(&ha).map_err(|e| e.message)?
+            };
+            let b = if hb.len() == 1 {
+                hb[0]
+            } else {
+                backend.compound(&hb).map_err(|e| e.message)?
+            };
             let mut v = measure(pred.metric, a, b, backend)?;
             for (s_on_a, hk, inside) in pieces {
                 // Every part of the hole's side but the hole part itself.
@@ -1382,9 +1523,9 @@ fn worst_of(
     note: &str,
 ) -> ObligationResult {
     if results.len() <= 1 {
-        return results
-            .pop()
-            .unwrap_or_else(|| indeterminate_obligation(obligation, "not measured; left indeterminate"));
+        return results.pop().unwrap_or_else(|| {
+            indeterminate_obligation(obligation, "not measured; left indeterminate")
+        });
     }
     let rank = |s: Status| match s {
         Status::Fail => 0,
@@ -1444,7 +1585,9 @@ fn deliverable_frames(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<Fram
     };
     let mut work: Vec<usize> = Vec::new();
     let merge = |frames: &mut Vec<Frame>, work: &mut Vec<usize>, id: usize, f: Frame| {
-        let Some(slot) = frames.get_mut(id) else { return };
+        let Some(slot) = frames.get_mut(id) else {
+            return;
+        };
         let next = match (&*slot, &f) {
             (Frame::Unseen, _) => f,
             (Frame::Many, _) => return,
@@ -1458,11 +1601,19 @@ fn deliverable_frames(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<Fram
         merge(&mut frames, &mut work, r.0, Frame::One(Vec::new()));
     }
     while let Some(id) = work.pop() {
-        let Some(shape) = design.shapes.get(id) else { continue };
+        let Some(shape) = design.shapes.get(id) else {
+            continue;
+        };
         let child = match (&frames[id], &shape.kind) {
             (Frame::Unseen, _) => continue,
-            (Frame::Many, _) | (_, ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. }) => Frame::Many,
-            (Frame::One(chain), ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } | ShapeKind::Mirror { .. }) => {
+            (Frame::Many, _)
+            | (_, ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. }) => {
+                Frame::Many
+            }
+            (
+                Frame::One(chain),
+                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } | ShapeKind::Mirror { .. },
+            ) => {
                 let mut c = chain.clone();
                 c.push(id);
                 Frame::One(c)
@@ -1509,7 +1660,9 @@ fn same_frame(frames: &[Frame], a: crate::ir::ShapeId, b: crate::ir::ShapeId) ->
 pub fn conservative_on_check_view(o: &Obligation) -> bool {
     o.predicate.as_ref().is_some_and(|p| match p.metric {
         Metric::Clearance => matches!(p.op, CompareOp::Ge | CompareOp::Gt),
-        Metric::Interference | Metric::InterferenceWithin => matches!(p.op, CompareOp::Le | CompareOp::Lt),
+        Metric::Interference | Metric::InterferenceWithin => {
+            matches!(p.op, CompareOp::Le | CompareOp::Lt)
+        }
         _ => false,
     })
 }
@@ -1529,7 +1682,10 @@ enum Side {
 
 /// The `(hole part, screwed part)` member shapes of every `screw` connector in the
 /// deliverables `roots` (the design's one inferred root when empty), deduplicated.
-fn screw_member_pairs(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<(crate::ir::ShapeId, crate::ir::ShapeId)> {
+fn screw_member_pairs(
+    design: &Design,
+    roots: &[crate::ir::ShapeId],
+) -> Vec<(crate::ir::ShapeId, crate::ir::ShapeId)> {
     let graphs: Vec<crate::assembly::AssemblyGraph> = if roots.is_empty() {
         vec![crate::assembly::build_graph(design)]
     } else {
@@ -1541,7 +1697,11 @@ fn screw_member_pairs(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<(cra
     let mut out: Vec<(crate::ir::ShapeId, crate::ir::ShapeId)> = Vec::new();
     for g in &graphs {
         for e in &g.edges {
-            if !design.connectors.get(e.connector).is_some_and(|c| c.kind.screw().is_some()) {
+            if !design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.kind.screw().is_some())
+            {
                 continue;
             }
             if let (Some(a), Some(b)) = (g.parts.get(e.a), g.parts.get(e.b)) {
@@ -1560,7 +1720,11 @@ fn screw_member_pairs(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<(cra
 /// the minor bore — they overlap by construction — so the view measures them outside the
 /// screw's thread zone, and a clearance between them is also measured on the real parts
 /// ([`Side::Both`]).
-fn reads_a_screw_pair(design: &Design, pairs: &[(crate::ir::ShapeId, crate::ir::ShapeId)], o: &Obligation) -> bool {
+fn reads_a_screw_pair(
+    design: &Design,
+    pairs: &[(crate::ir::ShapeId, crate::ir::ShapeId)],
+    o: &Obligation,
+) -> bool {
     let Some(p) = &o.predicate else {
         return false;
     };
@@ -1602,7 +1766,10 @@ pub fn discharge_with_check_view(
         .map(|o| {
             if !conservative_on_check_view(o) {
                 Side::Real
-            } else if o.predicate.as_ref().is_some_and(|p| p.metric == Metric::Clearance)
+            } else if o
+                .predicate
+                .as_ref()
+                .is_some_and(|p| p.metric == Metric::Clearance)
                 && reads_a_screw_pair(design, &screws, o)
             {
                 Side::Both
@@ -1652,7 +1819,10 @@ fn merge_in_order(
             Side::View => from_view.next(),
             Side::Real => from_real.next(),
             Side::Both => {
-                let both: Vec<ObligationResult> = [from_view.next(), from_real.next()].into_iter().flatten().collect();
+                let both: Vec<ObligationResult> = [from_view.next(), from_real.next()]
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 match &o.predicate {
                     Some(pred) => Some(worst_of(
                         both,
@@ -1744,10 +1914,7 @@ pub fn fem_governing_edge_text(g: crate::geom::FemGoverningEdge) -> String {
 /// they do not govern the safety factor (evaluated away from them, the usual
 /// engineering practice), but each one that implies a lower safety factor is reported
 /// with its location and value. A warning that never changes a status or the exit code.
-pub fn fem_edge_peak_warning(
-    design: &Design,
-    run: &FemCaseRun,
-) -> Option<crate::diag::Diagnostic> {
+pub fn fem_edge_peak_warning(design: &Design, run: &FemCaseRun) -> Option<crate::diag::Diagnostic> {
     let FemRunOutcome::Outcome(FemOutcome::Measured(r)) = &run.outcome else {
         return None;
     };
@@ -2250,9 +2417,7 @@ pub fn fem_obligation_result(
                     obligation,
                     pred,
                     "W0804",
-                    format!(
-                        "load case `{case}` is not an assembly case: it has no joint (E0816)"
-                    ),
+                    format!("load case `{case}` is not an assembly case: it has no joint (E0816)"),
                 );
             };
             // A gap nothing measured is no `0 mm`: no contact joint has faces that
@@ -2440,9 +2605,8 @@ fn discharge_one(
             measured: None,
             threshold: Some(pred.threshold.value),
             metric: Some(pred.metric),
-            detail:
-                "could not resolve a referenced part to built geometry; left indeterminate"
-                    .to_string(),
+            detail: "could not resolve a referenced part to built geometry; left indeterminate"
+                .to_string(),
             span: pred.span,
             code: None,
         };
@@ -3335,7 +3499,10 @@ mod tests {
         let r = &report.results[0];
         assert_eq!(r.status, Status::Indeterminate);
         assert_ne!(r.status, Status::Pass);
-        assert!(r.measured.is_none(), "no measurement for an unsupported predicate");
+        assert!(
+            r.measured.is_none(),
+            "no measurement for an unsupported predicate"
+        );
     }
 
     #[test]
@@ -3349,7 +3516,10 @@ mod tests {
         let r = &report.results[0];
         assert_eq!(r.status, Status::Indeterminate);
         assert!(r.measured.is_none());
-        assert!(!report.has_hard_failure(), "indeterminate is a soft, not hard, fail");
+        assert!(
+            !report.has_hard_failure(),
+            "indeterminate is a soft, not hard, fail"
+        );
         assert!(!report.is_all_pass());
     }
 
@@ -3471,11 +3641,18 @@ mod tests {
         assert!(r[1].detail.contains("1.24g"), "{}", r[1].detail);
         // The pair: 2.48 g × g₀ = 0.024320 N; `2 * weight <= 1N` is `weight <= 0.5N`.
         let w = r[2].measured.unwrap();
-        assert!((w - 2.48e-6 * crate::units::STANDARD_GRAVITY).abs() < 1e-12, "{w}");
+        assert!(
+            (w - 2.48e-6 * crate::units::STANDARD_GRAVITY).abs() < 1e-12,
+            "{w}"
+        );
         assert_eq!(r[2].threshold, Some(0.5));
         assert_eq!(r[2].status, Status::Pass);
         assert_eq!(r[3].status, Status::Fail);
-        assert!(r[3].detail.contains("violates required >= 1N"), "{}", r[3].detail);
+        assert!(
+            r[3].detail.contains("violates required >= 1N"),
+            "{}",
+            r[3].detail
+        );
         // The two cubes are the same construction: measured ONCE for the whole run.
         assert_eq!(b.volume_calls, 1);
     }
@@ -3490,7 +3667,11 @@ mod tests {
         let report = discharge(&d, &mut FakeBackend::with_volume(1000.0));
         let r = &report.results;
         assert_eq!(r[0].status, Status::Pass);
-        assert!(r[0].detail.contains("upper bound of the printed one"), "{}", r[0].detail);
+        assert!(
+            r[0].detail.contains("upper bound of the printed one"),
+            "{}",
+            r[0].detail
+        );
         assert_eq!(r[1].status, Status::Indeterminate);
         assert!(r[1].detail.contains("20 % infill"), "{}", r[1].detail);
     }

@@ -262,7 +262,11 @@ impl SourceMap {
             return (&self.name, &self.text, span);
         };
         let local_start = span.start.saturating_sub(start).min(text.len());
-        let local_end = span.end.saturating_sub(start).min(text.len()).max(local_start);
+        let local_end = span
+            .end
+            .saturating_sub(start)
+            .min(text.len())
+            .max(local_start);
         (&file.path, text, Span::new(local_start, local_end))
     }
 }
@@ -305,8 +309,8 @@ impl Diagnostic {
             .map(|l| (place(l.span), l.message.as_str()))
             .collect();
 
-        let mut report = Report::build(self.severity.report_kind(), primary.clone())
-            .with_message(&self.message);
+        let mut report =
+            Report::build(self.severity.report_kind(), primary.clone()).with_message(&self.message);
         if let Some(code) = &self.code {
             report = report.with_code(code);
         }
@@ -337,7 +341,10 @@ impl Diagnostic {
         }
         String::from_utf8(buf).unwrap_or_else(|_| {
             let (path, _, local) = map.locate(self.span);
-            format!("{:?}: {} ({}:{:?})", self.severity, self.message, path, local)
+            format!(
+                "{:?}: {} ({}:{:?})",
+                self.severity, self.message, path, local
+            )
         })
     }
 }
@@ -425,7 +432,11 @@ mod tests {
             "entry.datum",
             text,
             vec![
-                SourceFile { path: "entry.datum".into(), start: 0, len: entry.len() },
+                SourceFile {
+                    path: "entry.datum".into(),
+                    start: 0,
+                    len: entry.len(),
+                },
                 SourceFile {
                     path: "lib.datum".into(),
                     start: entry.len() + 1,
@@ -457,8 +468,14 @@ mod tests {
         let at = map.text.find("nope").expect("nope");
         let d = Diagnostic::error("unknown name", Span::new(at, at + 4)).with_code("E0001");
         let plain = strip_ansi(&render_all_mapped(&[d], &map));
-        assert!(plain.contains("lib.datum:3:12"), "expected lib.datum:3:12, got:\n{plain}");
-        assert!(!plain.contains("entry.datum:"), "must not name the entry file:\n{plain}");
+        assert!(
+            plain.contains("lib.datum:3:12"),
+            "expected lib.datum:3:12, got:\n{plain}"
+        );
+        assert!(
+            !plain.contains("entry.datum:"),
+            "must not name the entry file:\n{plain}"
+        );
     }
 
     #[test]
@@ -469,8 +486,14 @@ mod tests {
         let d = Diagnostic::error("bad", Span::new(at, at + 4))
             .with_label(Label::new(Span::new(call, call + 6), "called here"));
         let plain = strip_ansi(&d.render_mapped(&map));
-        assert!(plain.contains("lib.datum:3:12"), "primary in lib.datum:\n{plain}");
-        assert!(plain.contains("entry.datum:3:"), "label in entry.datum:\n{plain}");
+        assert!(
+            plain.contains("lib.datum:3:12"),
+            "primary in lib.datum:\n{plain}"
+        );
+        assert!(
+            plain.contains("entry.datum:3:"),
+            "label in entry.datum:\n{plain}"
+        );
         assert!(plain.contains("called here"), "label text kept:\n{plain}");
     }
 

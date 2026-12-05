@@ -4607,7 +4607,10 @@ fn canon_kind(design: &Design, kind: &crate::ir::ShapeKind) -> String {
         ),
         K::SweepSections { profiles, path } => format!(
             "SweepSections({:?},{:?})",
-            profiles.iter().map(|p| canon_profile(design, *p, 0)).collect::<Vec<_>>(),
+            profiles
+                .iter()
+                .map(|p| canon_profile(design, *p, 0))
+                .collect::<Vec<_>>(),
             design.paths.get(path.0)
         ),
         K::PlacedLoft { sections } => format!(

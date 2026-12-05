@@ -328,8 +328,8 @@ fn write_part_files(
         message: format!("[{}] Error: {}", e.code, e.why),
         code: std::process::ExitCode::FAILURE,
     };
-    let result =
-        stage_and_commit(backend, design, (lowered, assemblies), dir, deflection).map_err(stage_error);
+    let result = stage_and_commit(backend, design, (lowered, assemblies), dir, deflection)
+        .map_err(stage_error);
     if result.is_err() && created {
         // Only succeeds when the directory is empty again — never removes user files.
         let _ = std::fs::remove_dir(dir);
@@ -1156,7 +1156,9 @@ mod tests {
             )
         );
         let plan = plan_of(&src);
-        let plates: Vec<_> = plan.parts.iter()
+        let plates: Vec<_> = plan
+            .parts
+            .iter()
             .filter(|p| p.name == "first" || p.name == "other")
             .map(|p| (p.name.as_str(), p.count, p.laser_kerf_mm))
             .collect();

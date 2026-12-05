@@ -790,7 +790,10 @@ enum Value {
     /// the base solid; `tag` is the construction tag (`top`, `xmin`, …, `all`) with
     /// the `face_` prefix stripped. Consumed by `shell(...)`; resolved to concrete
     /// kernel faces by the canonical §3 rule at geometry lowering, never here.
-    FaceSet { shape: ShapeId, tag: String },
+    FaceSet {
+        shape: ShapeId,
+        tag: String,
+    },
     /// A deterministic SET of edges on one solid, named by a construction TAG
     /// (Pillar 2 Phase 2) — the result of a `.edge_<tag>` field access (`shape` is the
     /// base solid; `tag` is the construction tag `top`/`vertical`/…/`all` with the
@@ -798,7 +801,10 @@ enum Value {
     /// `between:<faceA>,<faceB>` tag). Consumed by `fillet_edges` / `chamfer_edges`;
     /// resolved to concrete kernel edges by the canonical §3 rule at geometry
     /// lowering, never here.
-    EdgeSet { shape: ShapeId, tag: String },
+    EdgeSet {
+        shape: ShapeId,
+        tag: String,
+    },
     /// A reference to a *provided* interface, by index into [`Design::interfaces`].
     Interface(usize),
     /// A fit-class symbol (`H7`, `g6`).
@@ -1300,7 +1306,9 @@ impl<'a> Evaluator<'a> {
             let resolver = self.design.manufacturing_resolver();
             self.design.emitted_manufacturing = std::mem::take(&mut self.captured_parts)
                 .into_iter()
-                .filter_map(|(id, (made, _))| (resolver.observation(id) != made).then_some((id, made)))
+                .filter_map(|(id, (made, _))| {
+                    (resolver.observation(id) != made).then_some((id, made))
+                })
                 .collect();
         }
         self.check_material_process_compatibility();
@@ -1961,9 +1969,14 @@ impl<'a> Evaluator<'a> {
     /// even when the last statement is an emit. Trace ownership through unions
     /// once, so independent deliverables need no additional resolution passes.
     fn emits_need_manufacturing_comparison(&self) -> bool {
-        if self.emits.is_empty() || !self.design.manufacturing.parts.keys().any(|id| {
-            matches!(self.design.shapes[id.0].kind, ShapeKind::Union)
-        }) {
+        if self.emits.is_empty()
+            || !self
+                .design
+                .manufacturing
+                .parts
+                .keys()
+                .any(|id| matches!(self.design.shapes[id.0].kind, ShapeKind::Union))
+        {
             return false;
         }
         let mut owner = vec![None; self.design.shapes.len()];
@@ -1971,7 +1984,9 @@ impl<'a> Evaluator<'a> {
             owner[root.0] = Some(root);
         }
         for shape in self.design.shapes.iter().rev() {
-            let Some(root) = owner[shape.id.0] else { continue };
+            let Some(root) = owner[shape.id.0] else {
+                continue;
+            };
             if matches!(shape.kind, ShapeKind::Union) {
                 for input in &shape.inputs {
                     if *owner[input.0].get_or_insert(root) != root {
@@ -2008,16 +2023,22 @@ impl<'a> Evaluator<'a> {
             return Ok(());
         }
         let mut seen_roots = std::collections::BTreeSet::new();
-        let roots: Vec<_> = self.emits[self.captured_emits..].iter()
+        let roots: Vec<_> = self.emits[self.captured_emits..]
+            .iter()
             .filter_map(|e| Some((e.shape?, e.span)))
             .filter(|(root, _)| seen_roots.insert(*root))
             .collect();
         // Each emitted compound resolves its own membership and connector graph.
         // Single-part emits only need their own manufacturing lookup.
-        let compounds = roots.iter()
+        let compounds = roots
+            .iter()
             .filter(|(root, _)| matches!(self.design.shapes[root.0].kind, ShapeKind::Union))
             .count();
-        let scan = self.design.shapes.len().saturating_add(self.design.connectors.len());
+        let scan = self
+            .design
+            .shapes
+            .len()
+            .saturating_add(self.design.connectors.len());
         self.spend_n(scan.saturating_mul(1 + compounds) as u64, span)?;
         let has_panel_nuts = self.design.connectors.iter().any(|c| c.panel_nut.is_some());
         for (root, emit_span) in roots {
@@ -2036,7 +2057,8 @@ impl<'a> Evaluator<'a> {
             let scoped = matches!(self.design.shapes[root.0].kind, ShapeKind::Union)
                 .then(|| self.design.emitted_assembly_resolver(root));
             if let Some(conflict) = scoped.as_ref().and_then(|r| r.conflicts().first()) {
-                self.diagnostics.push(assembly_manufacturing_conflict(&self.design, conflict));
+                self.diagnostics
+                    .push(assembly_manufacturing_conflict(&self.design, conflict));
                 self.aborted = true;
                 return Err(Abort);
             }
@@ -2045,7 +2067,10 @@ impl<'a> Evaluator<'a> {
                     Some(resolver) => resolver.observation(member),
                     None => self.design.emitted_leaf_manufacturing(member),
                 };
-                let (prior, first) = self.captured_parts.entry(member).or_insert((made, emit_span));
+                let (prior, first) = self
+                    .captured_parts
+                    .entry(member)
+                    .or_insert((made, emit_span));
                 if prior.manufacturing != made.manufacturing {
                     let error = Diagnostic::error(
                         "two emits make the same part with different manufacturing settings; \
@@ -2594,7 +2619,10 @@ impl<'a> Evaluator<'a> {
         let resolver = self.design.manufacturing_resolver();
         let mut out: Vec<Diagnostic> = Vec::new();
         out.extend(
-            resolver.conflicts().iter().map(|c| assembly_manufacturing_conflict(&self.design, c)),
+            resolver
+                .conflicts()
+                .iter()
+                .map(|c| assembly_manufacturing_conflict(&self.design, c)),
         );
         let m = &self.design.manufacturing;
         let mut has_parent = vec![false; self.design.shapes.len()];
@@ -2953,9 +2981,7 @@ impl<'a> Evaluator<'a> {
                 None => "this is no part field".to_string(),
             };
             self.fatal(
-                format!(
-                    "a string literal is only a part's name (`part.name = \"…\";`): {what}"
-                ),
+                format!("a string literal is only a part's name (`part.name = \"…\";`): {what}"),
                 name.span,
                 "E0200",
             );
@@ -3015,14 +3041,14 @@ impl<'a> Evaluator<'a> {
         };
         for shape in shapes {
             self.spend(name.span)?;
-            let entry = self
-                .design
-                .part_names
-                .entry(shape)
-                .or_insert_with(|| crate::ir::PartName {
-                    name: name.node.clone(),
-                    sites: Vec::new(),
-                });
+            let entry =
+                self.design
+                    .part_names
+                    .entry(shape)
+                    .or_insert_with(|| crate::ir::PartName {
+                        name: name.node.clone(),
+                        sites: Vec::new(),
+                    });
             if entry.name != name.node {
                 let first = entry.sites.first().map(|s| s.literal);
                 let msg = format!(
@@ -4845,10 +4871,16 @@ impl<'a> Evaluator<'a> {
                     self.arg_number(name, argv, 4, span)?,
                 ];
                 if !crate::geom::valid_trim(bounds.map(|q| q.value)) {
-                    self.fatal("trim_surface requires 0 <= min < max <= 1 on each axis", span, "E0515");
+                    self.fatal(
+                        "trim_surface requires 0 <= min < max <= 1 on each axis",
+                        span,
+                        "E0515",
+                    );
                     return Err(Abort);
                 }
-                let id = self.design.add_shape(ShapeKind::TrimSurface { bounds }, span, vec![surface]);
+                let id =
+                    self.design
+                        .add_shape(ShapeKind::TrimSurface { bounds }, span, vec![surface]);
                 self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
@@ -4872,7 +4904,13 @@ impl<'a> Evaluator<'a> {
             }
             "surface_patch" => {
                 let Some((Value::List(rows), at)) = argv.first() else {
-                    return self.bad_arg(name, 0, "a rectangular control net", "another value", span);
+                    return self.bad_arg(
+                        name,
+                        0,
+                        "a rectangular control net",
+                        "another value",
+                        span,
+                    );
                 };
                 let cols = match rows.first() {
                     Some(Value::List(row)) => row.len(),
@@ -4910,10 +4948,9 @@ impl<'a> Evaluator<'a> {
                             );
                         };
                         let point = [x, y, z];
-                        if !point
-                            .iter()
-                            .all(|q| q.dim == crate::units::Dimension::Length && q.value.is_finite())
-                        {
+                        if !point.iter().all(|q| {
+                            q.dim == crate::units::Dimension::Length && q.value.is_finite()
+                        }) {
                             self.fatal(
                                 "surface_patch needs finite length coordinates",
                                 *at,
@@ -4939,7 +4976,9 @@ impl<'a> Evaluator<'a> {
                     self.aborted = true;
                     return Err(Abort);
                 }
-                let id = self.design.add_profile(crate::ir::Profile::Ellipse { w, h });
+                let id = self
+                    .design
+                    .add_profile(crate::ir::Profile::Ellipse { w, h });
                 self.bind_args(IrObject::Profile(id), argv, &[0, 1], span);
                 Ok(Some(Value::Profile(id)))
             }
@@ -4978,7 +5017,8 @@ impl<'a> Evaluator<'a> {
                     return Err(Abort);
                 }
                 let id = if name == "spline_profile" {
-                    self.design.add_profile(crate::ir::Profile::Spline { points })
+                    self.design
+                        .add_profile(crate::ir::Profile::Spline { points })
                 } else {
                     geom_stub::polygon_profile(&mut self.design, points)
                 };
@@ -5150,12 +5190,27 @@ impl<'a> Evaluator<'a> {
                 };
                 let count = items.len();
                 if !(2..=crate::geom::MAX_PROFILE_SECTIONS).contains(&count) {
-                    self.fatal(format!("a varying sweep needs 2 to {} sections", crate::geom::MAX_PROFILE_SECTIONS), span, "E0442");
+                    self.fatal(
+                        format!(
+                            "a varying sweep needs 2 to {} sections",
+                            crate::geom::MAX_PROFILE_SECTIONS
+                        ),
+                        span,
+                        "E0442",
+                    );
                     return Err(Abort);
                 }
-                if let Some(crate::ir::Path::Points { points, .. }) = self.design.paths.get(path.0) {
+                if let Some(crate::ir::Path::Points { points, .. }) = self.design.paths.get(path.0)
+                {
                     if points.len() != count {
-                        self.fatal(format!("a varying sweep needs one profile for each of its {} path points", points.len()), span, "E0442");
+                        self.fatal(
+                            format!(
+                                "a varying sweep needs one profile for each of its {} path points",
+                                points.len()
+                            ),
+                            span,
+                            "E0442",
+                        );
                         return Err(Abort);
                     }
                 }
@@ -6019,7 +6074,11 @@ impl<'a> Evaluator<'a> {
             Override(Quantity),
             /// A flattened struct parameter with overridden fields (`c.tb`): its
             /// constructor call, the caller's own constructor arguments if it passed one.
-            Flat(crate::configure::StructParam, BTreeMap<String, Quantity>, Option<&'e [Arg]>),
+            Flat(
+                crate::configure::StructParam,
+                BTreeMap<String, Quantity>,
+                Option<&'e [Arg]>,
+            ),
         }
         let mut sources: Vec<(String, Source)> = Vec::with_capacity(params.len());
         for (i, p) in params.iter().enumerate() {
@@ -6041,9 +6100,7 @@ impl<'a> Evaluator<'a> {
                     };
                     let passed = match slot[i] {
                         None => None,
-                        Some(Expr::Call { callee, args, .. })
-                            if matches!(callee.as_ref(), Expr::Ident { name, .. } if *name == sp.ctor) =>
-                        {
+                        Some(Expr::Call { callee, args, .. }) if matches!(callee.as_ref(), Expr::Ident { name, .. } if *name == sp.ctor) => {
                             Some(args.as_slice())
                         }
                         Some(other) => {
@@ -6066,7 +6123,9 @@ impl<'a> Evaluator<'a> {
                         let field = &k[prefix.len()..];
                         let reference = ctor
                             .and_then(|c| c.params.iter().find(|q| q.name.node == field))
-                            .and_then(|q| self.param_reference_quantity(None, q.default.as_ref(), &q.ty));
+                            .and_then(|q| {
+                                self.param_reference_quantity(None, q.default.as_ref(), &q.ty)
+                            });
                         let Some(reference) = reference.or_else(|| {
                             ctor.and_then(|c| c.params.iter().find(|q| q.name.node == field))
                                 .and_then(|q| dimension_of_type(&q.ty))
@@ -6385,9 +6444,7 @@ impl<'a> Evaluator<'a> {
                 };
                 let passed = match bound {
                     None => None,
-                    Some(Expr::Call { callee, args, .. })
-                        if matches!(callee.as_ref(), Expr::Ident { name: n, .. } if *n == sp.ctor) =>
-                    {
+                    Some(Expr::Call { callee, args, .. }) if matches!(callee.as_ref(), Expr::Ident { name: n, .. } if *n == sp.ctor) => {
                         Some(args.as_slice())
                     }
                     Some(other) => {
@@ -9110,7 +9167,11 @@ impl<'a> Evaluator<'a> {
             let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
                 Ok(tf) => tf.to_frame(),
                 Err(why) => {
-                    self.fatal(format!("cannot derive this feature's frame: {why}"), sp, "E0794");
+                    self.fatal(
+                        format!("cannot derive this feature's frame: {why}"),
+                        sp,
+                        "E0794",
+                    );
                     return Err(Abort);
                 }
             };
@@ -10553,7 +10614,12 @@ impl<'a> Evaluator<'a> {
         let mut parts = Vec::with_capacity(exprs.len());
         for e in exprs {
             match self.eval_expr(e, scope)? {
-                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => parts.push((id, e.span())),
+                Value::Shape(id)
+                | Value::Part {
+                    shape: id,
+                    part: None,
+                    ..
+                } => parts.push((id, e.span())),
                 other => {
                     self.fatal(
                         format!(
@@ -12134,7 +12200,14 @@ impl<'a> Evaluator<'a> {
         // An ASSEMBLY (LANGUAGE.md §9.2, assemblies): its members meshed separately and
         // joined by the interface model; anything else is the single-part case.
         let assembly_root = match argv.first() {
-            Some((Value::Part { shape, part: Some(_), .. }, _)) => Some(*shape),
+            Some((
+                Value::Part {
+                    shape,
+                    part: Some(_),
+                    ..
+                },
+                _,
+            )) => Some(*shape),
             Some((v, _)) => v
                 .as_shape()
                 .filter(|id| self.design.manufacturing.assemblies.contains(id)),
@@ -12211,9 +12284,7 @@ impl<'a> Evaluator<'a> {
         let mut interface = None;
         for (i, (v, at)) in argv.iter().enumerate().skip(3) {
             match v {
-                Value::Number(q, _)
-                    if i == 3 && q.dim == crate::units::Dimension::Length =>
-                {
+                Value::Number(q, _) if i == 3 && q.dim == crate::units::Dimension::Length => {
                     mesh_size = Some(q.value)
                 }
                 Value::FemInterface(m) if interface.is_none() && i + 1 == argv.len() => {
@@ -12368,7 +12439,11 @@ impl<'a> Evaluator<'a> {
                             "`joint_gap(…)` measures the joints of an ASSEMBLY load case, but \
                              load case `{}` is on the single part `{label}` (it has no joint); \
                              give `load_case` the assembly",
-                            if case_name.is_empty() { "<unnamed>" } else { &case_name }
+                            if case_name.is_empty() {
+                                "<unnamed>"
+                            } else {
+                                &case_name
+                            }
                         ),
                         p.span,
                         "E0816",
@@ -12389,7 +12464,11 @@ impl<'a> Evaluator<'a> {
                              case `{}` is `tied()`: every joint is bonded and never opens, so \
                              its gap is zero by the model, not a measurement; measure the gap \
                              on a `contact()` case of the same assembly",
-                            if case_name.is_empty() { "<unnamed>" } else { &case_name }
+                            if case_name.is_empty() {
+                                "<unnamed>"
+                            } else {
+                                &case_name
+                            }
                         ),
                         p.span,
                         "E0816",
@@ -16813,18 +16892,24 @@ mod manufacturing_tests {
     fn capturing_emits_checks_their_shared_member_in_each_assembly_context() {
         for (field, a, b) in [
             ("process", "laser_cut", "fdm"),
-            ("process", "laser_cut { kerf: 0.1mm }", "laser_cut { kerf: 0.2mm }"),
+            (
+                "process",
+                "laser_cut { kerf: 0.1mm }",
+                "laser_cut { kerf: 0.2mm }",
+            ),
             ("material", "pla", "petg"),
         ] {
-            let src = |emit: &str, second: &str| format!(
-                "fn main() {{
+            let src = |emit: &str, second: &str| {
+                format!(
+                    "fn main() {{
                     let leaf = box(8mm, 8mm, 3mm);
                     let left = assembly(leaf, box(7mm, 8mm, 3mm)); left.{field} = {a};
                     let right = assembly(leaf, box(6mm, 8mm, 3mm)); right.{field} = {second};
                     {emit}
                     right.{field} = {a};
                 }}"
-            );
+                )
+            };
             for emit in ["emit left; emit right;", "emit assembly(left, right);"] {
                 let r = eval(&src(emit, b));
                 assert_eq!(codes(&r), ["E0707"], "{emit}: {:?}", r.diagnostics);
@@ -16840,13 +16925,15 @@ mod manufacturing_tests {
     #[test]
     fn nested_and_standalone_emits_agree_with_or_without_a_trailing_assignment() {
         for tail in ["", "outer.process = laser_cut;"] {
-            let source = |default: &str| format!(
-                "fn main() {{ process {default};
+            let source = |default: &str| {
+                format!(
+                    "fn main() {{ process {default};
                     let leaf = box(10mm, 9mm, 3mm);
                     let inner = assembly(leaf); let outer = assembly(inner);
                     outer.process = laser_cut; emit inner; emit outer; {tail}
                 }}"
-            );
+                )
+            };
             let src = source("cnc_mill");
             let r = eval(&src);
             assert_eq!(codes(&r), ["E0707"], "{tail}: {:?}", r.diagnostics);

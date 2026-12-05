@@ -346,7 +346,10 @@ fn a_nut_on_a_keyed_stud_is_turned_instead_of_the_stud() {
     let src = write(&dir, "nut.datum", &nut_on_stud(", turning(hole)", false));
     let (code, stdout, stderr) = run(&["assembly", &src]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
-    assert!(!format!("{stdout}{stderr}").contains("W0772"), "{stdout}\n{stderr}");
+    assert!(
+        !format!("{stdout}{stderr}").contains("W0772"),
+        "{stdout}\n{stderr}"
+    );
     assert!(stdout.contains("PASS: parts #0 / #1"), "{stdout}");
     assert!(
         stdout.contains("PASS: parts #1 / #2 — screwed in: overlap only inside the thread zone"),
@@ -363,7 +366,11 @@ fn a_nut_on_a_keyed_stud_is_turned_instead_of_the_stud() {
     assert!(stdout.contains("FAIL: parts #0 / #2"), "{stdout}");
     assert!(stdout.contains("PASS: parts #0 / #1"), "{stdout}");
     // Either may turn: both are swept, the bracket again out of its hole.
-    let src = write(&dir, "both.datum", &nut_on_stud(", turning(hole, stud)", false));
+    let src = write(
+        &dir,
+        "both.datum",
+        &nut_on_stud(", turning(hole, stud)", false),
+    );
     let (code, stdout, stderr) = run(&["assembly", &src]);
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
     assert!(stdout.contains("FAIL: parts #0 / #1"), "{stdout}");

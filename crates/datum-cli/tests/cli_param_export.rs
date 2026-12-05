@@ -124,7 +124,14 @@ fn a_nested_assembly_with_copies_and_purchased_fasteners() {
     let out = dir.join("out");
     // As shipped (minified): one script.
     let (code, stdout, stderr) = run(
-        &["export", &example("sub_assembly.datum"), "--target", "fusion", "-o", out.to_str().unwrap()],
+        &[
+            "export",
+            &example("sub_assembly.datum"),
+            "--target",
+            "fusion",
+            "-o",
+            out.to_str().unwrap(),
+        ],
         &[],
     );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
@@ -269,17 +276,31 @@ fn strict_refuses_fallbacks_and_writes_nothing() {
     assert!(!stderr.contains("W0923"), "{stderr}");
     let staged = files(&out);
     assert!(
-        staged.iter().any(|f| f.starts_with("glued_assembly.fusion.stage-")),
+        staged
+            .iter()
+            .any(|f| f.starts_with("glued_assembly.fusion.stage-")),
         "{staged:?}"
     );
     for f in &staged {
         assert!(read(&out.join(f)).len() <= 30_000, "{f} over one call");
     }
     let main = read(&out.join("glued_assembly.fusion.ts"));
-    assert!(main.contains(". glued_assembly.fusion.stage-01.ts … "), "{main}");
+    assert!(
+        main.contains(". glued_assembly.fusion.stage-01.ts … "),
+        "{main}"
+    );
     let o = out.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &glued, "--target", "fusion", "--readable", "-o", &o, "--strict"],
+        &[
+            "export",
+            &glued,
+            "--target",
+            "fusion",
+            "--readable",
+            "-o",
+            &o,
+            "--strict",
+        ],
         &[("DATUM_FUSION_CALL_BYTES", "60000")],
     );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
@@ -574,7 +595,10 @@ fn a_script_too_large_for_one_call_is_split() {
     let data = read(&out.join("product.fusion.data-01.ts"));
     assert!(data.contains("app.documents.add("), "{data}");
     // The data under its content key (equal data is stored once), packed.
-    assert!(data.contains("design.attributes.add('datum_frozen', \"d"), "{data}");
+    assert!(
+        data.contains("design.attributes.add('datum_frozen', \"d"),
+        "{data}"
+    );
     assert!(data.contains("|"), "{data}");
     let ts = read(&out.join("product.fusion.ts"));
     assert!(ts.contains("SPLIT for the size of one call"), "{ts}");
@@ -585,9 +609,7 @@ fn a_script_too_large_for_one_call_is_split() {
         !ts.contains("app.documents.add("),
         "builds in the active document"
     );
-    assert!(
-        ts.contains("design.attributes.itemByName('datum_frozen', 'd")
-    );
+    assert!(ts.contains("design.attributes.itemByName('datum_frozen', 'd"));
     // The data script carries the export's identity; the main script checks it first.
     let id = ts
         .lines()
@@ -619,11 +641,30 @@ fn usage_errors() {
     let (code, _, _) = run(&["export", &src, "-o", &o, "--strict"], &[]);
     assert_eq!(code, Some(2));
     let file = write(&dir, "taken.ts", "x");
-    let (code, _, stderr) = run(&["export", &src, "--target", "fusion", "--readable", "-o", &file], &[]);
+    let (code, _, stderr) = run(
+        &[
+            "export",
+            &src,
+            "--target",
+            "fusion",
+            "--readable",
+            "-o",
+            &file,
+        ],
+        &[],
+    );
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("E0508"), "{stderr}");
     let (code, _, _) = run(
-        &["export", "nope.datum", "--target", "fusion", "--readable", "-o", &o],
+        &[
+            "export",
+            "nope.datum",
+            "--target",
+            "fusion",
+            "--readable",
+            "-o",
+            &o,
+        ],
         &[],
     );
     assert_eq!(code, Some(2));
@@ -1013,7 +1054,16 @@ fn a_file_over_one_call_is_warned() {
     }
     let o2 = dir.join("strict").to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &src, "--target", "fusion", "--readable", "-o", &o2, "--strict"],
+        &[
+            "export",
+            &src,
+            "--target",
+            "fusion",
+            "--readable",
+            "-o",
+            &o2,
+            "--strict",
+        ],
         &[("DATUM_FUSION_CALL_BYTES", "1000")],
     );
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
@@ -1029,7 +1079,10 @@ fn a_file_over_one_call_is_warned() {
 #[test]
 fn closed_surface_shell_exports_as_native_fusion_stitch() {
     let dir = tmp("stitched_block");
-    let src = write(&dir, "block.datum", r#"fn part() -> Solid {
+    let src = write(
+        &dir,
+        "block.datum",
+        r#"fn part() -> Solid {
     let o=(0mm,0mm,0mm); let x=(10mm,0mm,0mm); let y=(0mm,8mm,0mm); let xy=(10mm,8mm,0mm);
     let z=(0mm,0mm,6mm); let xz=(10mm,0mm,6mm); let yz=(0mm,8mm,6mm); let xyz=(10mm,8mm,6mm);
     return stitch([surface_patch([[o,x],[y,xy]]),surface_patch([[z,xz],[yz,xyz]]),
@@ -1037,7 +1090,8 @@ fn closed_surface_shell_exports_as_native_fusion_stitch() {
         surface_patch([[o,y],[z,yz]]),surface_patch([[x,xy],[xz,xyz]])]);
 }
 fn main() { emit part(); }
-"#);
+"#,
+    );
     let out = dir.join("out");
     let (code, stdout, stderr) = export(&src, &out, &["--strict"]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
@@ -1097,12 +1151,21 @@ fn a_module_context_exports_its_fields_and_param_selects() {
     let only = dir.join("only");
     let (code, stdout, stderr) = export(&src, &only, &["--param", "c.tb"]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
-    assert!(stdout.contains("export: `board` to fusion (c.tb = 3mm)"), "{stdout}");
+    assert!(
+        stdout.contains("export: `board` to fusion (c.tb = 3mm)"),
+        "{stdout}"
+    );
     let ts = read(&only.join("board.fusion.ts"));
-    assert!(!ts.contains("'c.wb'") && !ts.contains("param('len'"), "{ts}");
+    assert!(
+        !ts.contains("'c.wb'") && !ts.contains("param('len'"),
+        "{ts}"
+    );
     let (code, _, stderr) = export(&src, &dir.join("bad"), &["--param", "c.nope"]);
     assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.contains("E0477") && stderr.contains("c.nope"), "{stderr}");
+    assert!(
+        stderr.contains("E0477") && stderr.contains("c.nope"),
+        "{stderr}"
+    );
     assert!(!dir.join("bad").exists());
 }
 
@@ -1133,7 +1196,13 @@ fn a_documents_export_shares_its_parameters_and_writes_the_parameter_checks() {
     let (code, stdout, stderr) = export(
         &src,
         &out,
-        &["--documents", "--param", "c.tb", "--param-check", "c.tb=4mm"],
+        &[
+            "--documents",
+            "--param",
+            "c.tb",
+            "--param-check",
+            "c.tb=4mm",
+        ],
     );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     let main = read(&out.join("board.fusion.ts"));
@@ -1158,7 +1227,10 @@ fn a_documents_export_shares_its_parameters_and_writes_the_parameter_checks() {
             "//   PCHECK 1 c.tb=4mm assembly back: board.fusion.pcheck-01-06.ts",
         ]
     );
-    assert!(params.contains("['c.tb', 'c_tb', '3 mm', 'mm', 0.3"), "{params}");
+    assert!(
+        params.contains("['c.tb', 'c_tb', '3 mm', 'mm', 0.3"),
+        "{params}"
+    );
     assert!(params.contains("isFavorite = true"), "{params}");
     let part = read(&out.join("board.board.fusion.ts"));
     assert!(part.contains("deriveParams('"), "{part}");
@@ -1173,9 +1245,15 @@ fn a_documents_export_shares_its_parameters_and_writes_the_parameter_checks() {
     );
     assert!(moved.contains("@datum-target-folder@"), "{moved}");
     let set = read(&out.join("board.fusion.pcheck-01-01.ts"));
-    assert!(set.contains("p.expression = '4 mm'") && set.contains("@datum-parameters-doc@"), "{set}");
+    assert!(
+        set.contains("p.expression = '4 mm'") && set.contains("@datum-parameters-doc@"),
+        "{set}"
+    );
     let back = read(&out.join("board.fusion.pcheck-01-06.ts"));
-    assert!(back.contains("@datum-assembly-doc@") && back.contains("doc.save("), "{back}");
+    assert!(
+        back.contains("@datum-assembly-doc@") && back.contains("doc.save("),
+        "{back}"
+    );
 }
 
 // Value: protects=the `///` description of an exported parameter becomes its Fusion comment
@@ -1220,16 +1298,28 @@ fn described_parameters_carry_their_description_into_every_fusion_comment() {
     let wb = "'c.wb → board'";
     let params = read(&out.join("board.fusion.parameters.ts"));
     assert!(params.contains(tb) && params.contains(wb), "{params}");
-    assert!(params.contains("made.attributes.add('datum', 'name', datum)"), "{params}");
+    assert!(
+        params.contains("made.attributes.add('datum', 'name', datum)"),
+        "{params}"
+    );
     assert!(!params.contains("'datum: '"), "{params}");
     assert!(!params.contains("never exported"), "{params}");
     let part = read(&out.join("board.board.fusion.ts"));
-    assert!(part.contains(&format!("paramRef('c.tb', 'c_tb', '3 mm', 'mm', {tb}, ")), "{part}");
+    assert!(
+        part.contains(&format!("paramRef('c.tb', 'c_tb', '3 mm', 'mm', {tb}, ")),
+        "{part}"
+    );
     // the update of an existing parameters document sets the comment, finds the parameter by
     // its datum name (an older export's `datum: c.tb` comment too) and stamps the attribute
     let upd = read(&out.join("board.fusion.parameters-update.ts"));
-    assert!(upd.contains(tb) && upd.contains("p.comment = note"), "{upd}");
-    assert!(upd.contains("datumName(u) === datum") && upd.contains("function datumName("), "{upd}");
+    assert!(
+        upd.contains(tb) && upd.contains("p.comment = note"),
+        "{upd}"
+    );
+    assert!(
+        upd.contains("datumName(u) === datum") && upd.contains("function datumName("),
+        "{upd}"
+    );
 }
 
 /// A plate panel-mounted to two posts whose spacing `s` is a parameter (the Verschalung's

@@ -501,9 +501,7 @@ pub static MATERIALS: &[Material] = &[
 /// name (never a panic). Matching is case-insensitive so `"pla"` and `"PLA"` both
 /// resolve.
 pub fn material_by_name(name: &str) -> Option<&'static Material> {
-    MATERIALS
-        .iter()
-        .find(|m| m.name.eq_ignore_ascii_case(name))
+    MATERIALS.iter().find(|m| m.name.eq_ignore_ascii_case(name))
 }
 
 /// Look up a material by its exact source ident (`"petg"`, `"mild_steel"`) — what
@@ -822,7 +820,10 @@ mod tests {
             .iter()
             .map(|m| m.cost_factor)
             .fold(f64::INFINITY, f64::min);
-        assert!((min - 1.0).abs() < 1e-9, "cheapest cost factor should be 1.0");
+        assert!(
+            (min - 1.0).abs() < 1e-9,
+            "cheapest cost factor should be 1.0"
+        );
     }
 
     #[test]

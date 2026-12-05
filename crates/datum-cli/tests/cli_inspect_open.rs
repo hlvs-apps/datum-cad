@@ -75,10 +75,7 @@ fn an_open_body_says_it_bounds_no_volume() {
         ),
         "{out}"
     );
-    assert!(
-        !out.contains("none") && !out.contains("left out"),
-        "{out}"
-    );
+    assert!(!out.contains("none") && !out.contains("left out"), "{out}");
 
     let open = dir.join("open.stl");
     box_stl(&open, true);
@@ -97,11 +94,8 @@ fn an_open_body_says_it_bounds_no_volume() {
 
     // A STEP solid with one of its six faces dropped from its shell.
     let src = dir.join("block.datum");
-    std::fs::write(
-        &src,
-        "fn main() {\n    emit box(40mm, 30mm, 20mm);\n}\n",
-    )
-    .expect("write source");
+    std::fs::write(&src, "fn main() {\n    emit box(40mm, 30mm, 20mm);\n}\n")
+        .expect("write source");
     let step = dir.join("block.step");
     let (code, out, err) = run(&[
         "build",
@@ -118,7 +112,10 @@ fn an_open_body_says_it_bounds_no_volume() {
     std::fs::write(&bad, format!("{}{}", &text[..last], &text[close..])).expect("write STEP");
     let (code, out, err) = run(&["inspect", step.to_str().expect("utf-8")]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains("  volume 24000.0000 mm³   area 5200.0000 mm²"), "{out}");
+    assert!(
+        out.contains("  volume 24000.0000 mm³   area 5200.0000 mm²"),
+        "{out}"
+    );
     let (code, out, err) = run(&["inspect", bad.to_str().expect("utf-8")]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     assert!(

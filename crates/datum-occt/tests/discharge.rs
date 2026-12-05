@@ -19,7 +19,11 @@ use std::path::PathBuf;
 /// through the module-aware pipeline and return its IR design. `gear_pair/` is a
 /// multi-file module in v2, so we load by PATH (not `include_str!`).
 fn design_of(name: &str) -> datum_core::ir::Design {
-    let path = PathBuf::from(format!("{}/../../examples/{}", env!("CARGO_MANIFEST_DIR"), name));
+    let path = PathBuf::from(format!(
+        "{}/../../examples/{}",
+        env!("CARGO_MANIFEST_DIR"),
+        name
+    ));
     let result = compile_path(&path);
     assert!(
         result.accepted(),
@@ -45,7 +49,12 @@ fn passing_clearance_obligation_discharges_to_pass_with_measured_value() {
 
     assert_eq!(report.results.len(), 1, "one clearance obligation");
     let r = &report.results[0];
-    assert_eq!(r.status, Status::Pass, "spaced gears must pass: {}", r.detail);
+    assert_eq!(
+        r.status,
+        Status::Pass,
+        "spaced gears must pass: {}",
+        r.detail
+    );
     let measured = r.measured.expect("a measured clearance");
     assert!(
         measured > 3.0 && measured < 6.0,
@@ -105,7 +114,11 @@ fn an_even_tooth_count_pair_meshes_after_phasing() {
         fn main() { process fdm; emit pair(); }
     "#;
     let result = compile(src);
-    assert!(result.accepted(), "even pair compiles: {:?}", result.diagnostics);
+    assert!(
+        result.accepted(),
+        "even pair compiles: {:?}",
+        result.diagnostics
+    );
     let design = result.design.expect("a compiled program yields an IR");
     let mut backend = OcctBackend::new();
     let report = discharge(&design, &mut backend);
@@ -117,7 +130,10 @@ fn an_even_tooth_count_pair_meshes_after_phasing() {
         r.detail
     );
     let measured = r.measured.expect("a measured interference volume");
-    assert!(measured.abs() < 1.0, "phased even pair interference ~0, got {measured}");
+    assert!(
+        measured.abs() < 1.0,
+        "phased even pair interference ~0, got {measured}"
+    );
 }
 
 #[test]
@@ -168,7 +184,11 @@ fn discharge_is_deterministic_within_a_tolerance_band() {
 /// B14: compile an inline source (asserting it is accepted).
 fn design_of_src(src: &str) -> datum_core::ir::Design {
     let result = compile(src);
-    assert!(result.accepted(), "front end rejected: {:?}", result.diagnostics);
+    assert!(
+        result.accepted(),
+        "front end rejected: {:?}",
+        result.diagnostics
+    );
     result.design.expect("a compiled program yields an IR")
 }
 
@@ -203,11 +223,19 @@ fn volume_mass_and_weight_are_measured_on_the_exact_kernel_volume() {
     assert!(rel(r[0].measured.unwrap(), va), "{:?}", r[0]);
     let ma = va * 1.24e-9;
     assert!(rel(r[1].measured.unwrap(), ma), "{:?}", r[1]);
-    assert!(r[1].detail.contains("measured mass 7.44g"), "{}", r[1].detail);
+    assert!(
+        r[1].detail.contains("measured mass 7.44g"),
+        "{}",
+        r[1].detail
+    );
     let g = datum_core::units::STANDARD_GRAVITY;
     assert!(rel(r[2].measured.unwrap(), vb * 1.27e-9 * g), "{:?}", r[2]);
     // The assembly: Σ ρᵢ Vᵢ g over its members; `2 · weight <= 26N` is `weight <= 13N`.
-    assert!(rel(r[3].measured.unwrap(), (ma + vb * 1.27e-9) * g), "{:?}", r[3]);
+    assert!(
+        rel(r[3].measured.unwrap(), (ma + vb * 1.27e-9) * g),
+        "{:?}",
+        r[3]
+    );
     assert_eq!(r[3].threshold, Some(13.0));
     // Deterministic: a second run reads the same numbers.
     let again = discharge(&d, &mut OcctBackend::new());

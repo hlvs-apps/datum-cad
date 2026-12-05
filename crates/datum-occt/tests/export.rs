@@ -40,7 +40,9 @@ fn validate_design(design: &datum_core::ir::Design, name: &str) {
         "`{name}` STEP should contain the ISO-10303-21 header"
     );
     assert!(
-        step_text.contains("MANIFOLD_SOLID_BREP") || step_text.contains("CLOSED_SHELL") || step_text.contains("ADVANCED_BREP_SHAPE_REPRESENTATION"),
+        step_text.contains("MANIFOLD_SOLID_BREP")
+            || step_text.contains("CLOSED_SHELL")
+            || step_text.contains("ADVANCED_BREP_SHAPE_REPRESENTATION"),
         "`{name}` STEP should contain b-rep entities"
     );
 
@@ -266,7 +268,9 @@ fn revolve_full_turn_volume_is_the_analytic_disc() {
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("revolve should lower");
-    let vol = backend.volume(handle).expect("OCCT measures revolve volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures revolve volume");
     let expected = std::f64::consts::PI * 20.0 * 20.0 * 6.0; // π·r²·h
     assert!(
         (vol - expected).abs() < expected * 1e-3,
@@ -338,7 +342,9 @@ fn revolve_partial_angle_is_proportionally_smaller_and_positive() {
         let design = result.design.as_ref().expect("revolve program produced IR");
         let mut backend = OcctBackend::new();
         let handle = lower(design, &mut backend).expect("revolve should lower");
-        backend.volume(handle).expect("OCCT measures revolve volume")
+        backend
+            .volume(handle)
+            .expect("OCCT measures revolve volume")
     };
 
     let full = measure(full_src);
@@ -381,7 +387,11 @@ fn filleted_box_volume_is_strictly_less_than_the_raw_box() {
     "#;
 
     let raw_design = compile(raw_src);
-    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    assert!(
+        raw_design.accepted(),
+        "raw box compile: {:?}",
+        raw_design.diagnostics
+    );
     let filleted_design = compile(filleted_src);
     assert!(
         filleted_design.accepted(),
@@ -393,12 +403,17 @@ fn filleted_box_volume_is_strictly_less_than_the_raw_box() {
     let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
     let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
 
-    let filleted = lower(filleted_design.design.as_ref().unwrap(), &mut backend)
-        .expect("filleted box lowers");
-    let filleted_vol = backend.volume(filleted).expect("OCCT measures filleted box volume");
+    let filleted =
+        lower(filleted_design.design.as_ref().unwrap(), &mut backend).expect("filleted box lowers");
+    let filleted_vol = backend
+        .volume(filleted)
+        .expect("OCCT measures filleted box volume");
 
     assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
-    assert!(filleted_vol > 0.0, "filleted box has positive volume, got {filleted_vol}");
+    assert!(
+        filleted_vol > 0.0,
+        "filleted box has positive volume, got {filleted_vol}"
+    );
     assert!(
         filleted_vol < raw_vol,
         "filleting must REMOVE material: filleted {filleted_vol} should be < raw {raw_vol}"
@@ -421,9 +436,14 @@ fn fillet_radius_too_large_for_the_smallest_edge_is_an_error_not_a_crash() {
     // A sane radius on the same cube succeeds and removes material.
     let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
     let raw = backend.volume(cube2).expect("raw cube volume");
-    let rounded = backend.fillet(cube2, 3.0).expect("a 3mm fillet on a 20mm cube succeeds");
+    let rounded = backend
+        .fillet(cube2, 3.0)
+        .expect("a 3mm fillet on a 20mm cube succeeds");
     let rounded_vol = backend.volume(rounded).expect("rounded volume");
-    assert!(rounded_vol < raw, "a real fillet removes material: {rounded_vol} < {raw}");
+    assert!(
+        rounded_vol < raw,
+        "a real fillet removes material: {rounded_vol} < {raw}"
+    );
 }
 
 #[test]
@@ -455,7 +475,11 @@ fn chamfered_box_volume_is_strictly_less_than_the_raw_box() {
     "#;
 
     let raw_design = compile(raw_src);
-    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    assert!(
+        raw_design.accepted(),
+        "raw box compile: {:?}",
+        raw_design.diagnostics
+    );
     let chamfered_design = compile(chamfered_src);
     assert!(
         chamfered_design.accepted(),
@@ -469,10 +493,15 @@ fn chamfered_box_volume_is_strictly_less_than_the_raw_box() {
 
     let chamfered = lower(chamfered_design.design.as_ref().unwrap(), &mut backend)
         .expect("chamfered box lowers");
-    let chamfered_vol = backend.volume(chamfered).expect("OCCT measures chamfered box volume");
+    let chamfered_vol = backend
+        .volume(chamfered)
+        .expect("OCCT measures chamfered box volume");
 
     assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
-    assert!(chamfered_vol > 0.0, "chamfered box has positive volume, got {chamfered_vol}");
+    assert!(
+        chamfered_vol > 0.0,
+        "chamfered box has positive volume, got {chamfered_vol}"
+    );
     assert!(
         chamfered_vol < raw_vol,
         "chamfering must REMOVE material: chamfered {chamfered_vol} should be < raw {raw_vol}"
@@ -495,9 +524,14 @@ fn chamfer_distance_too_large_for_the_smallest_edge_is_an_error_not_a_crash() {
     // A sane distance on the same cube succeeds and removes material.
     let cube2 = backend.box3(20.0, 20.0, 20.0).expect("cube2");
     let raw = backend.volume(cube2).expect("raw cube volume");
-    let bevelled = backend.chamfer(cube2, 3.0).expect("a 3mm chamfer on a 20mm cube succeeds");
+    let bevelled = backend
+        .chamfer(cube2, 3.0)
+        .expect("a 3mm chamfer on a 20mm cube succeeds");
     let bevelled_vol = backend.volume(bevelled).expect("bevelled volume");
-    assert!(bevelled_vol < raw, "a real chamfer removes material: {bevelled_vol} < {raw}");
+    assert!(
+        bevelled_vol < raw,
+        "a real chamfer removes material: {bevelled_vol} < {raw}"
+    );
 }
 
 // ---- Rigid-body transforms: move / rotate ------------------------------------
@@ -520,15 +554,26 @@ fn moved_box_preserves_volume_and_actually_relocates() {
         }
     "#;
     let raw_design = compile(raw_src);
-    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    assert!(
+        raw_design.accepted(),
+        "raw box compile: {:?}",
+        raw_design.diagnostics
+    );
     let moved_design = compile(moved_src);
-    assert!(moved_design.accepted(), "moved box compile: {:?}", moved_design.diagnostics);
+    assert!(
+        moved_design.accepted(),
+        "moved box compile: {:?}",
+        moved_design.diagnostics
+    );
 
     let mut backend = OcctBackend::new();
     let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
     let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
-    let moved = lower(moved_design.design.as_ref().unwrap(), &mut backend).expect("moved box lowers");
-    let moved_vol = backend.volume(moved).expect("OCCT measures moved box volume");
+    let moved =
+        lower(moved_design.design.as_ref().unwrap(), &mut backend).expect("moved box lowers");
+    let moved_vol = backend
+        .volume(moved)
+        .expect("OCCT measures moved box volume");
 
     assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
     assert!(
@@ -536,7 +581,9 @@ fn moved_box_preserves_volume_and_actually_relocates() {
         "a move PRESERVES volume: moved {moved_vol} should equal raw {raw_vol}"
     );
     // The moved copy (X in [100,120]) does not overlap the original (X in [0,20]).
-    let overlap = backend.common_volume(raw, moved).expect("OCCT measures common volume");
+    let overlap = backend
+        .common_volume(raw, moved)
+        .expect("OCCT measures common volume");
     assert!(
         overlap < raw_vol * 1e-3,
         "a 100mm move must relocate the box clear of the original: overlap {overlap} ~ 0"
@@ -561,15 +608,26 @@ fn rotated_box_preserves_volume() {
         }
     "#;
     let raw_design = compile(raw_src);
-    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    assert!(
+        raw_design.accepted(),
+        "raw box compile: {:?}",
+        raw_design.diagnostics
+    );
     let rotated_design = compile(rotated_src);
-    assert!(rotated_design.accepted(), "rotated box compile: {:?}", rotated_design.diagnostics);
+    assert!(
+        rotated_design.accepted(),
+        "rotated box compile: {:?}",
+        rotated_design.diagnostics
+    );
 
     let mut backend = OcctBackend::new();
     let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
     let raw_vol = backend.volume(raw).expect("OCCT measures raw box volume");
-    let rotated = lower(rotated_design.design.as_ref().unwrap(), &mut backend).expect("rotated box lowers");
-    let rotated_vol = backend.volume(rotated).expect("OCCT measures rotated box volume");
+    let rotated =
+        lower(rotated_design.design.as_ref().unwrap(), &mut backend).expect("rotated box lowers");
+    let rotated_vol = backend
+        .volume(rotated)
+        .expect("OCCT measures rotated box volume");
 
     let expected = 50.0 * 30.0 * 20.0; // 30_000 mm^3
     assert!(
@@ -591,10 +649,17 @@ fn rotate_with_a_zero_axis_is_rejected_e0464_through_occt() {
         }
     "#;
     let result = compile(src);
-    assert!(result.accepted(), "zero-axis rotate compiles (the guard is at lowering): {:?}", result.diagnostics);
+    assert!(
+        result.accepted(),
+        "zero-axis rotate compiles (the guard is at lowering): {:?}",
+        result.diagnostics
+    );
     let mut backend = OcctBackend::new();
     let r = lower(result.design.as_ref().unwrap(), &mut backend);
-    assert!(r.is_err(), "a zero rotation axis must be a clean Err through OCCT, not a crash");
+    assert!(
+        r.is_err(),
+        "a zero rotation axis must be a clean Err through OCCT, not a crash"
+    );
     let diags = r.unwrap_err();
     assert!(
         diags.iter().any(|d| d.code.as_deref() == Some("E0464")),
@@ -625,11 +690,16 @@ fn bore_hole_through_a_z_moved_cylinder_removes_the_full_through_annulus() {
         "compile of moved-cylinder bore failed: {:?}",
         result.diagnostics
     );
-    let design = result.design.as_ref().expect("moved-cylinder bore produced IR");
+    let design = result
+        .design
+        .as_ref()
+        .expect("moved-cylinder bore produced IR");
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("moved-cylinder bore should lower");
-    let vol = backend.volume(handle).expect("OCCT measures the bored volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures the bored volume");
 
     let big_r = 10.0_f64; // Ø20 → R = 10
     let bore_r = 4.0_f64; // Ø8  → r = 4
@@ -666,7 +736,9 @@ fn bore_hole_through_a_box_removes_a_corner_quarter_cylinder() {
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("box bore should lower");
-    let vol = backend.volume(handle).expect("OCCT measures the bored box volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures the bored box volume");
 
     let bore_r = 4.0_f64; // Ø8 → r = 4
     let dz = 12.0_f64;
@@ -696,11 +768,16 @@ fn bore_hole_through_a_plain_cylinder_removes_the_full_through_annulus() {
         "compile of plain-cylinder bore failed: {:?}",
         result.diagnostics
     );
-    let design = result.design.as_ref().expect("plain-cylinder bore produced IR");
+    let design = result
+        .design
+        .as_ref()
+        .expect("plain-cylinder bore produced IR");
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("plain-cylinder bore should lower");
-    let vol = backend.volume(handle).expect("OCCT measures the bored volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures the bored volume");
 
     let big_r = 10.0_f64;
     let bore_r = 4.0_f64;
@@ -736,7 +813,9 @@ fn cut_removes_the_tool_volume_from_the_base() {
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("cut should lower");
-    let vol = backend.volume(handle).expect("OCCT measures the cut volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures the cut volume");
     let expected = 64_000.0 - 12_000.0; // 52_000 mm³
     assert!(
         (vol - expected).abs() < 1.0,
@@ -769,7 +848,9 @@ fn cut_with_a_moved_cylinder_drills_an_off_center_hole() {
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("off-center cut should lower");
-    let vol = backend.volume(handle).expect("OCCT measures the off-center cut volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures the off-center cut volume");
     let bore_r = 8.0_f64;
     let removed = std::f64::consts::PI * bore_r * bore_r * 10.0;
     let expected = 16_000.0 - removed;
@@ -799,12 +880,17 @@ fn cut_with_a_moved_and_rotated_tool_lowers_to_a_positive_finite_volume() {
         "compile of moved+rotated cut failed: {:?}",
         result.diagnostics
     );
-    let design = result.design.as_ref().expect("moved+rotated cut produced IR");
+    let design = result
+        .design
+        .as_ref()
+        .expect("moved+rotated cut produced IR");
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend)
         .expect("a moved-AND-rotated tool must lower (no +Z restriction)");
-    let vol = backend.volume(handle).expect("OCCT measures the cut volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures the cut volume");
     let base_vol = 40.0 * 40.0 * 20.0; // 32_000 mm³
     assert!(
         vol.is_finite() && vol > 0.0 && vol < base_vol,
@@ -874,8 +960,11 @@ fn fuse_produces_one_cuttable_solid_through_occt() {
 
     // The deliverable (the cut body) lowers + measures.
     let mut backend = OcctBackend::new();
-    let cut_handle = lower(design, &mut backend).expect("fused body must be cuttable (a single solid)");
-    let cut_vol = backend.volume(cut_handle).expect("OCCT measures the cut volume");
+    let cut_handle =
+        lower(design, &mut backend).expect("fused body must be cuttable (a single solid)");
+    let cut_vol = backend
+        .volume(cut_handle)
+        .expect("OCCT measures the cut volume");
 
     // Build the fused body alone (the same two overlapping boxes, no cut) on a fresh
     // backend so we have its pre-cut volume to compare against. Two overlapping
@@ -886,7 +975,9 @@ fn fuse_produces_one_cuttable_solid_through_occt() {
     let b2 = ub.box3(20.0, 20.0, 10.0).expect("box B");
     let b2 = ub.translate(b2, 5.0, 0.0, 0.0).expect("move B +5x");
     let fused_handle = ub.fuse(a, b2).expect("fuse the two overlapping boxes");
-    let fused_vol = ub.volume(fused_handle).expect("OCCT measures the fused volume");
+    let fused_vol = ub
+        .volume(fused_handle)
+        .expect("OCCT measures the fused volume");
 
     assert!(
         fused_vol.is_finite() && fused_vol > 0.0,
@@ -981,7 +1072,9 @@ fn extruded_hexagon_volume_equals_analytic_area_times_height() {
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("hex post should lower");
-    let vol = backend.volume(handle).expect("OCCT measures hex prism volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures hex prism volume");
 
     let a = 12.0_f64;
     let area = (3.0_f64).sqrt() / 2.0 * a * a; // (sqrt(3)/2)*a^2 for across-flats a
@@ -1004,12 +1097,18 @@ fn extruded_rect_profile_volume_equals_the_equivalent_box() {
         }
     "#;
     let result = compile(src);
-    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    assert!(
+        result.accepted(),
+        "compile failed: {:?}",
+        result.diagnostics
+    );
     let design = result.design.as_ref().expect("produced IR");
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("rect extrude lowers");
-    let vol = backend.volume(handle).expect("OCCT measures extruded box volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures extruded box volume");
     let expected = 40.0 * 20.0 * 5.0; // 4000 mm^3
     assert!(
         (vol - expected).abs() < 1e-2,
@@ -1085,7 +1184,9 @@ fn linear_pattern_volume_is_count_times_single_copy() {
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("linear pattern should lower");
-    let vol = backend.volume(handle).expect("OCCT measures pattern volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures pattern volume");
 
     let single = std::f64::consts::PI * 3.0_f64 * 3.0 * 4.0; // pi*r^2*h, r=3mm, h=4mm
     let expected = 5.0 * single;
@@ -1133,7 +1234,9 @@ fn circular_pattern_volume_is_count_times_single_copy() {
 
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("circular pattern should lower");
-    let vol = backend.volume(handle).expect("OCCT measures pattern volume");
+    let vol = backend
+        .volume(handle)
+        .expect("OCCT measures pattern volume");
 
     let single = std::f64::consts::PI * 3.0_f64 * 3.0 * 4.0; // pi*r^2*h, r=3mm, h=4mm
     let expected = 6.0 * single;
@@ -1196,9 +1299,15 @@ fn build_and_validate_envelope(part: &datum_core::ir::StandardPart, name: &str) 
     let step = dir.join(format!("datum_m3_envelope_{name}.step"));
 
     let tris = backend.write_stl(handle, &stl, 0.1).expect("STL export");
-    assert!(tris > 0, "`{name}` envelope STL should have triangles, got {tris}");
+    assert!(
+        tris > 0,
+        "`{name}` envelope STL should have triangles, got {tris}"
+    );
     let stl_bytes = std::fs::read(&stl).expect("read STL");
-    assert!(stl_bytes.len() > 100, "`{name}` envelope STL suspiciously small");
+    assert!(
+        stl_bytes.len() > 100,
+        "`{name}` envelope STL suspiciously small"
+    );
     assert!(
         stl_bytes.starts_with(b"solid"),
         "`{name}` ASCII STL should start with `solid`"
@@ -1275,9 +1384,17 @@ fn shelled_box_volume_is_strictly_less_than_the_raw_box_and_positive() {
     "#;
 
     let raw_design = compile(raw_src);
-    assert!(raw_design.accepted(), "raw box compile: {:?}", raw_design.diagnostics);
+    assert!(
+        raw_design.accepted(),
+        "raw box compile: {:?}",
+        raw_design.diagnostics
+    );
     let cup_design = compile(cup_src);
-    assert!(cup_design.accepted(), "cup compile: {:?}", cup_design.diagnostics);
+    assert!(
+        cup_design.accepted(),
+        "cup compile: {:?}",
+        cup_design.diagnostics
+    );
 
     let mut backend = OcctBackend::new();
     let raw = lower(raw_design.design.as_ref().unwrap(), &mut backend).expect("raw box lowers");
@@ -1287,7 +1404,10 @@ fn shelled_box_volume_is_strictly_less_than_the_raw_box_and_positive() {
     let cup_vol = backend.volume(cup).expect("OCCT measures cup volume");
 
     assert!(raw_vol > 0.0, "raw box has positive volume, got {raw_vol}");
-    assert!(cup_vol > 0.0, "the shelled cup keeps positive (wall) volume, got {cup_vol}");
+    assert!(
+        cup_vol > 0.0,
+        "the shelled cup keeps positive (wall) volume, got {cup_vol}"
+    );
     assert!(
         cup_vol < raw_vol,
         "shelling must REMOVE material: cup {cup_vol} should be < raw {raw_vol}"
@@ -1322,7 +1442,11 @@ fn shelled_cup_outer_bounding_box_is_unchanged_the_top_is_open() {
         }
     "#;
     let cup_design = compile(cup_src);
-    assert!(cup_design.accepted(), "cup compile: {:?}", cup_design.diagnostics);
+    assert!(
+        cup_design.accepted(),
+        "cup compile: {:?}",
+        cup_design.diagnostics
+    );
     let mut backend = OcctBackend::new();
     let cup = lower(cup_design.design.as_ref().unwrap(), &mut backend).expect("cup lowers");
     let cup_vol = backend.volume(cup).expect("OCCT measures cup volume");
@@ -1350,7 +1474,11 @@ fn shell_face_top_of_a_cylinder_is_an_error_not_a_silent_empty_set() {
         }
     "#;
     let result = compile(src);
-    assert!(result.accepted(), "cylinder-cup compile: {:?}", result.diagnostics);
+    assert!(
+        result.accepted(),
+        "cylinder-cup compile: {:?}",
+        result.diagnostics
+    );
     let mut backend = OcctBackend::new();
     let r = lower(result.design.as_ref().unwrap(), &mut backend);
     assert!(r.is_err(), "a .face_top on a cylinder must be a clean Err");
@@ -1388,10 +1516,15 @@ fn shell_thickness_too_large_for_the_wall_is_an_error_not_a_crash() {
         point: (10.0, 10.0, 20.0),
         normal: (0.0, 0.0, 1.0),
     };
-    let cup = backend.shell(cube2, &[top2], 2.0).expect("a 2mm shell on a 20mm cube succeeds");
+    let cup = backend
+        .shell(cube2, &[top2], 2.0)
+        .expect("a 2mm shell on a 20mm cube succeeds");
     let cup_vol = backend.volume(cup).expect("cup volume");
     assert!(cup_vol > 0.0, "the cup keeps positive wall volume");
-    assert!(cup_vol < raw, "a real shell removes material: {cup_vol} < {raw}");
+    assert!(
+        cup_vol < raw,
+        "a real shell removes material: {cup_vol} < {raw}"
+    );
 }
 
 #[test]
@@ -1465,7 +1598,10 @@ fn selective_fillet_volume_is_between_the_raw_box_and_the_all_edges_fillet() {
     let selective = volume_of(selective_src, &mut backend);
     let all_edges = volume_of(all_edges_src, &mut backend);
 
-    assert!(raw > 0.0 && selective > 0.0 && all_edges > 0.0, "all volumes positive");
+    assert!(
+        raw > 0.0 && selective > 0.0 && all_edges > 0.0,
+        "all volumes positive"
+    );
     assert!(
         selective < raw,
         "a selective fillet REMOVES material: selective {selective} should be < raw {raw}"
@@ -1570,7 +1706,10 @@ fn selective_fillet_radius_too_large_is_an_error_not_a_crash() {
         .fillet_edges(cube2, &[vert2], 3.0)
         .expect("a 3mm selective fillet on a 20mm cube edge succeeds");
     let rounded_vol = backend.volume(rounded).expect("rounded volume");
-    assert!(rounded_vol > 0.0 && rounded_vol < raw, "a real fillet removes material: {rounded_vol} < {raw}");
+    assert!(
+        rounded_vol > 0.0 && rounded_vol < raw,
+        "a real fillet removes material: {rounded_vol} < {raw}"
+    );
 }
 
 #[test]
@@ -1659,7 +1798,11 @@ fn swept_pipe_volume_is_approximately_section_area_times_path_length() {
         }
     "#;
     let result = compile(src);
-    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    assert!(
+        result.accepted(),
+        "compile failed: {:?}",
+        result.diagnostics
+    );
     let design = result.design.as_ref().expect("sweep produced IR");
 
     let mut backend = OcctBackend::new();
@@ -1731,7 +1874,11 @@ fn helix_sweep_builds_a_coarse_spring_with_positive_volume() {
         }
     "#;
     let result = compile(src);
-    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    assert!(
+        result.accepted(),
+        "compile failed: {:?}",
+        result.diagnostics
+    );
     let design = result.design.as_ref().expect("helix sweep produced IR");
 
     let mut backend = OcctBackend::new();
@@ -1739,10 +1886,12 @@ fn helix_sweep_builds_a_coarse_spring_with_positive_volume() {
     let vol = backend.volume(handle).expect("OCCT measures spring volume");
     // circle_profile is a fixed regular polygon: measure its area on the kernel too.
     let section = lower(
-        compile("fn main() { process fdm; emit extrude(circle_profile(3.0mm), 1.0mm, datum_z()); }")
-            .design
-            .as_ref()
-            .expect("section prism IR"),
+        compile(
+            "fn main() { process fdm; emit extrude(circle_profile(3.0mm), 1.0mm, datum_z()); }",
+        )
+        .design
+        .as_ref()
+        .expect("section prism IR"),
         &mut backend,
     )
     .expect("section prism lowers");
@@ -1778,7 +1927,11 @@ fn a_helix_thread_ridge_fuses_onto_its_core_and_its_volume_is_exact() {
         fn core() -> Solid { return move(cylinder(4.573mm, 5.5mm, datum_z()), 0mm, 0mm, 9mm); }
     "#;
     let result = compile(src);
-    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    assert!(
+        result.accepted(),
+        "compile failed: {:?}",
+        result.diagnostics
+    );
     let design = result.design.as_ref().expect("thread produced IR");
     let mut backend = OcctBackend::new();
     let fused = lower(design, &mut backend).expect("the threaded bolt lowers");
@@ -1789,8 +1942,11 @@ fn a_helix_thread_ridge_fuses_onto_its_core_and_its_volume_is_exact() {
     )
     .expect("the ridge lowers");
     let core_src = src.replace("emit fuse(core(), ridge());", "emit core();");
-    let core = lower(compile(&core_src).design.as_ref().expect("core IR"), &mut backend)
-        .expect("the core lowers");
+    let core = lower(
+        compile(&core_src).design.as_ref().expect("core IR"),
+        &mut backend,
+    )
+    .expect("the core lowers");
     let (vf, vr, vc) = (
         backend.volume(fused).unwrap(),
         backend.volume(ridge).unwrap(),
@@ -1837,10 +1993,13 @@ fn a_helix_profile_taller_than_the_pitch_or_reaching_the_axis_is_e0443() {
             "fn main() {{ process fdm; emit sweep({prof}, helix_path({radius}, 1mm, 4)); }}"
         );
         let result = compile(&src);
-        assert!(result.accepted(), "{what}: compile failed: {:?}", result.diagnostics);
+        assert!(
+            result.accepted(),
+            "{what}: compile failed: {:?}",
+            result.diagnostics
+        );
         let mut backend = OcctBackend::new();
-        let err = lower(result.design.as_ref().unwrap(), &mut backend)
-            .expect_err(what);
+        let err = lower(result.design.as_ref().unwrap(), &mut backend).expect_err(what);
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0443")),
             "{what}: {err:?}"
@@ -1875,7 +2034,10 @@ fn a_union_of_moved_copies_writes_its_geometry_once_and_reads_back_whole() {
         let result = compile(src);
         assert!(result.accepted(), "{name}: {:?}", result.diagnostics);
         let h = lower(result.design.as_ref().unwrap(), &mut backend).expect("lowers");
-        let step = dir.join(format!("datum_instancing_{}_{name}.step", std::process::id()));
+        let step = dir.join(format!(
+            "datum_instancing_{}_{name}.step",
+            std::process::id()
+        ));
         backend.write_step(h, &step).expect("STEP export");
         sizes.push(std::fs::metadata(&step).unwrap().len());
         handles.push((h, step));
@@ -1888,7 +2050,9 @@ fn a_union_of_moved_copies_writes_its_geometry_once_and_reads_back_whole() {
         sizes[1]
     );
     let (built, step) = &handles[0];
-    let (read, _) = backend.import_step(step).expect("the instanced STEP reads back");
+    let (read, _) = backend
+        .import_step(step)
+        .expect("the instanced STEP reads back");
     let built_vol = backend.volume(*built).unwrap();
     let read_vol = backend.volume(read).unwrap();
     assert!(

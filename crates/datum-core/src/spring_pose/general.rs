@@ -1572,7 +1572,10 @@ pub(crate) fn static_limits(
                 let Some(SpringMount::Flexure { joint }) =
                     design.spring_sites.get(p.site.0).map(|site| site.mount)
                 else {
-                    return Err(failure("living-hinge coordinate is unavailable".into(), "E0831"));
+                    return Err(failure(
+                        "living-hinge coordinate is unavailable".into(),
+                        "E0831",
+                    ));
                 };
                 let Some((lo, hi)) = design.mech_joints.get(joint).and_then(|j| j.range) else {
                     return Err(failure("living-hinge range is unavailable".into(), "E0831"));

@@ -6,7 +6,10 @@
 use std::process::Command;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("datum_cli_screw_withdrawal_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "datum_cli_screw_withdrawal_{name}_{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -52,7 +55,10 @@ fn main() {
 #[test]
 fn a_shank_does_not_follow_its_thread_deeper_through_the_hole() {
     let dir = scratch("stud");
-    let with_shank = STUD_UNDER_A_BRIDGE.replace("SHANK", "fuse(thread, move(cylinder(5.3mm, 3mm, datum_z()), 0mm, 0mm, -3mm))");
+    let with_shank = STUD_UNDER_A_BRIDGE.replace(
+        "SHANK",
+        "fuse(thread, move(cylinder(5.3mm, 3mm, datum_z()), 0mm, 0mm, -3mm))",
+    );
     let f = dir.join("shank.datum");
     std::fs::write(&f, with_shank).expect("write");
     let (code, out) = run(&["assembly", &f.to_string_lossy()]);
@@ -60,13 +66,19 @@ fn a_shank_does_not_follow_its_thread_deeper_through_the_hole() {
         out.contains("PASS: parts #0 / #1 — screwed in"),
         "the stud is seated (its shank above the entry):\n{out}"
     );
-    assert!(!out.contains("ORDERED") && out.contains("NO-ORDER"), "the shank cannot pass the thread:\n{out}");
+    assert!(
+        !out.contains("ORDERED") && out.contains("NO-ORDER"),
+        "the shank cannot pass the thread:\n{out}"
+    );
     assert_eq!(code, Some(1), "{out}");
     // The thread alone turns on through the hole and out of its far side.
     let bare = dir.join("bare.datum");
     std::fs::write(&bare, STUD_UNDER_A_BRIDGE.replace("SHANK", "thread")).expect("write");
     let (code, out) = run(&["assembly", &bare.to_string_lossy()]);
-    assert!(out.contains("ORDERED: a collision-free insertion order exists"), "{out}");
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists"),
+        "{out}"
+    );
     assert_eq!(code, Some(0), "{out}");
 }
 
@@ -101,11 +113,18 @@ fn a_legacy_design_mounts_its_glued_import() {
     let dir = scratch("import");
     std::fs::create_dir_all(dir.join("vendor")).expect("vendor dir");
     let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    std::fs::copy(examples.join("vendor/cube.step"), dir.join("vendor/cube.step")).expect("copy the cube fixture");
+    std::fs::copy(
+        examples.join("vendor/cube.step"),
+        dir.join("vendor/cube.step"),
+    )
+    .expect("copy the cube fixture");
     let f = dir.join("glued.datum");
     std::fs::write(&f, GLUED_IMPORT).expect("write");
     let (code, out) = run(&["assembly", &f.to_string_lossy()]);
-    assert!(out.contains("ORDERED: a collision-free insertion order exists"), "{out}");
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists"),
+        "{out}"
+    );
     assert!(
         out.contains("insertion order: part #0 (ground) -> part #1 -> part #2"),
         "the cube is mounted:\n{out}"

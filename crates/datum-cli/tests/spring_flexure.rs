@@ -123,8 +123,18 @@ fn flat_and_tilted_hinges_keep_the_along_layer_strain_allowance() {
 fn minimum_web_dimensions_follow_print_orientation() {
     let dir = tempfile::tempdir().unwrap();
     for (from, to, passing, failing) in [
-        ("8mm, 1mm, petg", "8mm, 0.6mm, petg", "(0, 1, 0)", "(0, 0, 1)"),
-        ("8mm, 1mm, petg", "0.6mm, 1mm, petg", "(0, 0, 1)", "(0, 1, 0)"),
+        (
+            "8mm, 1mm, petg",
+            "8mm, 0.6mm, petg",
+            "(0, 1, 0)",
+            "(0, 0, 1)",
+        ),
+        (
+            "8mm, 1mm, petg",
+            "0.6mm, 1mm, petg",
+            "(0, 0, 1)",
+            "(0, 1, 0)",
+        ),
     ] {
         let source = |up| without_obligation(&with_print_up(up)).replace(from, to);
         run(&design(&dir, &source(passing)), "check", &[], 0);
@@ -137,14 +147,23 @@ fn minimum_web_dimensions_follow_print_orientation() {
 fn check_rejects_strain_at_each_range_limit_and_under_bounded_load() {
     let dir = tempfile::tempdir().unwrap();
     let cases = [
-        (CLIP.replace("20deg, angle", "30deg, angle"), "at 30.000000°"),
-        (CLIP.replace("0deg, 20deg, angle", "-30deg, 20deg, angle"), "at -30.000000°"),
+        (
+            CLIP.replace("20deg, angle", "30deg, angle"),
+            "at 30.000000°",
+        ),
+        (
+            CLIP.replace("0deg, 20deg, angle", "-30deg, 20deg, angle"),
+            "at -30.000000°",
+        ),
         (
             CLIP.replace("8mm, 1mm, petg", "8mm, 1.2mm, petg")
                 .replace("20deg, angle", "25deg, angle"),
             "at 25.000000°",
         ),
-        (with_load(CLIP, "load(b, (0N, 3N, 0N));"), "strain 0.02552221"),
+        (
+            with_load(CLIP, "load(b, (0N, 3N, 0N));"),
+            "strain 0.02552221",
+        ),
     ];
     let out = dir.path().join("prints");
     for (source, message) in cases {
@@ -155,7 +174,10 @@ fn check_rejects_strain_at_each_range_limit_and_under_bounded_load() {
             ("export", &["-o", out.to_str().unwrap()][..]),
         ] {
             let output = run(&input, command, args, 1);
-            assert!(output.contains("[E0835]") && output.contains(message), "{output}");
+            assert!(
+                output.contains("[E0835]") && output.contains(message),
+                "{output}"
+            );
         }
         assert!(!out.exists());
     }
@@ -164,13 +186,14 @@ fn check_rejects_strain_at_each_range_limit_and_under_bounded_load() {
 #[test]
 fn loaded_held_hinge_reports_the_external_hold_and_its_torque() {
     let dir = tempfile::tempdir().unwrap();
-    let load = |side| {
-        format!("load({side}, (0N, 0N, 0N), (0N * 1mm, 0N * 1mm, 1000N * 1mm));")
-    };
+    let load = |side| format!("load({side}, (0N, 0N, 0N), (0N * 1mm, 0N * 1mm, 1000N * 1mm));");
     let input = design(&dir, &with_load(CLIP, &load("b")));
     for command in ["check", "assembly"] {
         let output = run(&input, command, &[], 0);
-        assert!(output.contains("[W0834]") && output.contains("external hold"), "{output}");
+        assert!(
+            output.contains("[W0834]") && output.contains("external hold"),
+            "{output}"
+        );
         if command == "assembly" {
             assert!(output.contains("-985.455583 N·mm"), "{output}");
         }
@@ -184,11 +207,17 @@ fn loaded_held_hinge_reports_the_external_hold_and_its_torque() {
 fn passive_hinge_reports_the_range_that_blocks_equilibrium() {
     let dir = tempfile::tempdir().unwrap();
     let passive = without_obligation(&CLIP.replace("20deg, angle", "10deg"));
-    let source = with_load(&passive, "load(b, (0N, 0N, 0N), (0N * 1mm, 0N * 1mm, 20N * 1mm));");
+    let source = with_load(
+        &passive,
+        "load(b, (0N, 0N, 0N), (0N * 1mm, 0N * 1mm, 20N * 1mm));",
+    );
     let input = design(&dir, &source);
     for command in ["check", "assembly"] {
         let output = run(&input, command, &[], 1);
-        assert!(output.contains("[E0777]") && output.contains("range limit"), "{output}");
+        assert!(
+            output.contains("[E0777]") && output.contains("range limit"),
+            "{output}"
+        );
     }
 }
 
@@ -200,8 +229,14 @@ fn assembly_summary_identifies_the_root_proof_of_a_wide_web() {
     run(&input, "check", &[], 0);
     let output = run(&input, "assembly", &[], 1);
     assert!(output.contains("[E0741]"), "{output}");
-    assert!(output.contains("failed its root embedment or attachment proof"), "{output}");
-    assert!(!output.contains("the assembly has colliding part(s)"), "{output}");
+    assert!(
+        output.contains("failed its root embedment or attachment proof"),
+        "{output}"
+    );
+    assert!(
+        !output.contains("the assembly has colliding part(s)"),
+        "{output}"
+    );
 }
 
 #[test]
@@ -323,27 +358,43 @@ fn a_connected_relaxed_print_is_shared_across_two_distinct_working_poses() {
 fn different_machines_contribute_every_hinge_copy_to_export_and_bom() {
     const SHARED: &str = include_str!("fixtures/spring_flexure/shared_hinge.datum");
     const DIFFERENT: &str = include_str!("fixtures/spring_flexure/different_hinges.datum");
-    const CONTROL: &str = include_str!("fixtures/spring_flexure/different_rigid_parts_and_hinges.datum");
-    for (source, tags, shared_hinge) in [(SHARED, true, true), (DIFFERENT, false, false), (CONTROL, true, false)] {
+    const CONTROL: &str =
+        include_str!("fixtures/spring_flexure/different_rigid_parts_and_hinges.datum");
+    for (source, tags, shared_hinge) in [
+        (SHARED, true, true),
+        (DIFFERENT, false, false),
+        (CONTROL, true, false),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let input = design(&dir, source);
         let out = dir.path().join("prints");
         let output = run(&input, "export", &["-o", out.to_str().unwrap()], 0);
         for extension in ["step", "stl"] {
             for name in ["support", "support-2", "base-lid-living-hinge"] {
-                assert!(out.join(format!("{name}.{extension}")).is_file(), "{output}");
+                assert!(
+                    out.join(format!("{name}.{extension}")).is_file(),
+                    "{output}"
+                );
             }
             for name in ["tag", "tag-2"] {
-                assert_eq!(out.join(format!("{name}.{extension}")).is_file(), tags, "{output}");
+                assert_eq!(
+                    out.join(format!("{name}.{extension}")).is_file(),
+                    tags,
+                    "{output}"
+                );
             }
             assert_eq!(
-                out.join(format!("base-lid-living-hinge-2.{extension}")).is_file(),
+                out.join(format!("base-lid-living-hinge-2.{extension}"))
+                    .is_file(),
                 !shared_hinge,
                 "{output}"
             );
         }
         let bom = run(&input, "bom", &[], 0);
-        let hinges: Vec<_> = bom.lines().filter(|l| l.contains("living hinge print")).collect();
+        let hinges: Vec<_> = bom
+            .lines()
+            .filter(|l| l.contains("living hinge print"))
+            .collect();
         assert!(hinges[0].contains("base-lid-living-hinge —"), "{bom}");
         if shared_hinge {
             assert!(output.contains("base-lid-living-hinge` × 2"), "{output}");
@@ -351,7 +402,10 @@ fn different_machines_contribute_every_hinge_copy_to_export_and_bom() {
             assert!(hinges[0].trim_start().starts_with("2 "), "{bom}");
         } else {
             assert_eq!(hinges.len(), 2, "{bom}");
-            assert!(hinges.iter().all(|l| l.trim_start().starts_with("1 ")), "{bom}");
+            assert!(
+                hinges.iter().all(|l| l.trim_start().starts_with("1 ")),
+                "{bom}"
+            );
             assert!(hinges[1].contains("base-lid-living-hinge-2 —"), "{bom}");
         }
     }
@@ -370,19 +424,29 @@ fn a_laser_plate_and_a_living_hinge_export_with_their_own_processes() {
     assert!(output.contains("base-lid-living-hinge` × 2"), "{output}");
     for extension in ["svg", "dxf"] {
         for stem in ["support", "support-2"] {
-            assert!(out.join(format!("{stem}.{extension}")).is_file(), "{output}");
+            assert!(
+                out.join(format!("{stem}.{extension}")).is_file(),
+                "{output}"
+            );
         }
-        assert!(!out.join(format!("base-lid-living-hinge.{extension}")).exists());
+        assert!(!out
+            .join(format!("base-lid-living-hinge.{extension}"))
+            .exists());
     }
     for extension in ["step", "stl"] {
-        assert!(out.join(format!("base-lid-living-hinge.{extension}")).is_file());
+        assert!(out
+            .join(format!("base-lid-living-hinge.{extension}"))
+            .is_file());
     }
     let bom = run(&input, "bom", &[], 0);
-    assert!(bom.lines().any(|line| {
-        line.trim_start().starts_with("2 ")
-            && line.contains("base-lid-living-hinge")
-            && line.contains("living hinge print")
-    }), "{bom}");
+    assert!(
+        bom.lines().any(|line| {
+            line.trim_start().starts_with("2 ")
+                && line.contains("base-lid-living-hinge")
+                && line.contains("living hinge print")
+        }),
+        "{bom}"
+    );
 }
 
 #[test]

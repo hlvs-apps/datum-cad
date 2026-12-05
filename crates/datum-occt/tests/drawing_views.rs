@@ -15,15 +15,22 @@ use datum_occt::OcctBackend;
 fn pocketed_block(b: &mut OcctBackend) -> Handle {
     let block = b.box3(40.0, 30.0, 20.0).expect("block");
     let top = b.box3(10.0, 8.0, 6.0).expect("top pocket tool");
-    let top = b.translate(top, 15.0, 18.0, 15.0).expect("place top pocket");
+    let top = b
+        .translate(top, 15.0, 18.0, 15.0)
+        .expect("place top pocket");
     let side = b.box3(6.0, 7.0, 6.0).expect("side pocket tool");
-    let side = b.translate(side, 35.0, 20.0, 7.0).expect("place side pocket");
+    let side = b
+        .translate(side, 35.0, 20.0, 7.0)
+        .expect("place side pocket");
     let part = b.cut(block, top).expect("cut the top pocket");
     b.cut(part, side).expect("cut the side pocket")
 }
 
 fn view(views: &[ProjectedView], dir: ViewDir) -> &ProjectedView {
-    views.iter().find(|v| v.dir == dir).expect("the view is present")
+    views
+        .iter()
+        .find(|v| v.dir == dir)
+        .expect("the view is present")
 }
 
 /// True iff some segment of `kind` runs (within 1e-3) from `a` to `b` (either way).
@@ -94,7 +101,9 @@ fn the_title_block_overall_is_the_tight_extent() {
     let mut b = OcctBackend::new();
     let cyl = b.cylinder(20.0, 40.0).expect("cylinder");
     let rounded = b.fillet(cyl, 2.0).expect("fillet the rims");
-    let part = b.rotate(rounded, 1.0, 0.0, 0.0, 30f64.to_radians()).expect("tilt");
+    let part = b
+        .rotate(rounded, 1.0, 0.0, 0.0, 30f64.to_radians())
+        .expect("tilt");
 
     // Guard: the fixture really separates the two boxes, so this test proves something.
     let loose = b.measure_bbox(part).expect("loose bbox");

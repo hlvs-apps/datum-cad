@@ -59,7 +59,9 @@ fn fillet_in_rounds_only_the_mouth_edges_of_a_cut_part() {
     let region = mouth_region(&mut b);
     let raw = b.volume(part).expect("raw volume");
     let r = 1.0;
-    let rounded = b.fillet_in(part, region, r).expect("fillet_in on a post-boolean solid");
+    let rounded = b
+        .fillet_in(part, region, r)
+        .expect("fillet_in on a post-boolean solid");
     let vol = b.volume(rounded).expect("rounded volume");
     // A convex 90° edge of length L rounded at r removes (1 − π/4)·r²·L; the mouth
     // perimeter is 2·(20 + 6) = 52 mm. Corner blends shift it slightly, so allow ±50 %.
@@ -87,7 +89,9 @@ fn chamfer_in_bevels_only_the_mouth_edges() {
     let region = mouth_region(&mut b);
     let raw = b.volume(part).expect("raw volume");
     let d = 1.0;
-    let bevelled = b.chamfer_in(part, region, d).expect("chamfer_in on a post-boolean solid");
+    let bevelled = b
+        .chamfer_in(part, region, d)
+        .expect("chamfer_in on a post-boolean solid");
     let removed = raw - b.volume(bevelled).expect("bevelled volume");
     // A symmetric 45° chamfer of setback d on a convex 90° edge removes d²/2 per mm.
     let expected = 0.5 * d * d * 52.0;
@@ -104,12 +108,25 @@ fn a_region_that_misses_every_edge_is_coded_e0483() {
     let far = b.box3(5.0, 5.0, 5.0).expect("region");
     let far = b.translate(far, 100.0, 100.0, 100.0).expect("place region");
     assert_eq!(b.edges_in_region(part, far).expect("classify"), 0);
-    let err = b.fillet_in(part, far, 1.0).expect_err("an empty selection must fail");
+    let err = b
+        .fillet_in(part, far, 1.0)
+        .expect_err("an empty selection must fail");
     assert_eq!(err.code.as_deref(), Some("E0483"), "got: {err:?}");
     // The message is complete (the rule) and says nothing is even close.
-    assert!(err.message.contains("region selects no edges"), "{}", err.message);
-    assert!(err.message.contains("no sharp edge of the solid even touches the region"), "{}", err.message);
-    let err = b.chamfer_in(part, far, 1.0).expect_err("an empty selection must fail");
+    assert!(
+        err.message.contains("region selects no edges"),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message
+            .contains("no sharp edge of the solid even touches the region"),
+        "{}",
+        err.message
+    );
+    let err = b
+        .chamfer_in(part, far, 1.0)
+        .expect_err("an empty selection must fail");
     assert_eq!(err.code.as_deref(), Some("E0483"), "got: {err:?}");
 }
 
@@ -123,7 +140,9 @@ fn an_empty_selection_names_the_edges_poking_out_of_the_region() {
     let short = b.box3(16.0, 10.0, 4.0).expect("region");
     let short = b.translate(short, 12.0, 10.0, 18.0).expect("place region");
     assert_eq!(b.edges_in_region(part, short).expect("classify"), 0);
-    let err = b.fillet_in(part, short, 1.0).expect_err("nothing lies wholly inside");
+    let err = b
+        .fillet_in(part, short, 1.0)
+        .expect_err("nothing lies wholly inside");
     assert_eq!(err.code.as_deref(), Some("E0483"), "got: {err:?}");
     assert!(
         err.message.contains(
@@ -153,7 +172,9 @@ fn a_union_region_selects_per_solid_and_a_gap_breaks_containment() {
     // Mouth region + a thin box along the outer top edge y = 0, z = 20 (x 0..40).
     let mouth = mouth_region(&mut b);
     let rim = b.box3(42.0, 2.0, 2.0).expect("rim region");
-    let rim = b.translate(rim, -1.0, -1.0, 19.0).expect("place rim region");
+    let rim = b
+        .translate(rim, -1.0, -1.0, 19.0)
+        .expect("place rim region");
     let both = b.compound(&[mouth, rim]).expect("compound region");
     assert_eq!(b.edges_in_region(part, both).expect("classify"), 5);
     // Two rim boxes with a GAP at x 19..21: the 40 mm edge lies in neither solid whole,
@@ -176,7 +197,9 @@ fn already_smooth_edges_are_skipped_so_a_fully_filleted_box_selects_nothing() {
     let smooth = b.fillet(cube, 3.0).expect("all-edges fillet");
     let all = everything_region(&mut b);
     assert_eq!(b.edges_in_region(smooth, all).expect("classify"), 0);
-    let err = b.fillet_in(smooth, all, 1.0).expect_err("nothing sharp to round");
+    let err = b
+        .fillet_in(smooth, all, 1.0)
+        .expect_err("nothing sharp to round");
     assert_eq!(err.code.as_deref(), Some("E0483"));
 }
 
@@ -194,7 +217,9 @@ fn a_drilled_hole_mouth_curved_edge_is_selected_and_rounded() {
     let n = b.edges_in_region(part, region).expect("classify");
     assert!(n >= 1, "the hole mouth must be selected, got {n} edges");
     let raw = b.volume(part).expect("raw");
-    let rounded = b.fillet_in(part, region, 1.0).expect("round the hole mouth");
+    let rounded = b
+        .fillet_in(part, region, 1.0)
+        .expect("round the hole mouth");
     assert!(b.volume(rounded).expect("rounded") < raw);
 }
 
@@ -226,19 +251,41 @@ fn a_selection_that_would_propagate_along_a_tangent_chain_is_e0483() {
         err.iter()
             .any(|d| d.code.as_deref() == Some("E0483") && d.message.contains("tangent chain")),
         "expected the E0483 tangent-chain refusal (not an empty selection), got {:?}",
-        err.iter().map(|d| (&d.code, &d.message)).collect::<Vec<_>>()
+        err.iter()
+            .map(|d| (&d.code, &d.message))
+            .collect::<Vec<_>>()
     );
     // The refusal says WHERE the chain leaves the region and names the selected edge
     // (midpoint + length), with the op prefix added once by the lowering.
-    let d = err.iter().find(|d| d.code.as_deref() == Some("E0483")).expect("E0483");
-    assert!(d.message.starts_with("fillet_in: the round would propagate"), "{}", d.message);
-    assert!(d.message.contains("the chain leaves the region at the edge ("), "{}", d.message);
-    assert!(d.message.contains("selected: [(20, 19, 10) L=12mm]"), "{}", d.message);
+    let d = err
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0483"))
+        .expect("E0483");
+    assert!(
+        d.message
+            .starts_with("fillet_in: the round would propagate"),
+        "{}",
+        d.message
+    );
+    assert!(
+        d.message
+            .contains("the chain leaves the region at the edge ("),
+        "{}",
+        d.message
+    );
+    assert!(
+        d.message.contains("selected: [(20, 19, 10) L=12mm]"),
+        "{}",
+        d.message
+    );
     assert!(d.message.contains("cannot stop part-way"), "{}", d.message);
     // Deterministic: an independent backend produces the identical message.
     let mut again = OcctBackend::new();
     let err2 = lower(result.design.as_ref().unwrap(), &mut again).expect_err("same refusal");
-    let d2 = err2.iter().find(|d| d.code.as_deref() == Some("E0483")).expect("E0483");
+    let d2 = err2
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0483"))
+        .expect("E0483");
     assert_eq!(d.message, d2.message);
 }
 
@@ -270,8 +317,16 @@ fn fillet_in_end_to_end_on_a_cut_part_and_e0430_for_an_oversized_radius() {
         .iter()
         .find(|d| d.code.as_deref() == Some("E0430"))
         .unwrap_or_else(|| panic!("expected E0430, got {err:?}"));
-    assert!(d.message.contains("radius 20mm"), "message names the radius: {}", d.message);
-    assert!(d.message.contains("4 selected edge"), "message names the count: {}", d.message);
+    assert!(
+        d.message.contains("radius 20mm"),
+        "message names the radius: {}",
+        d.message
+    );
+    assert!(
+        d.message.contains("4 selected edge"),
+        "message names the count: {}",
+        d.message
+    );
     // ... and the edges themselves, by midpoint + length in geometric order ...
     assert!(
         d.message.contains(
@@ -299,11 +354,20 @@ fn moved_base_and_region_select_the_same_edges() {
     let region = mouth_region(&mut b);
     let moved_part = b.translate(part, 7.0, -3.0, 11.0).expect("move part");
     let moved_region = b.translate(region, 7.0, -3.0, 11.0).expect("move region");
-    assert_eq!(b.edges_in_region(moved_part, moved_region).expect("classify"), 4);
+    assert_eq!(
+        b.edges_in_region(moved_part, moved_region)
+            .expect("classify"),
+        4
+    );
     let a = b.fillet_in(part, region, 1.0).expect("round");
-    let m = b.fillet_in(moved_part, moved_region, 1.0).expect("round moved");
+    let m = b
+        .fillet_in(moved_part, moved_region, 1.0)
+        .expect("round moved");
     let (va, vm) = (b.volume(a).unwrap(), b.volume(m).unwrap());
-    assert!((va - vm).abs() < 1e-6, "same geometry after a rigid move: {va} vs {vm}");
+    assert!(
+        (va - vm).abs() < 1e-6,
+        "same geometry after a rigid move: {va} vs {vm}"
+    );
 }
 
 #[test]
@@ -313,12 +377,19 @@ fn fillet_in_is_deterministic_across_independent_backends() {
         let part = slotted_block(&mut b);
         let region = mouth_region(&mut b);
         let h = b.fillet_in(part, region, 1.2).expect("round");
-        (b.edges_in_region(part, region).unwrap(), b.volume(h).unwrap())
+        (
+            b.edges_in_region(part, region).unwrap(),
+            b.volume(h).unwrap(),
+        )
     };
     let (n1, v1) = run();
     let (n2, v2) = run();
     assert_eq!(n1, n2);
-    assert_eq!(v1.to_bits(), v2.to_bits(), "same source => same geometry: {v1} vs {v2}");
+    assert_eq!(
+        v1.to_bits(),
+        v2.to_bits(),
+        "same source => same geometry: {v1} vs {v2}"
+    );
 }
 
 #[test]
@@ -331,7 +402,11 @@ fn an_edge_leaving_a_notched_region_between_samples_is_not_selected() {
     let part = slotted_block(&mut b);
     let bar = b.box3(42.0, 2.0, 2.0).expect("bar");
     let bar = b.translate(bar, -1.0, -1.0, 19.0).expect("place bar");
-    assert_eq!(b.edges_in_region(part, bar).expect("classify"), 1, "the whole bar holds it");
+    assert_eq!(
+        b.edges_in_region(part, bar).expect("classify"),
+        1,
+        "the whole bar holds it"
+    );
     let notch = b.box3(1.0, 4.0, 4.0).expect("notch");
     let notch = b.translate(notch, 2.0, -2.0, 18.0).expect("place notch");
     let notched = b.cut(bar, notch).expect("notched bar");
@@ -350,18 +425,34 @@ fn a_shallow_ridge_the_kernel_would_decline_is_treated_as_smooth() {
     let mut b = OcctBackend::new();
     let rise = 20.0 * 2.0_f64.to_radians().tan();
     let face = b
-        .profile(&[(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (20.0, 10.0 + rise), (0.0, 10.0)])
+        .profile(&[
+            (0.0, 0.0),
+            (40.0, 0.0),
+            (40.0, 10.0),
+            (20.0, 10.0 + rise),
+            (0.0, 10.0),
+        ])
         .expect("house profile");
     let prism = b.extrude(face, 10.0).expect("prism");
     let ridge = b.box3(2.0, 2.0, 12.0).expect("ridge region");
-    let ridge = b.translate(ridge, 19.0, 9.7, -1.0).expect("place ridge region");
-    assert_eq!(b.edges_in_region(prism, ridge).expect("classify"), 0, "the ridge is smooth");
+    let ridge = b
+        .translate(ridge, 19.0, 9.7, -1.0)
+        .expect("place ridge region");
+    assert_eq!(
+        b.edges_in_region(prism, ridge).expect("classify"),
+        0,
+        "the ridge is smooth"
+    );
     // The sharp vertical corner at (40, 0) is still selected next to it.
     let corner = b.box3(2.0, 2.0, 12.0).expect("corner region");
-    let corner = b.translate(corner, 39.0, -1.0, -1.0).expect("place corner region");
+    let corner = b
+        .translate(corner, 39.0, -1.0, -1.0)
+        .expect("place corner region");
     let both = b.compound(&[ridge, corner]).expect("both regions");
     assert_eq!(b.edges_in_region(prism, both).expect("classify"), 1);
-    let rounded = b.fillet_in(prism, both, 1.0).expect("round the sharp corner only");
+    let rounded = b
+        .fillet_in(prism, both, 1.0)
+        .expect("round the sharp corner only");
     assert!(b.volume(rounded).unwrap() < b.volume(prism).unwrap());
 }
 
@@ -396,20 +487,49 @@ fn a_failing_round_names_the_tangent_chains_that_fail() {
     let (part, region) = two_slot_block(&mut b);
 
     // Fillet: the kernel's own fault report (faulty chains + their status).
-    let err = b.fillet_in(part, region, 1.5).expect_err("too big for the narrow slot");
-    assert_eq!(err.code, None, "a kernel failure (E0430 upstream), not a region error");
-    assert!(err.message.contains("selected edge(s) [("), "lists the selection: {}", err.message);
+    let err = b
+        .fillet_in(part, region, 1.5)
+        .expect_err("too big for the narrow slot");
+    assert_eq!(
+        err.code, None,
+        "a kernel failure (E0430 upstream), not a region error"
+    );
+    assert!(
+        err.message.contains("selected edge(s) [("),
+        "lists the selection: {}",
+        err.message
+    );
     let diagnosis = diagnosis_of(&err.message);
-    assert!(diagnosis.contains("fails ("), "the kernel's chain status: {diagnosis}");
-    assert!(diagnosis.contains("(45, 14, 20) L=20mm"), "a narrow-slot edge: {diagnosis}");
-    assert!(!diagnosis.contains("(15, 10, 20)"), "never blames the roomy slot: {diagnosis}");
+    assert!(
+        diagnosis.contains("fails ("),
+        "the kernel's chain status: {diagnosis}"
+    );
+    assert!(
+        diagnosis.contains("(45, 14, 20) L=20mm"),
+        "a narrow-slot edge: {diagnosis}"
+    );
+    assert!(
+        !diagnosis.contains("(15, 10, 20)"),
+        "never blames the roomy slot: {diagnosis}"
+    );
 
     // Chamfer: no kernel fault report, so each chain is tried alone on the original solid.
-    let err = b.chamfer_in(part, region, 1.5).expect_err("too big for the narrow slot");
+    let err = b
+        .chamfer_in(part, region, 1.5)
+        .expect_err("too big for the narrow slot");
     let diagnosis = diagnosis_of(&err.message);
-    assert!(diagnosis.contains("fails on its own"), "solo-trial verdict: {diagnosis}");
-    assert!(diagnosis.contains("(45, 14, 20) L=20mm"), "a narrow-slot edge: {diagnosis}");
-    assert!(!diagnosis.contains("(15, 10, 20)"), "never blames the roomy slot: {diagnosis}");
+    assert!(
+        diagnosis.contains("fails on its own"),
+        "solo-trial verdict: {diagnosis}"
+    );
+    assert!(
+        diagnosis.contains("(45, 14, 20) L=20mm"),
+        "a narrow-slot edge: {diagnosis}"
+    );
+    assert!(
+        !diagnosis.contains("(15, 10, 20)"),
+        "never blames the roomy slot: {diagnosis}"
+    );
 
     // Deterministic: an independent backend writes the identical message.
     let mut again = OcctBackend::new();

@@ -259,7 +259,11 @@ impl Loop {
                 let (sa, ca) = angle.sin_cos();
                 let radius = (rx * (ca * q.0 + sa * q.1)).hypot(ry * (-sa * q.0 + ca * q.1));
                 let mid = s(*c);
-                if mid >= 0.0 { mid + radius } else { mid - radius }
+                if mid >= 0.0 {
+                    mid + radius
+                } else {
+                    mid - radius
+                }
             }
             _ => self
                 .points()

@@ -459,8 +459,16 @@ fn base64(bytes: &[u8]) -> String {
             | u32::from(*c.get(2).unwrap_or(&0));
         out.push(A[(n >> 18) as usize & 63] as char);
         out.push(A[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { A[n as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 1 {
+            A[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            A[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -487,7 +495,10 @@ pub fn packed_data(desc: &BrepDesc, name: &str) -> Result<String, FrozenBodyErro
 
 /// `function D_<key>(): number[]` returning the packed data inline.
 pub fn data_fn_inline(key: &str, packed: &str) -> String {
-    format!("function D_{key}(): number[] {{ return datumUnpack(`\n{}`); }}\n", wrap(packed))
+    format!(
+        "function D_{key}(): number[] {{ return datumUnpack(`\n{}`); }}\n",
+        wrap(packed)
+    )
 }
 
 /// `function D_<key>(): number[]` reading the packed data back from the active design's
@@ -505,7 +516,10 @@ pub fn data_fn_reader(key: &str, packed: &str, max_bytes: usize) -> (String, Vec
 /// `function D_<key>(): number[]` reading the data from the open library document `lib`
 /// ([`LIB_RUNTIME`]'s `datumLib`).
 pub fn data_fn_library(key: &str, lib: &str) -> String {
-    format!("function D_{key}(): number[] {{ return datumLib({}, '{key}'); }}\n", js_string(lib))
+    format!(
+        "function D_{key}(): number[] {{ return datumLib({}, '{key}'); }}\n",
+        js_string(lib)
+    )
 }
 
 /// One body's function `datumFrozen_<ident>(root)`: [`RUNTIME`]'s `datumFrozenBody` over the
@@ -515,7 +529,11 @@ pub fn body_fn(desc: &BrepDesc, name: &str, key: &str) -> String {
         "(root: DatumFrozenComponent)",
         "(root: DatumFrozenComponent, m?: number[])",
     );
-    let _ = writeln!(out, "  return datumFrozenBody(root, {}, D_{key}(), m);\n}}", js_string(name));
+    let _ = writeln!(
+        out,
+        "  return datumFrozenBody(root, {}, D_{key}(), m);\n}}",
+        js_string(name)
+    );
     out
 }
 
@@ -642,11 +660,12 @@ pub fn library_scripts(bodies: &[(String, String)], max_bytes: usize, lib: &str)
         let slices = data_slices(packed, max_bytes);
         let n = slices.len();
         for (k, slice) in slices.iter().enumerate() {
-            let mut line = format!(
-                "  design.attributes.add('datum_lib', '{key}#{k}', `\n{slice}`);\n"
-            );
+            let mut line =
+                format!("  design.attributes.add('datum_lib', '{key}#{k}', `\n{slice}`);\n");
             if k + 1 == n {
-                line.push_str(&format!("  design.attributes.add('datum_lib', '{key}#n', '{n}');\n"));
+                line.push_str(&format!(
+                    "  design.attributes.add('datum_lib', '{key}#n', '{n}');\n"
+                ));
             }
             let last = stores.last_mut().expect("one script");
             if !last.is_empty() && bytes + line.len() > max_bytes {
@@ -904,7 +923,10 @@ fn body_data(desc: &BrepDesc) -> Result<Vec<f64>, String> {
             .ok_or("a degenerate edge is in a loop")?;
         let mut rec = Vec::new();
         edge_data(&mut rec, curve, edge.range).map_err(|m| format!("edge {e}: {m}"))?;
-        let ends = [desc.vertices[edge.start].point.map(cm), desc.vertices[edge.end].point.map(cm)];
+        let ends = [
+            desc.vertices[edge.start].point.map(cm),
+            desc.vertices[edge.end].point.map(cm),
+        ];
         d.extend(copies.edge(k, rec, ends));
     }
     // Lumps: each solid (its shells, outer first), each free shell, the loose faces.
@@ -1018,10 +1040,18 @@ fn nurbs_parts(rec: &[f64], at: usize, dims: usize) -> Option<(Vec<u64>, Vec<[f6
     }
     let head = if dims == 1 { 3 } else { 7 };
     let h = rec.get(at + 1..at + 1 + head)?;
-    let n = if dims == 1 { h[1] as usize } else { h[2] as usize * h[3] as usize };
+    let n = if dims == 1 {
+        h[1] as usize
+    } else {
+        h[2] as usize * h[3] as usize
+    };
     let rational = h[head - 1] != 0.0;
     let mut i = at + 1 + head;
-    let poles: Vec<[f64; 3]> = rec.get(i..i + 3 * n)?.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let poles: Vec<[f64; 3]> = rec
+        .get(i..i + 3 * n)?
+        .chunks(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect();
     i += 3 * n;
     let mut sig: Vec<u64> = vec![dims as u64];
     sig.extend(h.iter().map(|v| v.to_bits()));
@@ -1035,7 +1065,11 @@ fn nurbs_parts(rec: &[f64], at: usize, dims: usize) -> Option<(Vec<u64>, Vec<[f6
         let mults = rec.get(i + 1 + k..i + 1 + 2 * k)?;
         let (a, b) = (knots[0], knots[k - 1]);
         sig.push(k as u64);
-        sig.extend(knots.iter().map(|&t| (((t - a) / (b - a)) * 1e12).round() as i64 as u64));
+        sig.extend(
+            knots
+                .iter()
+                .map(|&t| (((t - a) / (b - a)) * 1e12).round() as i64 as u64),
+        );
         sig.extend(mults.iter().map(|v| v.to_bits()));
         i += 1 + 2 * k;
     }
@@ -1058,7 +1092,10 @@ fn find_copy(
             groups.len() - 1
         }
     };
-    let found = groups[g].1.iter().find_map(|(orig, a)| rigid_fit(a, &poles).map(|m| (*orig, m)));
+    let found = groups[g]
+        .1
+        .iter()
+        .find_map(|(orig, a)| rigid_fit(a, &poles).map(|m| (*orig, m)));
     match found {
         Some((orig, m)) => {
             let t = motions
@@ -1136,8 +1173,8 @@ fn rigid_fit(a: &[[f64; 3]], b: &[[f64; 3]]) -> Option<[f64; 12]> {
         return None;
     }
     Some([
-        r[0][0], r[0][1], r[0][2], t[0], r[1][0], r[1][1], r[1][2], t[1], r[2][0], r[2][1], r[2][2],
-        t[2],
+        r[0][0], r[0][1], r[0][2], t[0], r[1][0], r[1][1], r[1][2], t[1], r[2][0], r[2][1],
+        r[2][2], t[2],
     ])
 }
 

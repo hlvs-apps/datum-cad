@@ -68,7 +68,10 @@ fn the_assembly_report_is_the_same_with_the_lowering_memo_off() {
     let (code_on, on) = assembly(&src, None);
     assert!(code_on.is_some(), "{on}");
     assert!(on.contains("PASS: motion of pivot #0"), "{on}");
-    assert!(on.contains("ORDERED: a collision-free insertion order exists"), "{on}");
+    assert!(
+        on.contains("ORDERED: a collision-free insertion order exists"),
+        "{on}"
+    );
     let (code_off, off) = assembly(&src, Some("off"));
     assert_eq!(code_off, code_on);
     assert_eq!(off, on);

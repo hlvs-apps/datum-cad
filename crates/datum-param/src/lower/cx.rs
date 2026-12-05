@@ -239,7 +239,9 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                     decl.group.as_deref(),
                     decl.declared_at,
                 )
-                .map_err(|e| internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0)))?;
+                .map_err(|e| {
+                    internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0))
+                })?;
             // A value `fn main` computed for the emitted call: the model holds the value,
             // not the formula — said in the parameter's comment.
             if let ParamOrigin::Emitted {
@@ -608,7 +610,11 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     }
 
     /// The kernel's exact default boundary geometry, shared by fixed bodies and sheets.
-    pub fn describe_shape(&mut self, root: ShapeId, span: Span) -> Result<Box<BrepDesc>, Vec<Diagnostic>> {
+    pub fn describe_shape(
+        &mut self,
+        root: ShapeId,
+        span: Span,
+    ) -> Result<Box<BrepDesc>, Vec<Diagnostic>> {
         let design = self.design;
         Ok(match self.described.get(&root) {
             Some(d) => d.clone(),
@@ -629,7 +635,8 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     /// datum's own build of shape `root` measured as a [`PartExpect`] (`None`: the backend
     /// cannot build or measure it — the stub backend).
     pub fn measure_shape(&mut self, root: ShapeId) -> Option<PartExpect> {
-        let (h, _) = datum_core::geom::lower_shape_to(self.design, &mut *self.backend, root).ok()?;
+        let (h, _) =
+            datum_core::geom::lower_shape_to(self.design, &mut *self.backend, root).ok()?;
         self.measure_handle(h)
     }
 
@@ -640,7 +647,11 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         let area = b.surface_area(h).ok()?;
         let bbox = b.measure_bbox_tight(h).ok()?;
         let solids = b.solids_of(h).ok()?.len();
-        let finite = bbox.min.iter().chain(bbox.max.iter()).all(|v| v.is_finite());
+        let finite = bbox
+            .min
+            .iter()
+            .chain(bbox.max.iter())
+            .all(|v| v.is_finite());
         // The surface's turning (the area bound of the check, `PartExpect::tolerances`),
         // on a mesh fine enough for a thread's flanks.
         let turning = b
@@ -684,7 +695,8 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         let desc = self.describe_shape(root, shape.span)?;
         // A flattened spring assembly also freezes connector-driven member poses.
         // Shape slots alone cannot account for changes to those poses.
-        let ignores = if datum_core::assembly_export::spring_assembly_graph(design, root).is_some() {
+        let ignores = if datum_core::assembly_export::spring_assembly_graph(design, root).is_some()
+        {
             self.guard_spring_parameters(shape.span)?
         } else {
             self.subtree_params(root)

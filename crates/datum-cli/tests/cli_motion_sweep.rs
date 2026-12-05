@@ -4,7 +4,10 @@
 use std::process::Command;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("datum_cli_motion_sweep_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "datum_cli_motion_sweep_{name}_{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -71,8 +74,14 @@ fn a_capped_sweep_never_passes_a_pair_it_cannot_certify() {
     let f = write(&dir, "long.datum", &LONG_RAIL.replace("AT", "25mm"));
     let (code, out) = run(&["assembly", &f]);
     assert!(!out.contains("PASS: motion of rail #0"), "{out}");
-    assert!(out.contains("FAIL: motion of rail #0 from 0.000mm to 2000.000mm (400 samples"), "{out}");
-    assert!(out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 150"), "{out}");
+    assert!(
+        out.contains("FAIL: motion of rail #0 from 0.000mm to 2000.000mm (400 samples"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 150"),
+        "{out}"
+    );
     assert_eq!(code, Some(1), "{out}");
 }
 
@@ -114,12 +123,24 @@ fn two_apart_samples_never_certify_a_crossing_between_them() {
     let at = write(&dir, "at.datum", &PLATE_RAIL.replace("AT", "1503.5mm"));
     let (code, out) = run(&["assembly", &at]);
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("FAIL: parts #1 / #3"), "the build pose at 1503.5 mm collides:\n{out}");
+    assert!(
+        out.contains("FAIL: parts #1 / #3"),
+        "the build pose at 1503.5 mm collides:\n{out}"
+    );
     let f = write(&dir, "plate.datum", &PLATE_RAIL.replace("AT", "25mm"));
     let (code, out) = run(&["assembly", &f]);
-    assert!(out.contains("collision: 6 pair(s) clear, 0 colliding"), "{out}");
-    assert!(out.contains("FAIL: motion of rail #0 from 0.000mm to 2000.000mm (400 samples"), "{out}");
-    assert!(out.contains("FAIL: `sleeve` / `plate` — `sleeve` and `plate` collide at driver 150"), "{out}");
+    assert!(
+        out.contains("collision: 6 pair(s) clear, 0 colliding"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL: motion of rail #0 from 0.000mm to 2000.000mm (400 samples"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL: `sleeve` / `plate` — `sleeve` and `plate` collide at driver 150"),
+        "{out}"
+    );
     assert_eq!(code, Some(1), "{out}");
 }
 
@@ -161,8 +182,14 @@ fn a_stop_between_two_samples_of_a_flush_carriage_is_found() {
     let dir = scratch("flush_rail");
     let f = write(&dir, "flush.datum", &FLUSH_RAIL.replace("LEDGE_Y", "6mm"));
     let (code, out) = run(&["assembly", &f]);
-    assert!(out.contains("FAIL: motion of rail #0 from 0.000mm to 40.000mm (257 samples"), "{out}");
-    assert!(out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 20.0"), "{out}");
+    assert!(
+        out.contains("FAIL: motion of rail #0 from 0.000mm to 40.000mm (257 samples"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 20.0"),
+        "{out}"
+    );
     assert_eq!(code, Some(1), "{out}");
     // The ledge out of the fin's way: the flush ride is certified clear on both sides of the
     // wall's plane — with the mesh judge switched off too (the plane found on the meshes,
@@ -223,11 +250,20 @@ fn a_carriage_running_into_a_panel_nut_fails_the_motion() {
     let at = write(&dir, "at.datum", &NUT_RAIL.replace("AT", "63mm"));
     let (code, out) = run(&["assembly", &at]);
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("FAIL: panel nut of part #1 / part #2"), "the build pose at 63 mm hits the nut:\n{out}");
+    assert!(
+        out.contains("FAIL: panel nut of part #1 / part #2"),
+        "the build pose at 63 mm hits the nut:\n{out}"
+    );
     let f = write(&dir, "nut.datum", &NUT_RAIL.replace("AT", "10mm"));
     let (code, out) = run(&["assembly", &f]);
-    assert!(out.contains("collision: 9 pair(s) clear, 0 colliding"), "{out}");
-    assert!(out.contains("FAIL: motion of rail #0 from 0.000mm to 130.000mm"), "{out}");
+    assert!(
+        out.contains("collision: 9 pair(s) clear, 0 colliding"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL: motion of rail #0 from 0.000mm to 130.000mm"),
+        "{out}"
+    );
     assert!(
         out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 5")
             && out.contains("`base` with its panel nut)"),

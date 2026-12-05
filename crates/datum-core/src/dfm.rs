@@ -117,9 +117,7 @@ fn check_min_wall(
         // threshold is acceptable (>= passes), matching the obligation engine's
         // band semantics.
         if wall.value + DEFAULT_EPSILON < min_wall.value {
-            diagnostics.push(min_wall_violation(
-                wall, min_wall, process, &shape.span,
-            ));
+            diagnostics.push(min_wall_violation(wall, min_wall, process, &shape.span));
         }
     }
 }
@@ -275,7 +273,8 @@ mod tests {
         assert_eq!(diags.len(), 1, "exactly one min-wall violation");
         assert_eq!(diags[0].code.as_deref(), Some("E0500"));
         assert!(
-            diags[0].message.contains("1mm") && diags[0].message.contains("fdm")
+            diags[0].message.contains("1mm")
+                && diags[0].message.contains("fdm")
                 && diags[0].message.contains("1.2mm"),
             "message should name the measured wall, process, and threshold: {}",
             diags[0].message
@@ -297,7 +296,10 @@ mod tests {
         // outer 11.2, bore 8.8 => wall 1.2mm == fdm min_wall => PASS (>= semantics).
         let (d, body) = bored_cylinder(11.2, 8.8);
         let diags = check_dfm(&d, &[emit_for("tube", Some("fdm"), body)]);
-        assert!(diags.is_empty(), "a wall exactly at the threshold passes: {diags:?}");
+        assert!(
+            diags.is_empty(),
+            "a wall exactly at the threshold passes: {diags:?}"
+        );
     }
 
     #[test]
@@ -305,7 +307,10 @@ mod tests {
         // The SAME thin wall, but no process named => not measurable => no reject.
         let (d, body) = bored_cylinder(10.0, 8.0);
         let diags = check_dfm(&d, &[emit_for("tube", None, body)]);
-        assert!(diags.is_empty(), "a process-less emit is never DFM-rejected");
+        assert!(
+            diags.is_empty(),
+            "a process-less emit is never DFM-rejected"
+        );
         // ...and an unknown process name is likewise skipped.
         let diags = check_dfm(&d, &[emit_for("tube", Some("not_a_process"), body)]);
         assert!(diags.is_empty());
@@ -344,8 +349,8 @@ mod tests {
             Quantity::mm(2.0), // module
             Quantity::new(8.0, crate::units::Dimension::Count),
             Quantity::new(20.0_f64.to_radians(), crate::units::Dimension::Angle),
-            Quantity::mm(6.0),                                      // width
-            Quantity::new(0.0, crate::units::Dimension::Angle),     // spur => zero helix
+            Quantity::mm(6.0),                                  // width
+            Quantity::new(0.0, crate::units::Dimension::Angle), // spur => zero helix
             span(),
         );
         // A huge bore that would be a "thin wall" if we (wrongly) used the pitch
@@ -365,10 +370,15 @@ mod tests {
         // a compound.
         let (mut d, body) = bored_cylinder(10.0, 8.0); // wall 1.0mm
         let axis = geom_stub::datum_z(&mut d, span());
-        let other = geom_stub::cylinder(&mut d, Quantity::mm(30.0), Quantity::mm(5.0), axis, span());
+        let other =
+            geom_stub::cylinder(&mut d, Quantity::mm(30.0), Quantity::mm(5.0), axis, span());
         let u = geom_stub::union(&mut d, &[body, other], span());
         let diags = check_dfm(&d, &[emit_for("combo", Some("fdm"), u)]);
-        assert_eq!(diags.len(), 1, "the nested thin-walled bore is found: {diags:?}");
+        assert_eq!(
+            diags.len(),
+            1,
+            "the nested thin-walled bore is found: {diags:?}"
+        );
         assert_eq!(diags[0].code.as_deref(), Some("E0500"));
     }
 
@@ -393,7 +403,9 @@ mod tests {
 
             let invalid = source("laser_cut", "fdm");
             let result = crate::pipeline::compile(&invalid);
-            let errors: Vec<_> = result.diagnostics.iter()
+            let errors: Vec<_> = result
+                .diagnostics
+                .iter()
                 .filter(|d| d.severity == crate::Severity::Error)
                 .collect();
             assert_eq!(errors.len(), 1, "{:?}", result.diagnostics);
@@ -411,17 +423,29 @@ mod tests {
         for (initial, later, rejects) in [("fdm", "laser_cut", true), ("laser_cut", "fdm", false)] {
             let ring = "let ring = bore_hole(cylinder(12mm, 3mm, datum_z()), 10mm, datum_z());";
             for body in [
-                format!("process {initial}; {ring} emit ring; process {later};
-                         let plate = box(8mm, 8mm, 3mm); plate.process = {later}; emit plate;"),
+                format!(
+                    "process {initial}; {ring} emit ring; process {later};
+                         let plate = box(8mm, 8mm, 3mm); plate.process = {later}; emit plate;"
+                ),
                 format!("{ring} ring.process = {initial}; emit ring; ring.process = {later};"),
-                format!("{ring} ring.process = {initial};
-                         emit assembly(ring, box(8mm, 8mm, 3mm)); ring.process = {later};"),
+                format!(
+                    "{ring} ring.process = {initial};
+                         emit assembly(ring, box(8mm, 8mm, 3mm)); ring.process = {later};"
+                ),
             ] {
                 let src = format!("fn main() {{ {body} }}");
                 let result = crate::pipeline::compile(&src);
-                assert_eq!(result.accepted(), !rejects, "{src}: {:?}", result.diagnostics);
+                assert_eq!(
+                    result.accepted(),
+                    !rejects,
+                    "{src}: {:?}",
+                    result.diagnostics
+                );
                 if rejects {
-                    let d = result.diagnostics.iter().find(|d| d.code.as_deref() == Some("E0500"))
+                    let d = result
+                        .diagnostics
+                        .iter()
+                        .find(|d| d.code.as_deref() == Some("E0500"))
                         .expect("E0500 at the bore");
                     assert!(src[d.span.start..d.span.end].starts_with("bore_hole("));
                 }

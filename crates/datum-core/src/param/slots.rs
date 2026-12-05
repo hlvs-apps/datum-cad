@@ -98,9 +98,19 @@ pub enum ShapeField {
     Angle,
     AxisOffset,
     TrimBound(usize),
-    PatchPole { row: usize, col: usize, coord: Coord },
-    SectionOrigin { index: usize, coord: Coord },
-    SectionRotation { index: usize, coord: Coord },
+    PatchPole {
+        row: usize,
+        col: usize,
+        coord: Coord,
+    },
+    SectionOrigin {
+        index: usize,
+        coord: Coord,
+    },
+    SectionRotation {
+        index: usize,
+        coord: Coord,
+    },
     Bore,
     Radius,
     Distance,
@@ -511,7 +521,7 @@ fn visit_shape(kind: &mut ShapeKind, f: &mut dyn FnMut(ShapeField, &mut Quantity
         }
         ShapeKind::Axis
         | ShapeKind::Sweep { .. }
-            | ShapeKind::SweepSections { .. }
+        | ShapeKind::SweepSections { .. }
         | ShapeKind::Union
         | ShapeKind::Cut
         | ShapeKind::CutOpt

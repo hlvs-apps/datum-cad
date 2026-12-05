@@ -24,7 +24,11 @@ use std::path::PathBuf;
 /// `bolted_assembly/` are multi-file modules in v2, so we load by PATH (not
 /// `include_str!`, which cannot embed a directory).
 fn design_of(name: &str) -> datum_core::ir::Design {
-    let path = PathBuf::from(format!("{}/../../examples/{}", env!("CARGO_MANIFEST_DIR"), name));
+    let path = PathBuf::from(format!(
+        "{}/../../examples/{}",
+        env!("CARGO_MANIFEST_DIR"),
+        name
+    ));
     let result = compile_path(&path);
     assert!(
         result.accepted(),
@@ -57,7 +61,11 @@ fn gear_pair_center_distance_is_preserved_through_the_solver() {
         "center distance 48mm, got {}",
         t.trans[0]
     );
-    assert_eq!(solved.placement(0), Some(Transform::IDENTITY), "gear 1 is the ground");
+    assert_eq!(
+        solved.placement(0),
+        Some(Transform::IDENTITY),
+        "gear 1 is the ground"
+    );
 }
 
 #[test]
@@ -71,7 +79,12 @@ fn tangent_gear_pair_does_not_collide_against_built_geometry() {
     let report = check_collisions(&design, &graph, &mut backend);
     assert_eq!(report.pairs.len(), 1, "one pair for two gears");
     let p = &report.pairs[0];
-    assert_ne!(p.status, Status::Fail, "tangent blanks must not collide: {}", p.detail);
+    assert_ne!(
+        p.status,
+        Status::Fail,
+        "tangent blanks must not collide: {}",
+        p.detail
+    );
     // The measured common volume is ~0 (tolerance band of zero, never bit-exact).
     let measured = p.measured.expect("a measured common volume");
     assert!(
@@ -171,7 +184,11 @@ fn a_part_over_the_head_obstructs_the_fastener_against_built_geometry() {
     let solved = solve(&design, &graph);
     let mut backend = OcctBackend::new();
     let report = check_accessibility(&design, &graph, &solved, &mut backend);
-    assert_eq!(report.fasteners.len(), 4, "four bolted fasteners (two joints x two)");
+    assert_eq!(
+        report.fasteners.len(),
+        4,
+        "four bolted fasteners (two joints x two)"
+    );
     assert!(
         report.has_obstruction(),
         "the top plate must block the inner screws against real geometry"
@@ -188,7 +205,12 @@ fn a_part_over_the_head_obstructs_the_fastener_against_built_geometry() {
                 assert_ne!(blocker, f.joined.1);
             }
             Reach::Reachable => {
-                assert_eq!(f.status, Status::Pass, "a reachable fastener passes: {}", f.detail);
+                assert_eq!(
+                    f.status,
+                    Status::Pass,
+                    "a reachable fastener passes: {}",
+                    f.detail
+                );
             }
         }
     }
@@ -214,7 +236,11 @@ fn bolted_assembly_has_a_collision_free_insertion_order_against_built_geometry()
         "a flush stack has a collision-free order: {}",
         report.detail
     );
-    assert_eq!(report.order, vec![0, 1], "ground first, then the stacked plate");
+    assert_eq!(
+        report.order,
+        vec![0, 1],
+        "ground first, then the stacked plate"
+    );
     assert!(report.blocked.is_empty());
 }
 
@@ -259,5 +285,9 @@ fn colliding_gears_have_no_collision_free_insertion_order_against_built_geometry
     );
     assert!(report.has_no_order());
     assert_eq!(report.order, vec![0], "only the ground gear is placeable");
-    assert_eq!(report.blocked, vec![1], "the overlapping second gear is blocked");
+    assert_eq!(
+        report.blocked,
+        vec![1],
+        "the overlapping second gear is blocked"
+    );
 }

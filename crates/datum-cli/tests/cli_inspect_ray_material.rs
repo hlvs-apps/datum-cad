@@ -62,7 +62,12 @@ const BORED: &str = "fn main() {
 fn a_tangent_line_touches_and_spans_come_from_the_classified_stretches() {
     let dir = unique_tmp("tangent");
     let lobes = write(&dir, "lobes.datum", LOBES);
-    let (code, out, err) = run(&["inspect", &lobes, "--ray=-20,5,5:1,0,0", "--ray=-20,0,5:1,0,0"]);
+    let (code, out, err) = run(&[
+        "inspect",
+        &lobes,
+        "--ray=-20,5,5:1,0,0",
+        "--ray=-20,0,5:1,0,0",
+    ]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     assert!(
         out.contains(
@@ -83,8 +88,14 @@ fn a_tangent_line_touches_and_spans_come_from_the_classified_stretches() {
     let (code, out, err) = run(&["inspect", &bored, "--ray=-5,10,5:1,0,0"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     assert!(out.contains(": 2 crossings, 1 touch\n"), "{out}");
-    assert!(out.contains("t 20.0000  at (15.0000, 10.0000, 5.0000)  touch\n"), "{out}");
-    assert!(out.contains("in material: 5.0000..35.0000 (30.0000)\n"), "{out}");
+    assert!(
+        out.contains("t 20.0000  at (15.0000, 10.0000, 5.0000)  touch\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("in material: 5.0000..35.0000 (30.0000)\n"),
+        "{out}"
+    );
 }
 
 // Value: protects=a mesh (an STL, which the kernel holds as faces, not a solid) gets the same
@@ -103,7 +114,10 @@ fn a_tangent_line_through_a_mesh_is_classified_by_parity() {
     let (code, out, err) = run(&["inspect", stl, "--ray=-5,5,5:1,0,0"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     assert!(out.contains(": 2 crossings\n"), "{out}");
-    assert!(out.contains("in material: 5.0000..35.0000 (30.0000)\n"), "{out}");
+    assert!(
+        out.contains("in material: 5.0000..35.0000 (30.0000)\n"),
+        "{out}"
+    );
     // y = 15: through the bore (its facets lie on or inside the true circle) — two spans with
     // the bore between them.
     let (code, out, err) = run(&["inspect", stl, "--ray=-5,15,5:1,0,0"]);

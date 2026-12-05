@@ -1079,7 +1079,9 @@ impl<'a> Scene<'a> {
             at
         } else if crate::spring_statics::requested(self.design) {
             *crate::mechanism::joint_values(self.design, self.graph, self.solved)
-                .get(joint)?.as_ref()?.first()?
+                .get(joint)?
+                .as_ref()?
+                .first()?
         } else {
             return None;
         };

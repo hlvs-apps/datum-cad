@@ -272,11 +272,16 @@ fn cut_files_keep_emitted_kerf_and_conflicting_reemits_are_localized() {
     }";
     fs::write(dir.join("part.datum"), source).unwrap();
     run(dir, &["build", "part.datum", "-o", "plate.svg"], 0);
-    assert!(fs::read_to_string(dir.join("plate.svg")).unwrap().contains("data-kerf-mm=\"0.2\""));
+    assert!(fs::read_to_string(dir.join("plate.svg"))
+        .unwrap()
+        .contains("data-kerf-mm=\"0.2\""));
     let repeated = source.replace("0.4mm };", "0.4mm }; emit plate;");
     fs::write(dir.join("part.datum"), &repeated).unwrap();
     let report = run(dir, &["export", "part.datum", "-o", "parts"], 1);
-    assert!(report.contains("E0707") && report.contains("first emitted here"), "{report}");
+    assert!(
+        report.contains("E0707") && report.contains("first emitted here"),
+        "{report}"
+    );
     assert!(!dir.join("parts").exists());
     fs::write(dir.join("part.datum"), repeated.replace("0.4mm", "0.2mm")).unwrap();
     run(dir, &["export", "part.datum", "-o", "parts"], 0);

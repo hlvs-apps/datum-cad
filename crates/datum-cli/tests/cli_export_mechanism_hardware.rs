@@ -35,7 +35,9 @@ fn datum(args: &[&str]) -> (Option<i32>, String, String) {
 fn bodies_of(step: &Path) -> String {
     let (code, out, err) = datum(&["inspect", step.to_str().expect("utf-8")]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    out.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or_default()
+    out.split_once('\n')
+        .map(|(_, rest)| rest.to_string())
+        .unwrap_or_default()
 }
 
 /// A mechanism (a `rest` joint) holding a stud panel-mounted with a CUSTOM nut solid and a
@@ -85,12 +87,18 @@ fn a_mechanism_global_step_holds_its_fasteners_and_panel_nuts() {
     let out_dir = dir.join("out");
     let (code, out, err) = datum(&["export", src, "-o", out_dir.to_str().expect("utf-8")]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(out_dir.join("left_nut.step").is_file(), "the nut is a print file:\n{out}");
+    assert!(
+        out_dir.join("left_nut.step").is_file(),
+        "the nut is a print file:\n{out}"
+    );
     let global = bodies_of(&out_dir.join("rig.step"));
 
     let assembled = dir.join("assembled.step");
     let (code, out, err) = datum(&["assembly", src, "-o", assembled.to_str().expect("utf-8")]);
-    assert!(assembled.is_file(), "exit {code:?}\nstdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        assembled.is_file(),
+        "exit {code:?}\nstdout:\n{out}\nstderr:\n{err}"
+    );
     assert!(out.contains("1 fastener(s) + 1 panel nut(s)"), "{out}");
 
     let names: Vec<&str> = global.lines().filter(|l| l.starts_with("body ")).collect();

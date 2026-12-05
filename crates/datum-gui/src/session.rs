@@ -259,7 +259,9 @@ pub fn dim_label_value(kind: DimKind, param: Option<&str>, value: &Quantity) -> 
 /// recompute via [`plan_bbox`] — page-mm disjointness then holds in pixels (a uniform
 /// map preserves it). Coordinates are page mm; the renderer maps them via [`fit_page`].
 pub fn placed_dims(vr: &ViewRender, viewport: (f64, f64)) -> Vec<PlacedDim> {
-    layout(vr, viewport).map(|(_, _, placed)| placed).unwrap_or_default()
+    layout(vr, viewport)
+        .map(|(_, _, placed)| placed)
+        .unwrap_or_default()
 }
 
 /// The solved ladder `step` + fit `scale` + placed dimensions for `vr`, or `None` when
@@ -786,7 +788,12 @@ pub fn build_render(
         .requirements
         .iter()
         .filter(|r| !r.holds)
-        .map(|r| Diagnostic::error(format!("requirement does not hold: {}", r.description), r.span))
+        .map(|r| {
+            Diagnostic::error(
+                format!("requirement does not hold: {}", r.description),
+                r.span,
+            )
+        })
         .collect();
     if !failed.is_empty() {
         return Err(failed);
@@ -858,7 +865,9 @@ mod tests {
             offset_dir: (0.0, 1.0),
             value: Quantity::mm(len),
             kind: DimKind::Linear,
-            provenance: Provenance::Direct { param: param.into() },
+            provenance: Provenance::Direct {
+                param: param.into(),
+            },
             editable: true,
         }
     }

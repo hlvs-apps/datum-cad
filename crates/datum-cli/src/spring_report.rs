@@ -75,17 +75,19 @@ pub(crate) fn check_roots(
             continue;
         }
         let bindings = SpringBindings::new(&scoped, &graph);
-        if !settled && scoped
-            .spring_sites
-            .iter()
-            .all(|s| matches!(bindings.resolve(s), Ok(None)))
+        if !settled
+            && scoped
+                .spring_sites
+                .iter()
+                .all(|s| matches!(bindings.resolve(s), Ok(None)))
         {
             continue;
         }
         let check = datum_core::mechanism::check_view(&scoped);
         let collisions = crate::collision_report(&check, &scoped, &graph);
         let motion = crate::motion_report(&check, &scoped, &graph);
-        if collisions.springs.poses.is_empty() && collisions.springs.diagnostics.is_empty()
+        if collisions.springs.poses.is_empty()
+            && collisions.springs.diagnostics.is_empty()
             && !motion.statics.applies()
             && (!settled || motion.error.is_none())
         {
@@ -117,13 +119,23 @@ pub(crate) fn check_roots(
         }
         if mounting.is_some() && motion.statics.equilibrium.is_some() {
             let solved = assembly::solve(&scoped, &graph);
-            let mut loose = assembly::loose_parts_with_preload(&scoped, &graph, &solved, &motion.statics.stops);
+            let mut loose =
+                assembly::loose_parts_with_preload(&scoped, &graph, &solved, &motion.statics.stops);
             let retained = crate::retention_report(
-                &datum_core::mechanism::retention_view(&scoped), &graph, &solved, &loose,
+                &datum_core::mechanism::retention_view(&scoped),
+                &graph,
+                &solved,
+                &loose,
             );
             datum_core::retention::apply_retention(&mut loose, &retained);
             let mut diagnostics = datum_core::retention::retention_diagnostics(&scoped, &retained);
-            diagnostics.extend(datum_core::retention::preload_diagnostics(&scoped, &graph, &loose, &retained, &motion.statics));
+            diagnostics.extend(datum_core::retention::preload_diagnostics(
+                &scoped,
+                &graph,
+                &loose,
+                &retained,
+                &motion.statics,
+            ));
             if !diagnostics.is_empty() {
                 eprint!("{}", render_all_mapped(&diagnostics, source));
             }
@@ -156,7 +168,8 @@ pub(crate) fn render(
     motion: &MotionReport,
     order: Option<&InsertionOrder>,
 ) -> Status {
-    if collision.poses.is_empty() && collision.diagnostics.is_empty()
+    if collision.poses.is_empty()
+        && collision.diagnostics.is_empty()
         && !motion.statics.applies()
         && (!datum_core::spring_statics::requested(design) || motion.error.is_none())
     {
@@ -334,11 +347,12 @@ pub(crate) fn render(
     }
     for stop in &motion.statics.stops {
         let s = &stop.state;
-        let effort = if let Some(value) = s.reaction.value().filter(|_| stop.bearing == Status::Pass) {
-            format!("{value:.6} N")
-        } else {
-            "indeterminate reaction".into()
-        };
+        let effort =
+            if let Some(value) = s.reaction.value().filter(|_| stop.bearing == Status::Pass) {
+                format!("{value:.6} N")
+            } else {
+                "indeterminate reaction".into()
+            };
         let contact = if stop.preload_held {
             "active, preload-held"
         } else if s.active {
@@ -348,7 +362,9 @@ pub(crate) fn render(
         };
         print!(
             "stop #{}: {effort} | {contact}, finished gap {:.6} mm, bearing {}",
-            s.site.0, s.gap, stop.bearing.tag()
+            s.site.0,
+            s.gap,
+            stop.bearing.tag()
         );
         if stop.bearing == Status::Pass {
             if let Some(upper) = s.bounds.upper {
@@ -376,7 +392,12 @@ pub(crate) fn render(
             print!("drive #{}: {effort}", d.joint);
             for sweep in &motion.sweeps {
                 for bound in &sweep.statics {
-                    if let StaticsRange::Drive { effort, lower, upper } = bound {
+                    if let StaticsRange::Drive {
+                        effort,
+                        lower,
+                        upper,
+                    } = bound
+                    {
                         if effort.joint == d.joint && effort.component == d.component {
                             print!(" | certified {lower:.6}..{upper:.6} {unit} over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
                         }
@@ -446,7 +467,11 @@ pub(crate) fn fem_status(
                 }
             }
             Err(d) => {
-                let verdict = if d.severity == datum_core::Severity::Error { Status::Fail } else { Status::Indeterminate };
+                let verdict = if d.severity == datum_core::Severity::Error {
+                    Status::Fail
+                } else {
+                    Status::Indeterminate
+                };
                 status = joint::worst(status, verdict);
                 eprint!("{}", render_all_mapped(&[d], source));
             }

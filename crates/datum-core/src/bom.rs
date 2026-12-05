@@ -411,7 +411,11 @@ mod tests {
         ]);
         let bom = Bom::of(&design);
 
-        assert_eq!(bom.line_items(), 2, "two distinct designations ⇒ two line items");
+        assert_eq!(
+            bom.line_items(),
+            2,
+            "two distinct designations ⇒ two line items"
+        );
         assert_eq!(bom.total_qty(), 4, "four screws total");
 
         // Sorted by designation: M8x16 (qty 1) comes before M8x20 (qty 3).
@@ -491,7 +495,11 @@ mod tests {
         let table = Bom::of(&design).render();
         let lines: Vec<&str> = table.lines().collect();
         // Header, rule, one data line, totals.
-        assert_eq!(lines.len(), 4, "header + rule + 1 data row + totals, got:\n{table}");
+        assert_eq!(
+            lines.len(),
+            4,
+            "header + rule + 1 data row + totals, got:\n{table}"
+        );
         assert!(lines[0].starts_with("Qty"));
         assert!(lines[1].chars().all(|c| c == '-' || c == ' '));
         assert!(lines[2].contains('2') && lines[2].contains("M8x20"));

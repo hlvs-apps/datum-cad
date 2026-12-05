@@ -478,7 +478,11 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 blocked: o.blocked,
                 detail: o.detail,
                 chain_diagnostics,
-                withdrawals: o.withdrawals.into_iter().map(|w| w.map(vec_of_bits)).collect(),
+                withdrawals: o
+                    .withdrawals
+                    .into_iter()
+                    .map(|w| w.map(vec_of_bits))
+                    .collect(),
                 maneuvers: o
                     .maneuvers
                     .into_iter()
@@ -735,13 +739,22 @@ mod tests {
     // switches were added after the key; seam=none; no_claim=-
     #[test]
     fn every_memo_and_cache_switch_is_part_of_the_key() {
-        for v in ["DATUM_LOWERING_MEMO", "DATUM_GEOM_CACHE", "DATUM_GEOM_MEMO", "DATUM_JOINT_MEMO"] {
+        for v in [
+            "DATUM_LOWERING_MEMO",
+            "DATUM_GEOM_CACHE",
+            "DATUM_GEOM_MEMO",
+            "DATUM_JOINT_MEMO",
+        ] {
             assert!(SWITCHES.contains(&v), "{v}");
         }
         let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
         let k = cache_key(&d, &[], "7.9.1");
         for v in ["DATUM_LOWERING_MEMO", "DATUM_GEOM_CACHE"] {
-            assert!(k.material.contains(&format!("\"{v}\"")), "{v} in {}", k.material);
+            assert!(
+                k.material.contains(&format!("\"{v}\"")),
+                "{v} in {}",
+                k.material
+            );
         }
     }
 
@@ -874,8 +887,11 @@ mod tests {
         assert_eq!(back.orders[0].1.spring_steps, v.orders[0].1.spring_steps);
         // NaN != NaN, so compare every float bit for bit
         let bits = |o: &InsertionOrder| {
-            let w: Vec<Option<[u64; 3]>> =
-                o.withdrawals.iter().map(|w| w.map(|a| a.map(f64::to_bits))).collect();
+            let w: Vec<Option<[u64; 3]>> = o
+                .withdrawals
+                .iter()
+                .map(|w| w.map(|a| a.map(f64::to_bits)))
+                .collect();
             let m: Vec<([u64; 3], u64)> = o
                 .maneuvers
                 .iter()

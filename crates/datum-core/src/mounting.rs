@@ -62,7 +62,13 @@ pub fn direction_words(d: [f64; 3]) -> String {
     let h = std::f64::consts::FRAC_1_SQRT_2;
     let comps: Vec<String> = (0..3)
         .filter(|&k| (d[k].abs() - h).abs() < 1e-6)
-        .map(|k| format!("{}{}", if d[k] > 0.0 { "+" } else { "−" }, ["X", "Y", "Z"][k]))
+        .map(|k| {
+            format!(
+                "{}{}",
+                if d[k] > 0.0 { "+" } else { "−" },
+                ["X", "Y", "Z"][k]
+            )
+        })
         .collect();
     if comps.len() == 2 && (0..3).filter(|&k| d[k].abs() < 1e-6).count() == 1 {
         return format!("diagonally toward {} {}", comps[0], comps[1]);
@@ -275,7 +281,10 @@ pub fn instructions(
         };
         // A part slid into dovetail sockets: one sentence for all its tails into one part, then
         // the screws / bolts that hold the slide.
-        let dovetail_onto = now.first().filter(|&&(c, _)| is_dovetail(c)).map(|&(_, o)| o);
+        let dovetail_onto = now
+            .first()
+            .filter(|&&(c, _)| is_dovetail(c))
+            .map(|&(_, o)| o);
         for (i, &(c, o)) in now.iter().enumerate() {
             if i == 0 {
                 let text = action(design, graph, c, m, o, &name);
@@ -333,7 +342,11 @@ pub fn instructions(
     // The maneuvers' undo steps, last maneuver first at the same place.
     for mv in order.maneuvers.iter().rev() {
         let at = undo_after(mv);
-        let who: Vec<String> = mv.members.iter().map(|&m| format!("`{}`", name(m))).collect();
+        let who: Vec<String> = mv
+            .members
+            .iter()
+            .map(|&m| format!("`{}`", name(m)))
+            .collect();
         let back = [-mv.axis[0], -mv.axis[1], -mv.axis[2]];
         let how = match design.connectors.get(mv.connector).map(|c| c.kind) {
             Some(ConnectorKind::Rest { .. }) => {
@@ -345,7 +358,9 @@ pub fn instructions(
                     .unwrap_or_default();
                 format!(" until it rests on {onto}")
             }
-            Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }) => " along its guides".into(),
+            Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }) => {
+                " along its guides".into()
+            }
             _ => String::new(),
         };
         lines.push((
@@ -473,7 +488,9 @@ fn rank(design: &Design, c: usize) -> u8 {
     match design.connectors.get(c).map(|c| c.kind) {
         Some(ConnectorKind::Screw { .. }) => 0,
         Some(
-            ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } | ConnectorKind::Dovetail { .. },
+            ConnectorKind::Slide { .. }
+            | ConnectorKind::Rail { .. }
+            | ConnectorKind::Dovetail { .. },
         ) => 1,
         Some(ConnectorKind::Pivot { .. }) => 2,
         Some(ConnectorKind::Rest { .. }) => 3,
@@ -506,22 +523,26 @@ fn also(
             range_words(design, joint)
         ),
         // `slide(guide, carriage)` / `rail(guide, carriage)`: the second operand slides.
-        Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) if m_is_second => format!(
-            "`{who}` now also slides on `{onto}` ({})",
-            range_words(design, joint)
-        ),
+        Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) if m_is_second => {
+            format!(
+                "`{who}` now also slides on `{onto}` ({})",
+                range_words(design, joint)
+            )
+        }
         Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) => format!(
             "`{who}` is also the guide of `{onto}` ({})",
             range_words(design, joint)
         ),
         // `rest(support, part)`: the second operand is the one that rests.
-        Some(ConnectorKind::Rest { .. }) if m_is_second => format!("`{who}` now also rests on `{onto}`"),
+        Some(ConnectorKind::Rest { .. }) if m_is_second => {
+            format!("`{who}` now also rests on `{onto}`")
+        }
         Some(ConnectorKind::Rest { .. }) => format!("`{onto}` now also rests on `{who}`"),
         // A screw connector's first operand is the hole part, its second the screw (in
         // either source order).
-        Some(ConnectorKind::Screw { .. }) if m_is_second => format!(
-            "`{who}` is also screwed into `{onto}`: turn it in as well until it seats"
-        ),
+        Some(ConnectorKind::Screw { .. }) if m_is_second => {
+            format!("`{who}` is also screwed into `{onto}`: turn it in as well until it seats")
+        }
         Some(ConnectorKind::Screw { .. }) => format!(
             "`{who}` is also screwed onto the thread of `{onto}`: turn it on as well until it seats"
         ),

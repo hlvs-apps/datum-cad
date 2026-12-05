@@ -2154,12 +2154,12 @@ fn holding_edges<'g>(
     // or only nests whose partner hangs on it) may still ride on a nested partner:
     // that partner stays pending and is probed itself.
     let is_nest = |e: &AssemblyEdge| {
-        design
-            .connectors
-            .get(e.connector)
-            .is_some_and(|c| {
-                matches!(c.kind, ConnectorKind::Nested | ConnectorKind::Dovetail { .. })
-            })
+        design.connectors.get(e.connector).is_some_and(|c| {
+            matches!(
+                c.kind,
+                ConnectorKind::Nested | ConnectorKind::Dovetail { .. }
+            )
+        })
     };
     let reach = reach_avoiding(graph, member);
     let partner_of = |e: &AssemblyEdge| if e.a == member { e.b } else { e.a };
@@ -2266,14 +2266,23 @@ fn located_dof_held(
             0.0,
         ]
     };
-    let mut hard: Vec<TwistRow> = stops.iter().filter_map(|s| {
-        let [_, hit] = s.state.members;
-        if !s.preload_held || hit != member {
-            return None;
-        }
-        let [normal, point] = s.state.frames;
-        Some(row_t(&Transform { trans: point.trans, ..normal }, 2))
-    }).collect();
+    let mut hard: Vec<TwistRow> = stops
+        .iter()
+        .filter_map(|s| {
+            let [_, hit] = s.state.members;
+            if !s.preload_held || hit != member {
+                return None;
+            }
+            let [normal, point] = s.state.frames;
+            Some(row_t(
+                &Transform {
+                    trans: point.trans,
+                    ..normal
+                },
+                2,
+            ))
+        })
+        .collect();
     let mut claims: Vec<(RetentionClaim, TwistRow)> = Vec::new();
     // A pivot's hub / a slide's or rail's carriage must be PROVEN unable to slide off its
     // pin / guide (both ways along the axis) — always, whatever the rank says. The proof

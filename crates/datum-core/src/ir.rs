@@ -611,7 +611,10 @@ pub enum ShapeKind {
     /// (E0422) positivity guard.
     Sweep { profile: ProfileId, path: PathId },
     /// A guided sweep with profiles at each authored point or at equally spaced angles.
-    SweepSections { profiles: Vec<ProfileId>, path: PathId },
+    SweepSections {
+        profiles: Vec<ProfileId>,
+        path: PathId,
+    },
     /// `loft(profiles, height, axis)` — blend between 2+ 2D [`Profile`] sections
     /// (by `profiles`, indices into [`Design::profiles`]) placed evenly along the
     /// `axis` (`inputs[0]`, the `+Z` datum) over `height`, producing a smoothly
@@ -1115,7 +1118,10 @@ impl MountingInterface {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Envelope {
     /// A right circular cylinder (`diameter` × `height`).
-    Cylinder { diameter: Quantity, height: Quantity },
+    Cylinder {
+        diameter: Quantity,
+        height: Quantity,
+    },
     /// A stack of coaxial cylinders along `+Z`, in order from the base up. Each
     /// `(diameter, height)` is one segment; the segments are fused into one
     /// stepped solid. A cap screw is `[(shank_d, length), (head_d, head_h)]`.
@@ -1627,11 +1633,11 @@ impl ConnectorKind {
     /// | dovetail  | Tx Ty Rx Ry Rz          | Tz OUT along the slide — another connector must hold it |
     pub fn removed_dof(self) -> DofSet {
         match self {
-            ConnectorKind::Coaxial => {
-                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
-            }
+            ConnectorKind::Coaxial => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
             ConnectorKind::FaceMate => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
-            ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } | ConnectorKind::GearMesh => {
+            ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
+            | ConnectorKind::GearMesh => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
             }
             // A bayonet seats like a bolt (Tx Ty Tz Rx Ry) AND its twist LOCKS the
@@ -1670,7 +1676,9 @@ impl ConnectorKind {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
             }
             // A round slide holds the carriage on the axis; travel and spin stay free.
-            ConnectorKind::Slide { .. } => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
+            ConnectorKind::Slide { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
+            }
             // A keyed rail also holds the spin.
             ConnectorKind::Rail { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
@@ -1775,7 +1783,8 @@ impl Connector {
             // like every non-gear kind, it declares nothing intentionally free.
             ConnectorKind::Coaxial
             | ConnectorKind::FaceMate
-            | ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. }
+            | ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
             | ConnectorKind::Bayonet { .. }
             | ConnectorKind::Glued
             | ConnectorKind::Nested
@@ -1870,7 +1879,8 @@ impl Connector {
     /// [`ConnectorKind::Bolted`]; `None` otherwise.
     pub fn fastener(&self) -> Option<usize> {
         match self.kind {
-            ConnectorKind::Bolted { fastener } | ConnectorKind::BoltedWithWasher { fastener, .. } => Some(fastener),
+            ConnectorKind::Bolted { fastener }
+            | ConnectorKind::BoltedWithWasher { fastener, .. } => Some(fastener),
             _ => None,
         }
     }
@@ -2801,7 +2811,9 @@ impl Design {
             }
             let s = self.shapes.get(cur.0)?;
             match &s.kind {
-                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => cur = *s.inputs.first()?,
+                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => {
+                    cur = *s.inputs.first()?
+                }
                 _ => return None,
             }
         }
@@ -3022,9 +3034,10 @@ impl Manufacturing {
     /// `Debug` to render this record.
     pub fn uses_settings_or_materials(&self) -> bool {
         !self.default_settings.is_empty()
-            || self.parts.values().any(|p| {
-                !p.settings.is_empty() || p.material.is_some() || p.print_up.is_some()
-            })
+            || self
+                .parts
+                .values()
+                .any(|p| !p.settings.is_empty() || p.material.is_some() || p.print_up.is_some())
     }
 }
 
@@ -3758,7 +3771,11 @@ mod tests {
         // a clearance hole at the nominal diameter.
         let screw = m8x20_cap_screw();
         let reqs: Vec<&MountingInterface> = screw.requirements().collect();
-        assert_eq!(reqs.len(), 1, "a cap screw requires exactly the clearance hole");
+        assert_eq!(
+            reqs.len(),
+            1,
+            "a cap screw requires exactly the clearance hole"
+        );
         let hole = reqs[0];
         assert_eq!(hole.role, MountingRole::Requires);
         assert_eq!(hole.label, "clearance_hole");
@@ -3777,7 +3794,10 @@ mod tests {
         // The envelope is a coarse shank+head stack — explicitly NOT a thread.
         let screw = m8x20_cap_screw();
         let Envelope::StackedCylinders { segments } = &screw.envelope else {
-            panic!("cap screw envelope should be stacked cylinders, got {:?}", screw.envelope);
+            panic!(
+                "cap screw envelope should be stacked cylinders, got {:?}",
+                screw.envelope
+            );
         };
         assert_eq!(segments.len(), 2, "shank + head");
         // Shank: nominal diameter 8mm, length 20mm.
@@ -3797,12 +3817,18 @@ mod tests {
         let reqs: Vec<&MountingInterface> = bearing.requirements().collect();
         assert_eq!(reqs.len(), 2, "shaft seat + housing bore");
 
-        let seat = reqs.iter().find(|m| m.label == "shaft_seat").expect("a shaft seat");
+        let seat = reqs
+            .iter()
+            .find(|m| m.label == "shaft_seat")
+            .expect("a shaft seat");
         match &seat.signature {
             Signature::Shaft { d, .. } => assert_eq!(d.value, 8.0, "608 bore = 8mm shaft seat"),
             other => panic!("shaft seat should be a Shaft, got {:?}", other),
         }
-        let housing = reqs.iter().find(|m| m.label == "housing_bore").expect("a housing bore");
+        let housing = reqs
+            .iter()
+            .find(|m| m.label == "housing_bore")
+            .expect("a housing bore");
         match &housing.signature {
             Signature::Bore { d, .. } => assert_eq!(d.value, 22.0, "608 OD = 22mm housing bore"),
             other => panic!("housing bore should be a Bore, got {:?}", other),
@@ -3819,7 +3845,10 @@ mod tests {
             width,
         } = &bearing.envelope
         else {
-            panic!("bearing envelope should be an annular ring, got {:?}", bearing.envelope);
+            panic!(
+                "bearing envelope should be an annular ring, got {:?}",
+                bearing.envelope
+            );
         };
         assert_eq!(outer_diameter.value, 22.0);
         assert_eq!(bore.value, 8.0);

@@ -239,16 +239,17 @@ fn run_semantic_phases(
     {
         let graph = crate::assembly::build_graph(&eval.design);
         let solved = crate::assembly::solve(&eval.design, &graph);
-        result.diagnostics.extend(crate::assembly::frame_diagnostics(
-            &eval.design,
-            &graph,
-            &solved,
-        ));
+        result
+            .diagnostics
+            .extend(crate::assembly::frame_diagnostics(
+                &eval.design,
+                &graph,
+                &solved,
+            ));
         // B4: with several `emit`s, an EARLIER deliverable's located connectors are
         // checked in its own graph too (the root graph above is the last one's); a
         // diagnostic two deliverables share is reported once.
-        let roots: Vec<crate::ir::ShapeId> =
-            result.emits.iter().filter_map(|e| e.shape).collect();
+        let roots: Vec<crate::ir::ShapeId> = result.emits.iter().filter_map(|e| e.shape).collect();
         let mut checked = vec![graph];
         for g in crate::joint::deliverable_graphs(&eval.design, &roots) {
             if checked.contains(&g) {

@@ -163,7 +163,7 @@ impl CollisionReport {
         let spring_status = self.springs.status();
         let unpaired = (spring_status != Status::Pass
             && !self.springs.pairs.iter().any(|p| p.status == spring_status))
-            .then_some(spring_status);
+        .then_some(spring_status);
         self.pairs
             .iter()
             .map(|p| p.status)
@@ -272,7 +272,13 @@ pub fn check_collisions_in_view(
             return CollisionReport {
                 pairs,
                 nuts,
-                springs: check_spring_collisions_in_view(design, actual, graph, &Vec::new(), backend),
+                springs: check_spring_collisions_in_view(
+                    design,
+                    actual,
+                    graph,
+                    &Vec::new(),
+                    backend,
+                ),
                 washers,
                 bolt_hardware,
                 untraced: Vec::new(),
@@ -313,8 +319,9 @@ pub fn check_collisions_in_view(
     let mut pairs = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
-            if let Some((hole_m, screw_m, ex)) =
-                zones.iter().find(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
+            if let Some((hole_m, screw_m, ex)) = zones
+                .iter()
+                .find(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
             {
                 pairs.push(measure_screw_pair(
                     graph,
@@ -396,14 +403,20 @@ pub fn check_collisions_in_view(
                 .chain(&mut washers)
                 .map(|n| ([n.part, n.member], &mut n.status, &mut n.detail)),
         )
-        .chain(bolt_hardware.iter_mut().map(|p| (p.members, &mut p.status, &mut p.detail)))
+        .chain(
+            bolt_hardware
+                .iter_mut()
+                .map(|p| (p.members, &mut p.status, &mut p.detail)),
+        )
     {
         if *status != Status::Pass {
             continue;
         }
         if let Some(note) = crate::mechanism::untraced_note(&untraced, &members) {
             *status = Status::Indeterminate;
-            *detail = format!("{detail}; but {note}: not proven clear at every angle, left indeterminate");
+            *detail = format!(
+                "{detail}; but {note}: not proven clear at every angle, left indeterminate"
+            );
         }
     }
     CollisionReport {
@@ -1600,7 +1613,8 @@ fn screw_zones(
             .get(e.connector)
             .is_some_and(|c| c.kind.screw().is_some());
         if is_screw {
-            let ex = crate::mechanism::thread_exemption(design, graph, &solved, backend, e.connector);
+            let ex =
+                crate::mechanism::thread_exemption(design, graph, &solved, backend, e.connector);
             out.push((e.a, e.b, ex));
         }
     }

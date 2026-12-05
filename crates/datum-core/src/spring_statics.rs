@@ -17,8 +17,8 @@ use crate::spring::{AxialGap, Owner, PartFrame, SpringBindings, SpringEnd, Sprin
 
 mod finished;
 mod numeric;
-pub use finished::{FinishedStatics, StaticsProof, VerifiedStop};
 pub(crate) use finished::{location as proof_location, stop_diagnostic};
+pub use finished::{FinishedStatics, StaticsProof, VerifiedStop};
 use numeric::{add_scaled, dot, inf_norm, Basis, Linearization};
 
 const GAP_TOL: f64 = 1e-6;
@@ -582,7 +582,9 @@ fn solve_root(
             ));
         }
         source.get_or_insert((spec.span, frames.to_vec()));
-        let [offset_a, offset_b] = finished.and_then(|m| m.stop_offsets(StopSiteId(i))).unwrap_or_default();
+        let [offset_a, offset_b] = finished
+            .and_then(|m| m.stop_offsets(StopSiteId(i)))
+            .unwrap_or_default();
         stops.push(Stop {
             id: StopSiteId(i),
             spec,
@@ -1257,7 +1259,11 @@ impl Model<'_> {
             };
             if probe_flexures
                 && matches!(spec.kind, MechKind::Flexure { .. })
-                && !self.walk.drivers.iter().any(|&(j, c, _)| (j, c) == (joint, component))
+                && !self
+                    .walk
+                    .drivers
+                    .iter()
+                    .any(|&(j, c, _)| (j, c) == (joint, component))
             {
                 // Probe beyond the declared range to distinguish a converged
                 // out-of-range equilibrium from a failed solve. Keep the

@@ -44,7 +44,11 @@ const PX_PER_MM: u32 = 4;
 /// the next, and repeats, counted by integer Bresenham step index — fully deterministic.
 const DASH_PX: i64 = {
     let px = (HIDDEN_DASH_MM * PX_PER_MM as f64).round() as i64;
-    if px < 1 { 1 } else { px }
+    if px < 1 {
+        1
+    } else {
+        px
+    }
 };
 
 /// The ONE f64→pixel conversion (Amendment N5): scale mm→px, round to the nearest pixel,
@@ -52,9 +56,7 @@ const DASH_PX: i64 = {
 /// and intermediate arithmetic never overflows a `u32`. The clamp keeps every endpoint
 /// in-bounds; the inner-loop guard ([`plot`]) still protects interpolated pixels.
 fn to_px(mm: f64, dim: u32) -> i64 {
-    (mm * PX_PER_MM as f64)
-        .round()
-        .clamp(0.0, (dim - 1) as f64) as i64
+    (mm * PX_PER_MM as f64).round().clamp(0.0, (dim - 1) as f64) as i64
 }
 
 /// Render a placed [`SheetLayout`] as a deterministic, dependency-free PNG byte stream of
@@ -179,10 +181,38 @@ fn rect_edges(r: &RectP) -> [LineP; 4] {
     let w = r.width;
     let k = EdgeKind::Visible; // a frame is always solid
     [
-        LineP { x1: xl, y1: yt, x2: xr, y2: yt, width: w, kind: k }, // top
-        LineP { x1: xr, y1: yt, x2: xr, y2: yb, width: w, kind: k }, // right
-        LineP { x1: xr, y1: yb, x2: xl, y2: yb, width: w, kind: k }, // bottom
-        LineP { x1: xl, y1: yb, x2: xl, y2: yt, width: w, kind: k }, // left
+        LineP {
+            x1: xl,
+            y1: yt,
+            x2: xr,
+            y2: yt,
+            width: w,
+            kind: k,
+        }, // top
+        LineP {
+            x1: xr,
+            y1: yt,
+            x2: xr,
+            y2: yb,
+            width: w,
+            kind: k,
+        }, // right
+        LineP {
+            x1: xr,
+            y1: yb,
+            x2: xl,
+            y2: yb,
+            width: w,
+            kind: k,
+        }, // bottom
+        LineP {
+            x1: xl,
+            y1: yb,
+            x2: xl,
+            y2: yt,
+            width: w,
+            kind: k,
+        }, // left
     ]
 }
 
@@ -315,10 +345,10 @@ fn draw_text(buf: &mut [u8], w: u32, h: u32, bpp: usize, t: &crate::draw::TextP)
         // ASCII passes through; everything else becomes '?'. So `b - 0x20` indexes FONT
         // without bounds risk and never panics.
         let b = match ch {
-            '\u{00D7}' => b'x',                                         // × → x
-            '\u{2014}' | '\u{2013}' => b'-',                            // —/– → -
-            c if (0x20..=0x7E).contains(&(c as u32)) => c as u8,        // printable ASCII
-            _ => b'?',                                                  // anything else
+            '\u{00D7}' => b'x',                                  // × → x
+            '\u{2014}' | '\u{2013}' => b'-',                     // —/– → -
+            c if (0x20..=0x7E).contains(&(c as u32)) => c as u8, // printable ASCII
+            _ => b'?',                                           // anything else
         };
         let glyph = FONT[(b - 0x20) as usize];
 
@@ -645,11 +675,30 @@ mod tests {
             shaded: None,
             placed: None,
             lines: vec![
-                LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind: EdgeKind::Visible },
-                LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25, kind: EdgeKind::Visible },
+                LineP {
+                    x1: 10.0,
+                    y1: 10.0,
+                    x2: 50.0,
+                    y2: 10.0,
+                    width: 0.25,
+                    kind: EdgeKind::Visible,
+                },
+                LineP {
+                    x1: 50.0,
+                    y1: 10.0,
+                    x2: 50.0,
+                    y2: 40.0,
+                    width: 0.25,
+                    kind: EdgeKind::Visible,
+                },
             ],
             rects: Vec::new(),
-            texts: vec![TextP { x: 10.0, y: 45.0, size: 3.0, content: "FRONT".to_string() }],
+            texts: vec![TextP {
+                x: 10.0,
+                y: 45.0,
+                size: 3.0,
+                content: "FRONT".to_string(),
+            }],
             overlay: Vec::new(),
         };
         let tb = LayoutSection {
@@ -657,7 +706,13 @@ mod tests {
             shaded: None,
             placed: None,
             lines: Vec::new(),
-            rects: vec![RectP { x: 12.0, y: 170.0, w: 273.0, h: 28.0, width: 0.35 }],
+            rects: vec![RectP {
+                x: 12.0,
+                y: 170.0,
+                w: 273.0,
+                h: 28.0,
+                width: 0.35,
+            }],
             texts: vec![TextP {
                 x: 15.0,
                 y: 175.0,
@@ -666,7 +721,12 @@ mod tests {
             }],
             overlay: Vec::new(),
         };
-        SheetLayout { sheet_w: 297.0, sheet_h: 210.0, scale: 1.0, sections: vec![view, tb] }
+        SheetLayout {
+            sheet_w: 297.0,
+            sheet_h: 210.0,
+            scale: 1.0,
+            sections: vec![view, tb],
+        }
     }
 
     /// The expected raster size of the mock (A4 landscape) sheet.
@@ -700,12 +760,18 @@ mod tests {
     fn png_has_signature_ihdr_idat_iend_with_expected_size() {
         let png = render(&mock_layout());
         // The fixed 8-byte PNG signature.
-        assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(
+            &png[0..8],
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        );
 
         let chunks = parse_chunks(&png);
         // IHDR first, then IDAT, then IEND (in that order).
         assert_eq!(&chunks[0].0, b"IHDR", "IHDR is the first chunk");
-        assert!(chunks.iter().any(|c| &c.0 == b"IDAT"), "an IDAT chunk is present");
+        assert!(
+            chunks.iter().any(|c| &c.0 == b"IDAT"),
+            "an IDAT chunk is present"
+        );
         assert_eq!(&chunks.last().unwrap().0, b"IEND", "IEND is the last chunk");
 
         // Parse the IHDR: width/height BE, then 8/0/0/0/0.
@@ -788,7 +854,11 @@ mod tests {
 
         // Recompute the Adler-32 and compare to the BE trailer.
         let trailer = be_u32(&idat[idat.len() - 4..]);
-        assert_eq!(adler32(&reassembled), trailer, "the zlib Adler-32 trailer recomputes");
+        assert_eq!(
+            adler32(&reassembled),
+            trailer,
+            "the zlib Adler-32 trailer recomputes"
+        );
     }
 
     #[test]
@@ -862,7 +932,10 @@ mod tests {
             }],
         };
         let png = render(&layout); // must not panic
-        assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(
+            &png[0..8],
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        );
 
         // The blitted glyphs must have inked some pixels.
         let idat: Vec<u8> = parse_chunks(&png)
@@ -946,7 +1019,12 @@ mod tests {
                 placed: None,
                 lines: Vec::new(),
                 rects: Vec::new(),
-                texts: vec![TextP { x: 20.0, y: 100.0, size, content: "L".to_string() }],
+                texts: vec![TextP {
+                    x: 20.0,
+                    y: 100.0,
+                    size,
+                    content: "L".to_string(),
+                }],
                 overlay: Vec::new(),
             }],
         };
@@ -969,7 +1047,11 @@ mod tests {
 
         // TOP row (row 0): column 0 inked (stem), column 4 EMPTY.
         assert_eq!(cell(0, 0), 0, "'L' top-left (stem) is inked");
-        assert_eq!(cell(4, 0), 255, "'L' top-right is empty (white) — not flipped");
+        assert_eq!(
+            cell(4, 0),
+            255,
+            "'L' top-right is empty (white) — not flipped"
+        );
         // BOTTOM row (row 6): column 4 inked (the foot). A vertical flip would have put the
         // foot at the top, failing the two asserts above; this pins it the right way up.
         assert_eq!(cell(4, 6), 0, "'L' bottom-right (foot) is inked");
@@ -987,7 +1069,14 @@ mod tests {
                 kind: SectionKind::View(ViewDir::Front),
                 shaded: None,
                 placed: None,
-                lines: vec![LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind }],
+                lines: vec![LineP {
+                    x1: 10.0,
+                    y1: 10.0,
+                    x2: 50.0,
+                    y2: 10.0,
+                    width: 0.25,
+                    kind,
+                }],
                 rects: Vec::new(),
                 texts: Vec::new(),
                 overlay: Vec::new(),
@@ -1000,7 +1089,10 @@ mod tests {
         // Visible: every pixel across the span is inked (contiguous run, no gaps).
         let (w, _h, vis) = decode_pixels(&render(&mk(EdgeKind::Visible)));
         let row_vis: Vec<u8> = (xa..=xb).map(|x| vis[yrow * w + x]).collect();
-        assert!(row_vis.iter().all(|&b| b == 0), "a visible line is a solid contiguous run");
+        assert!(
+            row_vis.iter().all(|&b| b == 0),
+            "a visible line is a solid contiguous run"
+        );
 
         // Hidden: the span has BOTH inked and white pixels (a broken/gapped run).
         let (w2, _h2, hid) = decode_pixels(&render(&mk(EdgeKind::Hidden)));
@@ -1008,7 +1100,10 @@ mod tests {
         let on = row_hid.iter().filter(|&&b| b == 0).count();
         let off = row_hid.iter().filter(|&&b| b == 255).count();
         assert!(on > 0, "a dashed line inks some pixels");
-        assert!(off > 0, "a dashed line leaves GAPS (some white pixels along the span)");
+        assert!(
+            off > 0,
+            "a dashed line leaves GAPS (some white pixels along the span)"
+        );
     }
 
     #[test]
@@ -1018,7 +1113,11 @@ mod tests {
         // overflow and give a different value — this pins the inside-the-loop mod.
         let total = (EXP_H as usize) * (1 + EXP_W as usize);
         let data = vec![0xFFu8; total];
-        assert_eq!(adler32(&data), 0x3257_0e5a, "all-0xFF real-size Adler == 0x32570e5a");
+        assert_eq!(
+            adler32(&data),
+            0x3257_0e5a,
+            "all-0xFF real-size Adler == 0x32570e5a"
+        );
     }
 
     #[test]
@@ -1032,7 +1131,10 @@ mod tests {
         // Amendment N3/N4: zlib_stored over empty data emits exactly one final, empty
         // stored block then the Adler(=1) trailer.
         let z = zlib_stored(&[]);
-        assert_eq!(z, vec![0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01]);
+        assert_eq!(
+            z,
+            vec![0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01]
+        );
     }
 
     #[test]
@@ -1050,7 +1152,10 @@ mod tests {
         // MockBackend test); here we exercise the module entry point directly.
         let png = render(&mock_layout());
         assert!(!png.is_empty());
-        assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(
+            &png[0..8],
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        );
     }
 
     // --- M11 `--color` shaded-raster (RGB) tests ---
@@ -1172,16 +1277,24 @@ mod tests {
         // A rect partly off the right/bottom sheet edge (sheet is 297×210 mm).
         layout.sections[0].placed = Some((290.0, 205.0, 40.0, 40.0));
         let png = render(&layout); // must not panic
-        assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(
+            &png[0..8],
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        );
     }
 
     #[test]
     fn encode_rgb_png_is_a_valid_png_of_the_given_size() {
         // The pub(crate) RGB encoder used by the SVG path: a 2×2 RGB buffer encodes to a
         // valid color_type-2 PNG with the right IHDR dimensions.
-        let rgb = vec![0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF];
+        let rgb = vec![
+            0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+        ];
         let png = encode_rgb_png(2, 2, &rgb);
-        assert_eq!(&png[0..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(
+            &png[0..8],
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        );
         let chunks = parse_chunks(&png);
         let ihdr = &chunks[0].1;
         assert_eq!(be_u32(&ihdr[0..4]), 2, "IHDR width");

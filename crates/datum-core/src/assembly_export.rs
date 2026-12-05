@@ -611,7 +611,10 @@ pub fn fastener_pose(
         let local = place(backend, b_handle, &w.inverse()).map_err(|e| e.message)?;
         let bounds = backend.measure_bbox(local).map_err(|e| e.message)?;
         let seat = if let Some(washer) = conn.washer() {
-            let ring = design.standard_parts.get(washer).ok_or("its washer is missing")?;
+            let ring = design
+                .standard_parts
+                .get(washer)
+                .ok_or("its washer is missing")?;
             washer_seat(backend, local, &bounds, &ring.envelope).map_err(|e| e.message)?
         } else {
             bounds.max[2]
@@ -656,8 +659,15 @@ fn washer_seat(
     bounds: &BBox,
     washer: &Envelope,
 ) -> GeometryResult<f64> {
-    let Envelope::AnnularRing { outer_diameter, bore, .. } = washer else {
-        return Err(GeometryError::new("the head washer has no annular envelope"));
+    let Envelope::AnnularRing {
+        outer_diameter,
+        bore,
+        ..
+    } = washer
+    else {
+        return Err(GeometryError::new(
+            "the head washer has no annular envelope",
+        ));
     };
     // Extend the tool beyond both ends so the boolean's end planes cannot set the seat.
     let bottom = bounds.min[2] - 1.;
@@ -671,7 +681,9 @@ fn washer_seat(
     let support = backend.intersect(clamped, column)?;
     let volume = backend.volume(support)?;
     if !volume.is_finite() || volume <= 0. {
-        return Err(GeometryError::new("no clamped material under the washer's bearing annulus"));
+        return Err(GeometryError::new(
+            "no clamped material under the washer's bearing annulus",
+        ));
     }
     Ok(backend.measure_bbox_tight(support)?.max[2])
 }

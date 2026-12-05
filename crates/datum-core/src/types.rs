@@ -438,8 +438,13 @@ mod tests {
         assert!(!tuple(vec![Type::length(), Type::Solid])
             .assignable_to(&tuple(vec![Type::angle(), Type::Solid])));
         // ARITY mismatch fails: a 2-tuple is not assignable to a 3-tuple (or 1).
-        assert!(!tuple(vec![Type::Solid, Type::Solid])
-            .assignable_to(&tuple(vec![Type::Solid, Type::Solid, Type::Solid])));
+        assert!(
+            !tuple(vec![Type::Solid, Type::Solid]).assignable_to(&tuple(vec![
+                Type::Solid,
+                Type::Solid,
+                Type::Solid
+            ]))
+        );
         // a tuple is not assignable to a non-tuple.
         assert!(!tuple(vec![Type::Solid, Type::Solid]).assignable_to(&Type::Solid));
     }
