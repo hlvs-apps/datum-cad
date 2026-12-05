@@ -82,6 +82,7 @@
 #include <BinTools_LocationSet.hxx>
 #include <BinTools_ShapeSet.hxx>
 #include <sstream>
+#include <STEPConstruct_ExternRefs.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
@@ -9057,19 +9058,36 @@ ImportResult import_step(OcctCtx& ctx, rust::Str path) {
 // shapes in order, then depth first) whose instance name or product name is exactly
 // `name`, with everything under it at its accumulated place in the file — a sub-assembly
 // of a supplier's or a customer's STEP without the rest of it.
-ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product) {
+ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product,
+                                 rust::Slice<const std::uint8_t> snapshot, bool& reusable) {
   try {
     const std::string p = to_std(path);
     const std::string want = to_std(product);
-    std::string hash = hash_file_bytes(p);
+    std::string hash;
+    reusable = false;
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
     // Closed when this scope ends, however it ends (`XcafDocument`).
     XcafDocument xcaf;
     const Handle(TDocStd_Document)& doc = xcaf.get();
     STEPCAFControl_Reader reader;
     reader.SetNameMode(Standard_True);
-    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
-      throw std::runtime_error("STEP read failed (file missing or malformed)");
+    if (!snapshot.empty()) {
+      // Read the same byte snapshot that names the cache entry. If the file
+      // references other files, use the normal path reader so OCCT resolves
+      // those references as usual and never cache the result.
+      std::istringstream input(std::string(reinterpret_cast<const char*>(snapshot.data()),
+                                           snapshot.size()));
+      if (reader.ReadStream(p.c_str(), input) == IFSelect_RetDone) {
+        STEPConstruct_ExternRefs refs(reader.Reader().WS());
+        refs.LoadExternRefs();
+        reusable = refs.NbExternRefs() == 0;
+      }
+    }
+    if (!reusable) {
+      hash = hash_file_bytes(p);
+      if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
+        throw std::runtime_error("STEP read failed (file missing or malformed)");
+      }
     }
     check_step_instance_tree(reader.Reader().Model());
     if (!reader.Transfer(doc)) {
@@ -9128,6 +9146,20 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
     }
     if (!TopExp_Explorer(found, TopAbs_SOLID).More()) {
       throw std::runtime_error("the product `" + want + "` holds no solid");
+    }
+    // The persistent B-rep representation omits triangulations. Preserve any
+    // tessellation supplied by the STEP file by leaving its product uncached.
+    reusable = reusable && reader.ExternFiles().IsEmpty();
+    TopLoc_Location meshLoc;
+    for (TopExp_Explorer ex(found, TopAbs_FACE); reusable && ex.More(); ex.Next()) {
+      reusable = BRep_Tool::Triangulations(TopoDS::Face(ex.Current()), meshLoc).IsEmpty();
+    }
+    for (TopExp_Explorer ex(found, TopAbs_EDGE); reusable && ex.More(); ex.Next()) {
+      const auto edge = TopoDS::Edge(ex.Current());
+      Handle(Poly_PolygonOnTriangulation) polygon;
+      Handle(Poly_Triangulation) mesh;
+      BRep_Tool::PolygonOnTriangulation(edge, polygon, mesh, meshLoc);
+      reusable = polygon.IsNull() && BRep_Tool::Polygon3D(edge, meshLoc).IsNull();
     }
     ImportResult r;
     r.handle = ctx.push(found);

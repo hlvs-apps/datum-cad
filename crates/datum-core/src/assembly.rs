@@ -1151,14 +1151,16 @@ pub(crate) fn path_transform(
     if target.0 > member.0 || member.0 >= design.shapes.len() {
         return Err("the interface's shape is not part of this member's construction".into());
     }
-    let mut reach = vec![Reach::No; member.0 + 1];
-    reach[target.0] = Reach::Yes(Transform::IDENTITY);
+    // Only this interval can lie on a path from target to member. In a large
+    // assembly a late member often wraps an immediately preceding shape.
+    let mut reach = vec![Reach::No; member.0 - target.0 + 1];
+    reach[0] = Reach::Yes(Transform::IDENTITY);
     for id in (target.0 + 1)..=member.0 {
         let shape = &design.shapes[id];
         let mut found: Option<Transform> = None;
         let mut bad: Option<String> = None;
         for inp in &shape.inputs {
-            match reach.get(inp.0) {
+            match inp.0.checked_sub(target.0).and_then(|i| reach.get(i)) {
                 Some(Reach::Yes(t)) => match found {
                     None => found = Some(*t),
                     Some(prev) if !transforms_agree(&prev, t) => {
@@ -1174,7 +1176,7 @@ pub(crate) fn path_transform(
                 _ => {}
             }
         }
-        reach[id] = match (bad, found) {
+        reach[id - target.0] = match (bad, found) {
             (Some(e), _) => Reach::Bad(e),
             (None, None) => Reach::No,
             (None, Some(t)) => match &shape.kind {
@@ -1206,7 +1208,7 @@ pub(crate) fn path_transform(
             },
         };
     }
-    match &reach[member.0] {
+    match &reach[member.0 - target.0] {
         Reach::Yes(t) => Ok(*t),
         Reach::Bad(e) => Err(e.clone()),
         Reach::No => Err("the interface's shape is not part of this member's construction".into()),

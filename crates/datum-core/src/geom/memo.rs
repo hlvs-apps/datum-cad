@@ -27,9 +27,10 @@
 //! a copy cannot change what any other lowering step observes:
 //!
 //!  - **Kind.** Pure geometry kinds only (primitives, profile solids, rigid transforms,
-//!    rounds, shells, `cut`, `intersect`, `bore_hole`, patterns, gears). NOT `union` /
-//!    `fuse` (they place members by the design-wide connector solve and record
-//!    [`super::Placements`]), NOT `cut_opt` (its `W0491` warning carries the instance's
+//!    rounds, shells, `cut`, `intersect`, `bore_hole`, patterns, gears). A `fuse` with
+//!    identity member transforms can reuse its boolean result after building and
+//!    recording its inputs. Any subtree containing such a fuse still runs its walker.
+//!    NOT `union` (it records [`super::Placements`]), NOT `cut_opt` (its `W0491` warning carries the instance's
 //!    span), NOT imports or anything measuring one (`import_geometry`,
 //!    `import_assembly`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`: the
 //!    asset is re-read and re-hashed every build), NOT `opaque`, and no kind added later
@@ -186,6 +187,7 @@ impl GeomMemo {
             }
         }
         let mut struct_of: Vec<Option<StructId>> = vec![None; n];
+        let mut has_fuse = vec![false; n];
         let mut mult: BTreeMap<StructId, u32> = BTreeMap::new();
         // One forward pass: a shape's inputs are created before it, so they are keyed
         // already; an input that is not (a forward reference) leaves the shape ineligible.
@@ -193,6 +195,7 @@ impl GeomMemo {
             if shape.id.0 != i {
                 continue;
             }
+            let fuse = matches!(shape.kind, ShapeKind::Fuse);
             let Some(key) = node_key(design, shape, &struct_of, &refs) else {
                 continue;
             };
@@ -211,10 +214,19 @@ impl GeomMemo {
                 }
             };
             struct_of[i] = Some(sid);
+            has_fuse[i] = fuse
+                || shape
+                    .inputs
+                    .iter()
+                    .any(|input| has_fuse.get(input.0).copied().unwrap_or(false));
             let m = mult.entry(sid).or_insert(0);
             *m = m.saturating_add(1);
         }
-        MemoPlan { struct_of, mult }
+        MemoPlan {
+            struct_of,
+            has_fuse,
+            mult,
+        }
     }
 
     /// The kept shape of `sid`, if one is kept.
@@ -261,12 +273,26 @@ pub(crate) fn env_enables(value: Option<&str>) -> bool {
 #[derive(Debug)]
 pub(crate) struct MemoPlan {
     struct_of: Vec<Option<StructId>>,
+    has_fuse: Vec<bool>,
     mult: BTreeMap<StructId, u32>,
 }
 
 impl MemoPlan {
     /// The structural id of shape `id`, when it is eligible.
     pub(crate) fn struct_of(&self, id: ShapeId) -> Option<StructId> {
+        if self.has_fuse.get(id.0).copied().unwrap_or(false) {
+            return None;
+        }
+        self.struct_of.get(id.0).copied().flatten()
+    }
+
+    /// The result-only key used after an operation has recorded any fuse members.
+    /// The caller checks that the actual member transforms were identities.
+    pub(crate) fn placed_result_of(&self, id: ShapeId) -> Option<StructId> {
+        self.has_fuse
+            .get(id.0)
+            .copied()
+            .filter(|&has_fuse| has_fuse)?;
         self.struct_of.get(id.0).copied().flatten()
     }
 
@@ -285,7 +311,11 @@ fn node_key(
 ) -> Option<Vec<Atom>> {
     let mut k: Vec<Atom> = Vec::new();
     let child = |id: ShapeId| struct_of.get(id.0).copied().flatten().map(Atom::Child);
-    kind_atoms(design, shape, &child, &mut k)?;
+    if matches!(shape.kind, ShapeKind::Fuse) {
+        k.push(Atom::Tag("fuse-result"));
+    } else {
+        kind_atoms(design, shape, &child, &mut k)?;
+    }
     // The inputs, in order: a construction axis is a constant atom; every other input
     // must be keyed AND referenced only here (the closed-subtree rule).
     k.push(Atom::Int(shape.inputs.len() as u64));
@@ -514,6 +544,20 @@ pub(crate) fn content_digests(
     design: &Design,
     compound_ok: &dyn Fn(&Shape) -> bool,
 ) -> Vec<Option<GeomDigest>> {
+    content_digests_in_domain(design, compound_ok, b"datum-geom-digest-v1")
+}
+
+/// Keys for the result of a boolean after its operands have been built and placed.
+/// The caller checks the actual transforms of every fuse and union in the subtree.
+pub(crate) fn boolean_result_digests(design: &Design) -> Vec<Option<GeomDigest>> {
+    content_digests_in_domain(design, &|_| true, b"datum-geom-boolean-result-v1")
+}
+
+fn content_digests_in_domain(
+    design: &Design,
+    compound_ok: &dyn Fn(&Shape) -> bool,
+    domain: &[u8],
+) -> Vec<Option<GeomDigest>> {
     use sha2::{Digest as _, Sha256};
     let n = design.shapes.len();
     let mut out: Vec<Option<GeomDigest>> = vec![None; n];
@@ -559,7 +603,7 @@ pub(crate) fn content_digests(
             continue;
         }
         let mut h = Sha256::new();
-        h.update(b"datum-geom-digest-v1");
+        h.update(domain);
         for atom in &k {
             feed_atom(&mut h, atom);
         }

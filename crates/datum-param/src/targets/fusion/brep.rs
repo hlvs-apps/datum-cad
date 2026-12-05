@@ -720,7 +720,7 @@ pub fn library_scripts(bodies: &[(String, String)], max_bytes: usize, lib: &str)
 }
 
 /// The description's data after the checks every writer entry point makes.
-fn checked_data(desc: &BrepDesc, name: &str) -> Result<Vec<f64>, FrozenBodyError> {
+pub(super) fn checked_data(desc: &BrepDesc, name: &str) -> Result<Vec<f64>, FrozenBodyError> {
     if name.is_empty() {
         return Err(error("a frozen body needs a name"));
     }

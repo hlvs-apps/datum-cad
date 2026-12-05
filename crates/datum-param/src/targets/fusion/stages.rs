@@ -779,41 +779,29 @@ fn analyze(
 
     // Greedy: each stage takes whole groups while the rendered stage fits.
     let total = units.len();
-    let fits = |k: usize, from: usize, to: usize| -> bool {
-        render(k, to == total, from, to).is_some_and(|s| measure(&s) <= max_bytes)
+    let fitted = |k: usize, from: usize, to: usize| {
+        render(k, to == total, from, to).filter(|s| measure(s) <= max_bytes)
     };
-    let mut stages: Vec<(usize, usize)> = Vec::new();
+    let mut out = Vec::new();
     let off = usize::from(resumed);
-    let (mut from, mut to) = (start_unit, start_unit);
+    let mut from = start_unit;
+    let mut current = None;
     for &(gs, ge) in &groups {
         if gs < start_unit {
             continue;
         }
-        let k = stages.len() + off;
-        if fits(k, from, ge) {
-            to = ge;
+        let k = out.len() + off;
+        if let Some(script) = fitted(k, from, ge) {
+            current = Some(script);
             continue;
         }
-        if from == to {
-            return None;
-        }
-        stages.push((from, to));
-        from = to;
-        if !fits(k + 1, from, ge) {
-            return None;
-        }
-        to = ge;
+        out.push(current.take()?);
+        from = gs;
+        current = Some(fitted(k + 1, from, ge)?);
     }
-    stages.push((from, to));
-    let n = stages.len();
-    let mut out = Vec::with_capacity(n);
-    for (k, &(f, t)) in stages.iter().enumerate() {
-        let s = render(k + off, k + 1 == n, f, t)?;
-        if measure(&s) > max_bytes {
-            return None;
-        }
-        out.push(s);
-    }
+    out.push(current.or_else(|| {
+        render(off, true, start_unit, start_unit).filter(|s| measure(s) <= max_bytes)
+    })?);
     Some(Out::Stages(out))
 }
 

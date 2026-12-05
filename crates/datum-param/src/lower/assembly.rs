@@ -43,7 +43,7 @@ use datum_core::geom::{GeometryBackend, Handle};
 use datum_core::ir::{ConnectorKind, Design, NutRef, ShapeId};
 use datum_core::param::check::DependencyReport;
 use datum_core::param::slots::{object_numbers, Slot};
-use datum_core::param::{ExprId as DatumExprId, Sym};
+use datum_core::param::{Binding, ExprId as DatumExprId, Sym};
 use datum_core::part_plan::{base_name, PrintKey, PrintKeys};
 use datum_core::span::Span;
 use datum_core::units::{Dimension, Quantity};
@@ -191,14 +191,12 @@ fn no_pose(message: String, span: Span) -> Diagnostic {
 /// The parametric SIGNATURE of the subtree `root`: how every number under it is bound
 /// (its expression node, constant, or untracked with the parameters it moved with), in
 /// object order — equal for two copies whose numbers follow the parameters alike.
-fn signature(design: &Design, report: Option<&DependencyReport>, root: ShapeId) -> Signature {
-    let Some(record) = design.param.as_ref() else {
-        return Vec::new();
-    };
-    let bindings = record.binding_map();
-    let frozen: BTreeMap<&Slot, &Vec<String>> = report
-        .map(|r| r.frozen.iter().map(|f| (&f.slot, &f.depends_on)).collect())
-        .unwrap_or_default();
+fn signature(
+    design: &Design,
+    bindings: &BTreeMap<&Slot, &Binding>,
+    frozen: &BTreeMap<&Slot, &Vec<String>>,
+    root: ShapeId,
+) -> Signature {
     let mut out = Vec::new();
     for obj in subtree_objects(design, root) {
         for (slot, _) in object_numbers(design, obj) {
@@ -246,6 +244,28 @@ pub fn plan_deliverable<B: GeometryBackend>(
     model_name: &str,
     backend: &mut B,
 ) -> Result<AssemblyPlan, Vec<Diagnostic>> {
+    plan_deliverable_impl(design, report, root, model_name, backend, true)
+}
+
+/// The re-solved occurrences used by pose and motion checks. Components are not
+/// observed at these points, so skip print keys and component deduplication.
+pub(crate) fn plan_poses<B: GeometryBackend>(
+    design: &Design,
+    root: ShapeId,
+    model_name: &str,
+    backend: &mut B,
+) -> Result<AssemblyPlan, Vec<Diagnostic>> {
+    plan_deliverable_impl(design, None, root, model_name, backend, false)
+}
+
+fn plan_deliverable_impl<B: GeometryBackend>(
+    design: &Design,
+    report: Option<&DependencyReport>,
+    root: ShapeId,
+    model_name: &str,
+    backend: &mut B,
+    group_prints: bool,
+) -> Result<AssemblyPlan, Vec<Diagnostic>> {
     let span_of = |s: ShapeId| {
         design
             .shapes
@@ -254,7 +274,6 @@ pub fn plan_deliverable<B: GeometryBackend>(
             .unwrap_or(Span::new(0, 0))
     };
     let graph = build_graph_for(design, root);
-    let keys = PrintKeys::new(design);
     let mut taken: BTreeSet<String> = BTreeSet::new();
     let mut plan = AssemblyPlan {
         root,
@@ -316,31 +335,53 @@ pub fn plan_deliverable<B: GeometryBackend>(
         )]);
     }
     // Made / reference parts: one component per distinct print with equal bindings.
-    let mut made: Vec<(Option<PrintKey>, Signature, ShapeId, usize)> = Vec::new();
+    let keys = group_prints.then(|| PrintKeys::new(design));
+    let bindings = keys
+        .as_ref()
+        .and(design.param.as_ref())
+        .map(|record| record.binding_map());
+    let frozen = report
+        .map(|r| r.frozen.iter().map(|f| (&f.slot, &f.depends_on)).collect())
+        .unwrap_or_default();
+    let mut by_shape: BTreeMap<ShapeId, usize> = BTreeMap::new();
+    let mut by_digest: BTreeMap<_, Vec<(PrintKey, Signature, bool, usize)>> = BTreeMap::new();
     let mut component_of = |shape: ShapeId,
                             name: &str,
                             plan: &mut AssemblyPlan,
                             taken: &mut BTreeSet<String>|
      -> usize {
-        let key = keys.key(shape);
-        let sig = signature(design, report, shape);
+        if let Some(&c) = by_shape.get(&shape) {
+            return c;
+        }
+        let key = keys.as_ref().and_then(|keys| keys.key(shape));
         let reference = design.is_reference(shape);
-        if let Some((.., c)) = made.iter().find(|(k, s, first, c)| {
-            *first == shape
-                || (k.is_some()
-                    && *k == key
-                    && *s == sig
-                    && matches!(plan.components[*c].source, Source::Reference(_)) == reference)
-        }) {
-            return *c;
+        let group = key.map(|key| {
+            let sig = bindings
+                .as_ref()
+                .map(|bindings| signature(design, bindings, &frozen, shape))
+                .unwrap_or_default();
+            (key, sig, by_digest.entry(key.0).or_default())
+        });
+        if let Some((key, sig, group)) = &group {
+            if let Some((.., c)) = group
+                .iter()
+                .find(|(k, s, r, _)| k == key && s == sig && *r == reference)
+            {
+                by_shape.insert(shape, *c);
+                return *c;
+            }
         }
         let c = plan.components.len();
         // A NAMED part's component — its Fusion document — carries its name (LANGUAGE.md
         // §7.5); the occurrences keep the member paths.
-        let label = design
-            .part_name(shape)
-            .map(str::to_string)
-            .unwrap_or_else(|| base_name(name));
+        let label = if group_prints {
+            design
+                .part_name(shape)
+                .map(str::to_string)
+                .unwrap_or_else(|| base_name(name))
+        } else {
+            name.to_string()
+        };
         plan.components.push(PlannedComponent {
             name: unique(taken, &label),
             source: if reference {
@@ -349,7 +390,10 @@ pub fn plan_deliverable<B: GeometryBackend>(
                 Source::Made(shape)
             },
         });
-        made.push((key, sig, shape, c));
+        if let Some((key, sig, group)) = group {
+            group.push((key, sig, reference, c));
+        }
+        by_shape.insert(shape, c);
         c
     };
     let mut leaf_hosts = BTreeSet::new();
@@ -406,10 +450,14 @@ pub fn plan_deliverable<B: GeometryBackend>(
     let placements = if located_bolt
         || datum_core::assembly_export::spring_assembly_graph(design, root).is_some()
     {
-        datum_core::geom::lower_shape_to(design, backend, root)?.1
+        datum_core::geom::measure_deliverable(design, backend, root)?
     } else {
         Vec::new()
     };
+    let mut placed_handles = BTreeMap::new();
+    for &(shape, handle) in &placements {
+        placed_handles.entry(shape).or_insert(handle);
+    }
     let mut purchased: Vec<(String, usize)> = Vec::new();
     let mut purchased_component =
         |part: usize, plan: &mut AssemblyPlan, taken: &mut BTreeSet<String>| -> usize {
@@ -435,7 +483,7 @@ pub fn plan_deliverable<B: GeometryBackend>(
         let clamped: Option<Handle> = graph
             .parts
             .get(e.b)
-            .and_then(|p| datum_core::geom::placement_of(&placements, p.shape));
+            .and_then(|p| placed_handles.get(&p.shape).copied());
         let pose = fastener_pose(
             design,
             &graph,
@@ -781,8 +829,14 @@ pub fn lower_deliverable<B: GeometryBackend>(
                 } else {
                     lower_part(cx, id, *root)?;
                 }
-                let expect = cx.measure_shape(*root);
-                cx.builder.expect(id, expect);
+                if cx.measure_references || !matches!(pc.source, Source::Reference(_)) {
+                    let expect = cx.measure_shape(*root);
+                    cx.builder.expect(id, expect);
+                } else {
+                    // Keep the normal build and external asset validation even though this
+                    // reference's optional measurements will not be exported.
+                    let _ = cx.build_shape(*root);
+                }
                 id
             }
             Source::LeafHost(root) => {
@@ -1202,6 +1256,13 @@ mod tests {
         assert!(ev.issues.is_empty(), "{:?}", ev.issues);
         let x: Vec<f64> = ev.poses.iter().map(|p| p.pose.trans[0]).collect();
         assert_eq!(x, [0.0, 20.0, 60.0]);
+
+        let sample = prepared
+            .at_pins(&BTreeMap::from([("w".into(), Quantity::mm(80.0))]))
+            .expect("prepared at the parameter-check value");
+        let checked = crate::export::lower_for_parameter_check(&sample, &mut b, false)
+            .expect("lowered for parameter check");
+        assert_eq!(checked.evaluate(&BTreeMap::new()).poses, ev.poses);
     }
 
     // Value: protects=a pose whose frame no expression records (a locator moved by `hypot`)

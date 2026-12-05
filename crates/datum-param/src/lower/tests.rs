@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use datum_core::geom::{BrepDesc, GeometryBackend, GeometryResult, Handle, StubBackend};
+use datum_core::geom::{
+    BBox, BrepDesc, GeometryBackend, GeometryError, GeometryResult, Handle, StubBackend, StubNode,
+    TriMesh,
+};
 use datum_core::param::check::{check_bindings, DependencyReport};
 use datum_core::param::slots::{ShapeField, Slot};
 use datum_core::param::{compile_parametric, ParametricCompile};
@@ -16,7 +19,17 @@ use crate::model::*;
 
 /// The stub backend, with `describe_brep` answering an empty description.
 #[derive(Default)]
-pub(crate) struct Describing(pub StubBackend);
+pub(crate) struct Describing(pub StubBackend, Option<usize>);
+
+impl Describing {
+    fn measurable_box(&self, handle: Handle) -> GeometryResult<[f64; 3]> {
+        if let (Some(_), Some(StubNode::Box { dx, dy, dz })) = (self.1, self.0.node(handle)) {
+            Ok([*dx, *dy, *dz])
+        } else {
+            Err(GeometryError::new("no test measurement for this shape"))
+        }
+    }
+}
 
 impl GeometryBackend for Describing {
     fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
@@ -55,7 +68,32 @@ impl GeometryBackend for Describing {
         self.0.common_volume(a, b)
     }
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-        self.0.volume(h)
+        if let Ok([dx, dy, dz]) = self.measurable_box(h) {
+            Ok(dx * dy * dz)
+        } else {
+            self.0.volume(h)
+        }
+    }
+    fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
+        let [dx, dy, dz] = self.measurable_box(h)?;
+        Ok(2.0 * (dx * dy + dx * dz + dy * dz))
+    }
+    fn measure_bbox_tight(&mut self, h: Handle) -> GeometryResult<BBox> {
+        Ok(BBox {
+            min: [0.0; 3],
+            max: self.measurable_box(h)?,
+        })
+    }
+    fn solids_of(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
+        self.measurable_box(h)?;
+        Ok(vec![h])
+    }
+    fn triangulate(&mut self, h: Handle, _: f64) -> GeometryResult<TriMesh> {
+        self.measurable_box(h)?;
+        if let Some(count) = &mut self.1 {
+            *count += 1;
+        }
+        Ok(TriMesh::default())
     }
     fn bounding_extent(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<f64> {
         self.0.bounding_extent(h, x, y, z)
@@ -90,6 +128,66 @@ pub(crate) fn compiled(src: &str) -> (ParametricCompile, DependencyReport) {
     assert!(!c.has_errors(), "{:?}", c.diagnostics);
     let r = check_bindings(CompileInput::Source(src), None, &pins);
     (c, r)
+}
+
+#[test]
+fn cached_part_measurements_follow_geometry_across_parameter_samples() {
+    use super::cx::PartMeasurements;
+    use crate::export::prepare;
+
+    let source = "fn main() { emit plate(); }
+\
+                  fn plate(w: Length = 20mm, offset: Length = 1mm) -> Solid { return box(w, 10mm, 4mm); }";
+    let prepared = prepare(CompileInput::Source(source), None, &BTreeMap::new()).unwrap();
+    let sample = prepared
+        .at_pins(&BTreeMap::from([("w".into(), Quantity::mm(30.0))]))
+        .unwrap();
+    let unchanged = prepared
+        .at_pins(&BTreeMap::from([("offset".into(), Quantity::mm(2.0))]))
+        .unwrap();
+    let mut backend = Describing(StubBackend::new(), Some(0));
+    let mut memo = PartMeasurements::new();
+    for (sample, expected_width, measurements) in [
+        (&prepared, 20.0, 1),
+        (&unchanged, 20.0, 1),
+        (&sample, 30.0, 2),
+        (&prepared, 20.0, 2),
+        (&sample, 30.0, 2),
+    ] {
+        let mut cx = LowerCx::new(&sample.compile, &sample.report, &mut backend, "test").unwrap();
+        cx.reuse_measurements(&mut memo);
+        let expect = cx.measure_shape(sample.root()).expect("box measurements");
+        assert_eq!(expect.max[0], expected_width);
+        assert_eq!(backend.1, Some(measurements));
+    }
+}
+
+#[test]
+fn a_dropped_reference_is_built_without_measuring_it() {
+    use crate::export::{lower, prepare, LowerOptions};
+
+    let source = r#"
+        fn main() { emit room(); }
+        fn room() -> Solid { return reference(box(20mm, 10mm, 4mm)); }
+    "#;
+    let prepared = prepare(CompileInput::Source(source), None, &BTreeMap::new()).unwrap();
+    let mut backend = Describing(StubBackend::new(), Some(0));
+    let without_reference = lower(
+        &prepared,
+        &mut backend,
+        &LowerOptions {
+            drop_references: true,
+            ..LowerOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(without_reference.model.components.is_empty());
+    assert_eq!(backend.0.nodes().len(), 1);
+    assert_eq!(backend.1, Some(0));
+
+    let with_reference = lower(&prepared, &mut backend, &LowerOptions::default()).unwrap();
+    assert!(with_reference.model.components[0].expect.is_some());
+    assert_eq!(backend.1, Some(1));
 }
 
 fn codes(d: &[datum_core::diag::Diagnostic]) -> Vec<String> {

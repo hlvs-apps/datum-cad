@@ -1189,6 +1189,23 @@ fn only_the_selected_parameters_are_exported() {
 }
 
 #[test]
+fn reevaluating_pins_matches_a_fresh_compile_after_a_rejected_pin() {
+    let source = CompileInput::Source(CTX);
+    let initial = compile_parametric(source, None, &BTreeMap::new());
+    let bad = BTreeMap::from([("c.typo".to_owned(), Quantity::mm(1.0))]);
+    let rejected = initial.at_pins(&bad, None);
+    assert!(rejected.has_errors());
+    let pins = BTreeMap::from([("c.tb".to_owned(), Quantity::mm(4.0))]);
+    let repeated = rejected.at_pins(&pins, None);
+    let fresh = compile_parametric(source, None, &pins);
+    assert!(!fresh.has_errors());
+    assert_eq!(repeated.design, fresh.design);
+    assert_eq!(repeated.diagnostics, fresh.diagnostics);
+    assert_eq!(repeated.root, fresh.root);
+    assert_eq!(repeated.resolved_args, fresh.resolved_args);
+}
+
+#[test]
 fn a_struct_without_a_constructor_default_is_e0474_and_a_non_number_field_e0491() {
     let lit = CTX.replace(
         "context c: Cfg = cfg(wb: 18mm);",

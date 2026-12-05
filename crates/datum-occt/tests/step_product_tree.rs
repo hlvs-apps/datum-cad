@@ -106,3 +106,33 @@ fn a_tree_deeper_than_the_walk_follows_is_an_error() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// A warm entry must preserve the selected product and become a miss when a
+// supplier replaces its STEP at the same path.
+#[test]
+fn product_cache_tracks_file_bytes_and_selector() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = nested_step(dir.path(), 3, 2, true);
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(Some(dir.path().join("cache")));
+    let (a, hash) = b.import_step_product(&path, "L2").unwrap();
+    let volume = b.volume(a).unwrap();
+    let (other, _) = b.import_step_product(&path, "L1").unwrap();
+    assert!(b.volume(other).unwrap() < volume);
+    let hits = b.geom_cache_stats().hits;
+    let (again, hash_again) = b.import_step_product(&path, "L2").unwrap();
+    assert_eq!(b.geom_cache_stats().hits, hits + 1);
+    assert_eq!(volume, b.volume(again).unwrap());
+    assert_eq!(hash, hash_again);
+    let updated = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("'L2'", "'revised'");
+    std::fs::write(&path, updated).unwrap();
+    assert!(b
+        .import_step_product(&path, "L2")
+        .unwrap_err()
+        .message
+        .contains("no product named"));
+    let (_, new_hash) = b.import_step_product(&path, "revised").unwrap();
+    assert_ne!(hash, new_hash);
+}

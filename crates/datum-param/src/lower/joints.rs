@@ -40,7 +40,7 @@ use datum_core::units::{Dimension, Quantity};
 use super::assembly::{AssemblyPlan, Placed, Source};
 use super::cx::{internal, LowerCx};
 use crate::model::{
-    axis_unit, Axis, ExprId, GuardStatus, Joint, JointKind, JointLimits, MateFrame, Node, OccPath,
+    axis_unit, Axis, ExprId, Joint, JointKind, JointLimits, MateFrame, Node, OccPath,
 };
 
 /// A rigid frame of MODEL expressions: the row-major rotation (scalars) and the origin (mm).
@@ -318,19 +318,18 @@ fn sym_path<B: GeometryBackend>(
     if target.0 > member.0 || member.0 >= design.shapes.len() {
         return Ok(None);
     }
-    let mut reach: Vec<Option<SymFrame>> = vec![None; member.0 + 1];
-    reach[target.0] = Some(sx.identity()?);
+    let mut reach: Vec<Option<SymFrame>> = vec![None; member.0 - target.0 + 1];
+    reach[0] = Some(sx.identity()?);
     for id in (target.0 + 1)..=member.0 {
         let shape = &design.shapes[id];
-        let Some(t) = shape
-            .inputs
-            .iter()
-            .find_map(|i| reach.get(i.0).copied().flatten())
-        else {
+        let Some(t) = shape.inputs.iter().find_map(|i| {
+            i.0.checked_sub(target.0)
+                .and_then(|i| reach.get(i).copied().flatten())
+        }) else {
             continue;
         };
         let sid = ShapeId(id);
-        reach[id] = match &shape.kind {
+        reach[id - target.0] = match &shape.kind {
             ShapeKind::Translate { .. } => {
                 let d = [
                     sx.cx.slot_expr(&shape_slot(sid, ShapeField::Dx))?,
@@ -356,7 +355,7 @@ fn sym_path<B: GeometryBackend>(
             _ => Some(t),
         };
     }
-    Ok(reach[member.0])
+    Ok(reach[member.0 - target.0])
 }
 
 /// The mate frame of interface `iface` in the coordinates of member shape `member`, as
@@ -701,13 +700,14 @@ pub fn lower_joints<B: GeometryBackend>(
     let graph = build_graph_for(design, plan.root);
     let (solved, parents) = solve_with_parents(design, &graph);
     let names = member_display_names(design, &graph);
-    let member_occ: Vec<Option<usize>> = (0..graph.parts.len())
-        .map(|m| {
-            plan.occurrences
-                .iter()
-                .position(|o| o.placed == Placed::Member(m))
-        })
-        .collect();
+    let mut member_occ = vec![None; graph.parts.len()];
+    for (oi, occurrence) in plan.occurrences.iter().enumerate() {
+        if let Placed::Member(member) = occurrence.placed {
+            if let Some(slot) = member_occ.get_mut(member) {
+                slot.get_or_insert(oi);
+            }
+        }
+    }
     let s = Solved {
         graph,
         solved,
@@ -786,7 +786,9 @@ pub fn lower_joints<B: GeometryBackend>(
         let joint = loop_joint(&mut sx, plan, paths, &s, ei).map_err(one)?;
         sx.cx.builder.loop_joint(joint);
     }
-    anchor_joints(sx.cx, plan, paths);
+    if sx.cx.anchor_joints {
+        anchor_joints(sx.cx, plan, paths);
+    }
     Ok(())
 }
 
@@ -880,7 +882,7 @@ fn anchor_joints<B: GeometryBackend>(
                 .map_or(f64::NAN, |q| q.value)
         })
     };
-    let mut descs: BTreeMap<usize, Option<Box<datum_core::geom::BrepDesc>>> = BTreeMap::new();
+    let mut candidates = BTreeMap::new();
     for list in [false, true] {
         let n = if list {
             cx.builder.model().loop_joints.len()
@@ -907,7 +909,7 @@ fn anchor_joints<B: GeometryBackend>(
                 let Some(&sh) = shape_of.get(&mc) else {
                     continue;
                 };
-                if let std::collections::btree_map::Entry::Vacant(slot) = descs.entry(mc) {
+                if let std::collections::btree_map::Entry::Vacant(slot) = candidates.entry(sh) {
                     let span = cx
                         .design()
                         .shapes
@@ -915,13 +917,13 @@ fn anchor_joints<B: GeometryBackend>(
                         .map_or(Span::new(0, 0), |x| x.span);
                     // A part datum cannot describe (an internal / external edge) anchors
                     // nothing: its frames are placed by their numbers.
-                    slot.insert(cx.describe_shape(sh, span).ok());
+                    slot.insert(cx.anchor_candidates(sh, span).ok());
                 }
-                let Some(Some(desc)) = descs.get(&mc) else {
+                let Some(Some(candidates)) = candidates.get(&sh) else {
                     continue;
                 };
                 let (o, z) = (val(cx, frame.origin), val(cx, frame.z));
-                anchors[side] = super::anchor::pick(desc, kind, o, z);
+                anchors[side] = candidates.pick(kind, o, z);
             }
             let m = cx.builder.model_mut();
             let j = if list {
@@ -1385,8 +1387,9 @@ pub fn check_poses<B: GeometryBackend>(
             Span::new(0, 0),
         )]);
     }
+    let poses: BTreeMap<_, _> = ev.poses.iter().map(|p| (&p.path, p)).collect();
     for (oi, occ) in plan.occurrences.iter().enumerate() {
-        let got = paths.get(oi).and_then(|p| ev.pose(p));
+        let got = paths.get(oi).and_then(|p| poses.get(p).copied());
         if !got.is_some_and(|g| same_pose(&g.pose, &occ.pose)) {
             return Err(vec![internal(
                 format!(
@@ -1421,15 +1424,18 @@ pub fn check_poses<B: GeometryBackend>(
             point.insert(mp.param.clone(), mp.value);
             model.evaluate(&point)
         });
-        let valid = ev.as_ref().is_some_and(|e| {
-            e.issues.is_empty() && e.guards.iter().all(|g| *g == GuardStatus::Holds)
+        let poses = ev.as_ref().filter(|e| e.is_valid()).map(|e| {
+            e.poses
+                .iter()
+                .map(|p| (&p.path, p))
+                .collect::<BTreeMap<_, _>>()
         });
         for (oi, occ) in plan.occurrences.iter().enumerate() {
             let datum = mp.plan.occurrences.get(oi).map(|o| o.pose);
-            let ok = match (valid, &ev, datum) {
-                (true, Some(ev), Some(d)) => paths
+            let ok = match (&poses, datum) {
+                (Some(poses), Some(d)) => paths
                     .get(oi)
-                    .and_then(|p| ev.pose(p))
+                    .and_then(|p| poses.get(p))
                     .is_some_and(|g| same_pose(&g.pose, &d)),
                 // Datum could not plan the moved run, or the model does not hold there: a
                 // pose that moved in datum (every pose, without a plan) cannot be confirmed.

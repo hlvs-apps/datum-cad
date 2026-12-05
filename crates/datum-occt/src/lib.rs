@@ -431,6 +431,8 @@ mod ffi {
             ctx: Pin<&mut OcctCtx>,
             path: &str,
             product: &str,
+            snapshot: &[u8],
+            reusable: &mut bool,
         ) -> Result<ImportResult>;
         fn import_stl(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
         // Resolve + measure a mate feature (Pillar 5 Phase 3). A FREE function (like the
@@ -2215,8 +2217,57 @@ impl GeometryBackend for OcctBackend {
         product: &str,
     ) -> GeometryResult<(Handle, String)> {
         let p = path_str(path)?;
-        let r = ffi::import_step_product(self.ctx.pin_mut(), p, product).map_err(err)?;
-        Ok((Handle(r.handle), r.hash))
+        // Cache exact product B-reps from self-contained STEP files. Read one
+        // bounded snapshot so the key and OCCT transfer see the same bytes,
+        // even if the supplier replaces the file during the export.
+        const MAX_SNAPSHOT: u64 = 64 * 1024 * 1024;
+        let snapshot = if self.geom_cache_enabled() {
+            use std::io::Read;
+            std::fs::File::open(path).ok().and_then(|f| {
+                if f.metadata().ok()?.len() > MAX_SNAPSHOT {
+                    return None;
+                }
+                let mut bytes = Vec::new();
+                f.take(MAX_SNAPSHOT + 1).read_to_end(&mut bytes).ok()?;
+                (!bytes.is_empty() && bytes.len() as u64 <= MAX_SNAPSHOT).then_some(bytes)
+            })
+        } else {
+            None
+        };
+        let key = snapshot.as_ref().map(|bytes| {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(b"datum:step-product:v1");
+            h.update((product.len() as u64).to_le_bytes());
+            h.update(product.as_bytes());
+            h.update(bytes);
+            GeomDigest::from(h.finalize())
+        });
+        if let (Some(key), Some(bytes)) = (&key, &snapshot) {
+            if let Some(handle) = self.geom_cache_load(key) {
+                return Ok((handle, datum_core::geom::fnv1a_hex(bytes)));
+            }
+        }
+        let mut reusable = false;
+        let r = ffi::import_step_product(
+            self.ctx.pin_mut(),
+            p,
+            product,
+            snapshot.as_deref().unwrap_or_default(),
+            &mut reusable,
+        )
+        .map_err(err)?;
+        let handle = Handle(r.handle);
+        if let Some(key) = key.filter(|_| reusable) {
+            self.geom_cache_store(&key, handle);
+        }
+        // The path reader hashes the file itself. For a stream transfer the
+        // hash always describes the supplied snapshot, including uncached meshes.
+        let hash = match snapshot {
+            Some(bytes) if r.hash.is_empty() => datum_core::geom::fnv1a_hex(&bytes),
+            _ => r.hash,
+        };
+        Ok((handle, hash))
     }
 
     fn import_stl(&mut self, path: &Path) -> GeometryResult<(Handle, String)> {
