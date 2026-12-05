@@ -4,11 +4,12 @@
 use crate::device::{Context, Plan, Solved, Upper};
 use crate::ffi::{check, Api, Handle, KrylovApi};
 use crate::krylov::{Buffer, Operator, Ops};
-use crate::{cpu_selected, policy, usage, Policy, CONTEXT, USAGE};
+use crate::{
+    cpu_selected, policy, usage, Policy, RefinedSolution, CONTEXT, RELATIVE_RESIDUAL, USAGE,
+};
 use std::mem::size_of_val;
 
 pub type CsrView<'a> = (&'a [usize], &'a [usize], &'a [f64]);
-const TOLERANCE: f64 = 1e-9;
 const MAX_ITERATIONS: usize = 6_000;
 
 /// Returns false when automatic selection delegates this mesh to the CPU.
@@ -287,7 +288,10 @@ fn solve(
         rhs.fill(0.);
         return Ok((stats, 0));
     }
-    let target = TOLERANCE * norm_b;
+    let target = RELATIVE_RESIDUAL * norm_b;
+    let mut solution = RefinedSolution::new(n);
+    let mut delta = vec![0.; n];
+    let mut accurate = vec![0.; n];
     pre.apply(&ops, size, residual.ptr, z.ptr)?;
     let mut rho = ops.dot(size, residual.ptr, z.ptr)?;
     ops.copy(n, z.ptr, direction.ptr)?;
@@ -308,16 +312,14 @@ fn solve(
             // Verify on the original fine system with compensated CPU sums;
             // this shares the CPU solver's acceptance criterion and avoids
             // accepting an artificially small, recursively updated residual.
-            let mut out = vec![0.0; n];
             check(
                 unsafe {
-                    (api.cuda.cudaMemcpy)(out.as_mut_ptr().cast(), x.ptr, size_of_val(rhs), 2)
+                    (api.cuda.cudaMemcpy)(delta.as_mut_ptr().cast(), x.ptr, size_of_val(rhs), 2)
                 },
                 "cudaMemcpy(two-level solution)",
             )?;
-            let mut accurate = vec![0.0; n];
-            if crate::verified_residual(fine, &out, rhs, &mut accurate)? {
-                rhs.copy_from_slice(&out);
+            if solution.refine(fine, &delta, rhs, &mut accurate, cancelled)? {
+                rhs.copy_from_slice(solution.rounded());
                 return Ok((stats, iteration));
             }
             check(
@@ -331,6 +333,10 @@ fn solve(
                 },
                 "cudaMemcpy(restart residual)",
             )?;
+            check(
+                unsafe { (api.cuda.cudaMemset)(x.ptr, 0, size_of_val(rhs)) },
+                "cudaMemset(restart correction)",
+            )?;
         }
         pre.apply(&ops, size, residual.ptr, z.ptr)?;
         let next = ops.dot(size, residual.ptr, z.ptr)?;
@@ -343,7 +349,7 @@ fn solve(
         rho = next;
     }
     Err(format!(
-        "two-level PCG did not reach relative residual {TOLERANCE} in {MAX_ITERATIONS} iterations"
+        "two-level PCG did not reach relative residual {RELATIVE_RESIDUAL} in {MAX_ITERATIONS} iterations"
     ))
 }
 

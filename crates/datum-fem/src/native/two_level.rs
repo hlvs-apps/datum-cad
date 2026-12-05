@@ -5,13 +5,13 @@
 
 use super::failure;
 use crate::{FemError, TetMesh};
+use datum_cudss::{RefinedSolution, RELATIVE_RESIDUAL};
 use fieldcraft_model::progress;
 use fieldcraft_solver::cholesky::{Factor, UpperColumns};
 use fieldcraft_solver::sparse::Csr;
 use rayon::prelude::*;
 
 pub(super) const LARGE_EQUATIONS: usize = 180_000;
-const RELATIVE_RESIDUAL: f64 = 1e-9;
 const MAX_ITERATIONS: usize = 2048;
 
 const EDGES: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)];
@@ -306,7 +306,8 @@ pub(super) fn solve(
     let transpose = interp.transpose();
     let mut c = vec![0.; transpose.len()];
     let mut r = rhs.to_vec();
-    let mut x = vec![0.; k.n];
+    let mut delta = vec![0.; k.n];
+    let mut x = RefinedSolution::new(k.n);
     let mut p = vec![0.; k.n];
     let mut z = vec![0.; k.n];
     let mut ap = vec![0.; k.n];
@@ -347,7 +348,8 @@ pub(super) fn solve(
             return Err(failure("nonpositive curvature in stiffness matrix"));
         }
         let alpha = rho / curvature;
-        x.par_iter_mut()
+        delta
+            .par_iter_mut()
             .zip(r.par_iter_mut())
             .zip(&p)
             .zip(&ap)
@@ -357,13 +359,18 @@ pub(super) fn solve(
             });
         previous = rho;
         if dot(&r, &r).sqrt() <= RELATIVE_RESIDUAL * norm {
-            if datum_cudss::verified_residual(fine_view, &x, rhs, &mut r).map_err(failure)? {
-                rhs.copy_from_slice(&x);
+            if x.refine(fine_view, &delta, rhs, &mut r, || {
+                token.as_ref().is_some_and(|t| t.is_cancelled())
+            })
+            .map_err(failure)?
+            {
+                rhs.copy_from_slice(x.rounded());
                 datum_cudss::record_cpu_iterations(iteration);
                 return Ok(());
             }
-            // Lost attainable precision in the recursively updated residual.
-            // Restart from the true residual; no unchecked result is returned.
+            // Solve the recomputed residual as a correction to the retained
+            // iterate. Starting from zero keeps these small updates intact.
+            delta.fill(0.);
             previous = 0.0;
         }
     }

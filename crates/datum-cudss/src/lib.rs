@@ -2,7 +2,7 @@
 //! stiffness matrices. The GPU library is dynamically discovered; CPU-only
 //! installations build and run without a CUDA SDK.
 mod residual;
-pub use residual::verified_residual;
+pub use residual::{RefinedSolution, RELATIVE_RESIDUAL};
 mod device;
 mod ffi;
 mod iterative;
