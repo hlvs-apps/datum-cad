@@ -2021,8 +2021,9 @@ geometry within one refined element of the peak:
 Exit 3.
 
 #### W0803 — FEM resource limit (element cap / timeout)
-The mesh would exceed the element cap (1,000,000 tetrahedra) or a tool run exceeded its
-wall-clock limit (600 s) and was killed (A4). Exit 3. **Fix:** give `load_case` a larger mesh size.
+The mesh would exceed the element cap (1,000,000 tetrahedra), or a mesh or solve exceeded its
+deadline (600 s by default). Datum kills the Gmsh worker at the deadline. The native solver
+cancels at computation checkpoints and waits for an active library call to return. Exit 3. **Fix:** give `load_case` a larger mesh size.
 
 #### W0804 — FEM pipeline failure (or a numerically zero response)
 gmsh could not mesh the part, the structural solver failed, a part / region did not build, or another pipeline
@@ -3086,7 +3087,7 @@ cannot be bounded by a direct planar load path or requested FEM has no
 validated load and fixture model.
 
 **Fix:** use a determinate load path or a requirement decided by the full
-certified interval. For FEM, use `--fem` or `datum simulate` with gmsh and CalculiX
+certified interval. For FEM, use `--fem` or `datum simulate` with the Gmsh shared library
 installed and keep the case within the small-displacement domain.
 
 #### W0834 — loaded living hinge requires an external hold

@@ -303,7 +303,7 @@ cache directory (`off` disables it; default `$XDG_CACHE_HOME/datum/fem` or
 MiB (default 256, least recently used entries evicted). Entries hold the reported
 numbers only (per-node fields only when a VTU is requested); a cache that cannot be
 written is a warning on the result, never a lost result. `DATUM_FEM_TIMEOUT` (seconds, read by the
-CLI) sets the wall-clock limit of each mesh or solve (default 600 s — an assembly's
+CLI) sets the deadline for each mesh or solve (default 600 s — an assembly's
 contact solve on a big part can need more). The Gmsh worker is killed at its deadline. The native solver cancels at computation checkpoints and waits for an active library call to return; `DATUM_FEM_KEEP=1` keeps the scratch
 directories (the Gmsh meshes and logs) for debugging.
 
