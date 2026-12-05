@@ -426,6 +426,8 @@ impl InsertionOrder {
 ///
 /// Runs the search [`OrderSearch::from_env`] selects — the pruned one unless
 /// [`INSERTION_EXHAUSTIVE_ENV`] asks for the exhaustive reference.
+/// For a threaded ride the order relies on the emitted assembly's separate circulation
+/// certificate, including the static clearance required by [`crate::ride_motion::check_threading`].
 pub fn solve_order(
     design: &Design,
     graph: &AssemblyGraph,

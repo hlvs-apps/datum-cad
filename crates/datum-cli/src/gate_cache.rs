@@ -32,6 +32,11 @@
 //!   change a verdict — only whether an INDETERMINATE one may be written — so it is not
 //!   part of the key.)
 //!
+//! A threaded ride also requires the circulation verdict from `datum simulate --motion`.
+//! Its cache key uses the same material scoped to the emitted root, with `verdict: "motion"`.
+//! The entry stores the verdict, the smallest certified link-against-structure clearance,
+//! the report text and the diagnostics. Every command that computes the verdict stores it.
+//!
 //! A FAIL or INDETERMINATE verdict is cached like a PASS: a re-run reports the same
 //! failure, fast. The stored value is what the analytic proofs cannot recompute cheaply —
 //! every joint's KERNEL proofs and every jointed deliverable's insertion order; the
@@ -59,7 +64,7 @@ use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 2;
+pub const CACHE_FORMAT_VERSION: u32 = 3;
 
 /// Default size cap of the cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -92,6 +97,20 @@ pub struct Verdict {
     pub orders: Vec<(usize, datum_core::insertion::InsertionOrder)>,
 }
 
+/// A ride design's CIRCULATION verdict (the motion check of every ride).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionVerdict {
+    /// PASS / FAIL / INDETERMINATE over every ride.
+    pub status: Status,
+    /// The smallest certified clearance (mm) of a link (or a part it carries) against the
+    /// structure over the circulation (`+inf` when no such pair; `NaN` unmeasured).
+    pub shared_margin: f64,
+    /// The report (`datum simulate --motion`'s stdout, without the timings).
+    pub report: String,
+    /// Its diagnostics (E0757–E0759, W0750).
+    pub diagnostics: Vec<datum_core::Diagnostic>,
+}
+
 /// An opaque cache key: the hex SHA-256 (the entry's file stem) and the key material.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheKey {
@@ -119,9 +138,20 @@ fn sha_hex(data: &[u8]) -> String {
 /// the kernel `kernel_version` (see the module docs). One JSON object — every field a
 /// string or a list, so the material is canonical (`serde_json` writes keys in this order).
 pub fn cache_key(design: &Design, roots: &[ShapeId], kernel_version: &str) -> CacheKey {
+    key_of(design, roots, kernel_version, "joints")
+}
+
+/// The key of a ride design's MOTION verdict ([`MotionVerdict`]): [`cache_key`]'s material
+/// for the `motion` verdict.
+pub fn motion_key(design: &Design, roots: &[ShapeId], kernel_version: &str) -> CacheKey {
+    key_of(design, roots, kernel_version, "motion")
+}
+
+fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &str) -> CacheKey {
     #[derive(serde::Serialize)]
     struct Material<'a> {
         format: u32,
+        verdict: &'a str,
         datum_version: &'a str,
         source_hash: &'a str,
         kernel_version: &'a str,
@@ -148,6 +178,7 @@ pub fn cache_key(design: &Design, roots: &[ShapeId], kernel_version: &str) -> Ca
         .collect();
     let m = Material {
         format: CACHE_FORMAT_VERSION,
+        verdict,
         datum_version: DATUM_VERSION.trim(),
         source_hash: SOURCE_HASH,
         kernel_version,
@@ -229,11 +260,22 @@ struct ManeuverRec {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
+struct MotionRec {
+    status: u8,
+    /// `f64::to_bits`.
+    shared_margin: u64,
+    report: String,
+    diagnostics: Vec<DiagRec>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Entry {
     format: u32,
     key: String,
     kernel: Vec<KernelRec>,
     orders: Vec<OrderRec>,
+    #[serde(default)]
+    motion: Option<MotionRec>,
 }
 
 fn status_code(s: Status) -> u8 {
@@ -387,7 +429,37 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                     .collect(),
             })
             .collect(),
+        motion: None,
     }
+}
+
+fn motion_entry(key: &CacheKey, v: &MotionVerdict) -> Entry {
+    Entry {
+        format: CACHE_FORMAT_VERSION,
+        key: key.material.clone(),
+        kernel: Vec::new(),
+        orders: Vec::new(),
+        motion: Some(MotionRec {
+            status: status_code(v.status),
+            shared_margin: v.shared_margin.to_bits(),
+            report: v.report.clone(),
+            diagnostics: v.diagnostics.iter().map(diag_rec).collect(),
+        }),
+    }
+}
+
+fn motion_of(e: Entry) -> Option<MotionVerdict> {
+    let m = e.motion?;
+    let mut diagnostics = Vec::with_capacity(m.diagnostics.len());
+    for d in m.diagnostics {
+        diagnostics.push(diag_of(d)?);
+    }
+    Some(MotionVerdict {
+        status: status_of(m.status)?,
+        shared_margin: f64::from_bits(m.shared_margin),
+        report: m.report,
+        diagnostics,
+    })
 }
 
 fn verdict_of(e: Entry) -> Option<Verdict> {
@@ -470,25 +542,41 @@ impl GateCache {
     /// The verdict stored under `key`, or `None` on a miss / unreadable / corrupt /
     /// foreign entry. A hit refreshes the entry's modification time (LRU; best effort).
     pub fn load(&self, key: &CacheKey) -> Option<Verdict> {
+        self.load_entry(key).and_then(verdict_of)
+    }
+
+    /// The motion verdict stored under `key` ([`motion_key`]), as [`Self::load`].
+    pub fn load_motion(&self, key: &CacheKey) -> Option<MotionVerdict> {
+        self.load_entry(key).and_then(motion_of)
+    }
+
+    fn load_entry(&self, key: &CacheKey) -> Option<Entry> {
         let path = self.path(key);
         let bytes = std::fs::read(&path).ok()?;
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
         if entry.format != CACHE_FORMAT_VERSION || entry.key != key.material {
             return None;
         }
-        let verdict = verdict_of(entry)?;
         if let Ok(f) = std::fs::File::options().write(true).open(&path) {
             let _ = f.set_modified(SystemTime::now());
         }
-        Some(verdict)
+        Some(entry)
+    }
+
+    /// Store a motion verdict under `key` ([`motion_key`]), as [`Self::store`].
+    pub fn store_motion(&self, key: &CacheKey, verdict: &MotionVerdict) -> Result<(), String> {
+        self.store_entry(key, &motion_entry(key, verdict))
     }
 
     /// Store `verdict` under `key`, then evict least recently used entries down to the
     /// cap. Atomic (a unique temporary file renamed into place); `Err` is the reason a
     /// store failed (best effort: the caller notes it).
     pub fn store(&self, key: &CacheKey, verdict: &Verdict) -> Result<(), String> {
-        let bytes = serde_json::to_vec(&entry_of(key, verdict))
-            .map_err(|e| format!("encode the entry: {e}"))?;
+        self.store_entry(key, &entry_of(key, verdict))
+    }
+
+    fn store_entry(&self, key: &CacheKey, entry: &Entry) -> Result<(), String> {
+        let bytes = serde_json::to_vec(entry).map_err(|e| format!("encode the entry: {e}"))?;
         if bytes.len() as u64 > self.max_bytes {
             return Err(format!(
                 "the entry ({} bytes) is larger than the cache cap ({} bytes); not stored",
@@ -757,5 +845,34 @@ mod tests {
             back.kernel[0].intact.margin.map(f64::to_bits),
             Some((0.1f64 + 0.2).to_bits())
         );
+    }
+
+    /// A ride's motion verdict has its own key (never a joint verdict's) and round-trips
+    /// bit-exactly — the margin, the report and the diagnostics.
+    #[test]
+    fn a_motion_verdict_has_its_own_key_and_round_trips() {
+        let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        let (jk, mk) = (cache_key(&d, &[], "7.9.1"), motion_key(&d, &[], "7.9.1"));
+        assert_ne!(jk, mk);
+        let v = MotionVerdict {
+            status: Status::Indeterminate,
+            shared_margin: 0.1 + 0.2,
+            report: "MOTION: ride #0 — …\n".into(),
+            diagnostics: vec![
+                datum_core::Diagnostic::warning("w", datum_core::Span::new(2, 5))
+                    .with_code("W0750"),
+            ],
+        };
+        let json = serde_json::to_vec(&motion_entry(&mk, &v)).unwrap();
+        let back = motion_of(serde_json::from_slice(&json).unwrap()).unwrap();
+        assert_eq!(back, v);
+        assert_eq!(back.shared_margin.to_bits(), (0.1f64 + 0.2).to_bits());
+        // A joint entry carries no motion verdict.
+        let j = Verdict {
+            kernel: Vec::new(),
+            orders: Vec::new(),
+        };
+        let json = serde_json::to_vec(&entry_of(&jk, &j)).unwrap();
+        assert!(motion_of(serde_json::from_slice(&json).unwrap()).is_none());
     }
 }

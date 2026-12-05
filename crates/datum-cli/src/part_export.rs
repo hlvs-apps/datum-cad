@@ -606,8 +606,8 @@ fn write_part_files(
 ) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), ExportError> {
     // D13 — nothing may be written before the gate admits the design.
     let t0 = std::time::Instant::now();
-    let gate = crate::pre_write_gate(design, roots, source);
-    export_profile("pre-write gate (joint proofs + insertion)", t0);
+    let gate = crate::pre_write_gate(design, roots, source, None);
+    export_profile("pre-write gate (joint proofs, insertion, circulation)", t0);
     gate.map_err(|code| ExportError {
         diags: Vec::new(),
         message: "error: the design was refused before writing — nothing was written".into(),

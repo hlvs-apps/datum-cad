@@ -1770,7 +1770,9 @@ the head is back at the entry, the tensioner held at its slack end; a link (the 
 kind — or every link when a wheel is not symmetric under one tooth) or a part it carries comes
 into contact with the structure (the track, a roof, the idler, a wheel turning with the chain)
 somewhere on the way — certified between samples like the motion check's clearance (run once
-every entry is clear: a blocked entry is `E0764` first). Message:
+every entry is clear: a blocked entry is `E0764` first). Where the open chain follows the
+fixed path, its proof against static structure can reuse the circulation. A collision detected
+during circulation is `E0759`. Message:
 `` threaded along the path from the entry (s = 200 mm, tensioner at -6 mm), link 7's b7 runs
 into cover (joint 0 at phase 59.921 mm) … ``.
 **Fix:** give the links room in the channel (lower the links, raise the roof), or thread from
@@ -1808,7 +1810,10 @@ between samples (the loop might not close there — the verdict is INDETERMINATE
 past it would have been `E0758`), or a
 clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
 resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap path, a lay-in /
-entry, a threaded clearance or joint range) could not be shown. Exit 3.
+entry, a threaded clearance or joint range) could not be shown. A threaded ride also needs
+the circulation to certify at least 0.0002 mm of clearance between each link body and static
+structure. A smaller or unmeasured margin blocks `assembly` and geometry writes with exit 3.
+The diagnostic reports the margin. With `--allow-indeterminate`, the command can write and still exits 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
 an OCCT build.
 

@@ -120,15 +120,16 @@ enum Command {
         #[arg(long)]
         fem: bool,
 
-        /// Write the file even when a retained joint's proof is INDETERMINATE (e.g. no
-        /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
+        /// Write when a retained joint or threading circulation proof is INDETERMINATE
+        /// (exit 3). A failing proof refuses the write (exit 1).
         #[arg(long)]
         allow_indeterminate: bool,
 
         /// Also run the MOTION check of every `ride(...)` (as `datum simulate --motion`):
-        /// a full circulation — joint ranges, tensioner, clearance. Runs after the build;
-        /// a FAIL is exit 1, an undecided bound exit 3. Without it only the build phase
-        /// is validated (by `check`).
+        /// a full circulation covering joint ranges, tensioner and clearance. Threaded
+        /// rides require this proof before writing, with or without this flag. The
+        /// other rides are checked after writing. A failure exits 1, an undecided
+        /// bound exits 3.
         #[arg(long)]
         motion: bool,
     },
@@ -169,8 +170,8 @@ enum Command {
         #[arg(long)]
         fem: bool,
 
-        /// Write the file even when a retained joint's proof is INDETERMINATE (e.g. no
-        /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
+        /// Write when a retained joint or threading circulation proof is INDETERMINATE
+        /// (exit 3). A failing proof refuses the write (exit 1).
         #[arg(long)]
         allow_indeterminate: bool,
     },
@@ -252,8 +253,9 @@ enum Command {
     /// With `-o out.step` it also writes ONE assembled STEP: every member at its
     /// solved pose as a separate named, coloured solid (names from the
     /// `assembly(a, b, …)` bindings) plus every bolted fastener's envelope, under a
-    /// top assembly product. The file is byte-deterministic. It is written even when
-    /// a check fails (it shows the solved assembly); the exit code reports the checks.
+    /// top assembly product. The file is byte-deterministic. A retained joint or
+    /// threading circulation proof can refuse the write. Other checks are reported
+    /// in the exit code and the STEP shows the solved assembly.
     Assembly {
         /// The .datum source file to analyze.
         file: PathBuf,
@@ -261,8 +263,8 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
 
-        /// Write the file even when a retained joint's proof is INDETERMINATE (e.g. no
-        /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
+        /// Write when a retained joint or threading circulation proof is INDETERMINATE
+        /// (exit 3). A failing proof refuses the write (exit 1).
         #[arg(long)]
         allow_indeterminate: bool,
     },
@@ -506,15 +508,12 @@ fn main() -> ExitCode {
             fem,
             allow_indeterminate: _,
             motion,
-        } => with_motion(
-            run_build(
-                &file,
-                output.as_deref(),
-                deflection,
-                !no_check_obligations,
-                fem,
-            ),
+        } => run_build(
             &file,
+            output.as_deref(),
+            deflection,
+            !no_check_obligations,
+            fem,
             motion,
         ),
         Command::Verify {
@@ -522,7 +521,7 @@ fn main() -> ExitCode {
             target: _,
             fem,
             motion,
-        } => with_motion(run_verify(&file, fem), &file, motion),
+        } => run_verify(&file, fem, motion),
         Command::Simulate {
             file,
             output,
@@ -738,13 +737,17 @@ fn run_compile(file: &Path) -> ExitCode {
     let result = compile_input(file);
     let source = result.source_map(&filename);
 
+    report_compile(&result, &source, &filename)
+}
+
+fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) -> ExitCode {
     if result.accepted() {
         // The deferral note (if any) is informational; the success line below is
         // the headline. We still surface any non-error diagnostics (e.g. the
         // "N obligations deferred" note rendered with its source caret) so the
         // user sees where the deferral originates.
         if !result.diagnostics.is_empty() {
-            eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+            eprint!("{}", render_all_mapped(&result.diagnostics, source));
         }
         // Report EVERY emitted deliverable with its name and EFFECTIVE process (the
         // per-part `process` if set, else `main`'s default), so the M6 per-part
@@ -753,10 +756,10 @@ fn run_compile(file: &Path) -> ExitCode {
         let plural = if n == 1 { "" } else { "s" };
         println!(
             "{}; {} obligation{} deferred to post-build{}",
-            describe_deliverables(&result, &filename),
+            describe_deliverables(result, filename),
             n,
             plural,
-            describe_default_process(&result),
+            describe_default_process(result),
         );
         // Buildability coverage: every deliverable that WAS judged for
         // design-for-manufacture (it named a known process) accepted the DFM
@@ -777,7 +780,7 @@ fn run_compile(file: &Path) -> ExitCode {
     } else {
         // Render all diagnostics (errors + any notes) in deterministic source
         // order with ariadne carets, to stderr.
-        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+        eprint!("{}", render_all_mapped(&result.diagnostics, source));
         let errors = result
             .diagnostics
             .iter()
@@ -1164,11 +1167,8 @@ fn run_build(
     deflection: f64,
     check_obligations: bool,
     fem: bool,
+    motion: bool,
 ) -> ExitCode {
-    let Some(output) = output else {
-        return run_compile(file);
-    };
-
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -1177,6 +1177,16 @@ fn run_build(
     let result = compile_input(file);
     let source = result.source_map(&filename);
 
+    let Some(output) = output else {
+        let code = report_compile(&result, &source, &filename);
+        if motion && code == ExitCode::SUCCESS {
+            if let Some(design) = &result.design {
+                let reports = circulations(design, &emit_roots(&result), false, true);
+                return report_motion(code, &reports, &source);
+            }
+        }
+        return code;
+    };
     if !result.accepted() {
         eprint!("{}", render_all_mapped(&result.diagnostics, &source));
         let errors = result
@@ -1227,10 +1237,19 @@ fn run_build(
     emit_layout_warnings(design, &source);
 
     // D13: the shared pre-write gate runs BEFORE the file is written.
-    if let Err(code) = pre_write_gate(design, &emit_roots(&result), &source) {
-        return code;
+    let roots = emit_roots(&result);
+    let mut reports = Vec::new();
+    if let Err(code) = pre_write_gate(design, &roots, &source, motion.then_some(&mut reports)) {
+        return if motion {
+            if reports.is_empty() {
+                reports = circulations(design, &roots, false, true);
+            }
+            report_motion(code, &reports, &source)
+        } else {
+            code
+        };
     }
-    match export(design, emitted, output, deflection) {
+    let code = match export(design, emitted, output, deflection) {
         Ok((message, warnings)) => {
             render_warnings(&warnings, &source);
             println!("{message}");
@@ -1239,7 +1258,7 @@ fn run_build(
             // export already reported the build warnings, so discharge must not
             // repeat them.
             if check_obligations {
-                joint_exit(discharge_obligations(design, &source, false, fem, &emit_roots(&result)))
+                gated_exit(discharge_obligations(design, &source, false, fem, &roots))
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1247,7 +1266,7 @@ fn run_build(
                     "note: {} obligation{} not discharged (--no-check-obligations)",
                     n, plural
                 );
-                joint_exit(ExitCode::SUCCESS)
+                gated_exit(ExitCode::SUCCESS)
             }
         }
         Err(diags) => {
@@ -1257,6 +1276,16 @@ fn run_build(
             eprintln!("error: geometry build failed");
             ExitCode::FAILURE
         }
+    };
+    if motion {
+        let reports = if reports.is_empty() {
+            circulations(design, &roots, false, true)
+        } else {
+            reports
+        };
+        report_motion(code, &reports, &source)
+    } else {
+        code
     }
 }
 
@@ -1304,36 +1333,41 @@ fn select_export_target(
     }
 }
 
-/// THE SINGLE PRE-WRITE HOOK (D13 / record R11). Every command that writes a geometry
-/// artifact calls this after the design compiled and BEFORE its first byte reaches the
-/// disk: `build -o` (before [`export`]), `assembly -o` (before [`assembly_step`]) and
-/// `export -o` (inside [`part_export`]'s one writer, before the output directory is even
-/// created). `Err(code)` refuses the write: the caller exits with `code` and NOTHING is
-/// written.
-///
-/// Today it admits every design. W5 (retained joints) inserts the joint proofs HERE, so
-/// they cover every write path at once: when the design's assembly has a hinge/ball
-/// joint, run the assembleable / retained / free proofs; a FAIL renders its E-codes
-/// against `source` and returns exit `1`; an INDETERMINATE returns exit `3` unless
-/// `--allow-indeterminate` (a flag the callers will thread through) admits it. (`verify`
-/// writes nothing, so D13's verify enforcement is a direct call of the same proofs, not
-/// this hook; `draw` / `robot-plan` / `configure` write drawings, plans and source, not
-/// printable geometry, and are deliberately not routed through it.)
-///
-/// `roots` are the emitted deliverables' shapes ([`emit_roots`]): every joint is proven
-/// inside the deliverable that holds it (B4).
+/// The printable-geometry gate for `build -o` and `export -o`. An assembled STEP
+/// uses the same checks after reporting its existing joint and insertion results.
+/// Every joint and threaded circulation is proven in its emitted deliverable.
+/// A failed proof refuses the write (exit 1). An indeterminate proof refuses the
+/// write (exit 3) unless `--allow-indeterminate` was supplied.
 fn pre_write_gate(
     design: &datum_core::ir::Design,
     roots: &[datum_core::ir::ShapeId],
     source: &SourceMap,
+    motion_report: Option<&mut Vec<Circulation>>,
 ) -> Result<(), ExitCode> {
-    if design.joints.is_empty() {
-        return Ok(());
+    let full_report = motion_report.is_some();
+    // A joint blocked during insertion must not be written. Once a hard failure
+    // refuses the write, only an explicitly requested motion report is still needed.
+    let joints = if design.joints.is_empty() {
+        Ok(())
+    } else {
+        let (report, orders) = gate_verdict(design, roots);
+        joint_gate(&report, &orders, source, false)
+    };
+    if joints == Err(ExitCode::FAILURE) && !full_report {
+        return joints;
     }
-    // Review 2: a joint that cannot be PUT TOGETHER (the snap path or the keyed turn is
-    // blocked by another feature) must not be written either — and its line says so.
-    let (report, orders) = gate_verdict(design, roots);
-    joint_gate(&report, &orders, source, false)
+    let reports = circulations(design, roots, true, true);
+    let motion = circulation_gate(&reports, source, full_report);
+    if let Some(output) = motion_report {
+        *output = reports;
+    }
+    match (joints, motion) {
+        (Ok(()), Ok(())) => Ok(()),
+        (a, b) => Err(combine_exit(
+            a.err().unwrap_or(ExitCode::SUCCESS),
+            b.err().unwrap_or(ExitCode::SUCCESS),
+        )),
+    }
 }
 
 /// The kernel that computes the gate's verdicts (part of the gate-verdict cache key).
@@ -1547,16 +1581,22 @@ static ALLOW_INDETERMINATE: std::sync::atomic::AtomicBool =
 static JOINT_INDETERMINATE_WRITTEN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// A command's final exit code after a joint-gated write: a would-be success becomes
-/// exit 3 when an indeterminate joint proof was waved through.
-fn joint_exit(code: ExitCode) -> ExitCode {
-    if code == ExitCode::SUCCESS
-        && JOINT_INDETERMINATE_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)
-    {
+static CIRCULATION_INDETERMINATE_WRITTEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// A would-be success becomes exit 3 after writing with an indeterminate proof.
+fn gated_exit(code: ExitCode) -> ExitCode {
+    if code != ExitCode::SUCCESS {
+        return code;
+    }
+    if JOINT_INDETERMINATE_WRITTEN.load(std::sync::atomic::Ordering::Relaxed) {
         eprintln!(
             "error: written with --allow-indeterminate, but a retained joint's proof is \
              INDETERMINATE — not verified, exit {EXIT_INDETERMINATE}"
         );
+        return ExitCode::from(EXIT_INDETERMINATE);
+    }
+    if CIRCULATION_INDETERMINATE_WRITTEN.load(std::sync::atomic::Ordering::Relaxed) {
         return ExitCode::from(EXIT_INDETERMINATE);
     }
     code
@@ -1848,7 +1888,13 @@ fn run_export(
             );
             let t_dis = std::time::Instant::now();
             let code = if check_obligations {
-                joint_exit(discharge_obligations(design, &source, false, fem, &emit_roots(&result)))
+                gated_exit(discharge_obligations(
+                    design,
+                    &source,
+                    false,
+                    fem,
+                    &emit_roots(&result),
+                ))
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1856,7 +1902,7 @@ fn run_export(
                     "note: {} obligation{} not discharged (--no-check-obligations)",
                     n, plural
                 );
-                joint_exit(ExitCode::SUCCESS)
+                gated_exit(ExitCode::SUCCESS)
             };
             part_export::export_profile("discharge obligations", t_dis);
             code
@@ -1873,7 +1919,7 @@ fn run_export(
 
 /// Compile, build geometry, and discharge obligations only (no export). Exits
 /// nonzero on a rejected program or a hard-FAILing obligation.
-fn run_verify(file: &Path, fem: bool) -> ExitCode {
+fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -1915,7 +1961,23 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &source);
     // D13: `verify` writes nothing, so it runs the retained-joint proofs directly.
-    let (joints, orders) = gate_verdict(design, &emit_roots(&result));
+    let roots = emit_roots(&result);
+    let (joints, orders) = gate_verdict(design, &roots);
+    let jointed_roots: Vec<_> = orders
+        .iter()
+        .filter_map(|(scope, _)| joints.scopes.get(*scope)?.root)
+        .collect();
+    let reports = if motion {
+        circulations(design, &roots, false, true)
+    } else {
+        circulations(design, &jointed_roots, true, true)
+    };
+    let threading = reports.iter().fold(ExitCode::SUCCESS, |code, report| {
+        combine_exit(
+            code,
+            status_exit(report_threading_circulation(report, &source, motion)),
+        )
+    });
     let joint_verdict = if joints.is_empty() {
         None
     } else {
@@ -1929,7 +1991,7 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
         Some(datum_core::joint::worst(joints.status(), order_status))
     };
     let discharged = discharge_obligations(design, &source, true, fem, &emit_roots(&result));
-    match joint_verdict {
+    let code = match joint_verdict {
         Some(datum_core::discharge::Status::Fail) => {
             eprintln!("error: a retained joint failed its proofs");
             ExitCode::FAILURE
@@ -1942,6 +2004,12 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
             ExitCode::from(EXIT_INDETERMINATE)
         }
         _ => discharged,
+    };
+    let code = combine_exit(code, threading);
+    if motion {
+        report_motion(code, &reports, &source)
+    } else {
+        code
     }
 }
 
@@ -2011,9 +2079,11 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
     } else {
         None
     };
-    let graph = datum_core::assembly::build_graph(design);
-    let status = motion::run_motion(design, &graph, &source, &mut backend);
-    combine_exit(fem_code.unwrap_or(ExitCode::SUCCESS), status_exit(status))
+    report_motion(
+        fem_code.unwrap_or(ExitCode::SUCCESS),
+        &circulations(design, &emit_roots(&result), false, false),
+        &source,
+    )
 }
 
 /// The exit code of a motion verdict (`0` / `1` / `3`).
@@ -2046,28 +2116,202 @@ fn combine_exit(a: ExitCode, b: ExitCode) -> ExitCode {
     }
 }
 
-/// `--motion` on `build` / `verify`: after the command, the motion check of every ride
-/// (as `datum simulate --motion`), its verdict folded into the exit code. A program the
-/// command already rejected is not re-reported.
-fn with_motion(code: ExitCode, file: &Path, motion: bool) -> ExitCode {
-    if !motion {
-        return code;
+/// A circulation proof scoped to a deliverable. Only threaded rides use its margin.
+struct Circulation {
+    outcome: motion::MotionOutcome,
+    reused: Option<String>,
+    thread_span: Option<datum_core::Span>,
+}
+
+fn circulations(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+    threaded_only: bool,
+    reuse: bool,
+) -> Vec<Circulation> {
+    if design.rides.is_empty() {
+        return Vec::new();
     }
-    let result = compile_input(file);
-    if !result.accepted() {
-        return code;
-    }
-    let Some(design) = result.design.as_ref() else {
-        return code;
+    let mut seen = std::collections::BTreeSet::new();
+    roots
+        .iter()
+        .copied()
+        .filter(|root| seen.insert(*root))
+        .filter_map(|root| {
+            let scoped = design.scoped_to(root);
+            let graph = datum_core::assembly::build_graph(&scoped);
+            circulation(&scoped, &graph, threaded_only, reuse)
+        })
+        .collect()
+}
+
+fn circulation(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    threaded_only: bool,
+    reuse: bool,
+) -> Option<Circulation> {
+    use datum_core::ir::RideAssembly;
+    let ride = datum_core::ride::ride_in_graph(design, graph)?;
+    let thread_span = match ride.assembly {
+        RideAssembly::Thread { span, .. } => Some(span),
+        _ => None,
     };
-    let source = result.source_map(&file.display().to_string());
+    if threaded_only && thread_span.is_none() {
+        return None;
+    }
+
+    #[cfg(feature = "occt")]
+    let kernel = format!("occt {}", datum_occt::occt_version());
+    #[cfg(not(feature = "occt"))]
+    let kernel = "stub";
+    let cache = gate_cache::GateCache::from_env();
+    let roots: Vec<_> = design.scope_root.into_iter().collect();
+    let key = cache
+        .as_ref()
+        .map(|_| gate_cache::motion_key(design, &roots, &kernel));
+    if let Some((cache, key)) = cache.as_ref().zip(key.as_ref()) {
+        if let Some(v) = reuse.then(|| cache.load_motion(key)).flatten() {
+            eprintln!("note: motion verdict reused from cache (key {})", key.hex);
+            return Some(Circulation {
+                outcome: motion::MotionOutcome {
+                    status: v.status,
+                    shared_margin: v.shared_margin,
+                    report: v.report,
+                    diagnostics: v.diagnostics,
+                    timings: Vec::new(),
+                },
+                reused: Some(key.hex.clone()),
+                thread_span,
+            });
+        }
+    }
     #[cfg(feature = "occt")]
     let mut backend = datum_occt::OcctBackend::new();
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
-    let graph = datum_core::assembly::build_graph(design);
-    let status = motion::run_motion(design, &graph, &source, &mut backend);
-    combine_exit(code, status_exit(status))
+    let outcome = motion::motion_outcome(design, graph, &mut backend);
+    if let Some((cache, key)) = cache.as_ref().zip(key.as_ref()) {
+        let verdict = gate_cache::MotionVerdict {
+            status: outcome.status,
+            shared_margin: outcome.shared_margin,
+            report: outcome.report.clone(),
+            diagnostics: outcome.diagnostics.clone(),
+        };
+        if let Err(e) = cache.store_motion(key, &verdict) {
+            eprintln!("note: the motion verdict could not be cached: {e}");
+        }
+    }
+    Some(Circulation {
+        outcome,
+        reused: None,
+        thread_span,
+    })
+}
+
+fn report_motion(mut code: ExitCode, reports: &[Circulation], source: &SourceMap) -> ExitCode {
+    if reports.is_empty() {
+        println!("OK: no rides to simulate (define one with `ride(...)`)");
+        return code;
+    }
+    for report in reports {
+        motion::print_report(&report.outcome, source);
+        code = combine_exit(code, status_exit(report.outcome.status));
+    }
+    println!("timings (wall clock; not part of the deterministic report above):");
+    for report in reports {
+        if let Some(key) = &report.reused {
+            println!("  reused from the gate-verdict cache (key {key})");
+        } else {
+            for timing in &report.outcome.timings {
+                println!("{timing}");
+            }
+        }
+    }
+    code
+}
+
+fn threading_circulation_status(
+    status: datum_core::discharge::Status,
+    margin: f64,
+) -> datum_core::discharge::Status {
+    use datum_core::discharge::Status;
+    use datum_core::ride_motion::SHARED_CLEARANCE_MARGIN;
+    if status == Status::Pass && (margin.is_nan() || margin < SHARED_CLEARANCE_MARGIN) {
+        Status::Indeterminate
+    } else {
+        status
+    }
+}
+
+fn report_threading_circulation(
+    report: &Circulation,
+    source: &SourceMap,
+    full_report: bool,
+) -> datum_core::discharge::Status {
+    use datum_core::discharge::Status;
+    let Some(span) = report.thread_span else {
+        return Status::Pass;
+    };
+    let motion = &report.outcome;
+    let status = threading_circulation_status(motion.status, motion.shared_margin);
+    println!("{}: threading circulation proof", status.tag());
+    if !full_report && !motion.diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&motion.diagnostics, source));
+    }
+    if status != motion.status {
+        let margin = if motion.shared_margin.is_nan() {
+            "unmeasured".to_string()
+        } else {
+            format!("{} mm", motion.shared_margin)
+        };
+        let d = datum_core::Diagnostic::warning(
+            format!(
+                "the threading circulation clearance is {margin}; at least {} mm is required",
+                datum_core::ride_motion::SHARED_CLEARANCE_MARGIN,
+            ),
+            span,
+        )
+        .with_code("W0750");
+        eprint!("{}", render_all_mapped(&[d], source));
+    }
+    status
+}
+
+fn circulation_gate(
+    reports: &[Circulation],
+    source: &SourceMap,
+    full_report: bool,
+) -> Result<(), ExitCode> {
+    let status = reports
+        .iter()
+        .fold(datum_core::discharge::Status::Pass, |status, report| {
+            datum_core::joint::worst(
+                status,
+                report_threading_circulation(report, source, full_report),
+            )
+        });
+    require_threading_circulation(status)
+}
+
+fn require_threading_circulation(status: datum_core::discharge::Status) -> Result<(), ExitCode> {
+    use datum_core::discharge::Status;
+    match status {
+        Status::Pass => Ok(()),
+        Status::Fail => {
+            eprintln!("error: the threading circulation proof failed — nothing was written");
+            Err(ExitCode::FAILURE)
+        }
+        Status::Indeterminate if ALLOW_INDETERMINATE.load(std::sync::atomic::Ordering::Relaxed) => {
+            CIRCULATION_INDETERMINATE_WRITTEN.store(true, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("warning: the threading circulation proof is INDETERMINATE; writing anyway (--allow-indeterminate)");
+            Ok(())
+        }
+        Status::Indeterminate => {
+            eprintln!("error: the threading circulation proof is INDETERMINATE — nothing was written (pass --allow-indeterminate to write anyway)");
+            Err(ExitCode::from(EXIT_INDETERMINATE))
+        }
+    }
 }
 
 /// Compile, derive the connector-based assembly, and report it (Milestone 4):
@@ -2175,7 +2419,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
         if several {
             println!("== assembly `{}` ==", t.name);
         }
-        let scoped = datum_core::joint::scoped_design(design, t.root);
+        let scoped = match t.root.filter(|_| !design.rides.is_empty()) {
+            Some(root) => std::borrow::Cow::Owned(design.scoped_to(root)),
+            None => datum_core::joint::scoped_design(design, t.root),
+        };
         let joints = all_joints.for_deliverable(t.root, i == 0);
         let top = t
             .root
@@ -2523,14 +2770,37 @@ fn assemble_deliverable(
         );
     }
 
+    let joint_gate_result = if output.is_some() {
+        let result = joint_gate(&joints, &joint_orders, source, true);
+        if result == Err(ExitCode::FAILURE) {
+            return ExitCode::FAILURE;
+        }
+        result
+    } else {
+        Ok(())
+    };
+    let circulation = circulation(design, &graph, true, true);
+    let circulation_status = circulation
+        .as_ref()
+        .map_or(datum_core::discharge::Status::Pass, |report| {
+            report_threading_circulation(report, source, false)
+        });
+
     // (EXPORT) The assembled multi-body STEP, when asked for. Written even if a check
     // failed (it is a faithful picture of the solve); a refusal (unplaced member,
     // unplaceable fastener, writer failure) is its own hard error.
     if let Some(out) = output {
         // D13: the shared pre-write gate runs BEFORE the assembled STEP is written
         // (the joint proofs were just computed for the table — the same verdict).
-        if let Err(code) = joint_gate(&joints, &joint_orders, source, true) {
-            return code;
+        let circulation = require_threading_circulation(circulation_status);
+        match (joint_gate_result, circulation) {
+            (Ok(()), Ok(())) => {}
+            (a, b) => {
+                return combine_exit(
+                    a.err().unwrap_or(ExitCode::SUCCESS),
+                    b.err().unwrap_or(ExitCode::SUCCESS),
+                )
+            }
         }
         match assembly_step(design, &graph, &solved, top, out) {
             Ok(summary) => println!("{summary}"),
@@ -2568,6 +2838,8 @@ fn assemble_deliverable(
     } else if joints.status() == datum_core::discharge::Status::Fail {
         eprintln!("error: a retained joint failed its proofs");
         ExitCode::FAILURE
+    } else if circulation_status == datum_core::discharge::Status::Fail {
+        ExitCode::FAILURE
     } else if collision.has_collision() {
         eprintln!("error: the assembly has colliding part(s)");
         ExitCode::FAILURE
@@ -2593,7 +2865,8 @@ fn assemble_deliverable(
         );
         ExitCode::FAILURE
     } else {
-        let indeterminate = collision.indeterminate() > 0
+        let indeterminate = circulation_status == datum_core::discharge::Status::Indeterminate
+            || collision.indeterminate() > 0
             || access.indeterminate() > 0
             || order.is_indeterminate()
             || channels.indeterminate() > 0
@@ -4708,7 +4981,6 @@ fn discharge_obligations(
 }
 
 /// A human-readable byte size for `path`, or a fallback string.
-#[cfg(feature = "occt")]
 fn file_size(path: &Path) -> String {
     match std::fs::metadata(path) {
         Ok(m) => format!("{} bytes", m.len()),
@@ -4732,4 +5004,31 @@ fn run_lex(file: &Path) -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod threading_gate_tests {
+    use super::*;
+    use datum_core::discharge::Status;
+    use datum_core::ride_motion::SHARED_CLEARANCE_MARGIN;
+
+    #[test]
+    fn circulation_requires_a_measured_margin() {
+        for margin in [f64::NAN, 0.0, SHARED_CLEARANCE_MARGIN * 0.5] {
+            assert_eq!(
+                threading_circulation_status(Status::Pass, margin),
+                Status::Indeterminate
+            );
+        }
+        for margin in [SHARED_CLEARANCE_MARGIN, f64::INFINITY] {
+            assert_eq!(
+                threading_circulation_status(Status::Pass, margin),
+                Status::Pass
+            );
+            assert_eq!(
+                threading_circulation_status(Status::Fail, margin),
+                Status::Fail
+            );
+        }
+    }
 }

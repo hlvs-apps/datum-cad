@@ -2189,7 +2189,7 @@ ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
 The whole worked example (8 retained snap-ball links, a stadium track, a sliding idler) is
 `examples/stand_in_chain.datum`.
 
-**The motion check — `datum simulate --motion` (on demand, like FEM).** The chain is moved over
+**The motion check — `datum simulate --motion`.** The chain is moved over
 a COMPLETE CIRCULATION — or over the link pattern's period when that is a proven period: the
 links fall into KINDS by their exact construction (geometry, link frame, joints, every part
 they carry — the lock collars, a paddle — with its placement composed along its connectors, so
@@ -2208,10 +2208,12 @@ them clear over the joint's whole operating range, which this check certifies th
 in; directly mated parts touch by design): distance lower bounds at sample phases, certified
 between them by the bodies' proven motion bounds — the bodies' boxes (axis-aligned and, in each
 part's own frame, oriented: a separating-axis gap) when they are at least 1 mm apart, the
-kernel separation when they come closer (`0` also for a body wholly inside another) — a contact or overlap at some phase is `E0759`. A WHEEL turns with the chain in this check; over a
-pattern period it must be symmetric under the turn the period gives it (`m` tooth angles —
-checked with the kernel: the turned copy's common volume with the original equals its volume),
-else its pairs are checked over the complete circulation. A wheel whose teeth hit the links (a
+kernel separation when they come closer (`0` also for a body wholly inside another) — a contact or overlap at some phase is `E0759`. A WHEEL turns with the chain in this check. Over
+a pattern period, datum checks each wheel part for symmetry under the period's turn
+(`m` tooth angles) by measuring its overlap with a rotated copy. It can certify an
+asymmetric part by a cylinder around its core plus its symmetric outer body, or by the
+envelope of all its turns. When those bounds cannot prove clearance, every pair involving
+that part is checked over the complete circulation with its actual geometry. A wheel whose teeth hit the links (a
 wrong tooth count, a pitch radius that makes it turn at the wrong rate) is `E0759`. The idler on its
 slide seat and each wheel on its bearing are DESIGNED CONTACTS (they slide / turn on that one
 connector's partner): checked by interference volume (above the kernel's 0.001 mm³ round-off: the nominal geometry
@@ -2220,12 +2222,21 @@ must not rub) at samples ≤ 0.05 mm of sliding / 0.5 mm of turning apart
 move differently along the ride (two links glued, a paddle on two links, a link fixed to the
 track) is `E0760` at `datum check`; a second `ride(...)` is `E0761` (one chain per design for
 now). The tensioner's certified envelope must stay inside its travel (else INDETERMINATE). A loop that cannot close somewhere in the circulation is
-`E0758`; a bound that stays undecided is INDETERMINATE (`W0750`, exit 3). `datum build` /
-`verify` take `--motion` to run the same check after their own work; without it they validate
-the ride at its build phase only (by `check`), like FEM obligations without `--fem` — but a
-ride carries no explicit obligation, so a plain build/verify does not exit 3 for it. Like `--fem`,
-`build -o … --motion` writes its file FIRST and runs the motion check after: a motion FAIL still
-exits 1, with the file written.
+`E0758`. An undecided bound gives `W0750` (exit 3). Use `datum build --motion` or
+`datum verify --motion` to request the circulation report. For a laid-in or dropped-in ride,
+`build -o … --motion` checks motion after writing the file.
+
+A **threaded ride** needs a passing circulation for assembly. Both `datum assembly` and the
+write commands (`build -o`, `export -o`, `assembly -o`) check each emitted assembly that
+contains the ride, using that assembly's geometry.
+The same prerequisite applies when `verify` uses that assembly's insertion order to prove
+its retained joints. These commands can reuse the circulation verdict from `DATUM_GATE_CACHE`.
+The certified clearance between links (including the parts they carry) and fixed structure
+must reach **0.0002 mm**.
+A failed circulation gives exit 1. An undecided circulation or insufficient certified
+clearance gives `W0750` and exit 3. Either verdict blocks the write. As with retained joints,
+`--allow-indeterminate` permits a write when the verdict is indeterminate. The command
+still exits 3.
 
 **How the chain is assembled (always, for a ride).** A closed chain is never put together
 in its closed pose (there every link sits in two snaps at once). It is snapped together OPEN,
@@ -2251,7 +2262,9 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
      along `direction` / its `up`) clear of the structure (`E0764`); every link, from when it is
      in the track, certified clear of the structure all the way (the motion check's certified
      clearance over the open chain's motion: kernel distances at samples, proven motion bounds
-     between them — `E0765`; the idler sits at the held travel; a wheel engages where the
+     between them — `E0765`; on fixed spans, the circulation supplies the proof against static
+     parts wherever the link pose and its travel between samples are certified to match
+     within tolerance; the idler sits at the held travel; a wheel engages where the
      path comes onto its pitch circle — its WRAP, found geometrically, so the result does not
      depend on where the path's points start — turns with the head along the wrap and then
      with the chain on it; an entry on a wheel's wrap is not modelled, INDETERMINATE); every joint between two links within its operating range all the way
@@ -2754,7 +2767,8 @@ Subcommands (each accepts a `.datum` file or a module directory):
   tensioner envelope + slack, the chord deviation per kind and the clearance summary, then the
   `E0757`–`E0759` / `W0750` diagnostics and LAST the timings. `--fem` runs the FEM cases too.
   Exit `1` on a violation, `3` on an undecided bound, else `0`. `build` / `verify` accept
-  `--motion` to run it after their own work.
+  `--motion` for the same report. A geometry write for a threaded ride checks circulation
+  before writing (§9.4).
 - `datum simulate FILE [-o DIR]` — run every FEM load case (§9.2): a deterministic table (part,
   case, material, max von Mises, max interlayer stress + its mode, safety factor + its check, max
   deflection, mesh, status: settled / mesh-limited upper bound / `rim`), per-case notes, the FEM

@@ -590,3 +590,18 @@ fn links_carrying_identical_collars_are_one_kind_and_a_collar_is_its_joints_part
     let rm = res[0].as_ref().unwrap();
     assert_eq!(rm.kinds.len(), 3, "{:?}", rm.kinds);
 }
+
+#[test]
+fn a_ride_must_be_fully_emitted() {
+    for emits in [
+        "emit box(3mm, 4mm, 5mm);",
+        "emit track;",
+        "let partial = assembly(track, a0); partial.material = pla; emit chain; emit partial;",
+    ] {
+        let src = STAND_IN.replace("emit chain;", emits);
+        let m = messages(&src);
+        assert!(m.contains("[E0751]"), "{emits}: {m}");
+    }
+    let src = STAND_IN.replace("emit chain;", "emit chain; emit track;");
+    assert!(codes(&src).is_empty(), "{}", messages(&src));
+}
