@@ -61,8 +61,9 @@ it follows: [`FUSION.md`](FUSION.md).
 - **One `Component` per distinct part**, built in the part's OWN modeling frame — the frame
   `datum export` writes that part's STEP in. `role`: `Made`, `Purchased { designation }`
   (a standard part: its features are its simplified envelope, usually one `Frozen` body,
-  or none — then it is only marked) or `Reference` (environment geometry: placed, never
-  fabricated).
+  or none — then it is only marked), `Reference` (environment geometry: placed, never
+  fabricated) or `DeformedElement { depends_on }` (an installed spring: its exact operating
+  body as one `Frozen` feature; `depends_on` the free parameters held at their export values).
 - **Body slots** (`bodies`, by `BodyId`): named results the features create and modify. A
   slot is made once (`BodyOp::New`, `Primitive`, `Frozen`), then modified in place (join /
   cut / intersect, fillet, shell, move, mirror). A `Combine` CONSUMES its tool slots unless
@@ -183,6 +184,9 @@ The lowering of the part function's returned solid / part (`export::lower_design
 | a bolted fastener | a `Purchased { designation: "ISO 4762 M8x40" }` component (one per distinct standard part) whose envelope is a frozen body, one occurrence per bolt at `assembly_export::fastener_pose`, named like the assembled STEP (`assembly_export::hardware`: `ISO 4762 M8x40`, `-2`, …) |
 | a `panel_mount` nut | a norm nut: `Purchased`; a custom nut solid: a made component (`<part> nut`); at `assembly_export::panel_nut_pose`, under its part's sub-assembly |
 | `reference(…)` / an imported solid | a `Reference` component |
+| an installed spring site (LANGUAGE.md §9.6: compression, extension, torsion, disc, wave spring, O-ring, a separate printed coil, a living hinge's web) | a `DeformedElement` component per site (`assembly_export::plan_springs`), its exact operating body FROZEN in its seat frame at the solved length / angle / squeeze (`W0910`), one occurrence at the solved seat pose, placed by no joint (grounded); every free parameter guarded at its export value (`guard_spring_parameters`: no coil or seat binding can follow a change — re-export) |
+| a printed host with an integral leaf spring | a made component holding the host with its leaf deflected to the working pose, ONE frozen body (`W0910`), guarded like a spring |
+| a `flexure_joint` (living hinge) between two members | a rigid `Joint` at the solved relative pose (`W0920`) |
 | a connector between two members | a `Connector`: the kind, the two member occurrences, their mate frames in each member's frame (the located interfaces' frame slots — tracked through their locator's `move` / `rotate` — composed into the member's frame as expressions; an un-located connector has origin frames and says so in its note), the intended freedoms, a note (the fastener, the lock angle, the panel thickness) |
 | the connector that placed a member in `assembly::solve_with_parents` | a `Joint` (`lower::joints`, JOINTS.md §2): its kind from the intended freedoms, its frames as expressions, its motion read off the solved poses, a mechanism joint's range as its limits |
 | a bolted fastener / a panel nut | a rigid `Joint` on the member its head bears on / on the panel (the stack height, the hole frame moved by the panel thickness) |
