@@ -335,8 +335,14 @@ pub fn plan_deliverable<B: GeometryBackend>(
             return *c;
         }
         let c = plan.components.len();
+        // A NAMED part's component — its Fusion document — carries its name (LANGUAGE.md
+        // §7.5); the occurrences keep the member paths.
+        let label = design
+            .part_name(shape)
+            .map(str::to_string)
+            .unwrap_or_else(|| base_name(name));
         plan.components.push(PlannedComponent {
-            name: unique(taken, &base_name(name)),
+            name: unique(taken, &label),
             source: if reference {
                 Source::Reference(shape)
             } else {
@@ -567,6 +573,9 @@ pub struct DeliverableOptions {
     /// every joint pose that does not follow is `W0920` ([`super::joints::check_poses`]);
     /// empty = not checked.
     pub moved: Vec<MovedPlan>,
+    /// The deliverable re-run at the MOTION check points (a parameter that drives a
+    /// mechanism joint at other values): each becomes a [`crate::model::MotionCheck`].
+    pub motions: Vec<MovedPlan>,
 }
 
 fn translation(
@@ -661,6 +670,8 @@ fn freeze_envelope<B: GeometryBackend>(
         .backend
         .describe_brep(handle)
         .map_err(|e| vec![e.into_diagnostic(p.span)])?;
+    let expect = cx.measure_handle(handle);
+    cx.builder.expect(component, expect);
     let body_name = cx.unique_name(component, name, false);
     let body = cx.builder.body(component, &body_name);
     let feature = cx.unique_name(component, &format!("envelope_{body_name}"), true);
@@ -674,6 +685,7 @@ fn freeze_envelope<B: GeometryBackend>(
                 brep: Some(Box::new(desc)),
             },
             ignores: Vec::new(),
+            reason: "a purchased part's envelope (no feature history)".to_string(),
         }),
     );
     Ok(())
@@ -764,6 +776,8 @@ pub fn lower_deliverable<B: GeometryBackend>(
                 } else {
                     lower_part(cx, id, *root)?;
                 }
+                let expect = cx.measure_shape(*root);
+                cx.builder.expect(id, expect);
                 id
             }
             Source::LeafHost(root) => {
@@ -810,6 +824,7 @@ pub fn lower_deliverable<B: GeometryBackend>(
                         brep: Some(Box::new(geom)),
                     },
                     depends.clone(),
+                    "the host is exported with its integral leaf deflected to the solved working pose",
                 );
                 id
             }
@@ -949,6 +964,7 @@ pub fn lower_deliverable<B: GeometryBackend>(
     // parameters like datum's solve.
     super::joints::lower_joints(cx, plan, &paths)?;
     super::joints::check_poses(cx, plan, &paths, &opts.moved)?;
+    super::joints::motion_checks(cx, plan, &paths, &opts.motions)?;
     Ok(LoweredDeliverable {
         components,
         sub_assemblies,
@@ -1007,6 +1023,40 @@ mod tests {
     // pose; fails_when=the distinct-part rule, the member names or the poses drift from datum
     // assembly's; why_new=first assembly lowering; seam=the stub backend (un-located bolts are
     // kernel-free); no_claim=the frozen bodies' geometry (the Fusion acceptance)
+    // Value: protects=a named part's component (its Fusion document) carries its name, a
+    // named root names the model; fails_when=the lowering names components by member again;
+    // why_new=part names (LANGUAGE.md §7.5); seam=the stub backend; no_claim=Fusion itself
+    #[test]
+    fn a_named_part_names_its_component_and_a_named_root_the_model() {
+        let src = std::fs::read_to_string(example("sub_assembly.datum"))
+            .expect("read the example")
+            .replacen(
+                "    return body;\n}\n\nfn bracket",
+                "    body.name = \"3-BS-A-2001_Platte\";\n    return body;\n}\n\nfn bracket",
+                1,
+            )
+            .replace(
+                "    return assembly(br, cover);",
+                "    let p = assembly(br, cover);\n    p.name = \"1-BS-D-2000_Produkt\";\n    return p;",
+            );
+        let prepared =
+            prepare(CompileInput::Source(&src), None, &BTreeMap::new()).expect("prepared");
+        assert_eq!(prepared.model_name(), "1-BS-D-2000_Produkt");
+        let mut b = Describing::default();
+        let plan = plan_deliverable(
+            prepared.design(),
+            Some(&prepared.report),
+            prepared.root(),
+            &prepared.model_name(),
+            &mut b,
+        )
+        .expect("plan");
+        let names: Vec<&str> = plan.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["3-BS-A-2001_Platte", "ISO 4762 M8x40"]);
+        // The occurrences keep the member paths.
+        assert_eq!(&paths(&plan)[..3], ["br/a", "br/b", "cover"]);
+    }
+
     #[test]
     fn a_nested_assembly_with_copies_and_fasteners() {
         let file = example("sub_assembly.datum");

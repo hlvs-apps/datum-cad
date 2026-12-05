@@ -5,16 +5,58 @@ type DatumFrozenBRepBody = import('@adsk/fusion').adsk.fusion.BRepBody;
 type DatumFrozenVertexDef = import('@adsk/fusion').adsk.fusion.BRepVertexDefinition;
 type DatumFrozenEdgeDef = import('@adsk/fusion').adsk.fusion.BRepEdgeDefinition;
 
+// datum packed data (datum-param brep.rs `pack`): `<tokens>|<base64>`, whitespace ignored;
+// an empty token is the next little-endian float64 of the base64 blob, any other token the
+// number it spells.
+function datumUnpack(s: string): number[] {
+  s = s.replace(/\s+/g, '');
+  const bar = s.indexOf('|');
+  const bin = atob(s.slice(bar + 1));
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  const f = new Float64Array(u.buffer);
+  let k = 0;
+  return s.slice(0, bar).split(',').map((t) => (t === '' ? f[k++] : Number(t)));
+}
+
 // datum frozen body: build the exact B-rep `d` (cm / rad, layout in datum-param
 // src/targets/fusion/brep.rs) as body `name` in a new base feature `frozen_<name>`.
-function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]): DatumFrozenBRepBody {
+// `m` (optional, 12 numbers, row-major [r | t], t in mm): the rigid motion the body is
+// built at (every point and direction of the data turned and moved as it is read).
+function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[], m?: number[]): DatumFrozenBRepBody {
   let i = 0;
   const fail = (what: string) => new Error('frozen body ' + name + ': ' + what);
   const num = (): number => d[i++];
-  const pt = () => adsk.core.Point3D.create(d[i++], d[i++], d[i++]);
-  const vec = () => adsk.core.Vector3D.create(d[i++], d[i++], d[i++]);
+  const xyz = (w: number): number[] => {
+    const x = d[i++], y = d[i++], z = d[i++];
+    return m ? [0, 4, 8].map((r) => m[r] * x + m[r + 1] * y + m[r + 2] * z + w * m[r + 3] / 10) : [x, y, z];
+  };
+  const pt = () => { const q = xyz(1); return adsk.core.Point3D.create(q[0], q[1], q[2]); };
+  const vec = () => { const q = xyz(0); return adsk.core.Vector3D.create(q[0], q[1], q[2]); };
   const reals = (n: number): number[] => { const r = d.slice(i, i + n); i += n; return r; };
   const pts = (n: number) => { const r = []; for (let k = 0; k < n; k++) r.push(pt()); return r; };
+  // The rigid motions a COPIED curve / surface is its original moved by ([r | t], cm), seen
+  // in the frame the body is built at (m T m⁻¹).
+  const mul = (a: number[], b: number[]): number[] => {
+    const o: number[] = [];
+    for (let r = 0; r < 12; r += 4) {
+      for (let c = 0; c < 3; c++) o.push(a[r] * b[c] + a[r + 1] * b[4 + c] + a[r + 2] * b[8 + c]);
+      o.push(a[r] * b[3] + a[r + 1] * b[7] + a[r + 2] * b[11] + a[r + 3]);
+    }
+    return o;
+  };
+  const inv = (a: number[]): number[] => [0, 1, 2].flatMap((c) => [a[c], a[4 + c], a[8 + c], -(a[c] * a[3] + a[4 + c] * a[7] + a[8 + c] * a[11])]);
+  const mc = m ? [m[0], m[1], m[2], m[3] / 10, m[4], m[5], m[6], m[7] / 10, m[8], m[9], m[10], m[11] / 10] : null;
+  const T: any[] = [];
+  const nt = num();
+  for (let k = 0; k < nt; k++) {
+    let a = reals(12);
+    if (mc) a = mul(mul(mc, a), inv(mc));
+    const x = adsk.core.Matrix3D.create();
+    x.setWithArray(a.concat([0, 0, 0, 1]));
+    T.push(x);
+  }
+  const copied = (g: any, what: string) => { const c = g ? g.copy() : null; if (!c || !c.transformBy(T[num()])) throw fail(what + ': no copy'); return c; };
   // distinct knots + multiplicities -> Fusion's flat knot vector
   const knots = (): number[] => {
     const k = num(), base = i, r: number[] = [];
@@ -33,11 +75,14 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
     verts.push(v);
   }
   const edges: DatumFrozenEdgeDef[] = [];
+  const curves: any[] = [];
   const ne = num();
   for (let k = 0; k < ne; k++) {
     const i0 = num(), i1 = num(), kind = num();
     let c: any = null;
-    if (kind === 1) {
+    if (kind === 5) {
+      c = copied(curves[num()], 'edge ' + k);
+    } else if (kind === 1) {
       c = adsk.core.Line3D.create(at[i0], at[i1]);
     } else if (kind === 2) {
       const o = pt(), n = vec();
@@ -55,11 +100,13 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
               : adsk.core.NurbsCurve3D.createNonRational(p, deg, kn, false);
     }
     if (!c) throw fail('edge ' + k + ' (kind ' + kind + '): no curve');
+    curves.push(c);
     const e = def.createEdgeDefinitionByCurve(verts[i0], verts[i1], c);
     if (!e) throw fail('edge ' + k + ' (kind ' + kind + '): no edge');
     edges.push(e);
   }
   let face = 0;
+  const faceGeom: any[] = [];
   const nl = num();
   for (let l = 0; l < nl; l++) {
     const lump = def.lumpDefinitions.add();
@@ -70,7 +117,9 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
       for (let f = 0; f < nf; f++, face++) {
         const rev = num() !== 0, kind = num();
         let srf: any = null;
-        if (kind === 1) {
+        if (kind === 7) {
+          srf = copied(faceGeom[num()], 'face ' + face);
+        } else if (kind === 1) {
           srf = adsk.core.Plane.create(pt(), vec());
         } else if (kind === 2) {
           const o = pt(), ax = vec();
@@ -95,6 +144,7 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
           srf = adsk.core.NurbsSurface.create(du, dv, nu, nvv, p, ku, kv, w, pu as any, pv as any);
         }
         if (!srf) throw fail('face ' + face + ' (kind ' + kind + '): no surface');
+        faceGeom.push(srf);
         const fd = shell.faceDefinitions.add(srf, rev);
         if (!fd) throw fail('face ' + face + ' (kind ' + kind + '): no face');
         const nlo = num();
@@ -129,19 +179,11 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
 
 // datum frozen body "frozen_block": 6 faces, 12 edges, 8 vertices (exact B-rep, describe_brep)
 function datumFrozen_frozen_block(root: DatumFrozenComponent): DatumFrozenBRepBody {
-  return datumFrozenBody(root, "frozen_block", [
-    8, 0.3, 0.4, 0, 0.3, 1.2, 0, 1.5, 1.2, 0, 1.5, 0.4, 0, 0.3, 0.4, 0.5,
-    1.5, 0.4, 0.5, 1.5, 1.2, 0.5, 0.3, 1.2, 0.5, 12, 0, 1, 1, 1, 2, 1,
-    3, 2, 1, 0, 3, 1, 4, 5, 1, 5, 6, 1, 7, 6, 1, 4,
-    7, 1, 3, 5, 1, 0, 4, 1, 1, 7, 1, 2, 6, 1, 1, 1,
-    6, 0, 1, 0.3, 0.4, 0, 0, 0, -1, 1, 4, 0, 0, 1, 0, 2,
-    1, 3, 1, 0, 1, 0.3, 0.4, 0.5, 0, 0, 1, 1, 4, 4, 0, 5,
-    0, 6, 1, 7, 1, 0, 1, 0.3, 0.4, 0, 0, -1, 0, 1, 4, 3,
-    0, 8, 0, 4, 1, 9, 1, 0, 1, 0.3, 1.2, 0, 0, 1, 0, 1,
-    4, 10, 0, 6, 0, 11, 1, 1, 1, 0, 1, 0.3, 0.4, 0, -1, 0,
-    0, 1, 4, 9, 0, 7, 0, 10, 1, 0, 1, 0, 1, 1.5, 0.4, 0,
-    1, 0, 0, 1, 4, 2, 0, 11, 0, 5, 1, 8, 1,
-  ]);
+  return datumFrozenBody(root, "frozen_block", datumUnpack(`
+  0,8,0.3,0.4,0,0.3,1.2,0,1.5,1.2,0,1.5,0.4,0,0.3,0.4,0.5,1.5,0.4,0.5,1.5,1.2,0.5,0.3,1.2,0.5,12,0,1,1,1,2,1,3,2,1,0,3,1,4
+  ,5,1,5,6,1,7,6,1,4,7,1,3,5,1,0,4,1,1,7,1,2,6,1,1,1,6,0,1,0.3,0.4,0,0,0,-1,1,4,0,0,1,0,2,1,3,1,0,1,0.3,0.4,0.5,0,0,1,1,4,
+  4,0,5,0,6,1,7,1,0,1,0.3,0.4,0,0,-1,0,1,4,3,0,8,0,4,1,9,1,0,1,0.3,1.2,0,0,1,0,1,4,10,0,6,0,11,1,1,1,0,1,0.3,0.4,0,-1,0,0,
+  1,4,9,0,7,0,10,1,0,1,0,1,1.5,0.4,0,1,0,0,1,4,2,0,11,0,5,1,8,1|`));
 }
 
 function run() {

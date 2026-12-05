@@ -70,11 +70,13 @@ pub use brep::{
 };
 
 pub use fem::{
-    FemBound, FemCase, FemChanges, FemExtremum, FemFixture, FemFixtureReport, FemForce,
-    FemForceReport, FemIndeterminate, FemInvalid, FemLayerPeak, FemLeafGauge, FemLeafLevel,
-    FemLevel, FemLimits, FemMaterial, FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint,
-    FemQuantity, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode,
-    FemTimings, FemTool, FemVtu, FemZone,
+    FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak,
+    FemExtremum, FemFastener, FemFastenerKind, FemFastenerReport, FemFixture, FemFixtureReport,
+    FemForce, FemForceReport, FemGoverningEdge, FemIndeterminate, FemInterfaceModel, FemInvalid,
+    FemJointReport, FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLevel, FemLimits, FemMaterial,
+    FemMember, FemMemberReport, FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint, FemQuantity,
+    FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings,
+    FemTool, FemVtu, FemZone, FEM_DEFLECTION_TOLERANCE,
 };
 pub use memo::{GeomMemo, MemoSlot, MemoStats, StructId, GEOM_MEMO_ENV};
 
@@ -324,7 +326,11 @@ pub fn canonicalize_segments(segs: Vec<Segment2D>) -> Vec<Segment2D> {
             // total_cmp gives a total order even in the presence of NaN/-0.0; orient
             // so the smaller endpoint is `a` and a reversed duplicate collapses.
             if point_total_cmp(b, a) == std::cmp::Ordering::Less {
-                Segment2D { a: b, b: a, kind: s.kind }
+                Segment2D {
+                    a: b,
+                    b: a,
+                    kind: s.kind,
+                }
             } else {
                 Segment2D { a, b, kind: s.kind }
             }
@@ -420,11 +426,7 @@ pub enum PathSpecKind {
     /// the origin. The OCCT backend builds it as a B-spline through the sampled
     /// `points` (a helix is not a single analytic OCCT edge primitive, but its sample
     /// set is exact and fixed-resolution, so it stays deterministic).
-    Helix {
-        radius: f64,
-        pitch: f64,
-        turns: f64,
-    },
+    Helix { radius: f64, pitch: f64, turns: f64 },
 }
 
 /// An axis in a profile's own `Z = 0` section plane — the line a
@@ -1156,7 +1158,9 @@ pub trait GeometryBackend {
     /// Build a clamped, non-rational tensor-product B-spline face from row-major poles.
     /// Both parameter intervals are [0,1], with degree min(3,count-1) per direction.
     fn surface_patch(&mut self, _cols: usize, _points: &[[f64; 3]]) -> GeometryResult<Handle> {
-        Err(GeometryError::new("this backend does not build B-spline surface patches"))
+        Err(GeometryError::new(
+            "this backend does not build B-spline surface patches",
+        ))
     }
 
     /// Build an ellipse face with semi-axes along X/Y. The stub uses a display polygon.
@@ -1248,13 +1252,7 @@ pub trait GeometryBackend {
     /// The default errors so a focused test mock that sweeps nothing need not provide
     /// it — a `prism_solid` it never calls surfaces as a clean `Err`, never a panic.
     /// The real backends ([`StubBackend`] and the OCCT backend) implement it.
-    fn prism_solid(
-        &mut self,
-        _h: Handle,
-        _dx: f64,
-        _dy: f64,
-        _dz: f64,
-    ) -> GeometryResult<Handle> {
+    fn prism_solid(&mut self, _h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not sweep solids (prism_solid unimplemented)",
         ))
@@ -1669,13 +1667,25 @@ pub trait GeometryBackend {
     }
 
     /// Sweep sections at equally spaced angles on an analytic arc or helix.
-    fn analytic_sweep_sections(&mut self, _faces: &[Handle], _path: &PathSpecKind) -> GeometryResult<Handle> {
-        Err(GeometryError::new("this backend does not support varying analytic sweeps"))
+    fn analytic_sweep_sections(
+        &mut self,
+        _faces: &[Handle],
+        _path: &PathSpecKind,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support varying analytic sweeps",
+        ))
     }
 
     /// Sweep one section per path point, pinning each in the point's tangent/up frame.
-    fn sweep_sections(&mut self, _faces: &[Handle], _path: &PointPathSpec) -> GeometryResult<Handle> {
-        Err(GeometryError::new("this backend does not support varying sweeps"))
+    fn sweep_sections(
+        &mut self,
+        _faces: &[Handle],
+        _path: &PointPathSpec,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not support varying sweeps",
+        ))
     }
 
     /// SAMPLE the spine [`sweep_point_path`](Self::sweep_point_path) fits for `path`: the
@@ -1903,7 +1913,9 @@ pub trait GeometryBackend {
         _nominal_radius: f64,
         _bore: bool,
     ) -> GeometryResult<Vec<CylindricalSpan>> {
-        Err(GeometryError::new("this backend cannot measure cylindrical spring guides"))
+        Err(GeometryError::new(
+            "this backend cannot measure cylindrical spring guides",
+        ))
     }
 
     /// The volume (mm³) of a single solid `h`. This is the measurement the
@@ -2177,6 +2189,22 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Run an ASSEMBLY load case ([`FemAssemblyCase`]): the members meshed separately
+    /// and joined by contact / tied interfaces and fasteners. The same outcome lattice as
+    /// [`GeometryBackend::structural`]; a measured report carries
+    /// [`FemReport::assembly`]. The default (no FEM): the case data checked, else
+    /// [`FemIndeterminate::NoKernel`].
+    fn structural_assembly(&mut self, case: &FemAssemblyCase) -> GeometryResult<FemOutcome> {
+        if let Err(invalid) = case.precheck() {
+            return Ok(FemOutcome::Invalid(invalid));
+        }
+        Ok(FemOutcome::Indeterminate(Box::new(
+            FemIndeterminate::NoKernel {
+                detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
+            },
+        )))
+    }
+
     /// Mark the current END of the shape arena (P3 — bounded memory in long sampling
     /// loops: kinematic phase sweeps, joint proofs). Hand the mark to
     /// [`arena_truncate`](Self::arena_truncate) to release every shape created after it.
@@ -2342,7 +2370,10 @@ pub trait GeometryBackend {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StubNode {
     /// `cylinder(diameter, height)`.
-    Cylinder { diameter: f64, height: f64 },
+    Cylinder {
+        diameter: f64,
+        height: f64,
+    },
     /// `cone(base_diameter, top_diameter, height)` — an analytic frustum.
     Cone {
         base_diameter: f64,
@@ -2350,7 +2381,11 @@ pub enum StubNode {
         height: f64,
     },
     /// `box3(dx, dy, dz)`.
-    Box { dx: f64, dy: f64, dz: f64 },
+    Box {
+        dx: f64,
+        dy: f64,
+        dz: f64,
+    },
     /// `revolve(width, height, angle)` — a rectangular section revolved about `+Z`.
     Revolve {
         width: f64,
@@ -2358,11 +2393,19 @@ pub enum StubNode {
         angle: f64,
     },
     /// One rectangular subdomain of a surface.
-    TrimSurface { face: Handle, bounds: [f64; 4] },
+    TrimSurface {
+        face: Handle,
+        bounds: [f64; 4],
+    },
     /// A tensor-product patch with the given pole counts.
-    SurfacePatch { rows: usize, cols: usize },
+    SurfacePatch {
+        rows: usize,
+        cols: usize,
+    },
     /// `sphere(diameter)` — a sphere centred on the origin.
-    Sphere { diameter: f64 },
+    Sphere {
+        diameter: f64,
+    },
     /// `revolve_profile(profile, axis, angle)` — a profile face revolved about an
     /// in-plane axis (re-seated onto `+Z`).
     RevolveProfile {
@@ -2378,13 +2421,25 @@ pub enum StubNode {
         closed: bool,
     },
     /// One profile at each authored point, on its tangent/up frame.
-    SweepSections { faces: Vec<Handle>, closed: bool },
+    SweepSections {
+        faces: Vec<Handle>,
+        closed: bool,
+    },
     /// `cut(a, b)`.
-    Cut { a: Handle, b: Handle },
+    Cut {
+        a: Handle,
+        b: Handle,
+    },
     /// `fuse(a, b)`.
-    Fuse { a: Handle, b: Handle },
+    Fuse {
+        a: Handle,
+        b: Handle,
+    },
     /// `intersect(a, b)`.
-    Intersect { a: Handle, b: Handle },
+    Intersect {
+        a: Handle,
+        b: Handle,
+    },
     /// `mirror(h, nx, ny, nz)` — reflection across the plane with normal `n`.
     Mirror {
         inner: Handle,
@@ -2400,7 +2455,10 @@ pub enum StubNode {
         dz: f64,
     },
     /// `rotate_z(h, angle)`.
-    RotateZ { inner: Handle, angle: f64 },
+    RotateZ {
+        inner: Handle,
+        angle: f64,
+    },
     /// `rotate(h, ax, ay, az, angle)` — rotation about the arbitrary axis direction
     /// `(ax, ay, az)` through the origin.
     Rotate {
@@ -2411,14 +2469,25 @@ pub enum StubNode {
         angle: f64,
     },
     /// `fillet(h, radius)` — all edges of `inner` rounded at `radius`.
-    Fillet { inner: Handle, radius: f64 },
+    Fillet {
+        inner: Handle,
+        radius: f64,
+    },
     /// `chamfer(h, distance)` — all edges of `inner` bevelled at `distance`.
-    Chamfer { inner: Handle, distance: f64 },
+    Chamfer {
+        inner: Handle,
+        distance: f64,
+    },
     /// `profile(polygon)` — a planar face from a closed 2D polygon (the stub records
     /// the vertex count, not the geometry).
-    Profile { points: usize },
+    Profile {
+        points: usize,
+    },
     /// `offset_profile(face, distance)` — the profile face offset in its plane.
-    OffsetProfile { inner: Handle, distance: f64 },
+    OffsetProfile {
+        inner: Handle,
+        distance: f64,
+    },
     /// `fillet_profile(face, radius, corners)` — the profile face's corners rounded
     /// (the stub records the explicit corner count; `0` = every non-tangent vertex at
     /// the uniform `radius`).
@@ -2428,7 +2497,10 @@ pub enum StubNode {
         corners: usize,
     },
     /// `extrude(profile, height)` — the profile face prismed `height` along `+Z`.
-    Extrude { profile: Handle, height: f64 },
+    Extrude {
+        profile: Handle,
+        height: f64,
+    },
     /// `prism_solid(h, dx, dy, dz)` — the SOLID `inner` swept along the vector
     /// `(dx, dy, dz)` (the swept-channel cutter).
     PrismSolid {
@@ -2451,7 +2523,10 @@ pub enum StubNode {
     },
     /// `offset_shape(h, dist)` — the solid `inner` grown OUTWARD by a uniform 3D skin
     /// offset of `dist` (the fit clearance).
-    OffsetSolid { inner: Handle, dist: f64 },
+    OffsetSolid {
+        inner: Handle,
+        dist: f64,
+    },
     /// `shell(h, open_faces, thickness)` — `inner` hollowed to `thickness`, with
     /// `open_faces` faces removed (the stub records the RESOLVED open-face-key count
     /// the §3 rule selected, not the geometry).
@@ -2491,14 +2566,26 @@ pub enum StubNode {
     },
     /// `sweep(profile, path)` — the profile face `inner` swept along a path (the stub
     /// records the path polyline's point count, not the geometry).
-    Sweep { inner: Handle, path_points: usize },
+    Sweep {
+        inner: Handle,
+        path_points: usize,
+    },
     /// `loft(sections)` — the ordered profile-face sections blended (the stub records
     /// the section count, not the geometry).
-    Loft { sections: Vec<Handle> },
-    Stitch { faces: Vec<Handle> },
-    Thicken { face: Handle, distance: f64 },
+    Loft {
+        sections: Vec<Handle>,
+    },
+    Stitch {
+        faces: Vec<Handle>,
+    },
+    Thicken {
+        face: Handle,
+        distance: f64,
+    },
     /// `compound(parts)`.
-    Compound { parts: Vec<Handle> },
+    Compound {
+        parts: Vec<Handle>,
+    },
     /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
     /// the point count + height + twist, not the geometry).
     GearPrism {
@@ -2511,11 +2598,16 @@ pub enum StubNode {
     /// path + the deterministic placeholder content hash it synthesized (so
     /// `datum-core` builds/tests with NO OCCT, and the determinism of the recorded
     /// hash is exercised without a kernel). The real OCCT backend reads the file.
-    Imported { path: String, hash: String },
+    Imported {
+        path: String,
+        hash: String,
+    },
     /// `memo_instance(slot)` (P2) — a private copy of the shape kept in memo `slot`
     /// (recorded only when a test opts the stub into the geometry memo,
     /// [`StubBackend::with_geom_memo`]).
-    MemoInstance { slot: usize },
+    MemoInstance {
+        slot: usize,
+    },
 }
 
 /// A dependency-free [`GeometryBackend`] that records the construction graph
@@ -2841,10 +2933,7 @@ impl GeometryBackend for StubBackend {
 
     fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {
         self.require(h)?;
-        Ok(self.push(StubNode::Extrude {
-            profile: h,
-            height,
-        }))
+        Ok(self.push(StubNode::Extrude { profile: h, height }))
     }
 
     fn prism_solid(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
@@ -2901,7 +2990,12 @@ impl GeometryBackend for StubBackend {
         Ok(self.push(StubNode::OffsetSolid { inner: h, dist }))
     }
 
-    fn shell(&mut self, h: Handle, open_faces: &[FaceKey], thickness: f64) -> GeometryResult<Handle> {
+    fn shell(
+        &mut self,
+        h: Handle,
+        open_faces: &[FaceKey],
+        thickness: f64,
+    ) -> GeometryResult<Handle> {
         self.require(h)?;
         // The lowerer already rejected a zero-resolved open set (E0438) and a
         // degenerate thickness (E0437); the stub mirrors the kernel floor so a direct
@@ -2924,7 +3018,12 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
-    fn fillet_edges(&mut self, h: Handle, edges: &[EdgeKey], radius: f64) -> GeometryResult<Handle> {
+    fn fillet_edges(
+        &mut self,
+        h: Handle,
+        edges: &[EdgeKey],
+        radius: f64,
+    ) -> GeometryResult<Handle> {
         self.require(h)?;
         // The lowerer already rejected a zero-resolved edge set (E0434) and a
         // degenerate radius (E0435); the stub mirrors the kernel floor so a direct
@@ -3061,12 +3160,19 @@ impl GeometryBackend for StubBackend {
         Ok(self.push(StubNode::Thicken { face, distance }))
     }
 
-    fn analytic_sweep_sections(&mut self, faces: &[Handle], path: &PathSpecKind) -> GeometryResult<Handle> {
+    fn analytic_sweep_sections(
+        &mut self,
+        faces: &[Handle],
+        path: &PathSpecKind,
+    ) -> GeometryResult<Handle> {
         for h in faces {
             self.require(*h)?;
         }
         let closed = matches!(path, PathSpecKind::Arc { angle, .. } if (*angle - std::f64::consts::TAU).abs() < 1e-12);
-        Ok(self.push(StubNode::SweepSections { faces: faces.to_vec(), closed }))
+        Ok(self.push(StubNode::SweepSections {
+            faces: faces.to_vec(),
+            closed,
+        }))
     }
 
     fn sweep_sections(&mut self, faces: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
@@ -3283,8 +3389,7 @@ impl GeometryBackend for StubBackend {
         }
         Ok(FemOutcome::Indeterminate(Box::new(
             FemIndeterminate::NoKernel {
-                detail: "stub backend: FEM needs the OCCT backend (built without OCCT)"
-                    .to_string(),
+                detail: "stub backend: FEM needs the OCCT backend (built without OCCT)".to_string(),
             },
         )))
     }
@@ -3447,9 +3552,8 @@ impl GeometryBackend for StubBackend {
 /// Write bytes to `path`, mapping any I/O error to a [`GeometryError`] (never a
 /// panic). Shared by the stub exporters.
 fn write_file(path: &std::path::Path, bytes: &[u8]) -> GeometryResult<()> {
-    std::fs::write(path, bytes).map_err(|e| {
-        GeometryError::new(format!("cannot write `{}`: {}", path.display(), e))
-    })
+    std::fs::write(path, bytes)
+        .map_err(|e| GeometryError::new(format!("cannot write `{}`: {}", path.display(), e)))
 }
 
 // ---------------------------------------------------------------------------
@@ -3537,20 +3641,17 @@ fn pattern_count(
 ) -> Result<u64, Diagnostic> {
     // count < 1 (or NaN/Inf) is degenerate: a pattern needs at least one copy.
     if !count.is_finite() || count < 1.0 {
-        return Err(Diagnostic::error(
-            format!("a {builder} needs a count of at least 1"),
-            span,
-        )
-        .with_code(empty_code));
+        return Err(
+            Diagnostic::error(format!("a {builder} needs a count of at least 1"), span)
+                .with_code(empty_code),
+        );
     }
     let n = count.round() as u64;
     // The fuel limiter does not reach lowering; cap the copy count here so an
     // attacker-supplied huge count cannot make `lower()` allocate/loop unboundedly.
     if n > MAX_PATTERN_COPIES {
         return Err(Diagnostic::error(
-            format!(
-                "a {builder}'s count ({n}) exceeds the maximum of {MAX_PATTERN_COPIES} copies"
-            ),
+            format!("a {builder}'s count ({n}) exceeds the maximum of {MAX_PATTERN_COPIES} copies"),
             span,
         )
         .with_code("E0431"));
@@ -3822,7 +3923,10 @@ pub(crate) fn landmark_polygon(
             "a {kind} has {n} points, more than the maximum of {MAX_POLYGON_POINTS}"
         ));
     }
-    if let Some(i) = points.iter().position(|(x, y)| !x.is_finite() || !y.is_finite()) {
+    if let Some(i) = points
+        .iter()
+        .position(|(x, y)| !x.is_finite() || !y.is_finite())
+    {
         return Err(format!("point {i} of the {kind} is not finite"));
     }
     let (mut minx, mut maxx) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -3860,9 +3964,9 @@ pub(crate) fn landmark_polygon(
         area2 += a.0 * b.1 - b.0 * a.1;
     }
     if area2.abs() <= 2.0 * area_eps {
-        return Err(
-            format!("the {kind} has zero area (its points are collinear)"),
-        );
+        return Err(format!(
+            "the {kind} has zero area (its points are collinear)"
+        ));
     }
 
     // Self-intersection: every edge pair. Edge `i` runs point i -> point i+1.
@@ -3998,8 +4102,11 @@ pub fn fillet_corners(
         FilletRadii::Uniform(_) => {}
     }
     let profile = design.profiles.get(base.0).ok_or_else(|| {
-        Diagnostic::error(format!("internal error: dangling profile id {}", base.0), span)
-            .with_code("E0439")
+        Diagnostic::error(
+            format!("internal error: dangling profile id {}", base.0),
+            span,
+        )
+        .with_code("E0439")
     })?;
     let corners: Vec<(f64, f64)> = match profile {
         Profile::Polygon { points } => points.iter().map(|(x, y)| (x.value, y.value)).collect(),
@@ -4370,6 +4477,18 @@ pub fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>,
     }
 }
 
+/// The [`PathSpec`] datum's lowering hands the backend for a `helix_path` of `radius`
+/// and `pitch` (mm) over `turns` turns: the exact helix and its fixed-resolution sampling,
+/// what a replay of a sweep along a helix must build to be datum's own sweep.
+pub fn helix_path_spec(radius: f64, pitch: f64, turns: f64) -> Result<PathSpec, Diagnostic> {
+    let path = crate::ir::Path::Helix {
+        radius: Quantity::mm(radius),
+        pitch: Quantity::mm(pitch),
+        turns: Quantity::count(turns),
+    };
+    path_wire(&path, Span::new(0, 0))
+}
+
 /// Discretize a sweep [`Path`] into a polyline of `(x, y, z)` mm points — the spine
 /// wire a profile is dragged along. This is the DETERMINISM-CRITICAL step (§3): it
 /// lives here in `datum-core`, NOT the backend, with a FIXED segment count (never a
@@ -4573,7 +4692,12 @@ pub fn resolve_box_face_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<
     // The six planar faces of the origin-cornered box. Built in a FIXED order; the
     // canonical sort below makes the RESULT order independent of this order.
     let faces = [
-        face("bottom", (dx / 2.0, dy / 2.0, 0.0), (0.0, 0.0, -1.0), dx * dy),
+        face(
+            "bottom",
+            (dx / 2.0, dy / 2.0, 0.0),
+            (0.0, 0.0, -1.0),
+            dx * dy,
+        ),
         face("top", (dx / 2.0, dy / 2.0, dz), (0.0, 0.0, 1.0), dx * dy),
         face("xmin", (0.0, dy / 2.0, dz / 2.0), (-1.0, 0.0, 0.0), dy * dz),
         face("xmax", (dx, dy / 2.0, dz / 2.0), (1.0, 0.0, 0.0), dy * dz),
@@ -4617,11 +4741,12 @@ fn box_edge_catalog(dx: f64, dy: f64, dz: f64) -> Vec<CatalogEdge> {
     const TOP: &[&str] = &["top", "all"];
     const BOTTOM: &[&str] = &["bottom", "all"];
     const VERTICAL: &[&str] = &["vertical", "all"];
-    let edge = |point: (f64, f64, f64), length: f64, faces: [&'static str; 2], groups| CatalogEdge {
-        key: EdgeKey { point, length },
-        bordering_faces: faces,
-        groups,
-    };
+    let edge =
+        |point: (f64, f64, f64), length: f64, faces: [&'static str; 2], groups| CatalogEdge {
+            key: EdgeKey { point, length },
+            bordering_faces: faces,
+            groups,
+        };
     vec![
         // --- 4 bottom-rim edges (z = 0) ---
         edge((dx / 2.0, 0.0, 0.0), dx, ["bottom", "ymin"], BOTTOM), // along X at y=0
@@ -4704,9 +4829,7 @@ pub fn resolve_box_edge_between(
     let (dx, dy, dz) = extents?;
     let mut shared: Vec<EdgeKey> = box_edge_catalog(dx, dy, dz)
         .into_iter()
-        .filter(|e| {
-            e.bordering_faces.contains(&face_a) && e.bordering_faces.contains(&face_b)
-        })
+        .filter(|e| e.bordering_faces.contains(&face_a) && e.bordering_faces.contains(&face_b))
         .map(|e| e.key)
         .collect();
     canonical_sort_edges(&mut shared);
@@ -5554,9 +5677,9 @@ fn lower_stacked(
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<Handle> {
     let mut iter = segments.iter();
-    let first = iter.next().ok_or_else(|| {
-        GeometryError::new("stacked-cylinder envelope has no segments to build")
-    })?;
+    let first = iter
+        .next()
+        .ok_or_else(|| GeometryError::new("stacked-cylinder envelope has no segments to build"))?;
     positive_geom(first.0.value, "envelope stack segment diameter")?;
     positive_geom(first.1.value, "envelope stack segment height")?;
     let mut acc = backend.cylinder(first.0.value, first.1.value)?;
@@ -6039,8 +6162,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .with_code("E0421"));
                 }
                 let z = teeth.value.round() as u32;
-                let profile =
-                    crate::gear::involute_profile(module.value, z, pressure_angle.value);
+                let profile = crate::gear::involute_profile(module.value, z, pressure_angle.value);
                 let r = crate::gear::gear_radii(module.value, z, pressure_angle.value);
                 let twist = crate::gear::helix_twist(width.value, helix_angle.value, r.pitch);
                 self.backend
@@ -6055,9 +6177,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     || !(2..=MAX_PATCH_SIDE).contains(&net.len())
                     || net.iter().any(|r| r.len() != cols)
                 {
-                    return Err(
-                        Diagnostic::error("invalid surface_patch control net", span).with_code("E0512")
-                    );
+                    return Err(Diagnostic::error("invalid surface_patch control net", span)
+                        .with_code("E0512"));
                 }
                 let points: Vec<_> = net.iter().flatten().map(|p| p.map(|q| q.value)).collect();
                 self.backend.surface_patch(cols, &points).map_err(|e| {
@@ -6088,9 +6209,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             ShapeKind::BoreHole { bore } => self.lower_bore_hole(shape, bore.value, span)?,
             ShapeKind::Fillet { radius } => self.lower_fillet(shape, radius.value, span)?,
-            ShapeKind::Chamfer { distance } => {
-                self.lower_chamfer(shape, distance.value, span)?
-            }
+            ShapeKind::Chamfer { distance } => self.lower_chamfer(shape, distance.value, span)?,
             ShapeKind::FilletIn { radius } => {
                 self.lower_round_in(shape, RoundKind::Fillet, radius.value, span)?
             }
@@ -6100,12 +6219,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Translate { dx, dy, dz } => {
                 self.lower_translate(shape, dx.value, dy.value, dz.value, span)?
             }
-            ShapeKind::Rotate {
-                ax,
-                ay,
-                az,
-                angle,
-            } => self.lower_rotate(shape, ax.value, ay.value, az.value, angle.value, span)?,
+            ShapeKind::Rotate { ax, ay, az, angle } => {
+                self.lower_rotate(shape, ax.value, ay.value, az.value, angle.value, span)?
+            }
             ShapeKind::Mirror { nx, ny, nz } => {
                 self.lower_mirror(shape, nx.value, ny.value, nz.value, span)?
             }
@@ -6150,13 +6266,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 let error = |message: &str| Diagnostic::error(message, span).with_code("E0515");
                 let bounds = bounds.map(|q| q.value);
                 if !valid_trim(bounds) {
-                    return Err(error("trim_surface requires 0 <= min < max <= 1 on each axis"));
+                    return Err(error(
+                        "trim_surface requires 0 <= min < max <= 1 on each axis",
+                    ));
                 }
                 let [patch] = shape.inputs.as_slice() else {
                     return Err(error("trim_surface needs one surface"));
                 };
-                let face = self.lower_shape(*patch)?.ok_or_else(|| error("missing surface geometry"))?;
-                self.backend.trim_surface(face, bounds).map_err(|e| error(&e.message))?
+                let face = self
+                    .lower_shape(*patch)?
+                    .ok_or_else(|| error("missing surface geometry"))?;
+                self.backend
+                    .trim_surface(face, bounds)
+                    .map_err(|e| error(&e.message))?
             }
             ShapeKind::Thicken { distance } => {
                 let [patch] = shape.inputs.as_slice() else {
@@ -6177,26 +6299,45 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             ShapeKind::SweepSections { profiles, path } => {
                 if !(2..=MAX_PROFILE_SECTIONS).contains(&profiles.len()) {
-                    return Err(Diagnostic::error("a varying sweep needs 2 to 256 sections", span).with_code("E0442"));
+                    return Err(
+                        Diagnostic::error("a varying sweep needs 2 to 256 sections", span)
+                            .with_code("E0442"),
+                    );
                 }
-                let faces: Vec<_> = profiles.iter().map(|p| self.profile_face(*p, span, "a sweep section"))
+                let faces: Vec<_> = profiles
+                    .iter()
+                    .map(|p| self.profile_face(*p, span, "a sweep section"))
                     .collect::<Result<_, _>>()?;
-                let spine = self.design.paths.get(path.0).ok_or_else(||
-                    Diagnostic::error("a varying sweep has a missing path", span).with_code("E0440"))?;
+                let spine = self.design.paths.get(path.0).ok_or_else(|| {
+                    Diagnostic::error("a varying sweep has a missing path", span).with_code("E0440")
+                })?;
                 if let crate::ir::Path::Points { points, up, closed } = spine {
                     if profiles.len() != points.len() {
-                        return Err(Diagnostic::error("a varying sweep needs one profile per path point", span).with_code("E0442"));
+                        return Err(Diagnostic::error(
+                            "a varying sweep needs one profile per path point",
+                            span,
+                        )
+                        .with_code("E0442"));
                     }
                     let spec = crate::modeling::point_path_spec(points, *closed, up);
                     crate::modeling::check_point_path("sweep_sections", &spec, span)?;
-                    self.backend.sweep_sections(&faces, &spec)
+                    self.backend
+                        .sweep_sections(&faces, &spec)
                         .map_err(|e| crate::modeling::point_path_kernel_error(e, span))?
                 } else {
                     let spec = path_wire(spine, span)?;
-                    self.backend.analytic_sweep_sections(&faces, &spec.kind).map_err(|e| {
-                        Diagnostic::error(format!("could not sweep the sections along the path: {}", e.message), span)
+                    self.backend
+                        .analytic_sweep_sections(&faces, &spec.kind)
+                        .map_err(|e| {
+                            Diagnostic::error(
+                                format!(
+                                    "could not sweep the sections along the path: {}",
+                                    e.message
+                                ),
+                                span,
+                            )
                             .with_code("E0443")
-                    })?
+                        })?
                 }
             }
             ShapeKind::PlacedLoft { sections } => self.lower_placed_loft(sections, span)?,
@@ -6289,7 +6430,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         finite_param(height.value, "cone height", span)?;
         if height.value <= 0.0 {
             return Err(
-                Diagnostic::error("a cone's height must be positive", span).with_code("E0469"),
+                Diagnostic::error("a cone's height must be positive", span).with_code("E0469")
             );
         }
         if base_diameter.value < 0.0 || top_diameter.value < 0.0 {
@@ -6346,17 +6487,18 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // than a coincident-face sliver. A blank with no IR-knowable on-axis extent (an
         // imported B-rep, a union, an XY move off the bore axis, or a rotation off `+Z`)
         // is E0465 — never a silent shallow / mispositioned pocket.
-        let (z0, z1) = crate::history::shape_z_interval(self.design, blank_id).ok_or_else(|| {
-            Diagnostic::error(
-                "bore_hole cannot determine the blank's +Z extent on the bore axis: the blank \
+        let (z0, z1) =
+            crate::history::shape_z_interval(self.design, blank_id).ok_or_else(|| {
+                Diagnostic::error(
+                    "bore_hole cannot determine the blank's +Z extent on the bore axis: the blank \
                  is not a cylinder/box/gear-derived solid on the +Z axis at the origin. A +Z \
                  move is fine and a rotation about +Z is fine, but an XY move (off the bore \
                  axis), a rotation off +Z, a union, or an imported B-rep has no IR-knowable \
                  through-extent — bore a single heightable blank, or bore BEFORE you union/import.",
-                span,
-            )
-            .with_code("E0465")
-        })?;
+                    span,
+                )
+                .with_code("E0465")
+            })?;
         let span_z = z1 - z0;
         let margin = 1.0_f64.max(span_z * 0.1);
         let cutter_height = span_z + 2.0 * margin;
@@ -6399,8 +6541,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // before the kernel, like the box positivity guard (E0422) does.
         if radius <= 0.0 {
             return Err(
-                Diagnostic::error("a fillet's radius must be positive", span)
-                    .with_code("E0429"),
+                Diagnostic::error("a fillet's radius must be positive", span).with_code("E0429"),
             );
         }
         // The base solid is inputs[0]; build it, then round all its edges.
@@ -6408,11 +6549,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             Diagnostic::error("fillet has no base solid to round", span).with_code("E0429")
         })?;
         let base = self.lower_shape(base_id)?.ok_or_else(|| {
-            Diagnostic::error(
-                "fillet's base is a construction datum, not a solid",
-                span,
-            )
-            .with_code("E0407")
+            Diagnostic::error("fillet's base is a construction datum, not a solid", span)
+                .with_code("E0407")
         })?;
         // A radius too large for the smallest edge makes the kernel fillet fail; map
         // that backend failure to E0430 (a localized, fix-able diagnostic) rather
@@ -6717,8 +6855,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // before the kernel, like the fillet positivity guard (E0429) does.
         if distance <= 0.0 {
             return Err(
-                Diagnostic::error("a chamfer's distance must be positive", span)
-                    .with_code("E0432"),
+                Diagnostic::error("a chamfer's distance must be positive", span).with_code("E0432"),
             );
         }
         // The base solid is inputs[0]; build it, then bevel all its edges.
@@ -6726,11 +6863,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             Diagnostic::error("chamfer has no base solid to bevel", span).with_code("E0432")
         })?;
         let base = self.lower_shape(base_id)?.ok_or_else(|| {
-            Diagnostic::error(
-                "chamfer's base is a construction datum, not a solid",
-                span,
-            )
-            .with_code("E0407")
+            Diagnostic::error("chamfer's base is a construction datum, not a solid", span)
+                .with_code("E0407")
         })?;
         // A distance too large for the smallest edge makes the kernel chamfer fail;
         // map that backend failure to E0433 (a localized, fix-able diagnostic) rather
@@ -6776,11 +6910,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         };
         finite_param(size, &format!("{op} {what}"), span)?;
         if size <= 0.0 {
-            return Err(Diagnostic::error(
-                format!("{op}'s {what} must be positive"),
-                span,
-            )
-            .with_code(size_code));
+            return Err(
+                Diagnostic::error(format!("{op}'s {what} must be positive"), span)
+                    .with_code(size_code),
+            );
         }
         let base_id = *shape.inputs.first().ok_or_else(|| {
             Diagnostic::error(format!("{op} has no base solid"), span).with_code(size_code)
@@ -6789,8 +6922,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             Diagnostic::error(format!("{op} has no region solid"), span).with_code("E0483")
         })?;
         let base = self.lower_shape(base_id)?.ok_or_else(|| {
-            Diagnostic::error(format!("{op}'s base is a construction datum, not a solid"), span)
-                .with_code("E0407")
+            Diagnostic::error(
+                format!("{op}'s base is a construction datum, not a solid"),
+                span,
+            )
+            .with_code("E0407")
         })?;
         let region = self.lower_shape(region_id)?.ok_or_else(|| {
             Diagnostic::error(
@@ -6979,8 +7115,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ) -> Result<Handle, Diagnostic> {
         let design = self.design;
         let dangling = |id: ProfileId| {
-            Diagnostic::error(format!("internal error: dangling profile id {}", id.0), span)
-                .with_code("E0439")
+            Diagnostic::error(
+                format!("internal error: dangling profile id {}", id.0),
+                span,
+            )
+            .with_code("E0439")
         };
         let mut ops: Vec<ProfileId> = Vec::new();
         let mut cur = pid;
@@ -7040,8 +7179,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         };
         let mut face = built.map_err(|e| {
             let span = e.span.unwrap_or(span);
-            Diagnostic::error(format!("could not build {what} (kernel: {})", e.message), span)
-                .with_code("E0443")
+            Diagnostic::error(
+                format!("could not build {what} (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
         })?;
         for &op in ops.iter().rev() {
             match design.profiles.get(op.0).ok_or_else(|| dangling(op))? {
@@ -7051,17 +7193,20 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     if distance.value == 0.0 {
                         continue;
                     }
-                    face = self.backend.offset_profile(face, distance.value).map_err(|e| {
-                        Diagnostic::error(
-                            format!(
-                                "offset_profile by {}mm failed: {} (an inward offset deeper \
+                    face = self
+                        .backend
+                        .offset_profile(face, distance.value)
+                        .map_err(|e| {
+                            Diagnostic::error(
+                                format!(
+                                    "offset_profile by {}mm failed: {} (an inward offset deeper \
                                  than the outline's narrowest half-width collapses or splits it)",
-                                distance.value, e.message
-                            ),
-                            e.span.unwrap_or(span),
-                        )
-                        .with_code("E0487")
-                    })?;
+                                    distance.value, e.message
+                                ),
+                                e.span.unwrap_or(span),
+                            )
+                            .with_code("E0487")
+                        })?;
                 }
                 Profile::Fillet { base, radii } => {
                     let corners = fillet_corners(design, *base, radii, span)?;
@@ -7070,13 +7215,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                         crate::ir::FilletRadii::PerCorner(_) => 0.0,
                     };
                     let list = corners.unwrap_or_default();
-                    face = self.backend.fillet_profile(face, uniform, &list).map_err(|e| {
-                        Diagnostic::error(
-                            format!("fillet_profile failed: {}", e.message),
-                            e.span.unwrap_or(span),
-                        )
-                        .with_code("E0488")
-                    })?;
+                    face = self
+                        .backend
+                        .fillet_profile(face, uniform, &list)
+                        .map_err(|e| {
+                            Diagnostic::error(
+                                format!("fillet_profile failed: {}", e.message),
+                                e.span.unwrap_or(span),
+                            )
+                            .with_code("E0488")
+                        })?;
                 }
                 _ => return Err(dangling(op)),
             }
@@ -7112,8 +7260,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // before the kernel, like the box positivity guard (E0422) does.
         if height <= 0.0 {
             return Err(
-                Diagnostic::error("an extrude's height must be positive", span)
-                    .with_code("E0441"),
+                Diagnostic::error("an extrude's height must be positive", span).with_code("E0441"),
             );
         }
         // Build the planar section face (the primitive + any offset/fillet ops — see
@@ -7123,7 +7270,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend.extrude(face, height).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
-                format!("could not extrude the profile to a solid (kernel: {})", e.message),
+                format!(
+                    "could not extrude the profile to a solid (kernel: {})",
+                    e.message
+                ),
                 span,
             )
             .with_code("E0443")
@@ -7190,7 +7340,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend.sweep(face, &spec).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
-                format!("could not sweep the profile along the path (kernel: {})", e.message),
+                format!(
+                    "could not sweep the profile along the path (kernel: {})",
+                    e.message
+                ),
                 span,
             )
             .with_code("E0443")
@@ -7248,7 +7401,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         finite_param(height, "loft height", span)?;
         if height <= 0.0 {
             return Err(
-                Diagnostic::error("a loft's height must be positive", span).with_code("E0441"),
+                Diagnostic::error("a loft's height must be positive", span).with_code("E0441")
             );
         }
         // Build each section face (`profile_face`: the primitive + any offset/fillet
@@ -7273,7 +7426,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend.loft(&sections).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
-                format!("could not loft the sections into a solid (kernel: {})", e.message),
+                format!(
+                    "could not loft the sections into a solid (kernel: {})",
+                    e.message
+                ),
                 span,
             )
             .with_code("E0443")
@@ -7366,11 +7522,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ) -> Result<Handle, Diagnostic> {
         finite_param(thickness, "shell thickness", span)?;
         if thickness <= 0.0 {
-            return Err(Diagnostic::error(
-                "a shell's wall thickness must be positive",
-                span,
-            )
-            .with_code("E0437"));
+            return Err(
+                Diagnostic::error("a shell's wall thickness must be positive", span)
+                    .with_code("E0437"),
+            );
         }
         // The base solid is inputs[0]. Read its box extents from the IR for the §3
         // resolution rule AND the half-extent thickness bound. Phase 1 specifies the
@@ -7626,8 +7781,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // NAMED tag over an imported base is E0449, raised in `resolve_selected_edges`.)
         if self.is_imported_solid(base_id) && edges.tag == "all" {
             let base = self.lower_shape(base_id)?.ok_or_else(|| {
-                Diagnostic::error("fillet_edges's base is a construction datum, not a solid", span)
-                    .with_code("E0407")
+                Diagnostic::error(
+                    "fillet_edges's base is a construction datum, not a solid",
+                    span,
+                )
+                .with_code("E0407")
             })?;
             return self.backend.fillet(base, radius).map_err(|e| {
                 let span = e.span.unwrap_or(span);
@@ -7645,8 +7803,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // The §3 determinism contract: resolve the edge tag to canonical keys HERE.
         let keys = self.resolve_selected_edges(base_id, edges, span)?;
         let base = self.lower_shape(base_id)?.ok_or_else(|| {
-            Diagnostic::error("fillet_edges's base is a construction datum, not a solid", span)
-                .with_code("E0407")
+            Diagnostic::error(
+                "fillet_edges's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
         })?;
         self.backend.fillet_edges(base, &keys, radius).map_err(|e| {
             let span = e.span.unwrap_or(span);
@@ -7677,8 +7838,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ) -> Result<Handle, Diagnostic> {
         finite_param(distance, "chamfer distance", span)?;
         if distance <= 0.0 {
-            return Err(Diagnostic::error("a chamfer's distance must be positive", span)
-                .with_code("E0435"));
+            return Err(
+                Diagnostic::error("a chamfer's distance must be positive", span).with_code("E0435"),
+            );
         }
         let base_id = *shape.inputs.first().ok_or_else(|| {
             Diagnostic::error("chamfer_edges has no base solid to bevel", span).with_code("E0435")
@@ -7716,18 +7878,20 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0407")
         })?;
-        self.backend.chamfer_edges(base, &keys, distance).map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!(
+        self.backend
+            .chamfer_edges(base, &keys, distance)
+            .map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
                     "could not chamfer the selected edges at distance {distance}mm — the distance \
                      is likely too large for the smallest selected edge (kernel: {})",
                     e.message
                 ),
-                span,
-            )
-            .with_code("E0436")
-        })
+                    span,
+                )
+                .with_code("E0436")
+            })
     }
 
     /// The box extents of the solid `id` REACHED THROUGH an in-place editor chain
@@ -8038,12 +8202,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         span: Span,
     ) -> Result<Handle, Diagnostic> {
         let base_id = *shape.inputs.first().ok_or_else(|| {
-            Diagnostic::error("pocket_to_fit has no base solid to pocket", span)
-                .with_code("E0456")
+            Diagnostic::error("pocket_to_fit has no base solid to pocket", span).with_code("E0456")
         })?;
         let imported_id = *shape.inputs.get(1).ok_or_else(|| {
-            Diagnostic::error("pocket_to_fit has no imported part to fit", span)
-                .with_code("E0450")
+            Diagnostic::error("pocket_to_fit has no imported part to fit", span).with_code("E0450")
         })?;
         // (1) MEASURE the mate Ø off the foreign part (reads the asset; §3 resolution).
         let mate_m = self.measure_mate_feature(imported_id, mate, span)?;
@@ -8082,8 +8244,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // `bore_hole` uses, sized to the derived Ø. The pocket is centred on the base's
         // footprint and sunk from the top; a margin on each end gives clean faces.
         let base = self.lower_shape(base_id)?.ok_or_else(|| {
-            Diagnostic::error("pocket_to_fit's base is a construction datum, not a solid", span)
-                .with_code("E0407")
+            Diagnostic::error(
+                "pocket_to_fit's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
         })?;
         let (cx, cy, top_z, depth) = match self.base_box_extents(base_id) {
             Some((dx, dy, dz)) => (dx / 2.0, dy / 2.0, dz, dz),
@@ -8149,11 +8314,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })?;
         // E0454: clearance must be positive (a non-positive clearance opens no ramp).
         if clearance <= 0.0 {
-            return Err(Diagnostic::error(
-                "an insertion bevel's clearance must be positive",
-                span,
-            )
-            .with_code("E0454"));
+            return Err(
+                Diagnostic::error("an insertion bevel's clearance must be positive", span)
+                    .with_code("E0454"),
+            );
         }
         // E0453: the lead-in must be positive.
         if lead_in <= 0.0 {
@@ -8229,18 +8393,20 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0407")
         })?;
-        self.backend.chamfer_edges(base, &keys, setback).map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!(
+        self.backend
+            .chamfer_edges(base, &keys, setback)
+            .map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
                     "could not form the insertion bevel — the derived setback ({setback:.3}mm) is \
                      likely too large for the pocket-mouth edge (kernel: {})",
                     e.message
                 ),
-                span,
-            )
-            .with_code("E0455")
-        })
+                    span,
+                )
+                .with_code("E0455")
+            })
     }
 
     /// Lower an `insertion_channel(base, insert, entry, depth, clearance)` (and its
@@ -8320,8 +8486,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 .with_code("E0459")
         })?;
         let insert_id = *shape.inputs.get(1).ok_or_else(|| {
-            Diagnostic::error("insertion_channel has no insert to clear a channel for", span)
-                .with_code("E0459")
+            Diagnostic::error(
+                "insertion_channel has no insert to clear a channel for",
+                span,
+            )
+            .with_code("E0459")
         })?;
 
         // The entry face must belong to the BASE. `entry.shape` is the solid the tag was
@@ -8474,7 +8643,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let seated = self.backend.translate(seated, tx, ty, tz).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
-                format!("could not seat the insert for the insertion channel (kernel: {})", e.message),
+                format!(
+                    "could not seat the insert for the insertion channel (kernel: {})",
+                    e.message
+                ),
                 span,
             )
             .with_code("E0459")
@@ -8534,7 +8706,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let carved = self.backend.cut(base, cutter).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
-                format!("could not carve the insertion channel (kernel: {})", e.message),
+                format!(
+                    "could not carve the insertion channel (kernel: {})",
+                    e.message
+                ),
                 span,
             )
             .with_code("E0459")
@@ -8598,14 +8773,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// no surface construct yields one yet). A member the solver could not position
     /// (disconnected) is placed at identity here so the export still produces a
     /// solid — the loose-part check is what flags it.
-    fn lower_union(
-        &mut self,
-        shape: &crate::ir::Shape,
-        span: Span,
-    ) -> Result<Handle, Diagnostic> {
+    fn lower_union(&mut self, shape: &crate::ir::Shape, span: Span) -> Result<Handle, Diagnostic> {
         if shape.inputs.is_empty() {
             return Err(
-                Diagnostic::error("union has no members to combine", span).with_code("E0406"),
+                Diagnostic::error("union has no members to combine", span).with_code("E0406")
             );
         }
 
@@ -8633,11 +8804,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
         for &input in &shape.inputs {
             let member = self.lower_shape(input)?.ok_or_else(|| {
-                Diagnostic::error(
-                    "union member is a construction datum, not a solid",
-                    span,
-                )
-                .with_code("E0407")
+                Diagnostic::error("union member is a construction datum, not a solid", span)
+                    .with_code("E0407")
             })?;
             // The solved transform for this member (identity if unsolved).
             let tf = self
@@ -8682,11 +8850,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ///  - tool misses base / an operand is a compound OCCT silently no-ops on (the
     ///    cut removes NOTHING, leaving the base unchanged) => E0468, a HARD error
     ///    rather than a silently-wrong result.
-    fn lower_cut(
-        &mut self,
-        shape: &crate::ir::Shape,
-        span: Span,
-    ) -> Result<Handle, Diagnostic> {
+    fn lower_cut(&mut self, shape: &crate::ir::Shape, span: Span) -> Result<Handle, Diagnostic> {
         // The empty-result threshold: a finished body below this volume (mm³) is
         // treated as null material. A tiny absolute epsilon — a real part is never
         // a fraction of a cubic micron.
@@ -8914,11 +9078,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// (E0468) degeneracy guard:
     ///  - fewer than two real solids to fuse => E0480 (a weld needs two bodies),
     ///  - a boolean result that measures empty (the fold collapsed to nothing) => E0480.
-    fn lower_fuse(
-        &mut self,
-        shape: &crate::ir::Shape,
-        span: Span,
-    ) -> Result<Handle, Diagnostic> {
+    fn lower_fuse(&mut self, shape: &crate::ir::Shape, span: Span) -> Result<Handle, Diagnostic> {
         // Build + solve the assembly graph ONCE (member index == position in
         // `shape.inputs`), exactly as `lower_union` does, so a fuse of connector-placed
         // members seats each member before welding.
@@ -9000,19 +9160,17 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // Non-positive spacing would stack every copy on top of the first (or march
         // backwards), collapsing the pattern. Reject it before the kernel.
         if spacing <= 0.0 {
-            return Err(Diagnostic::error(
-                "a linear_pattern's spacing must be positive",
-                span,
-            )
-            .with_code("E0424"));
+            return Err(
+                Diagnostic::error("a linear_pattern's spacing must be positive", span)
+                    .with_code("E0424"),
+            );
         }
 
         // The base solid is inputs[0]; the axis (inputs[1]) is a construction datum
         // and is not built — the pattern marches along it (`+Z`, the datum
         // convention shared with cylinder/bore_hole/gear).
         let base_id = *shape.inputs.first().ok_or_else(|| {
-            Diagnostic::error("linear_pattern has no base solid to repeat", span)
-                .with_code("E0423")
+            Diagnostic::error("linear_pattern has no base solid to repeat", span).with_code("E0423")
         })?;
         let base = self.lower_shape(base_id)?.ok_or_else(|| {
             Diagnostic::error(
@@ -9087,11 +9245,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // Non-positive radius would collapse every copy onto the axis (the centre),
         // stacking them on top of each other. Reject it before the kernel.
         if radius <= 0.0 {
-            return Err(Diagnostic::error(
-                "a circular_pattern's radius must be positive",
-                span,
-            )
-            .with_code("E0426"));
+            return Err(
+                Diagnostic::error("a circular_pattern's radius must be positive", span)
+                    .with_code("E0426"),
+            );
         }
 
         // The base solid is inputs[0]; the axis (inputs[1]) is a construction datum
@@ -9238,7 +9395,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .translate(handle, dx, dy, dz)
             .map_err(|e| e.into_diagnostic(span))
     }
-
 }
 
 #[cfg(test)]
@@ -9258,7 +9414,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         let result = evaluate(&parsed.program);
         assert!(
             !result.has_errors(),
@@ -9626,8 +9786,16 @@ mod tests {
         let design = design_of(src);
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("revolve lowers");
-        let Some(StubNode::Revolve { width, height, angle }) = b.node(root) else {
-            panic!("a revolve should lower to a Revolve node, got {:?}", b.node(root));
+        let Some(StubNode::Revolve {
+            width,
+            height,
+            angle,
+        }) = b.node(root)
+        else {
+            panic!(
+                "a revolve should lower to a Revolve node, got {:?}",
+                b.node(root)
+            );
         };
         assert_eq!(*width, 20.0, "section width passes through");
         assert_eq!(*height, 6.0, "section height passes through");
@@ -9636,7 +9804,11 @@ mod tests {
             "360deg is a full turn (2π rad), got {angle}"
         );
         // The axis datum builds nothing: exactly one backend node, the revolve.
-        assert_eq!(b.nodes().len(), 1, "only the revolve is built (the axis is a datum)");
+        assert_eq!(
+            b.nodes().len(),
+            1,
+            "only the revolve is built (the axis is a datum)"
+        );
     }
 
     #[test]
@@ -9699,7 +9871,10 @@ mod tests {
         let root = lower(&design, &mut b).expect("linear pattern lowers");
 
         let Some(StubNode::Compound { parts }) = b.node(root) else {
-            panic!("a 3-copy pattern root should be a compound, got {:?}", b.node(root));
+            panic!(
+                "a 3-copy pattern root should be a compound, got {:?}",
+                b.node(root)
+            );
         };
         assert_eq!(parts.len(), 3, "three copies in the compound");
         // Copy 0 is the un-translated base cylinder (diameter 6mm).
@@ -9856,14 +10031,30 @@ mod tests {
         let root = lower(&design, &mut b).expect("circular pattern lowers");
 
         let Some(StubNode::Compound { parts }) = b.node(root) else {
-            panic!("a 4-copy pattern root should be a compound, got {:?}", b.node(root));
+            panic!(
+                "a 4-copy pattern root should be a compound, got {:?}",
+                b.node(root)
+            );
         };
         assert_eq!(parts.len(), 4, "four copies in the compound");
         // Copy 0 is the radial arm: the base translated OUT by 25mm along +X.
-        let Some(StubNode::Translate { inner: arm_base, dx, dy, dz }) = b.node(parts[0]) else {
-            panic!("copy 0 should be the radial-arm translate, got {:?}", b.node(parts[0]));
+        let Some(StubNode::Translate {
+            inner: arm_base,
+            dx,
+            dy,
+            dz,
+        }) = b.node(parts[0])
+        else {
+            panic!(
+                "copy 0 should be the radial-arm translate, got {:?}",
+                b.node(parts[0])
+            );
         };
-        assert_eq!((*dx, *dy, *dz), (25.0, 0.0, 0.0), "radial arm sits at +X radius");
+        assert_eq!(
+            (*dx, *dy, *dz),
+            (25.0, 0.0, 0.0),
+            "radial arm sits at +X radius"
+        );
         // That arm wraps the base cylinder (diameter 6mm).
         assert!(matches!(
             b.node(*arm_base),
@@ -9876,7 +10067,10 @@ mod tests {
             let Some(StubNode::RotateZ { inner, angle }) = b.node(p) else {
                 panic!("copy {k} should be a rotate_z, got {:?}", b.node(p));
             };
-            assert_eq!(*inner, arm, "every copy reuses the single radial-arm handle");
+            assert_eq!(
+                *inner, arm,
+                "every copy reuses the single radial-arm handle"
+            );
             assert!(
                 (*angle - (k as f64) * step).abs() < 1e-12,
                 "copy {k} sits at the even angular step k*2π/count"
@@ -9901,9 +10095,16 @@ mod tests {
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("single-copy pattern lowers");
         let Some(StubNode::Translate { dx, dy, dz, .. }) = b.node(root) else {
-            panic!("a 1-copy bolt circle is just the radial arm, got {:?}", b.node(root));
+            panic!(
+                "a 1-copy bolt circle is just the radial arm, got {:?}",
+                b.node(root)
+            );
         };
-        assert_eq!((*dx, *dy, *dz), (25.0, 0.0, 0.0), "the lone copy sits on the circle");
+        assert_eq!(
+            (*dx, *dy, *dz),
+            (25.0, 0.0, 0.0),
+            "the lone copy sits on the circle"
+        );
     }
 
     #[test]
@@ -9992,7 +10193,10 @@ mod tests {
         let root = lower(&design, &mut b).expect("fillet lowers");
 
         let Some(StubNode::Fillet { inner, radius }) = b.node(root) else {
-            panic!("a fillet root should be a fillet node, got {:?}", b.node(root));
+            panic!(
+                "a fillet root should be a fillet node, got {:?}",
+                b.node(root)
+            );
         };
         assert_eq!(*radius, 4.0, "the fillet records its uniform radius");
         // The wrapped node is the base box (50 x 30 x 20).
@@ -10046,7 +10250,10 @@ mod tests {
             thickness,
         }) = b.node(root)
         else {
-            panic!("a shell root should be a shell node, got {:?}", b.node(root));
+            panic!(
+                "a shell root should be a shell node, got {:?}",
+                b.node(root)
+            );
         };
         assert_eq!(*thickness, 2.0, "the shell records its wall thickness");
         assert_eq!(*open_faces, 1, "`.face_top` resolves to exactly one face");
@@ -10175,7 +10382,11 @@ mod tests {
         assert_eq!(all.len(), 6, "`all` names every face");
         // The §3 canonical tie-break orders by (z, y, x): the -Z bottom (z=0) sorts
         // first, the +Z top (z=20) sorts last.
-        assert_eq!(all.first().unwrap().point.2, 0.0, "bottom (z=0) sorts first");
+        assert_eq!(
+            all.first().unwrap().point.2,
+            0.0,
+            "bottom (z=0) sorts first"
+        );
         assert_eq!(all.last().unwrap().point.2, 20.0, "top (z=20) sorts last");
 
         // Unknown tag / non-box base => empty (a zero-match, E0434 upstream).
@@ -10200,7 +10411,11 @@ mod tests {
         // `.face_top` resolves to the IDENTICAL key (centroid AND normal) both ways.
         let top_a = resolve_box_face_tag(order_a, "top");
         let top_b = resolve_box_face_tag(order_b, "top");
-        assert_eq!(top_a.len(), top_b.len(), "same resolved face count both ways");
+        assert_eq!(
+            top_a.len(),
+            top_b.len(),
+            "same resolved face count both ways"
+        );
         for (a, b) in top_a.iter().zip(top_b.iter()) {
             assert_eq!(a.point, b.point, "the resolved centroid is bit-identical");
             assert_eq!(a.normal, b.normal, "the resolved normal is bit-identical");
@@ -10280,7 +10495,11 @@ mod tests {
             "the resolved open-face KEY SEQUENCE is identical across build methods"
         );
         assert_eq!(count_let, 1, "the cup opens exactly one face");
-        assert_eq!(keys_let.len(), 1, "the resolved key set is exactly one face");
+        assert_eq!(
+            keys_let.len(),
+            1,
+            "the resolved key set is exactly one face"
+        );
     }
 
     // ---- Edge tags + selective fillet/chamfer (Pillar 2 Phase 2) ---------
@@ -10376,11 +10595,19 @@ mod tests {
         let design = design_of(src);
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("selective fillet lowers");
-        let Some(StubNode::FilletEdges { inner, edges, radius }) = b.node(root) else {
+        let Some(StubNode::FilletEdges {
+            inner,
+            edges,
+            radius,
+        }) = b.node(root)
+        else {
             panic!("expected a fillet_edges node, got {:?}", b.node(root));
         };
         assert_eq!(*radius, 4.0, "the selective fillet records its radius");
-        assert_eq!(*edges, 4, "only the 4 vertical edges were resolved (a subset of 12)");
+        assert_eq!(
+            *edges, 4,
+            "only the 4 vertical edges were resolved (a subset of 12)"
+        );
         assert!(matches!(
             b.node(*inner),
             Some(StubNode::Box { dx, dy, dz }) if *dx == 50.0 && *dy == 30.0 && *dz == 20.0
@@ -10410,11 +10637,19 @@ mod tests {
         assert_eq!(node.inputs.len(), 2, "inputs are [base, region]");
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("fillet_in lowers");
-        let Some(StubNode::FilletIn { inner, region, radius }) = b.node(root) else {
+        let Some(StubNode::FilletIn {
+            inner,
+            region,
+            radius,
+        }) = b.node(root)
+        else {
             panic!("expected a fillet_in node, got {:?}", b.node(root));
         };
         assert_eq!(*radius, 1.5);
-        assert!(matches!(b.node(*inner), Some(StubNode::Cut { .. })), "base is the cut");
+        assert!(
+            matches!(b.node(*inner), Some(StubNode::Cut { .. })),
+            "base is the cut"
+        );
         assert!(
             matches!(b.node(*region), Some(StubNode::Translate { dz, .. }) if *dz == 18.0),
             "region is the moved box"
@@ -10441,11 +10676,22 @@ mod tests {
     #[test]
     fn nonpositive_fillet_in_and_chamfer_in_sizes_reuse_e0429_and_e0432() {
         for (call, code) in [
-            ("fillet_in(box(10.0mm, 10.0mm, 10.0mm), 0.0mm, box(20.0mm, 20.0mm, 20.0mm))", "E0429"),
-            ("fillet_in(box(10.0mm, 10.0mm, 10.0mm), -1.0mm, box(20.0mm, 20.0mm, 20.0mm))", "E0429"),
-            ("chamfer_in(box(10.0mm, 10.0mm, 10.0mm), 0.0mm, box(20.0mm, 20.0mm, 20.0mm))", "E0432"),
+            (
+                "fillet_in(box(10.0mm, 10.0mm, 10.0mm), 0.0mm, box(20.0mm, 20.0mm, 20.0mm))",
+                "E0429",
+            ),
+            (
+                "fillet_in(box(10.0mm, 10.0mm, 10.0mm), -1.0mm, box(20.0mm, 20.0mm, 20.0mm))",
+                "E0429",
+            ),
+            (
+                "chamfer_in(box(10.0mm, 10.0mm, 10.0mm), 0.0mm, box(20.0mm, 20.0mm, 20.0mm))",
+                "E0432",
+            ),
         ] {
-            let src = format!("fn main() {{ process fdm; emit p(); }}\nfn p() -> Solid {{ return {call}; }}");
+            let src = format!(
+                "fn main() {{ process fdm; emit p(); }}\nfn p() -> Solid {{ return {call}; }}"
+            );
             let mut b = StubBackend::new();
             let err = lower(&design_of(&src), &mut b).expect_err("a degenerate size is rejected");
             assert!(
@@ -10492,13 +10738,24 @@ mod tests {
             fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
                 self.0.volume(h)
             }
-            fn bounding_extent(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<f64> {
+            fn bounding_extent(
+                &mut self,
+                h: Handle,
+                x: f64,
+                y: f64,
+                z: f64,
+            ) -> GeometryResult<f64> {
                 self.0.bounding_extent(h, x, y, z)
             }
             fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
                 self.0.write_step(h, p)
             }
-            fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            fn write_stl(
+                &mut self,
+                h: Handle,
+                p: &std::path::Path,
+                d: f64,
+            ) -> GeometryResult<usize> {
                 self.0.write_stl(h, p, d)
             }
             // The backend owns the message text: a coded E0483 carries its complete
@@ -10525,13 +10782,20 @@ mod tests {
             .expect_err("an empty selection fails");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0483")
-                && d.message.starts_with("fillet_in: the region selects no edges")),
+                && d.message
+                    .starts_with("fillet_in: the region selects no edges")),
             "the backend's E0483 text is passed through, prefixed with the op: {err:?}"
         );
         let err = lower(&design, &mut Refuses(StubBackend::new(), None))
             .expect_err("a kernel failure fails");
-        let d = err.iter().find(|d| d.code.as_deref() == Some("E0430")).expect("E0430");
-        assert!(d.message.contains("radius 1mm") && d.message.contains("4 selected edge"), "{d:?}");
+        let d = err
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0430"))
+            .expect("E0430");
+        assert!(
+            d.message.contains("radius 1mm") && d.message.contains("4 selected edge"),
+            "{d:?}"
+        );
     }
 
     #[test]
@@ -10588,7 +10852,8 @@ mod tests {
         "#;
         let design = design_of(src);
         let mut b = StubBackend::new();
-        let err = lower(&design, &mut b).expect_err("a zero-radius selective fillet must be rejected");
+        let err =
+            lower(&design, &mut b).expect_err("a zero-radius selective fillet must be rejected");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0435")),
             "expected E0435, got: {err:?}"
@@ -10608,7 +10873,8 @@ mod tests {
         "#;
         let design = design_of(src);
         let mut b = StubBackend::new();
-        let err = lower(&design, &mut b).expect_err("a negative-distance selective chamfer must be rejected");
+        let err = lower(&design, &mut b)
+            .expect_err("a negative-distance selective chamfer must be rejected");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0435")),
             "expected E0435, got: {err:?}"
@@ -10691,7 +10957,10 @@ mod tests {
         let root = lower(&design, &mut b).expect("chamfer lowers");
 
         let Some(StubNode::Chamfer { inner, distance }) = b.node(root) else {
-            panic!("a chamfer root should be a chamfer node, got {:?}", b.node(root));
+            panic!(
+                "a chamfer root should be a chamfer node, got {:?}",
+                b.node(root)
+            );
         };
         assert_eq!(*distance, 4.0, "the chamfer records its uniform distance");
         // The wrapped node is the base box (50 x 30 x 20).
@@ -10740,7 +11009,10 @@ mod tests {
         let root = lower(&design, &mut b).expect("extrude lowers");
 
         let Some(StubNode::Extrude { profile, height }) = b.node(root) else {
-            panic!("an extrude root should be an extrude node, got {:?}", b.node(root));
+            panic!(
+                "an extrude root should be an extrude node, got {:?}",
+                b.node(root)
+            );
         };
         assert_eq!(*height, 25.0, "the extrude records its height");
         // The wrapped node is the profile face (a rectangle => 4 polygon vertices).
@@ -10884,7 +11156,10 @@ mod tests {
         };
         let want = 2.0 * (4.0 * 5.0 * 2.0 + std::f64::consts::PI * 4.0);
         let got = area2(&outline_polygon(&back).unwrap());
-        assert!(got > 0.0 && (got - want).abs() < 0.01 * want, "{got} {want}");
+        assert!(
+            got > 0.0 && (got - want).abs() < 0.01 * want,
+            "{got} {want}"
+        );
         // A degenerate arc (collinear points) is an Err, never a panic.
         assert!(outline_polygon(&[pt(0.0, 0.0, Some((1.0, 0.0))), pt(2.0, 0.0, None)]).is_err());
         // The default backend face is the deterministic polygon (the stub's node count).
@@ -10917,7 +11192,10 @@ mod tests {
         let c1 = profile_polygon(&circ, Span::new(0, 0)).expect("circle 1");
         let c2 = profile_polygon(&circ, Span::new(0, 0)).expect("circle 2");
         assert_eq!(c1, c2);
-        assert_eq!(c1, outline_polygon(&circle_outline((0.0, 0.0), 10.0)).unwrap());
+        assert_eq!(
+            c1,
+            outline_polygon(&circle_outline((0.0, 0.0), 10.0)).unwrap()
+        );
         assert_eq!(c1.len(), PROFILE_ARC_SEGMENTS as usize);
         assert!(c1.iter().all(|&(x, y)| (x.hypot(y) - 10.0).abs() < 1e-12));
         // A degenerate circle is E0439 (non-finite: E0408), never a panic.
@@ -10964,7 +11242,10 @@ mod tests {
         ] {
             let outline = rounded_rect_outline(w, h, r);
             assert_eq!(outline.len(), n, "{w}x{h} r{r}");
-            assert_eq!(outline.iter().filter(|v| v.arc_through.is_some()).count(), 4);
+            assert_eq!(
+                outline.iter().filter(|v| v.arc_through.is_some()).count(),
+                4
+            );
             for v in &outline {
                 assert!(on_boundary(v.at, w, h, r), "{:?}", v.at);
                 if let Some(t) = v.arc_through {
@@ -11006,7 +11287,10 @@ mod tests {
         let root = lower(&design, &mut b).expect("sweep lowers");
 
         let Some(StubNode::Sweep { inner, path_points }) = b.node(root) else {
-            panic!("a sweep root should be a sweep node, got {:?}", b.node(root));
+            panic!(
+                "a sweep root should be a sweep node, got {:?}",
+                b.node(root)
+            );
         };
         // The wrapped node is the circle section face: its EXACT outline, which the stub
         // (no arcs) records as the outline's deterministic polygon.
@@ -11123,7 +11407,11 @@ mod tests {
         assert_eq!(a1, a2, "the same arc path must discretize identically");
         assert!(a1.points.len() >= 2, "an arc has at least two points");
         // The first point is at the origin (where the profile section sits).
-        assert_eq!(a1.points[0], (0.0, 0.0, 0.0), "the path starts at the origin");
+        assert_eq!(
+            a1.points[0],
+            (0.0, 0.0, 0.0),
+            "the path starts at the origin"
+        );
 
         let helix = crate::ir::Path::Helix {
             radius: crate::ir::Quantity::mm(20.0),
@@ -11133,7 +11421,11 @@ mod tests {
         let h1 = path_wire(&helix, Span::new(0, 0)).expect("helix 1");
         let h2 = path_wire(&helix, Span::new(0, 0)).expect("helix 2");
         assert_eq!(h1, h2, "the same helix path must discretize identically");
-        assert_eq!(h1.points[0], (0.0, 0.0, 0.0), "the helix starts at the origin");
+        assert_eq!(
+            h1.points[0],
+            (0.0, 0.0, 0.0),
+            "the helix starts at the origin"
+        );
     }
 
     // ---- Lowering: loft (a list of profiles blended along an axis) -------
@@ -11158,7 +11450,10 @@ mod tests {
         assert_eq!(sections.len(), 2, "two sections");
         // Each section is a placed (translated) profile face. The first is at Z=0, the
         // last at Z=30mm.
-        let Some(StubNode::Translate { inner: f0, dz: z0, .. }) = b.node(sections[0]) else {
+        let Some(StubNode::Translate {
+            inner: f0, dz: z0, ..
+        }) = b.node(sections[0])
+        else {
             panic!("section 0 should be a placed face");
         };
         let Some(StubNode::Translate { dz: z1, .. }) = b.node(sections[1]) else {
@@ -11215,8 +11510,7 @@ mod tests {
         );
         // Lower the loft root directly (it is the emitted deliverable).
         let mut b = StubBackend::new();
-        let err =
-            lower_shape_to(&design, &mut b, root).expect_err("a runaway loft must be capped");
+        let err = lower_shape_to(&design, &mut b, root).expect_err("a runaway loft must be capped");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0442")),
             "got: {err:?}"
@@ -11257,7 +11551,11 @@ mod tests {
             Some(StubNode::Compound { parts }) => parts.clone(),
             other => panic!("gear_pair root should be a compound, got {other:?}"),
         };
-        assert_eq!(parts.len(), 2, "gear pair compound has two members, got {parts:?}");
+        assert_eq!(
+            parts.len(),
+            2,
+            "gear pair compound has two members, got {parts:?}"
+        );
         let (a, second) = (parts[0], parts[1]);
 
         // First member at identity: a cut (the bored blank), not translated.
@@ -11269,10 +11567,7 @@ mod tests {
 
         // Second member translated along +X by the center distance.
         let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(second) else {
-            panic!(
-                "second gear should be translated, got {:?}",
-                b.node(second)
-            );
+            panic!("second gear should be translated, got {:?}", b.node(second));
         };
         // module 2mm, z1 17 -> d1 34mm; z2 31 -> d2 62mm => center distance 48mm.
         assert!(
@@ -11344,11 +11639,18 @@ mod tests {
             kinds,
             vec![
                 // gear 1
-                "cylinder", "cylinder", "translate", "cut",
+                "cylinder",
+                "cylinder",
+                "translate",
+                "cut",
                 // gear 2
-                "cylinder", "cylinder", "translate", "cut",
+                "cylinder",
+                "cylinder",
+                "translate",
+                "cut",
                 // place gear 2, then assemble (a compound of separable members, not a boolean fuse)
-                "translate", "compound",
+                "translate",
+                "compound",
             ],
             "unexpected backend op order"
         );
@@ -11406,7 +11708,10 @@ mod tests {
         let root = lower_envelope(&env, &mut b).expect("stacked envelope lowers");
         // The root is a fuse of the shank and the placed head.
         let Some(StubNode::Fuse { a, b: head }) = b.node(root) else {
-            panic!("stacked envelope root should be a fuse, got {:?}", b.node(root));
+            panic!(
+                "stacked envelope root should be a fuse, got {:?}",
+                b.node(root)
+            );
         };
         // The first segment (shank) is at identity: a cylinder, diameter 8.
         assert!(matches!(
@@ -11417,7 +11722,11 @@ mod tests {
         let Some(StubNode::Translate { inner, dx, dy, dz }) = b.node(*head) else {
             panic!("head should be translated, got {:?}", b.node(*head));
         };
-        assert_eq!((*dx, *dy, *dz), (0.0, 0.0, 20.0), "head sits on top of the shank");
+        assert_eq!(
+            (*dx, *dy, *dz),
+            (0.0, 0.0, 20.0),
+            "head sits on top of the shank"
+        );
         assert!(matches!(
             b.node(*inner),
             Some(StubNode::Cylinder { diameter, height }) if *diameter == 13.0 && *height == 8.0
@@ -11483,7 +11792,9 @@ mod tests {
         // And it exports through the stub.
         let dir = std::env::temp_dir();
         let stl = dir.join("datum_pure_norm_part.stl");
-        let tris = b.write_stl(root, &stl, 0.1).expect("stub exports the envelope");
+        let tris = b
+            .write_stl(root, &stl, 0.1)
+            .expect("stub exports the envelope");
         assert!(std::fs::metadata(&stl).expect("file exists").len() > 0);
         assert!(tris > 0);
         let _ = std::fs::remove_file(&stl);
@@ -11504,11 +11815,7 @@ mod tests {
     fn degenerate_envelopes_are_errors_not_panics() {
         let mut b = StubBackend::new();
         // An empty stack has nothing to build.
-        assert!(lower_envelope(
-            &Envelope::StackedCylinders { segments: vec![] },
-            &mut b
-        )
-        .is_err());
+        assert!(lower_envelope(&Envelope::StackedCylinders { segments: vec![] }, &mut b).is_err());
         // A ring whose bore is not smaller than its OD is rejected.
         assert!(lower_envelope(
             &Envelope::AnnularRing {
@@ -11578,27 +11885,67 @@ mod tests {
     fn canonicalize_segments_is_deterministic_and_dedups_reversed_duplicates() {
         // An UNSORTED list with a reversed-endpoint duplicate and a true duplicate.
         let raw = vec![
-            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0), kind: EdgeKind::Visible }, // reversed of next
-            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
-            Segment2D { a: (0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Visible },
-            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible }, // exact duplicate
-            Segment2D { a: (-0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Visible }, // -0.0 ≡ 0.0 after quantize
+            Segment2D {
+                a: (10.0, 0.0),
+                b: (0.0, 0.0),
+                kind: EdgeKind::Visible,
+            }, // reversed of next
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (10.0, 0.0),
+                kind: EdgeKind::Visible,
+            },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (0.0, 5.0),
+                kind: EdgeKind::Visible,
+            },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (10.0, 0.0),
+                kind: EdgeKind::Visible,
+            }, // exact duplicate
+            Segment2D {
+                a: (-0.0, 0.0),
+                b: (0.0, 5.0),
+                kind: EdgeKind::Visible,
+            }, // -0.0 ≡ 0.0 after quantize
         ];
         let out = canonicalize_segments(raw);
         // Two distinct canonical segments survive: the horizontal and the vertical.
         assert_eq!(
             out,
             vec![
-                Segment2D { a: (0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Visible },
-                Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+                Segment2D {
+                    a: (0.0, 0.0),
+                    b: (0.0, 5.0),
+                    kind: EdgeKind::Visible
+                },
+                Segment2D {
+                    a: (0.0, 0.0),
+                    b: (10.0, 0.0),
+                    kind: EdgeKind::Visible
+                },
             ],
         );
 
         // Determinism: a different INPUT order yields the SAME canonical Vec.
         let reshuffled = vec![
-            Segment2D { a: (0.0, 5.0), b: (0.0, 0.0), kind: EdgeKind::Visible },
-            Segment2D { a: (10.0, 0.0), b: (0.0, 0.0), kind: EdgeKind::Visible },
-            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D {
+                a: (0.0, 5.0),
+                b: (0.0, 0.0),
+                kind: EdgeKind::Visible,
+            },
+            Segment2D {
+                a: (10.0, 0.0),
+                b: (0.0, 0.0),
+                kind: EdgeKind::Visible,
+            },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (10.0, 0.0),
+                kind: EdgeKind::Visible,
+            },
         ];
         assert_eq!(canonicalize_segments(reshuffled), out);
     }
@@ -11608,8 +11955,16 @@ mod tests {
         // Two points that differ by MORE than 1e-4 stay separate (the quantum does not
         // collapse genuinely distinct geometry).
         let out = canonicalize_segments(vec![
-            Segment2D { a: (0.0, 0.0), b: (1.0, 0.0), kind: EdgeKind::Visible },
-            Segment2D { a: (0.0, 0.0), b: (1.000_2, 0.0), kind: EdgeKind::Visible },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (1.0, 0.0),
+                kind: EdgeKind::Visible,
+            },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (1.000_2, 0.0),
+                kind: EdgeKind::Visible,
+            },
         ]);
         assert_eq!(out.len(), 2, "points differing by > 1e-4 must not collapse");
     }
@@ -11621,12 +11976,24 @@ mod tests {
         // Visible segment — visible wins, so it never also draws dashed. Input order is
         // varied to prove the dedup is order-independent (Hidden first, then Visible).
         let out = canonicalize_segments(vec![
-            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Hidden },
-            Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (10.0, 0.0),
+                kind: EdgeKind::Hidden,
+            },
+            Segment2D {
+                a: (0.0, 0.0),
+                b: (10.0, 0.0),
+                kind: EdgeKind::Visible,
+            },
         ]);
         assert_eq!(
             out,
-            vec![Segment2D { a: (0.0, 0.0), b: (10.0, 0.0), kind: EdgeKind::Visible }],
+            vec![Segment2D {
+                a: (0.0, 0.0),
+                b: (10.0, 0.0),
+                kind: EdgeKind::Visible
+            }],
             "equal geometry collapses to one Visible segment",
         );
 
@@ -11638,7 +12005,11 @@ mod tests {
         }]);
         assert_eq!(
             only_hidden,
-            vec![Segment2D { a: (0.0, 0.0), b: (0.0, 5.0), kind: EdgeKind::Hidden }],
+            vec![Segment2D {
+                a: (0.0, 0.0),
+                b: (0.0, 5.0),
+                kind: EdgeKind::Hidden
+            }],
             "a hidden-only edge stays Hidden",
         );
     }
@@ -11685,9 +12056,22 @@ mod tests {
             vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
         );
         // A concave L-shape and a collinear mid-edge point are both legal.
-        let l = vec![(0.0, 0.0), (20.0, 0.0), (20.0, 5.0), (5.0, 5.0), (5.0, 20.0), (0.0, 20.0)];
+        let l = vec![
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 5.0),
+            (5.0, 5.0),
+            (5.0, 20.0),
+            (0.0, 20.0),
+        ];
         assert!(polygon_points(&l).is_ok());
-        let mid = vec![(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let mid = vec![
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ];
         assert!(polygon_points(&mid).is_ok());
         // Determinism: the same outline validates to the identical vertex list.
         assert_eq!(polygon_points(&l).unwrap(), polygon_points(&l).unwrap());
@@ -11697,7 +12081,10 @@ mod tests {
     fn polygon_points_rejects_every_degenerate_outline_with_a_named_reason() {
         let cases: Vec<(Vec<(f64, f64)>, &str)> = vec![
             (vec![(0.0, 0.0), (1.0, 0.0)], "at least 3"),
-            (vec![(0.0, 0.0), (1.0, 0.0), (1.0, 0.0), (0.0, 1.0)], "coincide"),
+            (
+                vec![(0.0, 0.0), (1.0, 0.0), (1.0, 0.0), (0.0, 1.0)],
+                "coincide",
+            ),
             (
                 vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)],
                 "repeats the first",
@@ -11705,15 +12092,33 @@ mod tests {
             (vec![(0.0, 0.0), (5.0, 0.0), (10.0, 0.0)], "zero area"),
             // A bow-tie: edges 0–1 and 2–3 cross.
             // (asymmetric: a symmetric bow-tie has zero SIGNED area).
-            (vec![(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 5.0)], "cross or touch"),
+            (
+                vec![(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 5.0)],
+                "cross or touch",
+            ),
             // A pinch: vertex 4 touches edge 0–1 at its midpoint.
             (
-                vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (6.0, 10.0), (5.0, 0.0), (4.0, 10.0), (0.0, 10.0)],
+                vec![
+                    (0.0, 0.0),
+                    (10.0, 0.0),
+                    (10.0, 10.0),
+                    (6.0, 10.0),
+                    (5.0, 0.0),
+                    (4.0, 10.0),
+                    (0.0, 10.0),
+                ],
                 "cross or touch",
             ),
             // A fold-back spike: 1 -> 2 -> back along the same line.
             (
-                vec![(0.0, 0.0), (10.0, 0.0), (15.0, 0.0), (12.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
+                vec![
+                    (0.0, 0.0),
+                    (10.0, 0.0),
+                    (15.0, 0.0),
+                    (12.0, 0.0),
+                    (10.0, 10.0),
+                    (0.0, 10.0),
+                ],
                 "fold back",
             ),
         ];
@@ -11752,7 +12157,8 @@ mod tests {
             .expect("a polygon base is corner-addressable");
         assert_eq!(c.len(), 4);
         assert!(fillet_corners(&d, sqid, &FilletRadii::Uniform(Quantity::mm(5.0)), sp).is_ok());
-        let e = fillet_corners(&d, sqid, &FilletRadii::Uniform(Quantity::mm(5.01)), sp).unwrap_err();
+        let e =
+            fillet_corners(&d, sqid, &FilletRadii::Uniform(Quantity::mm(5.01)), sp).unwrap_err();
         assert_eq!(e.code.as_deref(), Some("E0488"));
         assert!(e.message.contains("does not fit"), "{}", e.message);
         // Per-corner: only corner 2 rounded; 0mm keeps the others sharp.
@@ -11768,8 +12174,20 @@ mod tests {
         let tri = vec![(0.0, 0.0), (10.0, 0.0), (5.0, 10.0 * 3f64.sqrt() / 2.0)];
         let (dt, tid) = profile_design(&tri);
         let lim = 5.0 / 3f64.sqrt(); // 2·t = 10 at the limit
-        assert!(fillet_corners(&dt, tid, &FilletRadii::Uniform(Quantity::mm(lim * 0.999)), sp).is_ok());
-        assert!(fillet_corners(&dt, tid, &FilletRadii::Uniform(Quantity::mm(lim * 1.01)), sp).is_err());
+        assert!(fillet_corners(
+            &dt,
+            tid,
+            &FilletRadii::Uniform(Quantity::mm(lim * 0.999)),
+            sp
+        )
+        .is_ok());
+        assert!(fillet_corners(
+            &dt,
+            tid,
+            &FilletRadii::Uniform(Quantity::mm(lim * 1.01)),
+            sp
+        )
+        .is_err());
     }
 
     #[test]
@@ -11777,31 +12195,68 @@ mod tests {
         use crate::ir::FilletRadii;
         let sp = Span::new(0, 0);
         let (mut d, sqid) = profile_design(&sq(10.0));
-        let circle = d.add_profile(Profile::Circle { d: Quantity::mm(10.0) });
-        let off = d.add_profile(Profile::Offset { base: sqid, distance: Quantity::mm(1.0) });
+        let circle = d.add_profile(Profile::Circle {
+            d: Quantity::mm(10.0),
+        });
+        let off = d.add_profile(Profile::Offset {
+            base: sqid,
+            distance: Quantity::mm(1.0),
+        });
         let mm = |v: f64| Quantity::mm(v);
         let cases: Vec<(ProfileId, FilletRadii, &str)> = vec![
             (sqid, FilletRadii::Uniform(mm(0.0)), "positive"),
             (sqid, FilletRadii::Uniform(mm(-1.0)), "positive"),
-            (sqid, FilletRadii::PerCorner(vec![mm(1.0), mm(-1.0), mm(0.0), mm(0.0)]), "negative"),
-            (sqid, FilletRadii::PerCorner(vec![mm(0.0); 4]), "nothing to round"),
+            (
+                sqid,
+                FilletRadii::PerCorner(vec![mm(1.0), mm(-1.0), mm(0.0), mm(0.0)]),
+                "negative",
+            ),
+            (
+                sqid,
+                FilletRadii::PerCorner(vec![mm(0.0); 4]),
+                "nothing to round",
+            ),
             (sqid, FilletRadii::PerCorner(vec![mm(1.0); 3]), "3 radii"),
             (circle, FilletRadii::Uniform(mm(1.0)), "already round"),
-            (off, FilletRadii::PerCorner(vec![mm(1.0); 4]), "corner-addressable"),
+            (
+                off,
+                FilletRadii::PerCorner(vec![mm(1.0); 4]),
+                "corner-addressable",
+            ),
         ];
         for (base, radii, why) in cases {
             let e = fillet_corners(&d, base, &radii, sp).expect_err(why);
             assert_eq!(e.code.as_deref(), Some("E0488"), "{why}: {}", e.message);
-            assert!(e.message.contains(why), "expected `{why}` in `{}`", e.message);
+            assert!(
+                e.message.contains(why),
+                "expected `{why}` in `{}`",
+                e.message
+            );
         }
         // An offset base with ONE radius is kernel-decided (Ok(None)).
-        assert_eq!(fillet_corners(&d, off, &FilletRadii::Uniform(mm(1.0)), sp).unwrap(), None);
+        assert_eq!(
+            fillet_corners(&d, off, &FilletRadii::Uniform(mm(1.0)), sp).unwrap(),
+            None
+        );
         // A collinear mid-edge vertex: skipped by a uniform radius, rejected per-corner.
-        let (dm, mid) = profile_design(&[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
-        let c = fillet_corners(&dm, mid, &FilletRadii::Uniform(mm(1.0)), sp).unwrap().unwrap();
+        let (dm, mid) = profile_design(&[
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ]);
+        let c = fillet_corners(&dm, mid, &FilletRadii::Uniform(mm(1.0)), sp)
+            .unwrap()
+            .unwrap();
         assert_eq!(c.len(), 4, "the straight-through vertex is not a corner");
-        let e = fillet_corners(&dm, mid, &FilletRadii::PerCorner(vec![mm(0.0), mm(1.0), mm(0.0), mm(0.0), mm(0.0)]), sp)
-            .unwrap_err();
+        let e = fillet_corners(
+            &dm,
+            mid,
+            &FilletRadii::PerCorner(vec![mm(0.0), mm(1.0), mm(0.0), mm(0.0), mm(0.0)]),
+            sp,
+        )
+        .unwrap_err();
         assert!(e.message.contains("collinear"), "{}", e.message);
     }
 
@@ -11815,16 +12270,41 @@ mod tests {
         let mm = |v: f64| Quantity::mm(v);
         let mut d = Design::default();
         let circle = d.add_profile(Profile::Circle { d: mm(10.0) });
-        let inner = d.add_profile(Profile::Offset { base: circle, distance: mm(-1.0) });
-        let twice = d.add_profile(Profile::Offset { base: inner, distance: mm(3.0) });
-        let rr = d.add_profile(Profile::RoundedRect { w: mm(40.0), h: mm(20.0), r: mm(3.0) });
-        let rr_in = d.add_profile(Profile::Offset { base: rr, distance: mm(-2.0) });
-        let rr_out = d.add_profile(Profile::Offset { base: rr, distance: mm(1.0) });
+        let inner = d.add_profile(Profile::Offset {
+            base: circle,
+            distance: mm(-1.0),
+        });
+        let twice = d.add_profile(Profile::Offset {
+            base: inner,
+            distance: mm(3.0),
+        });
+        let rr = d.add_profile(Profile::RoundedRect {
+            w: mm(40.0),
+            h: mm(20.0),
+            r: mm(3.0),
+        });
+        let rr_in = d.add_profile(Profile::Offset {
+            base: rr,
+            distance: mm(-2.0),
+        });
+        let rr_out = d.add_profile(Profile::Offset {
+            base: rr,
+            distance: mm(1.0),
+        });
         // An inward offset past the corner radius leaves SHARP corners — the kernel
         // finds them (Ok(None)); an outward offset afterwards rounds them again.
-        let rr_sharp = d.add_profile(Profile::Offset { base: rr, distance: mm(-4.0) });
-        let rr_regrown = d.add_profile(Profile::Offset { base: rr_sharp, distance: mm(0.5) });
-        let rr_flat = d.add_profile(Profile::Offset { base: rr, distance: mm(-3.0) });
+        let rr_sharp = d.add_profile(Profile::Offset {
+            base: rr,
+            distance: mm(-4.0),
+        });
+        let rr_regrown = d.add_profile(Profile::Offset {
+            base: rr_sharp,
+            distance: mm(0.5),
+        });
+        let rr_flat = d.add_profile(Profile::Offset {
+            base: rr,
+            distance: mm(-3.0),
+        });
         let uniform = FilletRadii::Uniform(mm(0.5));
         for (base, what) in [
             (inner, "circle"),
@@ -11851,18 +12331,42 @@ mod tests {
         // An inward offset that COLLAPSES the profile is no "already round": the kernel's
         // E0487 for that offset surfaces at lowering (a circle of radius 5 offset −6, a
         // 40×20 rounded rect offset −10; a later outward offset does not resurrect it).
-        let gone = d.add_profile(Profile::Offset { base: circle, distance: mm(-6.0) });
-        let gone_regrown = d.add_profile(Profile::Offset { base: gone, distance: mm(8.0) });
-        let at_zero = d.add_profile(Profile::Offset { base: circle, distance: mm(-5.0) });
-        let rr_gone = d.add_profile(Profile::Offset { base: rr, distance: mm(-10.0) });
-        let rr_gone_regrown = d.add_profile(Profile::Offset { base: rr_gone, distance: mm(12.0) });
+        let gone = d.add_profile(Profile::Offset {
+            base: circle,
+            distance: mm(-6.0),
+        });
+        let gone_regrown = d.add_profile(Profile::Offset {
+            base: gone,
+            distance: mm(8.0),
+        });
+        let at_zero = d.add_profile(Profile::Offset {
+            base: circle,
+            distance: mm(-5.0),
+        });
+        let rr_gone = d.add_profile(Profile::Offset {
+            base: rr,
+            distance: mm(-10.0),
+        });
+        let rr_gone_regrown = d.add_profile(Profile::Offset {
+            base: rr_gone,
+            distance: mm(12.0),
+        });
         for base in [gone, gone_regrown, at_zero, rr_gone, rr_gone_regrown] {
             assert_eq!(fillet_corners(&d, base, &uniform, sp).unwrap(), None);
         }
         // A fillet anywhere in the chain leaves the decision to the kernel.
-        let sq = d.add_profile(Profile::Rect { w: mm(10.0), h: mm(10.0) });
-        let f = d.add_profile(Profile::Fillet { base: sq, radii: FilletRadii::Uniform(mm(1.0)) });
-        let fo = d.add_profile(Profile::Offset { base: f, distance: mm(-0.5) });
+        let sq = d.add_profile(Profile::Rect {
+            w: mm(10.0),
+            h: mm(10.0),
+        });
+        let f = d.add_profile(Profile::Fillet {
+            base: sq,
+            radii: FilletRadii::Uniform(mm(1.0)),
+        });
+        let fo = d.add_profile(Profile::Offset {
+            base: f,
+            distance: mm(-0.5),
+        });
         assert_eq!(fillet_corners(&d, fo, &uniform, sp).unwrap(), None);
     }
 
@@ -11885,9 +12389,19 @@ mod tests {
             b.nodes().to_vec(),
             vec![
                 StubNode::Profile { points: 3 },
-                StubNode::OffsetProfile { inner: Handle(0), distance: 2.0 },
-                StubNode::FilletProfile { inner: Handle(1), radius: 1.0, corners: 0 },
-                StubNode::Extrude { profile: Handle(2), height: 5.0 },
+                StubNode::OffsetProfile {
+                    inner: Handle(0),
+                    distance: 2.0
+                },
+                StubNode::FilletProfile {
+                    inner: Handle(1),
+                    radius: 1.0,
+                    corners: 0
+                },
+                StubNode::Extrude {
+                    profile: Handle(2),
+                    height: 5.0
+                },
             ]
         );
         assert_eq!(root, Handle(3));
@@ -11908,8 +12422,15 @@ mod tests {
             b.nodes().to_vec(),
             vec![
                 StubNode::Profile { points: 4 },
-                StubNode::FilletProfile { inner: Handle(0), radius: 0.0, corners: 2 },
-                StubNode::Extrude { profile: Handle(1), height: 5.0 },
+                StubNode::FilletProfile {
+                    inner: Handle(0),
+                    radius: 0.0,
+                    corners: 2
+                },
+                StubNode::Extrude {
+                    profile: Handle(1),
+                    height: 5.0
+                },
             ]
         );
     }
@@ -11935,7 +12456,10 @@ mod tests {
                 b.nodes().to_vec(),
                 vec![
                     StubNode::Profile { points },
-                    StubNode::Extrude { profile: Handle(0), height: 4.0 },
+                    StubNode::Extrude {
+                        profile: Handle(0),
+                        height: 4.0
+                    },
                 ],
                 "{expr}"
             );
@@ -11974,7 +12498,10 @@ mod tests {
         "#;
         let design = design_of(src);
         let err = lower(&design, &mut StubBackend::new()).expect_err("zero normal");
-        assert!(err.iter().any(|d| d.code.as_deref() == Some("E0489")), "{err:?}");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0489")),
+            "{err:?}"
+        );
     }
 
     // ---- cut_opt ---------------------------------------------------------------
@@ -12039,7 +12566,10 @@ mod tests {
     fn cut_opt_that_misses_returns_the_base_handle_and_warns_w0491() {
         let design = design_of(CUT_OPT_SRC);
         let root = ShapeId(design.shapes.len() - 1);
-        let mut b = NoopCut { inner: StubBackend::new(), overlap: 0.0 };
+        let mut b = NoopCut {
+            inner: StubBackend::new(),
+            overlap: 0.0,
+        };
         let lowered = lower_shape_to_with_warnings(&design, &mut b, root).expect("a miss is fine");
         // The BASE (the first box, handle 0) is the result — not the no-op cut node.
         assert_eq!(lowered.handle, Handle(0));
@@ -12047,7 +12577,10 @@ mod tests {
         assert_eq!(lowered.warnings[0].code.as_deref(), Some("W0491"));
         assert_eq!(lowered.warnings[0].severity, crate::diag::Severity::Warning);
         // The plain entry point still succeeds (warnings are additive, not errors).
-        let mut b = NoopCut { inner: StubBackend::new(), overlap: 0.0 };
+        let mut b = NoopCut {
+            inner: StubBackend::new(),
+            overlap: 0.0,
+        };
         assert!(lower(&design, &mut b).is_ok());
     }
 
@@ -12057,9 +12590,15 @@ mod tests {
         // kernel no-op'd (a compound operand) — silently wrong geometry, not an
         // optional miss, so it must stay the loud E0468.
         let design = design_of(CUT_OPT_SRC);
-        let mut b = NoopCut { inner: StubBackend::new(), overlap: 8.0 };
+        let mut b = NoopCut {
+            inner: StubBackend::new(),
+            overlap: 8.0,
+        };
         let err = lower(&design, &mut b).expect_err("a kernel no-op is an error");
-        assert!(err.iter().any(|d| d.code.as_deref() == Some("E0468")), "{err:?}");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0468")),
+            "{err:?}"
+        );
     }
 
     #[test]

@@ -36,6 +36,7 @@ args of `cube`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

@@ -234,6 +234,14 @@ fn primitives_round_trip_exactly() {
             "helix sweep",
             "return sweep(polygon_profile([(0mm, -0.4mm), (0.6mm, -0.1mm), (0.6mm, 0.1mm), (0mm, 0.4mm)]), helix_path(3mm, 1mm, 3));",
         ),
+        (
+            "extruded closed spline",
+            "return extrude(spline_profile([(6mm, 0mm), (2mm, 4mm), (-5mm, 2mm), (-4mm, -2mm), (0mm, -3mm)]), 5mm, datum_z());",
+        ),
+        (
+            "lofted closed splines",
+            "return loft([spline_profile([(6mm, 0mm), (2mm, 4mm), (-5mm, 2mm), (-4mm, -2mm), (0mm, -3mm)]), spline_profile([(4mm, 0mm), (1mm, 3mm), (-3mm, 2mm), (-3mm, -1mm), (0mm, -2mm)])], 8mm, datum_z());",
+        ),
     ];
     let mut report = Vec::new();
     let mut fails = Vec::new();
@@ -298,6 +306,30 @@ fn an_imported_stl_round_trips() {
     let line = round_trip(&mut b, "STL import", h);
     let _ = std::fs::remove_dir_all(&dir);
     let line = line.unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("{line}");
+}
+
+/// A STEP whose face lies on a PERIODIC B-spline surface (a closed NURBS face as Rhino and
+/// other CAD tools write it; the fixture's side face reads back `IsUPeriodic`) is described
+/// as a clamped B-spline over the face's own parameter range, keeping the parameter values
+/// so its pcurves stay valid: it round-trips and is a Fusion frozen body, which takes
+/// clamped NURBS only.
+#[test]
+fn an_imported_periodic_bspline_face_round_trips() {
+    let mut b = backend();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/periodic_bspline_cylinder.step");
+    let (h, _) = b.import_step(&path).expect("import the STEP");
+    let d = b.describe_brep(h).expect("describe");
+    let mut bsplines = 0;
+    for f in &d.faces {
+        if let BrepSurface::BSpline(s) = &f.surface {
+            bsplines += 1;
+            assert!(!s.u_periodic && !s.v_periodic, "a periodic surface was described");
+        }
+    }
+    assert_eq!(bsplines, 1, "the fixture's side face is a B-spline");
+    let line = round_trip(&mut b, "periodic B-spline STEP", h).unwrap_or_else(|e| panic!("{e}"));
     eprintln!("{line}");
 }
 

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0002_a_context_needs_a_default.datum
+exit: 1
+stdout: 0 bytes
+stderr: 777 bytes, sha256 53e9250adcf6dbde3ffae38403f7a062acb83ec8a732a9afb10665427785aa81
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0002] Error: expected `=`, found `;`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0002_a_context_needs_a_default.datum:2:15 ]
+   │
+ 2 │ context c: Cfg;
+   │               ┬  
+   │               ╰── expected `=`, found `;`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0002_a_context_needs_a_default.datum` rejected with 1 error
+----- end -----

@@ -8,3 +8,13 @@ description = "datum cad — parametric export to other CAD programs: the neutra
 
 [dependencies]
 datum-core = { path = "../datum-core" }
+# Whitespace / comment minification of the emitted TypeScript (types kept: Fusion's
+# MCP.ExecuteTypeScript type-checks the script).
+oxc_allocator = "0.161"
+oxc_parser = "0.161"
+oxc_span = "0.161"
+oxc_codegen = { version = "0.161", default-features = false }
+# The STRUCTURE of a Fusion document's scripts (`targets::fusion::sync`): read as a syntax
+# tree, so a number is masked only where it is a parameter's value or a check.
+oxc_ast = "0.161"
+oxc_ast_visit = "0.161"

@@ -238,7 +238,7 @@ fn invalid_stock_is_rejected_only_where_in_scope_and_the_selected_normal_reaches
     }
     fs::create_dir(dir.join("out")).unwrap();
     for selection in [&[][..], &["--part", "b"][..]] {
-        let mut args = vec!["export", "part.datum", "--target", "fusion", "-o", "out"];
+        let mut args = vec!["export", "part.datum", "--target", "fusion", "--readable", "-o", "out"];
         args.extend_from_slice(selection);
         assert!(run(dir, &args, 1).contains("E0512"));
         assert_eq!(fs::read_dir(dir.join("out")).unwrap().count(), 0);
@@ -250,6 +250,7 @@ fn invalid_stock_is_rejected_only_where_in_scope_and_the_selected_normal_reaches
             "part.datum",
             "--target",
             "fusion",
+            "--readable",
             "--part",
             "a",
             "-o",
@@ -444,7 +445,7 @@ fn single_file_and_directory_exports_refuse_the_wrong_output_contract_atomically
         }
     }
     for file in ["parts.SvG", "parts.DxF"] {
-        for target in [&[][..], &["--target", "fusion"][..]] {
+        for target in [&[][..], &["--target", "fusion", "--readable"][..]] {
             let mut args = vec!["export", "part.datum", "-o", file];
             args.extend_from_slice(target);
             assert!(run(dir, &args, 2).contains("E0508"));

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0124_set_at_a_function_that_does_not_read_it
+exit: 1
+stdout: 0 bytes
+stderr: 1882 bytes, sha256 3e9195c7e302b946687981b050983b81c690c152c19f9d1de3514781efa36000
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0124] Error: `lib::plain` does not read the context `c` of lib (neither it nor a function it calls reads `c`), so it cannot be set here
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0124_set_at_a_function_that_does_not_read_it/main.datum:2:47 ]
+   │
+ 2 │ fn main() { process fdm; emit lib::plain(2mm, c: lib::cfg(1mm)); }
+   │                                               ┬  
+   │                                               ╰── `lib::plain` does not read the context `c` of lib (neither it nor a function it calls reads `c`), so it cannot be set here
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0124_set_at_a_function_that_does_not_read_it` rejected with 1 error
+----- end -----

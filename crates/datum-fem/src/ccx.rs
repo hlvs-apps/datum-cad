@@ -303,9 +303,239 @@ pub(crate) fn parse_dat(
     })
 }
 
+/// The final increment's results of one `*STEP` of a multi-step (assembly) deck.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StepResults {
+    /// Per node displacement (total, from the undeformed state), mm.
+    pub displacement: Vec<Vec3>,
+    /// Per element, per integration point stress, MPa.
+    pub ip_stress: Vec<[[f64; 6]; 4]>,
+    /// Contact pressure per active slave integration point of the final increment:
+    /// `(element id, face number, pressure MPa)`.
+    pub contact: Vec<(u32, u8, f64)>,
+}
+
+/// Parse a `.dat` of `steps` `*STEP`s, each printing `U` for `n_nodes` nodes and `S`
+/// for `n_elements` elements (and, optionally, `*CONTACT PRINT CSTR`). Within a step
+/// every increment prints; the last one wins. Contact rows are those of each step's
+/// LAST increment (an increment with no active contact prints no rows).
+pub(crate) fn parse_dat_steps(
+    text: &str,
+    n_nodes: usize,
+    n_elements: usize,
+    steps: usize,
+) -> Result<Vec<StepResults>, FemError> {
+    #[derive(PartialEq)]
+    enum Block {
+        None,
+        Disp,
+        Stress,
+        Contact,
+    }
+    struct Acc {
+        disp: Vec<Option<Vec3>>,
+        stress: Vec<[Option<[f64; 6]>; 4]>,
+        contact: Vec<(u32, u8, f64)>,
+    }
+    let fresh = || Acc {
+        disp: vec![None; n_nodes],
+        stress: vec![[None; 4]; n_elements],
+        contact: Vec::new(),
+    };
+    let mut accs: Vec<Acc> = Vec::new();
+    let mut block = Block::None;
+    for (ln, line) in text.lines().enumerate() {
+        let ln = ln + 1;
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with("S T E P") {
+            accs.push(fresh());
+            block = Block::None;
+            continue;
+        }
+        if t.starts_with("displacements") {
+            if accs.is_empty() {
+                accs.push(fresh());
+            }
+            // A new increment: its contact rows replace the previous increment's.
+            if let Some(a) = accs.last_mut() {
+                a.contact.clear();
+            }
+            block = Block::Disp;
+            continue;
+        }
+        if t.starts_with("stresses") {
+            block = Block::Stress;
+            continue;
+        }
+        if t.starts_with("contact stress") {
+            block = Block::Contact;
+            continue;
+        }
+        if !t.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            block = Block::None;
+            continue;
+        }
+        let Some(acc) = accs.last_mut() else {
+            continue;
+        };
+        let toks: Vec<&str> = t.split_whitespace().collect();
+        match block {
+            Block::Disp => {
+                if toks.len() != 4 {
+                    return Err(FemError::parse(
+                        "job.dat",
+                        format!("line {ln}: displacement row needs 4 fields"),
+                    ));
+                }
+                let id = parse_id(toks[0], ln)?;
+                if id == 0 || id > n_nodes {
+                    return Err(FemError::parse(
+                        "job.dat",
+                        format!("line {ln}: node {id} out of range"),
+                    ));
+                }
+                acc.disp[id - 1] = Some([
+                    parse_f(toks[1], ln)?,
+                    parse_f(toks[2], ln)?,
+                    parse_f(toks[3], ln)?,
+                ]);
+            }
+            Block::Stress => {
+                if toks.len() != 8 {
+                    return Err(FemError::parse(
+                        "job.dat",
+                        format!("line {ln}: stress row needs 8 fields"),
+                    ));
+                }
+                let id = parse_id(toks[0], ln)?;
+                let ip = parse_id(toks[1], ln)?;
+                if id == 0 || id > n_elements || ip == 0 || ip > 4 {
+                    // Spring / other non-solid elements have no `S` rows of this form;
+                    // a solid id out of range is a defect.
+                    return Err(FemError::parse(
+                        "job.dat",
+                        format!("line {ln}: element {id} / integration point {ip} out of range"),
+                    ));
+                }
+                let mut s = [0.0; 6];
+                for (k, slot) in s.iter_mut().enumerate() {
+                    *slot = parse_f(toks[2 + k], ln)?;
+                }
+                acc.stress[id - 1][ip - 1] = Some(s);
+            }
+            Block::Contact => {
+                if toks.len() != 5 {
+                    return Err(FemError::parse(
+                        "job.dat",
+                        format!("line {ln}: contact stress row needs 5 fields"),
+                    ));
+                }
+                let id = parse_id(toks[0], ln)?;
+                let face = parse_id(toks[1], ln)?;
+                let press = parse_f(toks[2], ln)?;
+                acc.contact
+                    .push((id.min(u32::MAX as usize) as u32, face.min(9) as u8, press));
+            }
+            Block::None => {}
+        }
+    }
+    if accs.len() != steps {
+        return Err(FemError::parse(
+            "job.dat",
+            format!("expected {steps} step(s), found {}", accs.len()),
+        ));
+    }
+    let mut out = Vec::with_capacity(steps);
+    for (k, acc) in accs.into_iter().enumerate() {
+        let step = k + 1;
+        let displacement = acc
+            .disp
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| {
+                d.ok_or_else(|| {
+                    FemError::parse(
+                        "job.dat",
+                        format!("step {step}: no displacement for node {}", i + 1),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ip_stress = Vec::with_capacity(n_elements);
+        for (e, ips) in acc.stress.into_iter().enumerate() {
+            let mut s = [[0.0; 6]; 4];
+            for (g, v) in ips.into_iter().enumerate() {
+                s[g] = v.ok_or_else(|| {
+                    FemError::parse(
+                        "job.dat",
+                        format!(
+                            "step {step}: no stress for element {} integration point {}",
+                            e + 1,
+                            g + 1
+                        ),
+                    )
+                })?;
+            }
+            ip_stress.push(s);
+        }
+        out.push(StepResults {
+            displacement,
+            ip_stress,
+            contact: acc.contact,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_steps_and_the_last_increment() {
+        let dat = "
+                        S T E P       1
+ displacements (vx,vy,vz) for set NALL and time  0.5
+         1  1.0E+00  0.0E+00  0.0E+00
+ stresses (elem, integ.pnt.,sxx,syy,szz,sxy,sxz,syz) for set EALL and time  0.5
+         1   1  1.0 0 0 0 0 0
+         1   2  1.0 0 0 0 0 0
+         1   3  1.0 0 0 0 0 0
+         1   4  1.0 0 0 0 0 0
+ contact stress (slave element+face,press,tang1,tang2) for all contact elements and time 0.5
+         1          2  9.0E+00  0.0 0.0
+ displacements (vx,vy,vz) for set NALL and time  1.0
+         1  2.0E+00  0.0E+00  0.0E+00
+ stresses (elem, integ.pnt.,sxx,syy,szz,sxy,sxz,syz) for set EALL and time  1.0
+         1   1  2.0 0 0 0 0 0
+         1   2  2.0 0 0 0 0 0
+         1   3  2.0 0 0 0 0 0
+         1   4  2.0 0 0 0 0 0
+                        S T E P       2
+ displacements (vx,vy,vz) for set NALL and time  1.0
+         1  3.0E+00  0.0E+00  0.0E+00
+ stresses (elem, integ.pnt.,sxx,syy,szz,sxy,sxz,syz) for set EALL and time  1.0
+         1   1  3.0 0 0 0 0 0
+         1   2  3.0 0 0 0 0 0
+         1   3  3.0 0 0 0 0 0
+         1   4  3.0 0 0 0 0 0
+ contact stress (slave element+face,press,tang1,tang2) for all contact elements and time 1.0
+         1          2  4.5E+00  0.0 0.0
+ relative contact displacement (slave element+face,normal,tang1,tang2) for all contact elements and time 1.0
+         1          2 -4.5E-04  0.0 0.0
+";
+        let r = parse_dat_steps(dat, 1, 1, 2).unwrap();
+        assert_eq!(r[0].displacement[0][0], 2.0);
+        assert_eq!(r[0].ip_stress[0][3][0], 2.0);
+        // The last increment of step 1 printed no contact rows.
+        assert!(r[0].contact.is_empty());
+        assert_eq!(r[1].displacement[0][0], 3.0);
+        assert_eq!(r[1].contact, vec![(1, 2, 4.5)]);
+        assert!(parse_dat_steps(dat, 1, 1, 1).is_err());
+    }
 
     const DAT: &str = "
                         S T E P       1

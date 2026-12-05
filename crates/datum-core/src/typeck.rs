@@ -88,6 +88,8 @@ struct ParamSpec {
     name: String,
     ty: Type,
     has_default: bool,
+    /// A module context parameter ([`crate::context`]): bound by name only.
+    context: bool,
 }
 
 /// A declared function signature: its ordered parameter specs and return type.
@@ -153,6 +155,12 @@ struct Checker {
     /// `prefix·name`): there a yielding builtin ([`is_yielding_builtin`]) stays the
     /// builtin — an unmangled user function of its name is the ENTRY module's.
     in_imported_module: bool,
+    /// Every declared module `context`: name → the modules declaring it (for the
+    /// "unknown name" hint in a module that does not declare it).
+    contexts: BTreeMap<String, Vec<String>>,
+    /// The context whose synthesized default function is being checked (its
+    /// `return` is the default: a mismatch is `E0128`).
+    context_default: Option<String>,
 }
 
 impl Checker {
@@ -168,6 +176,8 @@ impl Checker {
             expr_depth: 0,
             depth_exceeded: false,
             in_imported_module: false,
+            contexts: BTreeMap::new(),
+            context_default: None,
         }
     }
 
@@ -221,6 +231,14 @@ impl Checker {
                     // multi-member `Part` (assembly-motion inference M0). Record the name
                     // so a free identifier referencing it types as `Part`.
                     self.module_parts.insert(d.name.node.clone());
+                }
+                // A module context lowered to parameters (crate::context); its type and
+                // default are checked through its synthesized default function.
+                Item::Context(d) => {
+                    self.contexts
+                        .entry(d.name.node.clone())
+                        .or_default()
+                        .push(crate::context::module_display(&d.module));
                 }
             }
         }
@@ -308,8 +326,15 @@ impl Checker {
             .iter()
             .map(|p| ParamSpec {
                 name: p.name.node.clone(),
-                ty: self.resolve_type_expr(&p.ty),
+                // A context parameter's type is the context's (reported once, at its
+                // default function's return type).
+                ty: if p.context {
+                    self.resolve_type_quiet(&p.ty)
+                } else {
+                    self.resolve_type_expr(&p.ty)
+                },
                 has_default: p.has_default(),
+                context: p.context,
             })
             .collect();
         let ret = match &f.ret {
@@ -360,13 +385,16 @@ impl Checker {
                 Item::Struct(_)
                 | Item::Import(_)
                 | Item::ImportGeometry(_)
-                | Item::ImportAssembly(_) => {}
+                | Item::ImportAssembly(_)
+                | Item::Context(_) => {}
             }
         }
     }
 
     fn check_fn(&mut self, f: &FnDecl) {
         self.in_imported_module = crate::module::is_imported_symbol(&f.name.node);
+        self.context_default =
+            crate::context::default_fn_context(&f.name.node).map(str::to_string);
         let ret = self.fns.get(&f.name.node).map(|s| s.ret.clone());
         let ret = ret.unwrap_or(Type::Unit);
         let is_main = f.is_main();
@@ -402,7 +430,11 @@ impl Checker {
                     p.name.span,
                 );
             }
-            let ty = self.resolve_type_expr(&p.ty);
+            let ty = if p.context {
+                self.resolve_type_quiet(&p.ty)
+            } else {
+                self.resolve_type_expr(&p.ty)
+            };
             // A default value must be assignable to the parameter's declared type.
             if let Some(default) = &p.default {
                 let got = self.infer_expr(default, &mut scope);
@@ -558,6 +590,21 @@ impl Checker {
                             *span,
                         );
                     }
+                } else if let Some(name) = self.context_default.clone() {
+                    // The synthesized default function of a module context: its
+                    // `return` is the context's default.
+                    if !got.assignable_to(ret) && !matches!(got, Type::Error) {
+                        self.error_code(
+                            format!(
+                                "the default of context `{name}` is `{}`, but the context is \
+                                 declared `{}`",
+                                got.display(),
+                                ret.display()
+                            ),
+                            value.span(),
+                            "E0128",
+                        );
+                    }
                 } else {
                     self.check_assignable(&got, ret, value.span(), "return value");
                 }
@@ -613,6 +660,7 @@ impl Checker {
             } => {
                 self.check_assign(target, value, *span, scope);
             }
+            Stmt::Name { target, name, .. } => self.check_name(target, name, scope),
             Stmt::Expr { expr, .. } => {
                 let _ = self.infer_expr(expr, scope);
             }
@@ -805,6 +853,16 @@ impl Checker {
                     );
                 }
             }
+            // LANGUAGE.md §7.5: a part's name is a string literal (a `Stmt::Name`).
+            Expr::Field { base, field, .. } if field.node == "name" => {
+                let _ = self.infer_expr(base, scope);
+                let _ = self.infer_expr(value, scope);
+                self.error_code(
+                    "`part.name` must be a string literal (`part.name = \"3-BS-A-2001_Kopf\";`)",
+                    value.span(),
+                    "E0200",
+                );
+            }
             // W7 B7: the print orientation, a direction of three unit-less numbers.
             Expr::Field { base, field, .. } if field.node == "print_up" => {
                 let base_ty = self.infer_expr(base, scope);
@@ -836,10 +894,56 @@ impl Checker {
                 let _ = self.infer_expr(target, scope);
                 let _ = self.infer_expr(value, scope);
                 self.error(
-                    "the only assignable fields are a part's `process`, `material` and \
-                     `print_up` (`part.process = ...;`, `part.material = ...;`, \
-                     `part.print_up = (0, 0, -1);`)",
+                    "the only assignable fields are a part's `process`, `material`, \
+                     `print_up` and `name` (`part.process = ...;`, `part.material = ...;`, \
+                     `part.print_up = (0, 0, -1);`, `part.name = \"…\";`)",
                     span,
+                );
+            }
+        }
+    }
+
+    /// `x.name = "…";` (LANGUAGE.md §7.5): the target must be `<part>.name` on a part, an
+    /// assembly or a list of them; any other field given a string literal is `E0200`.
+    fn check_name(&mut self, target: &Expr, name: &Spanned<String>, scope: &mut Scope) {
+        match target {
+            Expr::Field { base, field, .. } if field.node == "name" => {
+                let base_ty = self.infer_expr(base, scope);
+                let ok = |t: &Type| matches!(t, Type::Solid | Type::Part | Type::Error);
+                let fine = match &base_ty {
+                    Type::List(e) => ok(e),
+                    t => ok(t),
+                };
+                if !fine {
+                    self.error_code(
+                        format!(
+                            "`.name` may only be assigned on a part, an assembly or a list of \
+                             them, found `{}`",
+                            base_ty.display()
+                        ),
+                        base.span(),
+                        "E0375",
+                    );
+                }
+            }
+            Expr::Field { base, field, .. } => {
+                let _ = self.infer_expr(base, scope);
+                self.error_code(
+                    format!(
+                        "a string literal is only a part's name (`part.name = \"…\";`): \
+                         `part.{}` does not take a string",
+                        field.node
+                    ),
+                    name.span,
+                    "E0200",
+                );
+            }
+            other => {
+                let _ = self.infer_expr(other, scope);
+                self.error_code(
+                    "a string literal is only a part's name (`part.name = \"…\";`)",
+                    name.span,
+                    "E0200",
                 );
             }
         }
@@ -1154,8 +1258,29 @@ impl Checker {
         if crate::units::is_fit_class(name) {
             return Type::FitClass;
         }
+        if let Some(modules) = self.contexts.get(name) {
+            self.error(
+                format!(
+                    "unknown name `{name}`: `{name}` is a context of {} — only the functions of \
+                     a module that declares `context {name}` can read it; pass it to this \
+                     function as an ordinary argument",
+                    modules.join(", ")
+                ),
+                span,
+            );
+            return Type::Error;
+        }
         self.error(format!("unknown name `{}`", name), span);
         Type::Error
+    }
+
+    /// [`Self::resolve_type_expr`] without its diagnostics (they are reported once
+    /// elsewhere — a context parameter's type at the context's default function).
+    fn resolve_type_quiet(&mut self, t: &TypeExpr) -> Type {
+        let n = self.diagnostics.len();
+        let ty = self.resolve_type_expr(t);
+        self.diagnostics.truncate(n);
+        ty
     }
 
     /// Type a `module::name` path reference. Full cross-module resolution is the
@@ -1446,6 +1571,25 @@ impl Checker {
                     }
                 }
             },
+            // A dovetail's two features and its sizes.
+            Type::Dovetail => match field_name {
+                "tail" | "socket" => Type::Solid,
+                "neck" | "tip" | "depth" | "height" | "fit" | "ledge" | "root_radius"
+                | "root_width" => Type::length(),
+                "angle" => Type::angle(),
+                _ => {
+                    self.error_code(
+                        format!(
+                            "a dovetail has no field `{field_name}` (its features are `tail` and \
+                             `socket`; its sizes `neck`, `tip`, `depth`, `height`, `angle`, \
+                             `fit`, `ledge`, `root_radius`, `root_width`)"
+                        ),
+                        span,
+                        "E0793",
+                    );
+                    Type::Error
+                }
+            },
             // A retained joint's features and attachment dimensions (W5).
             Type::Joint => match field_name {
                 "ball" | "socket" | "pin" | "barrel" | "peg" | "lock" | "tongue" | "seat"
@@ -1660,7 +1804,12 @@ impl Checker {
 
         // FEM load cases (W4b): `fixture` / `force` / `load_case` and the obligation
         // metrics `safety_factor` / `max_deflection` (see `check_fem_builtin`).
-        if is_fem_builtin(&name) {
+        // (`contact` / `tied` / `joint_gap` came later: a user function of that name
+        // wins, like the other yielding builtins.)
+        let user_fem = is_yielding_builtin(&name)
+            && !self.in_imported_module
+            && self.fns.contains_key(&name);
+        if is_fem_builtin(&name) && !user_fem {
             return self.check_fem_builtin(&name, args, span, scope);
         }
 
@@ -1720,6 +1869,12 @@ impl Checker {
         // Standard-part builders take a norm DESIGNATION as bare tokens.
         if is_standard_builder(&name) {
             return self.check_standard_builder(&name, args, span, scope);
+        }
+
+        // `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` -> Dovetail, and
+        // its lap variant `lap_dovetail(… [, supported])`.
+        if name == "dovetail_joint" || name == "lap_dovetail" {
+            return self.check_dovetail_builder(&name, args, span, scope);
         }
 
         // Retained-joint builders take a bare STYLE ident (`keyed` / `snap` / …).
@@ -1929,18 +2084,34 @@ impl Checker {
                         );
                         continue;
                     }
-                    // Bind to the next unfilled position.
-                    match bound.iter().position(|b| !b) {
+                    // Bind to the next unfilled position (a module context parameter
+                    // is set by name only, never by position).
+                    match bound
+                        .iter()
+                        .zip(params)
+                        .position(|(b, p)| !b && !p.context)
+                    {
                         Some(i) => {
                             bound[i] = true;
                             self.check_arg_type(name, &params[i], at, *aspan);
                         }
                         None => {
+                            let ctx: Vec<&str> = params
+                                .iter()
+                                .filter(|p| p.context)
+                                .map(|p| p.name.as_str())
+                                .collect();
+                            let hint = match ctx.first() {
+                                Some(k) => format!(
+                                    " (its context `{k}` is set by name only: `{k}: …`)"
+                                ),
+                                None => String::new(),
+                            };
                             self.error(
                                 format!(
-                                    "`{}` takes {} argument(s), but more were given",
+                                    "`{}` takes {} argument(s), but more were given{hint}",
                                     name,
-                                    params.len()
+                                    params.iter().filter(|p| !p.context).count()
                                 ),
                                 *aspan,
                             );
@@ -2642,6 +2813,72 @@ impl Checker {
     /// is a BARE ident (`keyed` / `snap` / `snap_repeated`, `E0721`); every other
     /// argument is an ordinary typed expression. Range checks are the evaluator's
     /// (`E0720` / `E0722`). Positional only.
+    fn check_dovetail_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let lap = name == "lap_dovetail";
+        let usage = if lap {
+            "lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])"
+        } else {
+            "dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])"
+        };
+        if args.iter().any(|a| a.is_named()) {
+            self.error_code(
+                format!("`{name}` takes positional arguments only: {usage}"),
+                span,
+                "E0793",
+            );
+        }
+        // `lap_dovetail(…, supported)`: a trailing bare word (not a binding).
+        let supported = lap
+            && args.len() > 3
+            && args.last().is_some_and(|a| {
+                matches!(&a.value, Expr::Ident { name: n, .. }
+                    if n == "supported" && scope.lookup(n).is_none())
+            });
+        let args = if supported {
+            &args[..args.len() - 1]
+        } else {
+            args
+        };
+        if !(3..=6).contains(&args.len()) {
+            self.error_code(
+                format!("`{name}` takes 3 to 6 arguments: {usage}"),
+                span,
+                "E0793",
+            );
+        }
+        let want = [
+            Type::length(),
+            Type::length(),
+            Type::length(),
+            Type::angle(),
+            Type::Scalar(crate::units::Dimension::Force),
+            Type::length(),
+        ];
+        for (i, a) in args.iter().enumerate() {
+            let t = self.infer_expr(&a.value, scope);
+            let Some(w) = want.get(i) else { continue };
+            if !t.assignable_to(w) {
+                self.error_code(
+                    format!(
+                        "argument {} of `{name}` must be a `{}`, found `{}` ({usage})",
+                        i + 1,
+                        w.display(),
+                        t.display()
+                    ),
+                    a.value.span(),
+                    "E0793",
+                );
+            }
+        }
+        Type::Dovetail
+    }
+
     fn check_joint_builder(
         &mut self,
         name: &str,
@@ -2909,14 +3146,27 @@ impl Checker {
                 0,
                 Type::ForceLoad,
             ),
+            // `load_case(part, fixtures, forces [, mesh_size] [, joint model])`: a
+            // 4-argument call whose last is a joint model skips the mesh size.
+            "load_case" if arg_types.len() == 4 && arg_types[3].0 == Type::JointModel => (
+                vec![
+                    (Type::Part, "the part"),
+                    (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
+                    (list(Type::ForceLoad), "the forces `[force(…), …]`"),
+                    (Type::JointModel, "the joint model `contact(…)` / `tied()`"),
+                ],
+                0,
+                Type::LoadCase,
+            ),
             "load_case" => (
                 vec![
                     (Type::Part, "the part"),
                     (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
                     (list(Type::ForceLoad), "the forces `[force(…), …]`"),
                     (Type::length(), "the mesh size"),
+                    (Type::JointModel, "the joint model `contact(…)` / `tied()`"),
                 ],
-                1,
+                2,
                 Type::LoadCase,
             ),
             "joint_tension" => (
@@ -2935,6 +3185,17 @@ impl Checker {
                 0,
                 Type::dimensionless(),
             ),
+            "joint_gap" => (
+                vec![(Type::Part, "the assembly"), (Type::LoadCase, "the load case")],
+                0,
+                Type::length(),
+            ),
+            "contact" => (
+                vec![(Type::dimensionless(), "the friction coefficient")],
+                1,
+                Type::JointModel,
+            ),
+            "tied" => (Vec::new(), 0, Type::JointModel),
             // `max_deflection`
             _ => (
                 vec![(Type::Part, "the part"), (Type::LoadCase, "the load case")],
@@ -3213,7 +3474,15 @@ impl Checker {
 pub(crate) fn is_fem_builtin(name: &str) -> bool {
     matches!(
         name,
-        "fixture" | "force" | "load_case" | "joint_tension" | "safety_factor" | "max_deflection"
+        "fixture"
+            | "force"
+            | "load_case"
+            | "joint_tension"
+            | "safety_factor"
+            | "max_deflection"
+            | "joint_gap"
+            | "contact"
+            | "tied"
     )
 }
 
@@ -3291,6 +3560,11 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "stop_reaction"
             | "drive_force"
             | "drive_torque"
+            | "dovetail_joint"
+            | "lap_dovetail"
+            | "contact"
+            | "tied"
+            | "joint_gap"
     )
 }
 

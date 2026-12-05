@@ -47,6 +47,11 @@ args of `rounded_block`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1111..1133,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -59,6 +64,11 @@ args of `rounded_block`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1139..1161,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -71,6 +81,11 @@ args of `rounded_block`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1167..1190,
+                ),
             },
             ArgRow {
                 name: "radius",
@@ -83,8 +98,14 @@ args of `rounded_block`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1196..1218,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

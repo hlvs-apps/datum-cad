@@ -206,6 +206,9 @@ pub struct PlannedPart {
     /// How many identical copies the deliverable holds (mechanism assemblies group
     /// identical parts made and printed the same way into one file; 1 otherwise).
     pub count: usize,
+    /// For a NAMED part (LANGUAGE.md §7.5, then [`Self::name`] is its name): the member
+    /// (or deliverable) name of its first copy, shown beside it.
+    pub member: Option<String>,
 }
 
 /// One mechanism deliverable's counted rigid and hinge prints, including how
@@ -437,6 +440,38 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             &mut counts,
         );
     }
+    // NAMED parts (LANGUAGE.md §7.5): the file is named by the part's name and holds every
+    // copy (one name is one distinct part, `datum check` proves it), the member name kept
+    // beside it; a named part claims its name as its stem before any unnamed part does.
+    let mut members: Vec<Option<String>> = Vec::with_capacity(named.len());
+    {
+        let mut merged: Vec<(String, String, ShapeId)> = Vec::with_capacity(named.len());
+        let mut merged_counts: Vec<usize> = Vec::with_capacity(named.len());
+        for ((name, deliverable, shape), n) in named.into_iter().zip(counts) {
+            match design.part_name(shape) {
+                Some(pn) => {
+                    if let Some(k) = merged
+                        .iter()
+                        .zip(&members)
+                        .position(|((m, _, _), mem)| mem.is_some() && m == pn)
+                    {
+                        merged_counts[k] += n;
+                        continue;
+                    }
+                    merged.push((pn.to_string(), deliverable, shape));
+                    merged_counts.push(n);
+                    members.push(Some(name));
+                }
+                None => {
+                    merged.push((name, deliverable, shape));
+                    merged_counts.push(n);
+                    members.push(None);
+                }
+            }
+        }
+        named = merged;
+        counts = merged_counts;
+    }
     let mut coils = Vec::<(crate::spring::printed::Coil, String, ShapeId, usize)>::new();
     let mut sites = BTreeSet::new();
     if design
@@ -478,21 +513,31 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         .iter()
         .map(|n| sanitize(n).to_ascii_lowercase())
         .collect();
-    for (name, _) in &assemblies {
-        if part_stems.contains(&sanitize(name).to_ascii_lowercase()) {
-            names.push(format!("{name}_assembly"));
+    for (_, file, _) in &assemblies {
+        if part_stems.contains(&sanitize(file).to_ascii_lowercase()) {
+            names.push(format!("{file}_assembly"));
         } else {
-            names.push(name.clone());
+            names.push(file.clone());
         }
     }
-    let mut stems = file_stems(&names);
+    // Named parts first (their stems are exactly their names), then the rest in order.
+    let order: Vec<usize> = (0..named.len())
+        .filter(|&k| members[k].is_some())
+        .chain((0..named.len()).filter(|&k| members[k].is_none()))
+        .chain(named.len()..names.len())
+        .collect();
+    let reordered: Vec<String> = order.iter().map(|&k| names[k].clone()).collect();
+    let mut stems = vec![String::new(); names.len()];
+    for (k, stem) in order.iter().zip(file_stems(&reordered)) {
+        stems[*k] = stem;
+    }
     let assembly_stems = stems.split_off(named.len() + coils.len() + hinges.len());
     let hinge_stems = stems.split_off(named.len() + coils.len());
     let coil_stems = stems.split_off(named.len());
     plan.assemblies = assemblies
         .into_iter()
         .zip(assembly_stems)
-        .map(|((name, root), stem)| PlannedAssembly { name, root, stem })
+        .map(|((name, _, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
         let manufacturing = resolver.part(shape);
@@ -509,6 +554,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 .filter(|_| !design.is_reference(shape))
                 .map(|kerf| kerf.value),
             count: counts.get(k).copied().unwrap_or(1),
+            member: members.get(k).cloned().flatten(),
         });
     }
     for ((coil, deliverable, shape, count), stem) in coils.into_iter().zip(coil_stems) {
@@ -522,6 +568,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             print_up: coil.print_up,
             laser_kerf_mm: None,
             count,
+            member: None,
         });
     }
     for ((hinge, _, deliverable, count), stem) in hinges.into_iter().zip(hinge_stems) {
@@ -536,27 +583,83 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             print_up: resolver.part(shape).print_up,
             laser_kerf_mm: None,
             count,
+            member: None,
         });
     }
     plan
 }
 
-/// The emits that get a global STEP, in emit order. Metal springs appear here as
-/// operating bodies only. The print plan above still enumerates the rigid members.
-fn assembly_targets(design: &Design, emits: &[(&str, Option<ShapeId>)]) -> Vec<(String, ShapeId)> {
+/// The emits that get a global STEP (`name`, file name, `root`), in emit order. Metal
+/// springs appear here as operating bodies only. The print plan above still enumerates the
+/// rigid members.
+fn assembly_targets(
+    design: &Design,
+    emits: &[(&str, Option<ShapeId>)],
+) -> Vec<(String, String, ShapeId)> {
     let mechanism = crate::mounting::applies(design);
     if !mechanism && design.spring_sites.is_empty() {
         return Vec::new();
     }
-    emits
+    // (name, the emit's name, root, named): a named assembly's STEP carries its name
+    // (LANGUAGE.md §7.5); an unnamed one its emit's.
+    let found: Vec<(String, String, ShapeId, bool)> = emits
         .iter()
         .filter_map(|&(name, root)| root.map(|root| (name, root)))
         .filter(|(_, root)| {
             (mechanism && build_graph_for(design, *root).parts.len() >= 2)
                 || crate::assembly_export::spring_assembly_graph(design, *root).is_some()
         })
-        .map(|(name, root)| (name.to_owned(), root))
+        .map(|(emit, root)| match design.part_name(root) {
+            Some(name) => (name.to_string(), emit.to_owned(), root, true),
+            None => (emit.to_owned(), emit.to_owned(), root, false),
+        })
+        .collect();
+    // The FILE name: one assembly emitted in several poses (the same NAMED assembly twice) gets
+    // the part of its emit's name the others do not share (`verschalung_komplett_fuehrung` /
+    // `…_freigabe` → `<name>_fuehrung.step` / `<name>_freigabe.step`), never a bare `-2`.
+    // Unnamed assemblies are distinct emits, never poses of one another (not even when their
+    // emit names differ only in case): they keep their emit's name. Collisions with parts and
+    // with other assemblies are resolved by the caller's ONE `file_stems` over every name.
+    let key = |n: &str| sanitize(n).to_ascii_lowercase();
+    found
+        .iter()
+        .map(|(name, emit, root, named)| {
+            let group: Vec<&str> = found
+                .iter()
+                .filter(|(n, _, _, other)| *named && *other && key(n) == key(name))
+                .map(|(_, e, _, _)| e.as_str())
+                .collect();
+            let file = if group.len() < 2 {
+                name.clone()
+            } else {
+                format!("{name}_{}", distinct_suffix(emit, &group))
+            };
+            (name.clone(), file, *root)
+        })
         .collect()
+}
+
+/// The part of `emit` after the longest `_`-separated prefix it shares with every name of
+/// `group` (`verschalung_komplett_fuehrung` among `…_freigabe` → `fuehrung`); the whole name
+/// when nothing is left.
+fn distinct_suffix(emit: &str, group: &[&str]) -> String {
+    let words: Vec<&str> = emit.split('_').collect();
+    let mut shared = words.len();
+    for other in group {
+        let theirs: Vec<&str> = other.split('_').collect();
+        let common = words
+            .iter()
+            .zip(&theirs)
+            .take_while(|(a, b)| a == b)
+            .count();
+        shared = shared.min(common);
+    }
+    let rest = words[shared..].join("_");
+    if rest.is_empty() {
+        emit.to_string()
+    } else {
+        rest
+    }
 }
 
 /// A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the assembled
@@ -648,6 +751,25 @@ pub fn sanitize(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Value: protects=one named assembly emitted in several poses gets readable file names
+    // (`<name>_fuehrung` / `<name>_freigabe`), not `<name>` / `<name>-2`; fails_when=the suffix
+    // keeps the shared prefix or is empty; why_new=the Verschalung's two pose STEPs.
+    #[test]
+    fn a_pose_suffix_is_the_part_of_the_emit_name_the_others_do_not_share() {
+        let group = [
+            "verschalung_komplett_fuehrung",
+            "verschalung_komplett_freigabe",
+        ];
+        assert_eq!(super::distinct_suffix(group[0], &group), "fuehrung");
+        assert_eq!(super::distinct_suffix(group[1], &group), "freigabe");
+        // nothing distinct left (one name a prefix of the other) → the whole emit name
+        let nested = ["pose", "pose_lifted"];
+        assert_eq!(super::distinct_suffix(nested[0], &nested), "pose");
+        assert_eq!(super::distinct_suffix(nested[1], &nested), "lifted");
+        let three = ["a_x_1", "a_y_1", "a_x_2"];
+        assert_eq!(super::distinct_suffix(three[0], &three), "x_1");
+    }
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

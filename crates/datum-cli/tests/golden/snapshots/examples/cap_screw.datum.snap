@@ -31,6 +31,7 @@ args of `purchased_bolt`: Ok(
             "StandardPart",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

@@ -33,8 +33,8 @@ use std::process::ExitCode;
 
 use datum_core::diag::{render_all_mapped, SourceMap};
 use datum_core::discharge::{
-    discharge_fem, fem_indeterminate_code, fem_indeterminate_detail, fem_indeterminate_span,
-    fem_invalid_code, fem_invalid_span, fem_null_response, Status,
+    discharge_fem, fem_edge_peak_warning, fem_indeterminate_code, fem_indeterminate_detail,
+    fem_indeterminate_span, fem_invalid_code, fem_invalid_span, fem_null_response, Status,
 };
 use datum_core::fem_run::{run_fem_cases, FemCaseRun, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{FemBound, FemOutcome, FemReport, FemZone};
@@ -98,8 +98,11 @@ fn measured_status(r: &FemReport) -> String {
             parts.push(format!("upper bound ({})", which.join(", ")));
         }
     }
-    if r.fixture_rim_governs {
-        parts.push("rim".to_string());
+    if let Some(g) = r.governing_edge {
+        parts.push(if g.hot_spot { "hot spot" } else { "edge" }.to_string());
+    }
+    if !r.edge_peaks.is_empty() {
+        parts.push(format!("{} edge peak(s) W0816", r.edge_peaks.len()));
     }
     parts.join(", ")
 }
@@ -210,12 +213,19 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         sf.mode.label(),
         point(&sf.location),
         zone(sf.zone),
-        if r.fixture_rim_governs {
-            " — governed at fixture edge (idealized clamp)"
-        } else {
-            ""
-        }
+        r.governing_edge.map_or(
+            String::new(),
+            datum_core::discharge::fem_governing_edge_text
+        )
     )];
+    // The singular edge peaks the safety factor does not count (W0816), each with its
+    // location and the safety factor it would imply.
+    for p in &r.edge_peaks {
+        v.push(format!(
+            "{who}: singular edge peak (W0816, not counted): {}",
+            datum_core::discharge::fem_edge_peak_text(p)
+        ));
+    }
     v.push(format!(
         "{who}: max deflection {} mm at {}; max von Mises {} MPa at {}",
         sig(r.max_deflection.value),
@@ -232,9 +242,14 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         point(&r.max_interlayer.location)
     ));
     v.push(format!(
-        "{who}: {} {}; mesh h {} mm ({} tets) → {} mm ({} tets); gmsh {}, ccx {}",
-        run.material,
-        run.print,
+        "{who}: {}; mesh h {} mm ({} tets) → {} mm ({} tets); gmsh {}, ccx {}",
+        match &r.assembly {
+            Some(a) => format!(
+                "{} members, each its own material and print model",
+                a.members.len()
+            ),
+            None => format!("{} {}", run.material, run.print),
+        },
         sig(r.run.coarse.mesh_size),
         r.run.coarse.elements,
         sig(r.run.refined.mesh_size),
@@ -273,6 +288,78 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
             measured_status(r)
         ));
     }
+    if let Some(a) = &r.assembly {
+        v.extend(assembly_notes(&who, a));
+    }
+    v
+}
+
+/// The per-member / per-joint / per-fastener lines of an assembly case.
+fn assembly_notes(who: &str, a: &datum_core::geom::FemAssemblyReport) -> Vec<String> {
+    let mut v = Vec::new();
+    let name = |i: usize| a.members.get(i).map_or("?", |m| m.name.as_str());
+    for (i, m) in a.members.iter().enumerate() {
+        v.push(format!(
+            "{who}: member `{}`: safety factor {} {}{}, max von Mises {} MPa, max deflection {} mm{}",
+            m.name,
+            sig(m.safety_factor.value),
+            m.safety_factor.mode.label(),
+            if i == a.governing { " (governs)" } else { "" },
+            sig(m.max_von_mises.value),
+            sig(m.max_deflection.value),
+            m.governing_edge
+                .map_or(String::new(), datum_core::discharge::fem_governing_edge_text)
+        ));
+    }
+    for j in &a.joints {
+        if j.tied {
+            v.push(format!(
+                "{who}: joint `{}`–`{}`: tied, {} mm² ({} mm² touching)",
+                name(j.a),
+                name(j.b),
+                sig(j.area),
+                sig(j.closed_area)
+            ));
+        } else {
+            v.push(format!(
+                "{who}: joint `{}`–`{}`: contact, {} mm² ({} mm² touching), gap {}, \
+                 slip {} mm, pressure {} MPa",
+                name(j.a),
+                name(j.b),
+                sig(j.area),
+                sig(j.closed_area),
+                j.max_gap.as_ref().map_or_else(
+                    || "not measured (nothing touches in the design)".to_string(),
+                    |g| format!("{} mm at {}", sig(g.value), point(&g.location))
+                ),
+                sig(j.max_slip),
+                sig(j.max_pressure)
+            ));
+        }
+    }
+    v.push(match &a.joint_gap {
+        Some(g) => format!(
+            "{who}: joint gap {} mm at {} (the largest opening of faces that touch in the \
+             design)",
+            sig(g.value),
+            point(&g.location)
+        ),
+        None => format!(
+            "{who}: joint gap not measured (W0808): no contact joint has faces that touch in \
+             the design on both mesh levels"
+        ),
+    });
+    for f in &a.fasteners {
+        let n = |x: Option<f64>| x.map_or("-".to_string(), |x| format!("{} N", sig(x)));
+        v.push(format!(
+            "{who}: fastener `{}`: preload {} (target {} N), under load {}{}",
+            f.name,
+            n(f.preload),
+            sig(f.preload_target),
+            n(f.force),
+            f.note.as_ref().map_or(String::new(), |s| format!(" — {s}"))
+        ));
+    }
     v
 }
 
@@ -283,6 +370,26 @@ fn newtons(x: f64) -> String {
     } else {
         sig(x)
     }
+}
+
+/// The FEM run options from the environment: `DATUM_FEM_TIMEOUT` (seconds, > 0) raises or
+/// lowers the wall-clock limit of every gmsh / ccx run (default 600 s) — an assembly's
+/// contact solve on a big part can need more. An unparsable value keeps the default.
+pub fn fem_run_options() -> FemRunOptions {
+    let mut opts = FemRunOptions::default();
+    if let Some(t) = fem_timeout(std::env::var("DATUM_FEM_TIMEOUT").ok().as_deref()) {
+        opts.limits.timeout = t;
+    }
+    opts
+}
+
+/// A `DATUM_FEM_TIMEOUT` value as a duration: `None` (the default stays) for no value, one that
+/// is no number, not finite or not positive — and one no `Duration` holds (`1e20` s would panic
+/// `Duration::from_secs_f64`).
+fn fem_timeout(v: Option<&str>) -> Option<std::time::Duration> {
+    v.and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .and_then(|s| std::time::Duration::try_from_secs_f64(s).ok())
 }
 
 /// The result-cache warning of a run, if any (best effort: never a failure).
@@ -379,7 +486,7 @@ pub fn simulate(
     }
     let opts = FemRunOptions {
         vtu_dir: output.map(Path::to_path_buf),
-        ..FemRunOptions::default()
+        ..fem_run_options()
     };
     let runs = run_fem_cases(design, backend, emits, &opts);
 
@@ -401,10 +508,12 @@ pub fn simulate(
         }
     }
 
-    // Defective / unmeasurable cases, with carets.
+    // Defective / unmeasurable cases, with carets; then the measured cases' singular
+    // edge peaks (W0816: reported, never a status — the exit code ignores them).
     let case_diags: Vec<Diagnostic> = runs
         .iter()
         .filter_map(|r| run_diagnostic(design, r))
+        .chain(runs.iter().filter_map(|r| fem_edge_peak_warning(design, r)))
         .collect();
     if !case_diags.is_empty() {
         eprint!("{}", render_all_mapped(&case_diags, source));
@@ -535,7 +644,20 @@ pub fn simulate(
 
 #[cfg(test)]
 mod tests {
-    use super::sig;
+    use super::{fem_timeout, sig};
+    use std::time::Duration;
+
+    #[test]
+    fn a_fem_timeout_no_duration_holds_keeps_the_default() {
+        assert_eq!(fem_timeout(Some(" 900 ")), Some(Duration::from_secs(900)));
+        assert_eq!(fem_timeout(Some("0.5")), Some(Duration::from_millis(500)));
+        // `Duration::from_secs_f64(1e20)` panics: the default stays instead.
+        assert_eq!(fem_timeout(Some("1e20")), None);
+        for v in ["0", "-5", "inf", "NaN", "zehn", ""] {
+            assert_eq!(fem_timeout(Some(v)), None, "{v}");
+        }
+        assert_eq!(fem_timeout(None), None);
+    }
 
     #[test]
     fn four_significant_digits_are_deterministic() {

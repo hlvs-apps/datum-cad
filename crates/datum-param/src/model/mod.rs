@@ -30,6 +30,7 @@
 
 mod build;
 mod eval;
+mod prune;
 mod validate;
 
 pub use build::{BuildError, BuilderMark, ModelBuilder};
@@ -75,6 +76,15 @@ pub struct ParamModel {
     /// before its `placed`. An occurrence no joint places sits at its placement (the
     /// ground, a sub-assembly).
     pub joints: Vec<Joint>,
+    /// The joints that CLOSE a loop (`docs/targets/JOINTS.md` §1): a connector whose two
+    /// occurrences the [`Self::joints`] tree already places. They place nothing — at the
+    /// model's pose each holds by construction (its motion read off the solved poses) — but
+    /// a target that solves loops (Fusion) keeps the loop closed when its mechanism moves.
+    pub loop_joints: Vec<Joint>,
+    /// The MOTION checks (`docs/targets/JOINTS.md` §6): datum's own solve of the design at
+    /// other values of a parameter that drives a mechanism joint, which a target reproduces
+    /// by moving the driving joints' values alone (its solver closing the loops).
+    pub motions: Vec<MotionCheck>,
     /// Numbers that DEPEND on parameters but are no expression (datum's frozen numbers,
     /// `W0901`): the model holds them as constants at the default point; every target
     /// states them as fixed at export.
@@ -108,8 +118,17 @@ pub struct Parameter {
     pub structural: bool,
     /// The valid range the guards give, where known.
     pub range: ParamRange,
-    /// A human note (datum's doc comment, if any).
+    /// datum's own note on it (`computed in fn main: …`); empty when none.
     pub comment: String,
+    /// The author's DESCRIPTION — the parameter's `///` doc comment in the source
+    /// (LANGUAGE.md §1.1), verbatim: what it changes, in the author's words. Every target
+    /// shows it with the parameter (Fusion: the user parameter's comment, FUSION.md §3.4).
+    pub description: Option<String>,
+    /// Of a parameter flattened from a struct argument / module context (`c.tb`): the
+    /// description of that struct parameter / context.
+    pub group: Option<String>,
+    /// Where datum's source declares it (a missing description is reported there, `W0960`).
+    pub declared_at: Option<datum_core::span::Span>,
 }
 
 /// How a parameter gets its value.
@@ -195,6 +214,122 @@ pub struct Component {
     pub features: Vec<Feature>,
     /// Child occurrences (a sub-assembly), placed in this component's frame.
     pub occurrences: Vec<Occurrence>,
+    /// What datum's own kernel built for this part, in its own modeling frame (`None`: a
+    /// sub-assembly, a hand-built model, or a backend that cannot measure): a target checks
+    /// its build against it ([`PartExpect`]).
+    pub expect: Option<PartExpect>,
+}
+
+/// datum's exact build of one part, measured on its B-rep in the part's own modeling
+/// frame (mm, mm², mm³): what a target's build of the component must reproduce. The
+/// Fusion scripts compare their bodies with it after the recompute (docs/targets/FUSION.md
+/// §12) and fail naming the part when they differ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartExpect {
+    /// The number of solids.
+    pub solids: usize,
+    /// The total volume.
+    pub volume: f64,
+    /// The total face area.
+    pub area: f64,
+    /// The tight axis-aligned bounding box: minimum corner.
+    pub min: [f64; 3],
+    /// The tight axis-aligned bounding box: maximum corner.
+    pub max: [f64; 3],
+    /// The total absolute TURNING of the surface (mm): `∫ |κ₁ + κ₂| dA` over the faces
+    /// plus `Σ ℓ · |θ|` over the sharp edges (`θ` the angle between the two faces'
+    /// normals) — measured on a mesh of datum's build ([`mesh_turning`]). It bounds how
+    /// much the area changes when the surface moves by a small distance (Steiner:
+    /// `|ΔA| ≤ ε · turning`, [`PartExpect::tolerances`]). `0`: not measured (a hand-built
+    /// model; the area bound is then the floor alone).
+    pub turning: f64,
+}
+
+/// The SURFACE TOLERANCE of a target's build against datum's (mm): every point of the
+/// target's surface within this distance of datum's surface counts as the same part.
+/// `1e-4 mm` (0.1 µm) is far below anything that can be fabricated, and above the ~1e-5 mm a
+/// target's own booleans on helical faces come out off (docs/targets/FUSION.md §12).
+pub const SURFACE_TOL_MM: f64 = 1e-4;
+
+impl PartExpect {
+    /// The volume and area bounds `(|ΔV| mm³, |ΔA| mm²)` a build whose surface lies within
+    /// `eps` (mm) of datum's satisfies — first order in `eps` (docs/targets/FUSION.md §12):
+    ///
+    /// - VOLUME: the two solids differ only inside the shell of thickness `eps` round
+    ///   datum's surface, whose volume is `eps · A` to first order: `|ΔV| ≤ eps · A`.
+    /// - AREA: a surface moved along its normal by `h(p)`, `|h| ≤ eps`, changes its area by
+    ///   `∫ 2H h dA` (`H` the mean curvature) plus, at a sharp edge, `ℓ · θ · h` (Steiner's
+    ///   formula for an offset body: `dA/dε = ∫ 2H dA + Σ ℓ θ`), so `|ΔA| ≤ eps · turning`.
+    ///
+    /// Each gets a tiny floor for the round-off of the measurement itself (1e-9 relative,
+    /// 1e-6 absolute).
+    pub fn tolerances(&self, eps: f64) -> (f64, f64) {
+        let floor = |v: f64| 1e-6 + 1e-9 * v.abs();
+        (
+            eps * self.area.abs() + floor(self.volume),
+            eps * self.turning.abs() + floor(self.area),
+        )
+    }
+}
+
+/// The total absolute turning of a closed triangle mesh (mm, see [`PartExpect::turning`]):
+/// `Σ ℓ · θ` over its edges, `θ` the angle between the normals of the two triangles that
+/// share the edge (the polyhedral form of `∫ |2H| dA` plus the sharp edges; exact for a
+/// polyhedron, and it converges to the smooth value as the mesh is refined — a cylinder of
+/// length `L` gives `2πL` at any resolution). Vertices are welded by position (to 1e-6 mm:
+/// a kernel mesh repeats a face boundary's points in each face); an edge not shared by
+/// exactly two triangles (a mesh seam, a degenerate triangle) adds nothing.
+pub fn mesh_turning(positions: &[[f64; 3]], tris: &[[u32; 3]]) -> f64 {
+    use std::collections::BTreeMap;
+    let key = |p: &[f64; 3]| p.map(|v| (v * 1e6).round() as i64);
+    let mut ids: BTreeMap<[i64; 3], u32> = BTreeMap::new();
+    let mut welded: Vec<u32> = Vec::with_capacity(positions.len());
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    for p in positions {
+        let n = ids.len() as u32;
+        let id = *ids.entry(key(p)).or_insert(n);
+        if id == n {
+            points.push(*p);
+        }
+        welded.push(id);
+    }
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let norm = |a: [f64; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let mut normals: Vec<Option<[f64; 3]>> = Vec::with_capacity(tris.len());
+    let mut edges: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    for (t, tri) in tris.iter().enumerate() {
+        let v = tri.map(|i| welded.get(i as usize).copied().unwrap_or(0));
+        let pt = |i: u32| points.get(i as usize).copied().unwrap_or([0.0; 3]);
+        let n = cross(sub(pt(v[1]), pt(v[0])), sub(pt(v[2]), pt(v[0])));
+        let l = norm(n);
+        normals.push(
+            (l > 1e-18 && v[0] != v[1] && v[1] != v[2] && v[0] != v[2]).then(|| n.map(|c| c / l)),
+        );
+        for k in 0..3 {
+            let (a, b) = (v[k], v[(k + 1) % 3]);
+            if a != b {
+                edges.entry((a.min(b), a.max(b))).or_default().push(t);
+            }
+        }
+    }
+    let mut total = 0.0;
+    for ((a, b), ts) in &edges {
+        let [t0, t1] = ts.as_slice() else { continue };
+        let (Some(n0), Some(n1)) = (normals[*t0], normals[*t1]) else {
+            continue;
+        };
+        let c = (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]).clamp(-1.0, 1.0);
+        let len = norm(sub(points[*a as usize], points[*b as usize]));
+        total += len * c.acos();
+    }
+    total
 }
 
 /// One timeline feature.
@@ -265,7 +400,11 @@ pub enum Curve {
     /// A full circle (closed).
     Circle { center: P2, diameter: ExprId },
     /// A closed ellipse with full diameters along the sketch's u and v axes.
-    Ellipse { center: P2, width: ExprId, height: ExprId },
+    Ellipse {
+        center: P2,
+        width: ExprId,
+        height: ExprId,
+    },
     /// An axis-aligned rectangle (closed): `corner` and the corner + (`width`, `height`).
     Rect {
         corner: P2,
@@ -281,12 +420,26 @@ pub enum Curve {
     /// An open smooth spline through model-space points (a free 3D sweep path); the
     /// sketch plane is irrelevant for it.
     Spline { points: Vec<V3> },
+    /// An open right-handed HELIX in model space, datum's `helix_path` frame: about the
+    /// axis parallel to `+Z` through `(-radius, 0, 0)`, from the origin (where it heads
+    /// `+Y`), rising `pitch` per turn for `turns` turns. The sketch plane is irrelevant for
+    /// it. A sweep along it carries its profile as the helix's AXIAL section: the profile
+    /// lies on the `XZ` plane (`u` radially outward, `v` along the axis), and every
+    /// section is that profile turned and raised by the screw motion (Pappus).
+    Helix {
+        radius: ExprId,
+        pitch: ExprId,
+        turns: ExprId,
+    },
 }
 
 impl Curve {
     /// Whether the curve is closed (a profile loop) rather than a path.
     pub fn is_closed(&self) -> bool {
-        !matches!(self, Curve::Chain { .. } | Curve::Spline { .. })
+        !matches!(
+            self,
+            Curve::Chain { .. } | Curve::Spline { .. } | Curve::Helix { .. }
+        )
     }
 }
 
@@ -463,6 +616,9 @@ pub struct Frozen {
     /// The parameters this geometry depends on but does NOT follow (a change of them
     /// needs a re-export).
     pub ignores: Vec<String>,
+    /// Why the geometry has no parametric form (empty: not stated) — `datum export
+    /// --explain-frozen` prints it.
+    pub reason: String,
 }
 
 /// What a feature does.
@@ -520,7 +676,10 @@ pub enum FeatureKind {
         distance: ExprId,
     },
     /// Sew all input sheets into a single closed solid.
-    Stitch { sheets: Vec<BodyId>, body: BodyId },
+    Stitch {
+        sheets: Vec<BodyId>,
+        body: BodyId,
+    },
     /// Consume the sheet and create one solid with the signed offset from its face.
     Thicken {
         sheet: BodyId,
@@ -846,6 +1005,57 @@ pub struct Joint {
     pub connector: Option<usize>,
     /// What it is (`bolted plate a → b`, the fastener …).
     pub note: String,
+    /// Where each frame (`[base, placed]`) sits on its part's GEOMETRY, picked on datum's
+    /// own build at export (`lower::anchor`): a target puts the joint origin there, so its
+    /// own topological naming carries it when a parameter changes. `None`: no face or edge
+    /// matches the frame (the target places it by the frame's numbers).
+    pub anchors: [Option<Anchor>; 2],
+    /// What each frame (`[base, placed]`) is in datum's source: the name of the face its
+    /// interface is provided on (`provide(body.auflage, …)` → `auflage`), with the
+    /// interface's index among the located interfaces of that face when there are several
+    /// (`auflage_3`); a printed screw's `hole#` / `thread#` (numbered within the part by the
+    /// target: its face name counts screws design-wide); a fastener's / panel nut's own frame
+    /// the connector's kind. A target
+    /// names the joint origin of the frame after it (`datum:auflage_3`, docs/targets/JOINTS.md
+    /// §5). Empty: not known (the target falls back to the joint's name).
+    pub labels: [String; 2],
+}
+
+/// One motion check ([`ParamModel::motions`]): parameter `param` moved to `value`, the
+/// driving joints' motion values that reach it, and datum's solved pose of every occurrence
+/// there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionCheck {
+    pub param: String,
+    pub value: Quantity,
+    /// `(joint name, motion value)`: a placing joint whose coordinate datum's driver sets
+    /// (a `slide` / `pivot` / `rail` with its `at`), moved by this much from the exported
+    /// pose (mm for a travel, rad for a turn).
+    pub drives: Vec<(String, f64)>,
+    /// datum's solved pose of each occurrence there.
+    pub poses: Vec<(OccPath, datum_core::assembly::Transform)>,
+}
+
+/// A B-rep entity of a part that a joint frame sits on (in the part's own modeling frame,
+/// at the export values): the frame's origin lies on it and its `+Z` is along its normal
+/// (`docs/targets/JOINTS.md` §5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
+    pub kind: AnchorKind,
+    /// A circle's centre, or the frame's origin (a point of the plane).
+    pub point: [f64; 3],
+    /// The circle's normal (its edge's orientation) or the face's OUTWARD normal (unit).
+    pub normal: [f64; 3],
+}
+
+/// What an [`Anchor`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnchorKind {
+    /// A circular edge (a hole's rim, a shoulder's end) of this radius (mm); the frame's
+    /// origin is on its axis, at `along` mm along the frame's `+Z` from its centre.
+    Circle { radius: f64, along: f64 },
+    /// A planar face (a contact face) through the frame's origin.
+    Plane,
 }
 
 /// An occurrence's pose in the root's frame at an evaluated point ([`EvaluatedModel::poses`]).
@@ -1000,7 +1210,11 @@ impl<'f> Walk<'f> {
                 self.p2("center", *center);
                 self.at("diameter", *diameter, ValueKind::Length);
             }
-            Curve::Ellipse { center, width, height } => {
+            Curve::Ellipse {
+                center,
+                width,
+                height,
+            } => {
                 self.p2("center", *center);
                 self.at("width", *width, ValueKind::Length);
                 self.at("height", *height, ValueKind::Length);
@@ -1027,6 +1241,15 @@ impl<'f> Walk<'f> {
                 for (i, p) in points.iter().enumerate() {
                     self.v3(&format!("points[{i}]"), *p, ValueKind::Length);
                 }
+            }
+            Curve::Helix {
+                radius,
+                pitch,
+                turns,
+            } => {
+                self.at("radius", *radius, ValueKind::Length);
+                self.at("pitch", *pitch, ValueKind::Length);
+                self.at("turns", *turns, ValueKind::Scalar);
             }
         }
     }

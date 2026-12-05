@@ -40,6 +40,7 @@ args of `glued_assembly`: Ok(
             "Part",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

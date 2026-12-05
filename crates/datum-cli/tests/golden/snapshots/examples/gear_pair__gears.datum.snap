@@ -54,6 +54,11 @@ args of `gear_pair`: Ok(
                 default: None,
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    950..964,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -61,6 +66,11 @@ args of `gear_pair`: Ok(
                 default: None,
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    966..975,
+                ),
             },
             ArgRow {
                 name: "z2",
@@ -68,6 +78,11 @@ args of `gear_pair`: Ok(
                 default: None,
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    977..986,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -75,8 +90,14 @@ args of `gear_pair`: Ok(
                 default: None,
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    988..997,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

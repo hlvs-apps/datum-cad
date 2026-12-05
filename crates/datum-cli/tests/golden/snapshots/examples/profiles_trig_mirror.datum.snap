@@ -36,6 +36,7 @@ args of `left_cleat`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

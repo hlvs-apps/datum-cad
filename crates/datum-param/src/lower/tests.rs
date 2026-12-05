@@ -635,3 +635,243 @@ fn a_gear_is_frozen_and_the_move_of_it_stays_parametric() {
     assert!(d.is_empty(), "the gear follows no parameter: {d:?}");
     assert_eq!(m.components[0].bodies, ["p"]);
 }
+
+// ---- Fusion: groups (unions, patterns, disjoint fuses) as combine tools and moved -------
+// Fusion splits a combine's result per lump (a join of bodies that do not touch is SEVERAL
+// bodies, measured 2026-12-02) and a slot holds every one of them: each body slot the
+// script makes is re-taken from the combine / pattern that changed it, so a later move,
+// cut or stage acts on all of it — never on its first body only.
+
+/// The Fusion script of part `p` alone (built in the root).
+fn fusion_script(params: &str, body: &str) -> String {
+    let (m, _) = part(params, body);
+    let opts = crate::target::EmitOptions {
+        stem: "p".into(),
+        scope: crate::target::Scope::Component(ComponentId(0)),
+        report: true,
+        parameters: None,
+    };
+    let files = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false).expect("emitted");
+    files.into_iter().map(|f| f.contents).collect()
+}
+
+/// Part `p` as a DOCUMENTS export writes it (its free parameters read from a parameters
+/// document, minified): its scripts and their STRUCTURE — what `datum fusion-push` compares
+/// to update a saved document in place or rebuild it (FUSION.md §14.1), with the export's
+/// volatile identities and the part's own quoted name taken out, as the export does.
+fn documents_part(params: &str, body: &str) -> (Vec<String>, String) {
+    use crate::targets::fusion::{emit_calls_with, export_identity, sync, MAX_CALL_BYTES};
+    let (m, _) = part(params, body);
+    let opts = crate::target::EmitOptions {
+        stem: "x.p.fusion".into(),
+        scope: crate::target::Scope::Component(ComponentId(0)),
+        report: true,
+        parameters: Some("x.fusion (assembly) 0123456789abcdef".into()),
+    };
+    let files = emit_calls_with(&m, &opts, MAX_CALL_BYTES, None, true).expect("emitted");
+    let identity = export_identity(&m, &opts.stem, &opts.scope);
+    let volatile = [
+        identity.as_str(),
+        "x.fusion (assembly) 0123456789abcdef",
+        "`p`",
+        "'p'",
+        "\"p\"",
+    ];
+    let texts: Vec<String> = files.into_iter().map(|f| f.contents).collect();
+    let t: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let st = sync::structure_masking(&t, &volatile, &sync::site_strings(&m, Some(ComponentId(0))));
+    (texts, st)
+}
+
+// Value: protects=a CONSTANT of a part moved in datum (the pocket box placed by `prismAt` at
+// 5 mm → 15 mm) changes the part's structure, so `fusion-push` REBUILDS its document — a
+// value-only update keeps the old pocket and checkPart (solids, volume, area, box) cannot see
+// it; a parameter's value alone still keeps the structure (an update); fails_when=the
+// structure masks every number again; why_new=pre-merge review: the pocket was an update;
+// seam=lowering + Fusion writer + sync::structure_masking; no_claim=Fusion itself
+#[test]
+fn a_moved_constant_pocket_is_another_structure_and_a_parameter_value_is_not() {
+    let pocket = |x: &str| {
+        documents_part(
+            "",
+            &format!(
+                "return cut(box(40mm, 40mm, 5mm), move(box(5mm, 5mm, 10mm), {x}, 5mm, -1mm));"
+            ),
+        )
+    };
+    let ((a, sa), (_, sb)) = (pocket("5mm"), pocket("15mm"));
+    assert_ne!(sa, sb, "the pocket moved 5 mm → 15 mm: a rebuild");
+    let main = a.last().expect("main script");
+    assert!(main.contains("prismAt("), "the pocket is placed at its pose: {main}");
+    // The scripts parse: datum's helpers are no structure, the build is.
+    let text = crate::targets::fusion::sync::structure_text(main);
+    assert!(!text.contains("function prismAt(") && text.contains("prismAt("), "{text}");
+    // Only a parameter's value: the same structure (an update).
+    let plate = |w: &str| {
+        documents_part(
+            &format!("w: Length = {w}"),
+            "return cut(box(w, 40mm, 5mm), move(box(5mm, 5mm, 10mm), 5mm, 5mm, -1mm));",
+        )
+        .1
+    };
+    assert_eq!(plate("40mm"), plate("50mm"));
+}
+
+// Value: protects=a parameter that moves a KEYED face or edge — the shell's open top at (w/2,
+// d/2, h), the vertical edges a fillet rounds at x = w — keeps the part's STRUCTURE, so
+// `fusion-push` UPDATES its document in place (every face an outside joint holds kept; Fusion's
+// topology naming carries the picked entity, FUSION.md §5), while ANOTHER edge picked (the same
+// direction, the other side of a symmetric box: volume, area and box equal, so no update check
+// could see it) is still a rebuild; fails_when=the key point is structure again (every keyed
+// fillet / chamfer / shell rebuilt by a parameter change) or it is masked without the
+// expressions it follows; why_new=fix-check review of ae8157f; seam=lowering + Fusion writer +
+// sync::structure_masking; no_claim=Fusion itself
+#[test]
+fn a_keyed_face_or_edge_a_parameter_moves_is_no_structure_but_another_one_is() {
+    let shell = |w: &str| {
+        documents_part(
+            &format!("w: Length = {w}"),
+            "let t = box(w, 30mm, 20mm);\n    return shell(t, t.face_top, 2mm);",
+        )
+    };
+    let ((a, sa), (_, sb)) = (shell("40mm"), shell("50mm"));
+    assert_eq!(sa, sb, "the shell's open face moved with w: an update");
+    let main = a.last().expect("main script");
+    assert!(main.contains("faceByKey("), "{main}");
+    let round = |w: &str, edges: &str| {
+        documents_part(
+            &format!("w: Length = {w}, r: Length = 2mm"),
+            &format!("let b = box(w, 30mm, 10mm);\n    return fillet_edges({edges}, r);"),
+        )
+    };
+    let st = |w: &str, edges: &str| round(w, edges).1;
+    let all = "b.edge_vertical";
+    assert_eq!(
+        st("40mm", all),
+        st("50mm", all),
+        "the rounded edges moved with w"
+    );
+    let (xmin, xmax) = (
+        "edge_between(b.face_top, b.face_xmin)",
+        "edge_between(b.face_top, b.face_xmax)",
+    );
+    assert_eq!(st("40mm", xmax), st("50mm", xmax));
+    assert_ne!(
+        st("40mm", xmin),
+        st("40mm", xmax),
+        "another edge of the same direction: a rebuild"
+    );
+    let main = round("40mm", all).0.pop().expect("main script");
+    assert!(main.contains("edgeByKey("), "{main}");
+}
+
+/// The line of `s` (trimmed) that starts with `head`.
+fn line_of<'s>(s: &'s str, head: &str) -> &'s str {
+    s.lines()
+        .map(str::trim)
+        .find(|l| l.starts_with(head))
+        .unwrap_or_else(|| panic!("no line `{head}…` in\n{s}"))
+}
+
+/// The position of the line of `s` that contains `needle`.
+fn at_line(s: &str, needle: &str) -> usize {
+    s.lines()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no `{needle}` in\n{s}"))
+}
+
+#[test]
+fn a_cut_by_a_union_of_boxes_takes_every_box_and_keeps_every_piece() {
+    let s = fusion_script(
+        "",
+        "return cut(box(40mm, 40mm, 5mm), union(move(box(5mm, 5mm, 10mm), 5mm, 5mm, -1mm), \
+         move(box(5mm, 5mm, 10mm), 25mm, 25mm, -1mm)));",
+    );
+    // The cut takes BOTH boxes, and its result is the target slot again — every body of it.
+    let cut = line_of(&s, "b0_0 = named(combine(root, b0_0, ");
+    assert!(cut.contains("[...b0_1, ...b0_2], 2, false)"), "{cut}");
+    assert!(cut.ends_with(", 'p');"), "{cut}");
+    // No feature reads only the first body of a slot.
+    assert!(!s.contains("b0_0[0]") && !s.contains("b0_1[0]"), "{s}");
+    // The combine helper keeps every body the feature leaves (and none of a kept tool).
+    assert!(s.contains("for (const b of bodiesOf(f)) if (!tool[b.entityToken]) out.push(b);"));
+}
+
+#[test]
+fn a_fuse_of_parts_that_do_not_touch_is_moved_whole() {
+    let s = fusion_script(
+        "dz: Length = 10mm",
+        "return move(fuse(box(5mm, 5mm, 5mm), move(box(5mm, 5mm, 5mm), 20mm, 0mm, 0mm)), \
+         0mm, 0mm, dz);",
+    );
+    // The join re-takes the slot (Fusion leaves two bodies) BEFORE the move moves it.
+    let join = at_line(&s, "b0_0 = named(combine(root, b0_0, b0_1, 1, false)");
+    let mv = at_line(&s, "= translate(root, b0_0, '0 mm', '0 mm', '{dz}');");
+    assert!(join < mv, "{s}");
+    // A slot of several bodies joins them all into its first.
+    assert!(s.contains("ts = [targets[0]]; tl = targets.slice(1).concat(tools);"));
+}
+
+#[test]
+fn a_cut_by_a_pattern_of_copies_takes_every_copy() {
+    let s = fusion_script(
+        "n: Count = 4",
+        "return cut(box(10mm, 10mm, 60mm), move(linear_pattern(cylinder(3mm, 4mm, z), n, 10mm, z), \
+         5mm, 5mm, 5mm));",
+    );
+    // The pattern's copies join the slot under its name; the move and the cut take them all.
+    let pat = line_of(&s, "b0_1 = named(uniqueBodies(b0_1.concat(bodiesOf(");
+    assert!(pat.contains("), 'cylinder"), "{pat}");
+    let mv = at_line(&s, "= translate(root, b0_1, '5 mm', '5 mm', '5 mm');");
+    let cut = at_line(&s, "b0_0 = named(combine(root, b0_0, b0_1, 2, false)");
+    assert!(at_line(&s, "b0_1 = named(uniqueBodies(") < mv && mv < cut, "{s}");
+}
+
+#[test]
+fn a_group_that_crosses_a_stage_boundary_is_taken_back_whole() {
+    // Forty cutters fused into one group (bodies that do not touch: several in Fusion),
+    // then cut: too large for one call, so the group crosses into a later stage.
+    let cutters: Vec<String> = (0..40)
+        .map(|k| format!("move(cylinder(2mm, 10mm, z), {}mm, {}mm, -1mm)", 5 + (k % 8) * 10, 5 + (k / 8) * 10))
+        .collect();
+    let (m, _) = part(
+        "",
+        &format!(
+            "let holes = fuse({});\n    return cut(box(90mm, 60mm, 5mm), holes);",
+            cutters.join(", ")
+        ),
+    );
+    let opts = crate::target::EmitOptions {
+        stem: "p".into(),
+        scope: crate::target::Scope::Component(ComponentId(0)),
+        report: true,
+        parameters: None,
+    };
+    let one = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false).expect("one")[0]
+        .contents
+        .len();
+    let files = crate::targets::fusion::emit_calls_with(&m, &opts, one / 2, None, false).expect("staged");
+    assert!(files.len() >= 2, "{}", files.len());
+    let last = &files.last().expect("main").contents;
+    // The stage that cuts takes the fused group back by its name — EVERY body of it: the
+    // exact name and the numbered ones (`cylinder_1 (1)`, …), in order.
+    let group = m.components[0].bodies[1].clone();
+    let staged: Vec<&String> = files.iter().map(|f| &f.contents).collect();
+    let taker = staged
+        .iter()
+        .find(|s| s.contains(&format!("let b0_1: BRepBody[] = BN(root, '{group}');")))
+        .unwrap_or_else(|| panic!("no stage takes `{group}` back: {staged:#?}"));
+    assert!(taker.contains("return r.concat(m.map((x) => x[1]));"), "{taker}");
+    assert!(taker.contains("b0_0 = named(combine(root, b0_0, b0_1, 2, false)"));
+    assert!(last.contains("report({") && staged.iter().any(|s| s.contains("upright(root);")));
+}
+
+#[test]
+fn every_part_is_turned_upright_once_and_checked_against_datum() {
+    let s = fusion_script("", "return box(10mm, 20mm, 30mm);");
+    // One turn, after the whole timeline, before the checks.
+    assert_eq!(s.matches("upright(root);").count(), 1);
+    assert!(at_line(&s, "upright(root);") < at_line(&s, "DESIGN.computeAll();"));
+    // The stub backend measures nothing: no check, said in the header.
+    assert!(s.contains("NOT checked against datum's geometry"), "{s}");
+}

@@ -1,0 +1,8 @@
+[naming]
+pattern = "{nummer}_{beschreibung}"
+
+[field.nummer]
+digit = 4
+
+[field.beschreibung]
+text = true

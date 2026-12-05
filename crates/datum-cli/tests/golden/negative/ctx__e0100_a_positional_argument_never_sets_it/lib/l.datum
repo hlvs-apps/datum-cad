@@ -1,0 +1,5 @@
+pub struct Cfg { tb: Length }
+context c: Cfg = Cfg { tb: 3mm };
+pub fn plain(w: Length) -> Solid { return box(w, w, w); }
+pub fn cfg(t: Length) -> Cfg { return Cfg { tb: t }; }
+pub fn board() -> Solid { return box(c.tb, c.tb, c.tb); }

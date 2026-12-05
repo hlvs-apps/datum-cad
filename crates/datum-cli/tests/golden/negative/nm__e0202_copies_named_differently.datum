@@ -1,0 +1,11 @@
+// Two copies of one distinct part (the same geometry, made and printed the same way) share
+// its name: naming them differently is E0202.
+fn platte() -> Solid { return box(10mm, 10mm, 2mm); }
+fn main() {
+    process fdm;
+    let a = platte();
+    let b = platte();
+    a.name = "platte_links";
+    b.name = "platte_rechts";
+    emit assembly(a, b);
+}

@@ -239,6 +239,9 @@ pub fn plan_springs<'a>(
     let mut used: Vec<_> = used
         .into_iter()
         .map(|name| {
+            // A named part's STEP name is `<product>\t<member>`; springs share the
+            // members' top-level instance names.
+            let name = name.split_once('\t').map_or(name, |(_, member)| member);
             name.split_once('/')
                 .map_or(name, |(group, _)| group)
                 .to_string()
@@ -508,8 +511,10 @@ fn plan_assembly_with_warnings(
         backend,
     )
     .map_err(|d| vec![d])?;
+    // A named part's product is its name, its instance the member's (LANGUAGE.md §7.5).
+    let step_names = crate::assembly::member_step_names(design, graph);
     let mut items: Vec<AssemblyStepItem> = Vec::new();
-    for (i, (part, name)) in graph.parts.iter().zip(&names).enumerate() {
+    for (i, part) in graph.parts.iter().enumerate() {
         let Some(handle) = placement_of(&placements, part.shape) else {
             return Err(vec![Diagnostic::error(
                 format!("cannot write the assembled STEP: part #{i} did not build to a solid"),
@@ -523,7 +528,7 @@ fn plan_assembly_with_warnings(
         };
         items.push(AssemblyStepItem {
             handle,
-            name: name.clone(),
+            name: step_names[i].clone(),
             rgb: MEMBER_PALETTE[i % MEMBER_PALETTE.len()],
         });
     }
@@ -1152,8 +1157,12 @@ pub fn write_named_plan(
         ..Group::default()
     };
     for item in plan.items.iter().take(plan.members) {
-        let mut segs = item.name.rsplitn(2, '/');
-        let leaf = segs.next().unwrap_or(&item.name);
+        let (product, path) = match item.name.split_once('\t') {
+            Some((product, path)) => (Some(product), path),
+            None => (None, item.name.as_str()),
+        };
+        let mut segs = path.rsplitn(2, '/');
+        let leaf = segs.next().unwrap_or(path);
         let groups = segs.next();
         let mut g = &mut root;
         if let Some(groups) = groups {
@@ -1178,7 +1187,15 @@ pub fn write_named_plan(
                 })?;
             }
         };
-        g.leaves.push((leaf.to_string(), item.handle));
+        // A named part (LANGUAGE.md §7.5): its product is its name, the instance the
+        // member's (`<name>\t<member>`, split by the writer).
+        g.leaves.push((
+            match product {
+                Some(n) => format!("{n}\t{leaf}"),
+                None => leaf.to_string(),
+            },
+            item.handle,
+        ));
         let i = g.leaves.len() - 1;
         g.order.push((false, i));
     }

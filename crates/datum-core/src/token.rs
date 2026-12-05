@@ -60,6 +60,12 @@ pub enum Token {
     Process,
     #[token("emit")]
     Emit,
+    // `context name: Type = default;` — a module-level CONTEXT parameter: every
+    // function of the declaring module may read `name`, and it is passed down to
+    // every call into a function of a module that declares the same context
+    // (crate::context). Reserved, like the other item keywords.
+    #[token("context")]
+    Context,
     // Control-flow keywords. Exact `#[token]`s; logos prioritizes them over the
     // `Ident` `#[regex]`, so they become reserved words. Backward-incompat: any
     // identifier literally spelled `if`/`else`/`for`/`in` now fails to lex as an
@@ -186,6 +192,7 @@ impl Token {
             Token::Return => "`return`",
             Token::Process => "`process`",
             Token::Emit => "`emit`",
+            Token::Context => "`context`",
             Token::If => "`if`",
             Token::Else => "`else`",
             Token::For => "`for`",

@@ -38,6 +38,8 @@ pub mod token;
 // Front end.
 pub mod lexer;
 pub mod parser;
+/// `///` doc comments: the DESCRIPTION of a parameter, struct field or module context.
+pub mod doc;
 
 // AST and semantic types.
 pub mod ast;
@@ -72,6 +74,14 @@ pub mod laser;
 // visibility-checks every `module::name` path), so typeck/eval/check are
 // unchanged. Pure file-system + AST rewriting — no kernel.
 pub mod module;
+/// Part names (`part.name = "…";`), the project file's naming convention and the name
+/// registry (LANGUAGE.md §7.5).
+pub mod naming;
+/// The part list of a project (`datum names csv`, `[partlist]` of datum.toml).
+pub mod partlist;
+/// Module context parameters (`context c: T = default;`): lowered to ordinary
+/// leading parameters before typeck.
+pub mod context;
 
 // Milestone 3: norm (ISO/DIN) data tables for standard, purchasable parts. Pure
 // data + parsing — no kernel, no global state. The durable semantic layer behind
@@ -191,6 +201,9 @@ pub mod joint;
 // snap locked by a captive collar, retained by the hooks' strength.
 pub mod joint_lock;
 pub mod joint_tongue;
+// DOVETAILS: `dovetail_joint` — a split part's halves joined by a tail sliding into a
+// socket onto a 45° stop ledge; the undercut / fit / strength / printability proofs.
+pub mod dovetail;
 // `channel` is the build-time INSERTION-CHANNEL verification check: for every
 // `insertion_channel` node it rebuilds the carved body + seated insert via the SAME
 // `geom::build_channel` derivation the lowering uses, then VERIFIES (not hopes) the

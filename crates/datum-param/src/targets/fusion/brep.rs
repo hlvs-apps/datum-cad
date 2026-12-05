@@ -31,12 +31,14 @@
 //! ## Data layout (`datumFrozenBody`'s `d`)
 //!
 //! ```text
-//! [nv, nv x (x, y, z),
+//! [nt, nt x (r00, r01, r02, tx, r10, …, tz),
+//!  nv, nv x (x, y, z),
 //!  ne, ne x edge, nlump, nlump x lump]
 //! edge:  v0, v1, kind, …   1 line (from v0 to v1) | 2 circle (c(3), n(3), r)
 //!                          | 3 arc (c(3), n(3), ref(3), r, a0, a1)
 //!                          | 4 nurbs (degree, n, rational, poles(3n), weights(n)?, k,
 //!                            knots(k), mults(k))
+//!                          | 5 copy (edge, t): edge's curve moved by motion t
 //! lump:  nshell, nshell x (nface, nface x face)
 //! face:  paramReversed, kind, …, nloop, nloop x (nco, nco x (edge, opposed))
 //!                          1 plane (o(3), n(3)) | 2 cylinder (o(3), axis(3), r)
@@ -45,7 +47,15 @@
 //!                          | 6 nurbs (du, dv, nu, nv, propsU, propsV, rational,
 //!                            poles(3 nu nv), weights?, ku, knotsU(ku), multsU(ku),
 //!                            kv, knotsV(kv), multsV(kv))
+//!                          | 7 copy (face, t): face's surface (faces numbered in data
+//!                            order) moved by motion t
 //! ```
+//!
+//! COPIES keep the data small: a NURBS curve or surface that is an earlier one moved
+//! rigidly (a thread's turns: the same helical faces again and again, turned and raised)
+//! is that one's index and the motion (the motions listed once, at the start), found when
+//! every pole lands within 1e-9 mm and the weights, multiplicities and normalized knots
+//! agree; a straight degree-1 NURBS edge is a line.
 
 use std::fmt::Write as _;
 
@@ -90,16 +100,58 @@ type DatumFrozenBRepBody = import('@adsk/fusion').adsk.fusion.BRepBody;
 type DatumFrozenVertexDef = import('@adsk/fusion').adsk.fusion.BRepVertexDefinition;
 type DatumFrozenEdgeDef = import('@adsk/fusion').adsk.fusion.BRepEdgeDefinition;
 
+// datum packed data (datum-param brep.rs `pack`): `<tokens>|<base64>`, whitespace ignored;
+// an empty token is the next little-endian float64 of the base64 blob, any other token the
+// number it spells.
+function datumUnpack(s: string): number[] {
+  s = s.replace(/\s+/g, '');
+  const bar = s.indexOf('|');
+  const bin = atob(s.slice(bar + 1));
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  const f = new Float64Array(u.buffer);
+  let k = 0;
+  return s.slice(0, bar).split(',').map((t) => (t === '' ? f[k++] : Number(t)));
+}
+
 // datum frozen body: build the exact B-rep `d` (cm / rad, layout in datum-param
 // src/targets/fusion/brep.rs) as body `name` in a new base feature `frozen_<name>`.
-function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]): DatumFrozenBRepBody {
+// `m` (optional, 12 numbers, row-major [r | t], t in mm): the rigid motion the body is
+// built at (every point and direction of the data turned and moved as it is read).
+function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[], m?: number[]): DatumFrozenBRepBody {
   let i = 0;
   const fail = (what: string) => new Error('frozen body ' + name + ': ' + what);
   const num = (): number => d[i++];
-  const pt = () => adsk.core.Point3D.create(d[i++], d[i++], d[i++]);
-  const vec = () => adsk.core.Vector3D.create(d[i++], d[i++], d[i++]);
+  const xyz = (w: number): number[] => {
+    const x = d[i++], y = d[i++], z = d[i++];
+    return m ? [0, 4, 8].map((r) => m[r] * x + m[r + 1] * y + m[r + 2] * z + w * m[r + 3] / 10) : [x, y, z];
+  };
+  const pt = () => { const q = xyz(1); return adsk.core.Point3D.create(q[0], q[1], q[2]); };
+  const vec = () => { const q = xyz(0); return adsk.core.Vector3D.create(q[0], q[1], q[2]); };
   const reals = (n: number): number[] => { const r = d.slice(i, i + n); i += n; return r; };
   const pts = (n: number) => { const r = []; for (let k = 0; k < n; k++) r.push(pt()); return r; };
+  // The rigid motions a COPIED curve / surface is its original moved by ([r | t], cm), seen
+  // in the frame the body is built at (m T m⁻¹).
+  const mul = (a: number[], b: number[]): number[] => {
+    const o: number[] = [];
+    for (let r = 0; r < 12; r += 4) {
+      for (let c = 0; c < 3; c++) o.push(a[r] * b[c] + a[r + 1] * b[4 + c] + a[r + 2] * b[8 + c]);
+      o.push(a[r] * b[3] + a[r + 1] * b[7] + a[r + 2] * b[11] + a[r + 3]);
+    }
+    return o;
+  };
+  const inv = (a: number[]): number[] => [0, 1, 2].flatMap((c) => [a[c], a[4 + c], a[8 + c], -(a[c] * a[3] + a[4 + c] * a[7] + a[8 + c] * a[11])]);
+  const mc = m ? [m[0], m[1], m[2], m[3] / 10, m[4], m[5], m[6], m[7] / 10, m[8], m[9], m[10], m[11] / 10] : null;
+  const T: any[] = [];
+  const nt = num();
+  for (let k = 0; k < nt; k++) {
+    let a = reals(12);
+    if (mc) a = mul(mul(mc, a), inv(mc));
+    const x = adsk.core.Matrix3D.create();
+    x.setWithArray(a.concat([0, 0, 0, 1]));
+    T.push(x);
+  }
+  const copied = (g: any, what: string) => { const c = g ? g.copy() : null; if (!c || !c.transformBy(T[num()])) throw fail(what + ': no copy'); return c; };
   // distinct knots + multiplicities -> Fusion's flat knot vector
   const knots = (): number[] => {
     const k = num(), base = i, r: number[] = [];
@@ -118,11 +170,14 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
     verts.push(v);
   }
   const edges: DatumFrozenEdgeDef[] = [];
+  const curves: any[] = [];
   const ne = num();
   for (let k = 0; k < ne; k++) {
     const i0 = num(), i1 = num(), kind = num();
     let c: any = null;
-    if (kind === 1) {
+    if (kind === 5) {
+      c = copied(curves[num()], 'edge ' + k);
+    } else if (kind === 1) {
       c = adsk.core.Line3D.create(at[i0], at[i1]);
     } else if (kind === 2) {
       const o = pt(), n = vec();
@@ -140,11 +195,13 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
               : adsk.core.NurbsCurve3D.createNonRational(p, deg, kn, false);
     }
     if (!c) throw fail('edge ' + k + ' (kind ' + kind + '): no curve');
+    curves.push(c);
     const e = def.createEdgeDefinitionByCurve(verts[i0], verts[i1], c);
     if (!e) throw fail('edge ' + k + ' (kind ' + kind + '): no edge');
     edges.push(e);
   }
   let face = 0;
+  const faceGeom: any[] = [];
   const nl = num();
   for (let l = 0; l < nl; l++) {
     const lump = def.lumpDefinitions.add();
@@ -155,7 +212,9 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
       for (let f = 0; f < nf; f++, face++) {
         const rev = num() !== 0, kind = num();
         let srf: any = null;
-        if (kind === 1) {
+        if (kind === 7) {
+          srf = copied(faceGeom[num()], 'face ' + face);
+        } else if (kind === 1) {
           srf = adsk.core.Plane.create(pt(), vec());
         } else if (kind === 2) {
           const o = pt(), ax = vec();
@@ -180,6 +239,7 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
           srf = adsk.core.NurbsSurface.create(du, dv, nu, nvv, p, ku, kv, w, pu as any, pv as any);
         }
         if (!srf) throw fail('face ' + face + ' (kind ' + kind + '): no surface');
+        faceGeom.push(srf);
         const fd = shell.faceDefinitions.add(srf, rev);
         if (!fd) throw fail('face ' + face + ' (kind ' + kind + '): no face');
         const nlo = num();
@@ -213,19 +273,44 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
 }
 "#;
 
+/// The reader of a DOCUMENTS export's frozen-data LIBRARY ([`library_scripts`]): the
+/// packed data stored under `key` in the open library document `lib` (found by its
+/// `datum` / `library` attribute), unpacked. Emitted after [`RUNTIME`] in library mode.
+pub const LIB_RUNTIME: &str = r#"// The frozen data `key` of the open datum library document `lib` (its LIBRARY scripts ran
+// first in this session, docs/targets/FUSION.md §13).
+function datumLib(lib: string, key: string): number[] {
+  const docs = adsk.core.Application.get().documents;
+  for (let i = 0; i < docs.count; i++) {
+    const p: any = docs.item(i).products.itemByProductType('DesignProductType');
+    const a = p ? p.attributes.itemByName('datum', 'library') : null;
+    if (!a || a.value !== lib) continue;
+    const n = p.attributes.itemByName('datum_lib', key + '#n');
+    if (!n) throw new Error('frozen data ' + key + ' is not in the datum library document (run its LIBRARY scripts first)');
+    const parts: string[] = [];
+    for (let k = 0; k < Number(n.value); k++) {
+      const s = p.attributes.itemByName('datum_lib', key + '#' + k);
+      if (!s) throw new Error('frozen data ' + key + ': library part ' + k + ' is missing');
+      parts.push(s.value);
+    }
+    return datumUnpack(parts.join(''));
+  }
+  throw new Error('no datum library document ' + lib + ' is open: run its LIBRARY scripts first, in this session');
+}
+"#;
+
 /// The TypeScript for one frozen body: `function datumFrozen_<ident>(root:
 /// DatumFrozenComponent): DatumFrozenBRepBody`, calling [`RUNTIME`]'s `datumFrozenBody`
 /// with the body's data. `<ident>` is `name` with every character outside `[A-Za-z0-9_]`
 /// replaced by `_`; the body and its base feature carry `name` itself.
 pub fn frozen_body_ts(desc: &BrepDesc, name: &str) -> Result<String, FrozenBodyError> {
-    let data = checked_data(desc, name)?;
+    let packed = pack(&checked_data(desc, name)?);
     let mut out = header(desc, name);
-    let _ = writeln!(out, "  return datumFrozenBody(root, {}, [", js_string(name));
-    for chunk in data.chunks(16) {
-        let line: Vec<String> = chunk.iter().map(|&v| num(v)).collect();
-        let _ = writeln!(out, "    {},", line.join(", "));
-    }
-    out.push_str("  ]);\n}\n");
+    let _ = writeln!(
+        out,
+        "  return datumFrozenBody(root, {}, datumUnpack(`\n{}`));\n}}",
+        js_string(name),
+        wrap(&packed)
+    );
     Ok(out)
 }
 
@@ -250,7 +335,7 @@ pub fn frozen_body_chunks(
     name: &str,
     max_bytes: usize,
 ) -> Result<Vec<String>, FrozenBodyError> {
-    let slices = data_slices(checked_data(desc, name)?, max_bytes);
+    let slices = data_slices(&pack(&checked_data(desc, name)?), max_bytes);
     let n = slices.len();
     let quoted = js_string(name);
     let mut out = Vec::with_capacity(n);
@@ -287,7 +372,7 @@ pub fn frozen_body_chunks(
     if n == 1 {
         let _ = writeln!(
             body,
-            "  return datumFrozenBody(root, {quoted}, [{}]);\n}}",
+            "  return datumFrozenBody(root, {quoted}, datumUnpack(`\n{}`));\n}}",
             slices[0]
         );
     } else {
@@ -306,39 +391,132 @@ pub fn frozen_body_chunks(
         let _ = writeln!(body, "  parts.push(`\n{}`);", slices[n - 1]);
         let _ = writeln!(
             body,
-            "  return datumFrozenBody(root, {quoted}, parts.join(',').split(',').map(Number));\n}}"
+            "  return datumFrozenBody(root, {quoted}, datumUnpack(parts.join('')));\n}}"
         );
     }
     out.push(script(&body, name, n == 1));
     Ok(out)
 }
 
-/// The body's data as slices of at most about `max_bytes` of text each: 16 numbers per line,
-/// lines joined by ",\n" — read back by `split(',').map(Number)` (which skips the
-/// whitespace), so a slice is a template literal a reader can follow.
-fn data_slices(data: Vec<f64>, max_bytes: usize) -> Vec<String> {
-    let mut slices: Vec<Vec<String>> = vec![Vec::new()];
-    let mut bytes = 0;
-    for v in data {
+/// Packed data ([`pack`]) as slices of at most about `max_bytes` of text each, every slice
+/// in lines of [`wrap`] — joined back (`join('')`, whitespace ignored) by the reader.
+fn data_slices(packed: &str, max_bytes: usize) -> Vec<String> {
+    let step = max_bytes.max(32) * 100 / 103;
+    let mut out = Vec::new();
+    let mut rest = packed;
+    while !rest.is_empty() {
+        let (a, b) = rest.split_at(step.min(rest.len()));
+        out.push(wrap(a));
+        rest = b;
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+/// The frozen data as PACKED text (read by [`RUNTIME`]'s `datumUnpack`): the numbers as
+/// comma-separated tokens, then `|` and a base64 blob — a number whose shortest decimal
+/// form is at most 10 characters is that token, every other one an EMPTY token and its
+/// little-endian float64 in the blob (16–19 digits of text become 10.7 characters). Exact:
+/// both forms read back to the same `f64`.
+pub fn pack(data: &[f64]) -> String {
+    let mut toks = String::with_capacity(data.len() * 4);
+    let mut blob: Vec<u8> = Vec::new();
+    for (i, &v) in data.iter().enumerate() {
+        if i > 0 {
+            toks.push(',');
+        }
         let t = num(v);
-        let last = slices.last_mut().expect("one slice");
-        if !last.is_empty() && bytes + 2 + t.len() > max_bytes.max(64) {
-            bytes = t.len();
-            slices.push(vec![t]);
+        if t.len() <= 10 {
+            toks.push_str(&t);
         } else {
-            bytes += 2 + t.len();
-            last.push(t);
+            blob.extend_from_slice(&v.to_le_bytes());
         }
     }
-    slices
-        .iter()
-        .map(|s| {
-            s.chunks(16)
-                .map(|l| l.join(", "))
-                .collect::<Vec<_>>()
-                .join(",\n")
-        })
-        .collect()
+    toks.push('|');
+    toks.push_str(&base64(&blob));
+    toks
+}
+
+/// The key of packed data: `d` and its FNV-1a 64-bit hash in hex (equal data, equal key).
+pub fn data_key(packed: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in packed.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("d{h:016x}")
+}
+
+/// Standard base64 (RFC 4648, with padding).
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        out.push(A[(n >> 18) as usize & 63] as char);
+        out.push(A[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { A[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// Text in lines of at most 120 characters, each indented two spaces (a template literal a
+/// script's line-based tools leave alone; `datumUnpack` drops the whitespace).
+fn wrap(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + s.len() / 40);
+    for (k, c) in s.as_bytes().chunks(120).enumerate() {
+        if k > 0 {
+            out.push('\n');
+        }
+        out.push_str("  ");
+        out.push_str(std::str::from_utf8(c).unwrap_or(""));
+    }
+    out
+}
+
+/// The frozen data of `desc` as a body named `name` writes it (the checks every writer entry
+/// point makes), PACKED ([`pack`]).
+pub fn packed_data(desc: &BrepDesc, name: &str) -> Result<String, FrozenBodyError> {
+    Ok(pack(&checked_data(desc, name)?))
+}
+
+/// `function D_<key>(): number[]` returning the packed data inline.
+pub fn data_fn_inline(key: &str, packed: &str) -> String {
+    format!("function D_{key}(): number[] {{ return datumUnpack(`\n{}`); }}\n", wrap(packed))
+}
+
+/// `function D_<key>(): number[]` reading the packed data back from the active design's
+/// attributes (group `datum_frozen`, names `<key>#0`, `<key>#1`, …, kept for another body
+/// of the same data), and the slices ([`frozen_data_scripts`] stores them first).
+pub fn data_fn_reader(key: &str, packed: &str, max_bytes: usize) -> (String, Vec<String>) {
+    let slices = data_slices(packed, max_bytes);
+    let f = format!(
+        "function D_{key}(): number[] {{\n  const design = DESIGN, parts: string[] = [];\n  for (let k = 0; k < {n}; k++) {{\n    const a = design.attributes.itemByName('datum_frozen', '{key}#' + k);\n    if (!a) throw new Error('frozen data {key}: part ' + (k + 1) + ' is missing (run the data scripts first, in order, in this document)');\n    parts.push(a.value);\n  }}\n  return datumUnpack(parts.join(''));\n}}\n",
+        n = slices.len()
+    );
+    (f, slices)
+}
+
+/// `function D_<key>(): number[]` reading the data from the open library document `lib`
+/// ([`LIB_RUNTIME`]'s `datumLib`).
+pub fn data_fn_library(key: &str, lib: &str) -> String {
+    format!("function D_{key}(): number[] {{ return datumLib({}, '{key}'); }}\n", js_string(lib))
+}
+
+/// One body's function `datumFrozen_<ident>(root)`: [`RUNTIME`]'s `datumFrozenBody` over the
+/// data `D_<key>()`.
+pub fn body_fn(desc: &BrepDesc, name: &str, key: &str) -> String {
+    let mut out = header(desc, name).replace(
+        "(root: DatumFrozenComponent)",
+        "(root: DatumFrozenComponent, m?: number[])",
+    );
+    let _ = writeln!(out, "  return datumFrozenBody(root, {}, D_{key}(), m);\n}}", js_string(name));
+    out
 }
 
 /// One body as a READER of stored data, for a parametric script too large for one call:
@@ -352,7 +530,7 @@ pub fn frozen_body_reader(
     name: &str,
     max_bytes: usize,
 ) -> Result<(String, Vec<String>), FrozenBodyError> {
-    let slices = data_slices(checked_data(desc, name)?, max_bytes);
+    let slices = data_slices(&pack(&checked_data(desc, name)?), max_bytes);
     let quoted = js_string(name);
     let mut body = header(desc, name);
     body.push_str("  const design = root.parentDesign;\n  const parts: string[] = [];\n");
@@ -369,7 +547,7 @@ pub fn frozen_body_reader(
     body.push_str("    parts.push(a.value);\n    a.deleteMe();\n  }\n");
     let _ = writeln!(
         body,
-        "  return datumFrozenBody(root, {quoted}, parts.join(',').split(',').map(Number));\n}}"
+        "  return datumFrozenBody(root, {quoted}, datumUnpack(parts.join('')));\n}}"
     );
     Ok((body, slices))
 }
@@ -443,6 +621,77 @@ pub fn frozen_data_scripts(
             let _ = writeln!(
                 s,
                 "  adsk.result = JSON.stringify({{ data: {}, of: {n}, stored: {} }});\n}}\n\nrun();",
+                k + 1,
+                lines.len()
+            );
+            s
+        })
+        .collect()
+}
+
+/// The LIBRARY scripts of a documents export: every distinct frozen data `(key, packed)`
+/// stored ONCE per session as attributes (`datum_lib`, `<key>#<k>` slices and `<key>#n` their
+/// count) of a library document that stays open while the parts are built — each part's
+/// `D_<key>()` reads it from there ([`LIB_RUNTIME`]). Scripts of at most about `max_bytes`;
+/// the first opens the document and marks it (`datum` / `library` = `lib`), every later one
+/// checks that the active document is it. Run them in order, first, in the session.
+pub fn library_scripts(bodies: &[(String, String)], max_bytes: usize, lib: &str) -> Vec<String> {
+    let mut stores: Vec<Vec<String>> = vec![Vec::new()];
+    let mut bytes = 0;
+    for (key, packed) in bodies {
+        let slices = data_slices(packed, max_bytes);
+        let n = slices.len();
+        for (k, slice) in slices.iter().enumerate() {
+            let mut line = format!(
+                "  design.attributes.add('datum_lib', '{key}#{k}', `\n{slice}`);\n"
+            );
+            if k + 1 == n {
+                line.push_str(&format!("  design.attributes.add('datum_lib', '{key}#n', '{n}');\n"));
+            }
+            let last = stores.last_mut().expect("one script");
+            if !last.is_empty() && bytes + line.len() > max_bytes {
+                bytes = line.len();
+                stores.push(vec![line]);
+            } else {
+                bytes += line.len();
+                last.push(line);
+            }
+        }
+    }
+    let n = stores.len();
+    let lib_q = js_string(lib);
+    stores
+        .iter()
+        .enumerate()
+        .map(|(k, lines)| {
+            let mut s = String::new();
+            let _ = writeln!(
+                s,
+                "// Generated by datum (datum-param targets::fusion::brep): the frozen-data LIBRARY, \
+                 part {} of {n}. Run every part in order, FIRST in the session: the part scripts \
+                 read it from this open document.",
+                k + 1
+            );
+            s.push_str("type DatumLibDesign = import('@adsk/fusion').adsk.fusion.Design;\n");
+            s.push_str("function run() {\n  const app = adsk.core.Application.get();\n");
+            if k == 0 {
+                s.push_str("  app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);\n");
+                s.push_str("  const design = app.activeProduct as DatumLibDesign;\n");
+                let _ = writeln!(s, "  design.attributes.add('datum', 'library', {lib_q});");
+            } else {
+                s.push_str("  const design = app.activeProduct as DatumLibDesign;\n");
+                let _ = writeln!(
+                    s,
+                    "  const mark = design.attributes.itemByName('datum', 'library');\n  if (!mark || mark.value !== {lib_q}) throw new Error('library part {} needs the library document active (run the LIBRARY scripts in order)');",
+                    k + 1
+                );
+            }
+            for l in lines {
+                s.push_str(l);
+            }
+            let _ = writeln!(
+                s,
+                "  adsk.result = JSON.stringify({{ library: {}, of: {n}, stored: {} }});\n}}\n\nrun();",
                 k + 1,
                 lines.len()
             );
@@ -639,12 +888,13 @@ fn body_data(desc: &BrepDesc) -> Result<Vec<f64>, String> {
             }
         }
     }
+    let mut copies = Copies::default();
     let mut d = vec![verts.len() as f64];
     for &v in &verts {
         d.extend(desc.vertices[v].point.map(cm));
     }
     d.push(edges.len() as f64);
-    for &e in &edges {
+    for (k, &e) in edges.iter().enumerate() {
         let edge = &desc.edges[e];
         d.push(vert_ix[edge.start].unwrap_or(0) as f64);
         d.push(vert_ix[edge.end].unwrap_or(0) as f64);
@@ -652,7 +902,10 @@ fn body_data(desc: &BrepDesc) -> Result<Vec<f64>, String> {
             .curve
             .as_ref()
             .ok_or("a degenerate edge is in a loop")?;
-        edge_data(&mut d, curve, edge.range).map_err(|m| format!("edge {e}: {m}"))?;
+        let mut rec = Vec::new();
+        edge_data(&mut rec, curve, edge.range).map_err(|m| format!("edge {e}: {m}"))?;
+        let ends = [desc.vertices[edge.start].point.map(cm), desc.vertices[edge.end].point.map(cm)];
+        d.extend(copies.edge(k, rec, ends));
     }
     // Lumps: each solid (its shells, outer first), each free shell, the loose faces.
     let mut lumps: Vec<Vec<&[usize]>> = desc
@@ -678,8 +931,10 @@ fn body_data(desc: &BrepDesc) -> Result<Vec<f64>, String> {
             d.push(shell.len() as f64);
             for &fi in shell.iter() {
                 let f = &desc.faces[fi];
-                face_data(&mut d, &f.surface, f.reversed)
+                let mut rec = Vec::new();
+                face_data(&mut rec, &f.surface, f.reversed)
                     .map_err(|m| format!("face {fi} ({}): {m}", f.surface.kind()))?;
+                d.extend(copies.face(rec));
                 d.push(faces[fi].len() as f64);
                 for lp in &faces[fi] {
                     d.push(lp.len() as f64);
@@ -691,7 +946,199 @@ fn body_data(desc: &BrepDesc) -> Result<Vec<f64>, String> {
             }
         }
     }
-    Ok(d)
+    let mut out = vec![copies.motions.len() as f64];
+    for m in &copies.motions {
+        out.extend(m);
+    }
+    out.extend(d);
+    Ok(out)
+}
+
+/// How close (cm) a pole must land to count a curve / surface as a moved copy: 1e-9 mm.
+const COPY_TOL: f64 = 1e-10;
+
+/// Originals by shape signature: per signature, the written `(index, poles)`.
+type Originals = Vec<(Vec<u64>, Vec<(usize, Vec<[f64; 3]>)>)>;
+
+/// The COPY detection of [`body_data`] (module docs): the NURBS curves and surfaces written
+/// so far by their shape signature, and the motions of the copies.
+#[derive(Default)]
+struct Copies {
+    /// Per signature: the written originals `(index, poles)`.
+    curves: Originals,
+    surfaces: Originals,
+    /// The faces written so far (copies included: a copy's index counts like any face).
+    faces: usize,
+    /// The motions `[r | t]` (cm), each once.
+    motions: Vec<[f64; 12]>,
+}
+
+impl Copies {
+    /// Edge `k`'s record (`kind, …`), or a line / a copy of an earlier curve.
+    fn edge(&mut self, k: usize, rec: Vec<f64>, ends: [[f64; 3]; 2]) -> Vec<f64> {
+        let Some((sig, poles)) = nurbs_parts(&rec, 0, 1) else {
+            return rec;
+        };
+        // A straight two-pole degree-1 curve between the edge's own vertices is a line.
+        if rec[1] == 1.0 && poles.len() == 2 && rec[3] == 0.0 {
+            let on = |a: [f64; 3], b: [f64; 3]| dist(a, b) <= COPY_TOL;
+            if (on(poles[0], ends[0]) && on(poles[1], ends[1]))
+                || (on(poles[0], ends[1]) && on(poles[1], ends[0]))
+            {
+                return vec![1.0];
+            }
+        }
+        match find_copy(&mut self.curves, sig, poles, k, &mut self.motions) {
+            Some((orig, t)) => vec![5.0, orig as f64, t as f64],
+            None => rec,
+        }
+    }
+
+    /// A face's record (`reversed, kind, …` up to its loops), or a copy of an earlier one.
+    fn face(&mut self, rec: Vec<f64>) -> Vec<f64> {
+        let k = self.faces;
+        self.faces += 1;
+        let Some((sig, poles)) = nurbs_parts(&rec, 1, 2) else {
+            return rec;
+        };
+        match find_copy(&mut self.surfaces, sig, poles, k, &mut self.motions) {
+            Some((orig, t)) => vec![rec[0], 7.0, orig as f64, t as f64],
+            None => rec,
+        }
+    }
+}
+
+/// A NURBS record's shape signature (everything but the poles, knots normalized to [0, 1]
+/// and rounded to 1e-12) and its poles; `None` for any other kind. `at`: where the kind
+/// sits in the record; `dims`: 1 for a curve, 2 for a surface.
+fn nurbs_parts(rec: &[f64], at: usize, dims: usize) -> Option<(Vec<u64>, Vec<[f64; 3]>)> {
+    let want = if dims == 1 { 4.0 } else { 6.0 };
+    if rec.get(at) != Some(&want) {
+        return None;
+    }
+    let head = if dims == 1 { 3 } else { 7 };
+    let h = rec.get(at + 1..at + 1 + head)?;
+    let n = if dims == 1 { h[1] as usize } else { h[2] as usize * h[3] as usize };
+    let rational = h[head - 1] != 0.0;
+    let mut i = at + 1 + head;
+    let poles: Vec<[f64; 3]> = rec.get(i..i + 3 * n)?.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    i += 3 * n;
+    let mut sig: Vec<u64> = vec![dims as u64];
+    sig.extend(h.iter().map(|v| v.to_bits()));
+    if rational {
+        sig.extend(rec.get(i..i + n)?.iter().map(|v| v.to_bits()));
+        i += n;
+    }
+    for _ in 0..dims {
+        let k = *rec.get(i)? as usize;
+        let knots = rec.get(i + 1..i + 1 + k)?;
+        let mults = rec.get(i + 1 + k..i + 1 + 2 * k)?;
+        let (a, b) = (knots[0], knots[k - 1]);
+        sig.push(k as u64);
+        sig.extend(knots.iter().map(|&t| (((t - a) / (b - a)) * 1e12).round() as i64 as u64));
+        sig.extend(mults.iter().map(|v| v.to_bits()));
+        i += 1 + 2 * k;
+    }
+    (i == rec.len()).then_some((sig, poles))
+}
+
+/// An earlier original of the same signature whose poles move rigidly onto `poles`: its
+/// index and the motion's index (added when new). Else `poles` becomes an original.
+fn find_copy(
+    groups: &mut Originals,
+    sig: Vec<u64>,
+    poles: Vec<[f64; 3]>,
+    index: usize,
+    motions: &mut Vec<[f64; 12]>,
+) -> Option<(usize, usize)> {
+    let g = match groups.iter().position(|(s, _)| *s == sig) {
+        Some(g) => g,
+        None => {
+            groups.push((sig, Vec::new()));
+            groups.len() - 1
+        }
+    };
+    let found = groups[g].1.iter().find_map(|(orig, a)| rigid_fit(a, &poles).map(|m| (*orig, m)));
+    match found {
+        Some((orig, m)) => {
+            let t = motions
+                .iter()
+                .position(|x| x.iter().zip(&m).all(|(p, q)| (p - q).abs() <= 1e-13))
+                .unwrap_or_else(|| {
+                    motions.push(m);
+                    motions.len() - 1
+                });
+            Some((orig, t))
+        }
+        None => {
+            groups[g].1.push((index, poles));
+            None
+        }
+    }
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The proper rigid motion `[r | t]` that moves every point of `a` onto the same point of
+/// `b` within [`COPY_TOL`] (from a frame on three spread points of each), if one does.
+fn rigid_fit(a: &[[f64; 3]], b: &[[f64; 3]]) -> Option<[f64; 12]> {
+    if a.len() != b.len() || a.len() < 3 {
+        return None;
+    }
+    let i1 = (1..a.len()).max_by(|&x, &y| dist(a[x], a[0]).total_cmp(&dist(a[y], a[0])))?;
+    let e1 = sub(a[i1], a[0]);
+    let off = |p: [f64; 3]| {
+        let v = sub(p, a[0]);
+        let l = dot(v, e1) / dot(e1, e1);
+        dist(v, scale(e1, l))
+    };
+    let i2 = (1..a.len()).max_by(|&x, &y| off(a[x]).total_cmp(&off(a[y])))?;
+    if dist(a[i1], a[0]) < 1e-6 || off(a[i2]) < 1e-6 {
+        return None;
+    }
+    let frame = |p: &[[f64; 3]]| -> Option<[[f64; 3]; 3]> {
+        let u = sub(p[i1], p[0]);
+        let lu = dot(u, u).sqrt();
+        let u = scale(u, 1.0 / lu);
+        let w = sub(p[i2], p[0]);
+        let w = sub(w, scale(u, dot(w, u)));
+        let lw = dot(w, w).sqrt();
+        if lu < 1e-9 || lw < 1e-9 {
+            return None;
+        }
+        let w = scale(w, 1.0 / lw);
+        Some([u, w, cross(u, w)])
+    };
+    let (fa, fb) = (frame(a)?, frame(b)?);
+    // r = Fb · Faᵀ (rows of F are its axes): r x = Σ_k (fa_k · x) fb_k.
+    let mut r = [[0.0; 3]; 3];
+    for (i, row) in r.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| fb[k][i] * fa[k][j]).sum();
+        }
+    }
+    let apply = |p: [f64; 3]| [dot(r[0], p), dot(r[1], p), dot(r[2], p)];
+    let t = sub(b[0], apply(a[0]));
+    if a.iter().zip(b).any(|(p, q)| {
+        let m = apply(*p);
+        dist([m[0] + t[0], m[1] + t[1], m[2] + t[2]], *q) > COPY_TOL
+    }) {
+        return None;
+    }
+    Some([
+        r[0][0], r[0][1], r[0][2], t[0], r[1][0], r[1][1], r[1][2], t[1], r[2][0], r[2][1], r[2][2],
+        t[2],
+    ])
 }
 
 /// The loops left of one loop of face `fi` once its seams and degenerate edges are

@@ -198,6 +198,7 @@ fn a_feature_the_backend_cannot_build_is_an_error_naming_it() {
                 brep: None,
             },
             ignores: Vec::new(),
+            reason: String::new(),
         }),
     );
     let model = b.finish().unwrap();

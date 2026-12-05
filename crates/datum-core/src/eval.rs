@@ -271,6 +271,31 @@ pub(crate) struct ParametricEval {
     pub bound: BTreeMap<String, Quantity>,
 }
 
+/// Where a field of a flattened struct parameter got its value
+/// (`Evaluator::eval_flat_struct`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FlatRole {
+    /// A pin / `--set` / override of `<param>.<field>`.
+    Fixed,
+    /// The caller's own constructor call (`c: cfg(tb: 4mm)`).
+    Passed,
+    /// The default call's argument (no constructor call passed), or the constructor's own
+    /// default. `constant`: that expression is a constant (a FREE parameter at its value);
+    /// else it is the constructor's formula over its earlier parameters (DERIVED).
+    Default { constant: bool },
+}
+
+/// What a field of a flattened struct parameter is in a parametric record.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FlatDecl {
+    /// A free parameter (its own `Param` leaf).
+    Free(crate::param::ParamOrigin),
+    /// A derived parameter (its formula's expression).
+    Derived,
+    /// No parameter of the export.
+    Hidden,
+}
+
 /// How a parametric compile runs the part function it exports
 /// ([`evaluate_entry_point`], built by [`crate::param::compile_parametric`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -293,6 +318,9 @@ pub(crate) struct EntrySpec {
     /// `process …;` as the ordinary compile ends with it — seeded before the function
     /// runs, so its settings reads see what the build's do.
     pub build_process: Option<(String, BTreeMap<String, Quantity>)>,
+    /// `Some(names)`: only these parameters (rows — `hub`, `c.tb`) are parameters of the
+    /// export; every other one is held at its value (a constant). `None`: every one.
+    pub only: Option<std::collections::BTreeSet<String>>,
 }
 
 /// The build default process (and its settings block) `fn main` ends with: an ordinary
@@ -372,6 +400,7 @@ pub(crate) fn evaluate_entry_point(
             ev.design.manufacturing.default_settings = settings.clone();
         }
         ev.seed_imports();
+        ev.entry_only = spec.only.clone();
         let ret = ev.run_parametric(&spec.symbol, &spec.pinned, &spec.set);
         let root = ret.as_ref().and_then(Value::as_shape);
         if !ev.aborted {
@@ -800,6 +829,8 @@ enum Value {
     SpringStrip(crate::spring::strip::StripStock, bool),
     /// A retained-joint spec (W5), by index into [`Design::joints`].
     Joint(usize),
+    /// A dovetail spec, by index into [`Design::dovetails`].
+    Dovetail(usize),
     /// A norm-referenced, PURCHASED standard part, by index into
     /// [`Design::standard_parts`].
     StandardPart(usize),
@@ -819,6 +850,8 @@ enum Value {
     },
     /// A FEM load case (W4b), by id into [`Design::fem_cases`].
     LoadCase(crate::ir::FemCaseId),
+    /// How an assembly load case joins its members: `contact(…)` / `tied()`.
+    FemInterface(crate::ir::FemInterface),
     /// A ride tensioner `tensioner(points, direction, lo, hi [, idler])` (W6b), validated.
     /// Consumed by `ride(...)`.
     Tensioner(crate::ir::RideTensioner),
@@ -865,10 +898,12 @@ impl Value {
             Value::SpringGuide(_) => "spring guide",
             Value::SpringStrip(..) => "spring strip stock",
             Value::Joint(_) => "joint",
+            Value::Dovetail(_) => "dovetail",
             Value::StandardPart(_) => "standard part",
             Value::FemFixture { .. } => "fixture",
             Value::FemForce { .. } => "force load",
             Value::LoadCase(_) => "load case",
+            Value::FemInterface(_) => "interface model",
             Value::Tensioner(_) => "tensioner",
             Value::Wheel(_) => "wheel",
             Value::RideAssembly(_) => "ride assembly",
@@ -1004,6 +1039,8 @@ struct Evaluator<'a> {
     /// The exported call's parameters bound to a value (pinned, passed, or a constant
     /// default), by name.
     entry_bound: BTreeMap<String, Quantity>,
+    /// [`EntrySpec::only`] of a direct parametric run ([`Self::run_parametric`]).
+    entry_only: Option<std::collections::BTreeSet<String>>,
     /// Whether the parametric shadow records decisions now: while the exported function
     /// runs (outside it no value can depend on a parameter, and a decision on an untracked
     /// value there is none of the export's).
@@ -1085,6 +1122,7 @@ impl<'a> Evaluator<'a> {
             entry: None,
             entry_value: None,
             entry_bound: BTreeMap::new(),
+            entry_only: None,
             param_live: false,
             override_call: None,
         }
@@ -1638,6 +1676,9 @@ impl<'a> Evaluator<'a> {
                     span,
                 } => {
                     self.eval_assign_stmt(target, value, *span, scope)?;
+                }
+                Stmt::Name { target, name, span } => {
+                    self.eval_name_stmt(target, name, *span, scope)?;
                 }
                 Stmt::If {
                     cond,
@@ -2701,6 +2742,14 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         };
+        if field.node == "name" {
+            self.fatal(
+                "`part.name` must be a string literal (`part.name = \"3-BS-A-2001_Kopf\";`)",
+                value.span(),
+                "E0200",
+            );
+            return Err(Abort);
+        }
         if field.node != "process" && field.node != "material" && field.node != "print_up" {
             self.fatal(
                 format!(
@@ -2878,6 +2927,121 @@ impl<'a> Evaluator<'a> {
         let spec = self.design.manufacturing.parts.entry(shape).or_default();
         spec.material = Some(material.ident.to_string());
         spec.material_span = Some(value.span());
+        Ok(())
+    }
+
+    /// `part.name = "…";` (LANGUAGE.md §7.5): record the NAME of the part bound to `name`
+    /// — or of every part of a bound LIST of parts — in [`Design::part_names`], keyed by
+    /// its geometry (like `.material`). The value is a string literal (the parser admits
+    /// one only here); it must be a plain name (`E0201`). A shape named twice differently
+    /// is `E0202`. The project's convention, the uniqueness over the design's distinct
+    /// parts and the registry are checked after evaluation ([`crate::naming`]).
+    fn eval_name_stmt(
+        &mut self,
+        target: &Expr,
+        name: &Spanned<String>,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let field = match target {
+            Expr::Field { field, .. } => Some(field.node.as_str()),
+            _ => None,
+        };
+        if field != Some("name") {
+            let what = match field {
+                Some(f) => format!("`part.{f}` does not take a string"),
+                None => "this is no part field".to_string(),
+            };
+            self.fatal(
+                format!(
+                    "a string literal is only a part's name (`part.name = \"…\";`): {what}"
+                ),
+                name.span,
+                "E0200",
+            );
+            return Err(Abort);
+        }
+        let Expr::Field { base, .. } = target else {
+            return Err(Abort);
+        };
+        let Expr::Ident { name: binding, .. } = base.as_ref() else {
+            self.fatal(
+                "`part.name = \"…\"` requires a named part (or list of parts) on the left",
+                base.span(),
+                "E0373",
+            );
+            return Err(Abort);
+        };
+        if let Err(why) = crate::naming::check_plain(&name.node) {
+            self.fatal(why, name.span, "E0201");
+            return Err(Abort);
+        }
+        let Some(current) = scope.lookup(binding).cloned() else {
+            self.fatal(format!("unbound name `{}`", binding), base.span(), "E0302");
+            return Err(Abort);
+        };
+        let not_a_part = |v: &Value| {
+            format!(
+                "`.name` may only be assigned on a part, an assembly or a list of them, found {}",
+                v.kind_name()
+            )
+        };
+        let mut shapes: Vec<ShapeId> = Vec::new();
+        match &current {
+            Value::Shape(shape) | Value::Part { shape, .. } => shapes.push(*shape),
+            Value::List(xs) => {
+                for x in xs {
+                    self.spend(name.span)?;
+                    match x {
+                        Value::Shape(shape) | Value::Part { shape, .. } => shapes.push(*shape),
+                        other => {
+                            let msg = not_a_part(other);
+                            self.fatal(msg, base.span(), "E0375");
+                            return Err(Abort);
+                        }
+                    }
+                }
+            }
+            other => {
+                let msg = not_a_part(other);
+                self.fatal(msg, base.span(), "E0375");
+                return Err(Abort);
+            }
+        }
+        let site = crate::ir::NameSite {
+            literal: name.span,
+            stmt: span,
+            binding: binding.clone(),
+        };
+        for shape in shapes {
+            self.spend(name.span)?;
+            let entry = self
+                .design
+                .part_names
+                .entry(shape)
+                .or_insert_with(|| crate::ir::PartName {
+                    name: name.node.clone(),
+                    sites: Vec::new(),
+                });
+            if entry.name != name.node {
+                let first = entry.sites.first().map(|s| s.literal);
+                let msg = format!(
+                    "this part is named `{}` here, but the same part was already named `{}`; \
+                     a part has one name — name each part once (or build a separate part)",
+                    name.node, entry.name
+                );
+                let mut d = Diagnostic::error(msg, name.span).with_code("E0202");
+                if let Some(first) = first {
+                    d = d.with_label(crate::diag::Label::new(first, "named here first"));
+                }
+                self.diagnostics.push(d);
+                self.aborted = true;
+                return Err(Abort);
+            }
+            if !entry.sites.iter().any(|s| s.literal == site.literal) {
+                entry.sites.push(site.clone());
+            }
+        }
         Ok(())
     }
 
@@ -3405,6 +3569,9 @@ impl<'a> Evaluator<'a> {
         // W5: a joint's features and attachment dimensions.
         if let Value::Joint(k) = &base_v {
             return self.eval_joint_field(*k, field, span);
+        }
+        if let Value::Dovetail(k) = &base_v {
+            return self.eval_dovetail_field(*k, field, span);
         }
         // W7 B6: a struct value's field. The base was copied (and charged) when it was
         // read; the field is moved out of that copy.
@@ -3986,6 +4153,10 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             "tongue_joint" => (Some(self.eval_tongue_builder(args, span, scope)), untracked),
+            "dovetail_joint" | "lap_dovetail" => (
+                Some(self.eval_dovetail_builder(&name, args, span, scope)),
+                untracked,
+            ),
             "panel_mount" => (
                 Some(self.eval_frame_connector(
                     "panel_mount",
@@ -4241,6 +4412,22 @@ impl<'a> Evaluator<'a> {
         self.in_imported_module = crate::module::is_imported_symbol(fn_name);
         let mut scope = Scope::new();
         for p in &f.params {
+            if dimension_of_type(&p.ty).is_none() {
+                // A struct argument / module context, flattened through its constructor
+                // (its pinned fields `c.tb`, the rest the constructor's defaults).
+                let sp = match crate::configure::struct_param(self.program, f, p) {
+                    Ok(sp) => sp,
+                    Err(e) => {
+                        self.fatal(e.message(), p.name.span, e.code());
+                        return None;
+                    }
+                };
+                let v = self
+                    .eval_flat_struct(&sp, pinned, None, p.name.span, &|_, _, _| FlatDecl::Hidden)
+                    .ok()?;
+                scope.bind_prov(p.name.node.clone(), v, crate::ir::Provenance::None);
+                continue;
+            }
             let q = match pinned.get(&p.name.node).copied() {
                 Some(q) => q,
                 // Fall back to the parameter's default. Evaluate it against the
@@ -4290,9 +4477,39 @@ impl<'a> Evaluator<'a> {
         use crate::param::ParamOrigin;
         let f = self.fns.get(fn_name).copied()?;
         self.in_imported_module = crate::module::is_imported_symbol(fn_name);
+        let only = self.entry_only.clone();
         let mut scope = Scope::new();
         for p in &f.params {
             let name = p.name.node.as_str();
+            if dimension_of_type(&p.ty).is_none() {
+                // A struct argument / module context, flattened (`c.tb`): every pinned
+                // field free, every other one its constructor's formula.
+                let sp = match crate::configure::struct_param(self.program, f, p) {
+                    Ok(sp) => sp,
+                    Err(e) => {
+                        self.fatal(e.message(), p.name.span, e.code());
+                        return None;
+                    }
+                };
+                let decide = |key: &str, role: FlatRole, _: Option<&Expr>| -> FlatDecl {
+                    if only.as_ref().is_some_and(|o| !o.contains(key)) {
+                        return FlatDecl::Hidden;
+                    }
+                    match role {
+                        FlatRole::Fixed if set.contains_key(key) => {
+                            FlatDecl::Free(ParamOrigin::Pinned)
+                        }
+                        FlatRole::Fixed => FlatDecl::Free(ParamOrigin::Default),
+                        _ => FlatDecl::Derived,
+                    }
+                };
+                let v = self
+                    .eval_flat_struct(&sp, pinned, None, p.name.span, &decide)
+                    .ok()?;
+                scope.bind(p.name.node.clone(), v);
+                continue;
+            }
+            let hidden = only.as_ref().is_some_and(|o| !o.contains(name));
             let origin = if set.contains_key(name) {
                 ParamOrigin::Pinned
             } else if pinned.contains_key(name) {
@@ -4301,6 +4518,7 @@ impl<'a> Evaluator<'a> {
                 ParamOrigin::Derived
             };
             let (q, sym, kind) = match pinned.get(name).copied() {
+                Some(q) if hidden => (q, Sym::Const, ParamKind::Derived { expr: Sym::Const }),
                 Some(q) => {
                     let (n0, g0) = self
                         .param
@@ -4331,7 +4549,7 @@ impl<'a> Evaluator<'a> {
                 },
             };
             self.resolved_args.insert(p.name.node.clone(), q);
-            if let Some(st) = self.param.as_mut() {
+            if let Some(st) = self.param.as_mut().filter(|_| !hidden) {
                 st.declare(name, q, kind, origin);
             }
             scope.bind(p.name.node.clone(), Value::Number(q, sym));
@@ -5735,7 +5953,10 @@ impl<'a> Evaluator<'a> {
                         );
                         return Err(Abort);
                     }
-                    while next_pos < slot.len() && slot[next_pos].is_some() {
+                    // A module context parameter is set by name only.
+                    while next_pos < slot.len()
+                        && (slot[next_pos].is_some() || params[next_pos].context)
+                    {
                         next_pos += 1;
                     }
                     if next_pos >= slot.len() {
@@ -5743,7 +5964,7 @@ impl<'a> Evaluator<'a> {
                             format!(
                                 "`{}` takes {} argument(s), but more were given",
                                 f.name.node,
-                                params.len()
+                                params.iter().filter(|p| !p.context).count()
                             ),
                             arg.value.span(),
                             "E0314",
@@ -5796,9 +6017,75 @@ impl<'a> Evaluator<'a> {
             Caller(&'e Expr),
             Default(&'e Expr),
             Override(Quantity),
+            /// A flattened struct parameter with overridden fields (`c.tb`): its
+            /// constructor call, the caller's own constructor arguments if it passed one.
+            Flat(crate::configure::StructParam, BTreeMap<String, Quantity>, Option<&'e [Arg]>),
         }
         let mut sources: Vec<(String, Source)> = Vec::with_capacity(params.len());
         for (i, p) in params.iter().enumerate() {
+            if apply_overrides && dimension_of_type(&p.ty).is_none() {
+                let prefix = format!("{}.", p.name.node);
+                let fields: BTreeMap<String, Quantity> = self
+                    .overrides
+                    .range(prefix.clone()..)
+                    .take_while(|(k, _)| k.starts_with(&prefix))
+                    .map(|(k, q)| (k.clone(), *q))
+                    .collect();
+                if !fields.is_empty() {
+                    let sp = match crate::configure::struct_param(self.program, f, p) {
+                        Ok(sp) => sp,
+                        Err(e) => {
+                            self.fatal(e.message(), span, e.code());
+                            return Err(Abort);
+                        }
+                    };
+                    let passed = match slot[i] {
+                        None => None,
+                        Some(Expr::Call { callee, args, .. })
+                            if matches!(callee.as_ref(), Expr::Ident { name, .. } if *name == sp.ctor) =>
+                        {
+                            Some(args.as_slice())
+                        }
+                        Some(other) => {
+                            self.fatal(
+                                format!(
+                                    "`{}` is overridden field by field, but the call passes it a \
+                                     value that is not a call of its constructor `{}`",
+                                    p.name.node,
+                                    unmangle_name(&sp.ctor)
+                                ),
+                                other.span(),
+                                "E0474",
+                            );
+                            return Err(Abort);
+                        }
+                    };
+                    let ctor = self.fns.get(sp.ctor.as_str()).copied();
+                    let mut checked = BTreeMap::new();
+                    for (k, q) in &fields {
+                        let field = &k[prefix.len()..];
+                        let reference = ctor
+                            .and_then(|c| c.params.iter().find(|q| q.name.node == field))
+                            .and_then(|q| self.param_reference_quantity(None, q.default.as_ref(), &q.ty));
+                        let Some(reference) = reference.or_else(|| {
+                            ctor.and_then(|c| c.params.iter().find(|q| q.name.node == field))
+                                .and_then(|q| dimension_of_type(&q.ty))
+                                .map(|d| Quantity::new(0.0, d))
+                        }) else {
+                            continue; // not a field: reported as an unmatched override
+                        };
+                        match self.validate_override(k, *q, Some(reference), span) {
+                            Ok(qq) => {
+                                self.overrides_applied.insert(k.clone());
+                                checked.insert(k.clone(), qq);
+                            }
+                            Err(()) => return Err(Abort),
+                        }
+                    }
+                    sources.push((p.name.node.clone(), Source::Flat(sp, checked, passed)));
+                    continue;
+                }
+            }
             if apply_overrides {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
                     let reference =
@@ -5857,6 +6144,16 @@ impl<'a> Evaluator<'a> {
                     (v?, crate::ir::Provenance::None)
                 }
                 Source::Override(q) => (Value::konst(q), crate::ir::Provenance::None),
+                Source::Flat(sp, fields, passed) => {
+                    let v = self.eval_flat_struct(
+                        &sp,
+                        &fields,
+                        passed.map(|a| (a, &mut *scope)),
+                        span,
+                        &|_, _, _| FlatDecl::Hidden,
+                    )?;
+                    (v, crate::ir::Provenance::None)
+                }
             };
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);
@@ -5865,6 +6162,148 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.run_fn_body(f, callee_scope)
+    }
+
+    /// The value of the FLATTENED struct parameter `sp` (a module context or a struct
+    /// argument tunable through its constructor, [`crate::configure::StructParam`]):
+    /// its constructor called with each constructor parameter `q` bound to — in this
+    /// order — `fixed["<param>.<q>"]` (a pin, a `--set`, an override), the argument
+    /// the caller's own constructor call `passed` gives it (evaluated in the caller's
+    /// scope), the default call's (constant) argument ONLY when the caller passed no
+    /// constructor call, else `q`'s own default in the constructor's frame. A passed call
+    /// REPLACES the default call, exactly as the ordinary call `f(c: cfg(tb: 4mm))` binds
+    /// it: a field it leaves out is the constructor's own default, never the default
+    /// call's. With the parametric shadow on, `decide` says per field whether it is a FREE
+    /// parameter (its own `Param` leaf), a DERIVED one (declared with its expression) or no
+    /// parameter at all (its value, untouched).
+    fn eval_flat_struct<'p>(
+        &mut self,
+        sp: &crate::configure::StructParam,
+        fixed: &BTreeMap<String, Quantity>,
+        passed: Option<(&'p [Arg], &mut Scope)>,
+        span: Span,
+        decide: &dyn Fn(&str, FlatRole, Option<&Expr>) -> FlatDecl,
+    ) -> EvalOut<Value> {
+        let Some(ctor) = self.fns.get(sp.ctor.as_str()).copied() else {
+            self.fatal(
+                format!("unknown function `{}`", unmangle_name(&sp.ctor)),
+                span,
+                "E0310",
+            );
+            return Err(Abort);
+        };
+        // The default call stands only where the caller passed no constructor call.
+        let default_call = passed.is_none();
+        let (passed_args, mut caller_scope) = match passed {
+            Some((args, scope)) => (args, Some(scope)),
+            None => (&[][..], None),
+        };
+        // The passed constructor call's arguments, by constructor parameter.
+        let mut by_name: Vec<(&str, &'p Expr)> = Vec::new();
+        let mut pos = 0usize;
+        for a in passed_args {
+            let q = match &a.name {
+                Some(n) => Some(n.node.as_str()),
+                None => {
+                    pos += 1;
+                    ctor.params.get(pos - 1).map(|q| q.name.node.as_str())
+                }
+            };
+            if let Some(q) = q {
+                by_name.push((q, &a.value));
+            }
+        }
+        let ctor_module = crate::module::is_imported_symbol(&ctor.name.node);
+        let mut ctor_scope = Scope::new();
+        for q in &ctor.params {
+            let qn = q.name.node.as_str();
+            let key = format!("{}.{}", sp.param, qn);
+            let (v, role, src) = if let Some(val) = fixed.get(&key) {
+                (Value::konst(*val), FlatRole::Fixed, None)
+            } else if let Some((_, e)) = by_name.iter().find(|(n, _)| *n == qn) {
+                let v = match caller_scope.as_deref_mut() {
+                    Some(sc) => self.eval_expr(e, sc)?,
+                    None => self.eval_expr(e, &mut Scope::new())?,
+                };
+                (v, FlatRole::Passed, Some(*e))
+            } else if let Some((_, e)) = sp
+                .default_args
+                .iter()
+                .find(|(n, _)| default_call && n == qn)
+            {
+                // A constant (configure admits no other): it evaluates the same anywhere.
+                let v = self.eval_expr(e, &mut Scope::new())?;
+                (v, FlatRole::Default { constant: true }, None)
+            } else if let Some(d) = &q.default {
+                let caller = std::mem::replace(&mut self.in_imported_module, ctor_module);
+                let v = self.eval_expr(d, &mut ctor_scope);
+                self.in_imported_module = caller;
+                let constant = crate::configure::is_constant(d);
+                (v?, FlatRole::Default { constant }, None)
+            } else {
+                self.fatal(
+                    format!(
+                        "`{}` is missing argument `{qn}` (the field `{key}` of the struct \
+                         parameter `{}`)",
+                        unmangle_name(&ctor.name.node),
+                        sp.param
+                    ),
+                    span,
+                    "E0314",
+                );
+                return Err(Abort);
+            };
+            let Value::Number(qv, sym) = v else {
+                self.fatal(
+                    format!("`{key}` is a {}, not a number", v.kind_name()),
+                    src.map_or(span, Expr::span),
+                    "E0474",
+                );
+                return Err(Abort);
+            };
+            let decision = decide(&key, role, src);
+            let sym = match (&decision, self.param.is_some()) {
+                (FlatDecl::Free(origin), true) => {
+                    let (n0, g0) = self
+                        .param
+                        .as_ref()
+                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
+                    let leaf = self
+                        .param
+                        .as_mut()
+                        .map_or(Sym::Const, |st| st.leaf(&key, qv));
+                    self.charge_param(n0, g0, q.name.span)?;
+                    let kind = match leaf {
+                        Sym::Tracked(l) => ParamKind::Free { leaf: l },
+                        other => ParamKind::Derived { expr: other },
+                    };
+                    if let Some(st) = self.param.as_mut() {
+                        st.declare(&key, qv, kind, origin.clone());
+                    }
+                    leaf
+                }
+                (FlatDecl::Derived, true) => {
+                    if let Some(st) = self.param.as_mut() {
+                        st.declare(
+                            &key,
+                            qv,
+                            ParamKind::Derived { expr: sym },
+                            crate::param::ParamOrigin::Derived,
+                        );
+                    }
+                    sym
+                }
+                // No parameter of the export (or no shadow): a constant keeps `Const`, a
+                // formula its tracking over the free parameters.
+                _ => sym,
+            };
+            if matches!(decision, FlatDecl::Free(_)) {
+                self.entry_bound.insert(key.clone(), qv);
+            }
+            self.resolved_args.insert(key, qv);
+            ctor_scope.bind(qn.to_string(), Value::Number(qv, sym));
+        }
+        self.run_fn_body(ctor, ctor_scope)
     }
 
     /// Run the body of the user function `f` in its bound `callee_scope` (one call level
@@ -5924,8 +6363,8 @@ impl<'a> Evaluator<'a> {
         scope: &mut Scope,
     ) -> EvalOut<Value> {
         use crate::param::ParamOrigin;
-        let (set, constant_defaults) = match &self.entry {
-            Some(e) => (e.set.clone(), e.constant_defaults.clone()),
+        let (set, constant_defaults, only) = match &self.entry {
+            Some(e) => (e.set.clone(), e.constant_defaults.clone(), e.only.clone()),
             None => Default::default(),
         };
         let callee_module = crate::module::is_imported_symbol(&f.name.node);
@@ -5934,6 +6373,70 @@ impl<'a> Evaluator<'a> {
         for (i, p) in f.params.iter().enumerate() {
             let name = p.name.node.as_str();
             let bound = slot.get(i).copied().flatten();
+            // A struct argument / module context: flattened through its constructor,
+            // one parameter per field (`c.tb`).
+            if dimension_of_type(&p.ty).is_none() {
+                let sp = match crate::configure::struct_param(self.program, f, p) {
+                    Ok(sp) => sp,
+                    Err(e) => {
+                        self.fatal(e.message(), p.name.span, e.code());
+                        return Err(Abort);
+                    }
+                };
+                let passed = match bound {
+                    None => None,
+                    Some(Expr::Call { callee, args, .. })
+                        if matches!(callee.as_ref(), Expr::Ident { name: n, .. } if *n == sp.ctor) =>
+                    {
+                        Some(args.as_slice())
+                    }
+                    Some(other) => {
+                        self.fatal(
+                            format!(
+                                "the exported call passes `{name}` a value that is not a call of \
+                                 its constructor `{}` — only `{name}: {}(…)`, its fields as \
+                                 arguments, can be exported",
+                                unmangle_name(&sp.ctor),
+                                unmangle_name(&sp.ctor)
+                            ),
+                            other.span(),
+                            "E0474",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                let decide = |key: &str, role: FlatRole, src: Option<&Expr>| -> FlatDecl {
+                    if only.as_ref().is_some_and(|o| !o.contains(key)) {
+                        return FlatDecl::Hidden;
+                    }
+                    match role {
+                        FlatRole::Fixed => FlatDecl::Free(ParamOrigin::Pinned),
+                        FlatRole::Passed => FlatDecl::Free(ParamOrigin::Emitted {
+                            computed: src
+                                .filter(|e| !is_number_literal(e))
+                                .map(crate::pretty::format_expr),
+                        }),
+                        // Judged by the expression that bound it, not by the row: with a
+                        // passed call a field the call leaves out is the constructor's own
+                        // default, which may be a formula where the default call's argument
+                        // was a constant.
+                        FlatRole::Default { constant: true } => {
+                            FlatDecl::Free(ParamOrigin::Default)
+                        }
+                        FlatRole::Default { constant: false } => FlatDecl::Derived,
+                    }
+                };
+                let v = self.eval_flat_struct(
+                    &sp,
+                    &set,
+                    passed.map(|a| (a, &mut *scope)),
+                    span,
+                    &decide,
+                )?;
+                callee_scope.bind(name.to_string(), v);
+                continue;
+            }
+            let hidden = only.as_ref().is_some_and(|o| !o.contains(name));
             let pinned = match set.get(name).copied() {
                 Some(q) => {
                     let reference = self.param_reference_quantity(bound, p.default.as_ref(), &p.ty);
@@ -5995,6 +6498,12 @@ impl<'a> Evaluator<'a> {
                 None
             };
             let (q, sym, kind, origin) = match free {
+                Some((q, _)) if hidden => {
+                    // Not a parameter of the export: held at its value.
+                    self.resolved_args.insert(name.to_string(), q);
+                    callee_scope.bind(name.to_string(), Value::konst(q));
+                    continue;
+                }
                 Some((q, origin)) => {
                     let (n0, g0) = self
                         .param
@@ -6048,7 +6557,7 @@ impl<'a> Evaluator<'a> {
                 }
             };
             self.resolved_args.insert(name.to_string(), q);
-            if let Some(st) = self.param.as_mut() {
+            if let Some(st) = self.param.as_mut().filter(|_| !hidden) {
                 st.declare(name, q, kind, origin);
             }
             callee_scope.bind(name.to_string(), Value::Number(q, sym));
@@ -6248,6 +6757,7 @@ impl<'a> Evaluator<'a> {
                 op: CompareOp::Le,
                 threshold: Quantity::count(0.0),
                 span,
+                reference: None,
             }),
             span,
         });
@@ -6264,6 +6774,7 @@ impl<'a> Evaluator<'a> {
                 op: CompareOp::Ge,
                 threshold: Quantity::mm(0.0),
                 span,
+                reference: None,
             }),
             span,
         });
@@ -7121,6 +7632,7 @@ impl<'a> Evaluator<'a> {
                 op,
                 threshold,
                 span: *span,
+                reference: None,
             }));
         }
         Ok(None)
@@ -7151,6 +7663,24 @@ impl<'a> Evaluator<'a> {
         };
         for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, flip(cmp))] {
             if let Some((metric, a, b)) = self.match_metric_call(side, scope) {
+                // A FEM COMPARISON: `max_deflection(a, c) <= k * max_deflection(b, d)`.
+                if metric.fem_case().is_some() {
+                    if let Some((reference, scale)) = self.match_fem_reference(other, scope)? {
+                        return Ok(Some(ObligationPredicate {
+                            metric,
+                            a,
+                            b,
+                            op,
+                            threshold: Quantity::count(scale),
+                            span: *span,
+                            reference: Some(crate::ir::FemReference {
+                                metric: reference.0,
+                                part: reference.1,
+                                scale,
+                            }),
+                        }));
+                    }
+                }
                 let Some(threshold) = self.obligation_constant(other, scope)? else {
                     return Ok(None);
                 };
@@ -7161,6 +7691,7 @@ impl<'a> Evaluator<'a> {
                     op,
                     threshold,
                     span: *span,
+                    reference: None,
                 }));
             }
         }
@@ -7194,6 +7725,7 @@ impl<'a> Evaluator<'a> {
                     op,
                     threshold,
                     span: *span,
+                    reference: None,
                 }));
             }
         }
@@ -7218,6 +7750,43 @@ impl<'a> Evaluator<'a> {
             Value::Number(q, _) => Some(q),
             _ => None,
         })
+    }
+
+    /// The other side of a FEM comparison: `k * fem_metric(part, case)`,
+    /// `fem_metric(part, case) * k`, `fem_metric(part, case) / k` or the bare call (k =
+    /// 1): `((metric, part), k)`. `None` when the side holds no FEM measurement.
+    fn match_fem_reference(
+        &mut self,
+        expr: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<Option<((Metric, ShapeId), f64)>> {
+        if let Some((m, a, _)) = self.match_metric_call(expr, scope) {
+            return Ok(m.fem_case().map(|_| ((m, a), 1.0)));
+        }
+        let Expr::Binary { op, lhs, rhs, .. } = expr else {
+            return Ok(None);
+        };
+        let (metric_side, factor, divide) = match op {
+            BinOp::Mul if mentions_fem_metric(rhs) => (rhs, lhs, false),
+            BinOp::Mul => (lhs, rhs, false),
+            BinOp::Div => (lhs, rhs, true),
+            _ => return Ok(None),
+        };
+        if !mentions_fem_metric(metric_side) {
+            return Ok(None);
+        }
+        let Some((r, k)) = self.match_fem_reference(metric_side, scope)? else {
+            return Ok(None);
+        };
+        let Some(c) = self.obligation_constant(factor, scope)? else {
+            return Ok(None);
+        };
+        let plain = c.dim == crate::units::Dimension::Dimensionless
+            || c.dim == crate::units::Dimension::Count;
+        if !plain || !c.value.is_finite() || c.value == 0.0 {
+            return Ok(None);
+        }
+        Ok(Some((r, if divide { k / c.value } else { k * c.value })))
     }
 
     /// `k · metric(part)` / `metric(part) · k` / `metric(part) / k` (nested) for a
@@ -7274,16 +7843,16 @@ impl<'a> Evaluator<'a> {
             "interference" => Metric::Interference,
             // W4b: a SINGLE-PART FEM metric `safety_factor(part, case)` /
             // `max_deflection(part, case)` — `a` and `b` are both the part.
-            "safety_factor" | "max_deflection" => {
+            "safety_factor" | "max_deflection" | "joint_gap" => {
                 if args.len() != 2 {
                     return None;
                 }
                 let part = self.const_shape(&args[0].value, scope)?;
                 let case = self.const_load_case(&args[1].value, scope)?;
-                let metric = if name == "safety_factor" {
-                    Metric::SafetyFactor(case)
-                } else {
-                    Metric::MaxDeflection(case)
+                let metric = match name.as_str() {
+                    "safety_factor" => Metric::SafetyFactor(case),
+                    "joint_gap" => Metric::JointGap(case),
+                    _ => Metric::MaxDeflection(case),
                 };
                 return Some((metric, part, part));
             }
@@ -8335,6 +8904,254 @@ impl<'a> Evaluator<'a> {
 
     /// `j.<field>` on a joint: the two features (`ball`/`socket`, `pin`/`barrel`) and
     /// the attachment dimensions. A feature of the other kind is `E0724`.
+    /// `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` and its lap variant
+    /// `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` (see
+    /// [`crate::dovetail`]): validate (`E0793`), derive the geometry from the design-level
+    /// FDM settings, build the tail and the socket cutter and record the
+    /// [`crate::dovetail::DovetailSpec`]. Returns a `Value::Dovetail`.
+    fn eval_dovetail_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::units::Dimension;
+        let lap = name == "lap_dovetail";
+        let mut exprs = self.positional_exprs(name, args)?;
+        // `lap_dovetail(…, supported)`: the trailing bare word.
+        let mut supported = false;
+        if lap {
+            if let Some(Expr::Ident { name: n, .. }) = exprs.last() {
+                if n == "supported" && scope.lookup(n).is_none() {
+                    supported = true;
+                    exprs.pop();
+                }
+            }
+        }
+        if !(3..=6).contains(&exprs.len()) {
+            self.fatal(
+                format!(
+                    "`{name}` takes 3 to 6 arguments (neck, depth, height [, angle [, hold [, \
+                     fit]]]{}), found {}",
+                    if lap { " [, supported]" } else { "" },
+                    exprs.len()
+                ),
+                span,
+                "E0793",
+            );
+            return Err(Abort);
+        }
+        self.spend_n(64, span)?;
+        let what = [
+            ("the neck width", Dimension::Length),
+            ("the depth", Dimension::Length),
+            ("the height", Dimension::Length),
+            ("the flank angle", Dimension::Angle),
+            ("the pull-apart force `hold`", Dimension::Force),
+            ("the per-side fit", Dimension::Length),
+        ];
+        let mut vals: Vec<f64> = Vec::new();
+        for (i, e) in exprs.iter().enumerate() {
+            let (label, dim) = what[i];
+            match self.eval_expr(e, scope)? {
+                Value::Number(q, _) if q.dim == dim => vals.push(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` ({label}) must be {}, found {}",
+                            i + 1,
+                            match dim {
+                                Dimension::Angle => "an angle (`14deg`)",
+                                Dimension::Force => "a force (`80N`)",
+                                _ => "a length",
+                            },
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0793",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let request = crate::dovetail::DovetailRequest {
+            neck: vals[0],
+            depth: vals[1],
+            height: vals[2],
+            angle: vals.get(3).copied(),
+            hold: vals.get(4).copied(),
+            fit: vals.get(5).copied(),
+            lap,
+        };
+        let sizing = crate::dovetail::sizing_settings(&self.design);
+        let dims = match crate::dovetail::size(&request, &sizing) {
+            Ok(d) => d,
+            Err(msg) => {
+                self.fatal(msg, span, "E0793");
+                return Err(Abort);
+            }
+        };
+        let (tail, socket) = crate::dovetail::build(&mut self.design, &dims, span);
+        let k = self.design.dovetails.len();
+        self.design.dovetails.push(crate::dovetail::DovetailSpec {
+            dims,
+            hold: request.hold.unwrap_or(crate::dovetail::DEFAULT_HOLD_N),
+            hold_set: request.hold.is_some(),
+            fit_set: request.fit.is_some(),
+            supported,
+            tail,
+            socket,
+            span,
+        });
+        Ok(Value::Dovetail(k))
+    }
+
+    /// `d.<field>` on a dovetail: its two features and its sizes.
+    fn eval_dovetail_field(&mut self, k: usize, field: &str, span: Span) -> EvalOut<Value> {
+        let Some(spec) = self.design.dovetails.get(k) else {
+            self.fatal("internal: a dovetail value without its spec", span, "E0793");
+            return Err(Abort);
+        };
+        let d = spec.dims;
+        let mm = |v: f64| Value::opaque(Quantity::mm(v));
+        let v = match field {
+            "tail" => Value::Shape(spec.tail),
+            "socket" => Value::Shape(spec.socket),
+            "neck" => mm(d.neck),
+            "tip" => mm(2.0 * d.tip_half()),
+            "depth" => mm(d.depth),
+            "height" => mm(d.height),
+            "fit" => mm(d.fit),
+            "ledge" => mm(d.ledge),
+            "root_radius" => mm(d.root_r),
+            "root_width" => mm(2.0 * d.root_half()),
+            "angle" => Value::opaque(Quantity::rad(d.angle)),
+            _ => {
+                self.fatal(
+                    format!(
+                        "a dovetail has no field `{field}`: its features are `tail` (fuse it into \
+                         the tail half) and `socket` (cut it from the other half); its sizes \
+                         `neck`, `tip`, `depth`, `height`, `angle`, `fit`, `ledge`, \
+                         `root_radius`, `root_width`"
+                    ),
+                    span,
+                    "E0793",
+                );
+                return Err(Abort);
+            }
+        };
+        Ok(v)
+    }
+
+    /// `joint(socket, tail)` over one `dovetail_joint`'s two placed features: a located
+    /// interface on each (its frame the placed builder frame) and a
+    /// [`ConnectorKind::Dovetail`] (socket first). `E0794` for anything else.
+    fn eval_dovetail_connector(&mut self, ops: &[(ShapeId, Span)], span: Span) -> EvalOut<Value> {
+        if ops.len() != 2 {
+            self.fatal(
+                format!(
+                    "a dovetail is joined with 2 operands — `joint(socket, tail)`, the placed \
+                     `d.socket` and `d.tail` — found {}",
+                    ops.len()
+                ),
+                span,
+                "E0794",
+            );
+            return Err(Abort);
+        }
+        let mut traced = Vec::new();
+        for &(shape, sp) in ops {
+            match crate::dovetail::trace_feature(&self.design, shape) {
+                Some((k, is_tail)) => traced.push((shape, k, is_tail, sp)),
+                None => {
+                    self.fatal(
+                        "both `joint` operands of a dovetail are its features: the placed \
+                         `d.socket` and `d.tail` (placed with `move` / `rotate` only — pass the \
+                         placed feature, not the part it is fused into / cut from)",
+                        sp,
+                        "E0794",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let (a, b) = (traced[0], traced[1]);
+        if a.1 != b.1 {
+            self.fatal(
+                "the two operands come from different `dovetail_joint`s; join the tail and the \
+                 socket of ONE dovetail",
+                span,
+                "E0794",
+            );
+            return Err(Abort);
+        }
+        if a.2 == b.2 {
+            self.fatal(
+                format!(
+                    "a dovetail joins one socket and one tail; both operands are {}",
+                    if a.2 { "tails" } else { "sockets" }
+                ),
+                span,
+                "E0794",
+            );
+            return Err(Abort);
+        }
+        let (sock, tail) = if a.2 { (b, a) } else { (a, b) };
+        let k = sock.1;
+        let n = self.design.connectors.len();
+        let mut ifaces = [0usize; 2];
+        for (slot, (shape, _, is_tail, sp)) in [(0usize, sock), (1, tail)] {
+            let base = if is_tail {
+                self.design.dovetails[k].tail
+            } else {
+                self.design.dovetails[k].socket
+            };
+            let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
+                Ok(tf) => tf.to_frame(),
+                Err(why) => {
+                    self.fatal(format!("cannot derive this feature's frame: {why}"), sp, "E0794");
+                    return Err(Abort);
+                }
+            };
+            if self
+                .design
+                .interfaces
+                .iter()
+                .any(|i| i.face.shape == shape && i.locator == Some(shape))
+            {
+                self.fatal(
+                    "this placed dovetail feature is already joined; place a fresh `d.tail` / \
+                     `d.socket` for each tail",
+                    sp,
+                    "E0794",
+                );
+                return Err(Abort);
+            }
+            self.design.interfaces.push(Interface {
+                face: FaceRef {
+                    shape,
+                    name: format!("dovetail{n}_{}", if is_tail { "tail" } else { "socket" }),
+                },
+                signature: Signature::Generic {
+                    struct_name: "Dovetail".into(),
+                    fields: BTreeMap::new(),
+                },
+                span,
+                frame: Some(frame),
+                locator: Some(shape),
+            });
+            ifaces[slot] = self.design.interfaces.len() - 1;
+        }
+        self.design.add_connector(Connector::new(
+            ConnectorKind::Dovetail { dovetail: k },
+            ifaces[0],
+            ifaces[1],
+            span,
+        ));
+        Ok(Value::Unit)
+    }
+
     fn eval_joint_field(&mut self, k: usize, field: &str, span: Span) -> EvalOut<Value> {
         let Some(spec) = self.design.joints.get(k) else {
             self.fatal("internal: a joint value without its spec", span, "E0724");
@@ -8420,7 +9237,7 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let mut traced = Vec::new();
+        let mut ops: Vec<(ShapeId, Span)> = Vec::new();
         for e in &exprs {
             let v = self.eval_expr(e, scope)?;
             let shape = match v {
@@ -8442,15 +9259,26 @@ impl<'a> Evaluator<'a> {
                     return Err(Abort);
                 }
             };
+            ops.push((shape, e.span()));
+        }
+        // A dovetail's features: `joint(socket, tail)`.
+        if ops
+            .iter()
+            .any(|&(s, _)| crate::dovetail::trace_feature(&self.design, s).is_some())
+        {
+            return self.eval_dovetail_connector(&ops, span);
+        }
+        let mut traced = Vec::new();
+        for &(shape, op_span) in &ops {
             match crate::joint::trace_feature(&self.design, shape) {
-                Some((k, side)) => traced.push((shape, k, side, e.span())),
+                Some((k, side)) => traced.push((shape, k, side, op_span)),
                 None => {
                     self.fatal(
                         "`joint` operands must be the features of a `ball_joint` / \
                          `hinge_joint` (`j.socket`, `j.ball`, `j.barrel`, `j.pin`), placed with \
                          `move` / `rotate` only — pass the placed feature, not the part it is \
                          fused into",
-                        e.span(),
+                        op_span,
                         "E0723",
                     );
                     return Err(Abort);
@@ -10931,13 +11759,18 @@ impl<'a> Evaluator<'a> {
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
-        if matches!(name, "safety_factor" | "max_deflection") {
+        if matches!(name, "contact" | "tied") {
+            return self.eval_fem_interface(name, args, span, scope);
+        }
+        if matches!(name, "safety_factor" | "max_deflection" | "joint_gap") {
             self.fatal(
                 format!(
                     "{name}(...) is a FEM measurement; it may only appear inside \
                      obligation(...) (e.g. `obligation({name}(part, case) {} , fdm);`)",
                     if name == "safety_factor" {
                         ">= 2.0"
+                    } else if name == "joint_gap" {
+                        "<= 0.05mm"
                     } else {
                         "<= 0.5mm"
                     }
@@ -11046,6 +11879,76 @@ impl<'a> Evaluator<'a> {
             "joint_tension" => self.eval_joint_tension(args, &argv, first_name, span),
             // `load_case`
             _ => self.eval_load_case(&argv, first_name, span),
+        }
+    }
+
+    /// `contact()` / `contact(friction)` / `tied()`: the interface model of an assembly
+    /// load case (its last argument). A friction that is no finite dimensionless number
+    /// `>= 0` is `E0815`.
+    fn eval_fem_interface(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        _span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let argv = self.eval_positional_args(name, args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0815");
+            Err(Abort)
+        };
+        if name == "tied" {
+            if let Some((_, at)) = argv.first() {
+                return bad(self, "`tied()` takes no arguments".to_string(), *at);
+            }
+            return Ok(Value::FemInterface(crate::ir::FemInterface::Tied));
+        }
+        match argv.as_slice() {
+            [] => Ok(Value::FemInterface(crate::ir::FemInterface::Contact {
+                friction: None,
+            })),
+            [(Value::Number(q, _), at)] => {
+                if q.dim != crate::units::Dimension::Dimensionless
+                    && q.dim != crate::units::Dimension::Count
+                {
+                    return bad(
+                        self,
+                        format!(
+                            "the friction coefficient of `contact` is a plain number like 0.3, \
+                             found a {}",
+                            q.dim.type_name()
+                        ),
+                        *at,
+                    );
+                }
+                if !(q.value.is_finite() && q.value >= 0.0) {
+                    return bad(
+                        self,
+                        format!(
+                            "the friction coefficient of `contact` must be >= 0 (0 = \
+                             frictionless), found {}",
+                            q.value
+                        ),
+                        *at,
+                    );
+                }
+                Ok(Value::FemInterface(crate::ir::FemInterface::Contact {
+                    friction: Some(q.value),
+                }))
+            }
+            [(other, at)] => bad(
+                self,
+                format!(
+                    "the argument of `contact` is the friction coefficient (a number), found {}",
+                    other.kind_name()
+                ),
+                *at,
+            ),
+            [_, (_, at), ..] => bad(
+                self,
+                format!("`contact` takes 0 or 1 arguments, found {}", argv.len()),
+                *at,
+            ),
         }
     }
 
@@ -11215,6 +12118,7 @@ impl<'a> Evaluator<'a> {
             }],
             mesh_size,
             span,
+            assembly: None,
         });
         Ok(Value::LoadCase(id))
     }
@@ -11227,7 +12131,19 @@ impl<'a> Evaluator<'a> {
         part_name: Option<String>,
         span: Span,
     ) -> EvalOut<Value> {
-        let part = self.fem_part(argv.first(), "load_case", span)?;
+        // An ASSEMBLY (LANGUAGE.md §9.2, assemblies): its members meshed separately and
+        // joined by the interface model; anything else is the single-part case.
+        let assembly_root = match argv.first() {
+            Some((Value::Part { shape, part: Some(_), .. }, _)) => Some(*shape),
+            Some((v, _)) => v
+                .as_shape()
+                .filter(|id| self.design.manufacturing.assemblies.contains(id)),
+            None => None,
+        };
+        let part = match assembly_root {
+            Some(root) => root,
+            None => self.fem_part(argv.first(), "load_case", span)?,
+        };
         let list = |me: &mut Self, i: usize, what: &str| -> EvalOut<Vec<Value>> {
             match argv.get(i) {
                 Some((Value::List(xs), _)) => Ok(xs.clone()),
@@ -11290,24 +12206,46 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let mesh_size = match argv.get(3) {
-            None => None,
-            Some((Value::Number(q, _), _)) if q.dim == crate::units::Dimension::Length => {
-                Some(q.value)
+        // The optional tail: `[mesh_size] [, contact(…) | tied()]`.
+        let mut mesh_size = None;
+        let mut interface = None;
+        for (i, (v, at)) in argv.iter().enumerate().skip(3) {
+            match v {
+                Value::Number(q, _)
+                    if i == 3 && q.dim == crate::units::Dimension::Length =>
+                {
+                    mesh_size = Some(q.value)
+                }
+                Value::FemInterface(m) if interface.is_none() && i + 1 == argv.len() => {
+                    if assembly_root.is_none() {
+                        self.fatal(
+                            "`contact(…)` / `tied()` model the joints between an ASSEMBLY's \
+                             members; this load case is on one part — drop the argument, or \
+                             pass the assembly"
+                                .to_string(),
+                            *at,
+                            "E0815",
+                        );
+                        return Err(Abort);
+                    }
+                    interface = Some(*m)
+                }
+                other => {
+                    return self.fem_bad(
+                        format!(
+                            "argument {} of `load_case` is the mesh size (a Length) or, last, \
+                             the joint model `contact(…)` / `tied()`, found {}",
+                            i + 1,
+                            other.kind_name()
+                        ),
+                        *at,
+                    )
+                }
             }
-            Some((other, at)) => {
-                return self.fem_bad(
-                    format!(
-                        "the 4th argument of `load_case` is the mesh size (a Length), found {}",
-                        other.kind_name()
-                    ),
-                    *at,
-                )
-            }
-        };
-        if argv.len() > 4 {
+        }
+        if argv.len() > 5 {
             return self.fem_bad(
-                format!("`load_case` takes 3 or 4 arguments, found {}", argv.len()),
+                format!("`load_case` takes 3 to 5 arguments, found {}", argv.len()),
                 span,
             );
         }
@@ -11338,6 +12276,9 @@ impl<'a> Evaluator<'a> {
             forces,
             mesh_size,
             span,
+            assembly: assembly_root.map(|_| crate::ir::FemAssemblyOptions {
+                interface: interface.unwrap_or(crate::ir::FemInterface::Contact { friction: None }),
+            }),
         });
         Ok(Value::LoadCase(id))
     }
@@ -11392,6 +12333,12 @@ impl<'a> Evaluator<'a> {
                              bounds), so only `safety_factor(part, case) >= x` (or `>`) can \
                              be proven",
                         )
+                    } else if matches!(p.metric, Metric::JointGap(_)) {
+                        (
+                            "joint_gap",
+                            "an UPPER bound of the joint's opening, so only \
+                             `joint_gap(assembly, case) <= y` (or `<`) can be proven",
+                        )
                     } else {
                         (
                             "max_deflection",
@@ -11414,6 +12361,63 @@ impl<'a> Evaluator<'a> {
                 let Some(lc) = self.design.fem_cases.get(case.0) else {
                     return Ok(());
                 };
+                if matches!(p.metric, Metric::JointGap(_)) && lc.assembly.is_none() {
+                    let (case_name, label) = (lc.name.clone(), lc.part_label.clone());
+                    self.fatal(
+                        format!(
+                            "`joint_gap(…)` measures the joints of an ASSEMBLY load case, but \
+                             load case `{}` is on the single part `{label}` (it has no joint); \
+                             give `load_case` the assembly",
+                            if case_name.is_empty() { "<unnamed>" } else { &case_name }
+                        ),
+                        p.span,
+                        "E0816",
+                    );
+                    return Err(Abort);
+                }
+                // A `tied()` case bonds every joint: a tied face never opens, so its gap
+                // is zero by the MODEL, not by a measurement — never a pass.
+                if matches!(p.metric, Metric::JointGap(_))
+                    && lc
+                        .assembly
+                        .is_some_and(|a| a.interface == crate::ir::FemInterface::Tied)
+                {
+                    let case_name = lc.name.clone();
+                    self.fatal(
+                        format!(
+                            "`joint_gap(…)` measures how far an assembly's joints OPEN, but load \
+                             case `{}` is `tied()`: every joint is bonded and never opens, so \
+                             its gap is zero by the model, not a measurement; measure the gap \
+                             on a `contact()` case of the same assembly",
+                            if case_name.is_empty() { "<unnamed>" } else { &case_name }
+                        ),
+                        p.span,
+                        "E0816",
+                    );
+                    return Err(Abort);
+                }
+                if let Some(r) = p.reference {
+                    let sound = matches!(
+                        (p.metric, r.metric),
+                        (Metric::MaxDeflection(_), Metric::MaxDeflection(_))
+                    ) && r.scale > 0.0;
+                    let own = r
+                        .metric
+                        .fem_case()
+                        .and_then(|c| self.design.fem_cases.get(c.0))
+                        .is_some_and(|rc| rc.part == r.part);
+                    if !sound || !own {
+                        self.fatal(
+                            "a FEM comparison compares two DEFLECTIONS: \
+                             `max_deflection(part, case) <= k * max_deflection(other, \
+                             other_case)` with k > 0, each part its own load case's"
+                                .to_string(),
+                            p.span,
+                            "E0805",
+                        );
+                        return Err(Abort);
+                    }
+                }
                 if lc.part != p.a {
                     let (case_name, label) = (lc.name.clone(), lc.part_label.clone());
                     let case_span = lc.span;
@@ -11428,10 +12432,10 @@ impl<'a> Evaluator<'a> {
                                 } else {
                                     &case_name
                                 },
-                                if matches!(p.metric, Metric::SafetyFactor(_)) {
-                                    "safety_factor"
-                                } else {
-                                    "max_deflection"
+                                match p.metric {
+                                    Metric::SafetyFactor(_) => "safety_factor",
+                                    Metric::JointGap(_) => "joint_gap",
+                                    _ => "max_deflection",
                                 },
                                 if case_name.is_empty() {
                                     "case"
@@ -11486,6 +12490,34 @@ impl<'a> Evaluator<'a> {
             for e in crate::fem_run::precheck_case(&self.design, &resolver, crate::ir::FemCaseId(i))
             {
                 let (msg, code) = match e {
+                    crate::fem_run::FemPrecheckError::MemberNoMaterial { member } => (
+                        format!(
+                            "load case `{}`: member `{member}` of assembly `{}` has no \
+                             material, and FEM never assumes one; give it (or the assembly) a \
+                             material: `{member}.material = petg;`",
+                            lc.name, lc.part_label
+                        ),
+                        "E0804",
+                    ),
+                    crate::fem_run::FemPrecheckError::MemberNoProcess { member } => (
+                        format!(
+                            "load case `{}`: member `{member}` of assembly `{}` has no \
+                             process, and FEM never assumes one; declare the build's process \
+                             in `fn main` (`process fdm;`) or give the member one",
+                            lc.name, lc.part_label
+                        ),
+                        "E0812",
+                    ),
+                    crate::fem_run::FemPrecheckError::TooFewMembers { found } => (
+                        format!(
+                            "load case `{}`: an assembly load case needs at least two \
+                             structural members, `{}` has {found} (`reference(…)` members \
+                             are environment, never analysed); analyse a single part with a \
+                             plain `load_case(part, …)`",
+                            lc.name, lc.part_label
+                        ),
+                        "E0815",
+                    ),
                     crate::fem_run::FemPrecheckError::NoMaterial => (
                         format!(
                             "load case `{}`: part `{}` has no material, and FEM never assumes \
@@ -11616,7 +12648,7 @@ fn metric_argument(description: &str, metric: &str) -> Option<String> {
 }
 
 /// The measurement calls an obligation predicate may contain (they never evaluate).
-const MEASUREMENTS: [&str; 7] = [
+const MEASUREMENTS: [&str; 8] = [
     "clearance",
     "interference",
     "volume",
@@ -11624,6 +12656,7 @@ const MEASUREMENTS: [&str; 7] = [
     "weight",
     "safety_factor",
     "max_deflection",
+    "joint_gap",
 ];
 
 /// Whether `e` calls a measurement ([`MEASUREMENTS`]) anywhere — such a side is never
@@ -11662,7 +12695,7 @@ fn mentions_fem_metric(e: &Expr) -> bool {
     match e {
         Expr::Call { callee, args, .. } => {
             matches!(callee.as_ref(), Expr::Ident { name, .. }
-                if name == "safety_factor" || name == "max_deflection")
+                if name == "safety_factor" || name == "max_deflection" || name == "joint_gap")
                 || args.iter().any(|a| mentions_fem_metric(&a.value))
         }
         Expr::Binary { lhs, rhs, .. } => mentions_fem_metric(lhs) || mentions_fem_metric(rhs),

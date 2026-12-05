@@ -189,6 +189,7 @@ fn parametric_plate_stack_assembles_and_exports_to_fusion() {
             "--target",
             "fusion",
             "--strict",
+            "--readable",
             "--set",
             "stock=4mm",
             "-o",

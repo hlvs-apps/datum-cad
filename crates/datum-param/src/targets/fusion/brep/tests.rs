@@ -219,8 +219,10 @@ fn a_cylinder_drops_its_seam_and_splits_the_side_loop() {
     assert_eq!(d.validate(), Ok(()));
     assert!(d.is_seam(2, 2));
     let data = body_data(&d).unwrap();
-    // 2 vertices, 2 edges (the circles; the seam is gone), 1 lump of 1 shell of 3 faces.
-    assert_eq!(data[0], 2.0);
+    // No moved copies; 2 vertices, 2 edges (the circles; the seam is gone), 1 lump of 1
+    // shell of 3 faces.
+    assert_eq!(data[0], 0.0);
+    assert_eq!(data[1], 2.0);
     let ts = frozen_body_ts(&d, "frozen_cyl").unwrap();
     assert_eq!(ts, frozen_body_ts(&d, "frozen_cyl").unwrap());
     golden("fusion_frozen_cylinder.ts", &ts);
@@ -388,14 +390,14 @@ fn refusals_name_the_problem() {
 #[test]
 fn chunks_carry_the_same_data() {
     let d = cylinder_desc(22.0, 10.0, 3.0, 0.0, 5.0);
-    let whole: Vec<String> = body_data(&d).unwrap().into_iter().map(num).collect();
+    let whole = pack(&body_data(&d).unwrap());
     let one = frozen_body_chunks(&d, "c", 1 << 20).unwrap();
     assert_eq!(one.len(), 1);
     let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    assert!(squash(&one[0]).contains(&format!("[{}]", whole.join(","))));
+    assert!(squash(&one[0]).contains(&format!("datumUnpack(`{whole}`)")));
     assert!(one[0].contains("app.documents.add"));
     let parts = frozen_body_chunks(&d, "c", 64).unwrap();
-    assert!(parts.len() > 2, "{} parts", parts.len());
+    assert!(parts.len() >= 2, "{} parts", parts.len());
     // The slices, in order: every part's attribute value, then the last part's own slice.
     let quoted = |s: &str, after: &str| {
         let at = s.find(after).expect("the slice") + after.len();
@@ -407,9 +409,82 @@ fn chunks_carry_the_same_data() {
         .map(|(k, p)| quoted(p, &format!("\"c#{k}\", `")))
         .collect();
     slices.push(quoted(parts.last().unwrap(), "parts.push(`"));
-    assert!(slices.iter().all(|s| s.len() <= 70), "{slices:?}");
-    assert_eq!(squash(&slices.join(",")), whole.join(","));
+    assert!(slices.iter().all(|s| squash(s).len() <= 256), "{slices:?}");
+    assert_eq!(squash(&slices.concat()), whole);
     assert!(parts[0].contains("app.documents.add"));
     assert!(!parts.last().unwrap().contains("app.documents.add"));
     assert_eq!(parts, frozen_body_chunks(&d, "c", 64).unwrap());
+}
+
+/// `datumUnpack` in Rust: the packed text back to its numbers.
+fn unpack(s: &str) -> Vec<f64> {
+    let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    let (toks, b64) = s.split_once('|').expect("a bar");
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::new();
+    for c in b64.as_bytes().chunks(4) {
+        let v: Vec<u32> = c.iter().filter(|&&x| x != b'=').map(|x| A.iter().position(|a| a == x).unwrap() as u32).collect();
+        let n = v.iter().enumerate().fold(0u32, |n, (i, x)| n | (x << (18 - 6 * i)));
+        bytes.extend_from_slice(&n.to_be_bytes()[1..v.len()]);
+    }
+    let mut f = bytes.chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap()));
+    toks.split(',').map(|t| if t.is_empty() { f.next().unwrap() } else { t.parse().unwrap() }).collect()
+}
+
+#[test]
+fn packed_data_reads_back_exactly_and_is_shorter() {
+    let data = vec![0.0, 1.0, -3.0, 0.1, 1.0 / 3.0, -2.718281828459045e-7, 1e-17, 123456.789, 0.30000000000000004, 42.0];
+    let p = pack(&data);
+    let back = unpack(&p);
+    assert_eq!(back.len(), data.len());
+    for (a, b) in data.iter().zip(&back) {
+        assert_eq!(a.to_bits(), b.to_bits(), "{a} {b}");
+    }
+    // Short numbers stay text, long ones go to the blob.
+    assert!(p.starts_with("0,1,-3,0.1,,"), "{p}");
+    let d = cylinder_desc(22.0, 10.0, 3.0, 0.0, 5.0);
+    let raw = body_data(&d).unwrap();
+    assert_eq!(unpack(&pack(&raw)), raw);
+    assert_eq!(data_key(&pack(&raw)), data_key(&pack(&raw)));
+    assert_ne!(data_key(&pack(&raw)), data_key(&pack(&data)));
+}
+
+#[test]
+fn a_moved_copy_is_found_and_a_bent_one_is_not() {
+    let a = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.2], [1.5, 1.0, 0.4], [0.5, 2.0, 0.9]];
+    // a half turn about Z, raised 0.5 (a thread's next half turn)
+    let b: Vec<[f64; 3]> = a.iter().map(|p| [-p[0], -p[1], p[2] + 0.5]).collect();
+    let m = rigid_fit(&a, &b).expect("a screw motion");
+    assert!((m[0] + 1.0).abs() < 1e-12 && (m[5] + 1.0).abs() < 1e-12 && (m[11] - 0.5).abs() < 1e-12, "{m:?}");
+    let mut bent = b.clone();
+    bent[3][0] += 1e-6;
+    assert!(rigid_fit(&a, &bent).is_none());
+    // a mirror image is no proper motion
+    let mirrored: Vec<[f64; 3]> = a.iter().map(|p| [-p[0], p[1], p[2]]).collect();
+    assert!(rigid_fit(&a, &mirrored).is_none());
+}
+
+#[test]
+fn copies_shorten_curves_and_lines_and_count_the_motions() {
+    let curve = |poles: &[[f64; 3]]| {
+        let mut r = vec![4.0, 2.0, poles.len() as f64, 0.0];
+        for p in poles {
+            r.extend(p);
+        }
+        r.extend([2.0, 0.0, 1.0, 3.0, 3.0]);
+        r
+    };
+    let a = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.1], [0.0, 1.0, 0.2]];
+    let b: Vec<[f64; 3]> = a.iter().map(|p| [-p[0], -p[1], p[2] + 0.5]).collect();
+    let mut c = Copies::default();
+    let ends = [[0.0; 3], [9.0; 3]];
+    assert_eq!(c.edge(0, curve(&a), ends), curve(&a));
+    assert_eq!(c.edge(1, curve(&b), ends), vec![5.0, 0.0, 0.0]);
+    assert_eq!(c.motions.len(), 1);
+    // the same motion again is counted once
+    let b2: Vec<[f64; 3]> = b.iter().map(|p| [-p[0], -p[1], p[2] + 0.5]).collect();
+    assert_eq!(c.edge(2, curve(&b2), ends), vec![5.0, 0.0, 1.0]);
+    // a straight degree-1 NURBS between the edge's vertices is a line
+    let line = vec![4.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 9.0, 9.0, 9.0, 2.0, 0.0, 1.0, 2.0, 2.0];
+    assert_eq!(c.edge(3, line, ends), vec![1.0]);
 }

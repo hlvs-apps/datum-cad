@@ -1,0 +1,9 @@
+// One part has one name: a second, different name for the same geometry is E0202.
+fn main() {
+    process fdm;
+    let a = box(10mm, 10mm, 2mm);
+    a.name = "platte";
+    let b = a;
+    b.name = "deckel";
+    emit a;
+}

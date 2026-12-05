@@ -123,13 +123,17 @@ fn sparse_infill_box_beam_matches_thin_wall_theory() {
         .result()
         .expect("a smooth thin-wall beam is accepted (settled or upper bound)");
     let (c, f) = (&an.coarse, &an.refined);
-    // Whole-part maximum over both meshes (fixture rim zone included).
+    // The maximum over both meshes: at least the one outside the clamp-rim zone,
+    // at most the whole part's (the zone counts unless its peak grew).
+    let gated = |s: &Solution| s.max_von_mises.value;
     let whole = |s: &Solution| {
-        s.max_von_mises
-            .value
-            .max(s.rim_max_von_mises.map_or(0.0, |e| e.value))
+        s.edge_zones
+            .iter()
+            .map(|z| z.max_von_mises.value)
+            .fold(gated(s), f64::max)
     };
-    assert_eq!(r.max_von_mises.value, whole(c).max(whole(f)));
+    assert!(r.max_von_mises.value >= gated(c).max(gated(f)));
+    assert!(r.max_von_mises.value <= whole(c).max(whole(f)));
     assert_eq!(
         r.max_deflection.value,
         c.max_deflection.value.max(f.max_deflection.value)
@@ -195,13 +199,14 @@ fn load_along_build_axis_has_lower_safety_factor() {
     assert!((standing.refined.max_layer_normal.value - 10.0).abs() < 1.0);
     // Lying: in-plane von Mises ≈ 10 MPa against XY strength 50 MPa.
     assert!((nl - 5.0).abs() < 0.5, "{nl}");
-    // The reported (whole-part) safety factors keep the order and are never
-    // above the nominal ones (the clamp rim may only lower them, flagged).
+    // The reported safety factors (away from the clamp rim, envelope of both
+    // meshes) keep the order and are never above the refined mesh's nominal
+    // ones; the clamp rim's own peak is a separate edge peak, never higher.
     assert!(s.safety_factor.value < l.safety_factor.value);
     assert!(l.safety_factor.value <= nl + 1e-12 && s.safety_factor.value <= ns + 1e-12);
     for r in [l, s] {
-        if r.safety_factor.at_fixture_rim {
-            assert!(r.fixture_rim_governs);
+        for e in &r.edge_peaks {
+            assert!(e.safety_factor.value < r.safety_factor.value);
         }
     }
     // Deflection does not depend on the build axis (isotropic stiffness).

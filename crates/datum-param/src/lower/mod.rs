@@ -14,6 +14,7 @@
 
 pub mod assembly;
 pub mod cx;
+pub mod anchor;
 pub mod joints;
 pub mod part;
 

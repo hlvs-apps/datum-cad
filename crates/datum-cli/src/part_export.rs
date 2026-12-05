@@ -106,6 +106,8 @@ pub struct WrittenPart {
     /// How many copies to print from this file ([`datum_core::part_plan::PlannedPart::count`]) — carried with the
     /// file itself, since two mechanism files can share a part name (`brett`, `brett-2`).
     pub count: usize,
+    /// A named part's member name ([`PlannedPart::member`]).
+    pub member: Option<String>,
 }
 
 /// One written mechanism assembly STEP.
@@ -456,6 +458,7 @@ fn stage_and_commit(
             cut,
             print_up: rotation.map(|_| part.print_up),
             count: part.count,
+            member: part.member.clone(),
         });
     }
     // Each assembled STEP: its own fresh backend, the design

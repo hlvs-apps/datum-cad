@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/dovetail__e0793_argument_not_a_length.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1445 bytes, sha256 0f0bec0ddab2d3908a1d134c20dbaea08bbceccd91fa3a50019c8cfd49447553
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0793] Error: argument 2 of `dovetail_joint` must be a `Length`, found `Count` (dovetail_joint(neck, depth, height [, angle [, hold [, fit]]]))
+   ╭─[ crates/datum-cli/tests/golden/negative/dovetail__e0793_argument_not_a_length.datum:4:34 ]
+   │
+ 4 │     let d = dovetail_joint(10mm, 9, 6mm);
+   │                                  ┬  
+   │                                  ╰── argument 2 of `dovetail_joint` must be a `Length`, found `Count` (dovetail_joint(neck, depth, height [, angle [, hold [, fit]]]))
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/dovetail__e0793_argument_not_a_length.datum` rejected with 1 error
+----- end -----

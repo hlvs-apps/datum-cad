@@ -68,8 +68,14 @@ args of `link`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    635..654,
+                ),
             },
         ],
+        structs: [],
     },
 )
 args of `tray`: Ok(
@@ -81,6 +87,7 @@ args of `tray`: Ok(
             "Part",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

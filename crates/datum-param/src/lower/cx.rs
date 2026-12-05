@@ -37,8 +37,12 @@ use datum_core::units::Quantity;
 
 use crate::model::{
     BodyId, BuilderMark, ComponentId, ExprId, FeatureKind, Frozen, FrozenRef, ModelBuilder,
-    ModelGuard, Node, ParamModel, ParamRole,
+    ModelGuard, Node, ParamModel, ParamRole, PartExpect,
 };
+
+/// The mesh deflection (mm) the surface turning of a part is measured at
+/// ([`crate::model::PartExpect::turning`]): fine enough for a printed thread's flanks.
+const TURNING_DEFLECTION_MM: f64 = 0.01;
 
 /// The state of one lowering (see the module docs).
 pub struct LowerCx<'a, B: GeometryBackend> {
@@ -228,6 +232,14 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 }
             };
             made.map_err(|e| internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0)))?;
+            self.builder
+                .describe(
+                    &decl.name,
+                    decl.description.as_deref(),
+                    decl.group.as_deref(),
+                    decl.declared_at,
+                )
+                .map_err(|e| internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0)))?;
             // A value `fn main` computed for the emitted call: the model holds the value,
             // not the formula — said in the parameter's comment.
             if let ParamOrigin::Emitted {
@@ -614,6 +626,39 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         })
     }
 
+    /// datum's own build of shape `root` measured as a [`PartExpect`] (`None`: the backend
+    /// cannot build or measure it — the stub backend).
+    pub fn measure_shape(&mut self, root: ShapeId) -> Option<PartExpect> {
+        let (h, _) = datum_core::geom::lower_shape_to(self.design, &mut *self.backend, root).ok()?;
+        self.measure_handle(h)
+    }
+
+    /// A built shape measured as a [`PartExpect`] (`None`: the backend cannot measure it).
+    pub fn measure_handle(&mut self, h: datum_core::geom::Handle) -> Option<PartExpect> {
+        let b = &mut *self.backend;
+        let volume = b.volume(h).ok()?;
+        let area = b.surface_area(h).ok()?;
+        let bbox = b.measure_bbox_tight(h).ok()?;
+        let solids = b.solids_of(h).ok()?.len();
+        let finite = bbox.min.iter().chain(bbox.max.iter()).all(|v| v.is_finite());
+        // The surface's turning (the area bound of the check, `PartExpect::tolerances`),
+        // on a mesh fine enough for a thread's flanks.
+        let turning = b
+            .triangulate(h, TURNING_DEFLECTION_MM)
+            .map(|m| crate::model::mesh_turning(&m.positions, &m.tris))
+            .ok()?;
+        (volume.is_finite() && area.is_finite() && finite && turning.is_finite()).then_some(
+            PartExpect {
+                solids,
+                volume,
+                area,
+                min: bbox.min,
+                max: bbox.max,
+                turning,
+            },
+        )
+    }
+
     /// [`Self::freeze`], with the reason the subtree has no parametric form (said in the
     /// `W0910`).
     pub fn freeze_because(
@@ -672,6 +717,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 brep: Some(desc),
             },
             ignores,
+            why.unwrap_or(""),
         ))
     }
 
@@ -681,6 +727,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         name: &str,
         geometry: FrozenRef,
         ignores: Vec<String>,
+        reason: &str,
     ) -> BodyId {
         let body_name = self.unique_name(component, name, false);
         let body = self.builder.body(component, &body_name);
@@ -692,6 +739,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 body,
                 geometry,
                 ignores,
+                reason: reason.to_string(),
             }),
         );
         body

@@ -147,6 +147,63 @@ fn an_assembly_step_never_takes_a_parts_or_another_assemblys_file_name() {
     }
 }
 
+// Value: protects=one NAMED assembly emitted in two poses gets `<name>_<pose>.step` (the part
+// of each emit's name the other does not share), and that name still never takes a part's
+// file, whatever the case; fails_when=the poses fall back to `<name>` / `<name>-2`, or a
+// pose file lands on a part named like it (`Linkage_open` vs the part `linkage_open`), or
+// unnamed emits are taken for poses of one assembly; why_new=d8ebeeb named pose files without
+// an export test; seam=none; no_claim=the poses' STEP content (cli_mechanism)
+#[test]
+fn a_named_assembly_in_two_poses_gets_pose_files_that_never_take_a_parts_name() {
+    let dir = scratch("poses");
+    // The machine is named `Linkage`; its coupler part is `linkage_open`, the stem the open
+    // pose's file would get (case aside).
+    let src = write(
+        &dir,
+        "poses.datum",
+        &machine(
+            "frame",
+            "linkage_open",
+            "let linkage_open = machine();
+    emit linkage_open;
+    let linkage_closed = machine();
+    emit linkage_closed;",
+        )
+        .replace(
+            "    return assembly(frame, k1, k2, linkage_open);",
+            "    let m = assembly(frame, k1, k2, linkage_open);
+    m.name = \"Linkage\";
+    return m;",
+        ),
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(&src, &out);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let files = listing(&out);
+    let folded: BTreeSet<String> = files.iter().map(|f| f.to_ascii_lowercase()).collect();
+    assert_eq!(folded.len(), files.len(), "{files:?}");
+    // The coupler keeps its own file and product.
+    let coupler = read(&out.join("linkage_open.step"));
+    assert!(coupler.contains("PRODUCT('linkage_open'"), "{coupler:.300}");
+    assert!(
+        !coupler.contains("PRODUCT('k1'"),
+        "the part was overwritten"
+    );
+    // The poses: `Linkage_closed`, and `Linkage_open` moved off the coupler's name.
+    for (pose, file) in [
+        ("closed", "Linkage_closed.step"),
+        ("open", "Linkage_open_assembly.step"),
+    ] {
+        assert!(
+            stdout.contains(&format!("assembly `Linkage`: {}", out.join(file).display())),
+            "{pose}: {stdout}\n{files:?}"
+        );
+        let step = read(&out.join(file));
+        assert!(step.contains("PRODUCT('k1'"), "{file}");
+    }
+    assert!(!files.iter().any(|f| f.contains("-2")), "{files:?}");
+}
+
 // Value: protects=the assembly STEP is part of the export's transaction: when it cannot be
 // placed, nothing from the export is kept and the previous files are untouched; fails_when=the
 // assembly STEP is written after the parts' commit again (the parts are replaced, then the

@@ -59,6 +59,11 @@ args of `interference_demo`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1604..1626,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -71,6 +76,11 @@ args of `interference_demo`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1628..1642,
+                ),
             },
             ArgRow {
                 name: "z2",
@@ -83,6 +93,11 @@ args of `interference_demo`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1644..1658,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -95,8 +110,14 @@ args of `interference_demo`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1660..1677,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

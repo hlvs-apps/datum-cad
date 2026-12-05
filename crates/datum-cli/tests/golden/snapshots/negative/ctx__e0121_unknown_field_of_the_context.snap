@@ -1,0 +1,31 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0121_unknown_field_of_the_context.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3563 bytes, sha256 8d1e14157eedc3f8b4e6bba841648cb9cf9420208397f0f63187e52d38f58cfe
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0121] Error: struct `Cfg` has no field `tbx` (its fields: tb)
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0121_unknown_field_of_the_context.datum:3:36 ]
+   │
+ 3 │ fn board() -> Solid { return box(c.tbx, 1mm, 1mm); }
+   │                                    ─┬─  
+   │                                     ╰─── struct `Cfg` has no field `tbx` (its fields: tb)
+───╯
+
+[N0002] Advice: `board` reads the context `c: Cfg` of the entry module (fields `tbx`): not set here, so it is the default `Cfg{ tb: 3mm }`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0121_unknown_field_of_the_context.datum:4:31 ]
+   │
+ 2 │ context c: Cfg = Cfg { tb: 3mm };
+   │         ┬  
+   │         ╰── the context
+   │ 
+ 4 │ fn main() { process fdm; emit board(); }
+   │                               ───┬───  
+   │                                  ╰───── `board` reads the context `c: Cfg` of the entry module (fields `tbx`): not set here, so it is the default `Cfg{ tb: 3mm }`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0121_unknown_field_of_the_context.datum` rejected with 1 error
+----- end -----

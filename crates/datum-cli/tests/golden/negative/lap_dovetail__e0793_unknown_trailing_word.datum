@@ -1,0 +1,13 @@
+// Lap dovetail: the only trailing bare word is `supported` (E0793 / an unknown name).
+fn main() {
+    process fdm;
+    let d = lap_dovetail(10mm, 6mm, 5mm, 14deg, 60N, 0.25mm, braced);
+    let t = move(d.tail, 0mm, 0mm, 5mm);
+    let s = move(d.socket, 0mm, 0mm, 5mm);
+    let a = fuse(move(box(20mm, 30mm, 10mm), -20mm, -15mm, 0mm), t);
+    a.material = pla;
+    let b = cut(move(box(14mm, 30mm, 10mm), 0mm, -15mm, 0mm), s);
+    b.material = pla;
+    joint(s, t);
+    emit assembly(b, a);
+}

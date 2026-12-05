@@ -33,9 +33,14 @@ pose(placed) = pose(base) ∘ F_base ∘ K ∘ F_placed⁻¹        K = T(offset
   pose (a free DOF's value, or a rigid joint's fixed twist); `limits` the range datum declares for
   the free coordinate.
 - A connector that closes a loop (`SolveResult::redundant_connectors`: the second bolt of a
-  plate, a parallelogram's fourth pivot) places nothing and becomes no joint — it stays a
-  connector (data). A loop that holds a FREE coordinate is reported (`W0940`): a target's tree of
-  joints cannot keep it closed.
+  plate, a parallelogram's fourth pivot) places nothing. A loop that is all rigid stays a
+  connector (data). A loop that holds a FREE coordinate is reported (`W0940`) and its connector
+  becomes a LOOP JOINT (`ParamModel::loop_joints`): the same `Joint`, between its two members,
+  its motion `K` read off the solved poses (so it holds at the model's pose by construction), no
+  limits. It places nothing in the model's own evaluation (`EvaluatedModel::poses` follows the
+  placing tree); a target that solves loops (Fusion) creates it and keeps the loop closed when
+  the mechanism moves (§6). A loop joint between two members a placing joint already connects is
+  left out (Fusion refuses a second joint on a pair).
 
 ## 2. Mapping per datum connector kind
 
@@ -92,17 +97,16 @@ solved by the mechanism solver is a numeric solution: constants.
 rounding of its tooth count (`assembly::gear_mesh_phase`), a constant — a tooth count moves
 it (`W0920`; the involute gears themselves are frozen bodies, `W0910`).
 
-**Measured frames — the fallback.** A located washer measures its seat on the portion of the clamped
+**Measured frames.** A located washer measures its seat on the portion of the clamped
 part under its bearing ring. An empty footprint fails assembled STEP export (`E0504`). A located
 bare screw uses the full clamped part's extent above the mating plane. The panel nut's top also
-comes from geometry. The
-lowering keeps them as constants at export, and the pose check reports the pose as soon as a
-parameter moves it (`panel_mount_nut`: `nut_t` → `W0920` for `socket nut`). The designed
-remedy — a joint origin on the part's GEOMETRY (the planar face at the measured extent, picked
-once by key, which Fusion's topological naming then follows; the replay re-measuring the extent
-the way datum does) — is NOT built in this phase: an open item. Where it would apply: a frame
-derived from a measurement of a part (never from numbers), on a face that exists at every
-parameter point.
+comes from geometry. The lowering keeps them as constants at export, and the pose check reports
+the pose as soon as a parameter moves it (`panel_mount_nut`: `nut_t` → `W0920` for `socket
+nut`). In the DOCUMENTS export every joint frame — a measured one too — is ANCHORED on its
+part's geometry (§5): the face at the measured extent (its height; in the plane the frame's
+expressions), the rim of the hole, which Fusion's topological naming then follows when a
+parameter moves it. The model's own evaluation (and so
+`W0920`) still holds the measured number: the replay does not re-measure.
 
 **Every joint is checked.** `F_base`, `K` and `F_placed` at the default point must reproduce
 datum's solved pose (the motion `K` is read from the solved poses when no closed form gives it —
@@ -113,7 +117,7 @@ datum's solved pose: only a pose that does not follow is `W0920` (the cases of �
 constants or measured, a mechanism driver, a loop solution, a ride). A joint never holds a
 silently stale frame.
 
-## 4. Fusion
+## 4. Fusion (one timeline)
 
 Measured first (`fusion/spike/15-joint-origins.ts`, [`FUSION.md`](FUSION.md) §6.1): a joint makes
 the two joint frames COINCIDE; `angle` / `offset` turn / move about / along the base frame's
@@ -135,3 +139,118 @@ not survive a recompute. Hence:
   computes and fails loudly on a mismatch.
 
 The acceptance in real Fusion and the replay table: [`MODEL.md`](MODEL.md) §3.2.
+
+## 5. Joint origins on the part's geometry (the DOCUMENTS export)
+
+In the DOCUMENTS export (`datum export --target fusion --documents`, every part its own Fusion
+document, [`FUSION.md`](FUSION.md) §13) the joints live in the assembly document and attach to
+named `JointOrigin`s that each PART document carries on its own B-rep:
+
+- **Picked at export, on datum's build** (`lower::anchor`, `Joint::anchors`): for each joint
+  frame (origin `o`, axis `z`) the lowering matches the part's exact B-rep (`describe_brep` of
+  its root shape, in its modeling frame) — a CIRCULAR EDGE whose centre lies on the frame's axis
+  (to 1e-5 mm) with its normal along `±z` (a hole's rim, a shoulder's end, a thread's entry; the
+  nearest along the axis, then the larger), or a PLANAR FACE through `o` with its normal along
+  `±z` (a contact face; `o` is the point the marker gives on it). A `rest` (planar joint)
+  prefers the face, every other kind the circle. No match: the frame's numbers (below).
+- **One `JointOrigin` per distinct frame of a part** (`documents::joint_sites`), created by the
+  part script after its datum check, on the finished (upright) bodies, named after datum's
+  SOURCE: `datum:<key>`, the key the face the frame's interface is provided on
+  (`provide(kopf.auflage, …)` → `auflage`), with the interface's index among the interfaces of
+  that face where it carries several (`provide(kopf.auflage, …, kt.auflagen[i])` in a loop →
+  `auflage_0` … `auflage_15`; `l1.teil.bohrung0` → `bohrung0`), a printed screw's hole / thread
+  `hole_1`, `hole_2`, … / `thread_1` in the part's joint order (its face name `screw<n>_hole`
+  counts screws across the whole design), a fastener's own frame its
+  connector kind (`bolted`), a panel nut's `<hole>_nut` / `nut` (`Joint::labels`, set by the
+  lowering); a key another frame of the part already has gets the joint kind appended, then a
+  counter. Stamped `datum` / `site` = the key (the STABLE identity: never another frame's when
+  connectors are added or removed) and `datum` / `attach` = a note that it is datum's attach
+  point — Fusion has no description on a joint origin (its API properties, measured: name,
+  geometry, axes, flip, angle, offsets, attributes, light bulb, transform). A part changed in its
+  existing document (`fusion-push` into a folder, FUSION.md §14) keeps these joint origins and
+  re-points them by key — outside assemblies attach to them (FUSION.md §14.4). The script then reads the joint origin's `transform` back and fails (`E0926`) unless
+  it is datum's frame to 1e-4 mm.
+  - **On a rim**: Fusion's `JointGeometry.createByCurve(edge, CenterKeyPoint)`, then flipped /
+    turned / offset so that its frame IS datum's (Fusion's frame of an entity: `z` = primary,
+    `x` = secondary axis; `isFlipped` gives `(x, −y, −z)`, `angle` turns `x` toward `y` about
+    that `z`, the offsets act along the turned axes — measured 2026-12-02). The offsets are
+    constants (`0` on a rim at the marker): the RIM is what follows a parameter change, by
+    Fusion's topological naming — its centre is the frame's axis.
+  - **On a face**: a face fixes only the frame's height along its normal. Its centre (the
+    `CenterKeyPoint`) does not move with the frame: a post plate's mount point moves with the
+    post while the plate's top face stays where it is (the Verschalung's `pfostenplatte_b`,
+    v4: 0.25 / 0.495 mm off at `c.tb` / `c.ll`). So the joint origin sits at the component
+    origin PROJECTED onto the face (a sketch on the face, `project(originConstructionPoint)`:
+    it follows the face along its normal, it stays on the normal through the component origin
+    in the plane), its axes datum's (construction lines along `z`, `x`), its offsets in the
+    plane the frame origin's coordinates along `x`, `y` as EXPRESSIONS in the part's parameters
+    (`writer::axis_offsets`, the single-timeline `JO`'s), along the normal a constant (`0` on the
+    face).
+  - **On nothing** (no rim, no face): the component origin, the same axes, all three offsets
+    the expressions.
+- **Found in Fusion by geometry, not by datum's edge list**: Fusion merges coplanar faces an
+  OCCT boolean leaves split, so an edge of datum's build can be gone (the head's Ø30 seam round a
+  leg hole). The script takes datum's circle when Fusion has it, else any circular edge centred
+  on the frame's axis (nearest along it, then the larger), else the planar face through the
+  origin, else the component origin with construction-line axes and the origin's coordinates as
+  offsets (expressions; named in the push output: `joint origins: … on the component origin
+  (…)`).
+- **The joints** (`documents::assembly_scripts`): the INSERT scripts place every occurrence as a
+  referenced component at datum's solved pose (the ground — and every occurrence no joint
+  places — grounded); the JOINTS scripts create every placing joint and then every loop joint
+  between the occurrences' joint-origin proxies (`createForAssemblyContext`), the kind from §2
+  (`rigid` / `revolute` / `slider` / `cylindrical` / `planar` / `ball`), the twist at the pose
+  as the joint's `angle` / `offset` (numbers: the assembly document has no parameters), the
+  limits relative to the exported pose; the CHECK scripts recompute and compare every
+  occurrence's `transform2` with datum's pose (1e-4 mm, rotation entries 1e-6) and its bodies'
+  box along the pose's axes with the part's box (1e-4 mm) — `E0926` on any difference.
+
+| datum connector | Fusion joint | where its origin sits |
+| --- | --- | --- |
+| `pivot` | revolute (z) | the rim of the hole / the end of the shoulder on the pivot axis |
+| `slide` | slider (z), limits `lo … hi` relative to the exported pose | the rim of the guide / bushing on the slide axis |
+| `rail` | slider (z) with its limits | a rim on the rail axis, else the face |
+| `rest` | planar (z) | the contact face through the marker (in the plane: the marker's expressions) |
+| `screw` (printed thread) | rigid | the thread hole's / thread's rim on its axis |
+| `panel_mount`, `attach`, located `bolt` / `glue` / `nest` | rigid | the hole's rim on the axis, else the contact face (in the plane: the marker's expressions) |
+| a loop-closing connector of a moving loop (`W0940`) | its own kind, a LOOP joint | as above |
+
+## 6. Loops and motion in Fusion (measured 2026-12-02)
+
+Fusion's joint solver closes loops: a parallelogram (a slider driving two links pivoted on a
+board that rests on a plane) built as placing joints plus two loop-closing revolutes moves
+exactly when the slider's `slideValue` is set (the board's travel matched the analytic
+`ll (cos θ₀ − cos θ)` to 1e-5 mm), and redundant but consistent loop joints between other
+pairs (a second slider of the same carriage on a parallel guide, a second planar rest) are
+accepted. Two facts shape the export:
+
+- **A joint's motion value is not a parameter.** `computeAll` re-solves every joint from its
+  ALIGNMENT (`angle`, `offset`) with the motion values reset: a slider whose `offset` is a user
+  parameter inside a loop does not move (the loop holds the revolutes at their alignment and the
+  slider's free motion absorbs the offset), and a locked slider is reset too. So the joints'
+  alignments are datum's coordinates at the exported pose (every frame coincides there), and
+  the mechanism is MOVED by its joint values — `slideValue` / `rotationValue`, Fusion's own
+  "drive joints" — which Fusion solves at once (the loops follow) and which every recompute
+  resets to the exported pose. A parameter that drives a mechanism in datum (the Verschalung's
+  `hub`, the yoke's `slide(…, at)`) stays a datum parameter whose pose follows by `W0920`, not a
+  Fusion parameter.
+- **The MOTION check.** `datum export … --documents --motion hub=<value>` (repeatable) re-plans
+  the design at that value (`export::lower`, `LowerOptions::motions`) and records a
+  `MotionCheck`: the DRIVING joints — placing joints whose connector is a mechanism joint with
+  its `at` (datum's driver) — and their motion values from the exported pose, and datum's solved
+  pose of every occurrence there (`E0927` when that plan has another structure). A motion script
+  (`<stem>.fusion.motion-NN.ts`, `//   MOTION k:` in the header; `datum fusion-push` runs it on
+  the finished assembly before saving it) sets those values, compares EVERY occurrence's
+  `transform2` with datum's solve (1e-4 mm, rotation entries 1e-6) and sets them back:
+  `E0926 datum check: motion hub = … : n occurrence(s) are not where datum solves them` names
+  every one that did not follow.
+
+Measured on the Verschalung (`hardware/hochhaus-verschalung`, 2026-12-02, `Latest`): 198
+occurrences, 233 joints (197 placing, 36 loop joints — the 32 link pivots of the 16
+parallelograms, the yoke's slides on the two other legs, the bottom plate's rests); every joint
+origin of every part on its geometry (the head: 5 on rims, 20 on contact faces; no fallback to a
+component origin except `fadenfuehrung`'s screw seats); after the recompute every occurrence at
+datum's pose (worst 7e-15 mm). Motion `hub = 9.278670439 mm` (the full `lift()`): the yoke's
+slider moved alone, Fusion's solver carried all 16 boards, 32 links and 64 pivot screws along —
+every one of the 198 occurrences within 5.3e-8 mm of datum's own solve (rotation entries
+3.8e-9); `hub = 4.6 mm`: 3.6e-10 mm.

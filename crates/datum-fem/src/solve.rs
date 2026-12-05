@@ -28,27 +28,51 @@
 //!   cited interlayer shear strength available for the generic FDM
 //!   materials, the shear allowable is the von Mises one, `S_z / √3`.
 //!
-//! ## Fixture-rim exclusion (convergence gate only)
+//! ## Edge zones (singular-edge candidates)
 //!
-//! An all-DOF fixture is an idealized clamp; only its **rim** — the edges
-//! where the fixed region meets free surface — is singular. Nodes within the
-//! exclusion distance of a rim edge are left out of the *gated* extrema
-//! ([`Solution::max_von_mises`], [`Solution::max_interlayer`]) so the
-//! singular rim cannot make every clamped part NON-CONVERGED. Their stresses
-//! are never hidden: [`Solution::rim_max_von_mises`] /
-//! [`Solution::rim_max_interlayer`] carry the maxima inside the zone, and
-//! the safety factor is the minimum over **all** nodes
-//! ([`SafetyFactor::at_fixture_rim`] says when the rim governs). The clamp
-//! face interior is evaluated like any other surface. Deflection is never
-//! excluded.
+//! Some edges can be stress singularities of the MODEL: the FE stress there
+//! may grow without bound as the mesh is refined, so its value at any mesh
+//! would be an artefact of the mesh size. Three kinds of candidate edge are
+//! recognised ([`SingularEdge`]):
+//!
+//! * **fixture rims** — where an idealized all-DOF fixture ends on free surface;
+//! * **joint rims** (assemblies) — where a contact / tied interface face or a
+//!   fastener's tied thread zone / head bearing ends (the start of a thread's
+//!   tie, a contact pair's boundary, a screw head's bearing edge);
+//! * **sharp re-entrant edges** — concave boundary edges whose outward facet
+//!   normals turn by more than [`REENTRANT_TURN_DEG`] (interior angle above
+//!   240°: an unfilleted step, a dovetail root). A meshed fillet turns by at
+//!   most about 45° between two facets (its arc is at most 90° and a facet's
+//!   normal is its chord's), so a fillet is never taken for a sharp edge, at
+//!   any mesh level: its finite concentration is judged like any stress.
+//!
+//! The candidate edges of a kind fall into EDGE GROUPS: edges that touch or lie
+//! within one exclusion distance of each other are one group — a fixture's rim,
+//! one side of a joint face, the start ring of a screw's tied thread zone, one
+//! re-entrant corner (with every concave edge it runs into). Nodes within the
+//! exclusion distance ([`FixtureExclusion`], default one BASE mesh size `h` at
+//! both levels) of a group's edges form that group's EDGE ZONE (a node within
+//! reach of several groups of a kind belongs to the nearest edge's). The
+//! convergence gate judges only the stresses outside every zone
+//! ([`Solution::max_von_mises`], [`Solution::max_interlayer`]). Each zone's own
+//! maxima, lowest safety factor and hot-spot stress are kept PER GROUP
+//! ([`Solution::edge_zones`], each with its [`EdgeZone::trace`] — where its edges
+//! lie, so that the two levels' groups can be matched): whether a zone's peak is
+//! a singularity (it GROWS under refinement — then it never governs the safety
+//! factor) or a finite stress that merely lies next to the edge (a cantilever's
+//! root bending stress at its clamp — then it counts) is decided per group by
+//! comparing both levels ([`crate::analysis`]), so a singular clamp edge never
+//! decides about a stress next to another fixture or corner. The clamp face
+//! interior is evaluated like any other surface. Deflection is never excluded.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::case::{resolve, FacetClassifier, FixtureReport, ForceReport, LoadCase};
 use crate::ccx::{parse_dat, run_ccx, write_inp};
 use crate::error::FemError;
-use crate::geom::{norm, SegmentIndex, TriangleIndex, Vec3};
+use crate::geom::{dot, norm, sub, SegmentIndex, TriangleIndex, Vec3};
 use crate::material::{
     check as check_material, level_fraction, sub_tet_centroids, Material, PrintModel, Zone,
     SHELL_SAMPLES,
@@ -88,16 +112,87 @@ impl Default for Limits {
     }
 }
 
-/// Which nodes next to a fixture's rim the convergence gate skips (see the
-/// module docs; their stresses are still reported).
+/// A concave boundary edge is a sharp RE-ENTRANT edge (a stress singularity,
+/// [`SingularEdge::ReentrantCorner`]) when the outward normals of its two facets
+/// turn by more than this, degrees (interior angle above 180° + this). Part of
+/// the cache key.
+pub const REENTRANT_TURN_DEG: f64 = 60.0;
+
+/// The kind of candidate singular edge a node lies next to (see the module
+/// docs). A node near several kinds belongs to the first in this order.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum SingularEdge {
+    /// Where a fixture ends: the edge of an idealized clamp.
+    FixtureRim,
+    /// Where an assembly's interface face or a fastener's tied thread zone /
+    /// head bearing ends.
+    JointRim,
+    /// A sharp re-entrant (concave) edge of the geometry.
+    ReentrantCorner,
+}
+
+/// One edge group's zone on one level (see the module docs): where its edges lie,
+/// its maxima, its lowest safety factor and its hot-spot stress.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EdgeZone {
+    /// The kind of edge.
+    pub edge: SingularEdge,
+    /// Where the group's edges lie: points along them, one per cubic cell of half
+    /// the exclusion distance, in cell order (the first point — the lowest cell —
+    /// is the zones' sort key after the kind). The two levels' zones of one edge
+    /// are matched by these points ([`crate::analysis`]); a zone without them is
+    /// never matched (its peak counts).
+    pub trace: Vec<Vec3>,
+    /// Nodes in this zone.
+    pub nodes: usize,
+    /// Max von Mises stress in the zone, MPa.
+    pub max_von_mises: Extremum,
+    /// Max interlayer equivalent stress in the zone.
+    pub max_interlayer: LayerPeak,
+    /// The lowest safety factor in the zone, with its stress, mode and location.
+    pub safety_factor: SafetyFactor,
+    /// The HOT-SPOT von Mises stress at the edge: the field outside the zone
+    /// extrapolated linearly back to the edge (see [`hot_spot`]) from the bands
+    /// round THIS group's edges (a band node belongs to its nearest edge); what
+    /// stands in for the zone when its own peak is singular. `None`: no node in
+    /// the first band outside the zone.
+    pub hot_spot_von_mises: Option<Extremum>,
+    /// The hot-spot interlayer equivalent stress (its normal / shear scaled
+    /// alike).
+    pub hot_spot_interlayer: Option<LayerPeak>,
+}
+
+/// The hot-spot (structural) stress at an edge, as in the IIW structural
+/// hot-spot method: the stress field just outside the edge zone, linearly
+/// extrapolated back to the edge from two reference points — the peak `s1` at
+/// distance `r1` in the first band outside the zone (`(d, 2d]`) and the peak
+/// `s2` at `r2` in the second (`(2d, 3d]`): `s1 + (s1 − s2) · r1 / (r2 − r1)`
+/// (the spacing taken as at least `d / 2`), never below `s1`. It keeps the
+/// nominal stress gradient toward the edge (a cantilever's root bending stress)
+/// and drops only the singular rise inside the zone. Without a second-band
+/// value it is `s1`.
+pub fn hot_spot(s1: f64, r1: f64, second: Option<(f64, f64)>, d: f64) -> f64 {
+    match second {
+        Some((s2, r2)) if s1 > s2 => {
+            let spacing = (r2 - r1).max(0.5 * d).max(f64::MIN_POSITIVE);
+            s1 + (s1 - s2) * r1.max(0.0) / spacing
+        }
+        _ => s1,
+    }
+}
+
+/// Which nodes next to a candidate singular edge (a fixture / joint rim or a
+/// sharp re-entrant edge) form its edge zone (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FixtureExclusion {
-    /// Skip nodes within one (coarse) mesh size of a fixture rim edge. The
-    /// default: the same zone at every refinement level of an analysis.
+    /// Nodes within one (base) mesh size of the edge. The default: the same
+    /// zone at every refinement level of an analysis.
     MeshSize,
-    /// Skip nodes within this distance (mm) of a fixture rim edge.
+    /// Nodes within this distance (mm) of the edge.
     Distance(f64),
-    /// Gate everywhere (the clamp rim included).
+    /// No edge zones (every stress judged as it is).
     Off,
 }
 
@@ -195,9 +290,6 @@ pub struct SafetyFactor {
     pub stress: f64,
     /// The strength used (XY or Z tensile strength), MPa.
     pub strength: f64,
-    /// `true` when the governing node lies in the fixture-rim exclusion zone:
-    /// an idealized-clamp value the convergence gate did not judge.
-    pub at_fixture_rim: bool,
 }
 
 // gstack-shortcut(dec-1f1d6b27): no enforced budgets, upgrade when measured timings exceed the aims
@@ -338,25 +430,26 @@ pub struct Solution {
     pub infill_elements: usize,
     /// Elements that straddle the shell depth (0 < shell fraction < 1).
     pub mixed_elements: usize,
-    /// The fixture-rim exclusion distance used, mm.
+    /// The edge-zone distance used, mm.
     pub exclusion_distance: f64,
-    /// Nodes in the fixture-rim exclusion zone.
+    /// Nodes in an edge zone (any kind).
     pub excluded_nodes: usize,
-    /// Maximum von Mises material stress outside the rim zone, MPa (gated).
+    /// Maximum von Mises material stress outside every edge zone, MPa (gated).
     pub max_von_mises: Extremum,
-    /// Maximum interlayer equivalent stress outside the rim zone (gated).
+    /// Maximum interlayer equivalent stress outside every edge zone (gated).
     pub max_interlayer: LayerPeak,
-    /// Maximum layer-normal stress outside the rim zone, MPa (`≤ 0`: no
+    /// Maximum layer-normal stress outside the edge zones, MPa (`≤ 0`: no
     /// tension across the layers there).
     pub max_layer_normal: Extremum,
-    /// Maximum layer-plane shear stress outside the rim zone, MPa.
+    /// Maximum layer-plane shear stress outside the edge zones, MPa.
     pub max_layer_shear: Extremum,
-    /// Maximum von Mises stress inside the rim zone (`None`: zone empty).
-    pub rim_max_von_mises: Option<Extremum>,
-    /// Maximum interlayer equivalent stress inside the rim zone.
-    pub rim_max_interlayer: Option<LayerPeak>,
-    /// Governing safety factor over ALL nodes (rim zone included).
+    /// The lowest safety factor over the nodes OUTSIDE every edge zone (the
+    /// analysis combines it with the zones that are not singular).
     pub safety_factor: SafetyFactor,
+    /// Per edge group present, sorted by kind, then by location (the first
+    /// [`EdgeZone::trace`] point): the zone's maxima, lowest safety factor and
+    /// hot-spot stress (empty: no zone).
+    pub edge_zones: Vec<EdgeZone>,
     /// Maximum displacement magnitude, mm (all nodes).
     pub max_deflection: Extremum,
     /// How each fixture resolved.
@@ -387,9 +480,8 @@ impl Solution {
             max_interlayer: self.max_interlayer,
             max_layer_normal: self.max_layer_normal,
             max_layer_shear: self.max_layer_shear,
-            rim_max_von_mises: self.rim_max_von_mises,
-            rim_max_interlayer: self.rim_max_interlayer,
             safety_factor: self.safety_factor,
+            edge_zones: self.edge_zones.clone(),
             max_deflection: self.max_deflection,
             fixtures: self.fixtures.clone(),
             forces: self.forces.clone(),
@@ -509,6 +601,251 @@ pub(crate) fn fixture_rim_edges(
     rim
 }
 
+/// Sharp re-entrant edges among the boundary facets `subset` (see the module
+/// docs): corner edges shared by exactly two of them whose outward normals turn
+/// by more than [`REENTRANT_TURN_DEG`] and that are CONCAVE (each facet's
+/// opposite corner lies on the outer side of the other facet's plane). Sorted,
+/// deterministic.
+pub(crate) fn reentrant_edges(
+    nodes: &[Vec3],
+    facets: &[BoundaryFacet],
+    subset: impl IntoIterator<Item = usize>,
+) -> Vec<[u32; 2]> {
+    let cos_max = REENTRANT_TURN_DEG.to_radians().cos();
+    // (edge, facet, the facet's corner opposite the edge)
+    let mut edges: Vec<([u32; 2], usize, u32)> = Vec::new();
+    for i in subset {
+        let c = &facets[i].nodes;
+        for (a, b, o) in [(c[0], c[1], c[2]), (c[1], c[2], c[0]), (c[2], c[0], c[1])] {
+            edges.push((if a < b { [a, b] } else { [b, a] }, i, o));
+        }
+    }
+    edges.sort_unstable();
+    let at = |k: u32| nodes.get(k as usize).copied();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < edges.len() {
+        let mut j = i + 1;
+        while j < edges.len() && edges[j].0 == edges[i].0 {
+            j += 1;
+        }
+        if j - i == 2 {
+            let ((e, f1, o1), (_, f2, o2)) = (edges[i], edges[i + 1]);
+            let (n1, n2) = (facets[f1].normal, facets[f2].normal);
+            if let (Some(p), Some(q1), Some(q2)) = (at(e[0]), at(o1), at(o2)) {
+                let concave = dot(sub(q2, p), n1) > 0.0 && dot(sub(q1, p), n2) > 0.0;
+                if concave && dot(n1, n2) < cos_max {
+                    out.push(e);
+                }
+            }
+        }
+        i = j;
+    }
+    out
+}
+
+/// Where a node lies relative to the edge zones (zone width `d`). Groups are
+/// indices into [`EdgeZoneMap::groups`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct NodeEdge {
+    /// In the zone of this edge group (within `d` of one of its edges).
+    pub zone: Option<usize>,
+    /// Outside every zone, within `3 d` of an edge: the group of the nearest such
+    /// edge, the band (1: `(d, 2d]`, 2: `(2d, 3d]`), the distance to that edge, mm,
+    /// and the edge point nearest to the node — the reference points of that
+    /// group's hot-spot extrapolation (see [`EdgeZone`]).
+    pub band: Option<(usize, u8, f64, Vec3)>,
+}
+
+/// One edge group (see the module docs): its kind and where its edges lie
+/// ([`EdgeZone::trace`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EdgeGroup {
+    pub edge: SingularEdge,
+    pub trace: Vec<Vec3>,
+}
+
+/// One body's edge zones: per node its zone / band ([`NodeEdge`]) and the edge
+/// groups they refer to.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct EdgeZoneMap {
+    pub nodes: Vec<NodeEdge>,
+    pub groups: Vec<EdgeGroup>,
+}
+
+/// The edge groups of `segs`: a group index per segment, numbered in the order of
+/// each group's first segment. Segments that touch or come within `link` of each
+/// other (measured from points along each segment at most `link` apart, at most 16
+/// per segment) are one group.
+fn edge_groups(segs: &[[Vec3; 2]], index: &SegmentIndex, link: f64) -> Vec<usize> {
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..segs.len()).collect();
+    for (i, &[a, b]) in segs.iter().enumerate() {
+        let n = ((norm(sub(b, a)) / link).ceil().clamp(1.0, 16.0) as usize).max(1);
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            let p = [
+                a[0] + t * (b[0] - a[0]),
+                a[1] + t * (b[1] - a[1]),
+                a[2] + t * (b[2] - a[2]),
+            ];
+            for j in index.ids_within(p, link) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                // The smaller index is the root: the numbering below is input-ordered.
+                parent[ri.max(rj)] = ri.min(rj);
+            }
+        }
+    }
+    let mut number: BTreeMap<usize, usize> = BTreeMap::new();
+    (0..segs.len())
+        .map(|i| {
+            let r = root(&mut parent, i);
+            let next = number.len();
+            *number.entry(r).or_insert(next)
+        })
+        .collect()
+}
+
+/// Where the segments `segs` lie (see [`EdgeZone::trace`]): points along each
+/// segment at most `cell` apart (at most 1024 per segment), one kept per cubic cell
+/// of size `cell` (the first one met), in cell order.
+fn edge_trace<'a>(segs: impl Iterator<Item = &'a [Vec3; 2]>, cell: f64) -> Vec<Vec3> {
+    let mut cells: BTreeMap<[i64; 3], Vec3> = BTreeMap::new();
+    for &[a, b] in segs {
+        let n = ((norm(sub(b, a)) / cell).ceil().clamp(1.0, 1024.0) as usize).max(1);
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            let p = [
+                a[0] + t * (b[0] - a[0]),
+                a[1] + t * (b[1] - a[1]),
+                a[2] + t * (b[2] - a[2]),
+            ];
+            let key = p.map(|x| (x / cell).floor() as i64);
+            cells.entry(key).or_insert(p);
+        }
+    }
+    cells.into_values().collect()
+}
+
+/// Lexicographic order of two optional points (total order on the coordinates; no
+/// point first): the edge zones' location key.
+pub(crate) fn cmp_point(a: Option<&Vec3>, b: Option<&Vec3>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| x.total_cmp(y))
+            .find(|o| o.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal),
+        _ => a.is_some().cmp(&b.is_some()),
+    }
+}
+
+/// Per node: the edge group whose zone it lies in (the first kind of `edges` with a
+/// segment within its zone width — `distance`, a re-entrant corner's `corner_depth`
+/// more — and of that kind the nearest segment's group), or, outside every zone,
+/// the extrapolation band it lies in; and the edge groups of every kind (see the
+/// module docs). No zones when `distance = 0`.
+pub(crate) fn classify_edge_zone(
+    points: &[Vec3],
+    edges: &[(SingularEdge, Vec<[Vec3; 2]>)],
+    distance: f64,
+    corner_depth: f64,
+) -> EdgeZoneMap {
+    let none = || EdgeZoneMap {
+        nodes: vec![NodeEdge::default(); points.len()],
+        groups: Vec::new(),
+    };
+    if distance.is_nan() || distance <= 0.0 {
+        return none();
+    }
+    let mut groups: Vec<EdgeGroup> = Vec::new();
+    // Per kind: its segments' index, each segment's group and the zone width.
+    let mut indices: Vec<(SegmentIndex, Vec<usize>, f64)> = Vec::new();
+    for (kind, segs) in edges.iter().filter(|(_, segs)| !segs.is_empty()) {
+        // A re-entrant corner's zone reaches `corner_depth` further: the print-zone model's
+        // stiff shell follows both faces, so the shell / infill boundary has its own
+        // re-entrant corner one shell depth inside the part — a singularity of the MODEL,
+        // not of the print.
+        let d = if *kind == SingularEdge::ReentrantCorner {
+            distance + corner_depth.max(0.0)
+        } else {
+            distance
+        };
+        let index = SegmentIndex::new(segs.iter().copied());
+        let local = edge_groups(segs, &index, distance);
+        let count = local.iter().max().map_or(0, |m| m + 1);
+        let base = groups.len();
+        for g in 0..count {
+            let own = segs.iter().zip(&local).filter(|(_, &l)| l == g);
+            groups.push(EdgeGroup {
+                edge: *kind,
+                trace: edge_trace(own.map(|(s, _)| s), 0.5 * distance),
+            });
+        }
+        indices.push((index, local.into_iter().map(|l| base + l).collect(), d));
+    }
+    if indices.is_empty() {
+        return none();
+    }
+    let nodes = points
+        .iter()
+        .map(|&p| {
+            let zone = indices.iter().find_map(|(idx, group, d)| {
+                idx.nearest_within_id(p, *d)
+                    .and_then(|(_, _, s)| group.get(s).copied())
+            });
+            if zone.is_some() {
+                return NodeEdge { zone, band: None };
+            }
+            let band = [(1u8, 2.0), (2u8, 3.0)].into_iter().find_map(|(band, k)| {
+                indices.iter().find_map(|(idx, group, d)| {
+                    idx.nearest_within_id(p, k * d)
+                        .and_then(|(r, foot, s)| Some((*group.get(s)?, band, r, foot)))
+                })
+            });
+            NodeEdge { zone: None, band }
+        })
+        .collect();
+    EdgeZoneMap { nodes, groups }
+}
+
+/// How far a re-entrant corner's edge zone reaches beyond the mesh size when the print
+/// model has a softer infill: its shell / infill boundary has a re-entrant corner of its own
+/// one shell depth inside BOTH faces — `√2 ×` the shell depth from a right-angled edge — and
+/// that corner's zone is one mesh size round it. Nothing for a uniform (solid) print.
+pub(crate) fn corner_zone_depth(print: &PrintModel) -> f64 {
+    if print.infill_ratio() < 1.0 {
+        std::f64::consts::SQRT_2 * print.shell_depth()
+    } else {
+        0.0
+    }
+}
+
+/// One band's peaks, each with its distance to the edge (mm) and the edge
+/// point nearest to it.
+#[derive(Default, Clone, Copy)]
+struct BandPeaks {
+    vm: Option<(Extremum, f64, Vec3)>,
+    layer: Option<(LayerPeak, f64, Vec3)>,
+}
+
+/// One edge group's running edge-zone values: the zone's maxima, lowest safety
+/// factor and node count, and its two extrapolation bands' peaks.
+#[derive(Default)]
+struct ZoneAcc {
+    peaks: Peaks,
+    sf: Option<SafetyFactor>,
+    nodes: usize,
+    bands: [BandPeaks; 2],
+}
+
 /// Running maxima over a node set.
 #[derive(Default)]
 struct Peaks {
@@ -610,19 +947,88 @@ pub(crate) fn solve_level(
     let t_solve = t2.elapsed();
 
     let t3 = Instant::now();
-    let excluded: Vec<bool> = if exclusion_distance > 0.0 {
-        let rim = SegmentIndex::new(
-            fixture_rim_edges(&facets, &resolved.fixture_facets)
-                .into_iter()
-                .map(|[a, b]| [mesh.nodes[a as usize], mesh.nodes[b as usize]]),
-        );
-        mesh.nodes
-            .iter()
-            .map(|&p| rim.within(p, exclusion_distance))
-            .collect()
-    } else {
-        vec![false; mesh.nodes.len()]
-    };
+    let seg = |[a, b]: [u32; 2]| [mesh.nodes[a as usize], mesh.nodes[b as usize]];
+    let rims: Vec<[Vec3; 2]> = fixture_rim_edges(&facets, &resolved.fixture_facets)
+        .into_iter()
+        .map(seg)
+        .collect();
+    let corners: Vec<[Vec3; 2]> = reentrant_edges(&mesh.nodes, &facets, 0..facets.len())
+        .into_iter()
+        .map(seg)
+        .collect();
+    let edges = classify_edge_zone(
+        &mesh.nodes,
+        &[
+            (SingularEdge::FixtureRim, rims),
+            (SingularEdge::ReentrantCorner, corners),
+        ],
+        exclusion_distance,
+        corner_zone_depth(problem.print),
+    );
+
+    post_process(
+        PostInput {
+            mesh,
+            levels,
+            ip_stress: raw.ip_stress,
+            displacement: raw.displacement,
+            edges,
+            exclusion_distance,
+            h,
+            fixtures: resolved.fixtures,
+            forces: resolved.forces,
+        },
+        problem.material,
+        problem.print,
+        build_axis,
+        t3,
+        (t_mesh, t_setup, t_solve),
+    )
+}
+
+/// What [`post_process`] turns into a [`Solution`]: one body's mesh, its shell levels,
+/// the solver's integration-point stresses and nodal displacements (the body's own
+/// slices, local node / element numbering) and its singular-edge zones
+/// ([`classify_edge_zone`]).
+pub(crate) struct PostInput {
+    pub mesh: TetMesh,
+    pub levels: Vec<u8>,
+    pub ip_stress: Vec<[[f64; 6]; 4]>,
+    pub displacement: Vec<Vec3>,
+    pub edges: EdgeZoneMap,
+    pub exclusion_distance: f64,
+    pub h: f64,
+    pub fixtures: Vec<FixtureReport>,
+    pub forces: Vec<ForceReport>,
+}
+
+/// Stress recovery and extrema of one body (see the module docs): the nodal material
+/// stress, the three strength checks, the gated / edge-zone maxima, the safety factor
+/// outside the edge zone, the edge peak inside it and the maximum displacement.
+pub(crate) fn post_process(
+    input: PostInput,
+    material: &Material,
+    print: &PrintModel,
+    build_axis: Vec3,
+    t3: Instant,
+    (t_mesh, t_setup, t_solve): (Duration, Duration, Duration),
+) -> Result<Solution, FemError> {
+    let PostInput {
+        mesh,
+        levels,
+        ip_stress,
+        displacement,
+        edges,
+        exclusion_distance,
+        h,
+        fixtures,
+        forces,
+    } = input;
+    let EdgeZoneMap {
+        nodes: edges,
+        groups,
+    } = edges;
+    let excluded: Vec<bool> = edges.iter().map(|e| e.zone.is_some()).collect();
 
     // Element-extrapolated stress → nodal material stress: the
     // stiffness-weighted mean of the elements' material stresses,
@@ -635,8 +1041,8 @@ pub(crate) fn solve_level(
     const EDGES: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)];
     for (e, el) in mesh.elements.iter().enumerate() {
         let phi = level_fraction(levels[e]);
-        let ratio = problem.print.stiffness_ratio(phi);
-        let ips = &raw.ip_stress[e];
+        let ratio = print.stiffness_ratio(phi);
+        let ips = &ip_stress[e];
         let mut corner = [[0.0f64; 6]; 4];
         for k in 0..6 {
             let sum: f64 = ips.iter().map(|s| s[k]).sum();
@@ -665,10 +1071,7 @@ pub(crate) fn solve_level(
         }
     }
 
-    let (s_xy, s_z) = (
-        problem.material.tensile_strength_xy,
-        problem.material.tensile_strength_z,
-    );
+    let (s_xy, s_z) = (material.tensile_strength_xy, material.tensile_strength_z);
     let mut stress = vec![[0.0f64; 6]; n];
     let mut vm_field = vec![0.0f64; n];
     let mut ln_field = vec![0.0f64; n];
@@ -676,8 +1079,9 @@ pub(crate) fn solve_level(
     let mut il_field = vec![0.0f64; n];
     let mut sf_field = vec![f64::INFINITY; n];
     let mut gated = Peaks::default();
-    let mut rim = Peaks::default();
     let mut best_sf: Option<SafetyFactor> = None;
+    // One accumulator per edge group (never per kind: each group is judged on its own).
+    let mut zone_acc: Vec<ZoneAcc> = groups.iter().map(|_| ZoneAcc::default()).collect();
     for node in 0..n {
         let c = cnt[node].max(1) as f64;
         let mut s = acc[node];
@@ -703,12 +1107,49 @@ pub(crate) fn solve_level(
         il_field[node] = il;
         sf_field[node] = sf_vm.min(sf_il);
         let loc = mesh.nodes[node];
-        let at_rim = excluded[node];
-        if at_rim {
-            rim.add(loc, zone, vm, sn, tau, il);
-        } else {
-            gated.add(loc, zone, vm, sn, tau, il);
+        let at = edges.get(node).copied().unwrap_or_default();
+        // A band node (outside every zone): a reference point of its nearest edge
+        // group's hot spot.
+        if let Some((slot, band, r, foot)) = at
+            .band
+            .and_then(|(g, band, r, foot)| Some((zone_acc.get_mut(g)?, band, r, foot)))
+        {
+            let b = &mut slot.bands[usize::from(band == 2)];
+            if b.vm.is_none_or(|(e, _, _)| vm > e.value) {
+                b.vm = Some((
+                    Extremum {
+                        value: vm,
+                        location: loc,
+                        zone: Some(zone),
+                    },
+                    r,
+                    foot,
+                ));
+            }
+            if b.layer.is_none_or(|(e, _, _)| il > e.value) {
+                b.layer = Some((
+                    LayerPeak {
+                        value: il,
+                        normal: sn,
+                        shear: tau,
+                        location: loc,
+                        zone,
+                    },
+                    r,
+                    foot,
+                ));
+            }
         }
+        // (A zone index always names a group; were it ever out of range the node
+        // would be judged like any other — the safe side.)
+        let (peaks, best) = match at.zone.and_then(|g| zone_acc.get_mut(g)) {
+            Some(slot) => {
+                slot.nodes += 1;
+                (&mut slot.peaks, &mut slot.sf)
+            }
+            None => (&mut gated, &mut best_sf),
+        };
+        peaks.add(loc, zone, vm, sn, tau, il);
         let layer_mode = LayerPeak {
             value: il,
             normal: sn,
@@ -721,19 +1162,59 @@ pub(crate) fn solve_level(
             (sf_vm, StressDirection::InPlane, vm, s_xy),
             (sf_il, layer_mode, il, s_z),
         ] {
-            if best_sf.is_none_or(|b| sf < b.value) {
-                best_sf = Some(SafetyFactor {
+            if best.is_none_or(|b| sf < b.value) {
+                *best = Some(SafetyFactor {
                     value: sf,
                     location: loc,
                     zone,
                     direction,
                     stress: st,
                     strength,
-                    at_fixture_rim: at_rim,
                 });
             }
         }
     }
+    let d = exclusion_distance;
+    let mut edge_zones: Vec<EdgeZone> = zone_acc
+        .into_iter()
+        .zip(groups)
+        .filter_map(|(z, group)| {
+            let [b1, b2] = z.bands;
+            // Located at the edge point nearest to the first band's peak.
+            let hot_spot_von_mises = b1.vm.map(|(e, r1, foot)| Extremum {
+                value: hot_spot(e.value, r1, b2.vm.map(|(e2, r2, _)| (e2.value, r2)), d),
+                location: foot,
+                zone: e.zone,
+            });
+            let hot_spot_interlayer = b1.layer.map(|(p, r1, foot)| {
+                let v = hot_spot(p.value, r1, b2.layer.map(|(p2, r2, _)| (p2.value, r2)), d);
+                let k = if p.value > 0.0 { v / p.value } else { 1.0 };
+                LayerPeak {
+                    value: v,
+                    normal: p.normal * k,
+                    shear: p.shear * k,
+                    location: foot,
+                    zone: p.zone,
+                }
+            });
+            Some(EdgeZone {
+                edge: group.edge,
+                trace: group.trace,
+                nodes: z.nodes,
+                max_von_mises: z.peaks.vm?,
+                max_interlayer: z.peaks.layer?,
+                safety_factor: z.sf?,
+                hot_spot_von_mises,
+                hot_spot_interlayer,
+            })
+        })
+        .collect();
+    // By kind, then by location (stable: equal keys keep the group order).
+    edge_zones.sort_by(|a, b| {
+        a.edge
+            .cmp(&b.edge)
+            .then_with(|| cmp_point(a.trace.first(), b.trace.first()))
+    });
     let (Some(max_von_mises), Some(max_interlayer), Some(max_layer_normal), Some(max_layer_shear)) =
         (gated.vm, gated.layer, gated.normal, gated.shear)
     else {
@@ -751,7 +1232,7 @@ pub(crate) fn solve_level(
         location: mesh.nodes[0],
         zone: None,
     };
-    for (i, u) in raw.displacement.iter().enumerate() {
+    for (i, u) in displacement.iter().enumerate() {
         let d = norm(*u);
         if d > max_deflection.value {
             max_deflection = Extremum {
@@ -780,12 +1261,11 @@ pub(crate) fn solve_level(
         max_interlayer,
         max_layer_normal,
         max_layer_shear,
-        rim_max_von_mises: rim.vm,
-        rim_max_interlayer: rim.layer,
         safety_factor,
+        edge_zones,
         max_deflection,
-        fixtures: resolved.fixtures,
-        forces: resolved.forces,
+        fixtures,
+        forces,
         timings: Timings {
             mesh: t_mesh,
             setup: t_setup,
@@ -796,7 +1276,7 @@ pub(crate) fn solve_level(
             mesh,
             shell_level: levels,
             zones,
-            displacement: raw.displacement,
+            displacement,
             stress,
             von_mises: vm_field,
             layer_normal: ln_field,
@@ -811,6 +1291,100 @@ pub(crate) fn solve_level(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reentrant_corner_zone_reaches_one_shell_depth_further_with_a_soft_infill() {
+        let solid = PrintModel::solid();
+        let soft = PrintModel {
+            infill: 0.2,
+            ..PrintModel::solid()
+        };
+        assert_eq!(corner_zone_depth(&solid), 0.0);
+        assert!(
+            (corner_zone_depth(&soft) - std::f64::consts::SQRT_2 * soft.shell_depth()).abs()
+                < 1e-12
+        );
+        // A corner edge along x at the origin, a fixture rim along x at y = 10.
+        let edges = [
+            (
+                SingularEdge::ReentrantCorner,
+                vec![[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]],
+            ),
+            (
+                SingularEdge::FixtureRim,
+                vec![[[0.0, 10.0, 0.0], [10.0, 10.0, 0.0]]],
+            ),
+        ];
+        let pts = [[5.0, 1.5, 0.0], [5.0, 8.5, 0.0]];
+        // h = 1 mm: 1.5 mm from either edge is outside both zones...
+        let plain = classify_edge_zone(&pts, &edges, 1.0, 0.0);
+        assert!(plain.nodes.iter().all(|e| e.zone.is_none()));
+        // ...but within the corner's zone widened by a 0.9 mm shell (the rim's stays 1 mm).
+        let wide = classify_edge_zone(&pts, &edges, 1.0, 0.9);
+        let kind = |g: Option<usize>| g.and_then(|g| wide.groups.get(g)).map(|g| g.edge);
+        assert_eq!(
+            kind(wide.nodes[0].zone),
+            Some(SingularEdge::ReentrantCorner)
+        );
+        assert!(wide.nodes[1].zone.is_none());
+    }
+
+    #[test]
+    fn edges_of_a_kind_form_groups_and_each_band_node_refers_to_its_own_edge() {
+        // Three corner edges along z: two touching segments at x = 0 (one corner), a
+        // segment at x = 1.5 (within one zone width of it: the same group) and one at
+        // x = 20 (its own group); a fixture rim far away.
+        let seg = |x: f64, z0: f64, z1: f64| [[x, 0.0, z0], [x, 0.0, z1]];
+        let edges = [
+            (
+                SingularEdge::FixtureRim,
+                vec![[[0.0, 50.0, 0.0], [10.0, 50.0, 0.0]]],
+            ),
+            (
+                SingularEdge::ReentrantCorner,
+                vec![
+                    seg(20.0, 0.0, 10.0),
+                    seg(0.0, 0.0, 5.0),
+                    seg(1.5, 0.0, 10.0),
+                    seg(0.0, 5.0, 10.0),
+                ],
+            ),
+        ];
+        let pts = [
+            [0.5, 1.0, 5.0],  // the x = 0 corner's zone
+            [20.0, 1.0, 5.0], // the x = 20 corner's zone
+            [20.0, 3.0, 5.0], // its first band, 3 mm from it
+            [20.0, 5.0, 2.0], // its second band, 5 mm from it
+            [10.0, 3.0, 5.0], // nothing within 6 mm
+            [5.0, 51.0, 0.0], // the rim's zone
+        ];
+        let map = classify_edge_zone(&pts, &edges, 2.0, 0.0);
+        let kinds: Vec<SingularEdge> = map.groups.iter().map(|g| g.edge).collect();
+        assert_eq!(
+            kinds,
+            [
+                SingularEdge::FixtureRim,
+                SingularEdge::ReentrantCorner,
+                SingularEdge::ReentrantCorner
+            ]
+        );
+        // Groups numbered by their first segment: the x = 20 corner, then x = 0 / 1.5.
+        let (rim, far, near) = (0, 1, 2);
+        assert_eq!(map.nodes[0].zone, Some(near));
+        assert_eq!(map.nodes[1].zone, Some(far));
+        assert_eq!(map.nodes[2].band, Some((far, 1, 3.0, [20.0, 0.0, 5.0])));
+        assert_eq!(map.nodes[3].band, Some((far, 2, 5.0, [20.0, 0.0, 2.0])));
+        assert_eq!(map.nodes[4], NodeEdge::default());
+        assert_eq!(map.nodes[5].zone, Some(rim));
+        // Traces: one point per 1 mm cell along the group's edges, the lowest cell first.
+        assert_eq!(map.groups[far].trace.first(), Some(&[20.0, 0.0, 0.0]));
+        assert_eq!(map.groups[far].trace.len(), 11);
+        assert_eq!(map.groups[near].trace.first(), Some(&[0.0, 0.0, 0.0]));
+        assert_eq!(map.groups[near].trace.len(), 22);
+        // No zones without an exclusion distance.
+        let off = classify_edge_zone(&pts, &edges, 0.0, 0.0);
+        assert!(off.groups.is_empty() && off.nodes.iter().all(|n| *n == NodeEdge::default()));
+    }
 
     #[test]
     fn extrapolation_recovers_a_linear_field() {
@@ -880,5 +1454,64 @@ mod tests {
         let facets = [f(0, 1, 2), f(2, 1, 3)];
         let rim = fixture_rim_edges(&facets, &[0, 1]);
         assert_eq!(rim, vec![[0, 1], [0, 2], [1, 3], [2, 3]]);
+    }
+
+    #[test]
+    fn hot_spot_extrapolates_the_outside_field_linearly_to_the_edge() {
+        // A linear field σ(r) = 12 − 0.6 r sampled at r = 2.1 and 4.1 (zone 2 mm):
+        // the edge value 12 back.
+        let s = |r: f64| 12.0 - 0.6 * r;
+        let hs = hot_spot(s(2.1), 2.1, Some((s(4.1), 4.1)), 2.0);
+        assert!((hs - 12.0).abs() < 1e-12, "{hs}");
+        // A flat (or rising-outward) field: the first band's value, never below.
+        assert_eq!(hot_spot(10.0, 2.1, Some((10.0, 4.1)), 2.0), 10.0);
+        assert_eq!(hot_spot(10.0, 2.1, Some((11.0, 4.1)), 2.0), 10.0);
+        // No second band: the first band's value.
+        assert_eq!(hot_spot(10.0, 2.1, None, 2.0), 10.0);
+        // Two reference points closer than d / 2 use d / 2 as spacing (bounded).
+        let close = hot_spot(10.0, 3.9, Some((9.9, 4.0)), 2.0);
+        assert!((close - (10.0 + 0.1 * 3.9 / 1.0)).abs() < 1e-12, "{close}");
+    }
+
+    #[test]
+    fn sharp_reentrant_edges_are_concave_and_turn_more_than_the_threshold() {
+        // The edge (0,1) along z at the origin; facet A in the plane y = 0 (x > 0),
+        // facet B turned about the edge by `turn` from A, away from A's normal side.
+        let nodes = |turn: f64| -> Vec<Vec3> {
+            let t = turn.to_radians();
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                // B's far corner: A's direction (+x) rotated by 180° − turn toward +y.
+                [-(t.cos()), t.sin(), 0.0],
+            ]
+        };
+        let facet = |n: [u32; 3], normal: Vec3| BoundaryFacet {
+            element: 0,
+            nodes: [n[0], n[1], n[2], 0, 0, 0],
+            centroid: [0.0; 3],
+            normal,
+            area: 1.0,
+        };
+        // Re-entrant (solid below A, i.e. y < 0, and behind B): outward normals +y on A and
+        // B's normal pointing to A's side.
+        let case = |turn: f64, sign: f64| {
+            let p = nodes(turn);
+            let t = turn.to_radians();
+            // B lies along (−cos t, sin t); its normal perpendicular, toward +x side.
+            let nb = [sign * t.sin(), sign * t.cos(), 0.0];
+            let na = [0.0, sign, 0.0];
+            let facets = [facet([0, 1, 2], na), facet([1, 0, 3], nb)];
+            reentrant_edges(&p, &facets, 0..2)
+        };
+        // A 90° step (interior 270°): re-entrant.
+        assert_eq!(case(90.0, 1.0), vec![[0, 1]]);
+        // The same edge seen from the other side is convex: no singularity.
+        assert!(case(90.0, -1.0).is_empty());
+        // A fillet-like 45° turn stays below the threshold.
+        assert!(case(45.0, 1.0).is_empty());
+        // A 75° turn (a dovetail root) is above it.
+        assert_eq!(case(75.0, 1.0), vec![[0, 1]]);
     }
 }

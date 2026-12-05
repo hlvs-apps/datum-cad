@@ -1,0 +1,42 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0125_same_name_other_type_across_modules
+exit: 1
+stdout: 0 bytes
+stderr: 6153 bytes, sha256 94e5dd2d3d79b20346396315198821e720e47542c6c59f19e436556d10a659b6
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[N0002] Advice: `app::both` reads the context `c: Other` of app (fields `tb`): not set here, so it is the default `Other{ tb: 2mm }`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0125_same_name_other_type_across_modules/main.datum:2:31 ]
+   │
+ 2 │ fn main() { process fdm; emit app::both(); }
+   │                               ─────┬─────  
+   │                                    ╰─────── `app::both` reads the context `c: Other` of app (fields `tb`): not set here, so it is the default `Other{ tb: 2mm }`
+   │
+   ├─[ crates/datum-cli/tests/golden/negative/ctx__e0125_same_name_other_type_across_modules/app/a.datum:3:9 ]
+   │
+ 3 │ context c: Other = Other { tb: 2mm };
+   │         ┬  
+   │         ╰── the context
+───╯
+
+[E0125] Error: `lib::board` reads the context `c` of lib as `Cfg`, but this module declares `c` as `Other`: a context is passed down only between modules that declare it with the same type — rename one of them
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0125_same_name_other_type_across_modules/app/a.datum:4:47 ]
+   │
+ 3 │ context c: Other = Other { tb: 2mm };
+   │         ┬  
+   │         ╰── declared here
+ 4 │ pub fn both() -> Solid { let x = c.tb; return lib::board(); }
+   │                                               ──────┬─────  
+   │                                                     ╰─────── `lib::board` reads the context `c` of lib as `Cfg`, but this module declares `c` as `Other`: a context is passed down only between modules that declare it with the same type — rename one of them
+   │
+   ├─[ crates/datum-cli/tests/golden/negative/ctx__e0125_same_name_other_type_across_modules/app/../lib/l.datum:2:9 ]
+   │
+ 2 │ context c: Cfg = Cfg { tb: 3mm };
+   │         ┬  
+   │         ╰── declared there
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0125_same_name_other_type_across_modules` rejected with 1 error
+----- end -----

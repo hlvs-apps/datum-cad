@@ -1,0 +1,7 @@
+// `.name` names a part, an assembly or a list of them — not a number.
+fn main() {
+    process fdm;
+    let w = 10mm;
+    w.name = "breite";
+    emit box(w, w, w);
+}

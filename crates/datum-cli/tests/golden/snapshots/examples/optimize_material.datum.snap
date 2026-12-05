@@ -47,6 +47,11 @@ args of `bushing`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1496..1520,
+                ),
             },
             ArgRow {
                 name: "bore_d",
@@ -59,6 +64,11 @@ args of `bushing`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1522..1545,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -71,8 +81,14 @@ args of `bushing`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1547..1570,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

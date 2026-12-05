@@ -657,7 +657,7 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
                         Loop::Outline(pts)
                     }
                 }
-                Curve::Chain { .. } | Curve::Spline { .. } => {
+                Curve::Chain { .. } | Curve::Spline { .. } | Curve::Helix { .. } => {
                     return Err(format!("curve {i} of the profile is open"));
                 }
             };
@@ -1101,6 +1101,19 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
         profile: FeatureId,
         path: FeatureId,
     ) -> Result<Handle, String> {
+        if let [Curve::Helix { radius, pitch, turns }] = sketch_of(comp, path)?.curves.as_slice() {
+            // datum's `sweep(profile, helix_path(…))`: the profile is the helix's axial
+            // section on XZ (u radial, v axial) — the backend's helix sweep takes it as its
+            // z = 0 profile (x, y) and builds the very solid in model space.
+            let (r, p, t) = (self.num(*radius)?, self.num(*pitch)?, self.num(*turns)?);
+            let sk = sketch_of(comp, profile)?;
+            if sk.plane != SketchPlane::Base(BasePlane::XZ) {
+                return Err("a sweep along a helix takes its profile on the XZ plane".to_string());
+            }
+            let loops = self.loops(sk)?;
+            let spec = datum_core::geom::helix_path_spec(r, p, t).map_err(|d| d.message)?;
+            return self.region(&loops, |b, face| kernel(b.sweep(face, &spec)));
+        }
         let (fc, shape) = self.path(comp, path)?;
         let sk = sketch_of(comp, profile)?;
         let pf = self.frame(comp, &sk.plane)?;

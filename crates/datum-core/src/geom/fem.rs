@@ -62,6 +62,11 @@ use super::Handle;
 /// them equal).
 pub const FEM_DEFAULT_REFINEMENT: f64 = 0.6;
 
+/// The deflection tolerance of the convergence gate: 5 % growth from the base to the
+/// refined mesh (mirrors `datum_fem::DEFAULT_DEFLECTION_TOLERANCE`; a test in
+/// `datum-occt` keeps them equal).
+pub const FEM_DEFLECTION_TOLERANCE: f64 = 0.05;
+
 /// Default cap on tetrahedra per mesh (A4; mirrors `datum_fem::DEFAULT_ELEMENT_CAP`).
 pub const FEM_DEFAULT_ELEMENT_CAP: u64 = 1_000_000;
 
@@ -442,9 +447,57 @@ pub struct FemSafetyFactor {
     pub stress: f64,
     /// The strength used (XY or Z), MPa.
     pub strength: f64,
-    /// The governing node is in the fixture-rim zone (an idealized-clamp value the
-    /// convergence gate did not judge; reported, never hidden).
-    pub at_fixture_rim: bool,
+}
+
+/// A kind of edge whose stress may be a singularity of the model (`datum_fem::solve`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+pub enum FemEdgeKind {
+    /// Where a fixture ends (an idealized clamp's edge).
+    FixtureRim,
+    /// Where an assembly's contact / tied face or a fastener's thread zone / head
+    /// bearing ends.
+    JointRim,
+    /// A sharp re-entrant (concave, unfilleted) edge.
+    ReentrantCorner,
+}
+
+impl FemEdgeKind {
+    /// Human-readable name (`fixture edge`, `joint edge`, `sharp re-entrant edge`).
+    pub fn label(self) -> &'static str {
+        match self {
+            FemEdgeKind::FixtureRim => "fixture edge",
+            FemEdgeKind::JointRim => "joint edge",
+            FemEdgeKind::ReentrantCorner => "sharp re-entrant edge",
+        }
+    }
+}
+
+/// The governing value lies next to an edge (display it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct FemGoverningEdge {
+    /// The kind of edge.
+    pub edge: FemEdgeKind,
+    /// `false`: the edge zone's own peak, which SETTLED under refinement (a finite
+    /// stress next to the edge); `true`: the zone's peak is singular and this is its
+    /// hot-spot stress (the field outside extrapolated linearly to the edge).
+    pub hot_spot: bool,
+}
+
+/// A singular edge peak: an edge zone whose peak GREW under mesh refinement (a stress
+/// singularity of the model — an idealized clamp / tie edge, a sharp re-entrant corner).
+/// It does not govern the safety factor but is reported (`W0816`) whenever it implies a
+/// lower safety factor than the governing one.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemEdgePeak {
+    /// The assembly member it lies on (`None` for a single-part case).
+    pub member: Option<String>,
+    /// The kind of edge.
+    pub edge: FemEdgeKind,
+    /// The safety factor the peak would imply, with its stress, strength, mode and
+    /// location (the lower of the two mesh levels).
+    pub safety_factor: FemSafetyFactor,
+    /// Its growth from the base to the refined mesh (relative utilization change).
+    pub growth: f64,
 }
 
 /// How exact the reported values are.
@@ -522,6 +575,10 @@ pub struct FemLevel {
     pub mixed_elements: usize,
     /// Nodes in the fixture-rim zone (not judged by the gate; still reported).
     pub excluded_nodes: usize,
+    /// The max deflection on this level, mm (a stiffness comparison's reference reads the
+    /// smaller level — even when a STRESS did not converge, as long as the deflection
+    /// did).
+    pub max_deflection: f64,
     /// Stage timings.
     pub timings: FemTimings,
 }
@@ -603,23 +660,26 @@ pub struct FemRun {
     pub cache_warning: Option<String>,
 }
 
-/// A gated FEM measurement: the envelope (maximum) of both mesh levels over the whole
-/// part (the fixture-rim zone included).
+/// A gated FEM measurement: the envelope (maximum) of both mesh levels, stresses
+/// evaluated away from SINGULAR edge peaks (`datum_fem::analysis`: an edge zone whose
+/// peak grows under refinement contributes its hot-spot stress instead and is listed in
+/// [`FemReport::edge_peaks`]).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct FemReport {
     /// The case name.
     pub case: String,
-    /// Max von Mises material stress, MPa.
+    /// Max von Mises material stress, MPa (never a singular edge peak).
     pub max_von_mises: FemExtremum,
-    /// Max interlayer equivalent stress, with its layer-plane components.
+    /// Max interlayer equivalent stress, with its layer-plane components (never a
+    /// singular edge peak).
     pub max_interlayer: FemLayerPeak,
-    /// Max layer-normal stress outside the rim zone, MPa (informational; `≤ 0`: no
+    /// Max layer-normal stress outside the edge zones, MPa (informational; `≤ 0`: no
     /// tension across the layers).
     pub max_layer_normal: FemExtremum,
-    /// Max layer-plane shear outside the rim zone, MPa (informational).
+    /// Max layer-plane shear outside the edge zones, MPa (informational).
     pub max_layer_shear: FemExtremum,
     /// The governing safety factor `min(S_xy / σ_vm, S_z / σ_interlayer)` — what
-    /// `safety_factor(part, case)` measures.
+    /// `safety_factor(part, case)` measures (singular edge peaks excluded).
     pub safety_factor: FemSafetyFactor,
     /// Max displacement magnitude, mm — what `max_deflection(part, case)` measures.
     pub max_deflection: FemExtremum,
@@ -627,10 +687,252 @@ pub struct FemReport {
     pub bound: FemBound,
     /// The measured base → refined changes.
     pub changes: FemChanges,
-    /// The governing stress is an idealized-clamp rim value (display it).
-    pub fixture_rim_governs: bool,
+    /// The governing stress lies next to an edge (display it): `None` away from edges.
+    pub governing_edge: Option<FemGoverningEdge>,
+    /// Singular edge peaks implying a LOWER safety factor than the governing one (every
+    /// member's for an assembly): they do not govern, they are reported (`W0816`).
+    pub edge_peaks: Vec<FemEdgePeak>,
     /// Mesh levels, region resolution, tool versions, timings, cache, VTU.
     pub run: FemRun,
+    /// The per-member / per-joint results of an ASSEMBLY case ([`FemAssemblyCase`]);
+    /// `None` for a single part. The headline fields above are then the assembly's:
+    /// the governing member's safety factor and stresses, the whole's max deflection.
+    pub assembly: Option<Box<FemAssemblyReport>>,
+}
+
+// ---------------------------------------------------------------------------
+// Assemblies (several members joined by interface models)
+// ---------------------------------------------------------------------------
+
+/// How the touching faces of an assembly's members are modelled.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub enum FemInterfaceModel {
+    /// Surface-to-surface contact with Coulomb friction (compression only; faces may
+    /// open and slide).
+    Contact {
+        /// Friction coefficient, `≥ 0`.
+        friction: f64,
+    },
+    /// Every interface tied (bonded): the stiffness upper bound.
+    Tied,
+}
+
+/// A fastener of an assembly case.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub enum FemFastenerKind {
+    /// A printed screw: member `screw` (meshed) threaded into member `receiver`.
+    PrintedScrew {
+        /// Index of the screw's member.
+        screw: usize,
+        /// Index of the member with the threaded hole.
+        receiver: usize,
+    },
+    /// A bought bolt (not meshed: a spring of its axial stiffness).
+    Bolt {
+        /// The clamped member (under the head).
+        head: usize,
+        /// The member its thread engages.
+        base: usize,
+        /// Axial stiffness, N/mm.
+        stiffness: f64,
+        /// The head's bearing-ring outer radius, mm.
+        head_radius: f64,
+        /// The bearing ring's inner radius (the clearance hole), mm.
+        hole_radius: f64,
+        /// From the head's bearing face to the thread origin, mm.
+        head_offset: f64,
+    },
+}
+
+/// One fastener: where its thread engages (axis, length, radius) and its preload.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemFastener {
+    /// Report name (`screw-1`, `bolt-1`, …).
+    pub name: String,
+    /// Printed screw or bolt.
+    pub kind: FemFastenerKind,
+    /// Where the thread engagement starts on the axis (the hole's entry), assembly frame.
+    pub origin: [f64; 3],
+    /// Unit axis into the thread.
+    pub axis: [f64; 3],
+    /// Engaged thread length, mm.
+    pub engaged: f64,
+    /// Thread-zone radius, mm.
+    pub radius: f64,
+    /// Largest distance of a tied thread surface pair, mm.
+    pub tie_tolerance: f64,
+    /// Preload, N.
+    pub preload: f64,
+}
+
+/// One member of an assembly case.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemMember {
+    /// Report name (the assembly's member name).
+    pub name: String,
+    /// The member's solid PLACED in the assembly frame.
+    pub part: Handle,
+    /// Its material.
+    pub material: FemMaterial,
+    /// Its print model (build axis in the assembly frame).
+    pub print: FemPrint,
+}
+
+/// A load case on an ASSEMBLY: its members meshed separately and joined by interface
+/// models (`datum_fem::assembly`). Regions and forces are in the assembly frame (the
+/// ground member's own frame) and act on every member's surface inside them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemAssemblyCase {
+    /// The case name.
+    pub name: String,
+    /// The members (at least two).
+    pub members: Vec<FemMember>,
+    /// Supports.
+    pub fixtures: Vec<FemFixture>,
+    /// Loads.
+    pub forces: Vec<FemForce>,
+    /// Contact or tied.
+    pub interface: FemInterfaceModel,
+    /// Member pairs that are always tied (glued, panel-mounted).
+    pub bonded: Vec<(usize, usize)>,
+    /// Screws and bolts.
+    pub fasteners: Vec<FemFastener>,
+    /// Faces of two members closer than this (facing each other) are an interface, mm.
+    pub contact_distance: f64,
+    /// Mesh size and refinement.
+    pub mesh: FemMeshSpec,
+    /// Resource bounds.
+    pub limits: FemLimits,
+    /// Write the refined fields of all members here (one VTU).
+    pub vtu: Option<PathBuf>,
+}
+
+impl FemAssemblyCase {
+    /// Validate the data that needs no geometry: the member-independent checks of
+    /// [`FemCase::precheck`] on each member's material / print model, at least two
+    /// members, finite fasteners.
+    pub fn precheck(&self) -> Result<(), FemInvalid> {
+        if self.members.len() < 2 {
+            return Err(FemInvalid::InvalidInput {
+                what: format!(
+                    "an assembly load case needs at least two analysable members, found {}",
+                    self.members.len()
+                ),
+            });
+        }
+        for m in &self.members {
+            let single = FemCase {
+                name: self.name.clone(),
+                part: m.part,
+                fixtures: self.fixtures.clone(),
+                forces: self.forces.clone(),
+                material: m.material.clone(),
+                print: m.print.clone(),
+                mesh: self.mesh.clone(),
+                limits: self.limits.clone(),
+                vtu: None,
+            };
+            single.precheck().map_err(|e| match e {
+                FemInvalid::InvalidInput { what } => FemInvalid::InvalidInput {
+                    what: format!("member `{}`: {what}", m.name),
+                },
+                other => other,
+            })?;
+        }
+        if let FemInterfaceModel::Contact { friction } = self.interface {
+            if !(friction.is_finite() && friction >= 0.0) {
+                return Err(FemInvalid::InvalidInput {
+                    what: format!("the friction coefficient must be >= 0, got {friction}"),
+                });
+            }
+        }
+        if !(self.contact_distance.is_finite() && self.contact_distance > 0.0) {
+            return Err(FemInvalid::InvalidInput {
+                what: format!(
+                    "the contact distance must be > 0 mm, got {}",
+                    self.contact_distance
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// One member's results in an assembly case.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemMemberReport {
+    /// The member's name.
+    pub name: String,
+    /// Max von Mises material stress, MPa.
+    pub max_von_mises: FemExtremum,
+    /// Max interlayer equivalent stress.
+    pub max_interlayer: FemLayerPeak,
+    /// The member's governing safety factor (singular edge peaks excluded).
+    pub safety_factor: FemSafetyFactor,
+    /// The member's governing stress lies next to an edge.
+    pub governing_edge: Option<FemGoverningEdge>,
+    /// The member's max deflection under the load (after the preload), mm.
+    pub max_deflection: FemExtremum,
+    /// Settled or a mesh-limited upper bound.
+    pub bound: FemBound,
+}
+
+/// One interface (two members' touching faces) of an assembly case.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemJointReport {
+    /// The first member (index).
+    pub a: usize,
+    /// The second member (index).
+    pub b: usize,
+    /// Tied instead of contact.
+    pub tied: bool,
+    /// The interface's area, mm².
+    pub area: f64,
+    /// The part that touches in the design, mm².
+    pub closed_area: f64,
+    /// The largest opening of a touching point (envelope of both levels), mm; `None`
+    /// when the joint measures no gap: it is tied (a tied face never opens) or no faces
+    /// of it touch in the design on both mesh levels.
+    pub max_gap: Option<FemExtremum>,
+    /// The largest slip under the load, mm.
+    pub max_slip: f64,
+    /// The largest contact pressure, MPa.
+    pub max_pressure: f64,
+}
+
+/// One fastener's measured axial force.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemFastenerReport {
+    /// The fastener's name.
+    pub name: String,
+    /// The preload target, N.
+    pub preload_target: f64,
+    /// The measured force after preloading, N.
+    pub preload: Option<f64>,
+    /// The measured force under preload + load, N (the larger of both levels).
+    pub force: Option<f64>,
+    /// Why something is unmeasured.
+    pub note: Option<String>,
+}
+
+/// The assembly part of a [`FemReport`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FemAssemblyReport {
+    /// Per member, in case order.
+    pub members: Vec<FemMemberReport>,
+    /// The member whose safety factor governs.
+    pub governing: usize,
+    /// The member with the max deflection.
+    pub deflection_member: usize,
+    /// The largest joint gap — what `joint_gap(assembly, case)` measures; `None` when no
+    /// joint measured one (no contact joint has faces that touch in the design on both
+    /// mesh levels — every face pair has more play, none lie within the contact distance,
+    /// or every joint is tied): `joint_gap` is then INDETERMINATE (`W0808`), never `0`.
+    pub joint_gap: Option<FemExtremum>,
+    /// The interfaces found (refined level, gap / pressure / slip the envelope).
+    pub joints: Vec<FemJointReport>,
+    /// The fasteners.
+    pub fasteners: Vec<FemFastenerReport>,
 }
 
 /// One of the two external FEM tools.
@@ -689,6 +991,8 @@ pub enum FemQuantity {
     MaxInterlayer,
     /// Maximum deflection.
     MaxDeflection,
+    /// An assembly's largest joint gap.
+    JointGap,
 }
 
 impl FemQuantity {
@@ -698,6 +1002,7 @@ impl FemQuantity {
             FemQuantity::MaxVonMises => "max von Mises stress",
             FemQuantity::MaxInterlayer => "max interlayer stress",
             FemQuantity::MaxDeflection => "max deflection",
+            FemQuantity::JointGap => "joint gap",
         }
     }
 }
@@ -705,6 +1010,25 @@ impl FemQuantity {
 /// Why a case could not be measured (INDETERMINATE, exit 3 — never a number).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum FemIndeterminate {
+    /// An assembly's CONTACT solve did not converge (`W0807`): a member held only by
+    /// contact slides or lifts off, a gap never closes.
+    ContactNotConverged {
+        /// CalculiX's messages.
+        detail: String,
+    },
+    /// An assembly's fastener did not get its preload (`W0809`) on a mesh level — a
+    /// printed screw without a flat head face ahead of its hole entry (no free shank) or
+    /// with a free shank shorter than half an element — or its force was not
+    /// measured: the joint would be analysed without its clamping, so nothing of the case
+    /// is reported as measured.
+    PreloadNotApplied {
+        /// The fastener's name (`screw-1`, `bolt-1`, …).
+        fastener: String,
+        /// Why, with the fix.
+        detail: String,
+        /// The mesh size of the level that could not apply it, mm.
+        mesh_size: f64,
+    },
     /// The backend has no geometry kernel (the dependency-free stub): FEM needs the
     /// OCCT backend.
     NoKernel {
@@ -737,6 +1061,8 @@ pub enum FemIndeterminate {
     NonConverged {
         /// Which quantity grew.
         quantity: FemQuantity,
+        /// The assembly member it grows in (`None` for a single part).
+        member: Option<String>,
         /// Its base-mesh value (MPa or mm).
         coarse: f64,
         /// Its refined-mesh value.
@@ -794,7 +1120,10 @@ pub enum FemIndeterminate {
         kind: FemRegionKind,
         /// The region's name.
         name: String,
-        /// The exact overlap area, mm².
+        /// The assembly member whose share of the region the mesh misses (`None`: the
+        /// whole region — a single part, or the sum over the members).
+        member: Option<String>,
+        /// The exact overlap area, mm² (the member's share when `member` is set).
         exact_area: f64,
         /// The selected facets' area, mm² (`None`: nothing selected).
         selected_area: Option<f64>,
@@ -898,6 +1227,17 @@ impl FemIndeterminate {
                         )
                     })
             }
+            FemIndeterminate::ContactNotConverged { .. } => {
+                "hold every member by a screw / bolt or a bond (a member held only by \
+                 contact can slide or lift off), check the contact faces' fit play, or \
+                 analyse the tied upper bound with `tied()`"
+                    .to_string()
+            }
+            FemIndeterminate::PreloadNotApplied { mesh_size, .. } => format!(
+                "give `load_case` a smaller mesh size (it was {mesh_size:.3} mm): a printed \
+                 screw's free shank between its head and the hole must span at least half an \
+                 element"
+            ),
             FemIndeterminate::Timeout { .. } => {
                 "use a larger mesh size or raise the FEM timeout".to_string()
             }
@@ -913,11 +1253,15 @@ impl FemIndeterminate {
             FemIndeterminate::RegionUnderResolved {
                 exact_area,
                 mesh_size,
+                member,
                 ..
             } => format!(
                 "set a mesh size below about a third of the region's width (the region \
-                 covers {exact_area:.3} mm² of the part; the mesh size was {mesh_size:.3} mm), \
-                 or enlarge the region"
+                 covers {exact_area:.3} mm² of {}; the mesh size was {mesh_size:.3} mm), \
+                 or enlarge the region",
+                member
+                    .as_ref()
+                    .map_or("the part".to_string(), |m| format!("member `{m}`"))
             ),
         }
     }
@@ -926,6 +1270,15 @@ impl FemIndeterminate {
 /// A defect of the case itself (a source-level error; A8: never a ~0 MPa false PASS).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum FemInvalid {
+    /// An assembly's fastener cannot be modelled (`E0817`): no thread surface in its
+    /// thread zone, a printed screw touching no other member at or before its hole entry,
+    /// no head-bearing / thread-engagement face for a bolt, an un-located bolt.
+    Fastener {
+        /// The fastener's name.
+        name: String,
+        /// What is missing.
+        detail: String,
+    },
     /// A fixture or force region does not overlap the part's surface at all (exact
     /// overlap area zero — decided on the geometry, not the mesh).
     EmptyRegion {
@@ -1004,6 +1357,19 @@ impl fmt::Display for FemIndeterminate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FemIndeterminate::NoKernel { detail } => write!(f, "FEM not run: {detail}"),
+            FemIndeterminate::ContactNotConverged { detail } => write!(
+                f,
+                "the assembly's contact solve did not converge ({detail})"
+            ),
+            FemIndeterminate::PreloadNotApplied {
+                fastener,
+                detail,
+                mesh_size,
+            } => write!(
+                f,
+                "fastener `{fastener}` got no preload at h = {mesh_size:.3} mm: {detail} — the \
+                 joint would be analysed without its clamping"
+            ),
             FemIndeterminate::ToolMissing {
                 tool,
                 searched,
@@ -1032,17 +1398,21 @@ impl fmt::Display for FemIndeterminate {
                 tolerance,
                 location,
                 run,
+                member,
                 ..
             } => write!(
                 f,
                 "NOT CONVERGED: the {} grows under mesh refinement ({coarse:.4} at h = {:.3} mm \
-                 -> {refined:.4} at h = {:.3} mm, {:+.1} % > {:.1} %) near {}",
+                 -> {refined:.4} at h = {:.3} mm, {:+.1} % > {:.1} %) near {}{}",
                 quantity.label(),
                 run.coarse.mesh_size,
                 run.refined.mesh_size,
                 relative_change * 100.0,
                 tolerance * 100.0,
-                fmt_point(location)
+                fmt_point(location),
+                member
+                    .as_ref()
+                    .map_or(String::new(), |m| format!(" on member `{m}`"))
             ),
             FemIndeterminate::Timeout { stage, limit } => write!(
                 f,
@@ -1072,24 +1442,31 @@ impl fmt::Display for FemIndeterminate {
             FemIndeterminate::RegionUnderResolved {
                 kind,
                 name,
+                member,
                 exact_area,
                 selected_area,
                 mesh_size,
-            } => match selected_area {
-                None => write!(
-                    f,
-                    "{} region `{name}` covers {exact_area:.3} mm² of the part but the mesh \
-                     (h = {mesh_size:.3} mm) has no surface facet in it",
-                    kind.label()
-                ),
-                Some(sel) => write!(
-                    f,
-                    "{} region `{name}`: the mesh (h = {mesh_size:.3} mm) selects \
-                     {sel:.3} mm² for an exact overlap of {exact_area:.3} mm² (off by more \
-                     than 50 %)",
-                    kind.label()
-                ),
-            },
+            } => {
+                let (of, on) = match member {
+                    Some(m) => (format!("member `{m}`"), format!(" on member `{m}`")),
+                    None => ("the part".to_string(), String::new()),
+                };
+                match selected_area {
+                    None => write!(
+                        f,
+                        "{} region `{name}` covers {exact_area:.3} mm² of {of} but the mesh \
+                         (h = {mesh_size:.3} mm) has no surface facet in it",
+                        kind.label()
+                    ),
+                    Some(sel) => write!(
+                        f,
+                        "{} region `{name}`{on}: the mesh (h = {mesh_size:.3} mm) selects \
+                         {sel:.3} mm² for an exact overlap of {exact_area:.3} mm² (off by \
+                         more than 50 %)",
+                        kind.label()
+                    ),
+                }
+            }
         }
     }
 }
@@ -1108,6 +1485,9 @@ impl fmt::Display for FemInvalid {
                 "{} region `{name}` is not a usable region solid: {detail}",
                 kind.label()
             ),
+            FemInvalid::Fastener { name, detail } => {
+                write!(f, "fastener `{name}` cannot be modelled: {detail}")
+            }
             FemInvalid::NoFixture => f.write_str(
                 "the load case has no fixture: an unsupported part moves as a rigid body",
             ),

@@ -47,6 +47,11 @@ args of `tube`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    885..909,
+                ),
             },
             ArgRow {
                 name: "bore_d",
@@ -59,6 +64,11 @@ args of `tube`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    911..934,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -71,8 +81,14 @@ args of `tube`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    936..959,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

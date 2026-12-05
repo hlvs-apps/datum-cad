@@ -31,6 +31,7 @@ args of `bearing`: Ok(
             "StandardPart",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

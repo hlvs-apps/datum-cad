@@ -1,0 +1,7 @@
+// A string literal is only a part's name (LANGUAGE.md §7.5): `.process` takes a process.
+fn main() {
+    process fdm;
+    let a = box(10mm, 10mm, 2mm);
+    a.process = "fdm";
+    emit a;
+}

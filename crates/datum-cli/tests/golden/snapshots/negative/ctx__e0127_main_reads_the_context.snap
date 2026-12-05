@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0127_main_reads_the_context.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1705 bytes, sha256 52d9903424f7c26d289ddf5a417ab76da0cd28aab4ab951561cac0845a4e9aae
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0127] Error: `fn main` cannot read the context `c`: `main` is outside every module's context — set it at a call (`f(…, c: …)`) or read it in a function of the module
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0127_main_reads_the_context.datum:3:35 ]
+   │
+ 3 │ fn main() { process fdm; emit box(c.tb, 1mm, 1mm); }
+   │                                   ──┬─  
+   │                                     ╰─── `fn main` cannot read the context `c`: `main` is outside every module's context — set it at a call (`f(…, c: …)`) or read it in a function of the module
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0127_main_reads_the_context.datum` rejected with 1 error
+----- end -----

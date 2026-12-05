@@ -47,6 +47,11 @@ args of `pinion`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1239..1261,
+                ),
             },
             ArgRow {
                 name: "teeth",
@@ -59,6 +64,11 @@ args of `pinion`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1267..1284,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -71,6 +81,11 @@ args of `pinion`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1290..1307,
+                ),
             },
             ArgRow {
                 name: "face",
@@ -83,6 +98,11 @@ args of `pinion`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1313..1334,
+                ),
             },
             ArgRow {
                 name: "helix",
@@ -95,8 +115,14 @@ args of `pinion`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1340..1360,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

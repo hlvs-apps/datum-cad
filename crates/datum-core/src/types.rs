@@ -102,6 +102,10 @@ pub enum Type {
     /// (`j.mover_top`, `j.receiver_bottom`, `j.receiver_width` — `Length`s).
     /// Annotatable as `Joint` (`fn link(j: Joint) -> Solid`).
     Joint,
+    /// A DOVETAIL spec: the result of `dovetail_joint(...)` — its fields are the two
+    /// features (`d.tail`, `d.socket`: `Solid`s in the builder frame) and its sizes.
+    /// Annotatable as `Dovetail` (`fn half(d: Dovetail) -> Solid`).
+    Dovetail,
     /// A norm-referenced, PURCHASED standard part (the result of a standard-part
     /// builder: `cap_screw`, `hex_nut`, `ball_bearing`). Distinct from `Solid`: a
     /// standard part is bought (it carries mounting interfaces + an envelope, not
@@ -118,6 +122,9 @@ pub enum Type {
     /// in the IR ([`crate::ir::FemLoadCase`]) and read by the `safety_factor` /
     /// `max_deflection` obligation metrics. Annotatable as `LoadCase`.
     LoadCase,
+    /// How an assembly load case joins its members (`contact(…)` / `tied()`).
+    /// Annotatable as `JointModel`; consumed by `load_case(...)` as its last argument.
+    JointModel,
     /// A ride TENSIONER (W6b): `tensioner(points, direction, lo, hi [, idler])` — which
     /// track-path points slide, along which direction, over which travel, and the idler
     /// part it moves. Annotatable as `Tensioner`; consumed by `ride(...)`.
@@ -202,10 +209,13 @@ impl Type {
             "SpringGuide" => Some(Type::SpringGuide),
             // A retained-joint spec (`fn link(j: Joint)`).
             "Joint" => Some(Type::Joint),
+            // A dovetail spec (`fn half(d: Dovetail)`).
+            "Dovetail" => Some(Type::Dovetail),
             // FEM load cases (W4b), annotatable so a helper can build one.
             "Fixture" => Some(Type::Fixture),
             "ForceLoad" => Some(Type::ForceLoad),
             "LoadCase" => Some(Type::LoadCase),
+            "JointModel" => Some(Type::JointModel),
             // A ride tensioner (W6b), annotatable so a helper can build one.
             "Tensioner" => Some(Type::Tensioner),
             "Wheel" => Some(Type::Wheel),
@@ -287,10 +297,12 @@ impl Type {
             Type::StopSite => "StopSite".to_string(),
             Type::SpringGuide => "SpringGuide".to_string(),
             Type::Joint => "Joint".to_string(),
+            Type::Dovetail => "Dovetail".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
             Type::Fixture => "Fixture".to_string(),
             Type::ForceLoad => "ForceLoad".to_string(),
             Type::LoadCase => "LoadCase".to_string(),
+            Type::JointModel => "JointModel".to_string(),
             Type::Tensioner => "Tensioner".to_string(),
             Type::Wheel => "Wheel".to_string(),
             Type::RideAssembly => "RideAssembly".to_string(),

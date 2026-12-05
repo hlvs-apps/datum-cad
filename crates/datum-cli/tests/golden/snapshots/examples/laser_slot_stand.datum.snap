@@ -50,6 +50,11 @@ args of `slot_stand`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    351..370,
+                ),
             },
             ArgRow {
                 name: "tab",
@@ -62,6 +67,11 @@ args of `slot_stand`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    372..390,
+                ),
             },
             ArgRow {
                 name: "allowance",
@@ -74,8 +84,14 @@ args of `slot_stand`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    392..417,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {
