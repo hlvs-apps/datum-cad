@@ -59,8 +59,14 @@ args of `spring_fixture`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    45..65,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

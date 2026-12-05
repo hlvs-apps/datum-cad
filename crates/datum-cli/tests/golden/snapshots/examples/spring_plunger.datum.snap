@@ -54,8 +54,14 @@ args of `plunger`: Ok(
                 default: None,
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    38..50,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

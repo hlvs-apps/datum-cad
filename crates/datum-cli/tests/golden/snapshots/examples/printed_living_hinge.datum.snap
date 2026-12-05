@@ -1,6 +1,5 @@
 ---
 source: crates/datum-cli/tests/golden_check.rs
-assertion_line: 387
 ---
 $ datum check examples/printed_living_hinge.datum
 exit: 0
@@ -60,8 +59,14 @@ args of `clip`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    182..202,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

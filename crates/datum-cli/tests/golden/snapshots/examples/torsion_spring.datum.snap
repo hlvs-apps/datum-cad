@@ -59,6 +59,11 @@ args of `spring_fixture`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    645..667,
+                ),
             },
             ArgRow {
                 name: "roof_b",
@@ -71,8 +76,14 @@ args of `spring_fixture`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    669..692,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {
