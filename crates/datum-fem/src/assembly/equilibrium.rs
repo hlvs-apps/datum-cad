@@ -420,7 +420,7 @@ impl System<'_> {
         old: &[Vec3],
         pre_length: &[f64],
         mut tangent: Option<&mut Csr>,
-    ) -> (Vec<f64>, Vec<Vec3>) {
+    ) -> (Vec<f64>, Vec<Vec3>, f64) {
         let u = self.reduce.expand(q, true);
         let mut r = vec![0.0; u.len()];
         let mut slip = Vec::with_capacity(self.points.len());
@@ -429,13 +429,19 @@ impl System<'_> {
             p.map.scatter(&law, &mut r, tangent.as_deref_mut());
             slip.push(history);
         }
+        let mut bolt_roundoff = 0.0;
         for (j, b) in self.bolts.iter().enumerate() {
-            let (force, axis, l) = b.force(&u, stage.preloading, stage.thermal, pre_length[j]);
+            let rest = pre_length[j];
+            let (force, axis, l) = b.force(&u, stage.preloading, stage.thermal, rest);
             let k_axial = if stage.preloading && b.preload > 0.0 {
                 0.0
             } else {
                 b.stiffness
             };
+            if tangent.is_some() && !b.linear {
+                // Geometric bolt force subtracts two nearly equal lengths.
+                bolt_roundoff += 4.0 * f64::EPSILON * k_axial * (l.abs() + rest.abs());
+            }
             let geometric = if b.linear { 0.0 } else { (force / l).max(0.0) };
             let law = Interaction::axial(axis, force, k_axial, geometric);
             b.map.scatter(&law, &mut r, tangent.as_deref_mut());
@@ -443,10 +449,18 @@ impl System<'_> {
         let forces = self.reduce.restrict(&r);
         let mut r = vec![0.; q.len()];
         self.k.mul(q, &mut r);
+        let mut force_scale_squared = 0.0;
         for (i, v) in r.iter_mut().enumerate() {
-            *v += forces[i] - stage.external * self.external[i] - stage.thermal * self.thermal[i];
+            let external = stage.external * self.external[i];
+            let thermal = stage.thermal * self.thermal[i];
+            if tangent.is_some() {
+                let scale = v.abs() + forces[i].abs() + external.abs() + thermal.abs();
+                force_scale_squared += scale * scale;
+            }
+            *v += forces[i] - external - thermal;
         }
-        (r, slip)
+        let roundoff = 64.0 * f64::EPSILON * force_scale_squared.sqrt() + bolt_roundoff;
+        (r, slip, roundoff)
     }
 
     fn increment(
@@ -460,14 +474,18 @@ impl System<'_> {
         for _ in 0..40 {
             fieldcraft_model::progress::check().map_err(solver_error)?;
             let mut tangent = self.contact_pattern.clone();
-            let (mut r, slip) =
+            let (mut r, slip, roundoff) =
                 self.residual(&q, stage, &state.slip, pre_length, Some(&mut tangent));
             let residual = length(&r);
             if !residual.is_finite() {
                 return Err(solver_error("non-finite assembly force residual"));
             }
-            let scale = *reference.get_or_insert(residual.max(1.0));
-            if residual <= 1e-8 * scale {
+            let scale = *reference.get_or_insert(residual);
+            // Use the roundoff floor once the current state carries deformation.
+            // A passive bolt's length scale must not absorb a first nonzero load.
+            if residual <= 1e-8 * scale
+                || (roundoff.is_finite() && residual <= roundoff && q.iter().any(|&v| v != 0.0))
+            {
                 return Ok(State { q, slip });
             }
             let mut k = self.k.clone();
@@ -499,7 +517,7 @@ impl System<'_> {
             let mut accepted = false;
             for _ in 0..16 {
                 let trial: Vec<_> = q.iter().zip(&r).map(|(x, dx)| x + alpha * dx).collect();
-                let (rt, _) = self.residual(&trial, stage, &state.slip, pre_length, None);
+                let (rt, _, _) = self.residual(&trial, stage, &state.slip, pre_length, None);
                 // Directional residual (work) admits steps that redistribute load
                 // between contact points. The unweighted force norm can increase at
                 // such a step even when its energy is descending.
