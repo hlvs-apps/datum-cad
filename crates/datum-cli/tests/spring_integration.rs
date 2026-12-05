@@ -271,29 +271,6 @@ fn failure_inside_the_stroke_refuses_export_even_without_author_obligations() {
     assert!(!out.exists());
 }
 
-#[test]
-fn the_bom_buys_one_spring_per_machine_not_per_pose() {
-    // Two poses of one machine (the same prints): one spring to buy.
-    let (bom, _) = run(&example("compression_spring_travel.datum"), "bom", &[], 0);
-    assert!(bom.contains("total: 1 line item, 1 part"), "{bom}");
-
-    // A genuinely different second machine (a wider floor) buys its own spring.
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("two_machines.datum");
-    let travel = include_str!("../../../examples/compression_spring_travel.datum");
-    let two = travel
-        .replace(
-            "fn plunger_fixture(at: Length = 32mm) -> Part {",
-            "fn plunger_fixture(at: Length = 32mm, w: Length = 36mm) -> Part {",
-        )
-        .replace("box(36mm, 24mm, 4mm)", "box(w, 24mm, 4mm)")
-        .replace("plunger_fixture(28mm)", "plunger_fixture(28mm, 40mm)");
-    assert_ne!(two, travel);
-    std::fs::write(&source, two).unwrap();
-    let (bom, _) = run(&source, "bom", &[], 0);
-    assert!(bom.contains("total: 1 line item, 2 parts"), "{bom}");
-}
-
 // Value: protects=a second machine with the SAME prints but another purchased spring still
 // buys its spring; fails_when=the BOM treats every root the print plan calls a repeated pose
 // as buying nothing (the prints decide `same_machine`, not the springs); why_new=round-2

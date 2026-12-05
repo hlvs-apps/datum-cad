@@ -71,29 +71,21 @@ impl Bom {
 
     /// Count the living-hinge prints shared by the supplied emitted poses.
     pub fn of_roots(design: &Design, roots: impl IntoIterator<Item = crate::ir::ShapeId>) -> Bom {
-        let roots: Vec<_> = roots.into_iter().collect();
-        Self::with_print_plan(design, &roots, || {
-            let roots: Vec<_> = roots.iter().map(|&root| ("assembly", Some(root))).collect();
+        Self::with_print_plan(design, || {
+            let roots: Vec<_> = roots
+                .into_iter()
+                .map(|root| ("assembly", Some(root)))
+                .collect();
             crate::part_plan::plan_named_parts(design, &roots)
         })
     }
 
     /// Use the same fabrication plan and file stems as the per-part export.
     pub fn of_emits(design: &Design, emits: &[crate::eval::EmittedDeliverable]) -> Bom {
-        let roots: Vec<_> = emits.iter().filter_map(|e| e.shape).collect();
-        Self::with_print_plan(design, &roots, || {
-            crate::part_plan::plan_parts(design, emits)
-        })
+        Self::with_print_plan(design, || crate::part_plan::plan_parts(design, emits))
     }
 
-    fn with_print_plan(
-        design: &Design,
-        roots: &[crate::ir::ShapeId],
-        plan: impl FnOnce() -> crate::part_plan::PartPlan,
-    ) -> Bom {
-        // The fabrication plan, computed at most once and only when needed.
-        let mut make_plan = Some(plan);
-        let mut planned: Option<crate::part_plan::PartPlan> = None;
+    fn with_print_plan(design: &Design, plan: impl FnOnce() -> crate::part_plan::PartPlan) -> Bom {
         // Group into counted lines with a BTreeMap (NEVER a HashMap) so the order is
         // a deterministic function of the key — same source ⇒ same BOM, byte for byte.
         let mut groups: BTreeMap<LineKey, usize> = BTreeMap::new();
@@ -113,90 +105,23 @@ impl Bom {
         }
         // Each site in a checked design belongs to at least one emitted assembly.
         // A site ID is the same physical application in every view of that assembly.
-        // Another POSE of an emitted machine (the fabrication plan's `same_machine`:
-        // its own sites, but the same prints) buys no springs again; a site counts
-        // unless every emitted root holding it is such a repeated pose.
-        let has_hinge = design
-            .spring_sites
-            .iter()
-            .any(|s| matches!(s.mount, crate::spring::SpringMount::Flexure { .. }));
-        let bought: Vec<(usize, LineKey)> = design
-            .spring_sites
-            .iter()
-            .enumerate()
-            .filter(|(_, site)| !matches!(site.mount, crate::spring::SpringMount::Flexure { .. }))
-            .filter_map(|(i, site)| {
-                let spec = design.springs.get(site.spring.0)?;
-                Some((i, spring_line_key(spec.kind)?))
-            })
-            .collect();
-        if !bought.is_empty() && roots.len() > 1 && planned.is_none() {
-            planned = make_plan.take().map(|make| make());
-        }
-        // The purchased springs each emitted root holds (sorted line keys; an
-        // unresolvable site counts as held, never lost).
-        let held_keys = |root: crate::ir::ShapeId| -> Vec<LineKey> {
-            let graph = crate::assembly::build_graph_for(design, root);
-            let bindings = crate::spring::SpringBindings::new(design, &graph);
-            let mut keys: Vec<LineKey> = bought
-                .iter()
-                .filter(|(i, _)| {
-                    design
-                        .spring_sites
-                        .get(*i)
-                        .is_some_and(|site| !matches!(bindings.resolve(site), Ok(None)))
-                })
-                .map(|(_, key)| key.clone())
-                .collect();
-            keys.sort();
-            keys
-        };
-        // A repeated pose by its prints is the same machine only when it also buys the
-        // same springs as the machine it repeats; otherwise its springs are counted.
-        let repeated: Vec<crate::ir::ShapeId> = match &planned {
-            Some(p) if !bought.is_empty() => p
-                .repeated_poses
-                .iter()
-                .filter(|&&(pose, first)| held_keys(pose) == held_keys(first))
-                .map(|&(pose, _)| pose)
-                .collect(),
-            _ => Vec::new(),
-        };
-        // Per bought site: whether a root that is not a repeated pose holds it (or no
-        // emitted root does, which counts it rather than lose it).
-        let mut counted = vec![repeated.is_empty(); design.spring_sites.len()];
-        if !repeated.is_empty() {
-            let mut held = vec![false; design.spring_sites.len()];
-            for &root in roots {
-                let graph = crate::assembly::build_graph_for(design, root);
-                let bindings = crate::spring::SpringBindings::new(design, &graph);
-                let fresh = !repeated.contains(&root);
-                for (i, _) in &bought {
-                    let Some(site) = design.spring_sites.get(*i) else {
-                        continue;
-                    };
-                    // An unresolvable site (`Err`) is held: never lose a spring.
-                    if !matches!(bindings.resolve(site), Ok(None)) {
-                        held[*i] = true;
-                        counted[*i] |= fresh;
-                    }
-                }
+        let mut has_hinge = false;
+        for site in &design.spring_sites {
+            if matches!(site.mount, crate::spring::SpringMount::Flexure { .. }) {
+                has_hinge = true;
+                continue;
             }
-            for (i, _) in &bought {
-                counted[*i] |= !held[*i];
-            }
-        }
-        for (i, key) in bought {
-            if counted[i] {
+            if let Some(key) = design
+                .springs
+                .get(site.spring.0)
+                .and_then(|spec| spring_line_key(spec.kind))
+            {
                 *groups.entry(key).or_insert(0) += 1;
             }
         }
 
         if has_hinge {
-            if planned.is_none() {
-                planned = make_plan.take().map(|make| make());
-            }
-            for part in planned.iter().flat_map(|p| &p.parts) {
+            for part in plan().parts {
                 let Some(print) = part.hinge else {
                     continue;
                 };
