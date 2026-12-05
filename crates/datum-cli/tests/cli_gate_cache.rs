@@ -181,3 +181,59 @@ fn a_corrupt_entry_is_ignored_and_replaced() {
     let (_, _, stderr) = run(&["verify", &src], Some(&cache));
     assert!(stderr.contains(NOTE), "{stderr}");
 }
+
+#[test]
+fn an_unmeasured_threading_margin_blocks_writes_without_the_override() {
+    let dir = tmp("thread_margin");
+    let cache = dir.join("cache");
+    let stand_in =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stand_in_chain.datum");
+    let src = std::fs::read_to_string(stand_in)
+        .unwrap()
+        .replace("0mm, slide);", "0mm, slide, thread_from(200mm));");
+    assert!(src.contains("thread_from(200mm)"));
+    let input = write(&dir, "chain.datum", &src);
+    let output = dir.join("out.step");
+    let output = output.to_str().unwrap();
+
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &input], Some(&cache));
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let paths = entries(&cache);
+    assert_eq!(paths.len(), 1);
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&paths[0]).unwrap()).unwrap();
+
+    for margin in [1.0e-5_f64, f64::NAN] {
+        entry["motion"]["shared_margin"] = serde_json::json!(margin.to_bits());
+        std::fs::write(&paths[0], serde_json::to_vec(&entry).unwrap()).unwrap();
+        let (code, stdout, stderr) = run(&["build", &input, "-o", output], Some(&cache));
+        assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+        assert!(
+            stderr.contains("motion verdict reused from cache"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("[W0750]"), "{stderr}");
+        assert!(!Path::new(output).exists());
+    }
+    let (code, stdout, stderr) = run(
+        &["build", &input, "-o", output, "--allow-indeterminate"],
+        Some(&cache),
+    );
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[W0750]") && stderr.contains("writing anyway"),
+        "{stderr}"
+    );
+    assert!(Path::new(output).is_file());
+
+    // Changing the design invalidates the mocked margin.
+    let modified = src.replace("-r - 25mm, floor - 3mm", "-r - 24mm, floor - 3mm");
+    assert_ne!(modified, src);
+    std::fs::write(&input, modified).unwrap();
+    let (code, stdout, stderr) = run(&["build", &input, "-o", output], Some(&cache));
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        !stderr.contains("motion verdict reused from cache"),
+        "{stderr}"
+    );
+}

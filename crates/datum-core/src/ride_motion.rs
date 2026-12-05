@@ -78,6 +78,20 @@ pub const CLEARANCE_MAX_SAMPLES: usize = 20_000;
 /// The clearance sweep's bisection depth cap.
 pub const CLEARANCE_MAX_DEPTH: u32 = 16;
 
+/// A path span the tensioner moves by at most this (mm) over its whole travel counts as
+/// FIXED for the threading ([`check_threading`]).
+pub const SHARED_PATH_EPS: f64 = 1e-7;
+
+/// How far (mm) a threaded link on the fixed path may sit from the circulation's pose
+/// (the path within [`SHARED_PATH_EPS`], with chord and frame conditioning
+/// checked for each skipped interval).
+pub const SHARED_POSE_TOL: f64 = 1e-4;
+
+/// The certified clearance (mm) every link-against-structure pair must keep over the
+/// CIRCULATION for it to stand for the threaded chain on the fixed path (more than
+/// [`SHARED_POSE_TOL`]): the pre-write gate requires it of a ride design's motion verdict.
+pub const SHARED_CLEARANCE_MARGIN: f64 = 2.0 * SHARED_POSE_TOL;
+
 /// The THREADING partition's sample budget over its whole window — streamed in chunks of
 /// [`CLEARANCE_MAX_SAMPLES`] (a long open chain pulled round a whole loop needs tens of
 /// thousands of closure samples: its head joints' rates are enclosed only over short
@@ -158,10 +172,28 @@ pub struct WheelNote {
     pub sign: f64,
     /// Its turn over the checked span (rad).
     pub period_turn: f64,
-    /// Over a pattern period: whether every body it turns is symmetric under that turn
-    /// (`Some(false)`: its pairs took the complete circulation); `None` over a complete
-    /// circulation (no symmetry needed).
+    /// Over a pattern period: whether every body it turns is symmetric under that turn;
+    /// `None` over a complete circulation (no symmetry needed).
     pub symmetric: Option<bool>,
+    /// Each body it turns that is NOT symmetric under the period's turn, and how it was
+    /// covered (member order).
+    pub parts: Vec<(usize, WheelCover)>,
+}
+
+/// How a wheel part that is not symmetric under the pattern period's turn is checked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WheelCover {
+    /// By its body outside a core of this radius (mm) about the axis (symmetric there) and
+    /// the core's cylinder, over the period.
+    Outside {
+        /// The core's radius (mm).
+        core: f64,
+    },
+    /// By its turning envelope, over the period.
+    Envelope,
+    /// Over the complete circulation with its real body (its stand-in was not certified
+    /// clear, or none could be built).
+    Full,
 }
 
 impl ClearanceReport {
@@ -310,9 +342,20 @@ pub fn check_rides(
                 Some(match placements {
                     Ok(p) => {
                         let p = p.clone();
+                        let shared_ride =
+                            matches!(spec.assembly, crate::ir::RideAssembly::Thread { .. })
+                                .then(|| ride_obj.clone().for_threading_clearance());
                         clearance_sweep(
-                            design, graph, &solved, &setup, &ride_obj, &groups, &p, span,
-                            spec.phase, backend,
+                            design,
+                            graph,
+                            &solved,
+                            &setup,
+                            shared_ride.as_ref().unwrap_or(&ride_obj),
+                            &groups,
+                            &p,
+                            span,
+                            spec.phase,
+                            backend,
                         )
                     }
                     Err(why) => ClearanceReport {
@@ -714,6 +757,8 @@ struct Partition {
     samples: Vec<RideSample>,
     /// Per link: the prefix sums of the origin travel bounds (`len = samples.len()`).
     travel: Vec<Vec<f64>>,
+    /// Per threading interval: each joint's certified parameter variation, when enclosed.
+    thread_travel: Vec<Option<Vec<f64>>>,
     /// Per link: the prefix sums of the frame turn bounds.
     turn: Vec<Vec<f64>>,
     /// The prefix sums of the tensioner variation bounds.
@@ -852,6 +897,7 @@ impl WheelMode {
 }
 
 impl Partition {
+    #[cfg(test)]
     fn build(
         ride: &Ride<'_>,
         setup: &RideSetup,
@@ -861,10 +907,20 @@ impl Partition {
         pitch: f64,
         mode: WheelMode,
     ) -> Result<Partition, RouteError> {
-        Self::build_upto(ride, setup, wheel_idler, start, end, pitch, mode, None)
+        Self::build_upto(
+            ride,
+            setup,
+            wheel_idler,
+            start,
+            end,
+            pitch,
+            mode,
+            None,
+            |_| true,
+        )
     }
 
-    /// [`Self::build`], but with `stop` it ENDS EARLY — at the first step boundary that
+    /// Build the partition. With `stop` it ENDS EARLY — at the first step boundary that
     /// has at least `stop` samples — instead of capping the refinement there: the
     /// partition then stops short of `end` (`complete` false) and the caller goes on from
     /// its last sample ([`for_chunks`]). Only a THREADING partition is chunked: its wheel
@@ -880,6 +936,7 @@ impl Partition {
         pitch: f64,
         mode: WheelMode,
         stop: Option<usize>,
+        within_step: impl Fn(&route::LinkMotion) -> bool,
     ) -> Result<Partition, RouteError> {
         let stop = stop.filter(|_| matches!(mode, WheelMode::Thread { .. }));
         // A chunk refines up to a whole cap of samples past its stop (one step never needs
@@ -913,21 +970,21 @@ impl Partition {
             let mut stack = vec![(prev, next, 0u32)];
             while let Some((a, b, depth)) = stack.pop() {
                 match ride.motion_between(&a, &b) {
-                    Some(m) => {
+                    Some(m) if within_step(&m) => {
                         samples.push(b);
                         motions.push(Some(m));
                     }
-                    None if depth < CLEARANCE_MAX_DEPTH && samples.len() < cap => {
+                    _ if depth < CLEARANCE_MAX_DEPTH && samples.len() < cap => {
                         let mid = 0.5 * (a.pose().phase + b.pose().phase);
                         let hint = 0.5 * (a.pose().tension + b.pose().tension);
                         let m = ride.sample_at(mid, Some(hint))?;
                         stack.push((m.clone(), b, depth + 1));
                         stack.push((a, m, depth + 1));
                     }
-                    None => {
+                    motion => {
                         capped = true;
                         samples.push(b);
-                        motions.push(None);
+                        motions.push(motion);
                     }
                 }
             }
@@ -982,9 +1039,18 @@ impl Partition {
             wheel_turn.push(tv);
             wheel_mu.push(mus);
         }
+        let thread_travel = if ride.is_open() {
+            motions
+                .into_iter()
+                .map(|m| m.map(|m| m.param_travel))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Partition {
             samples,
             travel,
+            thread_travel,
             turn,
             tension,
             placed,
@@ -1167,16 +1233,19 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
             return false;
         };
         let d = self.delta(m, part, i);
+        self.same_volume_after(h, &d)
+    }
+
+    fn same_volume_after(&mut self, h: Handle, d: &Transform) -> bool {
         let mark = self.backend.arena_mark();
-        let ok = (|| -> Option<bool> {
-            let moved = crate::joint::apply_transform(self.backend, h, &d).ok()?;
+        let same = (|| {
+            let moved = crate::joint::apply_transform(self.backend, h, d).ok()?;
             let v = self.backend.volume(h).ok()?;
             let c = self.backend.common_volume(h, moved).ok()?;
-            Some(v - c <= 1e-6 * v + 1e-3)
-        })()
-        .unwrap_or(false);
+            Some(v.is_finite() && c.is_finite() && v - c <= 1e-6 * v + 1e-3)
+        })();
         let _ = self.backend.arena_truncate(mark);
-        ok
+        same.unwrap_or(false)
     }
 
     /// A lower bound of the distance (mm) between members `a` and `b` with the chain at
@@ -1308,7 +1377,19 @@ fn certify_pair_from<B: GeometryBackend>(
     b: usize,
     from: usize,
 ) -> PairResult {
-    let last = part.samples.len() - 1;
+    certify_pair_range(ctx, part, a, b, from, part.samples.len() - 1)
+}
+
+/// [`certify_pair`] over the partition's samples `from ..= to` only.
+fn certify_pair_range<B: GeometryBackend>(
+    ctx: &mut ClearCtx<'_, '_, B>,
+    part: &Partition,
+    a: usize,
+    b: usize,
+    from: usize,
+    to: usize,
+) -> PairResult {
+    let last = to.min(part.samples.len() - 1);
     let from = from.min(last);
     let (ca, cb) = (ctx.carriers[a], ctx.carriers[b]);
     let (ra, rb) = (ctx.radius[a], ctx.radius[b]);
@@ -1318,13 +1399,13 @@ fn certify_pair_from<B: GeometryBackend>(
         min_sampled: (f64::INFINITY, part.samples[from].pose().phase),
         status: Status::Pass,
     };
-    let mut memo: Vec<Option<Option<f64>>> = vec![None; part.samples.len()];
+    let mut memo: Vec<Option<Option<f64>>> = vec![None; last - from + 1];
     let mut eval = |ctx: &mut ClearCtx<'_, '_, B>,
                     i: usize,
                     enough: f64,
                     res: &mut PairResult|
      -> Option<f64> {
-        if let Some(v) = memo[i] {
+        if let Some(v) = memo[i - from] {
             return v;
         }
         let v = ctx.lower(a, b, part, i, enough);
@@ -1333,7 +1414,7 @@ fn certify_pair_from<B: GeometryBackend>(
                 res.min_sampled = (x, part.samples[i].pose().phase);
             }
         }
-        memo[i] = Some(v);
+        memo[i - from] = Some(v);
         v
     };
     // A box gap of twice the whole span's motion certifies everything at once.
@@ -1344,14 +1425,18 @@ fn certify_pair_from<B: GeometryBackend>(
         res.bound = f64::NEG_INFINITY;
         return res;
     };
+    if ci <= CONTACT_TOL {
+        res.status = Status::Fail;
+        res.bound = ci;
+        return res;
+    }
+    if i == last {
+        res.bound = ci;
+        return res;
+    }
     let (t_pair, mut t_note) = (Instant::now(), Instant::now());
     let k_pair = ctx.kernel_calls;
     while i < last {
-        if ci <= CONTACT_TOL {
-            res.status = Status::Fail;
-            res.bound = res.bound.min(ci);
-            return res;
-        }
         // Profiling: the progress of a long pair.
         if crate::ride_assembly::profiling() && t_note.elapsed().as_secs_f64() > 30.0 {
             t_note = Instant::now();
@@ -1381,17 +1466,17 @@ fn certify_pair_from<B: GeometryBackend>(
                 res.bound = f64::NEG_INFINITY;
                 return res;
             };
+            if cj <= CONTACT_TOL {
+                res.status = Status::Fail;
+                res.bound = res.bound.min(cj);
+                return res;
+            }
             let cert = 0.5 * (ci + cj - dij);
             if cert > 0.0 {
                 res.bound = res.bound.min(cert);
                 i = j;
                 ci = cj;
                 break;
-            }
-            if cj <= CONTACT_TOL {
-                res.status = Status::Fail;
-                res.bound = res.bound.min(cj);
-                return res;
             }
             if j == i + 1 {
                 // Not certifiable at the partition's resolution: split this interval with
@@ -1471,6 +1556,7 @@ fn for_chunks(
             pitch,
             mode.clone(),
             Some(chunk.max(2)),
+            |_| true,
         )?;
         total += part.samples.len().saturating_sub(1);
         capped |= part.capped;
@@ -1486,6 +1572,68 @@ fn for_chunks(
             None => return Ok((total, capped, false)),
         };
     }
+}
+
+/// Runs that need direct static clearance checks. An interval can borrow the circulating
+/// link's verdict only if both joint parameters stay within the pitch pad and the resulting
+/// body displacement is bounded. An unenclosed interval must be checked directly.
+#[allow(clippy::too_many_arguments)]
+fn shared_runs(
+    ride: &Ride<'_>,
+    part: &Partition,
+    link: usize,
+    from: usize,
+    moved: &[(f64, f64)],
+    pitch: f64,
+    reach: f64,
+    radius: f64,
+) -> Vec<(usize, usize)> {
+    let last = part.samples.len() - 1;
+    let route = ride.route();
+    let route_len = route.length();
+    let skip = |i: usize| -> bool {
+        let Some(Some(travel)) = part.thread_travel.get(i) else {
+            return false;
+        };
+        let du = [travel[link], travel[link + 1]];
+        let sample = &part.samples[i];
+        let joints = &sample.pose().joints;
+        let (a, b) = (joints[link], joints[link + 1]);
+        let lo = a.arc - pitch;
+        let hi = b.arc + pitch;
+        if !du.iter().all(|d| d.is_finite())
+            || route.arc_at_param(a.param - du[0]) < lo
+            || route.arc_at_param(b.param + du[1]) > hi
+        {
+            return false;
+        }
+        let base = lo.div_euclid(route_len) * route_len;
+        if hi - lo >= route_len
+            || moved.iter().any(|&(s0, s1)| {
+                [base, base + route_len]
+                    .iter()
+                    .any(|off| s1 + off >= lo && s0 + off <= hi)
+            })
+        {
+            return false;
+        }
+        ride.shared_pose_bound(sample, link, du, reach, radius, SHARED_PATH_EPS)
+            .is_some_and(|bound| bound <= SHARED_POSE_TOL)
+    };
+    if from >= last {
+        return vec![(last, last)];
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in from..last {
+        if skip(i) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if run.1 == i => run.1 += 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    runs
 }
 
 /// A posed chain for the refinement (see [`refine`]).
@@ -1586,10 +1734,12 @@ fn refine<B: GeometryBackend>(
         thetas.push(th);
         mus.push(mu);
     }
-    let Some(cm) = ctx.lower_at(a, b, &placed, &thetas, &part.wheel_idler, f64::INFINITY) else {
+    // A cheap (box) bound of at least `CHEAP_ACCEPT` mm is a sound lower bound to split on,
+    // as in the greedy sweep: the kernel only when the boxes come closer than that.
+    let Some(cm) = ctx.lower_at(a, b, &placed, &thetas, &part.wheel_idler, CHEAP_ACCEPT) else {
         return Status::Indeterminate;
     };
-    if cm < res.min_sampled.0 {
+    if ctx.last_exact && cm < res.min_sampled.0 {
         res.min_sampled = (cm, mid);
     }
     if cm <= CONTACT_TOL {
@@ -1616,6 +1766,15 @@ fn refine<B: GeometryBackend>(
 const CONTACT_STEP_SLIDE: f64 = 0.05;
 const CONTACT_STEP_TURN: f64 = 0.5;
 
+fn contact_spacing(ca: Carrier, cb: Carrier) -> f64 {
+    let turning = matches!(ca, Carrier::Wheel(_)) || matches!(cb, Carrier::Wheel(_));
+    if turning {
+        CONTACT_STEP_TURN
+    } else {
+        CONTACT_STEP_SLIDE
+    }
+}
+
 /// The common volume (mm³) a DESIGNED contact may show at a sample: the kernel's round-off
 /// for two bodies that only touch (as [`ClearCtx::symmetric_under`]'s), nothing more. The
 /// check is on the NOMINAL geometry, and a sliding / turning contact touches at a face (a
@@ -1641,12 +1800,7 @@ fn contact_pair<B: GeometryBackend>(
     let last = part.samples.len() - 1;
     let (ca, cb) = (ctx.carriers[a], ctx.carriers[b]);
     let (ra, rb) = (ctx.radius[a], ctx.radius[b]);
-    let turning = matches!(ca, Carrier::Wheel(_)) || matches!(cb, Carrier::Wheel(_));
-    let step = if turning {
-        CONTACT_STEP_TURN
-    } else {
-        CONTACT_STEP_SLIDE
-    };
+    let step = contact_spacing(ca, cb);
     let mut worst = (0.0_f64, part.samples[0].pose().phase);
     let mut status = Status::Pass;
     let mut kept = 0usize;
@@ -1689,16 +1843,12 @@ fn contact_pair<B: GeometryBackend>(
             }
             break;
         }
-        // The next sample: the farthest one within the contact step of motion.
-        let mut j = i + 1;
-        while j < last {
-            let d = part.displacement(ca, ra, i, j + 1) + part.displacement(cb, rb, i, j + 1);
-            if d > step {
-                break;
-            }
-            j += 1;
+        let displacement = |j| part.displacement(ca, ra, i, j) + part.displacement(cb, rb, i, j);
+        let (next, enclosed) = contact_step(i, last, step, displacement);
+        if !enclosed {
+            status = crate::joint::worst(status, Status::Indeterminate);
         }
-        i = j;
+        i = next;
     }
     ClearancePair {
         a,
@@ -1709,6 +1859,28 @@ fn contact_pair<B: GeometryBackend>(
         status,
         contact: Some(worst.0),
     }
+}
+
+/// Keep sampling after an unenclosed interval so a measured interference can still fail.
+fn contact_step(
+    i: usize,
+    last: usize,
+    step: f64,
+    displacement: impl Fn(usize) -> f64,
+) -> (usize, bool) {
+    let mut next = i + 1;
+    let first = displacement(next);
+    if !first.is_finite() || first > step {
+        return (next, false);
+    }
+    while next < last {
+        let d = displacement(next + 1);
+        if !d.is_finite() || d > step {
+            break;
+        }
+        next += 1;
+    }
+    (next, true)
 }
 
 /// The axis-aligned box of `b` moved rigidly by `t` (conservative: the moved corners'
@@ -2000,8 +2172,14 @@ fn clearance_sweep(
         Ok(f) => f,
         Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
     };
-    let part = match ride_obj.span_from(span, &first).and_then(|(end, _)| {
-        Partition::build(
+    // A closure enclosure may still move a large wheel farther than its bearing's
+    // sampling step. Refine both circulation partitions against the actual seat radii.
+    let seats: Vec<_> = contacts
+        .iter()
+        .map(|&(a, b)| (carriers[a], radius[a], carriers[b], radius[b]))
+        .collect();
+    let partition_at = |end| {
+        Partition::build_upto(
             ride_obj,
             setup,
             wheel_idler,
@@ -2009,8 +2187,20 @@ fn clearance_sweep(
             end,
             setup.chain.pitch,
             WheelMode::Circulation,
+            None,
+            |m| {
+                seats.iter().all(|&(a, ra, b, rb)| {
+                    let travel = displacement_from(setup, wheel_idler, a, ra, m)
+                        + displacement_from(setup, wheel_idler, b, rb, m);
+                    travel <= contact_spacing(a, b)
+                })
+            },
         )
-    }) {
+    };
+    let part = match ride_obj
+        .span_from(span, &first)
+        .and_then(|(end, _)| partition_at(end))
+    {
         Ok(p) => p,
         Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
     };
@@ -2036,12 +2226,23 @@ fn clearance_sweep(
         prof: Default::default(),
     };
     // WHEELS over a pattern period: after it the wheel has turned by exactly m tooth
-    // angles, so the period covers every configuration only if each body it turns is
-    // SYMMETRIC under that rotation — checked with the kernel (common volume of the body
-    // and its rotated copy equals its volume); otherwise its pairs take the complete
-    // circulation.
+    // angles, so the period covers every configuration of a body it turns only if that
+    // body is SYMMETRIC under the rotation — checked with the kernel (common volume of the
+    // body and its rotated copy equals its volume). PER PART, as the threading does: a part
+    // symmetric only OUTSIDE a core about the axis (half the pitch radius: a cross-pin hole
+    // in a shaft) is checked by that outside and the core's cylinder; any other unsymmetric
+    // part (a crank arm, a knob) by its TURNING ENVELOPE (a solid of revolution holding
+    // every turn of it). Both stand-ins are rotation-invariant where they replace the part,
+    // so the period covers them. A part whose stand-in is not certified clear of everything
+    // (or that has none) takes the complete circulation with its real body — ALL its pairs:
+    // a link of a kind meets it at another turn on every pass, so one pair's lap is not
+    // enough. A designed contact (a wheel on its bearing) of an unsymmetric part always
+    // takes the complete circulation (a stand-in would sit in its seat).
     let mut notes = Vec::new();
-    let mut full_wheels: Vec<usize> = Vec::new();
+    // Per member: the bodies standing in for it over the period (`None`: itself).
+    let mut subst: Vec<Option<Vec<usize>>> = vec![None; n];
+    // Per member: how an unsymmetric wheel part is covered (for the report).
+    let mut covers: Vec<Option<WheelCover>> = vec![None; n];
     for (w, ws) in setup.wheels.iter().enumerate() {
         let last = part.samples.len() - 1;
         let turn = part.wheel_theta[w][last];
@@ -2051,13 +2252,35 @@ fn clearance_sweep(
             let turned: Vec<usize> = (0..n)
                 .filter(|&m| carriers[m] == Carrier::Wheel(w))
                 .collect();
-            let ok = turned
-                .into_iter()
-                .all(|m| ctx.symmetric_under(m, &part, last));
-            if !ok {
-                full_wheels.push(w);
+            let mut all = true;
+            for m in turned {
+                if ctx.symmetric_under(m, &part, last) {
+                    continue;
+                }
+                all = false;
+                let rho = 0.5 * ws.radius;
+                let split = ctx
+                    .wheel_core(m, w, wheel_idler, rho)
+                    .filter(|&(nb, _)| ctx.symmetric_under(nb, &part, last));
+                let cover = match split {
+                    Some((nb, core)) => {
+                        subst[m] = Some(vec![nb, core]);
+                        WheelCover::Outside { core: rho }
+                    }
+                    None => match ctx.turning_envelope(m, wheel_idler) {
+                        Some(e) => {
+                            subst[m] = Some(vec![e]);
+                            WheelCover::Envelope
+                        }
+                        None => WheelCover::Full,
+                    },
+                };
+                if profiling() {
+                    eprintln!("[motion-profile] wheel #{w} part {m}: {cover:?}");
+                }
+                covers[m] = Some(cover);
             }
-            Some(ok)
+            Some(all)
         };
         notes.push(WheelNote {
             member: ws.member,
@@ -2065,45 +2288,87 @@ fn clearance_sweep(
             sign: ws.sign,
             period_turn: turn,
             symmetric,
+            parts: Vec::new(),
         });
     }
-    let full = if full_wheels.is_empty() {
-        None
-    } else {
-        let end = first.pose().phase + setup.route.length();
-        match Partition::build(
-            ride_obj,
-            setup,
-            wheel_idler,
-            &first,
-            end,
-            setup.chain.pitch,
-            WheelMode::Circulation,
-        ) {
-            Ok(p) => Some(p),
-            Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
-        }
-    };
-    let on_full = |m: usize| matches!(carriers[m], Carrier::Wheel(w) if full_wheels.contains(&w));
-    let mut report_pairs: Vec<ClearancePair> = Vec::with_capacity(pairs.len());
-    for &(a, b) in &pairs {
-        let which = match &full {
-            Some(f) if on_full(a) || on_full(b) => f,
-            _ => &part,
-        };
-        let (k0, t0) = (ctx.kernel_calls, Instant::now());
-        let r = certify_pair(&mut ctx, which, a, b);
+    let record = |calls: usize, a: usize, b: usize, r: &PairResult, t0: Instant| {
         if profiling() {
             eprintln!(
-                "[motion-profile] pair {a}/{b} ({:?}/{:?}): {} kernel calls, {:.2} s, min {:.3} mm, {:?}",
+                "[motion-profile] pair {a}/{b} ({:?}/{:?}): {calls} kernel calls, {:.2} s, min {:.3} mm, {:?}",
                 carriers[a],
                 carriers[b],
-                ctx.kernel_calls - k0,
                 t0.elapsed().as_secs_f64(),
                 r.min_sampled.0,
                 r.status
             );
         }
+    };
+    // Pass 1: every pair over the period, an unsymmetric part by its stand-in.
+    let mut results = Vec::with_capacity(pairs.len());
+    for &(a, b) in &pairs {
+        if [a, b]
+            .iter()
+            .any(|&m| matches!(covers[m], Some(WheelCover::Full)))
+        {
+            results.push(None);
+            continue; // the complete circulation, below
+        }
+        let (k0, t0) = (ctx.kernel_calls, Instant::now());
+        let xs = subst[a].as_deref().unwrap_or(std::slice::from_ref(&a));
+        let ys = subst[b].as_deref().unwrap_or(std::slice::from_ref(&b));
+        let mut r: Option<PairResult> = None;
+        'stand: for &x in xs {
+            for &y in ys {
+                let ri = certify_pair(&mut ctx, &part, x, y);
+                let failed = ri.status == Status::Fail;
+                r = Some(match r.take() {
+                    Some(p) => p.then(ri),
+                    None => ri,
+                });
+                if failed {
+                    break 'stand;
+                }
+            }
+        }
+        let r = r.expect("each member has a body index or a nonempty substitute");
+        record(ctx.kernel_calls - k0, a, b, &r, t0);
+        if r.status != Status::Pass {
+            // A stand-in not certified clear: its part takes the complete circulation.
+            for m in [a, b] {
+                if subst[m].is_some() {
+                    covers[m] = Some(WheelCover::Full);
+                }
+            }
+        }
+        results.push(Some(r));
+    }
+    let on_full = |m: usize| matches!(covers[m], Some(WheelCover::Full));
+    let unsymmetric = |m: usize| covers[m].is_some();
+    let full = if (0..n).any(on_full)
+        || contacts
+            .iter()
+            .any(|&(a, b)| unsymmetric(a) || unsymmetric(b))
+    {
+        let end = first.pose().phase + setup.route.length();
+        match partition_at(end) {
+            Ok(p) => Some(p),
+            Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
+        }
+    } else {
+        None
+    };
+    // Pass 2: every pair of a part on the complete circulation, with the real bodies.
+    let mut report_pairs: Vec<ClearancePair> = Vec::with_capacity(pairs.len());
+    for ((a, b), period_result) in pairs.iter().copied().zip(results) {
+        let r = match (&full, on_full(a) || on_full(b)) {
+            (Some(f), true) => {
+                let (k0, t0) = (ctx.kernel_calls, Instant::now());
+                let r = certify_pair(&mut ctx, f, a, b);
+                record(ctx.kernel_calls - k0, a, b, &r, t0);
+                r
+            }
+            _ => period_result.expect("each pair outside the full lap was checked in the period"),
+        };
         report_pairs.push(ClearancePair {
             a,
             b,
@@ -2116,10 +2381,17 @@ fn clearance_sweep(
     }
     for &(a, b) in &contacts {
         let which = match &full {
-            Some(f) if on_full(a) || on_full(b) => f,
+            Some(f) if unsymmetric(a) || unsymmetric(b) => f,
             _ => &part,
         };
         report_pairs.push(contact_pair(&mut ctx, which, a, b));
+    }
+    // The report: how each unsymmetric part of a wheel was covered.
+    for (w, note) in notes.iter_mut().enumerate() {
+        note.parts = (0..n)
+            .filter(|&m| carriers[m] == Carrier::Wheel(w))
+            .filter_map(|m| covers[m].map(|c| (m, c)))
+            .collect();
     }
     report_pairs.sort_by_key(|p| (p.a, p.b));
     if profiling() {
@@ -2163,9 +2435,10 @@ fn clearance_sweep(
 ///    against every body of the STRUCTURE (the track and every static part, the idler at
 ///    the held travel, the wheels — turning, meshed with the chain in the track), certified
 ///    over the phases the link is in the track ([`Partition`] + the greedy Lipschitz split
-///    of [`certify_pair_from`]). Link-vs-link pairs are the circulation's business
-///    (`datum simulate --motion`): the threaded links sit on the path exactly as they do
-///    there.
+///    of [`certify_pair_from`]). Static pairs may reuse the circulation verdict where the
+///    threaded pose is within [`SHARED_POSE_TOL`] of the circulating pose of the same kind.
+///    The caller must certify that circulation with at least [`SHARED_CLEARANCE_MARGIN`].
+///    The circulation also checks the link-vs-link pairs.
 ///  - **Joint ranges** — every joint between two links (not the free ends) over the whole
 ///    window, certified ([`Ride::simulate`] over [`MotionSpan::Thread`]).
 ///
@@ -2244,7 +2517,8 @@ pub struct ThreadCheck {
 }
 
 impl ThreadCheck {
-    /// The worst status (an unchecked threading is Indeterminate).
+    /// The worst status of the direct checks (an unchecked threading is Indeterminate).
+    /// A pass also needs the circulation clearance documented on [`check_threading`].
     pub fn status(&self) -> Status {
         if self.unavailable.is_some() {
             return Status::Indeterminate;
@@ -2563,6 +2837,9 @@ pub fn check_threading<B: GeometryBackend>(
         .collect();
     // The partition's size over the path passes (the largest) and whether one was capped,
     // or why the chain could not be posed along the path.
+    // Where the tensioner moves the path (see [`SHARED_PATH_EPS`]).
+    let reach = (setup.tensioner.travel.1 - setup.tensioner.travel.0).abs();
+    let moved = ride_obj.tensioner_arcs(reach, SHARED_PATH_EPS);
     let mut sampled: (usize, bool) = (0, false);
     let mut posing: Option<String> = None;
     // One pass: the entries and the pairs along the path of `links`, each wheel part `m`
@@ -2701,10 +2978,19 @@ pub fn check_threading<B: GeometryBackend>(
             return (entries, pairs_out, hits);
         }
         // ALONG THE PATH, chunk by chunk: each link from the last sample before its rear
-        // joint passes the entry (a pair that collided is done).
+        // joint passes the entry (a pair that collided is done). Against a STATIC part only
+        // where the tensioner moves the path or the pose cannot be matched to the
+        // circulation within the shared tolerance. The gate requires certified circulation
+        // clearance for the remaining poses. The idler and wheels are checked all the way.
         let t_path = Instant::now();
         let mut acc: Vec<Option<PairResult>> = jobs.iter().map(|_| None).collect();
         let mut spent: Vec<(f64, usize)> = vec![(0.0, 0); jobs.len()];
+        let mut radii = vec![0.0_f64; n];
+        for &(r, a, b, _) in &jobs {
+            if carriers[b] == Carrier::Static {
+                radii[r] = radii[r].max(ctx.radius[a]);
+            }
+        }
         let mut chunks = 0usize;
         let streamed = for_chunks(
             &ride_obj,
@@ -2717,26 +3003,52 @@ pub fn check_threading<B: GeometryBackend>(
             CLEARANCE_MAX_SAMPLES,
             |part| {
                 chunks += 1;
-                for (k, &(r, a, _, x)) in jobs.iter().enumerate() {
+                let last = part.samples.len() - 1;
+                let mut from = vec![None; n];
+                let mut static_runs = vec![None; n];
+                for (k, &(r, a, b, x)) in jobs.iter().enumerate() {
                     if acc[k].as_ref().is_some_and(|p| p.status == Status::Fail) {
                         continue;
                     }
-                    let Some(from) = part
-                        .samples
-                        .iter()
-                        .position(|s| s.pose().joints[r].arc > entry)
-                        .map(|i| i.saturating_sub(1))
-                    else {
-                        continue;
+                    let from = *from[r].get_or_insert_with(|| {
+                        part.samples
+                            .iter()
+                            .position(|s| s.pose().joints[r].arc > entry)
+                            .map(|i| i.saturating_sub(1))
+                    });
+                    let Some(from) = from else { continue };
+                    let full = [(from, last)];
+                    let runs = if carriers[b] == Carrier::Static
+                        && ctx.bodies[a].is_some()
+                        && ctx.bodies[x].is_some()
+                    {
+                        static_runs[r].get_or_insert_with(|| {
+                            shared_runs(&ride_obj, part, r, from, &moved, pitch, reach, radii[r])
+                        })
+                    } else {
+                        &full[..]
                     };
                     let (k0, t0) = (ctx.kernel_calls, Instant::now());
-                    let res = certify_pair_from(ctx, part, a, x, from);
+                    for &(i0, i1) in runs {
+                        let res = certify_pair_range(ctx, part, a, x, i0, i1);
+                        acc[k] = Some(match acc[k].take() {
+                            Some(p) => p.then(res),
+                            None => res,
+                        });
+                        if acc[k].as_ref().is_some_and(|p| p.status == Status::Fail) {
+                            break;
+                        }
+                    }
+                    if acc[k].is_none() {
+                        // Nothing of this chunk differs from the circulation.
+                        acc[k] = Some(PairResult {
+                            bound: f64::INFINITY,
+                            min_sampled: (f64::INFINITY, f64::NAN),
+                            status: Status::Pass,
+                        });
+                    }
                     spent[k].0 += t0.elapsed().as_secs_f64();
                     spent[k].1 += ctx.kernel_calls - k0;
-                    acc[k] = Some(match acc[k].take() {
-                        Some(p) => p.then(res),
-                        None => res,
-                    });
                 }
             },
         );
@@ -2943,16 +3255,7 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         let d = Transform::translation(c[0], c[1], c[2])
             .compose(&rot)
             .compose(&Transform::translation(-c[0], -c[1], -c[2]));
-        let mark = self.backend.arena_mark();
-        let ok = (|| -> Option<bool> {
-            let moved = crate::joint::apply_transform(self.backend, h, &d).ok()?;
-            let v = self.backend.volume(h).ok()?;
-            let c = self.backend.common_volume(h, moved).ok()?;
-            Some(v - c <= 1e-6 * v + 1e-3)
-        })()
-        .unwrap_or(false);
-        let _ = self.backend.arena_truncate(mark);
-        ok
+        self.same_volume_after(h, &d)
     }
 
     /// Wheel part `m` split at radius `rho` about its axis: (its body OUTSIDE that core —
@@ -3090,7 +3393,7 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
                 .ok()
                 .and_then(|x| crate::assembly_collision::trusted_box(&x))
             else {
-                continue; // nothing of the part in this slice
+                return self.cylinder_about(w, idler, r_all + 0.1, &b);
             };
             let (_, ri) = self.axial_span(w, idler, &pb);
             let Some(cyl) = self.cylinder_span(w, idler, ri + 0.1, a0 - 0.05, a1 + 0.05) else {
@@ -3130,6 +3433,153 @@ fn lcm(a: usize, b: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_steps_keep_unenclosed_intervals_for_measurement() {
+        assert_eq!(contact_step(0, 1, 0.5, |_| 2.0), (1, false));
+        let travel = [0.0, 0.1, f64::INFINITY, f64::INFINITY];
+        let displacement = |i, j| travel[j] - travel[i];
+        assert_eq!(contact_step(0, 3, 0.5, |j| displacement(0, j)), (1, true));
+        assert_eq!(contact_step(1, 3, 0.5, |j| displacement(1, j)), (2, false));
+        assert_eq!(contact_step(2, 3, 0.5, |j| displacement(2, j)), (3, false));
+    }
+
+    #[test]
+    fn unmeasured_wheel_slice_uses_the_whole_part_cylinder() {
+        use crate::geom::{GeometryError, GeometryResult};
+
+        #[derive(Default)]
+        struct EnvelopeBackend {
+            cylinders: Vec<BBox>,
+            slices: usize,
+        }
+        impl GeometryBackend for EnvelopeBackend {
+            fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
+                let r = diameter / 2.0;
+                let id = self.cylinders.len();
+                self.cylinders.push(BBox {
+                    min: [-r, -r, 0.0],
+                    max: [r, r, height],
+                });
+                Ok(Handle(id))
+            }
+            fn translate(
+                &mut self,
+                h: Handle,
+                dx: f64,
+                dy: f64,
+                dz: f64,
+            ) -> GeometryResult<Handle> {
+                for (i, d) in [dx, dy, dz].into_iter().enumerate() {
+                    self.cylinders[h.0].min[i] += d;
+                    self.cylinders[h.0].max[i] += d;
+                }
+                Ok(h)
+            }
+            fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+                self.cylinders
+                    .get(h.0)
+                    .copied()
+                    .ok_or_else(|| GeometryError::new("unmeasured slice"))
+            }
+            fn intersect(&mut self, _: Handle, slab: Handle) -> GeometryResult<Handle> {
+                self.slices += 1;
+                if self.slices == 2 {
+                    return Ok(Handle(usize::MAX));
+                }
+                self.cylinders[slab.0].min[..2].copy_from_slice(&[-1.0; 2]);
+                self.cylinders[slab.0].max[..2].copy_from_slice(&[1.0; 2]);
+                Ok(slab)
+            }
+            fn cone(&mut self, _: f64, _: f64, _: f64) -> GeometryResult<Handle> {
+                unreachable!()
+            }
+            fn box3(&mut self, _: f64, _: f64, _: f64) -> GeometryResult<Handle> {
+                unreachable!()
+            }
+            fn cut(&mut self, _: Handle, _: Handle) -> GeometryResult<Handle> {
+                unreachable!()
+            }
+            fn fuse(&mut self, a: Handle, _: Handle) -> GeometryResult<Handle> {
+                Ok(a)
+            }
+            fn compound(&mut self, _: &[Handle]) -> GeometryResult<Handle> {
+                unreachable!()
+            }
+            fn distance(&mut self, _: Handle, _: Handle) -> GeometryResult<f64> {
+                unreachable!()
+            }
+            fn common_volume(&mut self, _: Handle, _: Handle) -> GeometryResult<f64> {
+                unreachable!()
+            }
+            fn volume(&mut self, _: Handle) -> GeometryResult<f64> {
+                unreachable!()
+            }
+            fn bounding_extent(
+                &mut self,
+                _: Handle,
+                _: f64,
+                _: f64,
+                _: f64,
+            ) -> GeometryResult<f64> {
+                unreachable!()
+            }
+            fn write_stl(
+                &mut self,
+                _: Handle,
+                _: &std::path::Path,
+                _: f64,
+            ) -> GeometryResult<usize> {
+                unreachable!()
+            }
+            fn write_step(&mut self, _: Handle, _: &std::path::Path) -> GeometryResult<()> {
+                unreachable!()
+            }
+        }
+
+        let compiled =
+            crate::pipeline::compile(include_str!("../../../examples/stand_in_chain.datum"));
+        let design = compiled.design.as_ref().unwrap();
+        let graph = crate::assembly::build_graph(design);
+        let mut setup = ride::setups(design, &graph).pop().unwrap().unwrap();
+        setup.track_frame = Transform::IDENTITY;
+        setup.wheels.push(ride::WheelSetup {
+            wheel: 0,
+            member: 0,
+            center: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            radius: 25.0,
+            sign: 1.0,
+            tooth: 1.0,
+            station: 0.0,
+            wrap: (0.0, 10.0),
+        });
+        let ride_obj = setup.ride(LinkPattern::uniform("link")).unwrap();
+        let mut backend = EnvelopeBackend::default();
+        let body = BBox {
+            min: [-3.0, -4.0, -6.0],
+            max: [3.0, 4.0, 6.0],
+        };
+        let mut ctx = ClearCtx {
+            ride: &ride_obj,
+            setup: &setup,
+            carriers: vec![Carrier::Wheel(0)],
+            bodies: vec![Some((Handle(usize::MAX), body))],
+            radius: vec![5.0],
+            parts: vec![vec![(body, None)]],
+            track_world: Transform::IDENTITY,
+            build: setup.place_at(0.0).unwrap(),
+            backend: &mut backend,
+            kernel_calls: 0,
+            last_exact: false,
+            prof: Default::default(),
+        };
+        let envelope = ctx.turning_envelope(0, &[false]).unwrap();
+        let (_, b) = ctx.bodies[envelope].unwrap();
+        assert_eq!(ctx.backend.slices, 2);
+        assert!(b.min[0] <= -5.0 && b.max[0] >= 5.0);
+        assert!(b.min[2] <= -6.0 && b.max[2] >= 6.0);
+    }
 
     /// The oriented boxes' separating-axis gap never exceeds their real distance (dense
     /// point sampling of both boxes gives an upper bound of it), for boxes turned and
@@ -3197,6 +3647,63 @@ mod tests {
         }
         // And it is a USEFUL bound, not a vacuous 0.
         assert!(tight > 50, "only {tight} tight cases");
+    }
+
+    #[test]
+    fn shared_runs_check_wrapped_moved_spans_and_unenclosed_travel() {
+        let src = include_str!("../../../examples/stand_in_chain.datum");
+        let compiled = crate::pipeline::compile(src);
+        let design = compiled.design.as_ref().unwrap();
+        let graph = crate::assembly::build_graph(design);
+        let setups = ride::setups(design, &graph);
+        let setup = setups[0].as_ref().unwrap();
+        let route = route::Route::from_point_path(&crate::geom::PointPathSpec {
+            points: (0..24)
+                .map(|i| {
+                    let a = i as f64 * std::f64::consts::TAU / 24.0;
+                    (100.0 * a.cos(), 100.0 * a.sin(), 0.0)
+                })
+                .collect(),
+            closed: true,
+            up: crate::geom::PathUp::Fixed((0.0, 0.0, 1.0)),
+        })
+        .unwrap();
+        let pitch = 5.0;
+        let chain = route::ChainSpec {
+            links: setup.links.len(),
+            pitch,
+            closed: false,
+        };
+        let open = Ride::threading(
+            &route,
+            &route::Tensioner::fixed(24),
+            0.0,
+            chain,
+            LinkPattern::uniform("link"),
+        )
+        .unwrap();
+        let first = open.sample_at(-1.0, None).unwrap();
+        let mode = WheelMode::Thread {
+            entry: 0.0,
+            mu_build: vec![0.0; setup.wheels.len()],
+        };
+        let idler = vec![false; setup.wheels.len()];
+        let mut part = Partition::build(&open, setup, &idler, &first, 1.0, pitch, mode).unwrap();
+        let last = part.samples.len() - 1;
+        let check = |part: &Partition, moved: &[(f64, f64)], radius: f64| {
+            shared_runs(&open, part, 0, 0, moved, pitch, 0.0, radius)
+        };
+        assert!(!part.capped);
+        assert!(check(&part, &[], 10.0).is_empty());
+        assert_eq!(check(&part, &[], 1e5), vec![(0, last)]);
+        assert_eq!(
+            check(&part, &[(route.length() - 1.0, route.length())], 10.0),
+            vec![(0, last)]
+        );
+        assert!(check(&part, &[(20.0, 40.0)], 10.0).is_empty());
+        part.thread_travel[0] = None;
+        part.thread_travel[2].as_mut().unwrap()[1] = 2.0 * pitch;
+        assert_eq!(check(&part, &[], 10.0), vec![(0, 1), (2, 3)]);
     }
 
     /// A threading partition STREAMED in chunks ([`for_chunks`]) tiles its window like the

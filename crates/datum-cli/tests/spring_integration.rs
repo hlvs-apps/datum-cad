@@ -63,6 +63,8 @@ fn spring_reports_are_scoped_and_certify_the_whole_rail_stroke() {
     insta::assert_snapshot!("compression_spring_assembly", rows(&fixed_report));
     insta::assert_snapshot!("compression_spring_travel_assembly", rows(&travel_report));
     assert!(!motion.contains("no rides to simulate"), "{motion}");
+    let (verified, _) = run(&travel, "verify", &["--motion"], 0);
+    assert!(!verified.contains("no rides to simulate"), "{verified}");
     assert!(
         motion.contains("39.794922 N at 32.000000 mm to 66.324870 N at 28.000000 mm"),
         "{motion}"

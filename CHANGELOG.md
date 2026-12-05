@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.21.0.0] - 2026-12-05
+
+### Changed
+
+- Threaded chain assemblies can reuse circulation clearance along fixed sections of the
+  track. Assembly, geometry export and Fusion script export now require a passing circulation for
+  the emitted threaded ride, with at least 0.0002 mm of certified link-to-structure clearance.
+  The gate caches the motion report. A failed circulation blocks export. An undecided result
+  requires `--allow-indeterminate` to write. On a 72-link test track with a roof and a smooth
+  idler, the entry and pull checks took 166 kernel calls, down from 632, over the same
+  16,833 samples. Both versions passed.
+- The circulation check tests asymmetric wheel parts individually. A crank whose entire
+  turning envelope clears its neighbors can be certified over the link pattern's period.
+  Oversized contact intervals are subdivided to respect the slide and rotation sampling limits.
+
 ## [0.20.0.0] - 2026-12-05
 
 ### Changed

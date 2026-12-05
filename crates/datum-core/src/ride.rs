@@ -930,6 +930,31 @@ pub fn limit_text(limit: (f64, f64)) -> String {
     }
 }
 
+/// The ride connected in this graph. A standalone part can share the design's ride
+/// table and still have no ride connector resolved in its own deliverable.
+pub fn ride_in_graph<'a>(design: &'a Design, graph: &AssemblyGraph) -> Option<&'a RideSpec> {
+    graph.edges.iter().find_map(|edge| {
+        let (ride, _) = design.connectors.get(edge.connector)?.kind.ride()?;
+        design.rides.get(ride)
+    })
+}
+
+/// Check each emitted graph carrying ride edges. Without a ride-bearing emit, an
+/// existing ride is missing from the deliverables and must still report E0751.
+pub(crate) fn emitted_diagnostics(design: &Design, graphs: &[AssemblyGraph]) -> Vec<Diagnostic> {
+    let mut riding = graphs
+        .iter()
+        .filter(|graph| ride_in_graph(design, graph).is_some())
+        .peekable();
+    if design.rides.len() != 1 || riding.peek().is_none() {
+        // This also reports E0761 once when the design declares multiple rides.
+        return ride_diagnostics(design, &AssemblyGraph::default());
+    }
+    riding
+        .flat_map(|graph| ride_diagnostics(design, graph))
+        .collect()
+}
+
 /// The ride diagnostics of the check phase (kernel-free): a ride that cannot be resolved
 /// (`E0751`–`E0754`), a loop that does not close inside the tensioner travel at the build
 /// phase (`E0755`, with the best residual — plan OV5), and a joint outside its operating

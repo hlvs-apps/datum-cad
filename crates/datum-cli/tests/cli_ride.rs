@@ -32,11 +32,16 @@ fn write(stem: &str, src: &str) -> String {
 }
 
 fn run(args: &[&str]) -> (Option<i32>, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(args)
-        .env("NO_COLOR", "1")
-        .output()
-        .expect("run datum");
+    run_with_cache(args, None)
+}
+
+fn run_with_cache(args: &[&str], cache: Option<&Path>) -> (Option<i32>, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_datum"));
+    command.args(args).env("NO_COLOR", "1");
+    if let Some(cache) = cache {
+        command.env("DATUM_GATE_CACHE", cache);
+    }
+    let out = command.output().expect("run datum");
     (
         out.status.code(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -389,8 +394,9 @@ fn an_enclosed_channel_is_threaded_from_its_entry() {
         "threaded in at the entry (s = 200 mm; 2 links (the head-most of each kind) clear there)",
         "pulled along the path head first until the head is back at the entry",
         "the tensioner held at its slack end (t = -6 mm)",
-        "certified clear of the structure",
-        "with every joint in range, closed by one snap at the tensioner's slack end",
+        "certified clear of the structure where it differs from the circulation",
+        "Every joint stayed in range. The remaining poses use the required circulation clearance",
+        "closed by one snap at the tensioner's slack end",
     ] {
         assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
     }
@@ -635,15 +641,19 @@ fn main() {",
 
 /// Review W6b-contact: a designed contact may not RUB — an end stop the idler post presses
 /// ~0.1 mm into (≈ 0.7 mm³, which the old 1 mm³ press-fit allowance let pass) is E0759.
-#[test]
-fn an_idler_rubbing_its_end_stop_is_caught() {
-    let src = source()
+fn idler_with_stop(assembly: &str) -> String {
+    source()
         .replace(
             "    let body = fuse(plate, post);",
             "    let stop = move(box(2mm, 6mm, 3mm), l / 2 + 7.2mm, -3mm, floor);\n    \
              let body = fuse(fuse(plate, post), stop);",
         )
-        .replace("0mm, slide);", "38.985mm, slide);");
+        .replace("0mm, slide);", &format!("38.985mm, slide{assembly});"))
+}
+
+#[test]
+fn an_idler_rubbing_its_end_stop_is_caught() {
+    let src = idler_with_stop("");
     let f = write("endstop_rub", &src);
     let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
@@ -753,6 +763,16 @@ fn main() {",
     assert!(
         stdout.contains("2 links (the head-most of each kind per 2-tooth phase of the wheels")
             && stdout.contains("arm by its turning envelope, every link's entry at its real turn"),
+        "{stdout}"
+    );
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("span: the link pattern's period"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("arm by its turning envelope over the pattern period"),
         "{stdout}"
     );
 }
@@ -880,4 +900,150 @@ fn a_load_case_on_a_ride_link_builds_the_link_alone() {
         line.contains(" at h = ") || line.starts_with("PASS"),
         "{line}"
     );
+}
+
+#[test]
+fn written_threaded_rides_reuse_the_scoped_circulation_and_report_it_once() {
+    let dir = tmp("thread_gate");
+    let input = dir.join("chain.datum");
+    let cache = dir.join("cache");
+    let step = dir.join("chain.step");
+    let run = |args: &[&str]| run_with_cache(args, Some(&cache));
+    let src = roofed("3mm", ", thread_from(200mm)");
+    std::fs::write(&input, &src).unwrap();
+    let input = input.to_str().unwrap();
+    let step = step.to_str().unwrap();
+
+    let (code, stdout, stderr) = run(&["build", input, "-o", step, "--motion"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(Path::new(step).is_file());
+    assert!(
+        stdout.contains("PASS: threading circulation proof"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("MOTION: ride").count(), 1, "{stdout}");
+    assert!(
+        !stderr.contains("motion verdict reused from cache"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run(&["verify", input, "--motion"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert_eq!(stdout.matches("MOTION: ride").count(), 1, "{stdout}");
+    assert!(
+        stderr.contains("motion verdict reused from cache"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_circulation_collision_blocks_all_threaded_writes() {
+    // The slack-end pull clears the stop. Only the closed loop's motion drives
+    // the idler far enough into its seat to hit the stop.
+    // Fusion resolves the function called by the emitted binding.
+    let src = idler_with_stop(", thread_from(200mm)")
+        .replace("fn main() {\n    process fdm;", "fn conveyor() -> Part {")
+        .replace("emit chain;", "return chain;");
+    let src = format!("{src}\nfn main() {{ process fdm; emit conveyor(); }}\n");
+    let input = write("thread_gate_collision", &src);
+    let output = Path::new(&input).with_extension("step");
+    let parts = Path::new(&input).with_file_name("parts");
+    let cache = Path::new(&input).with_file_name("cache");
+    for args in [
+        vec!["assembly", &input],
+        vec!["verify", &input],
+        vec![
+            "export",
+            &input,
+            "--target",
+            "fusion",
+            "-o",
+            parts.to_str().unwrap(),
+            "--allow-indeterminate",
+        ],
+        vec!["assembly", &input, "-o", output.to_str().unwrap()],
+        vec!["build", &input, "-o", output.to_str().unwrap(), "--motion"],
+        vec![
+            "export",
+            &input,
+            "-o",
+            parts.to_str().unwrap(),
+            "--allow-indeterminate",
+        ],
+    ] {
+        let (code, stdout, stderr) = run_with_cache(&args, Some(&cache));
+        assert_eq!(code, Some(1), "{args:?}\n{stdout}\n{stderr}");
+        assert!(stderr.contains("[E0759]"), "{args:?}\n{stdout}\n{stderr}");
+        assert!(
+            stdout.contains("FAIL: threading circulation proof"),
+            "{stdout}"
+        );
+        assert!(!stderr.contains("[E0765]"), "{stderr}");
+        if args == ["assembly", &input] {
+            assert!(
+                stdout.contains("pulled along the path head first"),
+                "{stdout}"
+            );
+            assert!(stdout.contains("insertion order:"), "{stdout}");
+        }
+        assert!(!output.exists() && !parts.exists());
+    }
+}
+
+#[test]
+fn threaded_motion_and_export_use_the_chain_among_separate_emits() {
+    let source = source().replace("0mm, slide);", "0mm, slide, thread_from(200mm));");
+    for (name, emits) in [
+        ("extra_first", "emit spare;\n    emit chain;"),
+        ("chain_first", "emit chain;\n    emit spare;"),
+    ] {
+        let src = source.replace(
+            "emit chain;",
+            &format!("let spare = box(3mm, 4mm, 5mm);\n    {emits}"),
+        );
+        let input = write(name, &src);
+        let path = Path::new(&input);
+        let cache = path.with_file_name("cache");
+        let (code, stdout, stderr) =
+            run_with_cache(&["simulate", "--motion", &input], Some(&cache));
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        assert_eq!(stdout.matches("MOTION: ride").count(), 1, "{stdout}");
+
+        let compiled = datum_core::pipeline::compile_path(path);
+        let root = compiled
+            .emits
+            .iter()
+            .find(|e| e.name == "chain")
+            .unwrap()
+            .shape
+            .unwrap();
+        let entry = std::fs::read_dir(&cache)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let entry: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(entry).unwrap()).unwrap();
+        let key: serde_json::Value = serde_json::from_str(entry["key"].as_str().unwrap()).unwrap();
+        assert_eq!(key["verdict"], "motion");
+        assert_eq!(key["roots"], serde_json::json!([root.0]));
+
+        let (code, stdout, stderr) = if name == "extra_first" {
+            let parts = path.with_file_name("parts");
+            let result = run_with_cache(
+                &["export", &input, "-o", parts.to_str().unwrap()],
+                Some(&cache),
+            );
+            assert!(parts.join("spare.stl").is_file(), "{result:?}");
+            result
+        } else {
+            run_with_cache(&["build", &input, "--motion"], Some(&cache))
+        };
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        assert!(
+            stderr.contains("motion verdict reused from cache"),
+            "{stderr}"
+        );
+    }
 }

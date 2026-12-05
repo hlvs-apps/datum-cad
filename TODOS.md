@@ -911,32 +911,28 @@ conveyor (peg ≈ 5° play).
 **Priority:** P3
 **Depends on:** W5c (`joint_lock.rs`)
 
-### The threading check's runtime on large machines
+### Measure cold assembly on the complete conveyor after its entry is clear
 
-**What:** Make `datum assembly`'s threading check (`thread_from`) fast on a large chain: re-check
-the threading only where it can differ from the circulation (near the path the tensioner moves)
-and REQUIRE the full-circulation motion verdict in the pre-write gate.
+On `conv/w7b-conveyor` at `b1ff075`, the track notch misses one segment and the
+idler cap has a zero-width extension. Even with both corrected in a scratch copy,
+link 60 hits track segment 1 during entry, before the pull starts. Once the hardware
+clears entry, time a cold and warm `datum assembly` on that design. Profile the
+remaining nearby idler-to-link circulation checks separately from the pull.
+The 72-link enclosed test track passes both checks. **Priority:** P2.
 
-**Why:** The threading pulls the open chain round the whole loop (tens of thousands of closure
-samples). On the ≈ 70-link conveyor `datum assembly` took 55+ min, still ≈ 20 min after the
-115d6a5 speedups (chunked samples, entries first, parallel piece distances, cropped bodies).
+### Test wheel symmetry spatially
 
-**Context:** The idea is on branch `conv/lane-a`, WIP commit `0b2ff1e` (NOT merged):
-`Ride::tensioner_arcs` (`route.rs`, threshold `SHARED_PATH_EPS` = 1e-7 mm) finds the arcs the
-tensioner moves; `check_threading` certifies a STATIC target only over `shared_runs()` (the
-representative link within one pitch of a moved arc) — elsewhere the threaded links sit exactly
-where the circulation puts them. That skip is sound ONLY if the circulation's certified
-link-vs-static clearance is ≥ `SHARED_CLEARANCE_MARGIN` (2e-4 mm), so the gate must enforce it:
-`pre_write_gate` and `assembly -o` load the motion verdict from the gate cache (format 2,
-`motion_key` / `MotionVerdict`) or compute and store it, refuse to write unless it PASSes (FAIL →
-exit 1, undecided → exit 3), and `build -o --motion` prints the gate's report once. Not merged
-because that gate requirement was never wired. The real-machine `simulate --motion` is slow too:
-idler-vs-wheel pairs 600+ mm apart cost ≈ 16 000 kernel calls each, because the cheap box bound
-fails for TURNING wheel bodies — fix that first.
+The circulation and threading checks compare a wheel part's volume with its overlap after
+a tooth rotation. A narrow protrusion can fall within the volume tolerance yet extend far
+enough to hit a link. Bound the spatial difference between the two poses and add a regression
+with a thin protrusion. **Priority:** P3.
 
-**Effort:** M
-**Priority:** P2
-**Depends on:** W6b (`ride_motion.rs`, `gate_cache.rs`, `motion.rs`)
+### Stream the complete circulation for asymmetric wheel parts
+
+When the turning envelope cannot certify clearance, the real wheel part needs a full lap.
+The full-lap partition caps refinement at 20,000 samples. Stream certified intervals in
+chunks as the threading check does, so a long chain can finish the proof with bounded
+memory. **Priority:** P3.
 
 ### The socket link's FEM test is `#[ignore]`d for its run time (≈ 8.5 min)
 

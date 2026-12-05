@@ -241,7 +241,7 @@ fn run_semantic_phases(
         let solved = crate::assembly::solve(&eval.design, &graph);
         result
             .diagnostics
-            .extend(crate::assembly::frame_diagnostics(
+            .extend(crate::assembly::connector_frame_diagnostics(
                 &eval.design,
                 &graph,
                 &solved,
@@ -250,18 +250,31 @@ fn run_semantic_phases(
         // checked in its own graph too (the root graph above is the last one's); a
         // diagnostic two deliverables share is reported once.
         let roots: Vec<crate::ir::ShapeId> = result.emits.iter().filter_map(|e| e.shape).collect();
-        let mut checked = vec![graph];
-        for g in crate::joint::deliverable_graphs(&eval.design, &roots) {
+        let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
+        let mut checked = vec![&graph];
+        for g in &graphs {
             if checked.contains(&g) {
                 continue;
             }
-            let solved = crate::assembly::solve(&eval.design, &g);
-            for d in crate::assembly::frame_diagnostics(&eval.design, &g, &solved) {
+            let solved = crate::assembly::solve(&eval.design, g);
+            for d in crate::assembly::connector_frame_diagnostics(&eval.design, g, &solved) {
                 if !result.diagnostics.contains(&d) {
                     result.diagnostics.push(d);
                 }
             }
             checked.push(g);
+        }
+        // A missing chain stays an error even if an un-emitted inferred assembly
+        // contains it. A purchased-only entry has no emitted geometry graph.
+        let emitted_graphs = if roots.is_empty() {
+            &[][..]
+        } else {
+            &graphs[..]
+        };
+        for d in crate::ride::emitted_diagnostics(&eval.design, emitted_graphs) {
+            if !result.diagnostics.contains(&d) {
+                result.diagnostics.push(d);
+            }
         }
         // Retained joints (W5): the ANALYTIC proofs (assembleable / retained / free,
         // worst-case tolerances, Lipschitz-certified) are geometry-free, so `check`
@@ -283,7 +296,6 @@ fn run_semantic_phases(
                 .extend(crate::mechanism::screw_turning_hints(&eval.design, &graphs));
         }
         if !eval.design.joints.is_empty() {
-            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
             result
                 .diagnostics
                 .extend(crate::joint::analytic_diagnostics(&eval.design, &graphs));
