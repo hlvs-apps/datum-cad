@@ -213,6 +213,8 @@ crates/datum-cli/     binary `datum`: CLI driver
   tests/cli_build.rs         49 CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   tests/                     82 discharge, export, optimize, assembly tests
+crates/datum-fem/     Gmsh meshing and print-aware structural analysis with FieldCraft
+crates/datum-cudss/   optional NVIDIA cuDSS acceleration for structural solves
 examples/             37 example programs (33 single-file + 4 directory modules; 39 .datum files)
 artifacts/            built STL + STEP outputs committed for reference
 ```
@@ -253,6 +255,10 @@ datum also discovers this user-local installation:
 ```sh
 python3 -m pip install --no-deps --target "${XDG_DATA_HOME:-$HOME/.local/share}/datum/cuda" nvidia-cudss-cu12==1.0.0.35
 ```
+
+See the [FEM validation results](artifacts/fem-validation/README.md) for solver
+comparisons and regression runs. The [solver study archive](artifacts/fem-solver-study.zip)
+contains prototype reproduction instructions for datum revision `a7f6105`.
 
 ```sh
 cargo build --workspace
