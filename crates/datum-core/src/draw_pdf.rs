@@ -75,7 +75,10 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
     // The content references each image by its `/Im<i>` resource name + placed rect.
     let content = build_content_stream(
         layout,
-        &images.iter().map(|im| (im.res_name.clone(), im.placed)).collect::<Vec<_>>(),
+        &images
+            .iter()
+            .map(|im| (im.res_name.clone(), im.placed))
+            .collect::<Vec<_>>(),
     );
 
     // The five fixed object bodies (the bytes BETWEEN `N 0 obj\n` and `\nendobj`). MediaBox,
@@ -107,9 +110,8 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
     let mut obj4 = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
     obj4.extend_from_slice(&content);
     obj4.extend_from_slice(b"\nendstream");
-    let obj5 =
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
-            .to_vec();
+    let obj5 = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+        .to_vec();
 
     // The object bodies as owned Vecs, in object-number order: the 5 fixed, then one image
     // XObject per shaded view. Each image is `<< … /Length N >>\nstream\n<raw RGB>\nendstream`
@@ -174,7 +176,9 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
     // --- Trailer. ---
     // No /CreationDate, no /ID, no timestamps — determinism. /Size is the object count
     // including object 0 (so `n_entries`). /Root points at the Catalog.
-    out.extend_from_slice(format!("trailer\n<< /Size {n_entries} /Root 1 0 R >>\nstartxref\n").as_bytes());
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {n_entries} /Root 1 0 R >>\nstartxref\n").as_bytes(),
+    );
     out.extend_from_slice(format!("{xref_off}\n").as_bytes());
     out.extend_from_slice(b"%%EOF\n");
 
@@ -231,7 +235,11 @@ fn build_content_stream(layout: &SheetLayout, images: &[(String, PlacedRect)]) -
         let hidden: Vec<&LineP> = if is_shaded {
             Vec::new()
         } else {
-            section.lines.iter().filter(|l| l.kind == EdgeKind::Hidden).collect()
+            section
+                .lines
+                .iter()
+                .filter(|l| l.kind == EdgeKind::Hidden)
+                .collect()
         };
         if !hidden.is_empty() {
             let dash_pt = format_value(HIDDEN_DASH_MM * K);
@@ -330,10 +338,38 @@ fn rect_edges(r: &RectP) -> [LineP; 4] {
     let w = r.width;
     let k = EdgeKind::Visible; // a frame is always solid
     [
-        LineP { x1: xl, y1: yt, x2: xr, y2: yt, width: w, kind: k }, // top
-        LineP { x1: xr, y1: yt, x2: xr, y2: yb, width: w, kind: k }, // right
-        LineP { x1: xr, y1: yb, x2: xl, y2: yb, width: w, kind: k }, // bottom
-        LineP { x1: xl, y1: yb, x2: xl, y2: yt, width: w, kind: k }, // left
+        LineP {
+            x1: xl,
+            y1: yt,
+            x2: xr,
+            y2: yt,
+            width: w,
+            kind: k,
+        }, // top
+        LineP {
+            x1: xr,
+            y1: yt,
+            x2: xr,
+            y2: yb,
+            width: w,
+            kind: k,
+        }, // right
+        LineP {
+            x1: xr,
+            y1: yb,
+            x2: xl,
+            y2: yb,
+            width: w,
+            kind: k,
+        }, // bottom
+        LineP {
+            x1: xl,
+            y1: yb,
+            x2: xl,
+            y2: yt,
+            width: w,
+            kind: k,
+        }, // left
     ]
 }
 
@@ -427,11 +463,30 @@ mod tests {
             shaded: None,
             placed: None,
             lines: vec![
-                LineP { x1: 10.0, y1: 10.0, x2: 50.0, y2: 10.0, width: 0.25, kind: EdgeKind::Visible },
-                LineP { x1: 50.0, y1: 10.0, x2: 50.0, y2: 40.0, width: 0.25, kind: EdgeKind::Visible },
+                LineP {
+                    x1: 10.0,
+                    y1: 10.0,
+                    x2: 50.0,
+                    y2: 10.0,
+                    width: 0.25,
+                    kind: EdgeKind::Visible,
+                },
+                LineP {
+                    x1: 50.0,
+                    y1: 10.0,
+                    x2: 50.0,
+                    y2: 40.0,
+                    width: 0.25,
+                    kind: EdgeKind::Visible,
+                },
             ],
             rects: Vec::new(),
-            texts: vec![TextP { x: 10.0, y: 45.0, size: 3.0, content: "FRONT".to_string() }],
+            texts: vec![TextP {
+                x: 10.0,
+                y: 45.0,
+                size: 3.0,
+                content: "FRONT".to_string(),
+            }],
             overlay: Vec::new(),
         };
         let tb = LayoutSection {
@@ -439,7 +494,13 @@ mod tests {
             shaded: None,
             placed: None,
             lines: Vec::new(),
-            rects: vec![RectP { x: 12.0, y: 170.0, w: 273.0, h: 28.0, width: 0.35 }],
+            rects: vec![RectP {
+                x: 12.0,
+                y: 170.0,
+                w: 273.0,
+                h: 28.0,
+                width: 0.35,
+            }],
             texts: vec![TextP {
                 x: 15.0,
                 y: 175.0,
@@ -448,7 +509,12 @@ mod tests {
             }],
             overlay: Vec::new(),
         };
-        SheetLayout { sheet_w: 297.0, sheet_h: 210.0, scale: 1.0, sections: vec![view, tb] }
+        SheetLayout {
+            sheet_w: 297.0,
+            sheet_h: 210.0,
+            scale: 1.0,
+            sections: vec![view, tb],
+        }
     }
 
     #[test]
@@ -461,7 +527,7 @@ mod tests {
         // Latin-1 printable maps 1:1.
         assert_eq!(winansi_byte('A'), b'A');
         assert_eq!(winansi_byte('\u{00E9}'), 0xE9); // é
-        // Anything outside the table / Latin-1 becomes '?', never a panic / wrong byte.
+                                                    // Anything outside the table / Latin-1 becomes '?', never a panic / wrong byte.
         assert_eq!(winansi_byte('\u{2192}'), b'?'); // → (multibyte, not in our table)
         assert_eq!(winansi_byte('\u{4E2D}'), b'?'); // 中 (CJK)
     }
@@ -473,7 +539,10 @@ mod tests {
         assert!(contains(&pdf, b"%%EOF"), "ends with the EOF marker");
         assert!(contains(&pdf, b"/Type /Catalog"), "the document catalog");
         assert!(contains(&pdf, b"stream\n"), "the content stream introducer");
-        assert!(contains(&pdf, b"endstream"), "the content stream terminator");
+        assert!(
+            contains(&pdf, b"endstream"),
+            "the content stream terminator"
+        );
         // The drawing operators actually made it into the stream.
         assert!(contains(&pdf, b" l S\n"), "a stroked line path");
         assert!(contains(&pdf, b"BT /F1"), "a text-show");
@@ -503,9 +572,15 @@ mod tests {
         // The dash-set operator with the fixed dash length (in pt) is present.
         let dash_pt = format_value(HIDDEN_DASH_MM * K);
         let set = format!("[{dash_pt} {dash_pt}] 0 d\n");
-        assert!(contains(&dashed, set.as_bytes()), "the dash pattern is set for the hidden edge");
+        assert!(
+            contains(&dashed, set.as_bytes()),
+            "the dash pattern is set for the hidden edge"
+        );
         // And it is reset to solid afterwards.
-        assert!(contains(&dashed, b"[] 0 d\n"), "the dash pattern is reset to solid");
+        assert!(
+            contains(&dashed, b"[] 0 d\n"),
+            "the dash pattern is reset to solid"
+        );
     }
 
     /// `mock_layout` PLUS a SHADED raster on the view section, to drive the image-XObject
@@ -515,7 +590,9 @@ mod tests {
         layout.sections[0].shaded = Some(crate::draw::RasterImage {
             w: 2,
             h: 2,
-            rgb: vec![0xE0, 0x66, 0x66, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90],
+            rgb: vec![
+                0xE0, 0x66, 0x66, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90,
+            ],
         });
         layout.sections[0].placed = Some((10.0, 10.0, 40.0, 30.0));
         layout
@@ -527,17 +604,35 @@ mod tests {
         // /Image`) + draws it (`/Im0 Do`); a layout with no raster emits neither (byte-for-
         // byte the wireframe PDF — no `/Image`, no `Do`).
         let plain = render(&mock_layout());
-        assert!(!contains(&plain, b"/Subtype /Image"), "no raster ⇒ no image XObject");
+        assert!(
+            !contains(&plain, b"/Subtype /Image"),
+            "no raster ⇒ no image XObject"
+        );
         assert!(!contains(&plain, b" Do\n"), "no raster ⇒ no image draw op");
 
         let shaded = render(&shaded_mock_layout());
-        assert!(contains(&shaded, b"/Subtype /Image"), "a shaded view emits an image XObject");
-        assert!(contains(&shaded, b"/ColorSpace /DeviceRGB"), "the image is DeviceRGB");
-        assert!(contains(&shaded, b"/Im0 Do\n"), "the content stream draws the image");
+        assert!(
+            contains(&shaded, b"/Subtype /Image"),
+            "a shaded view emits an image XObject"
+        );
+        assert!(
+            contains(&shaded, b"/ColorSpace /DeviceRGB"),
+            "the image is DeviceRGB"
+        );
+        assert!(
+            contains(&shaded, b"/Im0 Do\n"),
+            "the content stream draws the image"
+        );
         // The page Resources lists the image XObject.
-        assert!(contains(&shaded, b"/XObject << /Im0 6 0 R >>"), "Resources maps /Im0 to object 6");
+        assert!(
+            contains(&shaded, b"/XObject << /Im0 6 0 R >>"),
+            "Resources maps /Im0 to object 6"
+        );
         // The raw RGB stream bytes are embedded (the first pixel 0xE0 0x66 0x66).
-        assert!(contains(&shaded, &[0xE0, 0x66, 0x66]), "the raw RGB bytes are embedded");
+        assert!(
+            contains(&shaded, &[0xE0, 0x66, 0x66]),
+            "the raw RGB bytes are embedded"
+        );
     }
 
     /// Walk every in-use xref entry and assert it points at its `N 0 obj` header. Sizes the
@@ -556,7 +651,10 @@ mod tests {
         let entries_start = nl + 1;
         // The 20-byte free-list head entry (object 0).
         let free = &pdf[entries_start..entries_start + 20];
-        assert_eq!(free, b"0000000000 65535 f \n", "free-list head entry, 20 bytes");
+        assert_eq!(
+            free, b"0000000000 65535 f \n",
+            "free-list head entry, 20 bytes"
+        );
 
         // Every IN-USE entry (objects 1..n_entries-1) must point at its `N 0 obj` header.
         for n in 1..n_entries {
@@ -580,7 +678,10 @@ mod tests {
         // Wireframe (5 objects): every xref offset lands on its `N 0 obj` header.
         let pdf = render(&mock_layout());
         // The wireframe subsection header is exactly `0 6` (5 objects + the free head).
-        assert!(contains(&pdf, b"xref\n0 6\n"), "wireframe PDF has 6 xref entries");
+        assert!(
+            contains(&pdf, b"xref\n0 6\n"),
+            "wireframe PDF has 6 xref entries"
+        );
         assert_xref_offsets_point_at_obj_headers(&pdf);
     }
 
@@ -590,8 +691,14 @@ mod tests {
         // (here to 6 objects ⇒ 7 xref entries). Every offset — including the image's — must
         // still point at its `N 0 obj` header, AND /Size matches.
         let pdf = render(&shaded_mock_layout());
-        assert!(contains(&pdf, b"xref\n0 7\n"), "one image ⇒ 7 xref entries (6 objects + free)");
-        assert!(contains(&pdf, b"/Size 7 "), "the trailer /Size grows with the image object");
+        assert!(
+            contains(&pdf, b"xref\n0 7\n"),
+            "one image ⇒ 7 xref entries (6 objects + free)"
+        );
+        assert!(
+            contains(&pdf, b"/Size 7 "),
+            "the trailer /Size grows with the image object"
+        );
         assert_xref_offsets_point_at_obj_headers(&pdf);
     }
 
@@ -610,7 +717,10 @@ mod tests {
         // stream must contain ONLY valid single bytes — no multibyte scalar leaked
         // through (which a naive `char as u8` would have produced).
         let mut layout = mock_layout();
-        if let Some(tb) = layout.sections.iter_mut().find(|s| s.kind == SectionKind::TitleBlock)
+        if let Some(tb) = layout
+            .sections
+            .iter_mut()
+            .find(|s| s.kind == SectionKind::TitleBlock)
         {
             tb.texts.push(TextP {
                 x: 15.0,

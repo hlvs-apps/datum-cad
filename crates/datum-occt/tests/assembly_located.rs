@@ -65,13 +65,21 @@ fn the_glued_assembly_example_is_fully_constrained_clear_ordered_and_reachable()
         .iter()
         .find(|r| r.member == 1 && r.claim.kind == ClaimKind::Spin)
         .unwrap();
-    assert!(disc_spin.detail.contains("axisymmetric"), "{}", disc_spin.detail);
+    assert!(
+        disc_spin.detail.contains("axisymmetric"),
+        "{}",
+        disc_spin.detail
+    );
     let board_spin = report
         .results
         .iter()
         .find(|r| r.member == 2 && r.claim.kind == ClaimKind::Spin)
         .unwrap();
-    assert_eq!(board_spin.blockers, vec![0], "the square pocket form-locks the board");
+    assert_eq!(
+        board_spin.blockers,
+        vec![0],
+        "the square pocket form-locks the board"
+    );
     apply_retention(&mut loose, &report);
     assert!(!loose.has_loose(), "{loose:?}");
 
@@ -85,7 +93,10 @@ fn the_glued_assembly_example_is_fully_constrained_clear_ordered_and_reachable()
     let order = solve_order(&d, &g, &s, &mut b);
     assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
     let pos = |m: usize| order.order.iter().position(|&x| x == m).unwrap();
-    assert!(pos(1) < pos(3) && pos(2) < pos(3), "seat disc + board before the lid");
+    assert!(
+        pos(1) < pos(3) && pos(2) < pos(3),
+        "seat disc + board before the lid"
+    );
     assert!(pos(3) < pos(4), "the pad goes on the lid");
 }
 
@@ -113,8 +124,14 @@ fn without_the_lid_the_nested_parts_are_not_retained_e0366() {
         .replace("    bolt(base.h1, cover.h1, cap_screw(M2, 6));\n", "")
         .replace("    bolt(base.h2, cover.h2, cap_screw(M2, 6));\n", "")
         .replace("    bolt(base.h3, cover.h3, cap_screw(M2, 6));\n", "")
-        .replace("    glue(cover.pad_spot, pad.bottom);       // adhesive bond\n", "")
-        .replace("assembly(base, disc, board, cover, pad)", "assembly(base, disc, board)");
+        .replace(
+            "    glue(cover.pad_spot, pad.bottom);       // adhesive bond\n",
+            "",
+        )
+        .replace(
+            "assembly(base, disc, board, cover, pad)",
+            "assembly(base, disc, board)",
+        );
     let d = design_of(&src);
     let g = build_graph(&d);
     let s = solve(&d, &g);
@@ -126,7 +143,11 @@ fn without_the_lid_the_nested_parts_are_not_retained_e0366() {
         .find(|r| r.member == 1 && r.claim.kind == ClaimKind::Lift)
         .unwrap();
     assert_eq!(disc_lift.status, Status::Fail);
-    assert!(disc_lift.detail.contains("nothing blocks"), "{}", disc_lift.detail);
+    assert!(
+        disc_lift.detail.contains("nothing blocks"),
+        "{}",
+        disc_lift.detail
+    );
     apply_retention(&mut loose, &report);
     assert!(loose.has_definite_loose());
     assert!(loose
@@ -136,7 +157,9 @@ fn without_the_lid_the_nested_parts_are_not_retained_e0366() {
     let diags = retention_diagnostics(&d, &report);
     assert!(diags.iter().all(|d| d.code.as_deref() == Some("E0366")));
     assert!(
-        diags[0].message.contains("lifting out along (0.000, 0.000, 1.000)"),
+        diags[0]
+            .message
+            .contains("lifting out along (0.000, 0.000, 1.000)"),
         "{}",
         diags[0].message
     );
@@ -167,7 +190,10 @@ fn a_cover_fastened_only_to_the_nested_part_does_not_retain_it() {
         .find(|r| r.member == 1 && r.claim.kind == ClaimKind::Lift)
         .unwrap();
     assert_eq!(disc_lift.status, Status::Fail, "{disc_lift:?}");
-    assert!(disc_lift.blockers.contains(&3), "the lid IS in the way: {disc_lift:?}");
+    assert!(
+        disc_lift.blockers.contains(&3),
+        "the lid IS in the way: {disc_lift:?}"
+    );
 }
 
 #[test]
@@ -223,7 +249,11 @@ fn a_panel_mounted_socket_passes_through_its_hole_and_is_fully_constrained() {
     assert!(!loose_parts(&d, &g, &s).has_loose());
     let mut b = OcctBackend::new();
     let col = check_collisions(&d, &g, &mut b);
-    assert!(!col.has_collision() && col.indeterminate() == 0, "{:?}", col.pairs);
+    assert!(
+        !col.has_collision() && col.indeterminate() == 0,
+        "{:?}",
+        col.pairs
+    );
     let order = solve_order(&d, &g, &s, &mut b);
     assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
 }
@@ -250,7 +280,12 @@ fn a_located_bayonet_is_not_ordered_by_a_straight_withdrawal_alone() {
     let s = solve(&d, &g);
     let mut b = OcctBackend::new();
     let order = solve_order(&d, &g, &s, &mut b);
-    assert_eq!(order.outcome, OrderOutcome::Indeterminate, "{}", order.detail);
+    assert_eq!(
+        order.outcome,
+        OrderOutcome::Indeterminate,
+        "{}",
+        order.detail
+    );
     assert!(order.detail.contains("bayonet"), "{}", order.detail);
 }
 
@@ -555,8 +590,16 @@ fn the_kernel_separation_of_bare_nested_solids_and_loose_faces_is_zero() {
     let outer = b.box3(40.0, 40.0, 10.0).unwrap();
     let chip = b.box3(10.0, 10.0, 0.5).unwrap();
     let inside = b.translate(chip, 15.0, 15.0, 4.0).unwrap();
-    assert_eq!(b.separation(inside, outer).unwrap(), 0.0, "bare solid in bare solid");
-    assert_eq!(b.separation(outer, inside).unwrap(), 0.0, "either argument order");
+    assert_eq!(
+        b.separation(inside, outer).unwrap(),
+        0.0,
+        "bare solid in bare solid"
+    );
+    assert_eq!(
+        b.separation(outer, inside).unwrap(),
+        0.0,
+        "either argument order"
+    );
     // A compound of a far solid and a loose square face lifted into the box.
     let face = b
         .profile(&[(5.0, 5.0), (8.0, 5.0), (8.0, 8.0), (5.0, 8.0)])
@@ -564,8 +607,16 @@ fn the_kernel_separation_of_bare_nested_solids_and_loose_faces_is_zero() {
     let face_in = b.translate(face, 0.0, 0.0, 5.0).unwrap();
     let far = b.translate(chip, 100.0, 0.0, 0.0).unwrap();
     let mixed = b.compound(&[far, face_in]).unwrap();
-    assert_eq!(b.separation(mixed, outer).unwrap(), 0.0, "a loose face inside the box");
-    assert_eq!(b.separation(outer, mixed).unwrap(), 0.0, "either argument order");
+    assert_eq!(
+        b.separation(mixed, outer).unwrap(),
+        0.0,
+        "a loose face inside the box"
+    );
+    assert_eq!(
+        b.separation(outer, mixed).unwrap(),
+        0.0,
+        "either argument order"
+    );
     let face_out = b.translate(face, 0.0, 0.0, 13.0).unwrap();
     let apart = b.compound(&[far, face_out]).unwrap();
     let d = b.separation(apart, outer).unwrap();

@@ -1,0 +1,33 @@
+struct WebEnd { w: Length }
+
+fn clip(toe_h: Length, angle: Angle = 10deg) -> Part {
+    let base = move(box(24mm, 7mm, 8mm), -24mm, -3.5mm, 0mm);
+    let jaw = move(box(22mm, 7mm, 8mm), 0mm, -3.5mm, 0mm);
+    let toe = move(box(4mm, toe_h, 8mm), 18mm, 3.5mm, 0mm);
+    let lid = fuse(jaw, toe);
+    base.material = petg;
+    lid.material = petg;
+
+    let root = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 4mm);
+    let a = provide(base.web, WebEnd { w: 8mm }, root);
+    let b = provide(lid.web, WebEnd { w: 8mm }, root);
+    let web = living_hinge(12mm, 8mm, 1mm, petg);
+    let hinge = flexure_joint(a, b, web, 0deg, 20deg, angle);
+    let support = move(box(5mm, 12mm, 8mm), -29mm, -6mm, 0mm);
+    support.material = petg;
+    let bond = move(rotate(root, 0, 1, 0, 90deg), -28mm, 0mm, 4mm);
+    glue(provide(support.bond, WebEnd { w: 8mm }, bond), provide(base.bond, WebEnd { w: 8mm }, bond));
+    let tag = move(box(2mm, toe_h, 8mm), -31mm, -6mm, 0mm);
+    tag.material = petg;
+    let tb = move(rotate(root, 0, 1, 0, 90deg), -29mm, -5mm, 4mm);
+    glue(provide(support.tagb, WebEnd { w: 8mm }, tb), provide(tag.tagb, WebEnd { w: 8mm }, tb));
+    return assembly(support, base, lid, tag);
+}
+
+fn main() {
+    process fdm;
+    let small = clip(2mm);
+    let large = clip(3mm);
+    emit small;
+    emit large;
+}

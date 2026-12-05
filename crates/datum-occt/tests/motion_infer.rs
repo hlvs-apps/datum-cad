@@ -59,7 +59,11 @@ fn measure_mate_returns_the_dominant_cylinder_axis() {
         m.axis_loc
     );
     // The diameter/depth the widening must NOT have perturbed.
-    assert!((m.diameter - 12.0).abs() < 1e-3, "Ø ≈ 12, got {}", m.diameter);
+    assert!(
+        (m.diameter - 12.0).abs() < 1e-3,
+        "Ø ≈ 12, got {}",
+        m.diameter
+    );
 
     // DETERMINISM: a second measurement of the same solid recovers the same axis.
     let m2 = b.measure_mate(cyl, 0).expect("measure again");
@@ -76,7 +80,9 @@ fn axis_sign_is_pinned_from_geometry_not_the_kernel_convention() {
     let mut b = OcctBackend::new();
     let stat = b.cylinder(12.0, 10.0).expect("static");
     let moving = b.cylinder(12.0, 10.0).expect("moving");
-    let moving = b.translate(moving, 0.0, 0.0, 10.0).expect("stack moving above");
+    let moving = b
+        .translate(moving, 0.0, 0.0, 10.0)
+        .expect("stack moving above");
 
     let m_stat = b.measure_mate(stat, 0).expect("measure static");
     let c_stat = bbox_center(&mut b, stat);
@@ -89,8 +95,15 @@ fn axis_sign_is_pinned_from_geometry_not_the_kernel_convention() {
         dir[2] > 0.999,
         "canonicalized axis points static→moving (+Z), got {dir:?}"
     );
-    let sep = [c_moving[0] - c_stat[0], c_moving[1] - c_stat[1], c_moving[2] - c_stat[2]];
-    assert!(dot(dir, sep) > 0.0, "axis agrees with the static→moving offset");
+    let sep = [
+        c_moving[0] - c_stat[0],
+        c_moving[1] - c_stat[1],
+        c_moving[2] - c_stat[2],
+    ];
+    assert!(
+        dot(dir, sep) > 0.0,
+        "axis agrees with the static→moving offset"
+    );
 }
 
 #[test]
@@ -101,7 +114,9 @@ fn infer_mates_a_coaxial_contacting_pair() {
     let mut b = OcctBackend::new();
     let stat = b.cylinder(12.0, 10.0).expect("static");
     let moving = b.cylinder(12.0, 10.0).expect("moving");
-    let moving = b.translate(moving, 0.0, 0.0, 10.0).expect("stack above, touching");
+    let moving = b
+        .translate(moving, 0.0, 0.0, 10.0)
+        .expect("stack above, touching");
 
     let m_stat = b.measure_mate(stat, 0).expect("measure static");
     let m_moving = b.measure_mate(moving, 0).expect("measure moving");
@@ -111,10 +126,20 @@ fn infer_mates_a_coaxial_contacting_pair() {
     let cv = b.common_volume(stat, moving).expect("common volume");
 
     match infer_mating_axis(
-        &m_stat, c_stat, &m_moving, c_moving, dist, cv, &MateTol::default(),
+        &m_stat,
+        c_stat,
+        &m_moving,
+        c_moving,
+        dist,
+        cv,
+        &MateTol::default(),
     ) {
         MateInference::Mated { axis, contact } => {
-            assert_eq!(contact, ContactClass::Contact, "touching pair is in contact");
+            assert_eq!(
+                contact,
+                ContactClass::Contact,
+                "touching pair is in contact"
+            );
             assert!(axis.dir[2] > 0.999, "mating axis is +Z, got {:?}", axis.dir);
         }
         other => panic!("expected a Mated coaxial pair, got {other:?}"),
@@ -137,10 +162,19 @@ fn infer_rejects_an_interpenetrating_mounted_pose_as_impossible() {
     let c_moving = bbox_center(&mut b, moving);
     let dist = b.distance(stat, moving).expect("distance");
     let cv = b.common_volume(stat, moving).expect("common volume");
-    assert!(cv > 100.0, "the overlap has a large common volume, got {cv}");
+    assert!(
+        cv > 100.0,
+        "the overlap has a large common volume, got {cv}"
+    );
 
     let out = infer_mating_axis(
-        &m_stat, c_stat, &m_moving, c_moving, dist, cv, &MateTol::default(),
+        &m_stat,
+        c_stat,
+        &m_moving,
+        c_moving,
+        dist,
+        cv,
+        &MateTol::default(),
     );
     assert!(
         matches!(out, MateInference::Impossible { code, .. } if code == E_INTERPENETRATING_START),
@@ -167,7 +201,13 @@ fn infer_is_indeterminate_for_an_offset_parallel_pair() {
     let cv = b.common_volume(stat, moving).expect("common volume");
 
     let out = infer_mating_axis(
-        &m_stat, c_stat, &m_moving, c_moving, dist, cv, &MateTol::default(),
+        &m_stat,
+        c_stat,
+        &m_moving,
+        c_moving,
+        dist,
+        cv,
+        &MateTol::default(),
     );
     assert!(
         matches!(out, MateInference::Indeterminate { code, .. } if code == E_NO_MATING_AXIS),
@@ -180,7 +220,10 @@ fn infer_is_indeterminate_for_an_offset_parallel_pair() {
 /// A +Z mating axis through the origin — the extraction sense used by the M2 tests (the
 /// moving part is pulled up +Z out of the static plate).
 fn plus_z_axis() -> MatingAxis {
-    MatingAxis { dir: [0.0, 0.0, 1.0], loc: [0.0, 0.0, 0.0] }
+    MatingAxis {
+        dir: [0.0, 0.0, 1.0],
+        loc: [0.0, 0.0, 0.0],
+    }
 }
 
 #[test]
@@ -193,7 +236,9 @@ fn straight_separation_of_a_coaxial_slip_pair_clears_to_a_single_insert() {
     // Static plate Ø30 x 4 (z∈[0,4]) with a coaxial Ø8 through-hole.
     let plate_blank = b.cylinder(30.0, 4.0).expect("plate blank");
     let hole = b.cylinder(8.0, 6.0).expect("hole tool");
-    let hole = b.translate(hole, 0.0, 0.0, -1.0).expect("pierce fully through");
+    let hole = b
+        .translate(hole, 0.0, 0.0, -1.0)
+        .expect("pierce fully through");
     let plate = b.cut(plate_blank, hole).expect("bore the through-hole");
     // Moving peg Ø6 x 30 (z∈[0,30]) coaxial through the hole (2 mm radial clearance).
     let peg = b.cylinder(6.0, 30.0).expect("peg");
@@ -201,7 +246,10 @@ fn straight_separation_of_a_coaxial_slip_pair_clears_to_a_single_insert() {
     // Sanity: the mounted pose does NOT interpenetrate (a valid slip fit — the peg passes
     // freely through the hole).
     let cv = b.common_volume(plate, peg).expect("common volume");
-    assert!(cv < 1.0, "a slip peg-through-hole barely overlaps, got {cv} mm³");
+    assert!(
+        cv < 1.0,
+        "a slip peg-through-hole barely overlaps, got {cv} mm³"
+    );
 
     // A conservative sampling step derived from the MEASURED mate feature (never coarser than
     // the flat ceiling) — the codex "step bounded by measured geometry".
@@ -211,9 +259,19 @@ fn straight_separation_of_a_coaxial_slip_pair_clears_to_a_single_insert() {
     // Retraction well beyond the peg's own extent so the retracted start is fully clear.
     let out = straight_separation(&mut b, peg, &[plate], plus_z_axis(), 45.0, safe_step);
     match out {
-        SeparationOutcome::Slip { axis, insert_distance_mm } => {
-            assert!(axis.dir[2] > 0.999, "extraction axis is +Z, got {:?}", axis.dir);
-            assert!(insert_distance_mm > 0.0, "the single insert covers the seating travel");
+        SeparationOutcome::Slip {
+            axis,
+            insert_distance_mm,
+        } => {
+            assert!(
+                axis.dir[2] > 0.999,
+                "extraction axis is +Z, got {:?}",
+                axis.dir
+            );
+            assert!(
+                insert_distance_mm > 0.0,
+                "the single insert covers the seating travel"
+            );
         }
         other => panic!("a coaxial slip pair must clear to a Slip ([Insert]), got {other:?}"),
     }
@@ -231,22 +289,31 @@ fn straight_separation_catches_a_thin_flange_trap_a_coarse_step_would_tunnel() {
 
     // Static plate Ø30 x 0.4 at z∈[10,10.4] with a Ø8 through-hole.
     let plate_blank = b.cylinder(30.0, 0.4).expect("plate blank");
-    let plate_blank = b.translate(plate_blank, 0.0, 0.0, 10.0).expect("raise the plate");
+    let plate_blank = b
+        .translate(plate_blank, 0.0, 0.0, 10.0)
+        .expect("raise the plate");
     let hole = b.cylinder(8.0, 3.0).expect("hole tool");
-    let hole = b.translate(hole, 0.0, 0.0, 9.0).expect("pierce through the plate");
+    let hole = b
+        .translate(hole, 0.0, 0.0, 9.0)
+        .expect("pierce through the plate");
     let plate = b.cut(plate_blank, hole).expect("bore the plate");
 
     // Moving part: a Ø6 x 30 shaft (z∈[0,30]) fused with a thin Ø12 x 0.4 flange at z∈[8,8.4]
     // (just below the plate). The flange is wider than the Ø8 hole ⇒ it cannot pass straight.
     let shaft = b.cylinder(6.0, 30.0).expect("shaft");
     let flange = b.cylinder(12.0, 0.4).expect("flange disc");
-    let flange = b.translate(flange, 0.0, 0.0, 8.0).expect("seat the flange below the plate");
+    let flange = b
+        .translate(flange, 0.0, 0.0, 8.0)
+        .expect("seat the flange below the plate");
     let moving = b.fuse(shaft, flange).expect("weld the flange to the shaft");
 
     // Sanity: the mounted pose is a valid (non-interpenetrating) start — the flange sits in the
     // ~1.6 mm gap below the plate.
     let cv0 = b.common_volume(plate, moving).expect("common volume");
-    assert!(cv0 < 1.0, "the mounted pose must not interpenetrate, got {cv0} mm³");
+    assert!(
+        cv0 < 1.0,
+        "the mounted pose must not interpenetrate, got {cv0} mm³"
+    );
 
     // A conservative measured-scale step (0.25 mm) finer than the ~0.8 mm trap window: it must
     // land a sample inside the window and catch the collision.
@@ -267,12 +334,24 @@ fn infer_pair_motion_recovers_a_single_insert_for_a_coaxial_slip_pair() {
     let mut b = OcctBackend::new();
     let stat = b.cylinder(12.0, 10.0).expect("static");
     let moving = b.cylinder(12.0, 10.0).expect("moving");
-    let moving = b.translate(moving, 0.0, 0.0, 10.0).expect("stack above, touching");
+    let moving = b
+        .translate(moving, 0.0, 0.0, 10.0)
+        .expect("stack above, touching");
 
     match infer_pair_motion(&mut b, stat, moving, &MateTol::default()) {
-        PairMotion::Slip { axis, insert_distance_mm } => {
-            assert!(axis.dir[2] > 0.999, "extraction axis is +Z, got {:?}", axis.dir);
-            assert!(insert_distance_mm > 0.0, "the single insert covers the seating travel");
+        PairMotion::Slip {
+            axis,
+            insert_distance_mm,
+        } => {
+            assert!(
+                axis.dir[2] > 0.999,
+                "extraction axis is +Z, got {:?}",
+                axis.dir
+            );
+            assert!(
+                insert_distance_mm > 0.0,
+                "the single insert covers the seating travel"
+            );
         }
         other => panic!("a coaxial slip pair must infer a single Insert, got {other:?}"),
     }
@@ -339,7 +418,9 @@ fn _axis_fields_present(m: &MateMeasurement) -> ([f64; 3], [f64; 3]) {
 /// trapped at EVERY angle — no twist can unlock it).
 fn build_roof_plate(b: &mut OcctBackend, notch_deg: Option<f64>) -> Handle {
     let blank = b.cylinder(40.0, 6.0).expect("plate blank");
-    let blank = b.translate(blank, 0.0, 0.0, 15.0).expect("raise plate to z15");
+    let blank = b
+        .translate(blank, 0.0, 0.0, 15.0)
+        .expect("raise plate to z15");
     let hole = b.cylinder(26.0, 8.0).expect("bore tool");
     let hole = b.translate(hole, 0.0, 0.0, 14.0).expect("pierce the plate");
     let plate = b.cut(blank, hole).expect("bore the roof");
@@ -350,7 +431,9 @@ fn build_roof_plate(b: &mut OcctBackend, notch_deg: Option<f64>) -> Handle {
             // `deg`. It starts INSIDE the bore (R11) so the lug's inner corner clears the plate's
             // inner edge as the lug passes up — otherwise the rotated box lug grazes the annulus.
             let notch = b.box3(12.0, 14.0, 10.0).expect("notch cutter");
-            let notch = b.translate(notch, 11.0, -7.0, 13.0).expect("place notch on +X");
+            let notch = b
+                .translate(notch, 11.0, -7.0, 13.0)
+                .expect("place notch on +X");
             let notch = b
                 .rotate(notch, 0.0, 0.0, 1.0, deg.to_radians())
                 .expect("swing the notch");
@@ -373,7 +456,9 @@ fn build_plug(b: &mut OcctBackend) -> Handle {
 /// poses clear. Used only by the mid-twist-jam case.
 fn build_post(b: &mut OcctBackend, deg: f64) -> Handle {
     let post = b.box3(6.0, 2.0, 5.0).expect("post");
-    let post = b.translate(post, 13.0, -1.0, 9.0).expect("place post on +X");
+    let post = b
+        .translate(post, 13.0, -1.0, 9.0)
+        .expect("place post on +X");
     b.rotate(post, 0.0, 0.0, 1.0, deg.to_radians())
         .expect("swing the post")
 }
@@ -404,7 +489,10 @@ fn twist_search_recovers_the_unlock_rotation_of_a_bayonet_pair() {
 
     // Sanity: the mounted pose is a valid (non-interpenetrating) start...
     let cv = b.common_volume(plate, plug).expect("common volume");
-    assert!(cv < 1.0, "the mounted pose must not interpenetrate, got {cv} mm³");
+    assert!(
+        cv < 1.0,
+        "the mounted pose must not interpenetrate, got {cv} mm³"
+    );
     // ...and a STRAIGHT pull is TRAPPED (the lug is caught under the intact roof) — the M2
     // hand-off that gates the M3 search.
     let r = moving_radius(&mut b, plug);
@@ -417,9 +505,20 @@ fn twist_search_recovers_the_unlock_rotation_of_a_bayonet_pair() {
     // M3: search for the twist that unlocks a straight extraction.
     let out = twist_to_unlock(&mut b, plug, &[plate], plus_z_axis(), RETRACT, SAFE_STEP, r);
     match out {
-        TwistUnlock::Unlocked { axis, twist_rad, insert_distance_mm } => {
-            assert!(axis.dir[2] > 0.999, "the twist axis is +Z, got {:?}", axis.dir);
-            assert!(insert_distance_mm > 0.0, "the insert covers the seating travel");
+        TwistUnlock::Unlocked {
+            axis,
+            twist_rad,
+            insert_distance_mm,
+        } => {
+            assert!(
+                axis.dir[2] > 0.999,
+                "the twist axis is +Z, got {:?}",
+                axis.dir
+            );
+            assert!(
+                insert_distance_mm > 0.0,
+                "the insert covers the seating travel"
+            );
             // SOFT semantic check: the recovered unlock twist lands in the clear window CONTAINING
             // the authored 30° lock (NOT exact equality — the window is [~20°, ~40°]).
             let deg = twist_rad.to_degrees();
@@ -429,8 +528,9 @@ fn twist_search_recovers_the_unlock_rotation_of_a_bayonet_pair() {
             );
             // Independently CONFIRM the semantics the search proved internally: rotating the
             // mounted plug by the recovered twist makes a straight pull SLIP (a clean extraction).
-            let rotated = rotate_about_axis(&mut b, plug, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], twist_rad)
-                .expect("rotate to the recovered unlock twist");
+            let rotated =
+                rotate_about_axis(&mut b, plug, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], twist_rad)
+                    .expect("rotate to the recovered unlock twist");
             let after =
                 straight_separation(&mut b, rotated, &[plate], plus_z_axis(), RETRACT, SAFE_STEP);
             assert!(
@@ -448,12 +548,28 @@ fn twist_search_is_deterministic() {
     let plate1 = build_roof_plate(&mut b, Some(30.0));
     let plug1 = build_plug(&mut b);
     let r1 = moving_radius(&mut b, plug1);
-    let o1 = twist_to_unlock(&mut b, plug1, &[plate1], plus_z_axis(), RETRACT, SAFE_STEP, r1);
+    let o1 = twist_to_unlock(
+        &mut b,
+        plug1,
+        &[plate1],
+        plus_z_axis(),
+        RETRACT,
+        SAFE_STEP,
+        r1,
+    );
     // Rebuild bit-identical geometry and search again.
     let plate2 = build_roof_plate(&mut b, Some(30.0));
     let plug2 = build_plug(&mut b);
     let r2 = moving_radius(&mut b, plug2);
-    let o2 = twist_to_unlock(&mut b, plug2, &[plate2], plus_z_axis(), RETRACT, SAFE_STEP, r2);
+    let o2 = twist_to_unlock(
+        &mut b,
+        plug2,
+        &[plate2],
+        plus_z_axis(),
+        RETRACT,
+        SAFE_STEP,
+        r2,
+    );
     match (o1, o2) {
         (
             TwistUnlock::Unlocked { twist_rad: t1, .. },
@@ -471,7 +587,9 @@ fn twist_search_flags_a_symmetric_two_slot_bayonet_as_ambiguous() {
     // ambiguity (E0605), never silently pick the first-clear window.
     let plate = build_roof_plate(&mut b, Some(30.0));
     let second = b.box3(12.0, 14.0, 10.0).expect("second notch cutter");
-    let second = b.translate(second, 11.0, -7.0, 13.0).expect("place second notch on +X");
+    let second = b
+        .translate(second, 11.0, -7.0, 13.0)
+        .expect("place second notch on +X");
     let second = b
         .rotate(second, 0.0, 0.0, 1.0, 210f64.to_radians())
         .expect("swing the second notch 180° opposite");
@@ -521,7 +639,15 @@ fn twist_search_rejects_a_mid_twist_jam_as_indeterminate() {
 
     // The lug clears at the unlock angle but jams mid-twist on the detent ⇒ Indeterminate, NEVER a
     // confident [Insert, Twist] (the codex "jams mid-twist must be caught").
-    let out = twist_to_unlock(&mut b, plug, &[plate, post], plus_z_axis(), RETRACT, SAFE_STEP, r);
+    let out = twist_to_unlock(
+        &mut b,
+        plug,
+        &[plate, post],
+        plus_z_axis(),
+        RETRACT,
+        SAFE_STEP,
+        r,
+    );
     assert!(
         matches!(out, TwistUnlock::Indeterminate { .. }),
         "a lug that clears at θ but jams mid-twist must be Indeterminate, got {out:?}"
@@ -532,7 +658,15 @@ fn twist_search_rejects_a_mid_twist_jam_as_indeterminate() {
     let plate2 = build_roof_plate(&mut b, Some(45.0));
     let plug2 = build_plug(&mut b);
     let r2 = moving_radius(&mut b, plug2);
-    let control = twist_to_unlock(&mut b, plug2, &[plate2], plus_z_axis(), RETRACT, SAFE_STEP, r2);
+    let control = twist_to_unlock(
+        &mut b,
+        plug2,
+        &[plate2],
+        plus_z_axis(),
+        RETRACT,
+        SAFE_STEP,
+        r2,
+    );
     assert!(
         matches!(control, TwistUnlock::Unlocked { .. }),
         "the same notch WITHOUT the detent must unlock — the jam is the only difference, got {control:?}"
@@ -563,13 +697,28 @@ fn twist_search_takes_the_short_reverse_arc_not_the_long_way_through_the_lock() 
         "the long-way post must be clear of the mounted lug (a valid start)"
     );
     // The mounted straight pull is TRAPPED under the intact roof (the M2 hand-off to M3).
-    let straight = straight_separation(&mut b, plug, &[plate, post], plus_z_axis(), RETRACT, SAFE_STEP);
+    let straight = straight_separation(
+        &mut b,
+        plug,
+        &[plate, post],
+        plus_z_axis(),
+        RETRACT,
+        SAFE_STEP,
+    );
     assert!(
         matches!(straight, SeparationOutcome::Trapped { .. }),
         "the mounted straight pull must be Trapped, got {straight:?}"
     );
 
-    let out = twist_to_unlock(&mut b, plug, &[plate, post], plus_z_axis(), RETRACT, SAFE_STEP, r);
+    let out = twist_to_unlock(
+        &mut b,
+        plug,
+        &[plate, post],
+        plus_z_axis(),
+        RETRACT,
+        SAFE_STEP,
+        r,
+    );
     match out {
         TwistUnlock::Unlocked { twist_rad, .. } => {
             let deg = twist_rad.to_degrees();
@@ -584,8 +733,14 @@ fn twist_search_takes_the_short_reverse_arc_not_the_long_way_through_the_lock() 
             let rotated =
                 rotate_about_axis(&mut b, plug, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], twist_rad)
                     .expect("rotate to the recovered unlock twist");
-            let after =
-                straight_separation(&mut b, rotated, &[plate, post], plus_z_axis(), RETRACT, SAFE_STEP);
+            let after = straight_separation(
+                &mut b,
+                rotated,
+                &[plate, post],
+                plus_z_axis(),
+                RETRACT,
+                SAFE_STEP,
+            );
             assert!(
                 matches!(after, SeparationOutcome::Slip { .. }),
                 "after the short-arc twist a straight pull must SLIP (clean extract), got {after:?}"

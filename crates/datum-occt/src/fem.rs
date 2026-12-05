@@ -65,9 +65,10 @@ use datum_core::geom::{
     BBox, FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind,
     FemEdgePeak, FemExtremum, FemFastenerKind, FemFastenerReport, FemFixtureReport, FemForceReport,
     FemGoverningEdge, FemIndeterminate, FemInterfaceModel, FemInvalid, FemJointReport,
-    FemLayerPeak, FemLevel, FemMemberReport, FemOutcome, FemPeakSurface, FemQuantity,
-    FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings,
-    FemTool, FemVtu, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
+    FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLeafRun, FemLevel, FemMemberReport, FemOutcome,
+    FemPeakSurface, FemQuantity, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage,
+    FemStressMode, FemTimings, FemTool, FemVtu, FemZone, GeometryBackend, GeometryError,
+    GeometryResult, Handle, PointClass,
 };
 use datum_fem::assembly::{
     AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, AssemblyReported, AssemblySolution,
@@ -413,6 +414,55 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Run `case` on the OCCT backend (the body of [`GeometryBackend::structural`]).
 pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryResult<FemOutcome> {
+    structural_with(backend, case, None)
+}
+
+struct LeafMeasurement {
+    gauge: FemLeafGauge,
+    result: Option<GeometryResult<[FemLeafLevel; 2]>>,
+}
+
+pub(crate) fn structural_leaf(
+    backend: &mut OcctBackend,
+    case: &FemCase,
+    gauge: FemLeafGauge,
+) -> GeometryResult<FemLeafRun> {
+    let [_, end] = gauge.stations();
+    if ![
+        gauge.length,
+        gauge.width,
+        gauge.thickness,
+        gauge.nose_radius,
+    ]
+    .into_iter()
+    .all(|v| v.is_finite() && v > 0.0)
+        || end >= gauge.length - gauge.nose_radius
+        || case.forces.len() != 1
+    {
+        return Err(GeometryError::new("printed leaf FEM needs a rectangular span clear of the root and crown and one crown load"));
+    }
+    let mut probe = LeafMeasurement {
+        gauge,
+        result: None,
+    };
+    let outcome = structural_with(backend, case, Some(&mut probe))?;
+    let vtu = outcome.vtu().cloned();
+    let levels = probe.result.unwrap_or_else(|| {
+        let detail = match outcome {
+            FemOutcome::Invalid(reason) => format!("{reason:?}"),
+            FemOutcome::Indeterminate(reason) => reason.to_string(),
+            FemOutcome::Measured(_) => "no leaf section measurements were produced".into(),
+        };
+        Err(GeometryError::new(detail))
+    });
+    Ok(FemLeafRun { levels, vtu })
+}
+
+fn structural_with(
+    backend: &mut OcctBackend,
+    case: &FemCase,
+    leaf: Option<&mut LeafMeasurement>,
+) -> GeometryResult<FemOutcome> {
     if let Err(invalid) = case.precheck() {
         return Ok(FemOutcome::Invalid(invalid));
     }
@@ -483,6 +533,16 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
             .unwrap_or(0.0)
     };
 
+    if let Some((probe, force)) = leaf.as_ref().zip(case.forces.first()) {
+        let gauge = probe.gauge;
+        let area = 2.0 * std::f64::consts::PI * gauge.nose_radius * gauge.cap_height();
+        if (exact_area(force.region) - area).abs() > 1e-4 * area {
+            return Err(GeometryError::new(
+                "the finished spring does not expose the full symmetric crown load cap",
+            ));
+        }
+    }
+
     let tools = match backend.fem.tools() {
         Ok(t) => t,
         Err(e) => return Ok(map_error(e)),
@@ -551,7 +611,7 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
     };
     // Regions narrower than ~REGION_ELEMENTS_ACROSS base elements get a local size
     // over their overlap box (grown by that size so straddling facets are small too).
-    let local_sizes: Vec<LocalSize> = overlaps
+    let mut local_sizes: Vec<LocalSize> = overlaps
         .iter()
         .filter_map(|&(_, _, bbox)| {
             let b = bbox?;
@@ -565,6 +625,25 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
             })
         })
         .collect();
+    if let Some(probe) = &leaf {
+        let gauge = probe.gauge;
+        let size = gauge.thickness / 3.0;
+        let pad = (mesh_size + size) / 2.0;
+        let [lo, hi] = gauge.stations();
+        local_sizes.push(LocalSize {
+            min: [
+                lo - pad,
+                -gauge.width / 2.0 - pad,
+                -gauge.thickness / 2.0 - pad,
+            ],
+            max: [
+                hi + pad,
+                gauge.width / 2.0 + pad,
+                gauge.thickness / 2.0 + pad,
+            ],
+            size,
+        });
+    }
     let settings = Settings {
         mesh_size,
         local_sizes,
@@ -597,7 +676,10 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
     // Storing is best effort in datum-fem: an unwritable cache (a read-only home, a
     // full disk) never turns a finished analysis INDETERMINATE; it is reported as
     // FemRun::cache_warning.
-    if let Some(dir) = &config.cache_dir {
+    // A compact hit lacks the coarse displacement field. Keep the two
+    // transient mesh fields for the leaf probe and the existing cache for
+    // ordinary structural cases.
+    if let Some(dir) = config.cache_dir.as_ref().filter(|_| leaf.is_none()) {
         let mut cache = ResultCache::new(dir.clone());
         if let Some(max) = config.cache_max_bytes {
             cache = cache.with_max_bytes(max);
@@ -666,7 +748,12 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
             );
         for (kind, name, area) in selected {
             let exact = named(kind, name).unwrap_or(0.0);
-            if exact > 0.0 && ((area - exact) / exact).abs() > REGION_AREA_TOLERANCE {
+            let tolerance = if leaf.is_some() && kind == FemRegionKind::Force {
+                0.20
+            } else {
+                REGION_AREA_TOLERANCE
+            };
+            if exact > 0.0 && ((area - exact) / exact).abs() > tolerance {
                 return Ok(FemOutcome::Indeterminate(Box::new(
                     FemIndeterminate::RegionUnderResolved {
                         kind,
@@ -682,6 +769,13 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
     }
 
     let vtu = case.vtu.as_ref().map(|path| write_vtu(&analysis, path));
+    if let Some(probe) = leaf {
+        probe.result = Some(
+            leaf_level(&analysis.coarse, probe.gauge).and_then(|coarse| {
+                leaf_level(&analysis.refined, probe.gauge).map(|refined| [coarse, refined])
+            }),
+        );
+    }
     let run = run_of(&analysis, auto, vtu, &named);
     Ok(match &analysis.convergence {
         Convergence::Converged(r) => FemOutcome::Measured(Box::new(FemReport {
@@ -744,6 +838,46 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
                 run: Box::new(run),
             }))
         }
+    })
+}
+
+/// Measure the outer-fibre bending strain over a pair of finite gauge
+/// lines at quarter-thickness. Small axial membrane strain is checked
+/// independently. Extrapolate the nominal bending moment to the root.
+fn leaf_level(level: &Solution, gauge: FemLeafGauge) -> GeometryResult<FemLeafLevel> {
+    let [lo, hi] = gauge.stations();
+    let mut bending = Vec::new();
+    for y in [-gauge.width / 4.0, 0.0, gauge.width / 4.0] {
+        let axial = |z| -> Option<_> {
+            let a = level.field.displacement_in_straight_tet([lo, y, z])?;
+            let b = level.field.displacement_in_straight_tet([hi, y, z])?;
+            Some((b[0] - a[0]) / (hi - lo))
+        };
+        let z = gauge.thickness / 4.0;
+        let [Some(a), Some(b)] = [-z, z].map(axial) else {
+            return Err(GeometryError::new(
+                "the printed leaf mesh does not resolve both gauge planes",
+            ));
+        };
+        let moment_strain = b - a;
+        if !moment_strain.is_finite() || moment_strain <= 0.0 || (a + b).abs() > 0.2 * moment_strain
+        {
+            return Err(GeometryError::new(
+                "the printed leaf gauge does not show dominant bending",
+            ));
+        }
+        bending.push(moment_strain);
+    }
+    let mean = bending.iter().sum::<f64>() / 3.0;
+    if mean == 0.0 || bending.iter().any(|e| (e - mean).abs() > 0.20 * mean.abs()) {
+        return Err(GeometryError::new(
+            "the printed leaf gauge strain is uneven across its width",
+        ));
+    }
+    Ok(FemLeafLevel {
+        root_strain: mean.abs() * gauge.length / (gauge.length - (lo + hi) / 2.0),
+        deflection: level.max_deflection.value,
+        observed_safety_factor: level.safety_factor.value,
     })
 }
 

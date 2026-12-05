@@ -5,7 +5,10 @@
 use std::process::Command;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("datum_cli_retention_proofs_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "datum_cli_retention_proofs_{name}_{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -86,16 +89,22 @@ fn an_untraced_screw_riding_with_the_hub_proves_no_stop() {
         "the roof is met only by the untraced bolt:\n{out}"
     );
     assert_eq!(
-        out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0").count(),
+        out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0")
+            .count(),
         1,
         "the plate still stops the link itself:\n{out}"
     );
     // A plain round head is traced (its turn core): the roof stops it while the link is on its pin.
-    let plain = write(&dir, "plain.datum", &LINK_WITH_A_SCREW.replace("HEAD", "fuse(head, thread)"));
+    let plain = write(
+        &dir,
+        "plain.datum",
+        &LINK_WITH_A_SCREW.replace("HEAD", "fuse(head, thread)"),
+    );
     let (_, out) = run(&["assembly", &plain]);
     assert!(!out.contains("[W0771]"), "{out}");
     assert_eq!(
-        out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0").count(),
+        out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0")
+            .count(),
         2,
         "the plate and (by the head) the roof stop the link:\n{out}"
     );
@@ -130,7 +139,11 @@ fn main() {
 #[test]
 fn a_rest_on_an_untraced_screw_is_not_shown_to_touch() {
     let dir = scratch("rest");
-    let grooves = write(&dir, "grooves.datum", &CAP_ON_A_SCREW.replace("HEAD", "cut(fuse(head, thread), knurl)"));
+    let grooves = write(
+        &dir,
+        "grooves.datum",
+        &CAP_ON_A_SCREW.replace("HEAD", "cut(fuse(head, thread), knurl)"),
+    );
     let (code, out) = run(&["assembly", &grooves]);
     assert_eq!(code, Some(3), "{out}");
     assert!(
@@ -142,9 +155,16 @@ fn a_rest_on_an_untraced_screw_is_not_shown_to_touch() {
         "the contact on the untraced bolt is not proven:\n{out}"
     );
     assert!(!out.contains("no loose parts"), "{out}");
-    let plain = write(&dir, "plain.datum", &CAP_ON_A_SCREW.replace("HEAD", "fuse(head, thread)"));
+    let plain = write(
+        &dir,
+        "plain.datum",
+        &CAP_ON_A_SCREW.replace("HEAD", "fuse(head, thread)"),
+    );
     let (_, out) = run(&["assembly", &plain]);
-    assert!(!out.contains("[W0786]") && !out.contains("[E0786]") && !out.contains("[W0771]"), "{out}");
+    assert!(
+        !out.contains("[W0786]") && !out.contains("[E0786]") && !out.contains("[W0771]"),
+        "{out}"
+    );
 }
 
 /// A carriage on two `ROD` long rods of the base (from the plate's top at 10 mm), joined to
@@ -184,7 +204,10 @@ fn a_carriage_off_its_guide_before_the_roof_is_not_retained_by_it() {
     let stopped = "RETAINED: part #1 on its pin / guide slide-off — stopped by part #0";
     for kind in ["slide", "rail"] {
         for guide in ["20mm", "4mm"] {
-            let src = CARRIAGE_UNDER_A_ROOF.replace("KIND", kind).replace("ROD", "4mm").replace("GUIDE", guide);
+            let src = CARRIAGE_UNDER_A_ROOF
+                .replace("KIND", kind)
+                .replace("ROD", "4mm")
+                .replace("GUIDE", guide);
             let f = write(&dir, "short_rods.datum", &src);
             let (_, out) = run(&["assembly", &f]);
             assert_eq!(
@@ -196,11 +219,21 @@ fn a_carriage_off_its_guide_before_the_roof_is_not_retained_by_it() {
                 2,
                 "{kind}, guide locators {guide}: the carriage leaves the 4 mm rods before the roof:\n{out}"
             );
-            assert!(out.contains("[E0366]") && out.contains("LOOSE: part #1"), "{kind} {guide}:\n{out}");
-            assert_eq!(out.matches(stopped).count(), 2, "{kind} {guide}: only the plate stops it:\n{out}");
+            assert!(
+                out.contains("[E0366]") && out.contains("LOOSE: part #1"),
+                "{kind} {guide}:\n{out}"
+            );
+            assert_eq!(
+                out.matches(stopped).count(),
+                2,
+                "{kind} {guide}: only the plate stops it:\n{out}"
+            );
         }
         for guide in ["20mm", "18mm"] {
-            let src = CARRIAGE_UNDER_A_ROOF.replace("KIND", kind).replace("ROD", "18mm").replace("GUIDE", guide);
+            let src = CARRIAGE_UNDER_A_ROOF
+                .replace("KIND", kind)
+                .replace("ROD", "18mm")
+                .replace("GUIDE", guide);
             let f = write(&dir, "long_rods.datum", &src);
             let (_, out) = run(&["assembly", &f]);
             assert_eq!(
@@ -208,7 +241,10 @@ fn a_carriage_off_its_guide_before_the_roof_is_not_retained_by_it() {
                 4,
                 "{kind}, guide locators {guide}: the plate and the roof hold the carriage on its 18 mm rods:\n{out}"
             );
-            assert!(!out.contains("NOT RETAINED") && out.contains("no loose parts"), "{kind} {guide}:\n{out}");
+            assert!(
+                !out.contains("NOT RETAINED") && out.contains("no loose parts"),
+                "{kind} {guide}:\n{out}"
+            );
         }
     }
 }
@@ -284,17 +320,27 @@ fn a_stop_in_a_groove_counts_only_where_the_groove_is_measured() {
             ),
             "{dg} / {dc}: the plain slot's closed end is no proven stop:\n{out}"
         );
-        assert!(out.contains(slides_off) && out.contains("[E0366]"), "{dg} / {dc}: the open end:\n{out}");
-        assert!(!out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by"), "{out}");
+        assert!(
+            out.contains(slides_off) && out.contains("[E0366]"),
+            "{dg} / {dc}: the open end:\n{out}"
+        );
+        assert!(
+            !out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by"),
+            "{out}"
+        );
     }
     let f = write(&dir, "t_slot.datum", &t_slot());
     let (code, out) = run(&["assembly", &f]);
     assert_eq!(code, Some(1), "{out}");
     assert_eq!(
-        out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0").count(),
+        out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0")
+            .count(),
         1,
         "the T-slot's closed end holds the tenon:\n{out}"
     );
-    assert!(out.contains(slides_off) && out.contains("[E0366]"), "the open end:\n{out}");
+    assert!(
+        out.contains(slides_off) && out.contains("[E0366]"),
+        "the open end:\n{out}"
+    );
     assert!(!out.contains("INDETERMINATE: part #1"), "{out}");
 }

@@ -886,3 +886,6 @@ pub fn run_fem_cases(
         .map(|i| run_fem_case(design, backend, &resolver, FemCaseId(i), &names[i], opts))
         .collect()
 }
+
+mod springs;
+pub use springs::{check_springs, SpringFemCheck, SpringFemReport};

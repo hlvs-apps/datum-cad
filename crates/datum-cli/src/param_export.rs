@@ -396,8 +396,8 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             components
                 .iter()
                 .filter_map(|&c| match plan.components[c].source {
-                    Source::Made(s) | Source::Reference(s) => Some(s),
-                    Source::Purchased(_) => None,
+                    Source::Made(s) | Source::Reference(s) | Source::LeafHost(s) => Some(s),
+                    Source::Purchased(_) | Source::DeformedElement(_) => None,
                 })
                 .collect()
         }
@@ -426,12 +426,14 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             }
         }
     }
-    if let Err(code) = crate::pre_write_gate(design, &roots, &source) {
+    if let Err(code) =
+        crate::pre_write_gate(design, &roots, &source, args.check_obligations, args.fem)
+    {
         eprintln!("error: the design was refused before writing — nothing was written");
         return code;
     }
     if args.check_obligations {
-        let code = crate::discharge_obligations(design, &source, true, args.fem, &roots);
+        let code = crate::discharge_remaining_obligations(design, &source, true, args.fem, &roots);
         if code != ExitCode::SUCCESS {
             eprintln!(
                 "error: the design's obligations did not all pass (see above) — nothing was \
@@ -1376,6 +1378,7 @@ fn summary(
             ComponentRole::LaserCut { kerf_mm, .. } => format!("laser_cut (kerf {kerf_mm} mm)"),
             ComponentRole::Made => "made".to_string(),
             ComponentRole::Purchased { designation } => format!("purchased {designation}"),
+            ComponentRole::DeformedElement { .. } => "spring at its operating pose".to_string(),
             ComponentRole::Reference => "reference".to_string(),
         };
         let frozen = c

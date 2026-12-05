@@ -1,0 +1,1989 @@
+//! Kernel-free quasi-static equilibrium for one emitted assembly.
+//!
+//! The mechanism walk supplies placements and loop/driver residuals. Compression
+//! springs contribute elastic energy, dead loads contribute virtual work, and
+//! unilateral stops contribute only a compressive normal reaction. A settled
+//! contact is provisional until the kernel checks its bearing and interference.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use crate::assembly::{self, AssemblyGraph, SolveResult, Transform};
+use crate::diag::{Diagnostic, Label};
+use crate::ir::{ConnectorKind, Design, MechKind, Metric, ShapeId};
+use crate::mechanism::{self, CoordOverride, PoseSolution, StaticsConstraint, StaticsWalk};
+use crate::span::Span;
+use crate::spring::{AxialGap, Owner, PartFrame, SpringBindings, SpringEnd, SpringKind};
+
+mod finished;
+mod numeric;
+pub(crate) use finished::{location as proof_location, stop_diagnostic};
+pub use finished::{FinishedStatics, StaticsProof, VerifiedStop};
+use numeric::{add_scaled, dot, inf_norm, Basis, Linearization};
+
+const GAP_TOL: f64 = 1e-6;
+const EQUILIBRIUM_TOL: f64 = 1e-6;
+const RANK_TOL: f64 = 1e-7;
+const FD: f64 = 1e-4; // mm, or rad scaled by the 1 mm reference arm
+const HESSIAN_FD: f64 = 1e-3;
+const MAX_CONTINUATION: usize = 32;
+const MAX_NEWTON: usize = 64;
+const MAX_BACKTRACKS: i32 = 8;
+// Bound dense workspace and the number of differentiation passes before solving.
+const MAX_COORDINATES: usize = 64;
+const MAX_CONSTRAINTS: usize = 512;
+const MAX_SAMPLE_WORK: usize = 20_000_000;
+
+/// Stable index into [`Design::spring_stops`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StopSiteId(pub usize);
+
+/// A unilateral normal using the support's local +Z axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpringStop {
+    pub support: PartFrame,
+    pub hit: PartFrame,
+    pub span: Span,
+}
+
+/// A dead wrench at a located point, expressed in the emit's ground axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AppliedLoad {
+    pub site: PartFrame,
+    pub force: [f64; 3],
+    pub couple: [f64; 3],
+    pub span: Span,
+}
+
+/// An effort at one settled pose. Values are N or N·mm, according to the row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effort {
+    /// A unique scalar in the local balance equations.
+    Unique(f64),
+    /// The geometry can settle with a non-unique allocation of the reactions.
+    Indeterminate,
+}
+
+impl Effort {
+    /// Numeric value, where the balance determines it independently of other reactions.
+    pub fn value(self) -> Option<f64> {
+        match self {
+            Self::Unique(v) => Some(v),
+            Self::Indeterminate => None,
+        }
+    }
+}
+
+/// A conservative reaction interval at the reported pose, conditional on its
+/// physical bearing. `None` for the upper end denotes no certified finite bound.
+/// These bounds do not certify bearing, retention, or any interval of motion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReactionBounds {
+    pub lower: f64,
+    pub upper: Option<f64>,
+}
+
+/// Stop contact kinematics and normal reaction, in source order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StopState {
+    pub site: StopSiteId,
+    /// Support member followed by hit member.
+    pub members: [usize; 2],
+    /// World locator frames, ordered support then hit.
+    pub frames: [Transform; 2],
+    /// Signed normal gap in mm.
+    pub gap: f64,
+    /// Within the solver contact tolerance. Requires a finished bearing check.
+    pub active: bool,
+    pub reaction: Effort,
+    pub bounds: ReactionBounds,
+}
+
+/// Driver holding effort in the joint's declared positive direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriverEffort {
+    pub joint: usize,
+    pub component: usize,
+    /// True for a pivot, whose effort is a torque in N·mm.
+    pub rotational: bool,
+    pub effort: Effort,
+}
+
+/// Numerical stability disposition of a successful solve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stability {
+    /// The equilibrium is an isolated strict constrained minimum, or fully prescribed.
+    StrictMinimum,
+    /// These neutral modes retained the modeled coordinates. Their influence on
+    /// bearing, clearance and motion remains unswept.
+    DecoupledNeutral { modes: usize },
+}
+
+/// Max residuals at the reported pose, using a 1 mm arm for rotational entries.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Residuals {
+    pub closure: f64,
+    pub penetration: f64,
+    /// Maximum complementarity residual in N·mm for the solved allocation.
+    pub complementarity: f64,
+    pub force_balance: f64,
+    pub balance_tolerance: f64,
+}
+
+/// Equilibrium for a single deliverable and one set of exact driver coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Equilibrium {
+    pub pose: PoseSolution,
+    /// Placement in the original assembly graph's member order.
+    pub solved: SolveResult,
+    pub stops: Vec<StopState>,
+    pub drivers: Vec<DriverEffort>,
+    pub stability: Stability,
+    pub residuals: Residuals,
+    loaded_flexure_drives: Vec<usize>,
+}
+
+impl Equilibrium {
+    /// The contacting stop IDs. An active stop can carry zero or unknown reaction.
+    pub fn active_set(&self) -> impl Iterator<Item = StopSiteId> + '_ {
+        self.stops.iter().filter(|s| s.active).map(|s| s.site)
+    }
+}
+
+/// Whether any root can need statics. Fully prescribed Phase 1 mechanisms
+/// without Phase 2 declarations keep their geometric pose and legacy checks.
+pub fn requested(design: &Design) -> bool {
+    !design.spring_stops.is_empty()
+        || !design.applied_loads.is_empty()
+        || (design
+            .spring_sites
+            .iter()
+            .any(|site| is_elastic(design, site))
+            && design.mech_joints.iter().any(|j| j.at.is_none()))
+        || design.obligations.iter().any(|o| {
+            o.predicate
+                .as_ref()
+                .and_then(|p| drive_metric(p.metric))
+                .is_some()
+        })
+}
+
+fn drive_metric(metric: Metric) -> Option<(usize, usize, bool)> {
+    match metric {
+        Metric::DriveForce(a, b) => Some((a, b, false)),
+        Metric::DriveTorque(a, b) => Some((a, b, true)),
+        _ => None,
+    }
+}
+
+/// Resolve a signed effort metric in an emitted graph. Reversing the selector's
+/// operands still selects the same joint and its declared positive direction.
+/// `Ok(None)` means this root lacks at least one endpoint.
+pub fn drive_joint(
+    design: &Design,
+    graph: &AssemblyGraph,
+    metric: Metric,
+    span: Span,
+) -> Result<Option<usize>, Diagnostic> {
+    let Some((a, b, rotational)) = drive_metric(metric) else {
+        return Ok(None);
+    };
+    resolve_drive(
+        design,
+        graph,
+        &SpringBindings::new(design, graph),
+        a,
+        b,
+        rotational,
+        span,
+    )
+}
+
+fn resolve_drive(
+    design: &Design,
+    graph: &AssemblyGraph,
+    bindings: &SpringBindings<'_>,
+    a: usize,
+    b: usize,
+    rotational: bool,
+    span: Span,
+) -> Result<Option<usize>, Diagnostic> {
+    let frames = [a, b].map(|interface| PartFrame { interface, span });
+    let owners = frames.map(|frame| bindings.owner(frame));
+    if owners.contains(&Owner::Missing) {
+        return Ok(None);
+    }
+    let diagnostic = |message, code| at_frames(design, span, &frames, message, code);
+    let [Owner::Member(ma), Owner::Member(mb)] = owners else {
+        return Err(diagnostic(
+            "the drive sides must have unambiguous owners",
+            "E0841",
+        ));
+    };
+    let mut joints = graph.edges.iter().filter_map(|edge| {
+        let c = design.connectors.get(edge.connector)?;
+        if (c.a, c.b, edge.a, edge.b) == (a, b, ma, mb)
+            || (c.a, c.b, edge.a, edge.b) == (b, a, mb, ma)
+        {
+            c.kind.mech_joint()
+        } else {
+            None
+        }
+    });
+    let Some(j) = joints.next() else {
+        return Err(diagnostic(
+            "the drive metric must name the two interfaces of a driven joint",
+            "E0841",
+        ));
+    };
+    if joints.next().is_some() {
+        return Err(diagnostic(
+            "the drive metric selects more than one joint",
+            "E0841",
+        ));
+    }
+    let Some(spec) = design.mech_joints.get(j) else {
+        return Err(diagnostic(
+            "the drive metric cannot resolve its joint",
+            "E0841",
+        ));
+    };
+    if spec.kind == MechKind::Rest || spec.at.is_none() {
+        return Err(diagnostic(
+            "the drive metric requires a rail, slide or pivot with an explicit at",
+            "E0841",
+        ));
+    }
+    if spec.kind.is_angular() != rotational {
+        return Err(diagnostic(
+            "use drive_torque for a pivot and drive_force for a rail or slide",
+            "E0846",
+        ));
+    }
+    Ok(Some(j))
+}
+
+fn at_frames(
+    design: &Design,
+    span: Span,
+    frames: &[PartFrame],
+    message: impl Into<String>,
+    code: &str,
+) -> Diagnostic {
+    let mut out = if code.starts_with('W') {
+        Diagnostic::warning(message, span)
+    } else {
+        Diagnostic::error(message, span)
+    }
+    .with_code(code);
+    for f in frames {
+        out = out.with_label(Label::new(f.span, "site operand"));
+        if let Some(i) = design.interfaces.get(f.interface) {
+            out = out.with_label(Label::new(i.span, "located site provided here"));
+            if let Some(s) = i.locator.and_then(|id| design.shapes.get(id.0)) {
+                out = out.with_label(Label::new(s.span, "site locator"));
+            }
+            if let Some(s) = design.shapes.get(i.face.shape.0) {
+                out = out.with_label(Label::new(s.span, "site host"));
+            }
+        }
+    }
+    out
+}
+
+/// Source-ordered, kernel-free check of scope and equilibrium.
+#[derive(Default)]
+pub(crate) struct CheckedRoots {
+    pub poses: BTreeMap<ShapeId, Option<SolveResult>>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub(crate) fn check_roots(design: &Design, roots: &[ShapeId]) -> CheckedRoots {
+    let mut checked = CheckedRoots::default();
+    if !requested(design) {
+        return checked;
+    }
+    let mut stops = vec![false; design.spring_stops.len()];
+    let mut loads = vec![false; design.applied_loads.len()];
+    let mut drives: Vec<_> = design
+        .obligations
+        .iter()
+        .filter_map(|o| {
+            let p = o.predicate.as_ref()?;
+            Some((drive_metric(p.metric)?, p.span, false))
+        })
+        .collect();
+    for &root in roots {
+        let graph = assembly::build_graph_for(design, root);
+        let bindings = SpringBindings::new(design, &graph);
+        let has_owner = |f| bindings.owner(f) != Owner::Missing;
+        for (found, stop) in stops.iter_mut().zip(&design.spring_stops) {
+            *found |= has_owner(stop.support) && has_owner(stop.hit);
+        }
+        for (found, load) in loads.iter_mut().zip(&design.applied_loads) {
+            *found |= has_owner(load.site);
+        }
+        for ((a, b, _), span, found) in &mut drives {
+            *found |= [*a, *b].into_iter().all(|interface| {
+                has_owner(PartFrame {
+                    interface,
+                    span: *span,
+                })
+            });
+        }
+        match solve_root(design, &graph, &bindings, &[], None, true) {
+            Ok(Some(result)) => {
+                for joint in result.loaded_flexure_drives {
+                    if let Some(j) = design.mech_joints.get(joint) {
+                        let d = Diagnostic::warning(
+                            "`at` on this loaded living hinge models an external hold that must carry the reported drive torque",
+                            j.span,
+                        )
+                        .with_code("W0834");
+                        if !checked.diagnostics.contains(&d) {
+                            checked.diagnostics.push(d);
+                        }
+                    }
+                }
+                checked.poses.insert(root, Some(result.solved));
+            }
+            Ok(None) => {}
+            Err(d) => {
+                checked.poses.insert(root, None);
+                if !checked.diagnostics.contains(&d) {
+                    checked.diagnostics.push(d);
+                }
+            }
+        }
+    }
+    for (found, stop) in stops.into_iter().zip(&design.spring_stops) {
+        if !found {
+            checked.diagnostics.push(at_frames(
+                design,
+                stop.span,
+                &[stop.support, stop.hit],
+                "no emitted deliverable contains both stop sites",
+                "E0841",
+            ));
+        }
+    }
+    for (found, load) in loads.into_iter().zip(&design.applied_loads) {
+        if !found {
+            checked.diagnostics.push(at_frames(
+                design,
+                load.span,
+                &[load.site],
+                "no emitted deliverable contains the load site",
+                "E0841",
+            ));
+        }
+    }
+    for ((a, b, _), span, found) in drives {
+        if !found {
+            checked.diagnostics.push(at_frames(
+                design,
+                span,
+                &[a, b].map(|interface| PartFrame { interface, span }),
+                "no emitted deliverable contains both drive interfaces",
+                "E0841",
+            ));
+        }
+    }
+    checked
+}
+
+/// Settle one emitted graph, with optional sweep overrides. `Ok(None)` means
+/// there is no applicable statics problem. `Err` is a localized model or solve
+/// failure. A successful result provides engineering estimates and conditional
+/// point reaction bounds. Consumers must verify every active stop's finished
+/// bearing and establish branch bounds separately for continuous motion.
+pub fn solve(
+    design: &Design,
+    graph: &AssemblyGraph,
+    overrides: &[CoordOverride],
+) -> Result<Option<Equilibrium>, Diagnostic> {
+    if !requested(design) {
+        return Ok(None);
+    }
+    solve_root(
+        design,
+        graph,
+        &SpringBindings::new(design, graph),
+        overrides,
+        None,
+        true,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Site {
+    member: usize,
+    local: Transform,
+}
+
+impl Site {
+    fn new(
+        design: &Design,
+        graph: &AssemblyGraph,
+        member: usize,
+        frame: PartFrame,
+    ) -> Option<Self> {
+        let local = assembly::interface_member_frame(
+            design,
+            frame.interface,
+            graph.parts.get(member)?.shape,
+        )
+        .ok()??;
+        Some(Self { member, local })
+    }
+
+    fn offset(mut self, z: f64) -> Self {
+        self.local = self.local.compose(&Transform::translation(0.0, 0.0, z));
+        self
+    }
+
+    fn world(self, placements: &[Option<Transform>]) -> Option<Transform> {
+        Some(
+            placements
+                .get(self.member)
+                .copied()
+                .flatten()?
+                .compose(&self.local),
+        )
+    }
+}
+
+struct Stop {
+    id: StopSiteId,
+    spec: SpringStop,
+    sites: [Site; 2],
+}
+
+struct Load {
+    spec: AppliedLoad,
+    site: Site,
+}
+
+struct Elastic {
+    sites: [Site; 2],
+    kind: SpringKind,
+    leaf_rate: Option<f64>,
+    pivot: Option<(usize, f64)>,
+}
+
+fn is_elastic(design: &Design, site: &crate::spring::SpringSite) -> bool {
+    design
+        .springs
+        .get(site.spring.0)
+        .is_some_and(|s| !matches!(s.kind, SpringKind::Ring(_)))
+}
+
+impl Elastic {
+    /// Signed force along increasing gap, or moment along increasing wind.
+    fn effort(&self, deformation: f64) -> f64 {
+        match self.kind {
+            SpringKind::Compression(s) => s.force(deformation).max(0.0),
+            SpringKind::Extension(s) => {
+                if deformation < s.free_length() {
+                    0.0
+                } else {
+                    -(s.initial_tension() + s.rate() * (deformation - s.free_length()))
+                }
+            }
+            SpringKind::Strip(s) => s.force(deformation).max(0.0),
+            SpringKind::Torsion(s) => -s.angular_rate() * deformation.max(0.0),
+            SpringKind::Flexure(s) => -s.rate() * deformation,
+            SpringKind::Ring(_) => 0.0,
+            SpringKind::PrintedCoil(s) => s.force(deformation).max(0.0),
+            SpringKind::Leaf(s) => {
+                self.leaf_rate.unwrap_or_default() * (s.nose - deformation).max(0.0)
+            }
+        }
+    }
+
+    fn deformation(
+        &self,
+        placements: &[Option<Transform>],
+        coordinates: &[Vec<f64>],
+    ) -> Option<AxialGap> {
+        let [a, b] = frame_pair(self.sites, placements)?;
+        if let Some((joint, wind)) = self.pivot {
+            let reference = *coordinates.get(joint)?.first()?;
+            let relative = a.inverse().compose(&b);
+            let principal = relative.rot[1][0].atan2(relative.rot[0][0]);
+            let turn = std::f64::consts::TAU;
+            let q = principal + ((reference - principal) / turn).round() * turn;
+            Some(AxialGap {
+                length: wind + q,
+                lateral: 0.0,
+                tilt: 0.0,
+            })
+        } else {
+            let mut gap = AxialGap::between(a, b);
+            if let SpringKind::Leaf(leaf) = self.kind {
+                let b_up = b.z_axis();
+                let along = dot(&a.z_axis(), &b_up);
+                if along <= 1e-9 {
+                    return None;
+                }
+                let point = a.apply([leaf.length, 0.0, 0.0]);
+                gap.length = dot(&sub(b.trans, point), &b_up) / along;
+            }
+            Some(gap)
+        }
+    }
+}
+
+fn solve_root(
+    design: &Design,
+    graph: &AssemblyGraph,
+    bindings: &SpringBindings<'_>,
+    overrides: &[CoordOverride],
+    finished: Option<&FinishedStatics>,
+    include_loads: bool,
+) -> Result<Option<Equilibrium>, Diagnostic> {
+    let mut stops = Vec::new();
+    let mut loads = Vec::new();
+    let mut source = None;
+    for (i, &spec) in design.spring_stops.iter().enumerate() {
+        let frames = [spec.support, spec.hit];
+        let owners = frames.map(|f| bindings.owner(f));
+        if owners.contains(&Owner::Missing) {
+            continue;
+        }
+        let [Owner::Member(a), Owner::Member(b)] = owners else {
+            return Err(at_frames(
+                design,
+                spec.span,
+                &frames,
+                "a stop site has multiple owning members",
+                "E0841",
+            ));
+        };
+        let [Some(a), Some(b)] = [
+            Site::new(design, graph, a, spec.support),
+            Site::new(design, graph, b, spec.hit),
+        ] else {
+            return Err(at_frames(
+                design,
+                spec.span,
+                &frames,
+                "both stop locators need resolvable frames",
+                "E0841",
+            ));
+        };
+        if a.member == b.member {
+            return Err(at_frames(
+                design,
+                spec.span,
+                &frames,
+                "a stop must span distinct members",
+                "E0841",
+            ));
+        }
+        source.get_or_insert((spec.span, frames.to_vec()));
+        let [offset_a, offset_b] = finished
+            .and_then(|m| m.stop_offsets(StopSiteId(i)))
+            .unwrap_or_default();
+        stops.push(Stop {
+            id: StopSiteId(i),
+            spec,
+            sites: [a.offset(offset_a), b.offset(offset_b)],
+        });
+    }
+    for &spec in design.applied_loads.iter().filter(|_| include_loads) {
+        let site = match bindings.owner(spec.site) {
+            Owner::Missing => continue,
+            Owner::Member(m) => Site::new(design, graph, m, spec.site),
+            Owner::Ambiguous => None,
+        };
+        let Some(site) = site else {
+            return Err(at_frames(
+                design,
+                spec.span,
+                &[spec.site],
+                "the load requires an unambiguous located member",
+                "E0841",
+            ));
+        };
+        source.get_or_insert((spec.span, vec![spec.site]));
+        loads.push(Load { spec, site });
+    }
+    for obligation in &design.obligations {
+        let Some(p) = obligation.predicate.as_ref() else {
+            continue;
+        };
+        let Some((a, b, rotational)) = drive_metric(p.metric) else {
+            continue;
+        };
+        if resolve_drive(design, graph, bindings, a, b, rotational, p.span)?.is_some() {
+            source.get_or_insert((
+                p.span,
+                [a, b]
+                    .map(|interface| PartFrame {
+                        interface,
+                        span: p.span,
+                    })
+                    .to_vec(),
+            ));
+        }
+    }
+    let passive = graph.edges.iter().any(|edge| {
+        design
+            .connectors
+            .get(edge.connector)
+            .and_then(|c| c.kind.mech_joint())
+            .and_then(|j| design.mech_joints.get(j))
+            .is_some_and(|j| j.at.is_none())
+    });
+    if source.is_none()
+        && (!passive
+            || !design
+                .spring_sites
+                .iter()
+                .any(|site| is_elastic(design, site)))
+    {
+        return Ok(None);
+    }
+    let mut springs = Vec::new();
+    for (i, s) in design.spring_sites.iter().enumerate() {
+        let Some(m) = bindings.resolve(s)? else {
+            continue;
+        };
+        let SpringEnd::Located(a) = s.a;
+        let [Some(fa), Some(fb)] = [
+            Site::new(design, graph, m.a, a),
+            Site::new(design, graph, m.b, s.b),
+        ] else {
+            return Err(s.diagnostic(design, "elastic seats need resolvable frames", "E0831"));
+        };
+        let Some(spec) = design.springs.get(s.spring.0) else {
+            return Err(s.diagnostic(design, "spring specification is missing", "E0831"));
+        };
+        if matches!(spec.kind, SpringKind::Ring(_)) {
+            continue;
+        }
+        source.get_or_insert((s.span, vec![a, s.b]));
+        let pivot = match s.mount {
+            crate::spring::SpringMount::Pivot { wind_at_zero, .. } => {
+                Some((bindings.pivot(s)?, wind_at_zero))
+            }
+            crate::spring::SpringMount::Flexure { joint } => Some((joint, 0.0)),
+            _ => None,
+        };
+        let [a, b] = finished
+            .and_then(|m| m.spring_offsets(crate::spring::SpringSiteId(i)))
+            .unwrap_or_default();
+        let leaf_rate = if let SpringKind::Leaf(leaf) = spec.kind {
+            let Some(material) = bindings
+                .member_shape(m.a)
+                .and_then(|host| design.part_manufacturing(host).material)
+            else {
+                return Err(s.diagnostic(
+                    design,
+                    "printed leaf host needs an FDM filament",
+                    "E0848",
+                ));
+            };
+            Some(leaf.rate(material))
+        } else {
+            None
+        };
+        springs.push(Elastic {
+            sites: [fa.offset(a), fb.offset(b)],
+            kind: spec.kind,
+            leaf_rate,
+            pivot,
+        });
+    }
+    let Some((span, frames)) = source else {
+        return Ok(None);
+    };
+    let walk = StaticsWalk::new(design, graph, overrides, span)?;
+    let model = Model {
+        design,
+        graph,
+        walk,
+        springs,
+        stops,
+        loads,
+        span,
+        frames,
+        sample_budget: Cell::new(MAX_SAMPLE_WORK),
+    };
+    let result = model.settle(overrides);
+    if result.is_err() && model.sample_budget.get() == 0 {
+        return Err(model.error("statics exhausted its bounded sampling budget", "E0842"));
+    }
+    result.map(Some)
+}
+
+struct Model<'a> {
+    design: &'a Design,
+    graph: &'a AssemblyGraph,
+    walk: StaticsWalk,
+    springs: Vec<Elastic>,
+    stops: Vec<Stop>,
+    loads: Vec<Load>,
+    span: Span,
+    frames: Vec<PartFrame>,
+    sample_budget: Cell<usize>,
+}
+
+struct Sample {
+    constraints: Vec<(StaticsConstraint, f64)>,
+    lengths: Vec<AxialGap>,
+    stops: Vec<[Transform; 2]>,
+    gaps: Vec<f64>,
+    loads: Vec<Transform>,
+}
+
+fn frame_pair(sites: [Site; 2], placements: &[Option<Transform>]) -> Option<[Transform; 2]> {
+    let [a, b] = sites;
+    Some([a.world(placements)?, b.world(placements)?])
+}
+
+impl Model<'_> {
+    fn error(&self, message: impl Into<String>, code: &str) -> Diagnostic {
+        at_frames(self.design, self.span, &self.frames, message, code)
+    }
+
+    fn sample(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Sample> {
+        let cost = self
+            .graph
+            .parts
+            .len()
+            .saturating_add(self.graph.edges.len())
+            .saturating_add(base.len())
+            .saturating_add(self.stops.len())
+            .saturating_add(self.springs.len())
+            .saturating_add(self.loads.len())
+            .max(1);
+        let Some(remaining) = self.sample_budget.get().checked_sub(cost) else {
+            self.sample_budget.set(0);
+            return None;
+        };
+        self.sample_budget.set(remaining);
+        let q = self.expand(base, x);
+        let virtual_q = x.get(self.walk.coordinates.len()..).unwrap_or_default();
+        let placements = self.walk.placements(self.design, &q, virtual_q);
+        let constraints = self.walk.constraints(&q, &placements, virtual_q);
+        let lengths = self
+            .springs
+            .iter()
+            .map(|s| s.deformation(&placements, &q))
+            .collect::<Option<Vec<_>>>()?;
+        let stops = self
+            .stops
+            .iter()
+            .map(|s| frame_pair(s.sites, &placements))
+            .collect::<Option<Vec<_>>>()?;
+        let gaps: Vec<_> = stops
+            .iter()
+            .map(|&[a, b]| AxialGap::between(a, b).length)
+            .collect();
+        let loads = self
+            .loads
+            .iter()
+            .map(|l| l.site.world(&placements))
+            .collect::<Option<Vec<_>>>()?;
+        if !constraints
+            .iter()
+            .map(|(_, v)| *v)
+            .chain(lengths.iter().map(|g| g.length))
+            .chain(gaps.iter().copied())
+            .chain(loads.iter().flat_map(|f| f.trans))
+            .all(f64::is_finite)
+        {
+            return None;
+        }
+        Some(Sample {
+            constraints,
+            lengths,
+            stops,
+            gaps,
+            loads,
+        })
+    }
+
+    fn expand(&self, base: &[Vec<f64>], x: &[f64]) -> Vec<Vec<f64>> {
+        let mut q = base.to_vec();
+        for (&(j, c), &v) in self.walk.coordinates.iter().zip(x) {
+            if let Some(slot) = q.get_mut(j).and_then(|row| row.get_mut(c)) {
+                *slot = v;
+            }
+        }
+        q
+    }
+
+    fn difference(&self, base: &[Vec<f64>], x: &[f64], sample: &Sample) -> Option<Linearization> {
+        let mut out = Linearization::new(
+            x.len(),
+            sample.constraints.len(),
+            sample.gaps.len(),
+            self.loads.len(),
+        );
+        // Each law supplies the negative derivative of its stored energy.
+        // Project that effort onto the coordinates by virtual work.
+        let force = self
+            .springs
+            .iter()
+            .zip(&sample.lengths)
+            .map(|(s, g)| s.effort(g.length))
+            .collect::<Vec<_>>();
+        let mut perturbed = x.to_vec();
+        for (j, &v) in x.iter().enumerate() {
+            if v + FD == v || v - FD == v {
+                return None;
+            }
+            let slot = perturbed.get_mut(j)?;
+            *slot = v + FD;
+            let plus = self.sample(base, &perturbed)?;
+            *perturbed.get_mut(j)? = v - FD;
+            let minus = self.sample(base, &perturbed)?;
+            *perturbed.get_mut(j)? = v;
+            let derivative = |a, b| (a - b) / (2.0 * FD);
+            for ((p, m), row) in plus
+                .constraints
+                .iter()
+                .zip(&minus.constraints)
+                .zip(&mut out.equality)
+            {
+                *row.get_mut(j)? = derivative(p.1, m.1);
+            }
+            for ((&p, &m), row) in plus.gaps.iter().zip(&minus.gaps).zip(&mut out.stops) {
+                *row.get_mut(j)? = derivative(p, m);
+            }
+            let mut work = 0.0;
+            let mut largest = 0.0_f64;
+            for ((p, m), &f) in plus.lengths.iter().zip(&minus.lengths).zip(&force) {
+                let term = -f * derivative(p.length, m.length);
+                work += term;
+                largest = largest.max(term.abs());
+            }
+            for (((p, m), load), angular) in plus
+                .loads
+                .iter()
+                .zip(&minus.loads)
+                .zip(&self.loads)
+                .zip(&mut out.angular)
+            {
+                let translation = sub(p.trans, m.trans).map(|v| v / (2.0 * FD));
+                let turn = angular_derivative(*p, *m);
+                let term = -dot(&translation, &load.spec.force) - dot(&turn, &load.spec.couple);
+                work += term;
+                largest = largest.max(term.abs());
+                *angular.get_mut(j)? = turn;
+            }
+            *out.gradient.get_mut(j)? = work;
+            out.force_scale = out.force_scale.max(largest);
+        }
+        out.is_finite().then_some(out)
+    }
+}
+
+fn sub([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    [a - x, b - y, c - z]
+}
+
+fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+fn angular_derivative(plus: Transform, minus: Transform) -> [f64; 3] {
+    let mut out = [0.0; 3];
+    for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+        let w = cross(minus.apply_dir(axis), plus.apply_dir(axis));
+        for (v, w) in out.iter_mut().zip(w) {
+            *v += w / (4.0 * FD);
+        }
+    }
+    out
+}
+
+struct System<'a> {
+    rows: Vec<&'a [f64]>,
+    constraints: Vec<f64>,
+    inequality: Vec<usize>,
+    basis: Basis,
+    multipliers: Vec<f64>,
+    balance: Vec<f64>,
+    scale: f64,
+}
+
+impl<'a> System<'a> {
+    fn new(
+        sample: &Sample,
+        diff: &'a Linearization,
+        active: &[bool],
+        gradient: &[f64],
+        include_unmodeled: bool,
+    ) -> Option<Self> {
+        let mut rows = Vec::new();
+        let mut constraints = Vec::new();
+        for ((kind, value), row) in sample.constraints.iter().zip(&diff.equality) {
+            if include_unmodeled || !matches!(kind, StaticsConstraint::UnmodeledReaction { .. }) {
+                rows.push(row.as_slice());
+                constraints.push(*value);
+            }
+        }
+        let mut inequality = Vec::new();
+        for (i, ((gap, row), active)) in sample.gaps.iter().zip(&diff.stops).zip(active).enumerate()
+        {
+            if *active {
+                inequality.push(i);
+                rows.push(row.as_slice());
+                constraints.push(*gap);
+            }
+        }
+        let basis = Basis::new(&rows);
+        let (multipliers, balance) = basis.multipliers(&rows, gradient)?;
+        let scale = rows
+            .iter()
+            .zip(&multipliers)
+            .map(|(r, l)| inf_norm(r) * l.abs())
+            .fold(1.0_f64.max(diff.force_scale), f64::max);
+        if !scale.is_finite() || balance.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        Some(Self {
+            rows,
+            constraints,
+            inequality,
+            basis,
+            multipliers,
+            balance,
+            scale,
+        })
+    }
+
+    fn eq_count(&self) -> usize {
+        self.rows.len() - self.inequality.len()
+    }
+
+    fn stops(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.inequality
+            .iter()
+            .copied()
+            .zip(self.multipliers.iter().copied().skip(self.eq_count()))
+    }
+
+    fn merit(&self, scale: f64) -> f64 {
+        inf_norm(&self.constraints).max(inf_norm(&self.balance) / scale)
+    }
+
+    fn converged(&self, tolerance: f64) -> bool {
+        inf_norm(&self.constraints) <= tolerance
+            && inf_norm(&self.balance) <= tolerance * self.scale
+    }
+}
+
+struct Ramp<'a> {
+    base: &'a [Vec<f64>],
+    seed: &'a [f64],
+    fraction: f64,
+}
+
+impl Ramp<'_> {
+    fn gradient(&self, diff: &Linearization, x: &[f64]) -> Vec<f64> {
+        diff.gradient
+            .iter()
+            .zip(x)
+            .zip(self.seed)
+            .map(|((&g, x), seed)| self.fraction * g + (1.0 - self.fraction) * (x - seed))
+            .collect()
+    }
+}
+
+impl Model<'_> {
+    fn settle(&self, overrides: &[CoordOverride]) -> Result<Equilibrium, Diagnostic> {
+        let fail = |why| self.error(why, "E0842");
+        let coordinate_count = self.walk.coordinates.len() + self.walk.virtual_count;
+        if coordinate_count > MAX_COORDINATES {
+            return Err(fail("statics exceeds the bounded dense coordinate budget"));
+        }
+        let input_pose = mechanism::full_coords(self.design, &[]);
+        let initial = self.sample(&input_pose, &[]).ok_or_else(|| {
+            self.error(
+                "a statics site is disconnected or its frame cannot be placed",
+                "E0841",
+            )
+        })?;
+        if initial.constraints.len() + self.walk.virtual_count + self.stops.len() > MAX_CONSTRAINTS
+        {
+            return Err(fail("statics exceeds the bounded dense constraint budget"));
+        }
+        let mut pose = mechanism::solve_geometric_pose(self.design, self.graph, overrides);
+        if !pose.converged {
+            return Err(self.error(
+                format!(
+                    "the geometric loop does not close (residual {:.3e})",
+                    pose.residual
+                ),
+                "E0842",
+            ));
+        }
+        let base = pose.coords.clone();
+        let mut seed: Vec<_> = self
+            .walk
+            .coordinates
+            .iter()
+            .map(|&(j, c)| {
+                base.get(j)
+                    .and_then(|row| row.get(c))
+                    .copied()
+                    .unwrap_or(0.0)
+            })
+            .collect();
+        seed.resize(coordinate_count, 0.0);
+        let mut x = seed.clone();
+        self.clamp_ranges(&mut x, false);
+        for &(j, _, at) in &self.walk.drivers {
+            if self
+                .design
+                .mech_joints
+                .get(j)
+                .and_then(|joint| joint.range)
+                .is_some_and(|(lo, hi)| !(lo..=hi).contains(&at))
+            {
+                return Err(fail("a prescribed driver is outside its coordinate range"));
+            }
+        }
+        let mut active = vec![false; self.stops.len()];
+        let sample = self
+            .sample(&base, &x)
+            .ok_or_else(|| fail("the closed seed pose could not be evaluated"))?;
+        let seed_diff = self
+            .difference(&base, &x, &sample)
+            .ok_or_else(|| fail("the closed seed derivatives could not be evaluated"))?;
+        self.check_couples(&seed_diff, &sample)?;
+        let equality_rank = Basis::new(
+            &seed_diff
+                .equality
+                .iter()
+                .map(Vec::as_slice)
+                .collect::<Vec<_>>(),
+        )
+        .rank();
+
+        // Start from the closed modeled pose, then transfer its numerical
+        // anchoring energy to the physical loads. Retry a failed increment at
+        // half size, always from the last successful continuation point.
+        let mut fraction = 0.0_f64;
+        let mut step = 0.25_f64;
+        let mut range_blocker = None;
+        for _ in 0..MAX_CONTINUATION {
+            let next = (fraction + step).min(1.0);
+            let ramp = Ramp {
+                base: &base,
+                seed: &seed,
+                fraction: next,
+            };
+            let mut trial = x.clone();
+            let mut contacts = active.clone();
+            if self.newton(&ramp, &mut trial, &mut contacts).is_none() {
+                step /= 2.0;
+                continue;
+            }
+            if let Some(d) = self.flexure_range_limit(&trial) {
+                range_blocker = Some((next, d));
+                step /= 2.0;
+                continue;
+            }
+            let coordinates = self.expand(&base, &trial);
+            let placed = assembly::walk_with(self.design, self.graph, &coordinates).0;
+            if self.outside_range(&placed).is_some() {
+                step /= 2.0;
+                continue;
+            }
+            x = trial;
+            active = contacts;
+            fraction = next;
+            if range_blocker
+                .as_ref()
+                .is_some_and(|(blocked, _)| fraction >= *blocked)
+            {
+                range_blocker = None;
+            }
+            let sample = self
+                .sample(&base, &x)
+                .ok_or_else(|| fail("the continuation pose could not be evaluated"))?;
+            let diff = self
+                .difference(&base, &x, &sample)
+                .ok_or_else(|| fail("the continuation derivatives could not be evaluated"))?;
+            if Basis::new(&diff.equality.iter().map(Vec::as_slice).collect::<Vec<_>>()).rank()
+                != equality_rank
+            {
+                return Err(self.error(
+                    "the loop or driver Jacobian changes rank along the settled branch",
+                    "E0843",
+                ));
+            }
+            if fraction == 1.0 {
+                break;
+            }
+            let gradient = ramp.gradient(&diff, &x);
+            let system = System::new(&sample, &diff, &active, &gradient, true)
+                .ok_or_else(|| fail("the continuation force balance could not be evaluated"))?;
+            let tangent = critical_tangent(&diff, &system);
+            if !tangent.is_empty() {
+                let hessian = self
+                    .hessian(&ramp, &x, &system)
+                    .ok_or_else(|| fail("the continuation stiffness could not be evaluated"))?;
+                let reduced = numeric::reduced(&hessian, &tangent);
+                if numeric::semidefinite_null(&reduced).is_none_or(|modes| !modes.is_empty()) {
+                    return Err(self.error(
+                        "the continuation encounters an unstable or bifurcating branch",
+                        "E0843",
+                    ));
+                }
+            }
+            step = (step * 2.0).min(0.25);
+        }
+        if fraction < 1.0 {
+            if let Some((_, d)) = range_blocker {
+                return Err(d);
+            }
+            return Err(self.error(format!(
+                "bounded equilibrium continuation stopped at {:.4}% load after {MAX_CONTINUATION} steps",
+                100.0 * fraction,
+            ), "E0842"));
+        }
+
+        // A driver is assigned exactly. Virtual motions only test the seated
+        // reactions and cannot change the exported pose.
+        for (&(j, c), value) in self.walk.coordinates.iter().zip(&mut x) {
+            if let Some((_, _, at)) = self
+                .walk
+                .drivers
+                .iter()
+                .find(|&&(dj, dc, _)| (dj, dc) == (j, c))
+            {
+                *value = *at;
+            }
+        }
+        for value in x.iter_mut().skip(self.walk.coordinates.len()) {
+            *value = 0.0;
+        }
+        let ramp = Ramp {
+            base: &base,
+            seed: &seed,
+            fraction: 1.0,
+        };
+        let report = self.finish(&ramp, &x, &active)?;
+        let coords = self.expand(&base, &x);
+        let solved = assembly::walk_with(self.design, self.graph, &coords).0;
+        if !self.walk.closes(&solved.placements) {
+            return Err(fail(
+                "the settled pose fails the geometric loop closure tolerances",
+            ));
+        }
+        let same_frames = self
+            .walk
+            .placements(self.design, &coords, &[])
+            .iter()
+            .zip(&solved.placements)
+            .all(|(a, b)| match (a, b) {
+                (Some(a), Some(b)) => {
+                    inf_norm(&sub(a.trans, b.trans)) <= GAP_TOL
+                        && a.rot
+                            .iter()
+                            .zip(b.rot)
+                            .all(|(x, y)| inf_norm(&sub(*x, y)) <= GAP_TOL)
+                }
+                (None, None) => true,
+                _ => false,
+            });
+        if !same_frames {
+            return Err(self.error(
+                "the statics walk disagrees with assembly placement",
+                "E0841",
+            ));
+        }
+        if let Some(d) = self.outside_range(&solved) {
+            return Err(Diagnostic::error(
+                format!(
+                    "no equilibrium within the coordinate range; it supplies no reaction: {}",
+                    d.message
+                ),
+                d.span,
+            )
+            .with_code("E0842"));
+        }
+        pose.coords = coords;
+        pose.residual = report.residuals.closure;
+        Ok(Equilibrium {
+            pose,
+            solved,
+            stops: report.stops,
+            drivers: report.drivers,
+            stability: report.stability,
+            residuals: report.residuals,
+            loaded_flexure_drives: report.loaded_flexure_drives,
+        })
+    }
+
+    fn outside_range(&self, solved: &SolveResult) -> Option<Diagnostic> {
+        mechanism::range_diagnostics(self.design, self.graph, solved)
+            .into_iter()
+            .find(|d| d.code.as_deref() == Some("E0777"))
+    }
+
+    fn flexure_range_limit(&self, x: &[f64]) -> Option<Diagnostic> {
+        self.walk.coordinates.iter().zip(x).find_map(|(&(joint, component), &q)| {
+            let j = self.design.mech_joints.get(joint)?;
+            let (lo, hi) = j.range?;
+            (component == 0
+                && matches!(j.kind, MechKind::Flexure { .. })
+                && (q < lo - 1e-7 || q > hi + 1e-7))
+                .then(|| Diagnostic::error(
+                    format!(
+                        "the living-hinge equilibrium reaches its range limit as load increases ({:.6}° is outside {:.6}° .. {:.6}°). The range supplies no reaction",
+                        q.to_degrees(), lo.to_degrees(), hi.to_degrees()
+                    ),
+                    j.span,
+                ).with_code("E0777"))
+        })
+    }
+
+    fn clamp_ranges(&self, x: &mut [f64], probe_flexures: bool) {
+        for (&(joint, component), v) in self.walk.coordinates.iter().zip(x) {
+            if component != 0 {
+                continue;
+            }
+            let Some(spec) = self.design.mech_joints.get(joint) else {
+                continue;
+            };
+            let Some((mut lo, mut hi)) = spec.range else {
+                continue;
+            };
+            if probe_flexures
+                && matches!(spec.kind, MechKind::Flexure { .. })
+                && !self
+                    .walk
+                    .drivers
+                    .iter()
+                    .any(|&(j, c, _)| (j, c) == (joint, component))
+            {
+                // Probe beyond the declared range to distinguish a converged
+                // out-of-range equilibrium from a failed solve. Keep the
+                // trial angles well inside the unwrapped frame convention.
+                hi = 2.0 * crate::spring::flexure::ANGLE_LIMIT;
+                lo = -hi;
+            }
+            *v = v.max(lo).min(hi);
+        }
+    }
+
+    fn newton(&self, ramp: &Ramp<'_>, x: &mut Vec<f64>, active: &mut [bool]) -> Option<()> {
+        let mut damping = 1e-8_f64;
+        for _ in 0..MAX_NEWTON {
+            let sample = self.sample(ramp.base, x)?;
+            let diff = self.difference(ramp.base, x, &sample)?;
+            let gradient = ramp.gradient(&diff, x);
+            let system = System::new(&sample, &diff, active, &gradient, true)?;
+            if let Some(new_contact) = most_violated(&sample.gaps, active) {
+                *active.get_mut(new_contact)? = true;
+                continue;
+            }
+            let tolerance = 1e-8;
+            // Do not release a contact until its gap equation is satisfied.
+            if inf_norm(&system.constraints) <= GAP_TOL {
+                let negative = system
+                    .stops()
+                    .filter(|(_, l)| *l < -tolerance * system.scale)
+                    .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+                if let Some((stop, _)) = negative {
+                    *active.get_mut(stop)? = false;
+                    continue;
+                }
+            }
+            if system.converged(tolerance) {
+                return Some(());
+            }
+            let free = system.basis.null(x.len());
+            let mut step = system
+                .basis
+                .correction(&system.rows, &system.constraints, x.len())?;
+            if !free.is_empty() {
+                let hessian = self.hessian(ramp, x, &system)?;
+                let mut reduced = numeric::reduced(&hessian, &free);
+                let scale = reduced.iter().map(|r| inf_norm(r)).fold(1.0_f64, f64::max);
+                let shifted_gradient = numeric::apply(&hessian, &step);
+                let rhs: Vec<_> = free
+                    .iter()
+                    .map(|axis| -dot(axis, &system.balance) - dot(axis, &shifted_gradient))
+                    .collect();
+                for (i, row) in reduced.iter_mut().enumerate() {
+                    *row.get_mut(i)? += damping * scale;
+                }
+                let flat = reduced.into_iter().flatten().collect::<Vec<_>>();
+                let Some(delta) = mechanism::solve_dense(&flat, &rhs, free.len()) else {
+                    damping *= 10.0;
+                    continue;
+                };
+                for (axis, d) in free.iter().zip(delta) {
+                    add_scaled(&mut step, axis, d);
+                }
+            }
+            let previous = system.merit(system.scale);
+            let accepted = (0..=MAX_BACKTRACKS).find_map(|k| {
+                let mut trial = x.clone();
+                add_scaled(&mut trial, &step, 0.5_f64.powi(k));
+                self.clamp_ranges(&mut trial, true);
+                let next = self.sample(ramp.base, &trial)?;
+                let df = self.difference(ramp.base, &trial, &next)?;
+                let gradient = ramp.gradient(&df, &trial);
+                let mut contacts = active.to_vec();
+                // A step clipped at a range endpoint can also arrive at a
+                // physical stop. Its gap, rather than the range, adds the row.
+                let predicted = sample
+                    .gaps
+                    .iter()
+                    .zip(&diff.stops)
+                    .zip(&next.gaps)
+                    .map(|((&g, row), &next)| {
+                        if next <= 1e-8 {
+                            next.min(g + dot(row, &step))
+                        } else {
+                            next
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(i) = most_violated(&predicted, active) {
+                    *contacts.get_mut(i)? = true;
+                }
+                let merit =
+                    System::new(&next, &df, &contacts, &gradient, true)?.merit(system.scale);
+                (merit < previous).then_some((trial, contacts))
+            });
+            if let Some((trial, contacts)) = accepted {
+                *x = trial;
+                active.copy_from_slice(&contacts);
+                damping = (damping / 10.0).max(1e-8);
+            } else if damping < 1e8 {
+                damping *= 10.0;
+            } else {
+                // A finite-difference noise floor may prevent the tighter
+                // iteration target. Acceptance still requires the physical residuals.
+                return system.converged(EQUILIBRIUM_TOL).then_some(());
+            }
+        }
+        None
+    }
+
+    fn hessian(&self, ramp: &Ramp<'_>, x: &[f64], system: &System<'_>) -> Option<Vec<Vec<f64>>> {
+        let n = x.len();
+        let mut out = vec![vec![0.0; n]; n];
+        let lagrangian_gradient = |q: &[f64]| -> Option<Vec<f64>> {
+            let sample = self.sample(ramp.base, q)?;
+            let diff = self.difference(ramp.base, q, &sample)?;
+            let mut grad = ramp.gradient(&diff, q);
+            let stop_rows = system.inequality.iter().filter_map(|&i| diff.stops.get(i));
+            for (row, &multiplier) in diff
+                .equality
+                .iter()
+                .chain(stop_rows)
+                .zip(&system.multipliers)
+            {
+                add_scaled(&mut grad, row, -multiplier);
+            }
+            Some(grad)
+        };
+        let mut trial = x.to_vec();
+        for (i, &v) in x.iter().enumerate() {
+            *trial.get_mut(i)? = v + HESSIAN_FD;
+            let plus = lagrangian_gradient(&trial)?;
+            *trial.get_mut(i)? = v - HESSIAN_FD;
+            let minus = lagrangian_gradient(&trial)?;
+            *trial.get_mut(i)? = v;
+            for ((p, m), row) in plus.into_iter().zip(minus).zip(&mut out) {
+                *row.get_mut(i)? = (p - m) / (2.0 * HESSIAN_FD);
+            }
+        }
+        numeric::symmetrize(&mut out);
+        out.iter().flatten().all(|v| v.is_finite()).then_some(out)
+    }
+
+    fn check_couples(&self, diff: &Linearization, sample: &Sample) -> Result<(), Diagnostic> {
+        // Release drivers for this test: even a prescribed rotation can have a
+        // holding torque. Geometric closure may limit a spatial tree to one axis.
+        let rows: Vec<_> = sample
+            .constraints
+            .iter()
+            .zip(&diff.equality)
+            .filter(|((kind, _), _)| !matches!(kind, StaticsConstraint::Driver { .. }))
+            .map(|(_, r)| r.as_slice())
+            .collect();
+        let free = Basis::new(&rows).null(diff.gradient.len());
+        for (load, angular) in self.loads.iter().zip(&diff.angular) {
+            if load.spec.couple == [0.0; 3] {
+                continue;
+            }
+            let mut directions = free
+                .iter()
+                .map(|axis| {
+                    let mut turn = [0.0; 3];
+                    for (w, &v) in angular.iter().zip(axis) {
+                        add_scaled(&mut turn, w, v);
+                    }
+                    turn
+                })
+                .filter(|w| dot(w, w) > RANK_TOL * RANK_TOL);
+            if let Some(axis) = directions.next() {
+                if directions.any(|other| {
+                    dot(&cross(axis, other), &cross(axis, other))
+                        > RANK_TOL * RANK_TOL * dot(&axis, &axis) * dot(&other, &other)
+                }) {
+                    return Err(at_frames(
+                        self.design,
+                        load.spec.span,
+                        &[load.spec.site],
+                        "a dead couple must act on a single coaxial rotation",
+                        "E0841",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn most_violated(gaps: &[f64], active: &[bool]) -> Option<usize> {
+    gaps.iter()
+        .zip(active)
+        .enumerate()
+        .filter(|(_, (g, a))| !**a && **g < -1e-8)
+        .min_by(|(i, (a, _)), (j, (b, _))| a.total_cmp(b).then(i.cmp(j)))
+        .map(|(i, _)| i)
+}
+
+fn critical_tangent(diff: &Linearization, system: &System<'_>) -> Vec<Vec<f64>> {
+    let strong_rows: Vec<_> = diff
+        .equality
+        .iter()
+        .map(Vec::as_slice)
+        .chain(
+            system
+                .stops()
+                .filter(|(_, l)| *l > EQUILIBRIUM_TOL * system.scale)
+                .filter_map(|(i, _)| diff.stops.get(i).map(Vec::as_slice)),
+        )
+        .collect();
+    Basis::new(&strong_rows).null(diff.gradient.len())
+}
+
+struct Report {
+    stops: Vec<StopState>,
+    drivers: Vec<DriverEffort>,
+    stability: Stability,
+    residuals: Residuals,
+    loaded_flexure_drives: Vec<usize>,
+}
+
+impl Model<'_> {
+    fn finish(&self, ramp: &Ramp<'_>, x: &[f64], active: &[bool]) -> Result<Report, Diagnostic> {
+        let fail = |why| self.error(why, "E0842");
+        let sample = self
+            .sample(ramp.base, x)
+            .ok_or_else(|| fail("the settled pose could not be evaluated"))?;
+        let diff = self
+            .difference(ramp.base, x, &sample)
+            .ok_or_else(|| fail("the settled derivatives could not be evaluated"))?;
+        self.check_couples(&diff, &sample)?;
+
+        // Include all touching contacts for identifiability, even if the
+        // working set found a valid equilibrium with a subset carrying force.
+        let touching: Vec<_> = sample.gaps.iter().map(|g| g.abs() <= GAP_TOL).collect();
+        let working: Vec<_> = touching
+            .iter()
+            .zip(active)
+            .map(|(&touch, &active)| touch && active)
+            .collect();
+        let system = System::new(&sample, &diff, &working, &diff.gradient, true)
+            .ok_or_else(|| fail("the settled force balance could not be evaluated"))?;
+        let all = System::new(&sample, &diff, &touching, &diff.gradient, true)
+            .ok_or_else(|| fail("the settled contact rank could not be evaluated"))?;
+        let tolerance = EQUILIBRIUM_TOL * system.scale;
+        let closure = sample
+            .constraints
+            .iter()
+            .fold(0.0_f64, |m, (_, v)| m.max(v.abs()));
+        let penetration = sample.gaps.iter().fold(0.0_f64, |m, g| m.max(-g));
+        let residuals = Residuals {
+            closure,
+            penetration,
+            complementarity: system
+                .stops()
+                .filter_map(|(i, l)| sample.gaps.get(i).map(|g| (g * l).abs()))
+                .fold(0.0_f64, f64::max),
+            force_balance: inf_norm(&system.balance),
+            balance_tolerance: tolerance,
+        };
+        if closure > GAP_TOL
+            || penetration > GAP_TOL
+            || residuals.force_balance > tolerance
+            || system.stops().any(|(i, l)| {
+                l < -tolerance
+                    || sample
+                        .gaps
+                        .get(i)
+                        .is_some_and(|g| (g * l).abs() > GAP_TOL * l.abs().max(1.0))
+            })
+        {
+            return Err(self.error(format!(
+                "equilibrium residuals exceed tolerance (closure {closure:.3e}, penetration {penetration:.3e} mm, projected balance {:.3e} with limit {tolerance:.3e})",
+                residuals.force_balance,
+            ), "E0842"));
+        }
+
+        self.check_seated_reactions(&sample, &diff, &working, &system)?;
+
+        let stability = self.stability(ramp, x, &sample, &diff, &system)?;
+        let mut stops = Vec::new();
+        for (i, (((s, &frames), &gap), &active)) in self
+            .stops
+            .iter()
+            .zip(&sample.stops)
+            .zip(&sample.gaps)
+            .zip(&touching)
+            .enumerate()
+        {
+            let [a, b] = frames;
+            let tilt = AxialGap::between(a, b).tilt;
+            if active && tilt > 0.1_f64.to_radians() {
+                return Err(at_frames(self.design, s.spec.span, &[s.spec.support, s.spec.hit],
+                    format!("active stop normals differ by {:.6}° at gap {gap:.6} mm; require agreement within 0.1°", tilt.to_degrees()), "E0841"));
+            }
+            let reported = system
+                .stops()
+                .find_map(|(k, l)| (k == i).then_some(l.max(0.0)))
+                .unwrap_or(0.0);
+            let row = all
+                .inequality
+                .iter()
+                .position(|&k| k == i)
+                .map(|p| p + all.eq_count());
+            let unique = row.is_some_and(|r| all.basis.unique(&all.rows, r));
+            let bounds = if active {
+                self.axial_bounds(ramp, x, &sample, &touching, i, unique)
+                    .unwrap_or(ReactionBounds {
+                        lower: 0.0,
+                        upper: None,
+                    })
+            } else {
+                ReactionBounds {
+                    lower: 0.0,
+                    upper: Some(0.0),
+                }
+            };
+            let reaction = if !active || unique {
+                Effort::Unique(reported)
+            } else {
+                Effort::Indeterminate
+            };
+            stops.push(StopState {
+                site: s.id,
+                members: s.sites.map(|s| s.member),
+                frames,
+                gap,
+                active,
+                reaction,
+                bounds,
+            });
+        }
+        let drivers = sample
+            .constraints
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (kind, _))| {
+                let StaticsConstraint::Driver { joint, component } = *kind else {
+                    return None;
+                };
+                let rotational = self.design.mech_joints.get(joint)?.kind.is_angular();
+                let effort = if all.basis.unique(&all.rows, i) {
+                    Effort::Unique(*system.multipliers.get(i)?)
+                } else {
+                    Effort::Indeterminate
+                };
+                Some(DriverEffort {
+                    joint,
+                    component,
+                    rotational,
+                    effort,
+                })
+            })
+            .collect();
+
+        let loaded_flexure_drives = self
+            .walk
+            .coordinates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(joint, component))| {
+                let spec = self.design.mech_joints.get(joint)?;
+                (component == 0
+                    && spec.at.is_some()
+                    && matches!(spec.kind, MechKind::Flexure { .. })
+                    && self.loads.iter().zip(&diff.angular).any(|(load, turns)| {
+                        (load.spec.force != [0.0; 3] || load.spec.couple != [0.0; 3])
+                            && turns.get(i).is_some_and(|turn| inf_norm(turn) > RANK_TOL)
+                    }))
+                .then_some(joint)
+            })
+            .collect();
+        Ok(Report {
+            stops,
+            drivers,
+            stability,
+            residuals,
+            loaded_flexure_drives,
+        })
+    }
+
+    fn check_seated_reactions(
+        &self,
+        sample: &Sample,
+        diff: &Linearization,
+        working: &[bool],
+        system: &System<'_>,
+    ) -> Result<(), Diagnostic> {
+        if !sample.constraints.iter().any(|(kind, _)| {
+            matches!(
+                kind,
+                StaticsConstraint::NestLift { .. } | StaticsConstraint::UnmodeledReaction { .. }
+            )
+        }) {
+            return Ok(());
+        }
+        // A seated solve is admissible only if the required reactions can be
+        // carried without the omitted contact loads and without any nest pulling.
+        let supported = System::new(sample, diff, working, &diff.gradient, false)
+            .ok_or_else(|| self.error("could not isolate the seated contact reactions", "E0841"))?;
+        // A large force elsewhere in the graph cannot justify an unsupported
+        // moment or tensile contact reaction on this member.
+        let tolerance = EQUILIBRIUM_TOL;
+        if inf_norm(&supported.balance) > tolerance
+            || supported.stops().any(|(_, l)| l < -tolerance)
+        {
+            let connector =
+                sample
+                    .constraints
+                    .iter()
+                    .zip(&system.multipliers)
+                    .find_map(|((kind, _), l)| match kind {
+                        StaticsConstraint::UnmodeledReaction { connector } if l.abs() > 0.0 => {
+                            self.design.connectors.get(*connector)
+                        }
+                        _ => None,
+                    });
+            let message = match connector.map(|c| c.kind) {
+                Some(ConnectorKind::Rest { .. }) =>
+                    "a legacy rest would carry a normal reaction or tipping moment. Use a rail or pivot and spring_stop for this load path",
+                Some(ConnectorKind::Nested) =>
+                    "a form-fit nest would need to resist spin through unverified contact",
+                Some(ConnectorKind::Slide { .. }) =>
+                    "a round slide would need to resist spin about its guide",
+                _ => "the seated equilibrium needs an unsupported connector reaction",
+            };
+            return Err(
+                Diagnostic::error(message, connector.map_or(self.span, |c| c.span))
+                    .with_code("E0841")
+                    .with_label(Label::new(self.span, "statics declared here")),
+            );
+        }
+        let supported_rows = sample
+            .constraints
+            .iter()
+            .filter(|(kind, _)| !matches!(kind, StaticsConstraint::UnmodeledReaction { .. }));
+        for ((kind, _), &reaction) in supported_rows.zip(&supported.multipliers) {
+            if let StaticsConstraint::NestLift { connector } = *kind {
+                if reaction < -tolerance {
+                    let span = self
+                        .design
+                        .connectors
+                        .get(connector)
+                        .map_or(self.span, |c| c.span);
+                    return Err(Diagnostic::error(
+                        "could not balance the seated form-fit nest without tension along its lift direction",
+                        span,
+                    ).with_code("E0841").with_label(Label::new(self.span, "statics declared here")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn stability(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        base_sample: &Sample,
+        diff: &Linearization,
+        system: &System<'_>,
+    ) -> Result<Stability, Diagnostic> {
+        let ambiguous = |why| self.error(why, "E0843");
+        // Positive reaction gives positive first variation for a separating
+        // direction. The remaining critical space needs positive curvature.
+        // Include weak contacts only for the unilateral feasibility tests.
+        let tangent = critical_tangent(diff, system);
+        if tangent.is_empty() {
+            return Ok(Stability::StrictMinimum);
+        }
+        self.check_branch_rank(ramp, x, &tangent, system)?;
+        let hessian = self.hessian(ramp, x, system).ok_or_else(|| {
+            ambiguous("could not determine the second variation at the settled pose")
+        })?;
+        let reduced = numeric::reduced(&hessian, &tangent);
+        let null = numeric::semidefinite_null(&reduced).ok_or_else(|| {
+            ambiguous(
+                "the settled pose has negative second variation in its critical tangent space",
+            )
+        })?;
+        let mut modes = Vec::new();
+        for v in null {
+            let mut direction = vec![0.0; x.len()];
+            for (axis, d) in tangent.iter().zip(v) {
+                add_scaled(&mut direction, axis, d);
+            }
+            modes.push(direction);
+        }
+
+        // Test neutral modes individually and in combination. A geometric
+        // null direction that couples to a spring at higher order is also
+        // ambiguous. We keep neutral coordinates only in directions whose
+        // local spring, stop, and load observations are invariant.
+        let displacement: Vec<_> = x.iter().zip(ramp.seed).map(|(x, seed)| x - seed).collect();
+        for (i, mode) in modes.iter().enumerate() {
+            if dot(&displacement, mode).abs() > GAP_TOL {
+                return Err(ambiguous(
+                    "a neutral mode drifted from its modeled coordinate",
+                ));
+            }
+            self.check_neutral(ramp, x, base_sample, mode)?;
+            for other in modes.iter().skip(i + 1) {
+                let mut combination = mode.clone();
+                add_scaled(&mut combination, other, 1.0);
+                self.check_neutral(ramp, x, base_sample, &combination)?;
+                add_scaled(&mut combination, other, -2.0);
+                self.check_neutral(ramp, x, base_sample, &combination)?;
+            }
+        }
+        if modes.is_empty() {
+            Ok(Stability::StrictMinimum)
+        } else {
+            Ok(Stability::DecoupledNeutral { modes: modes.len() })
+        }
+    }
+
+    fn check_branch_rank(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        tangent: &[Vec<f64>],
+        system: &System<'_>,
+    ) -> Result<(), Diagnostic> {
+        let rank_error = || {
+            self.error(
+                "could not resolve a constant-rank constraint branch near the settled pose",
+                "E0843",
+            )
+        };
+        let probe_rank = |trial: &mut [f64]| -> Option<usize> {
+            // Differentiate only the equilibrium's current equality rows and
+            // positively loaded contacts. A stop transition is not a loop rank change.
+            for _ in 0..4 {
+                let s = self.sample(ramp.base, trial)?;
+                let d = self.difference(ramp.base, trial, &s)?;
+                let rows = d
+                    .equality
+                    .iter()
+                    .map(Vec::as_slice)
+                    .chain(
+                        system
+                            .stops()
+                            .filter(|(_, l)| *l > EQUILIBRIUM_TOL * system.scale)
+                            .filter_map(|(i, _)| d.stops.get(i).map(Vec::as_slice)),
+                    )
+                    .collect::<Vec<_>>();
+                let residuals = s
+                    .constraints
+                    .iter()
+                    .map(|(_, v)| *v)
+                    .chain(
+                        system
+                            .stops()
+                            .filter(|(_, l)| *l > EQUILIBRIUM_TOL * system.scale)
+                            .filter_map(|(i, _)| s.gaps.get(i).copied()),
+                    )
+                    .collect::<Vec<_>>();
+                let basis = Basis::new(&rows);
+                if inf_norm(&residuals) <= 1e-10 {
+                    return Some(basis.rank());
+                }
+                let correction = basis.correction(&rows, &residuals, trial.len())?;
+                add_scaled(trial, &correction, 1.0);
+            }
+            None
+        };
+        let expected = x.len() - tangent.len();
+        for axis in tangent {
+            for step in [-0.01, 0.01] {
+                let mut trial = x.to_vec();
+                add_scaled(&mut trial, axis, step);
+                if probe_rank(&mut trial) != Some(expected) {
+                    return Err(rank_error());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_neutral(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        base: &Sample,
+        mode: &[f64],
+    ) -> Result<(), Diagnostic> {
+        let ambiguous = || {
+            self.error("a neutral direction changes a spring, stop, load, or closure; prescribe the driver or add a restoring load path", "E0843")
+        };
+        for step in [-0.1, -0.01, 0.01, 0.1] {
+            let mut q = x.to_vec();
+            add_scaled(&mut q, mode, step);
+            let trial = self.sample(ramp.base, &q).ok_or_else(ambiguous)?;
+            let changed_scalar =
+                |a: f64, b: f64| (a - b).abs() > 1e-8 * (a.abs().max(b.abs()).max(1.0));
+            let closure_changed = base
+                .constraints
+                .iter()
+                .zip(&trial.constraints)
+                .any(|((_, v), (_, w))| changed_scalar(*v, *w));
+            let gaps_changed = base
+                .gaps
+                .iter()
+                .zip(&trial.gaps)
+                .any(|(&g, &h)| changed_scalar(g, h));
+            let springs_changed = base.lengths.iter().zip(&trial.lengths).any(|(g, h)| {
+                changed_scalar(g.length, h.length)
+                    || changed_scalar(g.lateral, h.lateral)
+                    || changed_scalar(g.tilt, h.tilt)
+            });
+            let work_changed =
+                base.loads
+                    .iter()
+                    .zip(&trial.loads)
+                    .zip(&self.loads)
+                    .any(|((a, b), l)| {
+                        let motion = sub(b.trans, a.trans);
+                        let turn = angular_derivative(*b, *a).map(|v| 2.0 * FD * v);
+                        dot(&motion, &l.spec.force).abs() > 1e-8
+                            || dot(&turn, &l.spec.couple).abs() > 1e-8
+                    });
+            if closure_changed || gaps_changed || springs_changed || work_changed {
+                return Err(ambiguous());
+            }
+        }
+        Ok(())
+    }
+
+    /// The one-coordinate prismatic case is affine in the placements and
+    /// stop gaps. The spring law is monotone and piecewise linear. Bound the
+    /// scalar balance over the contact residual's positional uncertainty.
+    fn axial_bounds(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        sample: &Sample,
+        touching: &[bool],
+        i: usize,
+        unique: bool,
+    ) -> Option<ReactionBounds> {
+        let [(joint, 0)] = self.walk.coordinates.as_slice() else {
+            return None;
+        };
+        let q = x.first()?;
+        if sample.constraints.len() != self.walk.virtual_count
+            || !self
+                .design
+                .mech_joints
+                .get(*joint)
+                .is_some_and(|j| matches!(j.kind, MechKind::Rail | MechKind::Slide))
+        {
+            return None;
+        }
+        let sample_at = |travel| {
+            let mut probe = vec![0.0; x.len()];
+            *probe.first_mut()? = travel;
+            self.sample(ramp.base, &probe)
+        };
+        let a = sample_at(0.0)?;
+        let b = sample_at(1.0)?;
+        let slopes: Vec<_> = a.gaps.iter().zip(&b.gaps).map(|(p, q)| q - p).collect();
+        let slope = *slopes.get(i)?;
+        // A near-zero projection or a cancellation between opposed contacts
+        // cannot establish a finite upper bound for a redundant reaction.
+        if slope.abs() < 0.1
+            || slopes
+                .iter()
+                .zip(touching)
+                .any(|(&other, &active)| active && other * slope <= 0.0)
+        {
+            return None;
+        }
+        let scale = a
+            .stops
+            .iter()
+            .chain(&b.stops)
+            .flatten()
+            .map(|f| inf_norm(&f.trans))
+            .chain(a.lengths.iter().chain(&b.lengths).map(|g| g.length.abs()))
+            .chain(a.loads.iter().chain(&b.loads).map(|f| inf_norm(&f.trans)))
+            .fold(1.0_f64, f64::max);
+        let roundoff = 128.0 * f64::EPSILON * scale;
+        if roundoff >= 1e-7 {
+            return None;
+        }
+        let dq = (GAP_TOL + sample.gaps.get(i)?.abs() + roundoff) / (slope.abs() - roundoff);
+        let a_lo = sample_at(q - dq)?;
+        let a_hi = sample_at(q + dq)?;
+        let mut lower = 0.0;
+        let mut upper = 0.0;
+        for ((((at0, at1), lo), hi), s) in a
+            .lengths
+            .iter()
+            .zip(&b.lengths)
+            .zip(&a_lo.lengths)
+            .zip(&a_hi.lengths)
+            .zip(&self.springs)
+        {
+            let dlen = (at1.length - at0.length) / slope;
+            // The analytic certification currently assumes a compression coil
+            // and its affine axial force along the entire uncertainty interval.
+            let SpringKind::Compression(coil) = s.kind else {
+                return None;
+            };
+            let f_lo = coil.force(lo.length).max(0.0);
+            let f_hi = coil.force(hi.length).max(0.0);
+            let (lt, ht) = (-dlen * f_lo, -dlen * f_hi);
+            let error =
+                roundoff * (coil.rate() + f_lo.max(f_hi)) * (2.0 + dlen.abs()) / slope.abs();
+            lower += lt.min(ht) - error;
+            upper += lt.max(ht) + error;
+        }
+        for ((at0, at1), l) in a.loads.iter().zip(&b.loads).zip(&self.loads) {
+            let term = -dot(&sub(at1.trans, at0.trans), &l.spec.force) / slope;
+            let error = roundoff * (term.abs() + l.spec.force.iter().map(|f| f.abs()).sum::<f64>())
+                / slope.abs();
+            lower += term - error;
+            upper += term + error;
+        }
+        let upper = upper.max(0.0);
+        let lower = if unique { lower.max(0.0) } else { 0.0 };
+        (lower.is_finite() && upper.is_finite()).then_some(ReactionBounds {
+            lower,
+            upper: Some(upper),
+        })
+    }
+}

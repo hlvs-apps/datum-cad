@@ -75,7 +75,10 @@ fn a_joint_whose_sides_both_reach_ground_is_proven_from_the_hub_only() {
     // Members: base 0, k1 1, k2 2, koppel 3; connectors: base/k1 0, base/k2 1, k1/koppel 2,
     // k2/koppel 3. Each crank proves its hub on the base pin; the coupler proves its two
     // hubs on the crank pins — and no crank proves the coupler's pivots from its pin.
-    assert_eq!(slide_off_claims(FOURBAR), vec![(1, 0), (2, 1), (3, 2), (3, 3)]);
+    assert_eq!(
+        slide_off_claims(FOURBAR),
+        vec![(1, 0), (2, 1), (3, 2), (3, 3)]
+    );
     // A pin in a bore of the ground: the bore side is never analysed, the pin side proves it.
     assert_eq!(slide_off_claims(LEVER_ON_BASE), vec![(1, 0)]);
 }

@@ -5,7 +5,10 @@
 use std::process::Command;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("datum_cli_mechanism_proofs_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "datum_cli_mechanism_proofs_{name}_{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -82,8 +85,14 @@ fn a_screw_whose_grooves_are_filled_collides_with_its_hole() {
         let f = write(&dir, "clear.datum", &SCREWED_LINK.replace(" EXTRA", extra));
         let (code, out) = run(&["assembly", &f]);
         assert_eq!(code, Some(0), "extra `{extra}`:\n{out}");
-        assert!(out.contains("PASS: parts #0 / #1 — screwed in: overlap only inside the thread zone"), "{out}");
-        assert!(out.contains("ORDERED: a collision-free insertion order exists"), "{out}");
+        assert!(
+            out.contains("PASS: parts #0 / #1 — screwed in: overlap only inside the thread zone"),
+            "{out}"
+        );
+        assert!(
+            out.contains("ORDERED: a collision-free insertion order exists"),
+            "{out}"
+        );
     }
 }
 
@@ -129,7 +138,11 @@ fn main() {
 #[test]
 fn a_part_set_down_above_its_support_is_loose() {
     let dir = scratch("rest");
-    let floating = write(&dir, "floating.datum", &BOARD_ON_BASE.replace("Z)", "18mm)"));
+    let floating = write(
+        &dir,
+        "floating.datum",
+        &BOARD_ON_BASE.replace("Z)", "18mm)"),
+    );
     let (code, out) = run(&["assembly", &floating]);
     assert_eq!(code, Some(1), "{out}");
     assert!(
@@ -138,7 +151,10 @@ fn a_part_set_down_above_its_support_is_loose() {
         "the gap is reported at the rest:\n{out}"
     );
     assert!(out.contains("LOOSE: part #1"), "{out}");
-    assert!(!out.contains("no loose parts") && !out.contains("OK: assembly"), "{out}");
+    assert!(
+        !out.contains("no loose parts") && !out.contains("OK: assembly"),
+        "{out}"
+    );
     for (name, src) in [
         ("touching.datum", BOARD_ON_BASE.replace("Z)", "10mm)")),
         ("hung.datum", HUNG_BOLT.to_string()),
@@ -146,7 +162,10 @@ fn a_part_set_down_above_its_support_is_loose() {
         let f = write(&dir, name, &src);
         let (code, out) = run(&["assembly", &f]);
         assert_eq!(code, Some(0), "{name}:\n{out}");
-        assert!(!out.contains("E0786") && !out.contains("W0786"), "{name}:\n{out}");
+        assert!(
+            !out.contains("E0786") && !out.contains("W0786"),
+            "{name}:\n{out}"
+        );
         assert!(out.contains("no loose parts"), "{name}:\n{out}");
     }
 }
@@ -182,7 +201,9 @@ fn main() {
 fn a_hub_off_its_pin_before_the_roof_is_not_retained_by_it() {
     let dir = scratch("roof");
     for axle in ["20mm", "4mm"] {
-        let src = LINK_UNDER_A_ROOF.replace("PIN", "4mm").replace("AXLE", axle);
+        let src = LINK_UNDER_A_ROOF
+            .replace("PIN", "4mm")
+            .replace("AXLE", axle);
         let f = write(&dir, "short_pin.datum", &src);
         let (code, out) = run(&["assembly", &f]);
         assert_eq!(code, Some(1), "locator {axle}:\n{out}");
@@ -190,20 +211,29 @@ fn a_hub_off_its_pin_before_the_roof_is_not_retained_by_it() {
             out.contains("NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off its pin / guide this way"),
             "locator {axle}: the link leaves the 4 mm pin before it reaches the roof:\n{out}"
         );
-        assert!(out.contains("[E0366]") && out.contains("LOOSE: part #1"), "locator {axle}:\n{out}");
+        assert!(
+            out.contains("[E0366]") && out.contains("LOOSE: part #1"),
+            "locator {axle}:\n{out}"
+        );
     }
     // A pin reaching to 2 mm below the roof: the roof stops the link while it is on the pin
     // (it is captive — no insertion order — which is not this test's question).
     for axle in ["20mm", "8mm"] {
-        let src = LINK_UNDER_A_ROOF.replace("PIN", "8mm").replace("AXLE", axle);
+        let src = LINK_UNDER_A_ROOF
+            .replace("PIN", "8mm")
+            .replace("AXLE", axle);
         let f = write(&dir, "long_pin.datum", &src);
         let (_, out) = run(&["assembly", &f]);
         assert_eq!(
-            out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0").count(),
+            out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0")
+                .count(),
             2,
             "locator {axle}: the plate and the roof hold the link on its 8 mm pin:\n{out}"
         );
-        assert!(!out.contains("NOT RETAINED") && out.contains("no loose parts"), "locator {axle}:\n{out}");
+        assert!(
+            !out.contains("NOT RETAINED") && out.contains("no loose parts"),
+            "locator {axle}:\n{out}"
+        );
     }
 }
 
@@ -258,17 +288,32 @@ fn a_screwed_part_the_views_cannot_turn_leaves_its_verdicts_indeterminate() {
         out.contains(&format!("INDETERMINATE: parts #1 / #2 — common volume 0mm³ within the intended allowance (1mm³): no collision; but {untraced}")),
         "the bolt / link pair is not passed at the drawn angle:\n{out}"
     );
-    assert!(out.contains("INDETERMINATE: `bolt` / `link` — ") && out.contains("not proven clear at every angle"), "the moving pair:\n{out}");
     assert!(
-        out.contains(&format!("INDETERMINATE: insertion order is indeterminate: {untraced}")),
+        out.contains("INDETERMINATE: `bolt` / `link` — ")
+            && out.contains("not proven clear at every angle"),
+        "the moving pair:\n{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "INDETERMINATE: insertion order is indeterminate: {untraced}"
+        )),
         "the insertion order:\n{out}"
     );
-    assert!(!out.contains("PASS: parts #1 / #2") && !out.contains("ORDERED") && !out.contains("OK: assembly"), "{out}");
+    assert!(
+        !out.contains("PASS: parts #1 / #2")
+            && !out.contains("ORDERED")
+            && !out.contains("OK: assembly"),
+        "{out}"
+    );
     // `build -o`: the clearance obligation is measured on the check view.
     let step = dir.join("ridges.step");
     let (code, out) = run(&["build", &ridges, "-o", &step.to_string_lossy()]);
     assert_eq!(code, Some(3), "{out}");
-    assert!(out.contains("[W0771]") && out.contains("the turn envelope of screwed part #1 `bolt` cannot be built"), "{out}");
+    assert!(
+        out.contains("[W0771]")
+            && out.contains("the turn envelope of screwed part #1 `bolt` cannot be built"),
+        "{out}"
+    );
     assert!(
         out.contains("INDETERMINATE: clearance(bolt, link) >= 0.1mm") && out.contains(untraced),
         "the obligation is not passed at the drawn angle:\n{out}"
@@ -291,8 +336,14 @@ fn a_screwed_part_the_views_cannot_turn_leaves_its_verdicts_indeterminate() {
         out.contains("INDETERMINATE: part #2 on its pin / guide slide-off — screwed part #1 `bolt` stands at its modeled angle only (its turn core cannot be built"),
         "the head is no proven stop:\n{out}"
     );
-    assert!(out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #0"), "{out}");
-    assert!(!out.contains("stopped by part #1") && !out.contains("no loose parts"), "{out}");
+    assert!(
+        out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #0"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("stopped by part #1") && !out.contains("no loose parts"),
+        "{out}"
+    );
 }
 
 /// A lid turning on a pin of the base (stopped on it by the plate and a roof) and set down
@@ -332,14 +383,31 @@ fn main() {
 #[test]
 fn a_lid_that_floats_on_its_rest_holds_nothing_down() {
     let dir = scratch("lid");
-    let touching = write(&dir, "touching.datum", &LID_OVER_A_DISC.replace("LIFT", "10mm"));
+    let touching = write(
+        &dir,
+        "touching.datum",
+        &LID_OVER_A_DISC.replace("LIFT", "10mm"),
+    );
     let (_, out) = run(&["assembly", &touching]);
-    assert!(out.contains("RETAINED: part #2 nest lift-out — retained by part #1"), "the lid on the base holds the disc:\n{out}");
-    assert!(!out.contains("E0786") && out.contains("no loose parts"), "{out}");
-    let floating = write(&dir, "floating.datum", &LID_OVER_A_DISC.replace("LIFT", "11mm"));
+    assert!(
+        out.contains("RETAINED: part #2 nest lift-out — retained by part #1"),
+        "the lid on the base holds the disc:\n{out}"
+    );
+    assert!(
+        !out.contains("E0786") && out.contains("no loose parts"),
+        "{out}"
+    );
+    let floating = write(
+        &dir,
+        "floating.datum",
+        &LID_OVER_A_DISC.replace("LIFT", "11mm"),
+    );
     let (code, out) = run(&["assembly", &floating]);
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("[E0786]") && out.contains("it floats 0.2mm away from its support"), "{out}");
+    assert!(
+        out.contains("[E0786]") && out.contains("it floats 0.2mm away from its support"),
+        "{out}"
+    );
     assert!(
         out.contains(
             "NOT RETAINED: part #2 nest lift-out — part #1 is in the way, but its `rest` contact is not \
@@ -347,7 +415,10 @@ fn a_lid_that_floats_on_its_rest_holds_nothing_down() {
         ),
         "the floating lid holds nothing:\n{out}"
     );
-    assert!(out.contains("LOOSE: part #2") && !out.contains("retained by part #1"), "{out}");
+    assert!(
+        out.contains("LOOSE: part #2") && !out.contains("retained by part #1"),
+        "{out}"
+    );
 }
 
 /// [`KNURLED_SCREW`]'s untraceable bolt and link, plus a second link swinging on a pin of the

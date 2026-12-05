@@ -1,0 +1,21 @@
+struct Seat { d: Length }
+
+fn spring_fixture(gap: Length = 1.749mm) -> Part {
+    let floor = move(box(42mm, 30mm, 3mm), -15mm, -15mm, -3mm);
+    let post = move(box(8mm, 30mm, gap), 19mm, -15mm, 0mm);
+    let base = fuse(floor, post);
+    let lid = move(box(42mm, 30mm, 3mm), -15mm, -15mm, 0mm);
+    let origin = cylinder(1mm, 1mm, datum_z());
+    let support = move(origin, 23mm, 0mm, gap);
+    let underside = move(origin, 23mm, 0mm, 0mm);
+    glue(provide(base.post, Seat { d: 1mm }, support), provide(lid.mount, Seat { d: 1mm }, underside));
+    let a = provide(base.rim, Seat { d: 25mm }, origin);
+    let b = provide(lid.rim, Seat { d: 12.5mm }, origin);
+    let stock = spring_strip(206000MPa, 0.30, 1600MPa);
+    let washer = disc_spring(25mm, 12.5mm, 1.25mm, 0.5mm, stock);
+    let bias = spring(a, b, washer);
+    obligation(spring_force(bias) >= 1N, fdm);
+    return assembly(base, lid);
+}
+
+fn main() { process fdm; emit spring_fixture(); }

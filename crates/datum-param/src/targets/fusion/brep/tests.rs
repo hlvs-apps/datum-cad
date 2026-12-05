@@ -423,17 +423,45 @@ fn unpack(s: &str) -> Vec<f64> {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut bytes = Vec::new();
     for c in b64.as_bytes().chunks(4) {
-        let v: Vec<u32> = c.iter().filter(|&&x| x != b'=').map(|x| A.iter().position(|a| a == x).unwrap() as u32).collect();
-        let n = v.iter().enumerate().fold(0u32, |n, (i, x)| n | (x << (18 - 6 * i)));
+        let v: Vec<u32> = c
+            .iter()
+            .filter(|&&x| x != b'=')
+            .map(|x| A.iter().position(|a| a == x).unwrap() as u32)
+            .collect();
+        let n = v
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, x)| n | (x << (18 - 6 * i)));
         bytes.extend_from_slice(&n.to_be_bytes()[1..v.len()]);
     }
-    let mut f = bytes.chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap()));
-    toks.split(',').map(|t| if t.is_empty() { f.next().unwrap() } else { t.parse().unwrap() }).collect()
+    let mut f = bytes
+        .chunks(8)
+        .map(|c| f64::from_le_bytes(c.try_into().unwrap()));
+    toks.split(',')
+        .map(|t| {
+            if t.is_empty() {
+                f.next().unwrap()
+            } else {
+                t.parse().unwrap()
+            }
+        })
+        .collect()
 }
 
 #[test]
 fn packed_data_reads_back_exactly_and_is_shorter() {
-    let data = vec![0.0, 1.0, -3.0, 0.1, 1.0 / 3.0, -2.718281828459045e-7, 1e-17, 123456.789, 0.30000000000000004, 42.0];
+    let data = vec![
+        0.0,
+        1.0,
+        -3.0,
+        0.1,
+        1.0 / 3.0,
+        -2.718281828459045e-7,
+        1e-17,
+        123456.789,
+        0.30000000000000004,
+        42.0,
+    ];
     let p = pack(&data);
     let back = unpack(&p);
     assert_eq!(back.len(), data.len());
@@ -451,11 +479,19 @@ fn packed_data_reads_back_exactly_and_is_shorter() {
 
 #[test]
 fn a_moved_copy_is_found_and_a_bent_one_is_not() {
-    let a = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.2], [1.5, 1.0, 0.4], [0.5, 2.0, 0.9]];
+    let a = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.2],
+        [1.5, 1.0, 0.4],
+        [0.5, 2.0, 0.9],
+    ];
     // a half turn about Z, raised 0.5 (a thread's next half turn)
     let b: Vec<[f64; 3]> = a.iter().map(|p| [-p[0], -p[1], p[2] + 0.5]).collect();
     let m = rigid_fit(&a, &b).expect("a screw motion");
-    assert!((m[0] + 1.0).abs() < 1e-12 && (m[5] + 1.0).abs() < 1e-12 && (m[11] - 0.5).abs() < 1e-12, "{m:?}");
+    assert!(
+        (m[0] + 1.0).abs() < 1e-12 && (m[5] + 1.0).abs() < 1e-12 && (m[11] - 0.5).abs() < 1e-12,
+        "{m:?}"
+    );
     let mut bent = b.clone();
     bent[3][0] += 1e-6;
     assert!(rigid_fit(&a, &bent).is_none());
@@ -485,6 +521,8 @@ fn copies_shorten_curves_and_lines_and_count_the_motions() {
     let b2: Vec<[f64; 3]> = b.iter().map(|p| [-p[0], -p[1], p[2] + 0.5]).collect();
     assert_eq!(c.edge(2, curve(&b2), ends), vec![5.0, 0.0, 1.0]);
     // a straight degree-1 NURBS between the edge's vertices is a line
-    let line = vec![4.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 9.0, 9.0, 9.0, 2.0, 0.0, 1.0, 2.0, 2.0];
+    let line = vec![
+        4.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 9.0, 9.0, 9.0, 2.0, 0.0, 1.0, 2.0, 2.0,
+    ];
     assert_eq!(c.edge(3, line, ends), vec![1.0]);
 }

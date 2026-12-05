@@ -140,7 +140,8 @@ fn node(design: &Design, id: ShapeId, name: String, depth: usize, budget: &mut u
     let Some(shape) = design.shapes.get(core.0) else {
         return leaf(name);
     };
-    if !matches!(shape.kind, ShapeKind::Union) || depth >= MAX_DEPTH || *budget < shape.inputs.len() {
+    if !matches!(shape.kind, ShapeKind::Union) || depth >= MAX_DEPTH || *budget < shape.inputs.len()
+    {
         return leaf(name);
     }
     // Paid BEFORE the members are named or expanded: the tree never holds more than
@@ -234,7 +235,11 @@ mod tests {
     fn design_of(src: &str) -> (Design, ShapeId) {
         let r = crate::pipeline::compile(src);
         assert!(r.accepted(), "{:?}", r.diagnostics);
-        let root = r.emits.first().and_then(|e| e.shape).expect("an emitted shape");
+        let root = r
+            .emits
+            .first()
+            .and_then(|e| e.shape)
+            .expect("an emitted shape");
         (r.design.expect("a design"), root)
     }
 
@@ -258,8 +263,15 @@ mod tests {
         // The first members keep their structure.
         assert_eq!(t.children.len(), 2);
         let f = flat_tree(&design, root, "x");
-        assert_eq!(f.children.len(), crate::assembly::leaf_members(&design, root).len());
-        assert!(count(&f) <= MAX_NODES + 1 + f.children.len(), "{} nodes", count(&f));
+        assert_eq!(
+            f.children.len(),
+            crate::assembly::leaf_members(&design, root).len()
+        );
+        assert!(
+            count(&f) <= MAX_NODES + 1 + f.children.len(),
+            "{} nodes",
+            count(&f)
+        );
     }
 
     // Value: protects=an operand built as the FLAT compound of its leaf members is named

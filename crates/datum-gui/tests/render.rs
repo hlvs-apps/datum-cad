@@ -17,7 +17,11 @@ fn example(name: &str) -> String {
 fn build_render_meshes_and_dimensions_the_hinge() {
     let src = std::fs::read_to_string(example("cabinet_hinge_mount.datum")).expect("read hinge");
     let parsed = parse_source(&src);
-    assert!(parsed.errors.is_empty(), "hinge parses: {:?}", parsed.errors);
+    assert!(
+        parsed.errors.is_empty(),
+        "hinge parses: {:?}",
+        parsed.errors
+    );
 
     let model = discover_args(&parsed.program, "cabinet_hinge_mount").expect("configurable");
     let mut pinned = BTreeMap::new();
@@ -41,11 +45,7 @@ fn build_render_meshes_and_dimensions_the_hinge() {
     );
 
     // The headline feature: an argument reaches a plan as an editable (Direct) dimension.
-    let editable = rd
-        .views
-        .iter()
-        .flat_map(|v| &v.dims)
-        .any(|d| d.editable);
+    let editable = rd.views.iter().flat_map(|v| &v.dims).any(|d| d.editable);
     assert!(
         editable,
         "at least one Direct (editable) driven dimension reaches a feature plan"
@@ -113,7 +113,11 @@ fn pinning_cav_w_makes_the_derived_widths_follow() {
 
     // cav_w = 26.5 ⇒ mouth = 26.5 − 2·3.0 = 20.5, rib = 26.5 + 2·2.75 = 32.0,
     // plate = 32.0 + 2·12.5 = 57.0.
-    assert!(approx_eq(got("cav_w"), 26.5, 1e-9), "cav_w = {}", got("cav_w"));
+    assert!(
+        approx_eq(got("cav_w"), 26.5, 1e-9),
+        "cav_w = {}",
+        got("cav_w")
+    );
     assert!(
         approx_eq(got("mouth_width"), 20.5, 1e-9),
         "mouth_width = {}",

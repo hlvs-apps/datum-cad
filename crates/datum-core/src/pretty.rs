@@ -49,10 +49,7 @@ fn fmt_prec(expr: &Expr, parent: u8) -> String {
     let (text, own) = match expr {
         Expr::Number { value, unit, .. } => (number(*value, unit), PREC_POSTFIX),
         Expr::Int { value, .. } => (value.to_string(), PREC_POSTFIX),
-        Expr::Ident { name, .. } => (
-            crate::eval::unmangle_name(name).to_string(),
-            PREC_POSTFIX,
-        ),
+        Expr::Ident { name, .. } => (crate::eval::unmangle_name(name).to_string(), PREC_POSTFIX),
         Expr::Path { module, name, .. } => {
             (format!("{}::{}", module.node, name.node), PREC_POSTFIX)
         }
@@ -163,12 +160,19 @@ mod tests {
     fn round(src: &str) -> String {
         let program = format!("fn f() -> Length {{ require({src}); return 1.0mm; }}");
         let parsed = crate::parser::parse_source(&program);
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         let crate::ast::Item::Fn(f) = &parsed.program[0] else {
             panic!("expected a fn");
         };
         let crate::ast::Stmt::Expr { expr, .. } = &f.body.stmts[0] else {
-            panic!("expected the require call statement, got {:?}", f.body.stmts[0]);
+            panic!(
+                "expected the require call statement, got {:?}",
+                f.body.stmts[0]
+            );
         };
         let Expr::Call { args, .. } = expr else {
             panic!("expected a call");

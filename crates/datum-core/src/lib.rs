@@ -36,10 +36,10 @@ pub mod span;
 pub mod token;
 
 // Front end.
-pub mod lexer;
-pub mod parser;
 /// `///` doc comments: the DESCRIPTION of a parameter, struct field or module context.
 pub mod doc;
+pub mod lexer;
+pub mod parser;
 
 // AST and semantic types.
 pub mod ast;
@@ -63,8 +63,8 @@ pub mod history;
 // their manufacturing parameters), replacing v1's top-level `target` decls. Pure
 // data — it lowers to the same `ir::TargetInfo` a v1 `target` produced, so the
 // obligation discharge engine (M2) is unchanged.
-pub mod process;
 pub mod laser;
+pub mod process;
 
 // LANGUAGE v2: the MODULE LOADER. A module is a directory of `.datum` files
 // sharing one scope (sibling files auto-visible); `import "path"` pulls in another
@@ -73,15 +73,15 @@ pub mod laser;
 // already consumes (it mangles imported names, rebases spans, and resolves +
 // visibility-checks every `module::name` path), so typeck/eval/check are
 // unchanged. Pure file-system + AST rewriting — no kernel.
+/// Module context parameters (`context c: T = default;`): lowered to ordinary
+/// leading parameters before typeck.
+pub mod context;
 pub mod module;
 /// Part names (`part.name = "…";`), the project file's naming convention and the name
 /// registry (LANGUAGE.md §7.5).
 pub mod naming;
 /// The part list of a project (`datum names csv`, `[partlist]` of datum.toml).
 pub mod partlist;
-/// Module context parameters (`context c: T = default;`): lowered to ordinary
-/// leading parameters before typeck.
-pub mod context;
 
 // Milestone 3: norm (ISO/DIN) data tables for standard, purchasable parts. Pure
 // data + parsing — no kernel, no global state. The durable semantic layer behind
@@ -102,8 +102,8 @@ pub mod configure;
 pub mod eval;
 // Parametric export, Phase 1: the expression graph over a part function's parameters
 // and the evaluator's symbolic shadow of every number (`Design::param`). Pure, no OCCT.
-pub mod param;
 pub mod fit;
+pub mod param;
 
 // `datum configure` GUI backend: driven 2D dimensioning. `placement` is the tiny,
 // pure affine-transform helper shared with the kernel's pattern lowering (so the
@@ -121,11 +121,11 @@ pub mod placement;
 pub mod dfm;
 pub mod geom;
 pub mod geom_stub;
-/// The named product tree of a union deliverable (its STEP, `interference(x)` reports).
-pub mod step_names;
 /// The per-part naming and distinct-print rules shared by `datum export` and the
 /// parametric export (file stems, print keys, print names).
 pub mod part_plan;
+/// The named product tree of a union deliverable (its STEP, `interference(x)` reports).
+pub mod step_names;
 // W3 modeling vocabulary: the evaluator/lowerer glue for `sphere`, the general
 // `revolve(profile, …)` and the point-path sweep — geometry-free validation and the
 // kernel-failure -> E-code mapping (E0492–E0496).
@@ -136,11 +136,11 @@ pub mod typeck;
 // the 2D cross-section polygon of a standard full-depth involute gear, which the
 // geometry backend extrudes (straight for a spur gear, twisted for a helical gear).
 pub mod gear;
-/// Printed (FDM) metric threads with tested clearances (`printed_thread`, `printed_thread_hole`).
-pub mod printed_thread;
 /// `datum inspect`: body survey, section curves, ray probes and thread / screw-pair fits of a
 /// geometry file or a design's built deliverables (the analysis, kernel-free).
 pub mod inspect;
+/// Printed (FDM) metric threads with tested clearances (`printed_thread`, `printed_thread_hole`).
+pub mod printed_thread;
 
 // Milestone 2: the obligation discharge engine (detail checkers). Kernel-agnostic
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.
@@ -185,6 +185,10 @@ pub mod retention;
 // Mechanism joints (`pivot` / `slide` / `rail` / `rest`): joint coordinates, the loop
 // solver and the closure residuals.
 pub mod mechanism;
+pub mod spring;
+pub mod spring_mount;
+pub mod spring_pose;
+pub mod spring_statics;
 // Mounting instructions written from a VERIFIED insertion order.
 pub mod mounting;
 // The motion check: every declared range swept, no collision anywhere along it.

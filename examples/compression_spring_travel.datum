@@ -1,0 +1,37 @@
+struct Seat { d: Length }
+
+fn plunger_fixture(at: Length = 32mm) -> Part {
+    let floor = move(box(36mm, 24mm, 4mm), -12mm, -12mm, 0mm);
+    let pin = move(cylinder(13mm, 42mm, datum_z()), 0mm, 0mm, 4mm);
+    // An offset key prevents the plunger from turning around the round guide.
+    let key = move(box(4mm, 4mm, 43mm), 16mm, -2mm, 3mm);
+    let base = fuse(floor, pin, key);
+    let bore = cylinder(13.6mm, 4mm, datum_z());
+    let ear = move(box(11mm, 8mm, 4mm), 11mm, -4mm, 0mm);
+    let key_slot = move(box(4.4mm, 4.4mm, 6mm), 15.8mm, -2.2mm, -1mm);
+    let plunger = cut(cut(fuse(cylinder(24mm, 4mm, datum_z()), ear), bore), key_slot);
+    rail(provide(base.guide, Seat { d: 13mm }, pin),
+         provide(plunger.guide, Seat { d: 13.6mm }, bore), 28mm, 32mm, at);
+
+    let keeper_bore = cylinder(13.1mm, 4mm, datum_z());
+    let keeper = cut(cylinder(20mm, 4mm, datum_z()), keeper_bore);
+    let stop = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 40mm);
+    glue(provide(base.keeper_seat, Seat { d: 13mm }, stop),
+         provide(keeper.mount, Seat { d: 13mm }, keeper_bore));
+
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(plunger.spring_seat, Seat { d: 18mm }, bore);
+    let rod = provide(base.spring_rod, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));
+    obligation(spring_force(bias) >= 39N, fdm);
+    return assembly(base, plunger, keeper);
+}
+
+fn main() {
+    process fdm;
+    let extended = plunger_fixture(32mm);
+    let pressed = plunger_fixture(28mm);
+    emit extended;
+    emit pressed;
+}

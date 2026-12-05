@@ -50,15 +50,32 @@ fn two_coaxial_pivots_with_conflicting_poses_are_e0776() {
     // The second pivot (the loop-closing one) is the error; the first, which placed the
     // arm, is named and labelled.
     assert!(
-        e.message.contains("`pin_hi` / `bore_hi`") && e.message.contains("`pin_lo` / `bore_lo` (`at` 0.000°)"),
+        e.message.contains("`pin_hi` / `bore_hi`")
+            && e.message.contains("`pin_lo` / `bore_lo` (`at` 0.000°)"),
         "both pivots are named: {}",
         e.message
     );
-    assert!(e.message.contains("`at` 45.000°") && e.message.contains("only with it at 0.000°"), "{}", e.message);
+    assert!(
+        e.message.contains("`at` 45.000°") && e.message.contains("only with it at 0.000°"),
+        "{}",
+        e.message
+    );
     let src = two_pivots("0deg", "45deg");
-    let hi = src.find("pivot(provide(base.pin_hi").expect("the second pivot");
-    let lo = src.find("pivot(provide(base.pin_lo").expect("the first pivot");
-    assert!(e.span.start >= hi, "the error sits on the second pivot: {:?}", e.span);
+    let hi = src
+        .find("pivot(provide(base.pin_hi")
+        .expect("the second pivot");
+    let lo = src
+        .find("pivot(provide(base.pin_lo")
+        .expect("the first pivot");
+    assert!(
+        e.span.start >= hi,
+        "the error sits on the second pivot: {:?}",
+        e.span
+    );
     assert_eq!(e.labels.len(), 1, "{:?}", e.labels);
-    assert!(e.labels[0].span.start >= lo && e.labels[0].span.start < hi, "{:?}", e.labels);
+    assert!(
+        e.labels[0].span.start >= lo && e.labels[0].span.start < hi,
+        "{:?}",
+        e.labels
+    );
 }

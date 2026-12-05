@@ -64,6 +64,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `assembly` + connectors | components + occurrences + joints on joint origins (rigid / revolute / slider / cylindrical / planar / ball) | **works** — the writer's joints (§6.1, `docs/targets/JOINTS.md`): poses follow the parameters, limits from datum's ranges |
 | `printed_thread*` | its own IR: a groove swept along the exact helix (above), cut / fused by Fusion | **works** — within the 1e-4 mm surface tolerance of the check (§12, §13.1) |
 | `spur_gear`, `helical_gear`, `import_geometry` | — | **freeze** (§7) |
+| installed springs (LANGUAGE.md §9.6), a host with an integral printed leaf, a living hinge | — | **freeze** at the solved working pose; the free parameters are held at their export values (§13.1) |
 | frozen geometry | exact `BRepBodyDefinition` in a `BaseFeature` (`datum-param` `targets::fusion::brep`) | **works** for every surface kind datum builds — plane, cylinder, cone, sphere, torus, NURBS — round trip exact (§7.1); STEP file import: **not possible on 2706** (§7) |
 
 An ellipse binds its full X and Y diameters to the corresponding major and minor
@@ -811,6 +812,15 @@ What stays frozen:
 - **Point-path sweeps** (`point_path`): Fusion's fitted spline is another curve than datum's
   (`trichter`).
 - Gears, imports, `pocket_to_fit`, insertion bevels / channels, `fillet_in`, joint geometry (§1).
+- **Springs and flexible printed parts** (LANGUAGE.md §9.6): every installed spring — compression,
+  extension, torsion, disc, wave spring, O-ring, a separate printed coil, a living hinge's web — is
+  its own component (`DeformedElement`, MODEL.md §3.1) holding its exact operating body at the
+  solved length, angle or squeeze, its occurrence at the solved seat pose (grounded, no joint); a
+  host with an integral printed leaf is one frozen body with the leaf deflected; a living hinge is a
+  rigid joint at its solved pose (`W0920`). Each body is `W0910`. No coil or seat binding follows a
+  parameter, so the scripts guard every free parameter at its export value: the parameters script
+  refuses a change (`frozen spring pose requires … at its export value; re-export to change it`) —
+  re-export with `--set`. `--strict` refuses such an export (`E0920`).
 
 `datum export … --target fusion --explain-frozen` lists exactly these (the Verschalung: the
 eight `trichter` sweeps).

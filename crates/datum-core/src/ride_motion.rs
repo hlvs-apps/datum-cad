@@ -586,7 +586,12 @@ fn group_relatives(
                 continue;
             }
             rel[other] = Some(tc.compose(&crate::assembly::relative_transform(
-                design, graph, e, cur, other, &[],
+                design,
+                graph,
+                e,
+                cur,
+                other,
+                &[],
             )));
             queue.push_back(other);
         }

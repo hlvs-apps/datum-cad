@@ -356,7 +356,11 @@ impl OptimizeOutcome {
 /// `Infeasible`, an indeterminate obligation is [`Feasibility::Indeterminate`]
 /// (conservatively not feasible), and only an all-PASS discharge is
 /// [`Feasibility::Feasible`].
-pub fn feasibility_at<B, F>(config: &OptimizeConfig, value: f64, make_backend: &mut F) -> Feasibility
+pub fn feasibility_at<B, F>(
+    config: &OptimizeConfig,
+    value: f64,
+    make_backend: &mut F,
+) -> Feasibility
 where
     B: GeometryBackend,
     F: FnMut() -> B,
@@ -1032,9 +1036,7 @@ pub fn select_material(
 
     match best {
         Some((choice, _)) => MaterialOutcome::Chosen(choice),
-        None => MaterialOutcome::None(NoMaterialReason::NoneMeetsConstraint(
-            constraint.describe(),
-        )),
+        None => MaterialOutcome::None(NoMaterialReason::NoneMeetsConstraint(constraint.describe())),
     }
 }
 
@@ -1069,15 +1071,14 @@ fn measure_design_volume(
             "the source produced no IR to build".to_string(),
         ));
     };
-    let handle = crate::geom::lower(design, backend)
-        .map_err(|diags| {
-            VolumeError::BuildFailed(
-                diags
-                    .first()
-                    .map(|d| d.message.clone())
-                    .unwrap_or_else(|| "geometry could not be built".to_string()),
-            )
-        })?;
+    let handle = crate::geom::lower(design, backend).map_err(|diags| {
+        VolumeError::BuildFailed(
+            diags
+                .first()
+                .map(|d| d.message.clone())
+                .unwrap_or_else(|| "geometry could not be built".to_string()),
+        )
+    })?;
     backend.volume(handle).map_err(|_| VolumeError::Unavailable)
 }
 
@@ -1235,7 +1236,13 @@ mod tests {
         fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
             Err(GeometryError::new("wall backend: no volume"))
         }
-        fn bounding_extent(&mut self, _h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
+        fn bounding_extent(
+            &mut self,
+            _h: Handle,
+            _dx: f64,
+            _dy: f64,
+            _dz: f64,
+        ) -> GeometryResult<f64> {
             Err(GeometryError::new("wall backend: no bounding_extent"))
         }
         fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
@@ -1311,7 +1318,13 @@ mod tests {
         // An override naming a param the program does not declare is a clean compile
         // error => infeasible (never a panic), exercised through the oracle.
         let src = wall_fixture(1.0);
-        let config = OptimizeConfig::new(&src, "does_not_exist", 1.0, 10.0, Objective::minimize_param());
+        let config = OptimizeConfig::new(
+            &src,
+            "does_not_exist",
+            1.0,
+            10.0,
+            Objective::minimize_param(),
+        );
         let mut make = WallBackend::new;
         // Any probe is infeasible (the override does not name a real param).
         assert_eq!(
@@ -1343,14 +1356,21 @@ mod tests {
         let mut overrides = BTreeMap::new();
         overrides.insert("outer_d".to_string(), Quantity::mm(7.0));
         let result = crate::pipeline::compile_with_overrides(&src, &overrides);
-        assert!(result.accepted(), "override compiles: {:?}", result.diagnostics);
+        assert!(
+            result.accepted(),
+            "override compiles: {:?}",
+            result.diagnostics
+        );
         let design = result.design.expect("IR");
         let mut b = StubBackend::new();
         crate::geom::lower(&design, &mut b).expect("lowers");
-        let has_7mm = b.nodes().iter().any(|n| {
-            matches!(n, StubNode::Cylinder { diameter, .. } if (*diameter - 7.0).abs() < 1e-9)
-        });
-        assert!(has_7mm, "the overridden outer_d (7mm) should appear as a cylinder");
+        let has_7mm = b.nodes().iter().any(
+            |n| matches!(n, StubNode::Cylinder { diameter, .. } if (*diameter - 7.0).abs() < 1e-9),
+        );
+        assert!(
+            has_7mm,
+            "the overridden outer_d (7mm) should appear as a cylinder"
+        );
     }
 
     // -- BUILD 4: the optimizer search ------------------------------------
@@ -1413,13 +1433,19 @@ mod tests {
         let config = OptimizeConfig::new(&src, "outer_d", 4.0, 12.0, Objective::minimize_param());
         let mut make = WallBackend::new;
         let outcome = optimize(&config, &mut make);
-        assert!(!outcome.is_found(), "an impossible constraint must yield no solution");
+        assert!(
+            !outcome.is_found(),
+            "an impossible constraint must yield no solution"
+        );
         match outcome {
             OptimizeOutcome::NoFeasible(NoFeasibleReason::NoneInRange { any_indeterminate }) => {
                 // Every probe was a confident FAIL (not indeterminate): the wall
                 // backend measures a real value, so the verdict is "violated", not
                 // "unknown".
-                assert!(!any_indeterminate, "the failures are confident, not indeterminate");
+                assert!(
+                    !any_indeterminate,
+                    "the failures are confident, not indeterminate"
+                );
             }
             other => panic!("expected NoneInRange, got {other:?}"),
         }
@@ -1435,7 +1461,11 @@ mod tests {
         let mut make = WallBackend::new;
         let outcome = optimize(&config, &mut make);
         let p = outcome.point().expect("a feasible optimum");
-        assert!((p.value - 12.0).abs() < 1e-9, "largest feasible should be hi=12, got {}", p.value);
+        assert!(
+            (p.value - 12.0).abs() < 1e-9,
+            "largest feasible should be hi=12, got {}",
+            p.value
+        );
     }
 
     #[test]
@@ -1501,8 +1531,7 @@ mod tests {
         // optimum UNAVAILABLE — never a fabricated mass.
         let src = wall_fixture(1.0);
         let pla = *crate::material::material_by_name("PLA").unwrap();
-        let config =
-            OptimizeConfig::new(&src, "outer_d", 4.0, 12.0, Objective::minimize_mass(pla));
+        let config = OptimizeConfig::new(&src, "outer_d", 4.0, 12.0, Objective::minimize_mass(pla));
         let mut make = WallBackend::new;
         let outcome = optimize(&config, &mut make);
         // Feasible points exist (the wall obligation passes for outer_d >= 6), but
@@ -1577,7 +1606,10 @@ mod tests {
             &mut b,
         );
         let choice = outcome.choice().expect("a material meets the 3g budget");
-        assert_eq!(choice.material.name, "ABS", "cheapest meeting the budget is ABS");
+        assert_eq!(
+            choice.material.name, "ABS",
+            "cheapest meeting the budget is ABS"
+        );
         // Its mass is ~1.04 g (1 cm³ * 1.04 g/cm³).
         assert!((choice.mass_grams.unwrap() - 1.04).abs() < 1e-9);
     }
@@ -1702,7 +1734,10 @@ mod tests {
         assert_eq!(pts[10], 10.0);
         // Evenly spaced by 1.0.
         for (i, p) in pts.iter().enumerate() {
-            assert!((p - i as f64).abs() < 1e-9, "point {i} should be {i}, got {p}");
+            assert!(
+                (p - i as f64).abs() < 1e-9,
+                "point {i} should be {i}, got {p}"
+            );
         }
         // A degenerate range yields a single point.
         assert_eq!(sample_points(5.0, 5.0, 16), vec![5.0]);

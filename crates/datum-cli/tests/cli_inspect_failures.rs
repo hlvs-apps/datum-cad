@@ -82,7 +82,10 @@ fn a_body_that_cannot_be_measured_is_e0792_and_exit_3() {
     );
     let (code, out, err) = run(&["inspect", &stl, "--ray=1,1,1:1,0,0"]);
     assert_eq!(code, Some(3), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains("body 2: part #2\n  not measured (E0792)\n"), "{out}");
+    assert!(
+        out.contains("body 2: part #2\n  not measured (E0792)\n"),
+        "{out}"
+    );
     assert!(!out.contains("cannot measure"), "{out}");
     assert!(
         err.contains(&format!(
@@ -93,7 +96,10 @@ fn a_body_that_cannot_be_measured_is_e0792_and_exit_3() {
     );
     // The measurable body is still reported in full.
     assert!(out.contains("body 1: part\n  volume 166.6667 mm³"), "{out}");
-    assert!(out.contains("in material: -1.0000..7.0000 (8.0000)\n"), "{out}");
+    assert!(
+        out.contains("in material: -1.0000..7.0000 (8.0000)\n"),
+        "{out}"
+    );
     // Selecting only the measurable body is a clean read.
     let (code, out, err) = run(&["inspect", &stl, "--body", "1"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
@@ -123,6 +129,9 @@ fn a_huge_or_tiny_ray_direction_is_a_direction() {
             ),
             "{d}\n{out}"
         );
-        assert!(out.contains("in material: 5.0000..35.0000 (30.0000)\n"), "{d}\n{out}");
+        assert!(
+            out.contains("in material: 5.0000..35.0000 (30.0000)\n"),
+            "{d}\n{out}"
+        );
     }
 }

@@ -108,7 +108,10 @@ fn printed_threads_are_measured_back_from_a_design_and_a_step_file() {
     let screw = &out[out.find("body 1: screw").expect("screw")..out.find("body 2:").expect("2")];
     let hole = &out[out.find("body 2: cutter").expect("cutter")..];
     for (part, major, scale) in [(screw, 5.4, 0.9), (hole, 6.498, 1.083)] {
-        assert!(part.contains("external") && part.contains("right-hand"), "{part}");
+        assert!(
+            part.contains("external") && part.contains("right-hand"),
+            "{part}"
+        );
         assert!((number_after(part, "pitch ") - 1.0).abs() < 2e-4, "{part}");
         assert!(
             (number_after(part, "major Ø") - major).abs() < 2e-3,
@@ -181,10 +184,16 @@ fn an_accepted_designs_build_warnings_are_printed() {
     );
     let (code, out, err) = run(&["inspect", &src]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(err.contains("W0491") && err.contains("cut_opt removed no material"), "{err}");
+    assert!(
+        err.contains("W0491") && err.contains("cut_opt removed no material"),
+        "{err}"
+    );
     assert!(!out.contains("W0491"), "warnings go to stderr:\n{out}");
     assert!(out.contains("1 body (design)"), "{out}");
-    assert!((number_after(&out, "volume ") - 20.0 * 10.0 * 6.0).abs() < 1e-3, "{out}");
+    assert!(
+        (number_after(&out, "volume ") - 20.0 * 10.0 * 6.0).abs() < 1e-3,
+        "{out}"
+    );
 }
 
 #[test]
@@ -230,12 +239,23 @@ fn a_left_hand_thread_is_measured_and_pairs_only_with_a_left_hand_one() {
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     let body = |n: usize| {
         let at = out.find(&format!("body {n}: ")).expect("body");
-        let end = out[at + 1..].find("\nbody ").map_or(out.len(), |e| at + 1 + e);
+        let end = out[at + 1..]
+            .find("\nbody ")
+            .map_or(out.len(), |e| at + 1 + e);
         &out[at..end]
     };
-    assert!(body(1).contains("external (read on the outermost surface), right-hand"), "{out}");
-    assert!(body(2).contains("external (read on the outermost surface), left-hand"), "{out}");
-    assert!(body(3).contains("external (read on the outermost surface), left-hand"), "{out}");
+    assert!(
+        body(1).contains("external (read on the outermost surface), right-hand"),
+        "{out}"
+    );
+    assert!(
+        body(2).contains("external (read on the outermost surface), left-hand"),
+        "{out}"
+    );
+    assert!(
+        body(3).contains("external (read on the outermost surface), left-hand"),
+        "{out}"
+    );
     assert!(
         out.contains(
             "body 1 in body 3: not a pair — the sizes fit, but the screw is right-hand and the \
@@ -244,8 +264,13 @@ fn a_left_hand_thread_is_measured_and_pairs_only_with_a_left_hand_one() {
         "{out}"
     );
     // the mirrored screw in the mirrored cutter: the tested M6 fit (radial engagement 0.115)
-    let pair = &out[out.find("body 2 in body 3: flank gap 0.2").expect("a left-hand pair")..];
-    assert!((number_after(pair, "engagement ") - 0.115).abs() < 2e-3, "{out}");
+    let pair = &out[out
+        .find("body 2 in body 3: flank gap 0.2")
+        .expect("a left-hand pair")..];
+    assert!(
+        (number_after(pair, "engagement ") - 0.115).abs() < 2e-3,
+        "{out}"
+    );
     assert!(!out.contains("body 1 in body 3: flank gap"), "{out}");
 }
 
@@ -264,9 +289,18 @@ fn a_given_thread_axis_is_used_and_re_centred_on_the_crest() {
     // 0.05 mm off the thread's axis and pointing down: re-centred, reported along +Z
     let (code, out, err) = run(&["inspect", &src, "--thread", "--axis", "10.05,0,6:0,0,-1"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains("axis (0.0000, 0.0000, 1.0000) through ("), "{out}");
-    assert!((number_after(&out, "through (") - 10.0).abs() < 1e-3, "{out}");
-    assert!((number_after(&out, "major Ø") - 6.498).abs() < 2e-3, "{out}");
+    assert!(
+        out.contains("axis (0.0000, 0.0000, 1.0000) through ("),
+        "{out}"
+    );
+    assert!(
+        (number_after(&out, "through (") - 10.0).abs() < 1e-3,
+        "{out}"
+    );
+    assert!(
+        (number_after(&out, "major Ø") - 6.498).abs() < 2e-3,
+        "{out}"
+    );
     assert!((number_after(&out, "pitch ") - 1.0).abs() < 2e-4, "{out}");
     // an axis beside the body is measured as given (the symmetry axis would find the thread)
     let (code, out, err) = run(&["inspect", &src, "--thread", "--axis", "40,0,0:0,0,1"]);
@@ -291,14 +325,23 @@ fn an_stl_file_is_measured_as_its_mesh() {
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     let (code, out, err) = run(&["inspect", stl, "--ray", "0,5,3:1,0,0"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains("1 body (STL)") && out.contains("body 1: block"), "{out}");
+    assert!(
+        out.contains("1 body (STL)") && out.contains("body 1: block"),
+        "{out}"
+    );
     assert!(out.contains("(20.0000 × 10.0000 × 6.0000)"), "{out}");
     // the faceted bore is a little smaller than the true one (its chords lie inside it)
     let exact = 20.0 * 10.0 * 6.0 - std::f64::consts::PI * 4.0 * 6.0;
     let vol = number_after(&out, "volume ");
-    assert!(vol >= exact && vol < exact * 1.002, "{vol} vs {exact}\n{out}");
+    assert!(
+        vol >= exact && vol < exact * 1.002,
+        "{vol} vs {exact}\n{out}"
+    );
     // a triangle mesh: plane faces only
-    assert!(out.contains(" plane)") && !out.contains("cylinder"), "{out}");
+    assert!(
+        out.contains(" plane)") && !out.contains("cylinder"),
+        "{out}"
+    );
     assert!(
         out.contains("in material: 0.0000..8.0000 (8.0000), 12.0000..20.0000 (8.0000)"),
         "{out}"
@@ -334,9 +377,15 @@ fn a_step_file_with_several_bodies_lists_each_and_body_selects() {
     // `--body 2`: the header still counts both, only body 2 is measured
     let (code, out, err) = run(&["inspect", step, "--body", "2"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains("2 bodies (STEP)") && out.contains("body 2: asm/gross"), "{out}");
+    assert!(
+        out.contains("2 bodies (STEP)") && out.contains("body 2: asm/gross"),
+        "{out}"
+    );
     assert!(!out.contains("body 1:"), "{out}");
-    assert!((number_after(&out, "volume ") - 1000.0).abs() < 1e-6, "{out}");
+    assert!(
+        (number_after(&out, "volume ") - 1000.0).abs() < 1e-6,
+        "{out}"
+    );
     // past the last body: a usage error naming the count
     let (code, _, err) = run(&["inspect", step, "--body", "3"]);
     assert_eq!(code, Some(2), "{err}");
@@ -389,7 +438,10 @@ fn points_lists_every_sample_of_a_section_curve() {
             let (y, z) = (v[0], v[1]);
             // on the cone: x² + y² = r(z)², r = 5 - 0.3 z, at x = 1
             let r = 5.0 - 0.3 * z;
-            assert!((1.0 + y * y - r * r).abs() < 2e-3, "({y}, {z}) off the cone\n{out}");
+            assert!(
+                (1.0 + y * y - r * r).abs() < 2e-3,
+                "({y}, {z}) off the cone\n{out}"
+            );
         }
     }
     assert_eq!(curves, 2, "{out}");

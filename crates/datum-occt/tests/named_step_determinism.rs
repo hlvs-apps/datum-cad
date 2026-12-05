@@ -54,7 +54,8 @@ fn every_named_step_of_a_process_equals_its_first() {
         for k in 0..2 {
             let (h, tree) = deliverable(&mut b);
             let path = dir.join(format!("rig_{round}_{k}.step"));
-            b.write_step_named(h, &tree, &path).expect("write named STEP");
+            b.write_step_named(h, &tree, &path)
+                .expect("write named STEP");
             let bytes = std::fs::read(&path).expect("read back");
             // The file names itself in its header: compare with the name normalized.
             let text = String::from_utf8_lossy(&bytes).replace(&format!("rig_{round}_{k}"), "rig");
@@ -80,7 +81,8 @@ fn every_named_step_of_a_process_equals_its_first() {
             })
             .collect();
         let path = dir.join(format!("asm_{k}.step"));
-        b.write_step_assembly(&items, "rig", &path).expect("write assembled STEP");
+        b.write_step_assembly(&items, "rig", &path)
+            .expect("write assembled STEP");
         assembled.push(std::fs::read(&path).expect("read back"));
     }
     same_as_first("assembled STEP", &assembled);
@@ -93,7 +95,12 @@ fn same_as_first(what: &str, written: &[Vec<u8>]) {
         if w != first {
             let a = String::from_utf8_lossy(first);
             let b = String::from_utf8_lossy(w);
-            let diff: Vec<(&str, &str)> = a.lines().zip(b.lines()).filter(|(x, y)| x != y).take(6).collect();
+            let diff: Vec<(&str, &str)> = a
+                .lines()
+                .zip(b.lines())
+                .filter(|(x, y)| x != y)
+                .take(6)
+                .collect();
             panic!("{what} #{i} differs from the first one written: {diff:#?}");
         }
     }

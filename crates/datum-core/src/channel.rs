@@ -211,7 +211,14 @@ fn check_one(
     // COMBINE on the lattice: a confident FAIL on either axis dominates; else an
     // INDETERMINATE on either; else PASS.
     let status = combine(path, seat_status);
-    let detail = detail_line(entry_tag_in, build.axis, status, path, seat_status, seat_overlap);
+    let detail = detail_line(
+        entry_tag_in,
+        build.axis,
+        status,
+        path,
+        seat_status,
+        seat_overlap,
+    );
 
     ChannelCheck {
         shape,
@@ -314,7 +321,8 @@ mod tests {
     use super::*;
     use crate::geom::{GeometryBackend, GeometryResult, Handle, StubBackend};
     use crate::ir::{
-        AssetFormat, ChannelClearance, ImportedAsset, MateKind, ShapeKind, SubShapeKind, SubShapeRef,
+        AssetFormat, ChannelClearance, ImportedAsset, MateKind, ShapeKind, SubShapeKind,
+        SubShapeRef,
     };
     use crate::units::Quantity;
 
@@ -377,7 +385,10 @@ mod tests {
             report.channels[0].detail
         );
         assert_ne!(report.channels[0].status, Status::Pass);
-        assert!(!report.has_blocked(), "indeterminate is a soft, not hard, fail");
+        assert!(
+            !report.has_blocked(),
+            "indeterminate is a soft, not hard, fail"
+        );
         assert_eq!(report.indeterminate(), 1);
         assert_eq!(report.verified(), 0);
     }

@@ -140,7 +140,7 @@ pub struct DatumMapping {
     /// compared with the replayed occurrence.
     pub occurrences: Vec<(OccPath, ShapeId)>,
     /// Occurrence ↔ the NAME of a hardware item of datum's assembled STEP (a bolted
-    /// fastener's envelope, a panel nut — `assembly_export::place_hardware`, the placement
+    /// fastener's envelope, a panel nut, or an operating spring — the placement
     /// `datum assembly -o` writes): compared with the replayed occurrence.
     pub hardware: Vec<(OccPath, String)>,
 }
@@ -363,6 +363,20 @@ fn compare_point<B: GeometryBackend>(
     // datum's hardware at this point: every fastener and panel nut where the assembled STEP
     // puts it.
     let hardware = match (root, placements) {
+        (Some(r), Ok(_)) if !design.spring_sites.is_empty() => {
+            let scoped = design.scoped_to(r);
+            let graph = datum_core::assembly::build_graph_for(&scoped, r);
+            let solved = datum_core::assembly::solve(&scoped, &graph);
+            datum_core::assembly_export::plan_assembly_export(&scoped, &graph, &solved, backend)
+                .map(|p| {
+                    p.items
+                        .into_iter()
+                        .skip(p.members)
+                        .map(|i| (i.name, i.handle))
+                        .collect()
+                })
+                .map_err(|d| format!("datum does not plan its assembly: {}", diagnostics(&d)))
+        }
         (Some(r), Ok(p)) => {
             let graph = datum_core::assembly::build_graph_for(design, r);
             let solved = datum_core::assembly::solve(design, &graph);

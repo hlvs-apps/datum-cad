@@ -1,0 +1,5 @@
+---
+source: crates/datum-cli/tests/spring_integration.rs
+expression: rows(&fixed_report)
+---
+spring #0: 39.794922 N at 32.000000 mm | bearing PASS, clearance PASS, strength PASS (237.617644/891.000000 MPa), guide PASS | fixed at this pose

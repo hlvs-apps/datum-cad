@@ -1,9 +1,7 @@
 //! The BILL OF MATERIALS (BOM) — the *buildability* pillar.
 //!
-//! A design's purchasable standard parts should be orderable straight from the
-//! compiler. This module walks [`Design::standard_parts`], GROUPS identical parts
-//! into counted line items, sorts them DETERMINISTICALLY, and renders a stable
-//! columnar text table the CLI prints.
+//! Group standard parts and mounted spring specifications into orderable line
+//! items. The stable columnar table is independent of working spring poses.
 //!
 //! Two parts are *identical* (one line item) when they share a `(kind, norm,
 //! designation)` key — e.g. six `ISO 4762 M8x20` cap screws are ONE line with
@@ -21,6 +19,8 @@
 //! a fabrication model, so the BOM needs no geometry kernel.
 
 use crate::ir::{Design, Process, StandardPart};
+use crate::material::WireMaterialId;
+use crate::spring::{Compression, SpringKind};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -63,10 +63,29 @@ pub struct Bom {
 }
 
 impl Bom {
-    /// Build the BOM of a [`Design`]: group its standard parts into counted line
-    /// items, sorted deterministically. A design with no standard parts yields an
-    /// empty BOM (`lines.is_empty()`), never an error.
+    /// Group the standard parts and mounted springs of a checked design into
+    /// counted line items, sorted deterministically.
     pub fn of(design: &Design) -> Bom {
+        Self::of_roots(design, crate::history::assembly_root(design))
+    }
+
+    /// Count the living-hinge prints shared by the supplied emitted poses.
+    pub fn of_roots(design: &Design, roots: impl IntoIterator<Item = crate::ir::ShapeId>) -> Bom {
+        Self::with_print_plan(design, || {
+            let roots: Vec<_> = roots
+                .into_iter()
+                .map(|root| ("assembly", Some(root)))
+                .collect();
+            crate::part_plan::plan_named_parts(design, &roots)
+        })
+    }
+
+    /// Use the same fabrication plan and file stems as the per-part export.
+    pub fn of_emits(design: &Design, emits: &[crate::eval::EmittedDeliverable]) -> Bom {
+        Self::with_print_plan(design, || crate::part_plan::plan_parts(design, emits))
+    }
+
+    fn with_print_plan(design: &Design, plan: impl FnOnce() -> crate::part_plan::PartPlan) -> Bom {
         // Group into counted lines with a BTreeMap (NEVER a HashMap) so the order is
         // a deterministic function of the key — same source ⇒ same BOM, byte for byte.
         let mut groups: BTreeMap<LineKey, usize> = BTreeMap::new();
@@ -83,6 +102,40 @@ impl Bom {
         for (index, part) in design.standard_parts.iter().enumerate() {
             let key = line_key(part);
             *groups.entry(key).or_insert(0) += installed[index].max(1);
+        }
+        // Each site in a checked design belongs to at least one emitted assembly.
+        // A site ID is the same physical application in every view of that assembly.
+        let mut has_hinge = false;
+        for site in &design.spring_sites {
+            if matches!(site.mount, crate::spring::SpringMount::Flexure { .. }) {
+                has_hinge = true;
+                continue;
+            }
+            if let Some(key) = design
+                .springs
+                .get(site.spring.0)
+                .and_then(|spec| spring_line_key(spec.kind))
+            {
+                *groups.entry(key).or_insert(0) += 1;
+            }
+        }
+
+        if has_hinge {
+            for part in plan().parts {
+                let Some(print) = part.hinge else {
+                    continue;
+                };
+                let s = print.hinge;
+                let key = LineKey {
+                    norm: "FDM".into(),
+                    kind_name: "living hinge print",
+                    designation: format!(
+                        "{} — {} one-piece hinged assembly, {} × {} × {} mm web",
+                        part.stem, s.material.ident, s.length, s.width, s.thickness
+                    ),
+                };
+                *groups.entry(key).or_insert(0) += part.count;
+            }
         }
 
         let lines = groups
@@ -213,6 +266,100 @@ fn line_key(part: &StandardPart) -> LineKey {
     }
 }
 
+fn wire_stock(material: WireMaterialId) -> &'static str {
+    match material {
+        WireMaterialId::Dh => "EN 10270-1 DH",
+        WireMaterialId::Ns14310 => "EN 10270-3 1.4310 NS",
+    }
+}
+
+fn spring_line_key(kind: SpringKind) -> Option<LineKey> {
+    use crate::spring::strip::StripSpring;
+    let (norm, kind_name, designation) = match kind {
+        SpringKind::Compression(coil) => return Some(compression_line_key(coil)),
+        SpringKind::Leaf(_) | SpringKind::Flexure(_) => return None,
+        SpringKind::PrintedCoil(s) => (
+            "FDM",
+            "printed coil",
+            format!(
+                "{} Ø{} × {} × {} × {} mm, {} active, up {:?}",
+                s.material.ident, s.diameter, s.width, s.thickness, s.free, s.turns, s.print_up
+            ),
+        ),
+        SpringKind::Extension(s) => {
+            let wire = s.wire();
+            ("EN 13906-2", "extension spring", format!(
+                "{}, wire Ø{} mm, mean Ø{} mm, free bearing gap {} mm, {} body turns, full machine hooks, bend radius {} mm, initial tension {} N",
+                wire_stock(wire.material), wire.d, wire.mean_d, s.free_length(), s.body_turns(), s.bend_radius(), s.initial_tension()))
+        }
+        SpringKind::Torsion(s) => {
+            let wire = s.wire();
+            let [a, b] = s.leg_lengths();
+            (
+                "EN 13906-3",
+                "torsion spring",
+                format!(
+                    "{}, wire Ø{} mm, mean Ø{} mm, {} turns, right-hand, tangential legs {a} × {b} mm, free leg angle {:.3}° A→B",
+                    wire_stock(wire.material),
+                    wire.d,
+                    wire.mean_d,
+                    s.active_coils(),
+                    s.free_leg_angle().to_degrees()
+                ),
+            )
+        }
+        SpringKind::Strip(s) => {
+            let stock = s.stock();
+            let dims = format!("OD {} mm, ID {} mm, thickness {} mm, free height {} mm, E {} MPa, ν {}, Rp0.2 {} MPa",
+                s.outer_d(), s.inner_d(), s.solid_length(), s.free_length(), stock.youngs_modulus(), stock.poisson_ratio(), stock.proof_stress());
+            match s {
+                StripSpring::Disc(d) => (
+                    "EN 16984",
+                    "disc spring",
+                    format!("{dims}, cone height {} mm", d.cone_height()),
+                ),
+                StripSpring::Wave(w) => (
+                    "—",
+                    "wave spring",
+                    format!(
+                        "{dims}, single turn, {} waves, end gap {:.6}°",
+                        w.waves(),
+                        w.gap().to_degrees()
+                    ),
+                ),
+            }
+        }
+        SpringKind::Ring(s) => (
+            "—",
+            "O-ring",
+            format!("ID × cord {} × {} mm", s.inner_d(), s.cord()),
+        ),
+    };
+    Some(LineKey {
+        norm: norm.into(),
+        kind_name,
+        designation,
+    })
+}
+
+fn compression_line_key(coil: Compression) -> LineKey {
+    let wire = coil.wire();
+    let stock = wire_stock(wire.material);
+    let length = coil.min_length();
+    let load = coil.force(length);
+    // The material and coil-bind limits are properties of the orderable spring.
+    // Guide and buckling checks depend on where it is mounted.
+    let rated = load * (coil.operating_stress_limit() / coil.corrected_stress(length)).min(1.0);
+    LineKey {
+        designation: format!(
+            "{stock}, wire Ø{} mm, mean Ø{} mm, free OD {} mm, free L {} mm, {} active turns, right-hand, closed and ground, {:.3} N/mm, axial rating {:.3} N",
+            wire.d, wire.mean_d, coil.outer_d(), coil.free_length(), coil.active_coils(), coil.rate(), rated,
+        ),
+        norm: "EN 13906-1".into(),
+        kind_name: "compression spring",
+    }
+}
+
 /// The cited norm reference for a part: the `norm` recorded on its
 /// [`Process::Purchased`] marker (the durable provenance). A standard part is ALWAYS
 /// purchased, but we fall back to the kind's canonical
@@ -264,7 +411,11 @@ mod tests {
         ]);
         let bom = Bom::of(&design);
 
-        assert_eq!(bom.line_items(), 2, "two distinct designations ⇒ two line items");
+        assert_eq!(
+            bom.line_items(),
+            2,
+            "two distinct designations ⇒ two line items"
+        );
         assert_eq!(bom.total_qty(), 4, "four screws total");
 
         // Sorted by designation: M8x16 (qty 1) comes before M8x20 (qty 3).
@@ -344,7 +495,11 @@ mod tests {
         let table = Bom::of(&design).render();
         let lines: Vec<&str> = table.lines().collect();
         // Header, rule, one data line, totals.
-        assert_eq!(lines.len(), 4, "header + rule + 1 data row + totals, got:\n{table}");
+        assert_eq!(
+            lines.len(),
+            4,
+            "header + rule + 1 data row + totals, got:\n{table}"
+        );
         assert!(lines[0].starts_with("Qty"));
         assert!(lines[1].chars().all(|c| c == '-' || c == ' '));
         assert!(lines[2].contains('2') && lines[2].contains("M8x20"));

@@ -1,0 +1,23 @@
+struct Guide { d: Length }
+
+fn crossed(x: Length = 0mm, y: Length = 0mm) -> Part {
+    let base = box(12mm, 12mm, 2mm);
+    let a = move(box(0.1mm, 0.1mm, 200mm), -0.05mm, 4.95mm, 8mm);
+    let b = move(box(0.1mm, 0.1mm, 200mm), 4.95mm, -0.05mm, 8mm);
+    let x_guide = rotate(cylinder(1mm, 11mm, datum_z()), 0, 1, 0, 90deg);
+    let x_bore = rotate(cylinder(1.6mm, 1mm, datum_z()), 0, 1, 0, 90deg);
+    let y_guide = rotate(cylinder(1mm, 11mm, datum_z()), 1, 0, 0, -90deg);
+    let y_bore = rotate(cylinder(1.6mm, 1mm, datum_z()), 1, 0, 0, -90deg);
+    let p = provide(base.x, Guide { d: 1mm }, x_guide);
+    let q = provide(a.bore, Guide { d: 1.6mm }, x_bore);
+    rail(p, q, 0mm, 9.6mm, x);
+    rail(provide(base.y, Guide { d: 1mm }, y_guide),
+         provide(b.bore, Guide { d: 1.6mm }, y_bore), 0mm, 9.6mm, y);
+    obligation(drive_force(p, q) == 0N, fdm);
+    return assembly(base, a, b);
+}
+
+fn main() {
+    process fdm;
+    emit crossed();
+}

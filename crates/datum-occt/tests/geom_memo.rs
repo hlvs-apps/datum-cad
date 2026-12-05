@@ -52,7 +52,10 @@ fn a_second_lowering_reaches_the_geometry_memo() {
     let second = lower_with_placements_with_warnings(&d, &mut b).expect("lowers again");
     assert_ne!(second.handle, first.handle, "built again, not served whole");
     let s = b.geom_memo_stats();
-    assert!(s.hits >= hits + 4, "every link is a P2 memo instance: {s:?}");
+    assert!(
+        s.hits >= hits + 4,
+        "every link is a P2 memo instance: {s:?}"
+    );
     assert_eq!(
         b.volume(second.handle).expect("live").to_bits(),
         b.volume(first.handle).expect("live").to_bits()

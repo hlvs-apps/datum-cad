@@ -148,10 +148,7 @@ const COARSE_PITCH: &[(u32, f64)] = &[
 /// Example: `coarse_pitch_mm(8.0)` is `Some(1.25)` (M8 coarse pitch).
 pub fn coarse_pitch_mm(nominal_mm: f64) -> Option<f64> {
     let n = round_nominal(nominal_mm)?;
-    COARSE_PITCH
-        .iter()
-        .find(|(d, _)| *d == n)
-        .map(|(_, p)| *p)
+    COARSE_PITCH.iter().find(|(d, _)| *d == n).map(|(_, p)| *p)
 }
 
 // ===========================================================================
@@ -240,9 +237,7 @@ const CAP_SCREWS: &[CapScrewRow] = &[
         head_diameter: 10.0,
         head_height: 6.0,
         key_size: 5.0,
-        standard_lengths: &[
-            10.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 50.0, 60.0,
-        ],
+        standard_lengths: &[10.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 50.0, 60.0],
     },
     CapScrewRow {
         nominal: 80,
@@ -648,8 +643,9 @@ mod tests {
         // metric screw-length progression; the encoded tables are a stocked subset
         // of it.
         const PREFERRED: &[f64] = &[
-            3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0,
-            65.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 180.0, 200.0,
+            3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0,
+            55.0, 60.0, 65.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0,
+            180.0, 200.0,
         ];
         for size in [2.0f64, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0] {
             let cs = cap_screw(size).expect("size in table");

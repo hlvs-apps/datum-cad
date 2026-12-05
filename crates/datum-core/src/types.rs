@@ -84,6 +84,18 @@ pub enum Type {
     /// assignable to `part.material`; its properties read as dimensioned values
     /// (`petg.youngs_modulus` is a `Stress`). Annotatable as `Material`.
     Material,
+    /// Immutable spring specification.
+    Spring,
+    /// A spring builder whose kind is known at type checking time.
+    KnownSpring(crate::spring::SpringFamily),
+    /// Formed strip stock for disc and wave springs.
+    SpringStrip,
+    /// One physical force element between located seats.
+    SpringSite,
+    /// A declared unilateral contact.
+    StopSite,
+    /// An opaque rod or bore guide claim.
+    SpringGuide,
     /// A RETAINED JOINT spec (W5): the result of `ball_joint(...)` / `hinge_joint(...)`.
     /// Its fields are the two generated features (`j.ball` / `j.socket`, `j.pin` /
     /// `j.barrel` — `Solid`s in the joint frame) and their attachment dimensions
@@ -190,6 +202,11 @@ impl Type {
             "StandardPart" => Some(Type::StandardPart),
             // A tabulated material (`fn link(m: Material = petg)`).
             "Material" => Some(Type::Material),
+            "Spring" => Some(Type::Spring),
+            "SpringStrip" => Some(Type::SpringStrip),
+            "SpringSite" => Some(Type::SpringSite),
+            "StopSite" => Some(Type::StopSite),
+            "SpringGuide" => Some(Type::SpringGuide),
             // A retained-joint spec (`fn link(j: Joint)`).
             "Joint" => Some(Type::Joint),
             // A dovetail spec (`fn half(d: Dovetail)`).
@@ -233,7 +250,7 @@ impl Type {
             // v2: a `Solid` auto-casts to a `Part` where a `Part` is expected
             // (`-> Part { return some_solid; }`, `emit some_solid;`). A
             // `StandardPart` (a purchased norm part) is also a `Part`.
-            (Type::Solid, Type::Part) => true,
+            (Type::Solid, Type::Part) | (Type::KnownSpring(_), Type::Spring) => true,
             (Type::StandardPart, Type::Part) => true,
             // Covariant in the element under the SAME assignability rule, so
             // `[Solid]` -> `[Part]` and `[Count]` -> `[Dimensionless]` compose
@@ -274,6 +291,11 @@ impl Type {
             Type::Target => "Target".to_string(),
             Type::ProcessSettings => "ProcessSettings".to_string(),
             Type::Material => "Material".to_string(),
+            Type::Spring | Type::KnownSpring(_) => "Spring".to_string(),
+            Type::SpringStrip => "SpringStrip".to_string(),
+            Type::SpringSite => "SpringSite".to_string(),
+            Type::StopSite => "StopSite".to_string(),
+            Type::SpringGuide => "SpringGuide".to_string(),
             Type::Joint => "Joint".to_string(),
             Type::Dovetail => "Dovetail".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
@@ -416,8 +438,13 @@ mod tests {
         assert!(!tuple(vec![Type::length(), Type::Solid])
             .assignable_to(&tuple(vec![Type::angle(), Type::Solid])));
         // ARITY mismatch fails: a 2-tuple is not assignable to a 3-tuple (or 1).
-        assert!(!tuple(vec![Type::Solid, Type::Solid])
-            .assignable_to(&tuple(vec![Type::Solid, Type::Solid, Type::Solid])));
+        assert!(
+            !tuple(vec![Type::Solid, Type::Solid]).assignable_to(&tuple(vec![
+                Type::Solid,
+                Type::Solid,
+                Type::Solid
+            ]))
+        );
         // a tuple is not assignable to a non-tuple.
         assert!(!tuple(vec![Type::Solid, Type::Solid]).assignable_to(&Type::Solid));
     }

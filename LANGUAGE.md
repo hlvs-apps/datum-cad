@@ -242,7 +242,8 @@ type := Ident                              ; a named type
 | Mass | `Mass` | (no literal suffix; canonical unit tonne `t`) |
 | Time | `Time` | (no literal suffix; canonical unit `s`) |
 | Density | `Density` | `Mass / Volume` (t/mm³; no literal suffix) |
-| *(derived)* | *(not writable; shown as its unit, e.g. `N·mm/rad`)* | any other product/quotient (`Torque / Angle`, `1 / Length`) |
+| RotationalStiffness | `RotationalStiffness` | `Torque / Angle` (N·mm/rad) |
+| *(derived)* | *(shown as its unit)* | other products or quotients such as `1 / Length` |
 | Bool | `Bool` | a comparison result; arg to `require`/`ensure`/`obligation` |
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
@@ -264,6 +265,9 @@ type := Ident                              ; a named type
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
 | JointModel | `JointModel` | `contact()` / `contact(friction)` / `tied()` — how an assembly load case's touching faces behave (§9.2) |
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
+| Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
+| SpringStrip | `SpringStrip` | stock properties for formed disc and wave springs ([§9.6](#96-springs)) |
+| StopSite | `StopSite` | unilateral contact created by `spring_stop` ([§9.6](#96-springs)) |
 | Dovetail | `Dovetail` | `dovetail_joint(…)` / `lap_dovetail(…)` — a dovetail spec; fields `tail`/`socket` (`Solid`), its sizes (`Length`) and `angle` (§9.3) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
@@ -271,12 +275,11 @@ type := Ident                              ; a named type
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
-`Stress`, `Torque`, `Stiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
+`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
-`JointModel`, `Dovetail`, any declared struct name, plus
+`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
-`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension (`N·mm/rad`) has **no**
-annotation: leave such a `let` unannotated. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
+`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
 `Profile` and `Path` *are* writable (like `Solid`), so a helper may declare
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
@@ -1349,6 +1352,8 @@ All take **positional arguments only**.
 
 | Builtin | Signature | Returns |
 |---|---|---|
+| `compression_spring(d, D, L0, n, wire)` | `(Length, Length, Length, Count, Material)` | `Spring` (§9.6) |
+| `spring_rod(face, max_play)` / `spring_bore(face, max_play)` | `(Face, Length)` | `SpringGuide` (§9.6) |
 | `datum_z()` | `()` | `Axis` |
 | `cylinder(diameter, height, axis)` | `(Length, Length, Axis)` | `Solid` |
 | `cone(base_diameter, top_diameter, height, axis)` | `(Length, Length, Length, Axis)` | `Solid` |
@@ -1918,6 +1923,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³); an assembly sums its leaf members — same restriction as `clearance` (`E0313`) |
 | `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
+| `spring_force(site)` | `(SpringSite)` | `Force` | axial force at the applicable emitted poses, inside `obligation` (§9.6) |
+| `wire_tensile_strength(wire, d)` | `(Material, Length)` | `Stress` | tabulated tensile minimum for round spring wire (§9.6) |
 | `standard_gravity()` | `()` | `mm/s²` | the constant g₀ = 9.80665 m/s² (exact) = 9806.65 mm/s²; usable anywhere (`mass × g₀` is a `Force`) |
 
 `mesh`'s `Face` result is what `connect` consumes.
@@ -2020,7 +2027,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener[, washer])` | 3–4 | `Face`, `Face`, `StandardPart`[, `StandardPart`] | joins two provided interfaces. With four arguments, use a cap screw and matching plain washer. |
@@ -2035,6 +2042,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `slide(guide, carriage, lo, hi [, at])` / `rail(…)` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z`; a `slide` is round (spin free), a `rail` keyed (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
+| `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite` (§9.6) |
 
 Key semantics:
 
@@ -3208,6 +3216,423 @@ fn main() {
 }
 ```
 
+### 9.6 Springs
+
+`compression_spring` describes a right-hand, cold-coiled round-wire spring with closed and ground
+ends. Install it between two located interfaces on distinct members of an emitted assembly.
+Position and constrain those members with their own connectors. The spring contributes axial
+force. It supplies no rigid constraint and leaves every declared driver pose `at` exact.
+
+| Form | Argument types | Result |
+|---|---|---|
+| `compression_spring(d, D, L0, n, wire)` | `Length`, `Length`, `Length`, `Count`, `Material` | `Spring` from nominal wire diameter, mean coil diameter, free length, active turns and wire stock |
+| `spring(a, b, coil [, guide])` | `Face`, `Face`, `Spring`, optional `SpringGuide` | `SpringSite`, one physical application |
+| `spring_rod(face, max_play)` | `Face`, `Length` | `SpringGuide` inside the coil |
+| `spring_bore(face, max_play)` | `Face`, `Length` | `SpringGuide` outside the coil |
+| `wire_tensile_strength(wire, d)` | `Material`, `Length` | `Stress`, tabulated minimum tensile strength at the nominal diameter |
+| `spring_force(site)` | `SpringSite` | `Force`, axial load magnitude for use in an obligation |
+| `spring_stop(support, hit)` | two located `Face` values | `StopSite`, a unilateral frictionless contact |
+| `load(site, f [, m])` | located `Face`, `(Force, Force, Force)`, optional `(Torque, Torque, Torque)` | `Unit`, a dead force at the located origin and an optional couple about it, expressed in the ground axes |
+| `stop_reaction(site)` | `StopSite` | `Force`, compressive normal reaction for use in an obligation |
+| `drive_force(a, b)` | the two `Face` values of a rail or slide with an explicit `at` | `Force`, signed effort to hold the driver for use in an obligation |
+| `drive_torque(a, b)` | the two `Face` values of a pivot with an explicit `at` | `Torque`, signed effort to hold the driver for use in an obligation |
+
+`Spring` has read-only fields `free_length`, `solid_length`, `min_length`, `inner_d`, and
+`outer_d` (all `Length`), `rate` (`Stiffness`), and `active_coils` (`Count`). The two
+diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite` are opaque.
+
+- **Stock and working range.** Use `spring_wire_dh` or `spring_wire_14310`. Both expose
+  `density`, `youngs_modulus` and `shear_modulus`. Lengths must be finite and positive,
+  the wire diameter must be in the stock's table and at most 20 mm, `4 ≤ D/d ≤ 20`, and
+  `n ≥ 2` (fractional turns are accepted). The free length must exceed the working
+  minimum. The spring rate uses the EN 13906-1 round-wire law
+  `G d⁴ / (8 D³ n)`. At seat gap `L` the force is the spring rate times `L0 − L`.
+  The working gap must be at least `min_length` and at most `free_length − 0.025 mm`.
+  The strength screen uses corrected operating shear stress and a separate nominal-solid
+  limit. The buckling screen allows credit for a measured guide. See [wire tables and
+  material limits](docs/MATERIALS.md#round-spring-wire).
+- **Seats and guides.** Use `provide(face, signature, locator)` for each seat. Both +Z
+  axes point from A to B, out of A's material and into B's material. The gap is measured
+  along A's +Z, with at most 0.025 mm lateral offset and 0.1° axis tilt. Align each
+  locator origin to its finished bearing plane. The kernel measures one parallel bearing plane
+  within 0.025 mm of each locator and uses the finished gap. The ground end needs positive
+  planar contact area there. A guide's locator identifies a finished
+  cylindrical rod or bore on a rigid side of either seat. The guide proof checks alignment,
+  working span, radial running clearance, and the declared positive radial `max_play`.
+  For buckling credit, `max_play` must be at most half the nominal wire diameter.
+- **Scope and obligations.** A site applies to each emitted root containing both seats.
+  Every site must apply to at least one root, and a complete root must include the
+  declared guide. Compare one plain `spring_force(site)` call with a constant `Force`
+  expression using `>=`, `>`, `<=`, `<` or `==`. Both comparison orders are
+  supported. An obligation takes the worst result across applicable emitted poses
+  (D0001–D0003). The travel certificate reports the force range independently of the
+  author's pose threshold.
+- **Proofs and output.** `check` screens the specification, bindings and modeled
+  poses without the kernel, allowing for the unknown seat offsets. `assembly` and
+  `verify` measure finished bearings and any guide, check clearance and strength,
+  certify motion, and verify the preload mounting
+  sequence. A spring row gives the operating length, force, bearing, clearance and
+  strength verdicts. For a ranged driver it gives the force bounds and corresponding
+  driver coordinates or intervals. `simulate --motion` runs the operating proofs and
+  sweep without mounting. Keep the relaxed coil accessible and provide room to close
+  the second seat under load. A bounded installation can close under a completed bond
+  or fastened path, or hold a single ground-mounted axial rail carriage until a bonded
+  planar end stop accepts the load at the opening end of the range. General coupled travel and unsupported assembly paths can remain indeterminate.
+- **Writes.** `build -o`, `assembly -o`, `export` and Fusion export gate on the
+  spring and statics proofs and their obligations. A failure exits 1 before writing. An undecided
+  check exits 3 and writes only with `--allow-indeterminate`, still exiting 3.
+  `--no-check-obligations` on build and export skips these comparisons while keeping
+  the spring and statics proofs. Assembled STEP, build and drawing views include the operating coil.
+  Per-part export writes an assembled STEP and fabricated-member files. The coil is bought
+  stock, grouped by specification in `datum bom`. Fusion uses frozen exact geometry at
+  the exported pose (W0910/W0911, E0920 in strict mode for a fallback).
+
+This fixture installs a DH coil with a 32 mm working gap. The pose force is 39.794922 N.
+The [plunger travel example](examples/compression_spring_travel.datum) emits the ends of a
+4 mm rail stroke and certifies 39.794922–66.324870 N.
+
+```datum
+struct Seat { d: Length }
+
+fn spring_fixture(force_min: Force = 39N) -> Part {
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 36mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));
+    obligation(spring_force(bias) >= force_min, fdm);
+    return assembly(base, cap);
+}
+
+fn main() { process fdm; emit spring_fixture(); }
+```
+
+#### General spring kinds and seals
+
+The force elements share the same assembly scope and write gates. Extension and strip springs
+use `spring(a, b, s)`. A torsion spring uses an existing pivot. An O-ring occupies a measured
+gland and supplies geometry only. All five leave the rigid connector graph unchanged.
+
+| Form | Argument types in order | Result |
+|---|---|---|
+| `extension_spring(d, D, n_body, F0, bend_r, wire)` | `Length`, `Length`, `Count`, `Force`, `Length`, `Material` | `Spring` with a close-wound body and two full machine hooks |
+| `torsion_spring(d, D, n, leg_a, leg_b, wire)` | `Length`, `Length`, `Count`, `Length`, `Length`, `Material` | `Spring` with tangential legs |
+| `torsion_on(axle, hub, leg_a, leg_b, s, wind0 [, guide])` | four located `Face` values, `Spring`, `Angle`, optional `SpringGuide` | `SpringSite` on the existing pivot |
+| `spring_torque(site)` | `SpringSite` | `Torque` magnitude for use in an obligation |
+| `spring_strip(e, nu, proof)` | `Stress`, `Dimensionless`, `Stress` | opaque `SpringStrip` for formed strip stock |
+| `disc_spring(od, id, t, cone_h, stock)` | four `Length` values, `SpringStrip` | `Spring` from one constant-thickness conical disc |
+| `wave_spring(D, b, t, L0, waves, gap, stock)` | four `Length` values, `Count`, `Angle`, `SpringStrip` | `Spring` from one gapped turn of flat wire |
+| `o_ring(id, cord)` | two `Length` values | geometry-only `Spring` |
+| `o_ring_gland(floor, lid, s, inner_wall_d, width, swell)` | two located `Face` values, `Spring`, two `Length` values, `Dimensionless` | `SpringSite` in a rectangular axial face gland |
+
+| Kind | Read-only fields |
+|---|---|
+| Extension | `free_length`, `inner_d`, `outer_d` (Length), `rate` (Stiffness), `active_coils` (effective Count), `initial_tension` (Force) |
+| Torsion | `inner_d`, `outer_d` (Length), `active_coils` (Count), `angular_rate` (RotationalStiffness) |
+| Disc and wave | `free_length`, `solid_length`, `min_length`, `inner_d`, `outer_d` (Length), `rate` (Stiffness) |
+| O-ring | `inner_d`, `cord` (Length) |
+
+`RotationalStiffness` is torque per angle in N·mm/rad. Multiply it by an `Angle` to obtain
+`Torque`. The disc `rate` is its initial tangent stiffness. Field access on an inferred spring
+kind is checked with E0121. A function accepting a general `Spring` checks the field's concrete
+kind during evaluation (E0831). Use `spring_force` for extension, compression, disc and wave.
+Use `spring_torque` for torsion. A mismatched metric, including either metric on an O-ring, is E0846.
+
+- **Extension.** Use bearing-point locators with +Z along the pull axis and +Y along both pins.
+  Use a cylindrical marker with the pin diameter. The kernel measures the pin, its uninterrupted
+  span, the backed axial restraints and the hook opening. Provide parallel accessible pin ends
+  with a common removable keeper for the supported hook-on path. E0847 covers insufficient
+  capture and excessive initial tension.
+- **Torsion.** Pass the two interfaces of a `pivot` in axle-to-hub order. The spring winds by
+  `wind0 + q` using the signed pivot coordinate. Put a locator inside each finished slot at the
+  nominal tip position, with +X across the slot and +Y perpendicular to the axle. Use +Z along
+  the axle for a straight slot, or tilt the slot about +Y so its bearing wall follows the leg as
+  the coil grows. Keep +Z pointing toward the hub. Back both side walls and both axial walls, and keep the
+  loaded side wall within the contact tolerance along the travel. A cover rigidly attached to the
+  same side can complete a slot after installation. Operating wind must produce at least 0.025 mm
+  of tip arc on the shorter rated arm. The axle and any guide need a finished cylindrical span
+  matching its locator and the owning part's running clearance through the highest wind.
+  A direct pivot between two rigid sides can certify continuous torque, strength, capture and clearance. Unbounded motion reports W0830.
+  Provide an axial entry for the relaxed coil, then room for prewinding and axial hub closure or
+  for winding with the hub parked and turning it into position. An unresolved installation reports W0832.
+- **Strip springs.** Put seat A below the disc outer rim or wave troughs, and seat B above the
+  disc inner rim or wave crests. Both seat axes follow the same axial convention as compression.
+  The kernel measures backed line contacts and the finished gap. Use `e > 0`, `−1 < nu < 0.5`
+  and a positive minimum formed-stock proof stress. Disc travel is limited to 75% of cone height,
+  with positive tangent stiffness. The wave supports 2–10 whole waves and a gap in `(0°, 30°]`,
+  with travel at most 60% of the free rise, subject to seam, fold and stress screens.
+  The application supports a single disc or a single-turn wave. Both require at least 0.025 mm
+  of operating compression.
+- **O-ring.** Locate the floor and lid on the finished planes with both +Z axes toward the lid.
+  Provide both uninterrupted groove walls in the floor member. `swell` is maximum fractional
+  volume growth in service. The kernel measures stretch, squeeze, fill and radial room, and
+  checks the cavity for intrusions. Static checking rejects gland limits that fail throughout
+  the locator and dimensional tolerances. E0849 identifies a failed gland limit. Provide axial entry
+  to the open groove and room to squeeze the ring as the lid closes.
+
+The following snippets demonstrate the relaxed builders and typed fields. The linked assemblies
+show the corresponding installed applications.
+
+[Pull spring on two pins](examples/extension_spring.datum)
+
+```datum
+fn main() {
+    let pull = extension_spring(2mm, 16mm, 6, 10N, 4mm, spring_wire_dh);
+    require(pull.initial_tension >= 10N);
+    emit cylinder(pull.outer_d, 1mm, datum_z());
+}
+```
+
+[Torsion-sprung lid](examples/torsion_spring.datum)
+
+```datum
+fn main() {
+    let coil = torsion_spring(2mm, 16mm, 6, 5mm, 5mm, spring_wire_dh);
+    let rate: RotationalStiffness = coil.angular_rate;
+    require(rate * 30deg >= 280N * 1mm);
+    emit cylinder(coil.outer_d, 1mm, datum_z());
+}
+```
+
+[Single disc spring](examples/disc_spring.datum)
+
+```datum
+fn main() {
+    let stock = spring_strip(206000MPa, 0.30, 1600MPa);
+    let disc = disc_spring(25mm, 12.5mm, 1.25mm, 0.5mm, stock);
+    emit cut(cylinder(disc.outer_d, disc.free_length, datum_z()),
+             cylinder(disc.inner_d, disc.free_length, datum_z()));
+}
+```
+
+[Single-turn wave spring](examples/wave_spring.datum)
+
+```datum
+fn main() {
+    let stock = spring_strip(206000MPa, 0.30, 1600MPa);
+    let wave = wave_spring(20mm, 3mm, 0.6mm, 1.8mm, 3, 10deg, stock);
+    emit cylinder(wave.outer_d, wave.free_length, datum_z());
+}
+```
+
+[O-ring face seal](examples/spring_o_ring.datum)
+
+```datum
+fn main() {
+    let ring = o_ring(20mm, 2mm);
+    emit cylinder(ring.inner_d + 2 * ring.cord, ring.cord, datum_z());
+}
+```
+
+#### Settled poses, stops and loads
+
+Leave `at` off a passive joint to solve its coordinate from spring effort, applied loads,
+and stop reactions. Its range limits the admissible positions. A physical stop supplies
+a reaction at contact. Add dead loads explicitly, including any weight needed by the solve.
+A dead couple is supported for a coaxial rotation. Use a rail or pivot and `spring_stop`
+for a separating contact. Statics rejects an equilibrium that requires a `nest` to pull
+along its lift axis or a `rest` to carry a normal reaction or tipping moment (`E0841`).
+Connectors with unsupported free motions, such as a retained hinge or a bolt's spin,
+also produce `E0841` in a statics solve.
+
+Use located interfaces with both stop +Z axes pointing into the allowed half-space.
+The gap is the projection from the support plane to the hit plane along the support's
++Z. The two axes must agree within 0.1° at contact. Place the origins on the finished
+bearing planes. The kernel checks the planar patch and nonpenetration before certifying
+contact. An open stop has zero reaction. An active stop supports preload along its normal
+only when its support is independently rigidly anchored to ground, its hit member is
+fixed in all six DOF to the spring-loaded body, and the certified lower reaction bound
+stays strictly positive at the same finished pose with every `load(...)` removed.
+Reported reactions and `stop_reaction` obligations include the declared loads.
+Pin and rail slide-off and nest retention are checked independently.
+
+Each emit with both operands gets its own check. Use separate emits for separate loads,
+typically by passing a load parameter to the same assembly function. An explicit `at`
+holds a driver at its prescribed coordinate. The effort is positive in the joint's
+positive direction, including when the metric's face operands are reversed.
+Compare any one effort metric with a constant of the matching dimension. The worst
+applicable pose controls D0001–D0003. An open-stop zero can be compared with `== 0N`.
+If the equilibrium only determines a reaction interval, a comparison has to hold
+across the interval to pass.
+
+`assembly` reports each spring, stop and drive in declaration order within its kind.
+A prescribed ranged driver is swept with the passive coordinates settled at each sample.
+Continuous clearance and effort ranges require a conservative bound between samples.
+Unresolved interactions or branches report W0830. Unmeasured bearing reports W0831,
+and an obligation without a unique effort or decisive reaction bound reports W0833.
+
+The [settled plunger](examples/spring_plunger.datum) uses a captive rail, coil spring,
+and two stops. A 10 N closing load gives a 3.264974 N reaction at the upper stop.
+With 20 N and an obligation for zero reaction, the carriage settles inside the range
+at about 6.985 mm, with both stops open.
+
+#### Printed leaf and rectangular coil springs
+
+| Form | Argument types in order | Result |
+|---|---|---|
+| `printed_leaf(length, width, thickness, root_overlap, nose_r)` | five `Length` values | relaxed integral leaf `Solid` |
+| `leaf_between(placed_leaf, pad)` | `Solid` placed with `move` or `rotate`, located `Face` | `SpringSite` |
+| `printed_coil(D, b, t, L0, n, filament, print_up)` | four `Length` values, `Count`, `Material`, three-component direction | rectangular compression `Spring` |
+| `spring(a, b, coil, guide)` | two located `Face` values, `Spring`, `SpringGuide` | `SpringSite` with finished rod or bore capture |
+| `spring_fem(site)` | printed `SpringSite` | `Unit`, requests a linear FEM cross-check |
+
+The leaf's relaxed frame has +X along the beam, +Y along its width and +Z toward
+the pad. Embed the section from `−root_overlap` to `0` in the host with `fuse`.
+The host must back both broad faces of the overlap for its full length and width.
+The flexible span runs to `length`, with a spherical crown centered on its tip
+neutral axis. Use `length/thickness ≥ 10` and `thickness ≤ nose_r < length`.
+The pad's +Z must be parallel within 0.1°. At the crown the finished bearing
+plane needs 0.025 mm edge margin. It can slide tangentially while it covers that
+footprint. The deflection is the crown radius minus the measured pad height
+above the root. Keep it positive and at most 10% of the span across the operating
+range. Force follows the cantilever law and root strain is checked against the
+host filament's repeated limit in its resolved `print_up`.
+
+The rectangular wire has radial width `b`, axial thickness `t` and relaxed mean
+diameter `D`. Use `1 ≤ b/t ≤ 10`, `D/b ≥ 6`, `L0/D ≤ 2`,
+`(L0 − 2t)/(n π D) ≤ 0.1` and 2–32 active turns. There are two inactive turns.
+The printed coil requires a design-level FDM process and a supported filament.
+Its two ground ends share the axial seat convention used for round-wire coils.
+Provide a measured rod or bore with running clearance over the operating
+diameter range. Keep the operating length below `L0` and at least
+`(n + 2)t + n × max(layer_height, 0.1t)`. The `min_length` specification
+field always uses the DEFAULT FDM layer height: a field is read while `main`
+runs, before the design-level `process fdm { … }` settings are final (and
+`datum configure` never runs `main`). The application check uses the design's
+process settings, so with a custom `layer_height` above the default the
+enforced minimum can exceed `min_length` — compare against the formula with
+your layer height. Other fields are `free_length`, `solid_length`, `inner_d`, `outer_d`,
+`rate` and `active_coils`. The operating check uses rectangular-section torsion
+and screens repeated strain and interlayer normal and shear stresses.
+
+Use `spring_force(site)` for the force magnitude of either printed kind.
+Both sections must meet the FDM minimum wall. E0848 covers unsupported print
+practice, geometry or leaf travel. E0835 covers excessive strain or interlayer
+stress. E0736 covers a damaged or obstructed integral gauge. E0740 and E0741
+cover disconnected material and insufficient root attachment. The finished
+geometry also participates in the bearing, clearance, retention and mounting
+proofs. Direct rail sweeps can certify ranges. Unresolved intervals report W0830.
+
+`datum assembly -o`, drawing, clearance and assembled export use the finished
+working leaf fused to its host. The exported host STEP/STL for fabrication
+uses its relaxed fused shape. An integral leaf adds no BOM line. A separate
+printed coil has a relaxed STEP/STL pair and an FDM BOM line. Fusion freezes the
+measured operating bodies and guards their free parameters.
+
+Run a requested cross-check with `datum simulate` or `--fem` on
+`assembly`, `verify`, `build -o` or `export`. Missing or inconclusive evidence
+gives W0833 and an indeterminate verdict. For a leaf, two meshes corroborate
+the nominal root bending strain from displacement gauges in the straight span
+and compare the deflection with the cantilever law. Local corner strength,
+long-term creep and fatigue require separate models.
+
+For a coil, compression must stay within the smaller of 10% of free length and
+5% of mean diameter. The two mesh deflections must settle within 5% and each
+agree with the analytic value within 20%. The linked coil assembly compresses
+by 2 mm and has a 1 mm linear FEM limit.
+
+[Integral leaf and captive sliding pad](examples/printed_leaf_spring.datum) ·
+[Printed coil between a floor and a lid](examples/printed_coil_spring.datum)
+
+```datum
+fn main() {
+    process fdm;
+    let foot = box(8mm, 12mm, 4mm);
+    let cantilever = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), 8mm, 6mm, 2mm);
+    let part = fuse(foot, cantilever);
+    part.material = petg;
+    part.print_up = (0, 0, 1);
+    emit part;
+}
+```
+
+```datum
+fn main() {
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    require(coil.free_length > coil.min_length);
+    emit cylinder(coil.outer_d, 1mm, datum_z());
+}
+```
+
+#### Printed living hinges
+
+| Form | Argument types in order | Result |
+|---|---|---|
+| `living_hinge(length, width, thickness, filament)` | three `Length` values and `Material` | `Spring` with `free_length` and `angular_rate` |
+| `flexure_joint(a, b, web, lo, hi [, at])` | two located `Face` values, `Spring`, two or three `Angle` values | `SpringSite` and one ranged angular joint |
+
+The two root locators have +Z along the hinge axis, +X along the relaxed span
+and +Y through the thickness. Width runs along Z. Put A's material on the −X
+side of its root and B's on +X in its own root frame. At zero angle B is one
+web length along A's +X with parallel axes. At angle θ, B rotates by `Rz(θ)`
+and its origin follows `(sin(θ)/κ, (1−cos(θ))/κ, 0)` with `κ = θ/length`.
+Loop closure uses both the translation and the rotation. Omit `at` for a
+passive coordinate that can settle under `load`. Supplying `at` models an
+external hold that must carry the reported drive torque. A load on the moving
+side of a held hinge reports W0834. Use `spring_torque(site)` to compare the
+signed elastic moment at the solved pose with a `Torque`.
+
+Keep the span at least ten thicknesses long and each end of the range within
+±30° (E0848). Minimum web dimensions follow the relaxed print direction.
+A flat print needs two layers through the thickness and two extrusion widths
+across the width. Printing along the hinge axis reverses those requirements.
+For inclined directions, the two minimum dimensions are projected onto the
+thickness and width axes. Use the same filament, resolved
+settings and relaxed print direction on both members. Every emitted pose must
+include both halves together, and each half can belong to only one hinge print
+group in a deliverable (E0831). A conflicting loop closure is E0776.
+
+With `I = width × thickness³ / 12`, the elastic moment is `EIθ/length` and
+the pure-bending strain is `thickness × |θ| / (2 × length)`. The repeated
+strain screen classifies the +X fibres in the relaxed frame. A flat print
+builds through the thickness so the fibres run along the layers. A build
+direction with a component along +X crosses layers and uses the reduced
+allowance. `datum check` screens the solved angle and both range endpoints,
+including the combined strain whenever a planar reaction bound is available
+(E0835). Unbounded reactions or an unsupported FEM cross-check
+report W0833. Assembly verifies each complete root section and host backing
+on both broad faces of its overlap (E0740, E0741), plus operating clearance
+(E0839, W0830). A direct hinge
+can certify the continuous range when its two sides are rigid and its halves
+stay behind their respective root planes.
+
+`datum export` writes one relaxed fused STEP/STL pair per distinct hinge print.
+`datum bom` counts the same copies by file stem. Poses of one machine share
+its print counts. Different machines each contribute their hinge copies.
+In assembled STEP the two rigid
+members and bent web have distinct product names. Fusion exports the exact
+working web and fixes the connector at the solved pose.
+
+```datum
+struct WebEnd { w: Length }
+
+fn hinged_clip() -> Part {
+    let a = move(box(10mm, 10mm, 8mm), -10mm, -5mm, 0mm);
+    let b = move(box(10mm, 10mm, 8mm), 0mm, -5mm, 0mm);
+    a.material = petg;
+    b.material = petg;
+    let root = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 4mm);
+    let ra = provide(a.web, WebEnd { w: 8mm }, root);
+    let rb = provide(b.web, WebEnd { w: 8mm }, root);
+    let web = living_hinge(12mm, 8mm, 1mm, petg);
+    let hinge = flexure_joint(ra, rb, web, 0deg, 20deg, 10deg);
+    obligation(spring_torque(hinge) >= 14N * 1mm, fdm);
+    return assembly(a, b);
+}
+
+fn main() { process fdm; emit hinged_clip(); }
+```
+
+[Printed living-hinge clip](examples/printed_living_hinge.datum)
+
 ## 10. Standard (norm) parts
 
 Four builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
@@ -3611,6 +4036,17 @@ share of it) the mesh cannot resolve, `W0807` an assembly's contact solve not co
 `W0808` a `joint_gap` that measured nothing (no faces touching in the design), `W0809` a
 fastener the mesh could not preload; a warning that changes no verdict and no exit code: `W0816`
 singular edge peaks not counted in the safety factor. Full entries: `docs/ERRORS.md` §4c.
+
+**Springs (E0830–E0850, W0830–W0834, §9.6)** — `E0830` stock or dimensions,
+`E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working
+length, `E0834` loss of preload, `E0835` strength, `E0836` buckling, `E0837` guide
+coverage or fit, `E0838` no bearing patch, `E0839` collision, `E0840` blocked mounting,
+`E0841` statics binding, `E0842` no admissible equilibrium, `E0843` ambiguous or unstable equilibrium,
+`E0844` missing restoring preload, `E0845` working geometry, `E0846` drive dimension,
+`E0848` printed-spring practice or domain.
+`W0830` unresolved travel, `W0831` unmeasured geometry, `W0832` unproven mounting,
+`W0833` unresolved effort or requested FEM, `W0834` external hold on a loaded
+living hinge. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).
 
 ---
 

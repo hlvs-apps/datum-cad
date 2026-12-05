@@ -5,7 +5,8 @@
 use std::process::Command;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("datum_cli_mechanism_{name}_{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("datum_cli_mechanism_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -57,12 +58,27 @@ fn a_screwed_link_mounts_in_a_verified_order() {
     let f = write(&dir, "pivot.datum", &pivot_demo("5mm"));
     let (code, out) = run(&["assembly", &f]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains("screwed in: overlap only inside the thread zone"), "{out}");
-    assert!(out.contains("stopped by part #0") && out.contains("stopped by part #1"), "the link is held by the block and the screw head:\n{out}");
-    assert!(out.contains("Mounting instructions (verified order):"), "{out}");
+    assert!(
+        out.contains("screwed in: overlap only inside the thread zone"),
+        "{out}"
+    );
+    assert!(
+        out.contains("stopped by part #0") && out.contains("stopped by part #1"),
+        "the link is held by the block and the screw head:\n{out}"
+    );
+    assert!(
+        out.contains("Mounting instructions (verified order):"),
+        "{out}"
+    );
     assert!(out.contains("2. Put `link` in place"), "{out}");
-    assert!(out.contains("3. Screw `bolt` into `block` (M6 x 1, about 5 turns, until it seats)"), "{out}");
-    assert!(out.contains("`bolt` is also the pivot pin of `link`"), "{out}");
+    assert!(
+        out.contains("3. Screw `bolt` into `block` (M6 x 1, about 5 turns, until it seats)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("`bolt` is also the pivot pin of `link`"),
+        "{out}"
+    );
     // Its free pivot turns in no sweep (nothing is ranged): said once, never silently.
     assert_eq!(
         out.matches("note: pivot #0 (the pin of `bolt` in the bore of `link`) turns freely and no swept motion turns it").count(),
@@ -112,7 +128,9 @@ fn a_lever_pinned_in_a_base_bore_must_be_stopped_both_ways() {
     let free = write(
         &dir,
         "free.datum",
-        &LEVER_ON_BASE.replace("    CAP\n", "").replace(" CAP_MEMBER", ""),
+        &LEVER_ON_BASE
+            .replace("    CAP\n", "")
+            .replace(" CAP_MEMBER", ""),
     );
     let (code, out) = run(&["assembly", &free]);
     assert_eq!(code, Some(1), "{out}");
@@ -128,7 +146,10 @@ fn a_lever_pinned_in_a_base_bore_must_be_stopped_both_ways() {
         ) && out.contains("LOOSE: part #1 (free to slide off its pin / guide)"),
         "{out}"
     );
-    assert!(out.contains("[E0366]") && !out.contains("in its nest"), "{out}");
+    assert!(
+        out.contains("[E0366]") && !out.contains("in its nest"),
+        "{out}"
+    );
     let capped = write(
         &dir,
         "capped.datum",
@@ -186,7 +207,9 @@ fn a_lever_pinned_in_a_glued_bracket_must_be_stopped_both_ways() {
     let free = write(
         &dir,
         "free.datum",
-        &LEVER_IN_BRACKET.replace("    CAP\n", "").replace(" CAP_MEMBER", ""),
+        &LEVER_IN_BRACKET
+            .replace("    CAP\n", "")
+            .replace(" CAP_MEMBER", ""),
     );
     let (code, out) = run(&["assembly", &free]);
     assert_eq!(code, Some(1), "{out}");
@@ -263,7 +286,10 @@ fn a_screw_under_a_roof_leaves_along_a_diagonal() {
     let f = write(&dir, "roof.datum", UNDER_THE_ROOF);
     let (code, out) = run(&["assembly", &f]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains("ORDERED: a collision-free insertion order exists"), "{out}");
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists"),
+        "{out}"
+    );
     assert!(
         out.contains("2. Screw `bolt` into `frame` (M6 x 1, about 6 turns, until it seats), moving diagonally toward +X −Y, then 12 mm toward +X into place."),
         "{out}"
@@ -300,14 +326,23 @@ fn a_hung_board_is_lifted_off_its_rest_to_come_out() {
     let f = write(&dir, "hung.datum", HUNG_BOARD);
     let (code, out) = run(&["assembly", &f]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains("ORDERED: a collision-free insertion order exists"), "{out}");
-    assert!(out.contains("insertion order: part #0 (ground) -> part #1"), "{out}");
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists"),
+        "{out}"
+    );
+    assert!(
+        out.contains("insertion order: part #0 (ground) -> part #1"),
+        "{out}"
+    );
     // It goes in lifted (displaced), then is lowered onto its rest in its own step.
     assert!(
         out.contains("2. Set `board` down on `frame` (it rests there by its weight), moving toward −X. It goes in 3 mm above its final place (it is moved there in a later step)."),
         "{out}"
     );
-    assert!(out.contains("3. Move `board` together 3 mm down (−Z) until it rests on `frame`."), "{out}");
+    assert!(
+        out.contains("3. Move `board` together 3 mm down (−Z) until it rests on `frame`."),
+        "{out}"
+    );
 }
 
 /// The OCCT kernel, with `locate` refused when `refuse_locate` (a kernel that cannot move a
@@ -322,7 +357,9 @@ struct MaybeLocate {
 #[cfg(feature = "occt")]
 mod maybe_locate {
     use super::MaybeLocate;
-    use datum_core::geom::{ArenaMark, BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
+    use datum_core::geom::{
+        ArenaMark, BBox, GeometryBackend, GeometryError, GeometryResult, Handle,
+    };
 
     impl GeometryBackend for MaybeLocate {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
@@ -349,13 +386,26 @@ mod maybe_locate {
         fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.inner.translate(h, dx, dy, dz)
         }
-        fn rotate(&mut self, h: Handle, ax: f64, ay: f64, az: f64, angle: f64) -> GeometryResult<Handle> {
+        fn rotate(
+            &mut self,
+            h: Handle,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> GeometryResult<Handle> {
             self.inner.rotate(h, ax, ay, az, angle)
         }
         fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
             self.inner.rotate_z(h, angle)
         }
-        fn locate(&mut self, h: Handle, axis: [f64; 3], angle: f64, trans: [f64; 3]) -> GeometryResult<Handle> {
+        fn locate(
+            &mut self,
+            h: Handle,
+            axis: [f64; 3],
+            angle: f64,
+            trans: [f64; 3],
+        ) -> GeometryResult<Handle> {
             if self.refuse_locate {
                 return Err(GeometryError::new("scripted: the solid cannot be located"));
             }
@@ -414,7 +464,9 @@ fn a_maneuver_the_kernel_cannot_apply_leaves_the_order_indeterminate() {
         datum_core::collide::enabled(),
         "the sweeps must judge on the collision meshes (unset DATUM_MESH_COLLISION): only then is the maneuver the one move that needs `locate`"
     );
-    let design =datum_core::pipeline::compile(HUNG_BOARD).design.expect("the hung board compiles");
+    let design = datum_core::pipeline::compile(HUNG_BOARD)
+        .design
+        .expect("the hung board compiles");
     let graph = datum_core::assembly::build_graph(&design);
     let solved = datum_core::assembly::solve(&design, &graph);
     // The order is searched on the check view, as `datum assembly` does.
@@ -424,7 +476,14 @@ fn a_maneuver_the_kernel_cannot_apply_leaves_the_order_indeterminate() {
             inner: datum_occt::OcctBackend::new(),
             refuse_locate,
         };
-        solve_order_with_search(&view, &graph, &solved, &mut backend, &[], OrderSearch::Pruned)
+        solve_order_with_search(
+            &view,
+            &graph,
+            &solved,
+            &mut backend,
+            &[],
+            OrderSearch::Pruned,
+        )
     };
     // The wrapper forwards everything the search needs: with `locate` the board is lifted.
     let ok = order(false);
@@ -432,7 +491,12 @@ fn a_maneuver_the_kernel_cannot_apply_leaves_the_order_indeterminate() {
     assert_eq!(ok.maneuvers.len(), 1, "{:?}", ok.maneuvers);
     // Without it the lift cannot be applied: not known, never a confident "no order".
     let refused = order(true);
-    assert_eq!(refused.outcome, OrderOutcome::Indeterminate, "{}", refused.detail);
+    assert_eq!(
+        refused.outcome,
+        OrderOutcome::Indeterminate,
+        "{}",
+        refused.detail
+    );
     assert!(
         refused.detail.starts_with(
             "insertion order is indeterminate: parts #1 could only come out after a maneuver that \
@@ -442,7 +506,9 @@ fn a_maneuver_the_kernel_cannot_apply_leaves_the_order_indeterminate() {
         refused.detail
     );
     assert!(
-        refused.detail.ends_with("failed: scripted: the solid cannot be located); not silently reported as assemblable"),
+        refused.detail.ends_with(
+            "failed: scripted: the solid cannot be located); not silently reported as assemblable"
+        ),
         "{}",
         refused.detail
     );
@@ -484,18 +550,29 @@ fn lifting_a_board_frees_the_block_under_it() {
     let f = write(&dir, "under.datum", UNDER_THE_BOARD);
     let (code, out) = run(&["assembly", &f]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains("insertion order: part #0 (ground) -> part #2 -> part #1"), "{out}");
+    assert!(
+        out.contains("insertion order: part #0 (ground) -> part #2 -> part #1"),
+        "{out}"
+    );
     // The board goes in first, held lifted until the block is under it (step 3), then is
     // lowered onto the block in its own step.
     assert!(
         out.contains("2. Put `board` in place, moving toward −Y, then 6 mm up (+Z) into place, and hold it there: nothing holds it until step 3. It goes in 3 mm above its final place (it is moved there in a later step)."),
         "{out}"
     );
-    assert!(out.contains("3. Set `block` down on `frame` (it rests there by its weight), moving toward −Y."), "{out}");
+    assert!(
+        out.contains(
+            "3. Set `block` down on `frame` (it rests there by its weight), moving toward −Y."
+        ),
+        "{out}"
+    );
     // `rest(block.top, board.foot)`: the board rests on the block, never the other way.
     assert!(out.contains("`board` now also rests on `block`"), "{out}");
     assert!(!out.contains("`block` now also rests on `board`"), "{out}");
-    assert!(out.contains("4. Move `board` together 3 mm down (−Z) until it rests on `block`."), "{out}");
+    assert!(
+        out.contains("4. Move `board` together 3 mm down (−Z) until it rests on `block`."),
+        "{out}"
+    );
 }
 
 /// A LEGACY design (no printed screw, no mechanism joint): a plate nested on a post that
@@ -573,11 +650,18 @@ fn the_motion_sweep_finds_a_collision_inside_the_range() {
     // Free over its range.
     let clear = write(&dir, "clear.datum", &FOURBAR.replace(", POST", ""));
     let (_, out) = run(&["assembly", &clear]);
-    assert!(out.contains("PASS: motion of pivot #0 from -30.00° to 60.00°"), "{out}");
+    assert!(
+        out.contains("PASS: motion of pivot #0 from -30.00° to 60.00°"),
+        "{out}"
+    );
     // Its three free pivots turn with the swept crank (the loop drives them): no note.
     assert!(!out.contains("note: pivot #"), "{out}");
     // A post the crank only reaches at about 45°.
-    let post = write(&dir, "post.datum", &FOURBAR.replace("POST", "move(box(4mm, 4mm, 12mm), -27mm, 16mm, 0mm)"));
+    let post = write(
+        &dir,
+        "post.datum",
+        &FOURBAR.replace("POST", "move(box(4mm, 4mm, 12mm), -27mm, 16mm, 0mm)"),
+    );
     let (code, out) = run(&["assembly", &post]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("FAIL: motion of pivot #0"), "{out}");
@@ -628,7 +712,9 @@ fn main() {
 "#;
 
 fn capped_fourbar(range2: &str, coupler2: &str) -> String {
-    CAPPED_FOURBAR.replace("RANGE2", range2).replace("COUPLER2", coupler2)
+    CAPPED_FOURBAR
+        .replace("RANGE2", range2)
+        .replace("COUPLER2", coupler2)
 }
 
 // Value: protects=a ranged joint the swept driver pushes out of its range fails `datum assembly`; fails_when=the sweep stops checking the joints it moves (or the CLI stops printing / exiting on it); why_new=no CLI test drove a coupled ranged joint out of its range; seam=none; no_claim=does not check the driver value of the first violation beyond the range end
@@ -636,19 +722,42 @@ fn capped_fourbar(range2: &str, coupler2: &str) -> String {
 fn a_coupled_joint_pushed_past_its_range_fails_the_motion() {
     let dir = scratch("coupled");
     // The second crank turns with the first: wide enough, the mechanism passes.
-    let wide = write(&dir, "wide.datum", &capped_fourbar(", -40deg, 70deg", "40mm"));
+    let wide = write(
+        &dir,
+        "wide.datum",
+        &capped_fourbar(", -40deg, 70deg", "40mm"),
+    );
     let (code, out) = run(&["assembly", &wide]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains("PASS: motion of pivot #0 from -30.00° to 60.00°"), "{out}");
+    assert!(
+        out.contains("PASS: motion of pivot #0 from -30.00° to 60.00°"),
+        "{out}"
+    );
     assert!(out.contains("2 joint(s) moving with it"), "{out}");
     // Ranged −10°..10°, the first crank's −30° takes it out of its range.
-    let narrow = write(&dir, "narrow.datum", &capped_fourbar(", -10deg, 10deg", "40mm"));
+    let narrow = write(
+        &dir,
+        "narrow.datum",
+        &capped_fourbar(", -10deg, 10deg", "40mm"),
+    );
     let (code, out) = run(&["assembly", &narrow]);
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("FAIL: motion of pivot #0 from -30.00° to 60.00°"), "{out}");
-    assert!(out.contains("FAIL: pivot #1 leaves its range at driver -30.00° (it reaches -30.00°)"), "{out}");
-    assert!(out.contains("error: the mechanism's motion fails"), "the motion alone fails it:\n{out}");
-    assert!(out.contains("no loose parts") && out.contains("0 colliding"), "{out}");
+    assert!(
+        out.contains("FAIL: motion of pivot #0 from -30.00° to 60.00°"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL: pivot #1 leaves its range at driver -30.00° (it reaches -30.00°)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("error: the mechanism's motion fails"),
+        "the motion alone fails it:\n{out}"
+    );
+    assert!(
+        out.contains("no loose parts") && out.contains("0 colliding"),
+        "{out}"
+    );
 }
 
 // Value: protects=a loop the driver cannot close at the end of its range fails `datum assembly`; fails_when=the sweep drops the samples whose loops do not close (or the CLI stops reporting them); why_new=no CLI test swept a loop that opens inside the range; seam=none; no_claim=does not pin where exactly between samples the loop opens
@@ -660,11 +769,26 @@ fn a_loop_that_cannot_close_at_the_range_end_fails_the_motion() {
     let f = write(&dir, "open.datum", &capped_fourbar("", "35mm"));
     let (code, out) = run(&["assembly", &f]);
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("FAIL: motion of pivot #0 from -30.00° to 60.00°"), "{out}");
-    assert!(out.contains("FAIL: the loops do not close at driver 60.00°"), "{out}");
-    assert!(!out.contains("the loops do not close at driver 40.00°"), "{out}");
-    assert!(out.contains("error: the mechanism's motion fails"), "the motion alone fails it:\n{out}");
-    assert!(out.contains("no loose parts") && out.contains("0 colliding"), "{out}");
+    assert!(
+        out.contains("FAIL: motion of pivot #0 from -30.00° to 60.00°"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL: the loops do not close at driver 60.00°"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("the loops do not close at driver 40.00°"),
+        "{out}"
+    );
+    assert!(
+        out.contains("error: the mechanism's motion fails"),
+        "the motion alone fails it:\n{out}"
+    );
+    assert!(
+        out.contains("no loose parts") && out.contains("0 colliding"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -674,7 +798,10 @@ fn the_export_writes_the_global_step_and_each_distinct_part_once() {
     let outdir = dir.join("out");
     let (code, out) = run(&["export", &f, "-o", outdir.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains("part `k1` × 2"), "the two identical cranks are one file:\n{out}");
+    assert!(
+        out.contains("part `k1` × 2"),
+        "the two identical cranks are one file:\n{out}"
+    );
     assert!(out.contains("assembly `linkage`"), "{out}");
     assert!(outdir.join("linkage.step").exists());
     assert!(!outdir.join("k2.step").exists());
@@ -684,24 +811,42 @@ fn the_export_writes_the_global_step_and_each_distinct_part_once() {
 #[cfg(feature = "occt")]
 #[test]
 fn a_seeded_maneuver_trial_finds_what_an_unseeded_one_finds() {
-    use datum_core::insertion::{solve_order_with_search, solve_order_with_unseeded_trials, OrderOutcome, OrderSearch};
+    use datum_core::insertion::{
+        solve_order_with_search, solve_order_with_unseeded_trials, OrderOutcome, OrderSearch,
+    };
     for (name, src) in [
         // The lifted board comes out itself: the moved member's pairs are judged again.
         ("hung board", HUNG_BOARD),
         // Lifting the board frees the block: the pair block / board has the moved board.
         ("under the board", UNDER_THE_BOARD),
     ] {
-        let design = datum_core::pipeline::compile(src).design.expect("the fixture compiles");
+        let design = datum_core::pipeline::compile(src)
+            .design
+            .expect("the fixture compiles");
         let graph = datum_core::assembly::build_graph(&design);
         let solved = datum_core::assembly::solve(&design, &graph);
         let view = datum_core::mechanism::check_view(&design);
         let mut backend = datum_occt::OcctBackend::new();
-        let seeded = solve_order_with_search(&view, &graph, &solved, &mut backend, &[], OrderSearch::Pruned);
+        let seeded = solve_order_with_search(
+            &view,
+            &graph,
+            &solved,
+            &mut backend,
+            &[],
+            OrderSearch::Pruned,
+        );
         let mut backend = datum_occt::OcctBackend::new();
         let unseeded = solve_order_with_unseeded_trials(&view, &graph, &solved, &mut backend, &[]);
-        assert_eq!(seeded.outcome, OrderOutcome::Ordered, "{name}: {}", seeded.detail);
+        assert_eq!(
+            seeded.outcome,
+            OrderOutcome::Ordered,
+            "{name}: {}",
+            seeded.detail
+        );
         assert!(!seeded.maneuvers.is_empty(), "{name}: a maneuver is needed");
-        assert_eq!(seeded, unseeded, "{name}: the seeded trials must find what the unseeded ones find");
+        assert_eq!(
+            seeded, unseeded,
+            "{name}: the seeded trials must find what the unseeded ones find"
+        );
     }
 }
-

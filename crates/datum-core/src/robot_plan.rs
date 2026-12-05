@@ -206,11 +206,8 @@ pub fn build_manifest(
         // grasp is measured on the part as fed, not as assembled.
         let (handle, _placements) = lower_shape_to(design, backend, part.shape).map_err(|ds| {
             ds.into_iter().next().unwrap_or_else(|| {
-                Diagnostic::error(
-                    "grasp geometry could not be lowered for this part",
-                    span,
-                )
-                .with_code("E0602")
+                Diagnostic::error("grasp geometry could not be lowered for this part", span)
+                    .with_code("E0602")
             })
         })?;
         backend.measure_bbox_tight(handle).map_err(|e| {
@@ -421,11 +418,17 @@ fn build_steps(parts: &[PartPlan]) -> Vec<AssemblyStep> {
             let (motion, description) = match step {
                 MotionStep::Insert { distance_mm, .. } => (
                     "insert",
-                    format!("seat `{}` along −Z by {distance_mm} mm onto its bore", plan.name),
+                    format!(
+                        "seat `{}` along −Z by {distance_mm} mm onto its bore",
+                        plan.name
+                    ),
                 ),
                 MotionStep::Twist { angle_deg, .. } => (
                     "twist",
-                    format!("twist `{}` {angle_deg}° about +Z to lock the bayonet", plan.name),
+                    format!(
+                        "twist `{}` {angle_deg}° about +Z to lock the bayonet",
+                        plan.name
+                    ),
                 ),
             };
             let index = steps.len() + 1;
@@ -703,10 +706,17 @@ mod tests {
     use crate::pipeline::compile;
 
     fn insert() -> MotionStep {
-        MotionStep::Insert { axis: [0.0, 0.0, -1.0], distance_mm: 50.0 }
+        MotionStep::Insert {
+            axis: [0.0, 0.0, -1.0],
+            distance_mm: 50.0,
+        }
     }
     fn twist(angle_deg: f64) -> MotionStep {
-        MotionStep::Twist { axis: [0.0, 0.0, 1.0], center: [0.0, 0.0, 0.0], angle_deg }
+        MotionStep::Twist {
+            axis: [0.0, 0.0, 1.0],
+            center: [0.0, 0.0, 0.0],
+            angle_deg,
+        }
     }
     fn rot_z_mat(deg: f64) -> [[f64; 3]; 3] {
         let (s, c) = deg.to_radians().sin_cos();
@@ -715,7 +725,12 @@ mod tests {
     fn assert_rot_eq(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) {
         for i in 0..3 {
             for j in 0..3 {
-                assert!((a[i][j] - b[i][j]).abs() < 1e-9, "rot[{i}][{j}]: {} vs {}", a[i][j], b[i][j]);
+                assert!(
+                    (a[i][j] - b[i][j]).abs() < 1e-9,
+                    "rot[{i}][{j}]: {} vs {}",
+                    a[i][j],
+                    b[i][j]
+                );
             }
         }
     }
@@ -730,8 +745,14 @@ mod tests {
         let start = start_rotation(&path, &Transform::IDENTITY);
         assert_rot_eq(start, rot_z_mat(-80.0));
         // The round trip holds: applying the +80° twist to the start lands on the seat (identity).
-        let seat = Transform { rot: rot_z_mat(80.0), trans: [0.0; 3] }
-            .compose(&Transform { rot: start, trans: [0.0; 3] });
+        let seat = Transform {
+            rot: rot_z_mat(80.0),
+            trans: [0.0; 3],
+        }
+        .compose(&Transform {
+            rot: start,
+            trans: [0.0; 3],
+        });
         assert_rot_eq(seat.rot, Transform::IDENTITY.rot);
     }
 
@@ -739,7 +760,10 @@ mod tests {
     fn start_rotation_is_identity_for_the_declared_bayonet_no_regression() {
         // The DECLARED bayonet's seat rotation IS the lock twist Rz(θ); Rot(−θ)∘Rz(θ)=I, so the
         // start pose stays identity — the shipped declared plan is byte-identical.
-        let seat = Transform { rot: rot_z_mat(30.0), trans: [0.0; 3] };
+        let seat = Transform {
+            rot: rot_z_mat(30.0),
+            trans: [0.0; 3],
+        };
         let path = vec![insert(), twist(30.0)];
         assert_rot_eq(start_rotation(&path, &seat), Transform::IDENTITY.rot);
     }
@@ -747,7 +771,10 @@ mod tests {
     #[test]
     fn start_rotation_is_identity_for_a_pure_slip() {
         // No Twist ⇒ inserted at the seat orientation with no pre-rotation (unchanged behaviour).
-        assert_rot_eq(start_rotation(&[insert()], &Transform::IDENTITY), Transform::IDENTITY.rot);
+        assert_rot_eq(
+            start_rotation(&[insert()], &Transform::IDENTITY),
+            Transform::IDENTITY.rot,
+        );
     }
 
     /// Compile `src` (asserting a clean front end) and return its IR design.
@@ -833,7 +860,10 @@ mod tests {
         // seat's absolute Z (which is 0 when the connector seats parts at the shared
         // origin). Regression guard.
         match &plug.path[0] {
-            MotionStep::Insert { distance_mm: down, axis } => {
+            MotionStep::Insert {
+                distance_mm: down,
+                axis,
+            } => {
                 assert!(
                     (down - START_STANDOFF_MM).abs() < 1e-9,
                     "insert travels the start standoff back to seat: down={down}"
@@ -874,8 +904,15 @@ mod tests {
             // Inject the inferred paths: the ground keeps the standard standoff; the moving part
             // gets a single Insert at the geometry-proven clear distance.
             move |member, _parent, _seat| {
-                let distance_mm = if member == 0 { START_STANDOFF_MM } else { clear };
-                vec![MotionStep::Insert { axis: [0.0, 0.0, -1.0], distance_mm }]
+                let distance_mm = if member == 0 {
+                    START_STANDOFF_MM
+                } else {
+                    clear
+                };
+                vec![MotionStep::Insert {
+                    axis: [0.0, 0.0, -1.0],
+                    distance_mm,
+                }]
             },
         )
         .expect("a graspable pair plans cleanly");
@@ -942,7 +979,8 @@ mod tests {
             min: [0.0, 0.0, 0.0],
             max: [40.0, 30.0, 5.0],
         };
-        let m = build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(flat)).expect("graspable");
+        let m =
+            build_manifest_with(&d, &g, &s, DEFAULT_JAW_MAX_MM, |_| Ok(flat)).expect("graspable");
         let grip = &m.parts[0].grip[0];
         assert!((grip.jaw_width_mm - 5.0).abs() < 1e-9);
         assert_eq!(grip.approach, [0.0, 1.0, 0.0], "Z-closing ⇒ approach +Y");
@@ -1012,7 +1050,10 @@ mod tests {
         assert_eq!(m.steps[0].motion, "insert");
         assert_eq!(m.steps[0].image, "step-01-part-1-insert.png");
         assert_eq!(m.steps[1].index, 2);
-        assert_eq!(m.steps[1].motion, "twist", "the sequence ends on the locking twist");
+        assert_eq!(
+            m.steps[1].motion, "twist",
+            "the sequence ends on the locking twist"
+        );
         assert_eq!(m.steps[1].image, "step-02-part-1-twist.png");
     }
 

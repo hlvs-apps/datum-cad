@@ -50,7 +50,7 @@ use datum_core::units::{Dimension, Quantity};
 
 use super::cx::{subtree_objects, LowerCx};
 use super::joints::MovedPlan;
-use super::part::lower_part;
+use super::part::{lower_part, lower_spring};
 use crate::model::{
     ComponentId, ComponentRole, Connector, Dof, ExprId, FeatureKind, Frozen, FrozenRef, MateFrame,
     OccPath, Placement, Rotation,
@@ -61,10 +61,14 @@ use crate::model::{
 pub enum Source {
     /// A made part (or a custom nut solid): its first copy's shape.
     Made(ShapeId),
+    /// A printed host at its solved deflection (one fused body).
+    LeafHost(ShapeId),
     /// Environment geometry (`reference(…)`, an import): placed, never fabricated.
     Reference(ShapeId),
     /// A purchased standard part: `Design::standard_parts[i]`, its envelope frozen.
     Purchased(usize),
+    /// A spring in its seat A frame at the operating length.
+    DeformedElement(Box<datum_core::assembly_export::SpringBody>),
 }
 
 /// One component of the plan (a sub-assembly is not planned: it follows from the paths).
@@ -84,6 +88,8 @@ pub enum Placed {
     Fastener(usize),
     /// The panel nut of connector `i`.
     Nut(usize),
+    /// The stable source application index.
+    Spring(datum_core::spring::SpringSiteId),
 }
 
 /// One occurrence of the plan.
@@ -111,7 +117,7 @@ pub struct AssemblyPlan {
     /// The distinct components, in first-use order.
     pub components: Vec<PlannedComponent>,
     /// Every occurrence in the assembled STEP's order: members (member order), fasteners
-    /// (connector order), panel nuts (connector order).
+    /// (connector order), panel nuts (connector order), springs (site order).
     pub occurrences: Vec<PlannedOccurrence>,
     /// The graph's connector edges between two members, by connector index, with the two
     /// members' occurrence indices.
@@ -346,9 +352,34 @@ pub fn plan_deliverable<B: GeometryBackend>(
         made.push((key, sig, shape, c));
         c
     };
+    let mut leaf_hosts = BTreeSet::new();
+    if !design.printed_leaves.is_empty() {
+        let bindings = datum_core::spring::SpringBindings::new(design, &graph);
+        for site in &design.spring_sites {
+            if site.mount == datum_core::spring::SpringMount::Leaf {
+                if let Some(host) = bindings.resolve(site).map_err(|d| vec![d])? {
+                    leaf_hosts.insert(host.a);
+                }
+            }
+        }
+    }
     let mut member_occ: Vec<usize> = Vec::with_capacity(members.len());
     for (i, (shape, name)) in members.iter().zip(&names).enumerate() {
-        let component = component_of(*shape, name, &mut plan, &mut taken);
+        let component = if leaf_hosts.contains(&i) {
+            let c = plan.components.len();
+            // Named like every other made part: its part name when set (§7.5).
+            let label = design
+                .part_name(*shape)
+                .map(str::to_string)
+                .unwrap_or_else(|| base_name(name));
+            plan.components.push(PlannedComponent {
+                name: unique(&mut taken, &label),
+                source: Source::LeafHost(*shape),
+            });
+            c
+        } else {
+            component_of(*shape, name, &mut plan, &mut taken)
+        };
         let pose = solved.placement(i).ok_or_else(|| {
             vec![no_pose(
                 format!("member `{name}` has no solved pose"),
@@ -371,9 +402,10 @@ pub fn plan_deliverable<B: GeometryBackend>(
             &design.connectors[graph.edges[f.edge].connector],
         )
     });
-    // A located bolt's seat is measured on the clamped member at its solved pose: the
-    // deliverable lowered once, exactly as `datum assembly -o` lowers it.
-    let placements = if located_bolt {
+    // Measure located bolts and springs on the finished members at their solved poses.
+    let placements = if located_bolt
+        || datum_core::assembly_export::spring_assembly_graph(design, root).is_some()
+    {
         datum_core::geom::lower_shape_to(design, backend, root)?.1
     } else {
         Vec::new()
@@ -445,6 +477,33 @@ pub fn plan_deliverable<B: GeometryBackend>(
             component,
             pose,
             placed: Placed::Nut(n.site.connector),
+        });
+    }
+    let springs = datum_core::assembly_export::plan_springs(
+        design,
+        &graph,
+        &solved,
+        names
+            .iter()
+            .map(String::as_str)
+            .chain(named.fasteners.iter().map(|f| f.name.as_str()))
+            .chain(named.nuts.iter().map(|n| n.name.as_str())),
+        &placements,
+        backend,
+    )?;
+    for spring in springs {
+        let component = plan.components.len();
+        let pose = spring.pose.frame();
+        let site = spring.pose.site();
+        plan.components.push(PlannedComponent {
+            name: unique(&mut taken, &spring.name),
+            source: Source::DeformedElement(Box::new(spring.pose)),
+        });
+        plan.occurrences.push(PlannedOccurrence {
+            path: vec![spring.name],
+            component,
+            pose,
+            placed: Placed::Spring(site),
         });
     }
     for e in &graph.edges {
@@ -699,6 +758,8 @@ pub fn lower_deliverable<B: GeometryBackend>(
 ) -> Result<LoweredDeliverable, Vec<Diagnostic>> {
     let design = cx.design();
     let mut components = Vec::with_capacity(plan.components.len());
+    let mut spring_dependencies: Option<Vec<String>> = None;
+    let mut leaf_handles = None;
     let manufacturing = design.manufacturing_resolver();
     for pc in &plan.components {
         let id = match &pc.source {
@@ -724,6 +785,54 @@ pub fn lower_deliverable<B: GeometryBackend>(
                 cx.builder.expect(id, expect);
                 id
             }
+            Source::LeafHost(root) => {
+                let span = design
+                    .shapes
+                    .get(root.0)
+                    .map_or(Span::new(0, 0), |s| s.span);
+                let handles = match leaf_handles.as_ref() {
+                    Some(handles) => handles,
+                    None => {
+                        leaf_handles.insert(datum_core::assembly_export::lower_working_leaf_hosts(
+                            design, plan.root, cx.backend,
+                        )?)
+                    }
+                };
+                let handle = handles
+                    .iter()
+                    .find(|(shape, _)| shape == root)
+                    .map(|(_, h)| *h)
+                    .ok_or_else(|| {
+                        vec![super::cx::internal(
+                            "the working leaf host was not built",
+                            span,
+                        )]
+                    })?;
+                let geom = cx
+                    .backend
+                    .describe_brep(handle)
+                    .map_err(|e| vec![e.into_diagnostic(span)])?;
+                let depends = match &spring_dependencies {
+                    Some(deps) => deps,
+                    None => spring_dependencies.insert(cx.guard_spring_parameters(span)?),
+                };
+                let id = cx.builder.component(&pc.name, ComponentRole::Made);
+                cx.diagnostics.push(Diagnostic::warning(
+                    format!("`{}` is exported as an exact frozen host with its integral leaf deflected", pc.name),
+                    span,
+                ).with_code("W0910"));
+                cx.add_frozen_body(
+                    id,
+                    &pc.name,
+                    FrozenRef {
+                        id: format!("{} operating leaf host", pc.name),
+                        brep: Some(Box::new(geom)),
+                    },
+                    depends.clone(),
+                    "the host is exported with its integral leaf deflected to the solved working pose",
+                );
+                id
+            }
             Source::Purchased(part) => {
                 let p = &design.standard_parts[*part];
                 let id = cx.builder.component(
@@ -733,6 +842,30 @@ pub fn lower_deliverable<B: GeometryBackend>(
                     },
                 );
                 freeze_envelope(cx, id, *part, &pc.name)?;
+                id
+            }
+            Source::DeformedElement(pose) => {
+                let span = design
+                    .spring_sites
+                    .get(pose.site().0)
+                    .map(|site| site.span)
+                    .ok_or_else(|| {
+                        vec![super::cx::internal(
+                            "missing spring application",
+                            pose.span(design),
+                        )]
+                    })?;
+                let depends_on = match &spring_dependencies {
+                    Some(deps) => deps,
+                    None => spring_dependencies.insert(cx.guard_spring_parameters(span)?),
+                };
+                let id = cx.builder.component(
+                    &pc.name,
+                    ComponentRole::DeformedElement {
+                        depends_on: depends_on.clone(),
+                    },
+                );
+                lower_spring(cx, id, &pc.name, pose, span, depends_on)?;
                 id
             }
         };

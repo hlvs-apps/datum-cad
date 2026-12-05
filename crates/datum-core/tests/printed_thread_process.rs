@@ -21,7 +21,9 @@ fn e0499(src: &str) -> Vec<String> {
 fn accepted(src: &str) -> bool {
     let r = compile(src);
     assert!(
-        r.diagnostics.iter().all(|d| d.code.as_deref() != Some("E0499")),
+        r.diagnostics
+            .iter()
+            .all(|d| d.code.as_deref() != Some("E0499")),
         "{src}: {:?}",
         r.diagnostics
     );
@@ -86,8 +88,18 @@ fn a_printed_thread_is_judged_by_the_part_it_ends_up_in() {
             .count()
     };
     let part = "fn bolt(l: Length = 10mm) -> Solid { return printed_thread(6mm, 1mm, l); }";
-    assert_eq!(configure(&format!("fn main() {{ process fdm; emit bolt(); }}\n{part}")), 0);
-    assert_eq!(configure(&format!("fn main() {{ process cnc_mill; emit bolt(); }}\n{part}")), 1);
+    assert_eq!(
+        configure(&format!(
+            "fn main() {{ process fdm; emit bolt(); }}\n{part}"
+        )),
+        0
+    );
+    assert_eq!(
+        configure(&format!(
+            "fn main() {{ process cnc_mill; emit bolt(); }}\n{part}"
+        )),
+        1
+    );
 }
 
 /// The `E0499` count of `datum configure` evaluating `fn_name` of `src` alone.
@@ -125,12 +137,21 @@ fn configure_does_not_judge_a_part_main_makes_fdm() {
     }
     // Nothing assigns a process: still judged by `main`'s statement.
     assert_eq!(
-        configure_e0499(&format!("fn main() {{ process cnc_mill; emit stud(); }}\n{part}"), "stud"),
+        configure_e0499(
+            &format!("fn main() {{ process cnc_mill; emit stud(); }}\n{part}"),
+            "stud"
+        ),
         1
     );
     // The configured function's own `.process` still judges its part.
     let own = "fn stud(l: Length = 10mm) -> Solid { let t = printed_thread(6mm, 1mm, l); t.process = cnc_mill; return t; }";
-    assert_eq!(configure_e0499(&format!("fn main() {{ process fdm; emit stud(); }}\n{own}"), "stud"), 1);
+    assert_eq!(
+        configure_e0499(
+            &format!("fn main() {{ process fdm; emit stud(); }}\n{own}"),
+            "stud"
+        ),
+        1
+    );
 }
 
 // Value: protects=the printed-thread process check after `main` is linear in the IR, so a

@@ -21,7 +21,10 @@ fn accepted(src: &str) -> datum_core::ir::Design {
         .filter(|d| d.severity == datum_core::diag::Severity::Error)
         .map(|d| format!("{:?} {}", d.code, d.message))
         .collect();
-    assert!(errors.is_empty(), "expected the design to compile: {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "expected the design to compile: {errors:?}"
+    );
     r.design.expect("a design")
 }
 
@@ -73,12 +76,22 @@ fn parallelogram_is_solved_at_the_driven_angle() {
     let k2 = s.placement(2).expect("crank 2 placed");
     for k in [k1, k2] {
         let ang = k.rot[1][0].atan2(k.rot[0][0]).to_degrees();
-        assert!((ang - 110.0).abs() < 1e-6, "crank at 90° + 20°, found {ang}");
+        assert!(
+            (ang - 110.0).abs() < 1e-6,
+            "crank at 90° + 20°, found {ang}"
+        );
     }
     let c = s.placement(3).expect("coupler placed");
     assert!(c.rot_is_identity_within(1e-9), "the coupler stays level");
-    let tip = [-30.0 * 20f64.to_radians().sin(), 30.0 * 20f64.to_radians().cos()];
-    assert!((c.trans[0] - tip[0]).abs() < 1e-6 && (c.trans[1] - tip[1]).abs() < 1e-6, "{:?}", c.trans);
+    let tip = [
+        -30.0 * 20f64.to_radians().sin(),
+        30.0 * 20f64.to_radians().cos(),
+    ];
+    assert!(
+        (c.trans[0] - tip[0]).abs() < 1e-6 && (c.trans[1] - tip[1]).abs() < 1e-6,
+        "{:?}",
+        c.trans
+    );
     assert!(datum_core::assembly::frame_diagnostics(&d, &g, &s).is_empty());
 }
 
@@ -98,7 +111,11 @@ fn a_loop_that_cannot_close_is_e0776() {
 
 #[test]
 fn a_joint_pushed_past_its_range_is_e0777() {
-    let c = codes(&fourbar(", -30deg, 60deg, 20deg", ", -10deg, 10deg", "40mm"));
+    let c = codes(&fourbar(
+        ", -30deg, 60deg, 20deg",
+        ", -10deg, 10deg",
+        "40mm",
+    ));
     assert!(c.contains(&"E0777".to_string()), "{c:?}");
 }
 
@@ -117,9 +134,13 @@ fn an_override_on_a_loop_closing_joint_drives_the_loop() {
     assert_ne!(free, driven, "the fourth pivot got a pose");
     let d = accepted(&driven);
     let want = solve(&d, &build_graph(&d)).coords;
-    assert!(want[0][0].abs() > 0.1, "the cut joint's `at` turns the cranks: {want:?}");
+    assert!(
+        want[0][0].abs() > 0.1,
+        "the cut joint's `at` turns the cranks: {want:?}"
+    );
     let f = accepted(&free);
-    let got = datum_core::mechanism::solve_pose(&f, &build_graph(&f), &[(3, 0, 15f64.to_radians())]);
+    let got =
+        datum_core::mechanism::solve_pose(&f, &build_graph(&f), &[(3, 0, 15f64.to_radians())]);
     assert!(got.converged, "{got:?}");
     for j in 0..4 {
         assert!(
@@ -132,7 +153,12 @@ fn an_override_on_a_loop_closing_joint_drives_the_loop() {
 
 #[test]
 fn bad_ranges_and_poses_are_e0773() {
-    for p1 in [", 10deg, -10deg", ", -10deg, 10deg, 30deg", ", 10deg, 20deg", ", -200deg, 200deg"] {
+    for p1 in [
+        ", 10deg, -10deg",
+        ", -10deg, 10deg, 30deg",
+        ", 10deg, 20deg",
+        ", -200deg, 200deg",
+    ] {
         let c = codes(&fourbar(p1, "", "40mm"));
         assert!(c.contains(&"E0773".to_string()), "{p1}: {c:?}");
     }
@@ -140,7 +166,11 @@ fn bad_ranges_and_poses_are_e0773() {
 
 #[test]
 fn a_bore_not_larger_than_its_pin_is_e0774_and_tight_play_is_w0770() {
-    let tight = fourbar("", "", "40mm").replacen("provide(k1.bore, Pin { d: 6.4mm }", "provide(k1.bore, Pin { d: 6mm }", 1);
+    let tight = fourbar("", "", "40mm").replacen(
+        "provide(k1.bore, Pin { d: 6.4mm }",
+        "provide(k1.bore, Pin { d: 6mm }",
+        1,
+    );
     assert!(codes(&tight).contains(&"E0774".to_string()));
     // 0.2 mm radial play is below the default 0.3 mm running clearance.
     assert!(codes(&fourbar("", "", "40mm")).contains(&"W0770".to_string()));
@@ -162,7 +192,10 @@ fn main() {
 "#;
 
 fn screw_src(hole: &str, thread: &str, ops: &str) -> String {
-    SCREW.replace("HOLE", hole).replace("THREAD", thread).replace("OPS", ops)
+    SCREW
+        .replace("HOLE", hole)
+        .replace("THREAD", thread)
+        .replace("OPS", ops)
 }
 
 #[test]
@@ -172,7 +205,11 @@ fn a_printed_screw_is_seated_on_its_hole() {
     let s = solve(&d, &g);
     let p = s.placement(1).expect("the screw is placed");
     // Turned to point down into the hole, its thread start on the block top at (10, 10, 12).
-    assert!((p.trans[0] - 10.0).abs() < 1e-9 && (p.trans[1] - 10.0).abs() < 1e-9 && (p.trans[2] - 12.0).abs() < 1e-9);
+    assert!(
+        (p.trans[0] - 10.0).abs() < 1e-9
+            && (p.trans[1] - 10.0).abs() < 1e-9
+            && (p.trans[2] - 12.0).abs() < 1e-9
+    );
     assert!((p.z_axis()[2] + 1.0).abs() < 1e-9);
     assert_eq!(d.screws.len(), 1);
     assert!((d.screws[0].engaged - 5.0).abs() < 1e-12);
@@ -193,22 +230,33 @@ fn a_printed_screw_engages_only_the_material_its_hole_part_has() {
     let plate = |thick: f64| {
         screw_src("6mm, 1mm, 6mm", "6mm, 1mm, 6mm", "hole, thread").replace(
             "box(20mm, 20mm, 12mm)",
-            &format!("move(box(20mm, 20mm, {thick}mm), 0mm, 0mm, {}mm)", 12.0 - thick),
+            &format!(
+                "move(box(20mm, 20mm, {thick}mm), 0mm, 0mm, {}mm)",
+                12.0 - thick
+            ),
         )
     };
     let r = compile(&plate(2.0));
-    let e: Vec<&datum_core::diag::Diagnostic> =
-        r.diagnostics.iter().filter(|d| d.code.as_deref() == Some("E0772")).collect();
+    let e: Vec<&datum_core::diag::Diagnostic> = r
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("E0772"))
+        .collect();
     assert_eq!(e.len(), 1, "{:?}", r.diagnostics);
     assert!(
-        e[0].message.contains("only 2mm of thread engage (2 turns of M6 x 1)")
+        e[0].message
+            .contains("only 2mm of thread engage (2 turns of M6 x 1)")
             && e[0].message.contains("holds at most 2mm of material"),
         "{}",
         e[0].message
     );
     // A 4 mm plate: four of the six turns engage.
     let d = accepted(&plate(4.0));
-    assert!((d.screws[0].engaged - 4.0).abs() < 1e-9, "{}", d.screws[0].engaged);
+    assert!(
+        (d.screws[0].engaged - 4.0).abs() < 1e-9,
+        "{}",
+        d.screws[0].engaged
+    );
     // A part deeper than the thread: the thread length.
     let d = accepted(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, thread"));
     assert!((d.screws[0].engaged - 5.0).abs() < 1e-12);
@@ -216,10 +264,26 @@ fn a_printed_screw_engages_only_the_material_its_hole_part_has() {
 
 #[test]
 fn screw_errors() {
-    assert!(codes(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, hole")).contains(&"E0770".to_string()));
-    assert!(codes(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "block, thread")).contains(&"E0770".to_string()));
-    assert!(codes(&screw_src("8mm, 1.25mm, 8mm", "6mm, 1mm, 5mm", "hole, thread")).contains(&"E0771".to_string()));
-    assert!(codes(&screw_src("6mm, 1mm, 2mm", "6mm, 1mm, 5mm", "hole, thread")).contains(&"E0772".to_string()));
+    assert!(
+        codes(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, hole"))
+            .contains(&"E0770".to_string())
+    );
+    assert!(codes(&screw_src(
+        "6mm, 1mm, 8mm",
+        "6mm, 1mm, 5mm",
+        "block, thread"
+    ))
+    .contains(&"E0770".to_string()));
+    assert!(codes(&screw_src(
+        "8mm, 1.25mm, 8mm",
+        "6mm, 1mm, 5mm",
+        "hole, thread"
+    ))
+    .contains(&"E0771".to_string()));
+    assert!(
+        codes(&screw_src("6mm, 1mm, 2mm", "6mm, 1mm, 5mm", "hole, thread"))
+            .contains(&"E0772".to_string())
+    );
 }
 
 #[test]
@@ -274,7 +338,9 @@ fn main() {
     let s = solve(&d, &build_graph(&d));
     for i in 0..3 {
         let p = s.placement(i + 1).expect("placed");
-        assert!((p.trans[0] - (10.0 + 20.0 * i as f64)).abs() < 1e-9 && (p.trans[2] - 3.0).abs() < 1e-9);
+        assert!(
+            (p.trans[0] - (10.0 + 20.0 * i as f64)).abs() < 1e-9 && (p.trans[2] - 3.0).abs() < 1e-9
+        );
     }
     // Naming the face that carries three interfaces is ambiguous.
     let ambiguous = src.replace("rest(seat,", "rest(plate.seat,");
@@ -310,7 +376,10 @@ fn turn_envelope_and_core_of_a_hex_screw() {
     let env = datum_core::mechanism::turn_envelope_bands(&d, bolt, &id).expect("traceable");
     let r_max = env.iter().map(|b| b.r).fold(0.0, f64::max);
     // The hex head's corner circle: 10 / cos 30° / 2.
-    assert!((r_max - 10.0 / 30f64.to_radians().cos() / 2.0).abs() < 1e-9, "{r_max}");
+    assert!(
+        (r_max - 10.0 / 30f64.to_radians().cos() / 2.0).abs() < 1e-9,
+        "{r_max}"
+    );
     let (keep, _) = datum_core::mechanism::turn_core_bands(&d, bolt, &id);
     let r_core = keep.iter().map(|b| b.r).fold(0.0, f64::max);
     // Its core keeps the inscribed circle: half the width across flats.
@@ -375,9 +444,15 @@ fn a_bored_screw_head_keeps_its_bore_out_of_the_turn_core() {
     let id = datum_core::assembly::Transform::IDENTITY;
     let (keep, remove) = datum_core::mechanism::turn_core_bands(&d, g.parts[1].shape, &id);
     // The head (z −8.2 .. −4.2): its wall stays, its Ø3 bore does not.
-    assert!(in_core(&keep, &remove, 3.0, -6.0), "the head's wall: {keep:?} − {remove:?}");
+    assert!(
+        in_core(&keep, &remove, 3.0, -6.0),
+        "the head's wall: {keep:?} − {remove:?}"
+    );
     for z in [-8.1, -6.0, -4.3] {
-        assert!(!in_core(&keep, &remove, 1.4, z), "the bore at z {z}: {keep:?} − {remove:?}");
+        assert!(
+            !in_core(&keep, &remove, 1.4, z),
+            "the bore at z {z}: {keep:?} − {remove:?}"
+        );
     }
 }
 
@@ -473,15 +548,26 @@ fn a_screw_turns_the_part_it_declares() {
         ("", vec![1], None),
         (", turning(stud)", vec![1], Some(ScrewTurning::Thread)),
         (", turning(hole)", vec![2], Some(ScrewTurning::Hole)),
-        (", turning(hole, stud)", vec![1, 2], Some(ScrewTurning::Both)),
-        (", turning(stud, hole)", vec![1, 2], Some(ScrewTurning::Both)),
+        (
+            ", turning(hole, stud)",
+            vec![1, 2],
+            Some(ScrewTurning::Both),
+        ),
+        (
+            ", turning(stud, hole)",
+            vec![1, 2],
+            Some(ScrewTurning::Both),
+        ),
     ] {
         // The operands in either order: `turning` matches the traced roles, not positions.
         let reversed = nut_on_stud(turning).replace("screw(hole, stud", "screw(stud, hole");
         let d = accepted(&reversed);
         assert_eq!(d.screws[0].turning, declared, "reversed {turning}");
         let g = build_graph(&d);
-        let members: Vec<usize> = datum_core::mechanism::screwed_members(&d, &g).iter().map(|t| t.0).collect();
+        let members: Vec<usize> = datum_core::mechanism::screwed_members(&d, &g)
+            .iter()
+            .map(|t| t.0)
+            .collect();
         assert_eq!(members, want, "reversed {turning}");
         let d = accepted(&nut_on_stud(turning));
         assert_eq!(d.screws[0].turning, declared, "{turning}");
@@ -511,13 +597,20 @@ fn a_turning_nut_keeps_its_threaded_bore_empty() {
     let id = datum_core::assembly::Transform::IDENTITY;
     let env = datum_core::mechanism::turn_envelope_bands(&d, nut, &id).expect("traceable");
     let corner = 6.5 / 30f64.to_radians().cos();
-    let bore = datum_core::printed_thread::radii(datum_core::printed_thread::Kind::Hole, 8.0, 1.25).bottom;
+    let bore =
+        datum_core::printed_thread::radii(datum_core::printed_thread::Kind::Hole, 8.0, 1.25).bottom;
     assert_eq!(env.len(), 1, "{env:?}");
     let b = env[0];
-    assert!((b.z0 - 0.0).abs() < 1e-9 && (b.z1 - 7.0).abs() < 1e-9, "{b:?}");
+    assert!(
+        (b.z0 - 0.0).abs() < 1e-9 && (b.z1 - 7.0).abs() < 1e-9,
+        "{b:?}"
+    );
     assert!((b.r - corner).abs() < 1e-9, "out to the hex corners: {b:?}");
     // The bore, shrunk by the 1e-4 mm on-axis margin.
-    assert!((b.r_in - (bore - 1e-4)).abs() < 1e-9, "empty inside the minor bore {bore}: {b:?}");
+    assert!(
+        (b.r_in - (bore - 1e-4)).abs() < 1e-9,
+        "empty inside the minor bore {bore}: {b:?}"
+    );
     // About an axis 1 mm off the hole, the hole is no bore of the turn: the band is solid.
     let off = datum_core::assembly::Transform::translation(1.0, 0.0, 0.0);
     let env = datum_core::mechanism::turn_envelope_bands(&d, nut, &off).expect("traceable");
@@ -533,7 +626,9 @@ fn a_turning_nut_keeps_its_threaded_bore_empty() {
 #[test]
 fn a_turning_nut_keeps_only_its_threaded_length_empty() {
     let id = datum_core::assembly::Transform::IDENTITY;
-    let bore = datum_core::printed_thread::radii(datum_core::printed_thread::Kind::Hole, 8.0, 1.25).bottom - 1e-4;
+    let bore = datum_core::printed_thread::radii(datum_core::printed_thread::Kind::Hole, 8.0, 1.25)
+        .bottom
+        - 1e-4;
     let bands = |src: String| {
         let d = accepted(&src);
         let g = build_graph(&d);
@@ -541,12 +636,24 @@ fn a_turning_nut_keeps_only_its_threaded_length_empty() {
     };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
     // A 10 mm nut on its 7 mm hole: hollow along the hole, solid above it.
-    let tall = nut_on_stud(", turning(hole)").replace("regular_profile(6, 13mm), 7mm, z)", "regular_profile(6, 13mm), 10mm, z)");
+    let tall = nut_on_stud(", turning(hole)").replace(
+        "regular_profile(6, 13mm), 7mm, z)",
+        "regular_profile(6, 13mm), 10mm, z)",
+    );
     let env = bands(tall);
     assert_eq!(env.len(), 2, "{env:?}");
-    assert!(near(env[0].z0, 0.0) && near(env[0].z1, 7.0) && near(env[0].r_in, bore), "{env:?}");
-    assert!(near(env[1].z0, 7.0) && near(env[1].z1, 10.0) && env[1].r_in == 0.0, "{env:?}");
-    assert!(near(env[0].r, env[1].r), "both out to the hex corners: {env:?}");
+    assert!(
+        near(env[0].z0, 0.0) && near(env[0].z1, 7.0) && near(env[0].r_in, bore),
+        "{env:?}"
+    );
+    assert!(
+        near(env[1].z0, 7.0) && near(env[1].z1, 10.0) && env[1].r_in == 0.0,
+        "{env:?}"
+    );
+    assert!(
+        near(env[0].r, env[1].r),
+        "both out to the hex corners: {env:?}"
+    );
     // A 0.5 mm fillet over the nut: the band grows by 0.5 at both ends, the bore shrinks by it.
     let filleted = nut_on_stud(", turning(hole)").replace(
         "let nut = cut(extrude(regular_profile(6, 13mm), 7mm, z), hole);",
@@ -554,9 +661,18 @@ fn a_turning_nut_keeps_only_its_threaded_length_empty() {
     );
     let env = bands(filleted);
     assert_eq!(env.len(), 3, "{env:?}");
-    assert!(near(env[0].z0, -0.5) && near(env[0].z1, 0.5) && env[0].r_in == 0.0, "{env:?}");
-    assert!(near(env[1].z0, 0.5) && near(env[1].z1, 6.5) && near(env[1].r_in, bore - 0.5), "{env:?}");
-    assert!(near(env[2].z0, 6.5) && near(env[2].z1, 7.5) && env[2].r_in == 0.0, "{env:?}");
+    assert!(
+        near(env[0].z0, -0.5) && near(env[0].z1, 0.5) && env[0].r_in == 0.0,
+        "{env:?}"
+    );
+    assert!(
+        near(env[1].z0, 0.5) && near(env[1].z1, 6.5) && near(env[1].r_in, bore - 0.5),
+        "{env:?}"
+    );
+    assert!(
+        near(env[2].z0, 6.5) && near(env[2].z1, 7.5) && env[2].r_in == 0.0,
+        "{env:?}"
+    );
 }
 
 // Value: protects=W0772 points at `turning(hole)` exactly when the default turns a part that is
@@ -576,23 +692,43 @@ fn w0772_hints_a_nut_on_a_held_stud() {
         "{}",
         w[0]
     );
-    for t in [", turning(stud)", ", turning(hole)", ", turning(hole, stud)"] {
+    for t in [
+        ", turning(stud)",
+        ", turning(hole)",
+        ", turning(hole, stud)",
+    ] {
         assert!(w0772(&nut_on_stud(t)).is_empty(), "{t}");
     }
     // The stud's part IS the ground.
     let ground = nut_on_stud("")
         .replace("    panel_mount(plate.hole, bracket.flange);\n", "")
-        .replace("emit assembly(plate, bracket, nut);", "emit assembly(bracket, nut);");
+        .replace(
+            "emit assembly(plate, bracket, nut);",
+            "emit assembly(bracket, nut);",
+        );
     let w = w0772(&ground);
     assert_eq!(w.len(), 1, "{w:?}");
     assert!(w[0].contains("`bracket` is the ground part"), "{}", w[0]);
     // A bolt screwed into the ground block: the hole's part is held — no hint.
     assert!(w0772(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, thread")).is_empty());
     // The mirror case: `turning(hole)` on that held block never sweeps the free bolt.
-    let w = w0772(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, thread, turning(hole)"));
+    let w = w0772(&screw_src(
+        "6mm, 1mm, 8mm",
+        "6mm, 1mm, 5mm",
+        "hole, thread, turning(hole)",
+    ));
     assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].contains("turns the hole's part") && w[0].contains("drop `turning(hole)`"), "{}", w[0]);
-    assert!(w0772(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, thread, turning(hole, thread)")).is_empty());
+    assert!(
+        w[0].contains("turns the hole's part") && w[0].contains("drop `turning(hole)`"),
+        "{}",
+        w[0]
+    );
+    assert!(w0772(&screw_src(
+        "6mm, 1mm, 8mm",
+        "6mm, 1mm, 5mm",
+        "hole, thread, turning(hole, thread)"
+    ))
+    .is_empty());
 }
 
 // Value: protects=`turning(…)` accepts only the screw's own operands, each once, and only as

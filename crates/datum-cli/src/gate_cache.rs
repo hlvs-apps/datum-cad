@@ -22,7 +22,8 @@
 //!   rendering omits but a cached verdict's text reads: its manufacturing record (omitted
 //!   for a pre-W2 design) and its member-name tables `union_names` / `spread_names` (the
 //!   order detail and the chain diagnostics name members by them, so a same-length rename
-//!   must miss);
+//!   must miss). The IR includes spring specifications, sites, stops and loads when present,
+//!   so changing them invalidates spring mounting steps cached with a jointed order;
 //! - the CONTENT (SHA-256) of every imported asset file the IR references;
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
@@ -216,6 +217,31 @@ struct OrderRec {
     maneuvers: Vec<ManeuverRec>,
     /// An L-shaped withdrawal's first leg per member (axis, length), `f64::to_bits`.
     withdrawal_pre: Vec<Option<([u64; 3], u64)>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spring_steps: Vec<SpringStepRec>,
+}
+
+fn is_zero(x: &u8) -> bool {
+    *x == 0
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SpringStepRec {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    action: u8,
+    site: usize,
+    seat: usize,
+    closer: usize,
+    seat_origin: [u64; 3],
+    approach: [u64; 3],
+    stroke: u64,
+    peak_force: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guide_entries: Vec<(usize, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hub_entry_angle: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release_at_stop: Option<u64>,
 }
 
 /// One maneuver; its floats `f64::to_bits` like [`LineRec::margin`].
@@ -380,6 +406,36 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         connector: m.connector,
                     })
                     .collect(),
+                spring_steps: o
+                    .spring_steps
+                    .iter()
+                    .map(|s| SpringStepRec {
+                        action: match s.action {
+                            datum_core::spring_mount::MountAction::CompressCoil => 0,
+                            datum_core::spring_mount::MountAction::CompressDisc => 1,
+                            datum_core::spring_mount::MountAction::CompressWave => 2,
+                            datum_core::spring_mount::MountAction::SqueezeRing => 3,
+                            datum_core::spring_mount::MountAction::HookOn => 4,
+                            datum_core::spring_mount::MountAction::WindLegs => 5,
+                            datum_core::spring_mount::MountAction::CompressPrintedCoil => 6,
+                            datum_core::spring_mount::MountAction::FlexLeaf => 7,
+                        },
+                        site: s.site,
+                        seat: s.seat,
+                        closer: s.closer,
+                        seat_origin: vec_bits(s.seat_origin),
+                        approach: vec_bits(s.approach),
+                        stroke: s.stroke.to_bits(),
+                        hub_entry_angle: s.hub_entry_angle.map(f64::to_bits),
+                        peak_force: s.peak_force.to_bits(),
+                        guide_entries: s
+                            .guide_entries
+                            .iter()
+                            .map(|&(c, d)| (c, d.to_bits()))
+                            .collect(),
+                        release_at_stop: s.release_at_stop.map(f64::to_bits),
+                    })
+                    .collect(),
                 withdrawal_pre: o
                     .withdrawal_pre
                     .iter()
@@ -422,7 +478,11 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 blocked: o.blocked,
                 detail: o.detail,
                 chain_diagnostics,
-                withdrawals: o.withdrawals.into_iter().map(|w| w.map(vec_of_bits)).collect(),
+                withdrawals: o
+                    .withdrawals
+                    .into_iter()
+                    .map(|w| w.map(vec_of_bits))
+                    .collect(),
                 maneuvers: o
                     .maneuvers
                     .into_iter()
@@ -432,6 +492,36 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         distance: f64::from_bits(m.distance),
                         after_removed: m.after_removed,
                         connector: m.connector,
+                    })
+                    .collect(),
+                spring_steps: o
+                    .spring_steps
+                    .into_iter()
+                    .map(|s| datum_core::spring_mount::SpringStep {
+                        action: match s.action {
+                            1 => datum_core::spring_mount::MountAction::CompressDisc,
+                            2 => datum_core::spring_mount::MountAction::CompressWave,
+                            3 => datum_core::spring_mount::MountAction::SqueezeRing,
+                            4 => datum_core::spring_mount::MountAction::HookOn,
+                            5 => datum_core::spring_mount::MountAction::WindLegs,
+                            6 => datum_core::spring_mount::MountAction::CompressPrintedCoil,
+                            7 => datum_core::spring_mount::MountAction::FlexLeaf,
+                            _ => datum_core::spring_mount::MountAction::CompressCoil,
+                        },
+                        site: s.site,
+                        seat: s.seat,
+                        closer: s.closer,
+                        seat_origin: vec_of_bits(s.seat_origin),
+                        approach: vec_of_bits(s.approach),
+                        stroke: f64::from_bits(s.stroke),
+                        hub_entry_angle: s.hub_entry_angle.map(f64::from_bits),
+                        peak_force: f64::from_bits(s.peak_force),
+                        guide_entries: s
+                            .guide_entries
+                            .into_iter()
+                            .map(|(c, d)| (c, f64::from_bits(d)))
+                            .collect(),
+                        release_at_stop: s.release_at_stop.map(f64::from_bits),
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -649,14 +739,36 @@ mod tests {
     // switches were added after the key; seam=none; no_claim=-
     #[test]
     fn every_memo_and_cache_switch_is_part_of_the_key() {
-        for v in ["DATUM_LOWERING_MEMO", "DATUM_GEOM_CACHE", "DATUM_GEOM_MEMO", "DATUM_JOINT_MEMO"] {
+        for v in [
+            "DATUM_LOWERING_MEMO",
+            "DATUM_GEOM_CACHE",
+            "DATUM_GEOM_MEMO",
+            "DATUM_JOINT_MEMO",
+        ] {
             assert!(SWITCHES.contains(&v), "{v}");
         }
         let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
         let k = cache_key(&d, &[], "7.9.1");
         for v in ["DATUM_LOWERING_MEMO", "DATUM_GEOM_CACHE"] {
-            assert!(k.material.contains(&format!("\"{v}\"")), "{v} in {}", k.material);
+            assert!(
+                k.material.contains(&format!("\"{v}\"")),
+                "{v} in {}",
+                k.material
+            );
         }
+    }
+
+    #[test]
+    fn spring_spec_and_application_are_part_of_the_key() {
+        let d = design(include_str!("../../../examples/compression_spring.datum"));
+        let key = cache_key(&d, &[], "7.9.2");
+        assert!(!d.springs.is_empty() && !d.spring_sites.is_empty());
+        let mut changed = d.clone();
+        changed.springs.clear();
+        assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
+        let mut changed = d;
+        changed.spring_sites.clear();
+        assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
     }
 
     // Value: protects=a cached insertion order keeps its withdrawals, maneuvers and L-path
@@ -666,6 +778,31 @@ mod tests {
     // NaN / infinity as null), so a warm-cache `datum assembly` differs from a cold one;
     // why_new=the round trip only covered values serde_json happens to read back exactly;
     // seam=none; no_claim=the CLI's cache-hit path (unit round trip only)
+    #[test]
+    fn gland_swell_and_ring_stock_are_part_of_the_key() {
+        let source = include_str!("../../../examples/spring_o_ring.datum");
+        let original = cache_key(&design(source), &[], "7.9.2");
+        for changed in [
+            source.replace("width, 0.20", "width, 0.10"),
+            source.replace("o_ring(20mm, 2mm)", "o_ring(20mm, 2.01mm)"),
+        ] {
+            assert_ne!(original, cache_key(&design(&changed), &[], "7.9.2"));
+        }
+    }
+
+    #[test]
+    fn stop_and_load_declarations_are_part_of_the_key() {
+        let d = design(include_str!("../../../examples/spring_plunger.datum"));
+        let key = cache_key(&d, &[], "7.9.2");
+        assert!(!d.spring_stops.is_empty() && !d.applied_loads.is_empty());
+        let mut changed = d.clone();
+        changed.spring_stops.clear();
+        assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
+        let mut changed = d;
+        changed.applied_loads.clear();
+        assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
+    }
+
     #[test]
     fn a_verdict_round_trips_bit_exactly() {
         use datum_core::insertion::{InsertionOrder, Maneuver, OrderOutcome};
@@ -721,6 +858,19 @@ mod tests {
                             connector: 2,
                         },
                     ],
+                    spring_steps: vec![datum_core::spring_mount::SpringStep {
+                        action: datum_core::spring_mount::MountAction::CompressCoil,
+                        site: 2,
+                        seat: 1,
+                        closer: 0,
+                        seat_origin: [tight, -0.0, 0.0],
+                        approach: [-1.0, 0.0, 0.0],
+                        hub_entry_angle: None,
+                        stroke: 6.0,
+                        peak_force: tight,
+                        guide_entries: vec![(3, tight)],
+                        release_at_stop: Some(tight),
+                    }],
                     withdrawal_pre: vec![
                         None,
                         Some(([0.0, 1.0, 0.0], 16.5)),
@@ -734,10 +884,14 @@ mod tests {
         let key = cache_key(&d, &[], "7.9.1");
         let json = serde_json::to_vec(&entry_of(&key, &v)).unwrap();
         let back = verdict_of(serde_json::from_slice(&json).unwrap()).unwrap();
+        assert_eq!(back.orders[0].1.spring_steps, v.orders[0].1.spring_steps);
         // NaN != NaN, so compare every float bit for bit
         let bits = |o: &InsertionOrder| {
-            let w: Vec<Option<[u64; 3]>> =
-                o.withdrawals.iter().map(|w| w.map(|a| a.map(f64::to_bits))).collect();
+            let w: Vec<Option<[u64; 3]>> = o
+                .withdrawals
+                .iter()
+                .map(|w| w.map(|a| a.map(f64::to_bits)))
+                .collect();
             let m: Vec<([u64; 3], u64)> = o
                 .maneuvers
                 .iter()

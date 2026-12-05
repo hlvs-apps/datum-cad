@@ -325,7 +325,10 @@ fn an_imported_periodic_bspline_face_round_trips() {
     for f in &d.faces {
         if let BrepSurface::BSpline(s) = &f.surface {
             bsplines += 1;
-            assert!(!s.u_periodic && !s.v_periodic, "a periodic surface was described");
+            assert!(
+                !s.u_periodic && !s.v_periodic,
+                "a periodic surface was described"
+            );
         }
     }
     assert_eq!(bsplines, 1, "the fixture's side face is a B-spline");

@@ -448,7 +448,11 @@ fn a_direct_run_gets_the_tracking_headroom_too() {
             hi = mid;
         }
     }
-    let r = compile_parametric(CompileInput::Source(&src(lo)), Some("probe"), &BTreeMap::new());
+    let r = compile_parametric(
+        CompileInput::Source(&src(lo)),
+        Some("probe"),
+        &BTreeMap::new(),
+    );
     assert!(!r.has_errors(), "k = {lo}: {:#?}", r.diagnostics);
 }
 
@@ -959,7 +963,12 @@ fn a_context_flattens_into_one_parameter_per_constructor_field() {
     // constructor's formula (half) derived; then the written parameter
     assert_eq!(
         names,
-        vec![("c.tb", true), ("c.wb", true), ("c.half", false), ("len", true)]
+        vec![
+            ("c.tb", true),
+            ("c.wb", true),
+            ("c.half", false),
+            ("len", true)
+        ]
     );
     assert_eq!(rec.param("c.wb").unwrap().value, Quantity::mm(18.0));
     assert_eq!(rec.param("c.half").unwrap().value, Quantity::mm(9.0));
@@ -990,7 +999,13 @@ fn the_record_carries_each_parameters_description() {
         .unwrap()
         .params
         .iter()
-        .map(|p| (p.name.as_str(), p.description.as_deref(), p.group.as_deref()))
+        .map(|p| {
+            (
+                p.name.as_str(),
+                p.description.as_deref(),
+                p.group.as_deref(),
+            )
+        })
         .collect();
     let g = Some("Maschinenkonfiguration");
     assert_eq!(
@@ -1013,9 +1028,16 @@ fn a_pinned_field_is_the_build_with_that_constructor_argument() {
     let p = pins(&[("c.tb", Quantity::mm(4.5))]);
     let r = compile_parametric(CompileInput::Source(CTX), None, &p);
     assert!(!r.has_errors(), "{:#?}", r.diagnostics);
-    assert_eq!(r.record().unwrap().param("c.tb").unwrap().value, Quantity::mm(4.5));
+    assert_eq!(
+        r.record().unwrap().param("c.tb").unwrap().value,
+        Quantity::mm(4.5)
+    );
     // the reference build applies the pin as an override of the emitted call's context
-    assert!(check_against_build(&r).is_ok(), "{:#?}", check_against_build(&r).err());
+    assert!(
+        check_against_build(&r).is_ok(),
+        "{:#?}",
+        check_against_build(&r).err()
+    );
     // the same as writing it in source
     let written = CTX.replace("emit board();", "emit board(c: cfg(tb: 4.5mm, wb: 18mm));");
     let w = compile_parametric(CompileInput::Source(&written), None, &BTreeMap::new());
@@ -1040,7 +1062,10 @@ const PASSED_CALL: &str = "struct Cfg { tb: Length, n: Count, w: Length }\n\
 /// The kernel-free shape list of a design (each shape's builder and inputs, spans and
 /// ids aside) — what two builds of the same model agree on.
 fn shape_kinds(d: &Design) -> Vec<(crate::ir::ShapeKind, Vec<ShapeId>)> {
-    d.shapes.iter().map(|s| (s.kind.clone(), s.inputs.clone())).collect()
+    d.shapes
+        .iter()
+        .map(|s| (s.kind.clone(), s.inputs.clone()))
+        .collect()
 }
 
 /// The ordinary compile's design of `src` (no parametric machinery at all).
@@ -1059,7 +1084,10 @@ fn plain_build(src: &str) -> Design {
 fn a_passed_constructor_call_replaces_the_default_call() {
     let param = PASSED_CALL
         .replace("context c: Cfg = cfg(n: 4, w: 30mm);\n", "")
-        .replace("fn board() -> Solid", "fn board(c: Cfg = cfg(n: 4, w: 30mm)) -> Solid");
+        .replace(
+            "fn board() -> Solid",
+            "fn board(c: Cfg = cfg(n: 4, w: 30mm)) -> Solid",
+        );
     for src in [PASSED_CALL.to_string(), param] {
         let r = compile_parametric(CompileInput::Source(&src), None, &BTreeMap::new());
         assert!(!r.has_errors(), "{src}\n{:#?}", r.diagnostics);
@@ -1067,7 +1095,13 @@ fn a_passed_constructor_call_replaces_the_default_call() {
         let kinds: Vec<(&str, bool, Quantity)> = rec
             .params
             .iter()
-            .map(|p| (p.name.as_str(), matches!(p.kind, ParamKind::Free { .. }), p.value))
+            .map(|p| {
+                (
+                    p.name.as_str(),
+                    matches!(p.kind, ParamKind::Free { .. }),
+                    p.value,
+                )
+            })
             .collect();
         assert_eq!(
             kinds,
@@ -1078,9 +1112,17 @@ fn a_passed_constructor_call_replaces_the_default_call() {
             ],
             "{src}"
         );
-        assert!(check_against_build(&r).is_ok(), "{src}\n{:#?}", check_against_build(&r).err());
+        assert!(
+            check_against_build(&r).is_ok(),
+            "{src}\n{:#?}",
+            check_against_build(&r).err()
+        );
         let report = check_bindings(CompileInput::Source(&src), None, &BTreeMap::new());
-        assert!(report.mismatches.is_empty(), "{src}\n{:#?}", report.mismatches);
+        assert!(
+            report.mismatches.is_empty(),
+            "{src}\n{:#?}",
+            report.mismatches
+        );
         let mut d = r.design.clone().unwrap();
         d.param = None;
         assert_eq!(shape_kinds(&d), shape_kinds(&plain_build(&src)), "{src}");
@@ -1089,26 +1131,57 @@ fn a_passed_constructor_call_replaces_the_default_call() {
         let p = pins(&[("c.tb", Quantity::mm(5.0))]);
         let r = compile_parametric(CompileInput::Source(&src), None, &p);
         assert!(!r.has_errors(), "{src}\n{:#?}", r.diagnostics);
-        assert!(check_against_build(&r).is_ok(), "{src}\n{:#?}", check_against_build(&r).err());
+        assert!(
+            check_against_build(&r).is_ok(),
+            "{src}\n{:#?}",
+            check_against_build(&r).err()
+        );
         let rec = r.record().unwrap();
-        assert_eq!(rec.param("c.n").unwrap().value, Quantity::count(2.0), "{src}");
+        assert_eq!(
+            rec.param("c.n").unwrap().value,
+            Quantity::count(2.0),
+            "{src}"
+        );
         assert_eq!(rec.param("c.w").unwrap().value, Quantity::mm(10.0), "{src}");
-        let written = src.replace("emit board(c: cfg(tb: 4mm));", "emit board(c: cfg(tb: 5mm));");
+        let written = src.replace(
+            "emit board(c: cfg(tb: 4mm));",
+            "emit board(c: cfg(tb: 5mm));",
+        );
         let mut d = r.design.unwrap();
         d.param = None;
-        assert_eq!(shape_kinds(&d), shape_kinds(&plain_build(&written)), "{src}");
+        assert_eq!(
+            shape_kinds(&d),
+            shape_kinds(&plain_build(&written)),
+            "{src}"
+        );
     }
 }
 
 #[test]
 fn only_the_selected_parameters_are_exported() {
     let only: BTreeSet<String> = ["c.tb".to_string()].into_iter().collect();
-    let r = compile_parametric_only(CompileInput::Source(CTX), None, &BTreeMap::new(), Some(&only));
+    let r = compile_parametric_only(
+        CompileInput::Source(CTX),
+        None,
+        &BTreeMap::new(),
+        Some(&only),
+    );
     assert!(!r.has_errors(), "{:#?}", r.diagnostics);
-    let names: Vec<&str> = r.record().unwrap().params.iter().map(|p| p.name.as_str()).collect();
+    let names: Vec<&str> = r
+        .record()
+        .unwrap()
+        .params
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
     assert_eq!(names, vec!["c.tb"]);
     let bad: BTreeSet<String> = ["c.zz".to_string()].into_iter().collect();
-    let e = compile_parametric_only(CompileInput::Source(CTX), None, &BTreeMap::new(), Some(&bad));
+    let e = compile_parametric_only(
+        CompileInput::Source(CTX),
+        None,
+        &BTreeMap::new(),
+        Some(&bad),
+    );
     assert!(e
         .diagnostics
         .iter()
@@ -1117,13 +1190,28 @@ fn only_the_selected_parameters_are_exported() {
 
 #[test]
 fn a_struct_without_a_constructor_default_is_e0474_and_a_non_number_field_e0491() {
-    let lit = CTX.replace("context c: Cfg = cfg(wb: 18mm);", "context c: Cfg = Cfg { tb: 3mm, wb: 18mm, half: 9mm };");
+    let lit = CTX.replace(
+        "context c: Cfg = cfg(wb: 18mm);",
+        "context c: Cfg = Cfg { tb: 3mm, wb: 18mm, half: 9mm };",
+    );
     let r = compile_parametric(CompileInput::Source(&lit), None, &BTreeMap::new());
-    assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0474")), "{:#?}", r.diagnostics);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0474")),
+        "{:#?}",
+        r.diagnostics
+    );
     let solid = "struct S { b: Solid }\n\
         fn mk(b: Solid = box(1mm, 1mm, 1mm)) -> S { return S { b: b }; }\n\
         fn part(s: S = mk()) -> Solid { return s.b; }\n\
         fn main() { process fdm; emit part(); }\n";
     let r = compile_parametric(CompileInput::Source(solid), None, &BTreeMap::new());
-    assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0491")), "{:#?}", r.diagnostics);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0491")),
+        "{:#?}",
+        r.diagnostics
+    );
 }

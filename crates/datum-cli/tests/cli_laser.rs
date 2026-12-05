@@ -238,6 +238,31 @@ fn export_cuts_only_members_emitted_for_the_laser() {
 }
 
 #[test]
+fn spring_assembly_exports_plate_paths_and_a_relaxed_printed_coil() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let source = include_str!("../../../examples/printed_coil_spring.datum").replace(
+        "emit assembly(base, lid);",
+        "lid.process = laser_cut { kerf: 0.2mm };
+         emit assembly(base, lid);
+         lid.process = fdm;",
+    );
+    fs::write(dir.join("part.datum"), source).unwrap();
+    let report = run(dir, &["build", "part.datum", "-o", "working.step"], 0);
+    assert!(report.contains("verified 1 plate(s)"), "{report}");
+    assert!(report.contains("spring force"), "{report}");
+    run(dir, &["export", "part.datum", "-o", "out"], 0);
+    assert!(dir.join("out/printed-coil-1.stl").is_file());
+    assert!(dir.join("out/printed-coil-1.step").is_file());
+    assert!(!dir.join("out/printed-coil-1.svg").exists());
+    assert!(!dir.join("out/printed-coil-1.dxf").exists());
+    assert!(!dir.join("out/base.svg").exists());
+    let svg = fs::read_to_string(dir.join("out/lid.svg")).unwrap();
+    assert!(svg.contains("data-kerf-mm=\"0.2\""), "{svg}");
+    assert!(dir.join("out/lid.dxf").is_file());
+}
+
+#[test]
 fn cut_files_keep_emitted_kerf_and_conflicting_reemits_are_localized() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -247,11 +272,16 @@ fn cut_files_keep_emitted_kerf_and_conflicting_reemits_are_localized() {
     }";
     fs::write(dir.join("part.datum"), source).unwrap();
     run(dir, &["build", "part.datum", "-o", "plate.svg"], 0);
-    assert!(fs::read_to_string(dir.join("plate.svg")).unwrap().contains("data-kerf-mm=\"0.2\""));
+    assert!(fs::read_to_string(dir.join("plate.svg"))
+        .unwrap()
+        .contains("data-kerf-mm=\"0.2\""));
     let repeated = source.replace("0.4mm };", "0.4mm }; emit plate;");
     fs::write(dir.join("part.datum"), &repeated).unwrap();
     let report = run(dir, &["export", "part.datum", "-o", "parts"], 1);
-    assert!(report.contains("E0707") && report.contains("first emitted here"), "{report}");
+    assert!(
+        report.contains("E0707") && report.contains("first emitted here"),
+        "{report}"
+    );
     assert!(!dir.join("parts").exists());
     fs::write(dir.join("part.datum"), repeated.replace("0.4mm", "0.2mm")).unwrap();
     run(dir, &["export", "part.datum", "-o", "parts"], 0);

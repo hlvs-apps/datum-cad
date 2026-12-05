@@ -12,9 +12,15 @@ fn every_printed_screw_the_builder_accepts_engages_its_printed_hole() {
             let p = f64::from(p100) / 100.0;
             if validate(Kind::Screw, d, p, 20.0).is_ok() {
                 accepted += 1;
-                assert!(validate_pair(d, p).is_ok(), "M{d} x {p}: the builder accepts it, the pair check refuses it");
+                assert!(
+                    validate_pair(d, p).is_ok(),
+                    "M{d} x {p}: the builder accepts it, the pair check refuses it"
+                );
             }
         }
     }
-    assert!(accepted > 100, "the grid must cover accepted screws: {accepted}");
+    assert!(
+        accepted > 100,
+        "the grid must cover accepted screws: {accepted}"
+    );
 }
