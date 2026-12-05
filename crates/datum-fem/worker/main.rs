@@ -46,6 +46,8 @@ fn load(path: &OsStr) -> Result<*mut c_void, String> {
     #[link(name = "kernel32")]
     extern "system" {
         fn LoadLibraryExW(path: *const u16, reserved: *mut c_void, flags: u32) -> *mut c_void;
+        fn AddDllDirectory(path: *const u16) -> *mut c_void;
+        fn RemoveDllDirectory(cookie: *mut c_void) -> i32;
     }
 
     const SEARCH_USER_DIRS: u32 = 0x0400;
@@ -64,23 +66,51 @@ fn load(path: &OsStr) -> Result<*mut c_void, String> {
         }
     };
     let path = Path::new(path);
-    if path.is_absolute() {
-        return load(path, SEARCH_INSTALLED_DIRS | SEARCH_DLL_LOAD_DIR);
-    }
-    if path.file_name() != Some(path.as_os_str()) {
+    let bare = path.file_name() == Some(path.as_os_str());
+    if !bare && !path.is_absolute() {
         return Err("Gmsh library path must be absolute".into());
     }
-    load(path, SEARCH_INSTALLED_DIRS).or_else(|error| {
-        let search = std::env::var_os("PATH").unwrap_or_default();
-        let installed = std::env::split_paths(&search)
-            .filter(|dir| dir.is_absolute())
+    let initial_flags = SEARCH_INSTALLED_DIRS | if bare { 0 } else { SEARCH_DLL_LOAD_DIR };
+    if let Ok(handle) = load(path, initial_flags) {
+        return Ok(handle);
+    }
+
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| error.to_string())?;
+    let path_dirs: Vec<_> = std::env::split_paths(&search)
+        .filter(|dir| dir.is_absolute())
+        .filter(|dir| dir.canonicalize().is_ok_and(|resolved| resolved != cwd))
+        .collect();
+    let from_path = if bare {
+        path_dirs
+            .iter()
             .map(|dir| dir.join(path))
-            .find(|candidate| candidate.is_file());
-        match installed {
-            Some(path) => load(&path, SEARCH_INSTALLED_DIRS | SEARCH_DLL_LOAD_DIR),
-            None => Err(error),
-        }
-    })
+            .find(|p| p.is_file())
+    } else {
+        None
+    };
+    let installed = from_path.as_deref().unwrap_or(path);
+    let flags = SEARCH_INSTALLED_DIRS
+        | if installed.is_absolute() {
+            SEARCH_DLL_LOAD_DIR
+        } else {
+            0
+        };
+    let cookies: Vec<_> = path_dirs
+        .iter()
+        .filter_map(|dir| {
+            let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+            let cookie = unsafe { AddDllDirectory(wide.as_ptr()) };
+            (!cookie.is_null()).then_some(cookie)
+        })
+        .collect();
+    let result = load(installed, flags);
+    for cookie in cookies {
+        unsafe { RemoveDllDirectory(cookie) };
+    }
+    result
 }
 
 #[cfg(windows)]

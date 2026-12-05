@@ -27,38 +27,109 @@ fn open_library(path: &std::ffi::OsStr) -> Result<Library, String> {
         Library as WindowsLibrary, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
     };
+    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AddDllDirectory(path: *const u16) -> *mut c_void;
+        fn RemoveDllDirectory(cookie: *mut c_void) -> i32;
+    }
+
+    struct DllDirectory(*mut c_void);
+    impl Drop for DllDirectory {
+        fn drop(&mut self) {
+            unsafe { RemoveDllDirectory(self.0) };
+        }
+    }
+
+    let load = |path: &Path| unsafe {
+        let flags = LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+            | if path.is_absolute() {
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+            } else {
+                0
+            };
+        WindowsLibrary::load_with_flags(path, flags).map(Library::from)
+    };
     let path = Path::new(path);
-    let load_absolute = |path: &Path| unsafe {
-        WindowsLibrary::load_with_flags(
-            path,
-            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-        )
-    };
-    let library = if path.file_name() == Some(path.as_os_str()) {
-        // Search the trusted loader directories first, then explicit absolute PATH
-        // entries used by installations such as the CUDA Toolkit.
-        unsafe { WindowsLibrary::load_with_flags(path, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) }.or_else(
-            |error| {
-                let search = std::env::var_os("PATH").unwrap_or_default();
-                let installed = std::env::split_paths(&search)
-                    .filter(|dir| dir.is_absolute())
-                    .map(|dir| dir.join(path))
-                    .find(|candidate| candidate.is_file());
-                match installed {
-                    Some(path) => load_absolute(&path),
-                    None => Err(error),
-                }
-            },
-        )
+    let bare = path.file_name() == Some(path.as_os_str());
+    let path = if bare {
+        path.to_path_buf()
     } else {
-        let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
-        load_absolute(&absolute)
+        std::path::absolute(path).map_err(|error| error.to_string())?
     };
-    library
-        .map(Library::from)
-        .map_err(|error| error.to_string())
+    let mut error = match load(&path) {
+        Ok(library) => return Ok(library),
+        Err(error) => error,
+    };
+
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| error.to_string())?;
+    let path_dirs: Vec<_> = std::env::split_paths(&search)
+        .filter(|dir| dir.is_absolute())
+        .filter(|dir| dir.canonicalize().is_ok_and(|resolved| resolved != cwd))
+        .collect();
+    let from_path = if bare {
+        path_dirs
+            .iter()
+            .map(|dir| dir.join(&path))
+            .find(|p| p.is_file())
+    } else {
+        None
+    };
+    let installed = from_path.as_deref().unwrap_or(&path);
+    if from_path.is_some() {
+        match load(installed) {
+            Ok(library) => return Ok(library),
+            Err(err) => error = err,
+        }
+    }
+
+    // NVIDIA supports separate cuDSS and CUDA Toolkit directories on PATH.
+    // Retry with one toolkit directory at a time for imports such as NVRTC.
+    let pinned_runtime = std::env::var_os("DATUM_CUDART_LIBRARY").map(PathBuf::from);
+    let pinned_dir = pinned_runtime
+        .as_deref()
+        .filter(|path| path.is_absolute())
+        .and_then(Path::parent);
+    let toolkit = std::env::var_os("CUDA_PATH").map(PathBuf::from);
+    let toolkit_bins = toolkit
+        .filter(|path| path.is_absolute())
+        .into_iter()
+        .flat_map(|path| [path.join("bin"), path.join("bin").join("x64")]);
+    let names = [
+        "cudart64_12.dll",
+        "cudart64_13.dll",
+        "cublas64_12.dll",
+        "cublas64_13.dll",
+        "nvrtc64_120_0.dll",
+        "nvrtc64_130_0.dll",
+    ];
+    let path_toolkits = path_dirs
+        .into_iter()
+        .filter(|dir| names.iter().any(|name| dir.join(name).is_file()));
+    let dependency_dirs = pinned_dir
+        .into_iter()
+        .map(Path::to_path_buf)
+        .chain(toolkit_bins)
+        .chain(path_toolkits);
+    for directory in
+        dependency_dirs.filter(|dir| dir.canonicalize().is_ok_and(|resolved| resolved != cwd))
+    {
+        let wide: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+        let cookie = unsafe { AddDllDirectory(wide.as_ptr()) };
+        if !cookie.is_null() {
+            let _directory = DllDirectory(cookie);
+            match load(installed) {
+                Ok(library) => return Ok(library),
+                Err(err) => error = err,
+            }
+        }
+    }
+    Err(error.to_string())
 }
 
 // Signatures from cuda_runtime_api.h and cudss.h (NVIDIA cuDSS 1.0).
