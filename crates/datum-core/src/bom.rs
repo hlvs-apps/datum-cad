@@ -133,9 +133,34 @@ impl Bom {
         if !bought.is_empty() && roots.len() > 1 && planned.is_none() {
             planned = make_plan.take().map(|make| make());
         }
-        let repeated: &[crate::ir::ShapeId] = match &planned {
-            Some(p) if !bought.is_empty() => &p.repeated_poses,
-            _ => &[],
+        // The purchased springs each emitted root holds (sorted line keys; an
+        // unresolvable site counts as held, never lost).
+        let held_keys = |root: crate::ir::ShapeId| -> Vec<LineKey> {
+            let graph = crate::assembly::build_graph_for(design, root);
+            let bindings = crate::spring::SpringBindings::new(design, &graph);
+            let mut keys: Vec<LineKey> = bought
+                .iter()
+                .filter(|(i, _)| {
+                    design
+                        .spring_sites
+                        .get(*i)
+                        .is_some_and(|site| !matches!(bindings.resolve(site), Ok(None)))
+                })
+                .map(|(_, key)| key.clone())
+                .collect();
+            keys.sort();
+            keys
+        };
+        // A repeated pose by its prints is the same machine only when it also buys the
+        // same springs as the machine it repeats; otherwise its springs are counted.
+        let repeated: Vec<crate::ir::ShapeId> = match &planned {
+            Some(p) if !bought.is_empty() => p
+                .repeated_poses
+                .iter()
+                .filter(|&&(pose, first)| held_keys(pose) == held_keys(first))
+                .map(|&(pose, _)| pose)
+                .collect(),
+            _ => Vec::new(),
         };
         // Per bought site: whether a root that is not a repeated pose holds it (or no
         // emitted root does, which counts it rather than lose it).

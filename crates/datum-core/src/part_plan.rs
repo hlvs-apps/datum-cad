@@ -262,8 +262,10 @@ pub struct PartPlan {
     /// The roots of mechanism deliverables that are another pose of an earlier emitted
     /// machine ([`same_machine`], every print digested), in emit order: their prints
     /// (and, in the BOM, their purchased springs) are already counted with that machine.
-    /// A root also planned as a machine of its own is never listed.
-    pub repeated_poses: Vec<ShapeId>,
+    /// Each entry is `(pose root, root of the earlier machine it repeats)`. A root also
+    /// planned as a machine of its own is never listed. The prints alone decide this; the
+    /// BOM additionally compares the purchased springs.
+    pub repeated_poses: Vec<(ShapeId, ShapeId)>,
 }
 
 /// Enumerate the parts of `emits` (see the module docs), with their file stems.
@@ -286,6 +288,8 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
     let mut counts: Vec<usize> = Vec::new();
     // The prints of every mechanism deliverable planned so far (one per distinct machine).
     let mut machines: Vec<MachinePrints> = Vec::new();
+    // The emitted root of each entry of `machines` (index-aligned).
+    let mut machine_roots: Vec<ShapeId> = Vec::new();
     // The roots that were planned as a machine of their own (never a repeated pose,
     // even when emitted again).
     let mut fresh_roots: BTreeSet<ShapeId> = BTreeSet::new();
@@ -397,13 +401,16 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 undigested: groups.iter().filter(|(k, ..)| k.is_none()).count(),
                 hinges: here_hinges,
             };
-            let same_pose = machines.iter().any(|m| same_machine(keys, m, &prints));
-            if same_pose {
+            let matched = machines.iter().position(|m| same_machine(keys, m, &prints));
+            let same_pose = matched.is_some();
+            if let Some(m) = matched {
                 // Only a pose whose every print is digested is PROVEN the same machine;
                 // one with undigested prints plans those again, and so buys its
                 // springs again (an extra spring rather than a lost one).
                 if prints.undigested == 0 {
-                    plan.repeated_poses.push(root);
+                    if let Some(&first) = machine_roots.get(m) {
+                        plan.repeated_poses.push((root, first));
+                    }
                 }
             } else {
                 for (hinge, count) in &prints.hinges {
@@ -427,6 +434,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                     }
                 }
                 machines.push(prints);
+                machine_roots.push(root);
                 fresh_roots.insert(root);
             }
             for (key, name, shape, n) in groups {
@@ -488,7 +496,8 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         named = merged;
         counts = merged_counts;
     }
-    plan.repeated_poses.retain(|r| !fresh_roots.contains(r));
+    plan.repeated_poses
+        .retain(|(r, _)| !fresh_roots.contains(r));
     let mut coils = Vec::<(crate::spring::printed::Coil, String, ShapeId, usize)>::new();
     let mut sites = BTreeSet::new();
     if design

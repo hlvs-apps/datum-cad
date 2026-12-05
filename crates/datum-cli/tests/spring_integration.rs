@@ -294,6 +294,31 @@ fn the_bom_buys_one_spring_per_machine_not_per_pose() {
     assert!(bom.contains("total: 1 line item, 2 parts"), "{bom}");
 }
 
+// Value: protects=a second machine with the SAME prints but another purchased spring still
+// buys its spring; fails_when=the BOM treats every root the print plan calls a repeated pose
+// as buying nothing (the prints decide `same_machine`, not the springs); why_new=round-2
+// review regression of the per-machine BOM count; seam=none; no_claim=spring force proofs.
+#[test]
+fn the_bom_buys_a_different_spring_on_the_same_prints() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("two_springs.datum");
+    let travel = include_str!("../../../examples/compression_spring_travel.datum");
+    let two = travel
+        .replace(
+            "fn plunger_fixture(at: Length = 32mm) -> Part {",
+            "fn plunger_fixture(at: Length = 32mm, wire: Length = 2mm) -> Part {",
+        )
+        .replace(
+            "compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh)",
+            "compression_spring(wire, 16mm, 38mm, 6, spring_wire_dh)",
+        )
+        .replace("plunger_fixture(28mm)", "plunger_fixture(28mm, 2.2mm)");
+    assert_ne!(two, travel);
+    std::fs::write(&source, two).unwrap();
+    let (bom, _) = run(&source, "bom", &[], 0);
+    assert!(bom.contains("total: 2 line items, 2 parts"), "{bom}");
+}
+
 #[test]
 fn a_printed_screw_in_another_deliverable_does_not_block_the_spring_assembly() {
     let dir = tempfile::tempdir().unwrap();
