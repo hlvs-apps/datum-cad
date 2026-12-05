@@ -2153,7 +2153,7 @@ fn main() {
 ### 9.2 FEM load cases and structural obligations
 
 A part can carry **load cases**: where it is held, where it is pushed, and how hard. They are
-measured by a finite-element analysis (gmsh meshes the part, CalculiX solves it; the print-aware
+measured by a finite-element analysis (gmsh meshes the part, FieldCraft solves it; the print-aware
 two-zone model reads the part's FDM settings and material) — and they gate the design through two
 **single-part obligation metrics**.
 
@@ -2353,7 +2353,7 @@ fn main() {
   thread, a dovetail).
 
   *The joint model* (the last argument):
-  - `contact()` (the default) / `contact(friction)`: CalculiX surface-to-surface contact —
+  - `contact()` (the default) / `contact(friction)`: surface contact —
     compression only, faces may open and slide; Coulomb friction 0.3 by default (printed PLA /
     PETG on itself is 0.3–0.5: the lower value slips more, the compliant side), `contact(0)`
     frictionless. Penalty stiffness `10 · E / h`.
@@ -2430,8 +2430,10 @@ fn main() {
   nothing holding it) is `W0807` — never a number, never a hang. The cache key covers every
   member's geometry and pose, material and print model, the joint model, the fasteners and the
   contact distance.
-- **Tools.** gmsh and CalculiX `ccx` must be installed (`apt install gmsh calculix-ccx`; or pin
-  `DATUM_GMSH` / `DATUM_CCX`). A missing tool is INDETERMINATE `W0801` with the install hint, exit
+- **Tools.** Install the Gmsh shared library (`apt install libgmsh-dev`). Set `DATUM_GMSH_LIBRARY` to select a library file or `DATUM_GMSH` to opt into a legacy executable. The structural solver is built into datum.
+  `DATUM_FEM_SOLVER=cpu|auto|cuda` selects CPU factorization, automatic selection (the default),
+  or explicit NVIDIA cuDSS. The GPU path solves eligible symmetric positive-definite systems
+  in double precision. `DATUM_CUDSS_LIBRARY` selects a cuDSS shared library. A missing mesher is INDETERMINATE `W0801` with the install hint, exit
   3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables; capped at
   `DATUM_FEM_CACHE_MAX_MB`, default 256 MiB, least recently used evicted), so an unchanged rerun is
   instant and gives identical numbers; a result that cannot be cached is only a note.

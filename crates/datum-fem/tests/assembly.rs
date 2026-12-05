@@ -52,7 +52,7 @@ fn analyze(problem: &AssemblyProblem<'_>, h: f64) -> AssemblyAnalysis {
 }
 
 fn report(label: &str, a: &AssemblyAnalysis) {
-    eprintln!("== {label}: {:?}", a.elapsed);
+    eprintln!("== {label}: {:?} ({})", a.elapsed, a.solver_work);
     if let datum_fem::assembly::AssemblyConvergence::NonConverged { body, detail } = &a.convergence
     {
         eprintln!("  NOT CONVERGED body {body:?}: {detail:?}");

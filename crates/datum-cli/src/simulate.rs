@@ -242,7 +242,7 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         point(&r.max_interlayer.location)
     ));
     v.push(format!(
-        "{who}: {}; mesh h {} mm ({} tets) → {} mm ({} tets); gmsh {}, ccx {}",
+        "{who}: {}; mesh h {} mm ({} tets) → {} mm ({} tets); gmsh {}, solver {}",
         match &r.assembly {
             Some(a) => format!(
                 "{} members, each its own material and print model",
@@ -255,7 +255,7 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         sig(r.run.refined.mesh_size),
         r.run.refined.elements,
         r.run.gmsh_version,
-        r.run.ccx_version
+        r.run.solver_version
     ));
     // How each region resolved on the refined mesh: the selected facets' area against
     // the exact overlap of the region with the part's surface.
@@ -373,7 +373,7 @@ fn newtons(x: f64) -> String {
 }
 
 /// The FEM run options from the environment: `DATUM_FEM_TIMEOUT` (seconds, > 0) raises or
-/// lowers the wall-clock limit of every gmsh / ccx run (default 600 s) — an assembly's
+/// lowers the wall-clock limit of each mesh or solve (default 600 s) — an assembly's
 /// contact solve on a big part can need more. An unparsable value keeps the default.
 pub fn fem_run_options() -> FemRunOptions {
     let mut opts = FemRunOptions::default();
@@ -392,14 +392,12 @@ fn fem_timeout(v: Option<&str>) -> Option<std::time::Duration> {
         .and_then(|s| std::time::Duration::try_from_secs_f64(s).ok())
 }
 
-/// The result-cache warning of a run, if any (best effort: never a failure).
-fn fem_cache_warning(o: &FemRunOutcome) -> Option<&str> {
+/// Metadata for measured and mesh-nonconverged cases.
+fn completed_analysis(o: &FemRunOutcome) -> Option<&datum_core::geom::FemRun> {
     match o {
-        FemRunOutcome::Outcome(FemOutcome::Measured(r)) => r.run.cache_warning.as_deref(),
+        FemRunOutcome::Outcome(FemOutcome::Measured(r)) => Some(&r.run),
         FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
-            datum_core::geom::FemIndeterminate::NonConverged { run, .. } => {
-                run.cache_warning.as_deref()
-            }
+            datum_core::geom::FemIndeterminate::NonConverged { run, .. } => Some(run),
             _ => None,
         },
         _ => None,
@@ -411,8 +409,8 @@ fn timings(runs: &[FemCaseRun]) -> Vec<String> {
     runs.iter()
         .map(|run| {
             let total = run.elapsed.as_secs_f64();
-            let detail = match &run.outcome {
-                FemRunOutcome::Outcome(FemOutcome::Measured(r)) => {
+            let detail = match completed_analysis(&run.outcome) {
+                Some(r) => {
                     let lv = |name: &str, l: &datum_core::geom::FemLevel| {
                         format!(
                             "{name}: mesh {:.2} s, setup {:.2} s, solve {:.2} s, post {:.2} s",
@@ -423,15 +421,16 @@ fn timings(runs: &[FemCaseRun]) -> Vec<String> {
                         )
                     };
                     format!(
-                        "; analysis {:.2} s{} ({}; {})",
-                        r.run.elapsed.as_secs_f64(),
-                        if r.run.from_cache {
+                        "; analysis {:.2} s{} ({}; {}; {})",
+                        r.elapsed.as_secs_f64(),
+                        if r.from_cache {
                             " when first computed, this run from the result cache"
                         } else {
                             ", computed"
                         },
-                        lv("base", &r.run.coarse),
-                        lv("refined", &r.run.refined)
+                        lv("base", &r.coarse),
+                        lv("refined", &r.refined),
+                        r.solver_work
                     )
                 }
                 _ => String::new(),
@@ -501,7 +500,7 @@ pub fn simulate(
     // A result that could not be cached still stands: a note on stderr (it depends on
     // the machine, so it stays out of the deterministic stdout report).
     for run in &runs {
-        if let Some(w) = fem_cache_warning(&run.outcome) {
+        if let Some(w) = completed_analysis(&run.outcome).and_then(|r| r.cache_warning.as_deref()) {
             eprintln!("note: {} / {}: result cache: {w}", run.part, run.case);
         }
     }

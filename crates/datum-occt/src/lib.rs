@@ -510,7 +510,7 @@ mod ffi {
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
-    /// FEM configuration + the once-per-backend gmsh / ccx lookup (W4b).
+    /// FEM configuration + the once-per-backend Gmsh lookup (W4b).
     fem: fem::FemState,
     /// The P2 geometry memo (`datum_core::geom::memo`): ON unless `DATUM_GEOM_MEMO=off`
     /// when the backend is created; the kept shapes themselves live in the shim, outside

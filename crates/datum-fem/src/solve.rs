@@ -1,9 +1,9 @@
 //! One solve at one mesh size: mesh → shell fractions → load resolution →
-//! `.inp` → ccx → stress recovery → extrema and safety factor.
+//! FieldCraft equilibrium → stress recovery → extrema and safety factor.
 //!
 //! ## Stress recovery
 //!
-//! CalculiX reports the stress tensor at the four integration points of each
+//! FieldCraft evaluates the stress tensor at the four integration points of each
 //! C3D10. Within an element the four values define a linear field exactly;
 //! it is extrapolated to the corners (`c_i = (f_i − b·Σf) / (a − b)` with the
 //! 4-point rule's barycentric coordinates `a = 0.5854…`, `b = 0.1382…`;
@@ -69,8 +69,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use rayon::prelude::*;
+
 use crate::case::{resolve, FacetClassifier, FixtureReport, ForceReport, LoadCase};
-use crate::ccx::{parse_dat, run_ccx, write_inp};
 use crate::error::FemError;
 use crate::geom::{dot, norm, sub, SegmentIndex, TriangleIndex, Vec3};
 use crate::material::{
@@ -85,7 +86,7 @@ use crate::tools::Toolchain;
 /// Default cap on tetrahedra per mesh (A4; the plan's estimated value).
 pub const DEFAULT_ELEMENT_CAP: u64 = 1_000_000;
 
-/// Default wall-clock limit per subprocess (A4; the plan's estimated value).
+/// Default deadline for a mesh or structural solve.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Barycentric coordinates of the C3D10 4-point integration rule: point `i`
@@ -94,7 +95,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 const IP_A: f64 = 0.585_410_196_624_968_5;
 const IP_B: f64 = 0.138_196_601_125_010_5;
 
-/// Resource bounds applied to every gmsh and ccx run (A4).
+/// Resource bounds applied to every mesh and equilibrium solve.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     /// Maximum tetrahedra per mesh ([`DEFAULT_ELEMENT_CAP`]).
@@ -299,9 +300,9 @@ pub struct SafetyFactor {
 pub struct Timings {
     /// gmsh run + parse.
     pub mesh: Duration,
-    /// Zone assignment, load resolution, `.inp` writing.
+    /// Zone assignment and load resolution.
     pub setup: Duration,
-    /// ccx run + `.dat` parse.
+    /// FieldCraft model construction, equilibrium and field extraction.
     pub solve: Duration,
     /// Stress recovery and extrema.
     pub post: Duration,
@@ -461,6 +462,8 @@ pub(crate) fn interlayer_stress(sn: f64, tau: f64) -> f64 {
 pub(crate) fn shell_levels(mesh: &TetMesh, boundary: &TriangleIndex, shell_depth: f64) -> Vec<u8> {
     let samples = sub_tet_centroids();
     (0..mesh.elements.len())
+        .into_par_iter()
+        .with_min_len(256)
         .map(|e| {
             let el = &mesh.elements[e];
             let p = [
@@ -856,21 +859,17 @@ pub(crate) fn solve_level(
     let boundary = TriangleIndex::new(facets.iter().map(tri));
     let levels = shell_levels(&mesh, &boundary, problem.print.shell_depth());
     let resolved = resolve(problem.case, &mesh, &facets, classifier)?;
-    let deck = write_inp(
+    let t_setup = t1.elapsed();
+
+    let t2 = Instant::now();
+    let raw = crate::native::solve(
         &mesh,
         &levels,
         &resolved,
         problem.material,
         problem.print,
-        &problem.case.name,
-    );
-    let inp = work_dir.join("job.inp");
-    std::fs::write(&inp, deck).map_err(|e| FemError::io(format!("write {}", inp.display()), e))?;
-    let t_setup = t1.elapsed();
-
-    let t2 = Instant::now();
-    let dat = run_ccx(tools, work_dir, limits.timeout)?;
-    let raw = parse_dat(&dat, mesh.nodes.len(), mesh.elements.len())?;
+        limits.timeout,
+    )?;
     let t_solve = t2.elapsed();
 
     let t3 = Instant::now();

@@ -1061,7 +1061,7 @@ A part carries a LOAD CASE: region solids (thin slabs flush with the faces) say 
 clamped and where the force acts, in the part's own frame (`+Z` = build direction, unless the
 part sets `p.print_up = (x, y, z);` — e.g. `(1, 0, 0)` printed standing on its end). The part
 MUST have a material (`E0804` otherwise). `datum check` validates it; `datum simulate` (or
-`build`/`verify --fem`) meshes and solves it with gmsh + CalculiX and gates the obligations.
+`build`/`verify --fem`) meshes and solves it with Gmsh + FieldCraft and gates the obligations.
 
 ```datum
 fn main() {

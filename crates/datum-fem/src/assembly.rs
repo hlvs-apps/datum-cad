@@ -6,17 +6,17 @@
 //!   → combined mesh (node / element offsets per body) → load case resolved on all facets
 //!   → interfaces found GEOMETRICALLY: facets of two bodies that face each other (normals
 //!     opposed within ~45°) closer than the contact distance (the fit play)
-//!       contact model: CalculiX surface-to-surface CONTACT pair (penalty, Coulomb friction)
-//!       tied model / bonded pair: *TIE (the upper bound: the halves act as one piece)
+//!       contact model: quadrature over the slave faces (normal penalty, Coulomb friction)
+//!       tied model / bonded pair: eliminate the slave interpolation equations (the upper bound: the halves act as one piece)
 //!   → fasteners
 //!       printed screw (a meshed member): thread zone TIED to the hole over the engaged
 //!         length, head contact found like any interface, preload = thermal shrink of the
 //!         free shank (step 1), screw force = ∫σ_axial dV / L over the shank
-//!       bolt (bought, not meshed): a SPRINGA of the bolt's axial stiffness between two
-//!         reference nodes, each the area-weighted mean (*EQUATION) of the head-bearing
+//!       bolt (bought, not meshed): an axial spring of the bolt's stiffness between two
+//!         positions, each the area-weighted mean of the head-bearing
 //!         ring on the clamped body and the thread engagement in the base body; preload =
-//!         a force pair on the reference nodes (step 1); force = F0 + k·elongation
-//!   → step 1 (preload, when any) → step 2 (+ the external forces); one ccx run, bounded
+//!         a force pair on those positions (step 1); then lock the achieved rest length
+//!   → step 1 (preload, when any) → step 2 (+ the external forces); one bounded FieldCraft solve
 //!   → per body: the single-part stress recovery (strength checks, singular-edge zone at
 //!     fixture, interface and fastener rims and sharp re-entrant edges, out of the safety
 //!     factor), deflection = step 2 − step 1 (the LOAD's deflection)
@@ -62,11 +62,12 @@
 //!   lower value slips more — the compliant, safe side for stiffness).
 //! * Penalty stiffness `K = 10 · E_min / h` (MPa/mm), stick slope `K / 10`: a 10 MPa
 //!   contact pressure penetrates `h · p / (10 E)` ≈ 1 µm on PETG at h = 2 mm.
-//! * Initial gap = the MODELLED gap (CalculiX measures it): builders model the
+//! * Initial gap = the MODELLED gap: builders model the
 //!   process's fit play in the geometry (a printed thread, a dovetail).
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+mod equilibrium;
+use equilibrium::StepResults;
 use std::time::{Duration, Instant};
 
 use crate::analysis::{
@@ -74,7 +75,6 @@ use crate::analysis::{
     Quantity, Reported, Settings,
 };
 use crate::case::{resolve_with, FacetClassifier, FixtureReport, ForceReport, LoadCase};
-use crate::ccx::{ccx_real, parse_dat_steps, run_ccx, StepResults};
 use crate::error::{FemError, RegionKind};
 use crate::geom::{add, dot, norm, scale, sub, NearestTriangles, Vec3};
 use crate::material::{check as check_material, level_fraction, Material, PrintModel};
@@ -100,7 +100,7 @@ pub const PENALTY_FACTOR: f64 = 10.0;
 /// Stick slope as a fraction of the penalty stiffness.
 pub const STICK_SLOPE_FRACTION: f64 = 0.1;
 
-/// Most increments one contact step may take (CalculiX `INC`).
+/// Most increments one contact step may take.
 pub const MAX_INCREMENTS: u32 = 200;
 
 /// A face point counts as TOUCHING in the design (its opening is a joint gap) when its
@@ -218,7 +218,7 @@ pub struct AssemblyProblem<'a> {
 /// One interface (two bodies' facing faces) as measured on one mesh level.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InterfaceReport {
-    /// The first body (the CalculiX master side).
+    /// The first body (the master side).
     pub a: usize,
     /// The second body (the slave side).
     pub b: usize,
@@ -412,8 +412,10 @@ pub struct AssemblyAnalysis {
     pub refined: AssemblySolution,
     /// gmsh version.
     pub gmsh_version: String,
-    /// ccx version.
-    pub ccx_version: String,
+    /// FieldCraft solver and numerical backend.
+    pub solver_version: String,
+    /// Linear solves and factorization work actually performed, for timing reports.
+    pub solver_work: String,
     /// Wall-clock time of the analysis when computed.
     pub elapsed: Duration,
     /// Loaded from the cache.
@@ -671,7 +673,7 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Everything the deck writer and the post-processing share.
+/// Mesh, interfaces and fasteners shared by equilibrium and recovery.
 struct Model {
     bodies: Vec<BodyMesh>,
     mesh: TetMesh,
@@ -679,8 +681,6 @@ struct Model {
     facet_body: Vec<usize>,
     interfaces: Vec<Interface>,
     fasteners: Vec<PlacedFastener>,
-    /// Per fastener: its rank among the bolts (its reference nodes), `None` for a screw.
-    bolt_rank: Vec<Option<usize>>,
 }
 
 /// Solve the assembly once at mesh size `h`.
@@ -778,19 +778,6 @@ pub(crate) fn solve_assembly_level(
         facet_body,
         interfaces: Vec::new(),
         fasteners: Vec::new(),
-        bolt_rank: {
-            let mut rank = 0;
-            problem
-                .fasteners
-                .iter()
-                .map(|f| {
-                    matches!(f.kind, FastenerKind::Bolt { .. }).then(|| {
-                        rank += 1;
-                        rank - 1
-                    })
-                })
-                .collect()
-        },
     };
     let in_zone = place_fasteners(problem, &mut model, h)?;
     find_interfaces(problem, &mut model, &in_zone);
@@ -824,7 +811,6 @@ pub(crate) fn solve_assembly_level(
         })
         .collect();
 
-    let has_contact = model.interfaces.iter().any(|i| !i.tied);
     let preloaded = problem
         .fasteners
         .iter()
@@ -841,30 +827,11 @@ pub(crate) fn solve_assembly_level(
         }
     }
     let steps = if preloaded { 2 } else { 1 };
-    let deck = write_deck(problem, &model, &resolved, h, has_contact, steps);
-    let inp = work_dir.join("job.inp");
-    std::fs::write(&inp, deck).map_err(|e| FemError::io(format!("write {}", inp.display()), e))?;
     let t_setup = t1.elapsed();
-
     let t2 = Instant::now();
-    let n_bolts = problem
-        .fasteners
-        .iter()
-        .filter(|f| matches!(f.kind, FastenerKind::Bolt { .. }))
-        .count();
-    let n_nodes = model.mesh.nodes.len() + 3 * n_bolts;
-    let dat = run_ccx(tools, work_dir, limits.timeout).map_err(|e| match e {
-        FemError::SolverFailed { detail }
-            if has_contact
-                && (detail.contains("cutback")
-                    || detail.contains("increment size")
-                    || detail.contains("divergence")) =>
-        {
-            FemError::ContactNotConverged { detail }
-        }
-        other => other,
+    let results = crate::native::bounded(limits.timeout, || {
+        equilibrium::solve(problem, &model, &resolved, h, steps)
     })?;
-    let results = parse_dat_steps(&dat, n_nodes, model.mesh.elements.len(), steps)?;
     let t_solve = t2.elapsed();
 
     let t3 = Instant::now();
@@ -1263,7 +1230,7 @@ fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[
                 let mf = &model.facets[hit.id];
                 let g0 = dot(sub(p, hit.point), mf.normal);
                 // Only a node over the master face pairs (one beyond its edge has no
-                // partner: CalculiX ties / contacts nothing there either).
+                // partner).
                 let lateral = norm(sub(sub(p, hit.point), scale(mf.normal, g0)));
                 if lateral > 1e-3 + 0.05 * d {
                     continue;
@@ -1476,323 +1443,6 @@ fn check_held(
     Ok(())
 }
 
-fn surface_lines(out: &mut String, name: &str, model: &Model, facets: &[usize]) {
-    let _ = writeln!(out, "*SURFACE, NAME={name}, TYPE=ELEMENT");
-    for &k in facets {
-        let f = &model.facets[k];
-        let face = model.mesh.facet_face_number(f).unwrap_or(1);
-        let _ = writeln!(out, "{}, S{face}", f.element + 1);
-    }
-}
-
-/// Area-weighted mean coupling of `reference` to the mid-edge nodes of `facets`
-/// (consistent with a uniform traction), one `*EQUATION` per direction; with
-/// `pretension = Some((p, a))` the reference is the mean PLUS `a · u_p` (the bolt's
-/// length node `p`, its dof 1, along the unit axis `a`).
-fn coupling_lines(
-    out: &mut String,
-    reference: usize,
-    model: &Model,
-    facets: &[usize],
-    pretension: Option<(usize, Vec3)>,
-) {
-    let mut w: BTreeMap<u32, f64> = BTreeMap::new();
-    for &k in facets {
-        let f = &model.facets[k];
-        for &n in &f.nodes[3..6] {
-            *w.entry(n).or_insert(0.0) += f.area / 3.0;
-        }
-    }
-    let total: f64 = w.values().sum();
-    if total <= 0.0 {
-        return;
-    }
-    for dof in 1..=3 {
-        let mut terms: Vec<String> = vec![format!("{}, {dof}, 1.0", reference + 1)];
-        for (&n, &a) in &w {
-            terms.push(format!("{}, {dof}, {}", n + 1, ccx_real(-a / total)));
-        }
-        if let Some((pn, axis)) = pretension {
-            let c = axis[dof - 1];
-            if c != 0.0 {
-                terms.push(format!("{}, 1, {}", pn + 1, ccx_real(-c)));
-            }
-        }
-        out.push_str("*EQUATION\n");
-        let _ = writeln!(out, "{}", terms.len());
-        for chunk in terms.chunks(4) {
-            let _ = writeln!(out, "{}", chunk.join(", "));
-        }
-    }
-}
-
-fn write_deck(
-    problem: &AssemblyProblem<'_>,
-    model: &Model,
-    resolved: &crate::case::ResolvedCase,
-    h: f64,
-    has_contact: bool,
-    steps: usize,
-) -> String {
-    let mut s = String::with_capacity(model.mesh.nodes.len() * 64 + model.mesh.elements.len() * 80);
-    s.push_str("*HEADING\ndatum-fem assembly\n*NODE, NSET=NALL\n");
-    let num = |v: f64| ccx_real(v);
-    for (i, p) in model.mesh.nodes.iter().enumerate() {
-        let _ = writeln!(s, "{}, {}, {}, {}", i + 1, num(p[0]), num(p[1]), num(p[2]));
-    }
-    // Bolt nodes, 3 per bolt after the mesh nodes: the head reference A (the mean of
-    // the bearing ring), the thread end M (the mean of the thread engagement PLUS the
-    // length node's travel along the axis) and the length node P (its dof 1: how far the
-    // bolt was pulled in). Step 1 loads P with the preload — the bolt's tension is then
-    // exactly the preload, whatever the joint's stiffness —, step 2 freezes P
-    // (`*BOUNDARY, FIXED`), so the bolt acts as its spring from the preloaded state on.
-    let n_mesh = model.mesh.nodes.len();
-    let mut bolt_refs: Vec<(usize, usize, usize, usize)> = Vec::new(); // (fastener, A, M, P)
-    for (k, f) in problem.fasteners.iter().enumerate() {
-        if let FastenerKind::Bolt { head_offset, .. } = f.kind {
-            let r = n_mesh + 3 * bolt_refs.len();
-            let ph = add(f.origin, scale(f.axis, -head_offset));
-            let pt = add(f.origin, scale(f.axis, 0.5 * f.engaged));
-            for (id, p) in [(r, ph), (r + 1, pt), (r + 2, pt)] {
-                let _ = writeln!(s, "{}, {}, {}, {}", id + 1, num(p[0]), num(p[1]), num(p[2]));
-            }
-            bolt_refs.push((k, r, r + 1, r + 2));
-        }
-    }
-    // Elements: per body, per shell level, preload shank separately.
-    let mut shank_of: BTreeMap<usize, usize> = BTreeMap::new(); // element → fastener
-    for (k, p) in model.fasteners.iter().enumerate() {
-        if p.delta_t.is_some() {
-            for &e in &p.shank {
-                shank_of.insert(e, k);
-            }
-        }
-    }
-    let mut sets: Vec<(String, usize, u8, bool)> = Vec::new(); // (name, body, level, preload)
-    for (b, bm) in model.bodies.iter().enumerate() {
-        let mut groups: BTreeMap<(u8, bool), Vec<usize>> = BTreeMap::new();
-        for (e, &lv) in bm.levels.iter().enumerate() {
-            let g = e + bm.elem_off;
-            groups
-                .entry((lv, shank_of.contains_key(&g)))
-                .or_default()
-                .push(g);
-        }
-        for ((lv, pre), ids) in groups {
-            let name = format!("B{b}L{lv}{}", if pre { "P" } else { "" });
-            let _ = writeln!(s, "*ELEMENT, TYPE=C3D10, ELSET={name}");
-            for g in ids {
-                let _ = write!(s, "{}", g + 1);
-                for &n in &model.mesh.elements[g] {
-                    let _ = write!(s, ", {}", n + 1);
-                }
-                s.push('\n');
-            }
-            sets.push((name, b, lv, pre));
-        }
-    }
-    s.push_str("*ELSET, ELSET=EALL\n");
-    for chunk in sets.chunks(8) {
-        let names: Vec<&str> = chunk.iter().map(|x| x.0.as_str()).collect();
-        let _ = writeln!(s, "{}", names.join(", "));
-    }
-    for (name, b, lv, pre) in &sets {
-        let body = &problem.bodies[*b];
-        let e = body.material.youngs_modulus * body.print.stiffness_ratio(level_fraction(*lv));
-        let _ = writeln!(s, "*MATERIAL, NAME=M{name}");
-        let _ = writeln!(
-            s,
-            "*ELASTIC\n{}, {}",
-            num(e),
-            num(body.material.poisson_ratio)
-        );
-        if *pre {
-            let _ = writeln!(s, "*EXPANSION\n{}", num(PRELOAD_ALPHA));
-        }
-        let _ = writeln!(s, "*SOLID SECTION, ELSET={name}, MATERIAL=M{name}");
-    }
-    // Bolts: an axial spring between the two reference nodes.
-    let n_el = model.mesh.elements.len();
-    for (j, &(k, ra, rm, _)) in bolt_refs.iter().enumerate() {
-        if let FastenerKind::Bolt { stiffness, .. } = problem.fasteners[k].kind {
-            let _ = writeln!(s, "*ELEMENT, TYPE=SPRINGA, ELSET=BOLT{j}");
-            let _ = writeln!(s, "{}, {}, {}", n_el + j + 1, ra + 1, rm + 1);
-            let _ = writeln!(s, "*SPRING, ELSET=BOLT{j}\n\n{}", num(stiffness));
-        }
-    }
-    // Supports.
-    s.push_str("*NSET, NSET=NFIXED\n");
-    let fixed: Vec<usize> = (0..resolved.fixed.len())
-        .filter(|&n| resolved.fixed[n])
-        .collect();
-    for chunk in fixed.chunks(8) {
-        let line: Vec<String> = chunk.iter().map(|n| (n + 1).to_string()).collect();
-        let _ = writeln!(s, "{}", line.join(", "));
-    }
-    s.push_str("*BOUNDARY\nNFIXED, 1, 3\n");
-    // A bolt without a preload step: its length node is held from the start.
-    for &(k, _, _, rp) in &bolt_refs {
-        if steps == 1 || bolt_preload(problem, &problem.fasteners[k]) <= 0.0 {
-            let _ = writeln!(s, "{}, 1, 1", rp + 1);
-        }
-    }
-    // Interfaces.
-    for (k, i) in model.interfaces.iter().enumerate() {
-        surface_lines(&mut s, &format!("IS{k}"), model, &i.slave);
-        surface_lines(&mut s, &format!("IM{k}"), model, &i.master);
-        if i.tied {
-            let _ = writeln!(
-                s,
-                "*TIE, NAME=TI{k}, POSITION TOLERANCE={}, ADJUST=NO\nIS{k}, IM{k}",
-                num(2.0 * problem.contact_distance)
-            );
-        } else {
-            let e_min = problem.bodies[i.a]
-                .material
-                .youngs_modulus
-                .min(problem.bodies[i.b].material.youngs_modulus);
-            let k_pen = PENALTY_FACTOR * e_min / h;
-            let mu = match problem.interface {
-                InterfaceModel::Contact { friction } => friction,
-                InterfaceModel::Tied => 0.0,
-            };
-            let _ = writeln!(
-                s,
-                "*SURFACE INTERACTION, NAME=SI{k}\n*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=LINEAR\n{}, 0.0",
-                num(k_pen)
-            );
-            if mu > 0.0 {
-                let _ = writeln!(
-                    s,
-                    "*FRICTION\n{}, {}",
-                    num(mu),
-                    num(STICK_SLOPE_FRACTION * k_pen)
-                );
-            }
-            let _ = writeln!(
-                s,
-                "*CONTACT PAIR, INTERACTION=SI{k}, TYPE=SURFACE TO SURFACE\nIS{k}, IM{k}"
-            );
-        }
-    }
-    // Fasteners.
-    let mut bolt_no = 0usize;
-    for (k, (f, p)) in problem.fasteners.iter().zip(&model.fasteners).enumerate() {
-        match f.kind {
-            FastenerKind::PrintedScrew { .. } => {
-                surface_lines(&mut s, &format!("FS{k}"), model, &p.zone_a);
-                surface_lines(&mut s, &format!("FH{k}"), model, &p.zone_b);
-                let _ = writeln!(
-                    s,
-                    "*TIE, NAME=TF{k}, POSITION TOLERANCE={}, ADJUST=NO\nFS{k}, FH{k}",
-                    num(f.tie_tolerance)
-                );
-            }
-            FastenerKind::Bolt { .. } => {
-                let (_, ra, rm, rp) = bolt_refs[bolt_no];
-                bolt_no += 1;
-                coupling_lines(&mut s, ra, model, &p.zone_a, None);
-                coupling_lines(&mut s, rm, model, &p.zone_b, Some((rp, f.axis)));
-            }
-        }
-    }
-    let thermal = model.fasteners.iter().any(|p| p.delta_t.is_some());
-    if thermal {
-        s.push_str("*INITIAL CONDITIONS, TYPE=TEMPERATURE\nNALL, 0.0\n");
-    }
-    let step_head = |s: &mut String| {
-        if has_contact {
-            let _ = writeln!(
-                s,
-                "*STEP, INC={MAX_INCREMENTS}\n*STATIC\n1.0, 1.0, 1e-5, 1.0"
-            );
-        } else {
-            s.push_str("*STEP\n*STATIC\n");
-        }
-    };
-    let prints = |s: &mut String, contact: bool| {
-        s.push_str("*NODE PRINT, NSET=NALL, FREQUENCY=100000\nU\n");
-        s.push_str("*EL PRINT, ELSET=EALL, FREQUENCY=100000\nS\n");
-        if contact {
-            s.push_str("*CONTACT PRINT, FREQUENCY=100000\nCSTR\n");
-        }
-    };
-    // The shank temperatures (every other node at 0): written in EVERY step, CalculiX
-    // wants a step's final temperatures.
-    let mut temperatures = String::new();
-    if thermal {
-        temperatures.push_str(
-            "*TEMPERATURE
-NALL, 0.0
-",
-        );
-        for p in &model.fasteners {
-            let Some(dt) = p.delta_t else { continue };
-            let mut ns: Vec<u32> = p
-                .shank
-                .iter()
-                .flat_map(|&e| model.mesh.elements[e])
-                .collect();
-            ns.sort_unstable();
-            ns.dedup();
-            for n in ns {
-                let _ = writeln!(temperatures, "{}, {}", n + 1, num(dt));
-            }
-        }
-    }
-    if steps == 2 {
-        // Step 1: the preload.
-        step_head(&mut s);
-        s.push_str(&temperatures);
-        let bolt_loads: Vec<String> = bolt_refs
-            .iter()
-            .map(|&(k, _, _, rp)| (bolt_preload(problem, &problem.fasteners[k]), rp))
-            .filter(|&(f0, _)| f0 > 0.0)
-            .map(|(f0, rp)| format!("{}, 1, {}", rp + 1, num(f0)))
-            .collect();
-        if !bolt_loads.is_empty() {
-            s.push_str("*CLOAD\n");
-            for l in bolt_loads {
-                let _ = writeln!(s, "{l}");
-            }
-        }
-        prints(&mut s, false);
-        s.push_str("*END STEP\n");
-    }
-    // The (last) load step.
-    step_head(&mut s);
-    s.push_str(&temperatures);
-    let frozen: Vec<usize> = bolt_refs
-        .iter()
-        .filter(|&&(k, _, _, _)| steps == 2 && bolt_preload(problem, &problem.fasteners[k]) > 0.0)
-        .map(|&(_, _, _, rp)| rp)
-        .collect();
-    if !frozen.is_empty() {
-        s.push_str("*BOUNDARY, FIXED\n");
-        for rp in &frozen {
-            let _ = writeln!(s, "{}, 1, 1", rp + 1);
-        }
-    }
-    if !resolved.nodal_forces.is_empty() || !frozen.is_empty() {
-        // `OP=NEW`: the length nodes' preload loads end (they are held now).
-        s.push_str(if frozen.is_empty() {
-            "*CLOAD\n"
-        } else {
-            "*CLOAD, OP=NEW\n"
-        });
-        for (n, f) in &resolved.nodal_forces {
-            for (k, v) in f.iter().enumerate() {
-                if *v != 0.0 {
-                    let _ = writeln!(s, "{}, {}, {}", n + 1, k + 1, num(*v));
-                }
-            }
-        }
-    }
-    prints(&mut s, has_contact);
-    s.push_str("*END STEP\n");
-    s
-}
-
 fn interface_report(
     problem: &AssemblyProblem<'_>,
     model: &Model,
@@ -1886,8 +1536,7 @@ fn interface_report(
     }
 }
 
-/// A bolt's head reference point A and thread reference point M, as written into the
-/// deck.
+/// A bolt's undeformed head and thread reference positions.
 fn bolt_points(f: &Fastener) -> Option<(Vec3, Vec3)> {
     let FastenerKind::Bolt { head_offset, .. } = f.kind else {
         return None;
@@ -1949,19 +1598,7 @@ fn fastener_force(
             }
             Some(sum / p.shank_length)
         }
-        FastenerKind::Bolt { stiffness, .. } => {
-            let n_mesh = model.mesh.nodes.len();
-            let rank = *model.bolt_rank.get(k)?.as_ref()?;
-            let (ra, rm) = (n_mesh + 3 * rank, n_mesh + 3 * rank + 1);
-            let (ua, um) = (*r.displacement.get(ra)?, *r.displacement.get(rm)?);
-            let (xa, xm) = bolt_points(f)?;
-            // The spring's change of LENGTH (CalculiX's SPRINGA force in a nonlinear
-            // step: a rotation of the joint does not stretch it), the unloaded model's
-            // length the zero.
-            let l0 = norm(sub(xm, xa));
-            let l = norm(sub(add(xm, um), add(xa, ua)));
-            Some(stiffness * (l - l0))
-        }
+        FastenerKind::Bolt { .. } => r.bolt_force.get(k).copied().flatten(),
     }
 }
 
@@ -1995,6 +1632,7 @@ impl Engine {
                 }
             }
         }
+        let before = datum_cudss::usage();
         let start = Instant::now();
         let scratch = self.scratch()?;
         let h = settings.mesh_size;
@@ -2032,6 +1670,7 @@ impl Engine {
         let materials: Vec<&Material> = problem.bodies.iter().map(|b| b.material).collect();
         let convergence =
             assembly_convergence(&coarse, &refined, &settings.convergence, &materials);
+        let work = datum_cudss::usage().since(before);
         let mut analysis = AssemblyAnalysis {
             case: problem.case.name.clone(),
             bodies: problem.bodies.iter().map(|b| b.name.to_string()).collect(),
@@ -2039,12 +1678,15 @@ impl Engine {
             coarse,
             refined,
             gmsh_version: self.tools.gmsh.version.clone(),
-            ccx_version: self.tools.ccx.version.clone(),
+            solver_version: self.tools.solver_version.clone(),
+            solver_work: crate::tools::describe_work(work),
             elapsed: start.elapsed(),
             from_cache: false,
             cache_warning: None,
         };
-        if let (Some(cache), Some(key)) = (&self.cache, &key) {
+        if work.fallbacks > 0 {
+            analysis.solver_version.push_str(" (CPU fallback)");
+        } else if let (Some(cache), Some(key)) = (&self.cache, &key) {
             if let Err(e) = cache.store_assembly(key, &analysis.compact(self.cache_fields)) {
                 analysis.cache_warning = Some(e.to_string());
             }

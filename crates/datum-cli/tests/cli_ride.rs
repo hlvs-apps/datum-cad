@@ -863,7 +863,7 @@ fn a_load_case_on_a_ride_link_builds_the_link_alone() {
         .unwrap_or_else(|| panic!("no verdict line\n{stdout}\n{stderr}"));
     assert!(
         line.starts_with("PASS") || line.contains("NOT CONVERGED"),
-        "gmsh + ccx are required (D10: FEM tests fail, never skip)\n{line}\n{stderr}"
+        "Gmsh is required (D10: FEM tests fail, never skip)\n{line}\n{stderr}"
     );
     assert!(line.contains(" at h = ") || line.starts_with("PASS"), "{line}");
 }

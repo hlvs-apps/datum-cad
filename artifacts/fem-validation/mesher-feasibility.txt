@@ -1,0 +1,98 @@
+Gmsh-free FEM meshing feasibility
+
+Production decision
+Keep libgmsh for the deadline. The Gmsh executable is optional with the
+library worker. Replacing the library itself is feasible in principle.
+Stress and contact parity on datum's prior cases remains the acceptance
+gap. The locked socket foot fillet is a sensitive reference: 10.7% stress
+growth and INDETERMINATE without curvature refinement, versus 5.1% growth
+and a settled verdict under datum's existing curvature policy.
+
+Netgen 6.2.2608, LGPL 2.1 (https://github.com/NGSolve/netgen)
+The wheel, including OCCT 7.8.1, ran inside a scratch venv. It imported three
+STEP solids built by datum/OCCT and generated quadratic tetrahedra using
+OCCGeometry.GenerateMesh(maxh=h) and SecondOrder(). No negative or zero
+Jacobian samples were found after orientation normalization, using the
+four vertices, barycenter and four interior points of each tet. This
+sampling gives a check rather than a proof of Jacobian positivity.
+Integrated quadratic mesh volumes came from a degree-three cubature rule.
+
+Part and h (mm)                             Tet10         Volume error
+100 × 10 × 10 mm beam, 4 / 2.4              1930 / 3301   within roundoff
+50 × 30 × 20 mm rounded box, R4, 2 / 1.2    11290 / 62782 −0.003808% / −0.000319%
+Ø24 × 20 mm tube, 0.5 mm wall, 2 / 1.2 / .6 2461 / 6762 / 28523
+                                                         +0.000212% / +0.000016% / +0.000001%
+
+An independent small-strain isotropic Tet10 solve clamped the beam end and
+integrated a total 100 N transverse traction on the tip face. With E=3500
+MPa and ν=.35, mean tip deflection was 11.3709 and 11.3916 mm at h=4 and
+2.4 mm, versus 11.4286 mm by Euler–Bernoulli (0.50% and 0.32% low).
+This checks mesh and displacement on a simple part. The test did not use
+datum's print zoning, stress convergence, contact or preload pipeline.
+
+FieldCraft at datum's pin e7b62333049ea788043becac7cf16c454f9b75e0
+The release API reports this exact commit for v0.9.1. The Linux deb matched
+the upstream SHA256 and was extracted under target. The CLI loads datum's
+STEP through SolidCraft's separate CAD kernel and produces B-rep-tagged
+Tet10. FieldCraft and SolidCraft are MIT OR Apache-2.0, with SolidCore
+under Apache-2.0. FieldCraft exposes a curvature angle, local box sizing
+and certified mesh validity. Its settings and face identities would need
+a mapping to datum's two-level sizes and minimum sizes and its load,
+fixture and contact-region selection.
+
+The beam gave 910 and 4,431 Tet10 elements at h=4 and 2.4 mm, with
+wall times of 0.26 and 0.78 s in the smoke run. The two-level 0.5 mm
+wall tube used h=2 and 1.2 mm, curvature angles 30° and 18°, and the
+same 0.02 mm tessellation tolerance. Both meshes had 17,719 Tet10
+elements and 36,410 nodes. Their saved mesh.bin files were byte-identical.
+The nominal .6 size ratio, even with scaled curvature angle, therefore
+did not produce independent meshes for datum's convergence check here.
+Scaling the tessellation tolerance too, to 0.012 mm on the refined mesh,
+produced 24,400 Tet10 elements and 49,622 nodes in 9.09 s. This restores
+actual refinement on the tube and gives the adapter another setting to
+validate across datum's suite. The R4 box exceeded the 60 s smoke-test ceiling at both h=2 and h=1.2.
+These bounded trials are timing evidence for the tested settings.
+
+The installed library cutover docs and Docker layer point to libgmsh.
+The CLI and OCCT tests with an invalid DATUM_GMSH_LIBRARY both passed.
+Ubuntu Noble's libgmsh4.12t64 package includes the discoverable
+libgmsh.so.4.12 symlink. The Docker layer was not built here because
+the locally built datum-tight-xvfb base image is absent.
+
+Sources
+https://github.com/tangency-labs/fieldcraft/blob/e7b62333049ea788043becac7cf16c454f9b75e0/docs/architecture.md
+https://github.com/tangency-labs/fieldcraft/releases/tag/v0.9.1
+https://github.com/TetGen/TetGen/blob/main/README.md
+
+An OCCT surface tessellation plus TetGen would require preserving and
+recovering surface feature boundaries and projecting quadratic boundary
+nodes to OCCT faces and edges. TetGen's PLC meshes alone do not provide
+that bridge. Its AGPL/commercial licensing also differs from the
+workspace's MIT/Apache license. FieldCraft's lower-level CDT also
+provides a possible route for retaining OCCT as the sole CAD kernel, with
+the same CAD-projection adapter work.
+
+Follow-up on datum's exact structural regression geometries
+
+The pinned FieldCraft CLI mesher produced separate Tet10 meshes for all
+three bodies of the printed-screw split cantilever with its original
+curvature and regional box settings. The assembly mesh grew from 31,170
+to 47,810 tetrahedra across the two levels, compared with 4,941 to 13,170
+with Gmsh. The run took 312.10 s and passed both authored obligations.
+Contact, tied, and one-piece deflection were 2.638, 2.408, and 2.462 mm
+versus 2.596, 2.380, and 2.459 mm with Gmsh. Loaded and clamped area
+coverage matched 200 mm². The existing regression's safety-factor
+assertion failed. The trial reported 0.381 in layer shear versus 1.419
+in layer-normal stress with Gmsh. This difference remains an acceptance
+gap for the alternate mesher.
+
+On the exact locked-socket STEP, the FieldCraft quadratic mesher reached
+the 180 s limit on both mesh levels with the baseline tessellation
+settings. A coarser 0.10 mm tessellation and only three improvement passes
+still reached its 85 s limit. The raw base mesh generated 226,962 Tet4
+elements in 23.15 s. Straight-sided elevation gave a minimum mean-ratio
+quality of 5.33e-7, with 1,544 elements below 0.01.
+That straight-sided mesh had 455,787 nodes. Datum's unchanged solver
+reached the 140 s base-solve limit and returned W0803, exit 3, after
+178.78 s overall and 2.90 GB peak resident memory. The trial did not
+reach the refined solve or establish a settled socket safety factor.

@@ -220,21 +220,37 @@ artifacts/            built STL + STEP outputs committed for reference
 ## Building and testing
 
 `datum` builds natively against an installed **OpenCASCADE ≥ 7.9** (the
-`datum-occt` crate). The full test suite also needs **gmsh** and **CalculiX
-`ccx`** — the FEM tests **fail, not skip,** without them, so a green run proves
-FEM ran — and **Xvfb** for the shaded renders (`draw --color`, robot-plan sheets): OCCT's
+`datum-occt` crate). The full test suite also needs the **Gmsh shared library** for FEM and **Xvfb**
+for shaded renders (`draw --color`, robot-plan sheets). OCCT's
 renderer is GLX, so with no `DISPLAY` datum starts a private Xvfb by itself (no `xvfb-run`
 needed; without Xvfb those renders are `E0471`). `datum-core` builds with zero OCCT — the
 geometry kernel stays behind a trait.
 
 - **Ubuntu 26.04** (OCCT 7.9.2 from apt — found automatically under `/usr`):
-  `sudo apt install 'libocct-*-dev' gmsh calculix-ccx xvfb`
+  `sudo apt install 'libocct-*-dev' libgmsh-dev xvfb`
 - **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
 - **Any other install**: `DATUM_OCCT_PREFIX=<prefix>` (the directory holding
   `include/opencascade`); `DATUM_OCCT_LIBDIR=<dir>` when the libraries are not in
   `<prefix>/lib`, `<prefix>/lib/<multiarch>` or `<prefix>/lib64`. A lib dir outside
   the dynamic loader's search path also needs `LD_LIBRARY_PATH=<dir>` to run
   `datum`. The full lookup order is in `crates/datum-occt/build.rs`.
+
+`datum simulate` loads the Gmsh shared library to mesh the geometry and uses an embedded
+FieldCraft solver to compute displacements and stresses. Set
+`DATUM_GMSH_LIBRARY` to select a specific shared library file. Set
+`DATUM_GMSH` to opt into a legacy Gmsh executable and override library selection.
+
+Set `DATUM_FEM_SOLVER=cpu` to force CPU execution. The default `auto` can accelerate larger eligible systems
+when the NVIDIA CUDA runtime and cuDSS 1.x shared libraries are available.
+`DATUM_FEM_SOLVER=cuda` requests GPU factorization explicitly.
+`DATUM_CUDSS_LIBRARY` can point to the installed cuDSS shared library, and
+`DATUM_CUDART_LIBRARY` can select its matching CUDA runtime. On Linux with
+a working NVIDIA driver and CUDA 12 runtime, cuBLAS and NVRTC installed,
+datum also discovers this user-local installation:
+
+```sh
+python3 -m pip install --no-deps --target "${XDG_DATA_HOME:-$HOME/.local/share}/datum/cuda" nvidia-cudss-cu12==1.0.0.35
+```
 
 ```sh
 cargo build --workspace

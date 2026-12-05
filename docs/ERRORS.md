@@ -1908,7 +1908,7 @@ bear on the clamped member and the shank reach into the base member, or seat the
 its hole with its head on the clamped member.
 
 #### W0807 — an assembly's contact solve did not converge
-CalculiX cut the contact increment back until it gave up (`too many cutbacks`): a member held only
+The contact solver could not reach equilibrium: a member held only
 by contact can slide or lift off (a frictionless face, a gap that never closes, a load that pulls
 a joint apart with nothing holding it), so there is no static answer. Exit 3, INDETERMINATE at the
 `load_case(...)` — never a number. A run that only takes long is `W0803` (the timeout).
@@ -1963,10 +1963,10 @@ The design has FEM obligations and the command ran without `--fem`. Each is INDE
 not the source):** `datum simulate <PATH>`, or add `--fem`.
 
 #### W0801 — FEM cannot run here (tools / kernel)
-gmsh or `ccx` was not found or failed its version probe (the message names the tool, where it
-looked — `DATUM_GMSH=…` / `DATUM_CCX=…` / `PATH` — and the install hint `apt install gmsh
-calculix-ccx`), or this `datum` has no geometry kernel (built without OCCT). Exit 3. **Fix (the
-machine, not the source):** install the tools or fix `DATUM_GMSH` / `DATUM_CCX`.
+The Gmsh library or explicitly selected executable could not be found or failed
+its version probe, or datum was built without the OCCT geometry kernel. Exit 3.
+Install the library with `apt install libgmsh-dev` or correct the
+`DATUM_GMSH_LIBRARY` file path or `DATUM_GMSH` executable override.
 
 #### W0802 — FEM not converged (a stress singularity or an unresolved small face)
 A quantity GREW under mesh refinement beyond its tolerance OUTSIDE the edge zones (a point-like
@@ -2000,7 +2000,7 @@ The mesh would exceed the element cap (1,000,000 tetrahedra) or a tool run excee
 wall-clock limit (600 s) and was killed (A4). Exit 3. **Fix:** give `load_case` a larger mesh size.
 
 #### W0804 — FEM pipeline failure (or a numerically zero response)
-gmsh could not mesh the part, CalculiX failed, a part / region did not build, or another pipeline
+gmsh could not mesh the part, the structural solver failed, a part / region did not build, or another pipeline
 step failed. Also a MEASURED case whose stresses are numerically zero (below a millionth of the
 largest applied traction `|F| / area`) under a nonzero load — loads that cancel each other in a
 way `E0802` cannot see, e.g. opposite forces on two coincident region solids: `` … the stress is
@@ -3735,7 +3735,7 @@ measured failure — not a false alarm.
 - **FEM obligations** (`safety_factor` / `max_deflection`) are measured only by `datum simulate`
   and by `build` / `verify` / `export` **with `--fem`**. Without `--fem` each is `W0800` and the
   command exits **3** ("FEM obligations not run (datum simulate or --fem)") — never a pass.
-- **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (gmsh + CalculiX), print
+- **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (Gmsh + FieldCraft), print
   the table, discharge the FEM obligations, write one VTU per case into `DIR`. **1** rejected, a
   defective load case (`E0806`–`E0810`, a fastener that cannot be modelled `E0817`) or a FAILED FEM obligation (or a VTU write failure,
   `E0811`); **3** a case / obligation not measured (`W0801`–`W0809`); **0** otherwise (also with

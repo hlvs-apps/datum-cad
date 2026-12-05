@@ -8,7 +8,7 @@
 //!   → each region → STEP bytes → SHA-256 → selector key (cache identity)
 //!   → datum-fem Problem (FacetSelector::External per region, local mesh size boxes
 //!     for regions narrower than ~3 base elements)
-//!   → Engine::analyze_with(RegionClassifier) ─ gmsh h, gmsh h·r, ccx, convergence gate
+//!   → Engine::analyze_with(RegionClassifier) ─ gmsh h, gmsh h·r, FieldCraft, convergence gate
 //!        RegionClassifier: every boundary facet's centroid + 3 corners classified
 //!        against the region solid in ONE classify_points batch
 //!   → selected area vs exact overlap (both levels)
@@ -48,7 +48,7 @@
 //!
 //! ## Tools, cache, scratch
 //!
-//! gmsh / ccx are looked up ONCE per backend (`DATUM_GMSH` / `DATUM_CCX` / `PATH`,
+//! Gmsh is looked up ONCE per backend (`DATUM_GMSH` / `PATH`,
 //! version-probed) and the answer — found or not — is kept until
 //! [`OcctBackend::set_fem_config`]. Results are cached by content (part and region
 //! STEP bytes, case, material, print model, settings, tool versions, datum-fem source
@@ -121,7 +121,7 @@ pub const REGION_AREA_TOLERANCE: f64 = 0.5;
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct FemConfig {
     /// Variables layered OVER the process environment for the tool lookup
-    /// (`DATUM_GMSH`, `DATUM_CCX`, `PATH`). Lets a caller (or a test) pin or break a
+    /// (`DATUM_GMSH`, `PATH`). Lets a caller (or a test) pin or break a
     /// tool without touching the process environment.
     pub tool_env: BTreeMap<String, OsString>,
     /// The result-cache directory; `None` disables the cache.
@@ -129,7 +129,7 @@ pub struct FemConfig {
     /// The scratch root (one fresh `datum-fem-*` directory per analysis); `None` =
     /// the system temporary directory.
     pub work_root: Option<PathBuf>,
-    /// Keep the scratch directories (gmsh / ccx inputs and logs) for debugging.
+    /// Keep the scratch directories (Gmsh inputs and logs) for debugging.
     pub keep_work_dirs: bool,
     /// The cache directory's size cap in bytes (least recently used entries are
     /// evicted); `None` = `datum_fem::DEFAULT_CACHE_MAX_BYTES` (256 MiB).
@@ -148,7 +148,7 @@ impl FemConfig {
             Some(v) => Some(PathBuf::from(v)),
             None => ResultCache::default_dir(),
         };
-        // `DATUM_FEM_KEEP=1`: keep the gmsh / ccx scratch directories (debugging).
+        // `DATUM_FEM_KEEP=1`: keep the Gmsh scratch directories (debugging).
         let keep_work_dirs = std::env::var_os("DATUM_FEM_KEEP").is_some_and(|v| v == "1");
         let cache_max_bytes = std::env::var("DATUM_FEM_CACHE_MAX_MB")
             .ok()
@@ -1186,7 +1186,8 @@ pub(crate) fn structural_assembly(
             })
             .collect(),
         gmsh_version: analysis.gmsh_version.clone(),
-        ccx_version: analysis.ccx_version.clone(),
+        solver_version: analysis.solver_version.clone(),
+        solver_work: analysis.solver_work.clone(),
         elapsed: analysis.elapsed,
         from_cache: analysis.from_cache,
         vtu,
@@ -1584,7 +1585,8 @@ fn run_of(
             })
             .collect(),
         gmsh_version: a.gmsh_version.clone(),
-        ccx_version: a.ccx_version.clone(),
+        solver_version: a.solver_version.clone(),
+        solver_work: a.solver_work.clone(),
         elapsed: a.elapsed,
         from_cache: a.from_cache,
         vtu,
@@ -1602,7 +1604,6 @@ fn region_kind(k: RegionKind) -> FemRegionKind {
 fn tool(t: ToolKind) -> FemTool {
     match t {
         ToolKind::Gmsh => FemTool::Gmsh,
-        ToolKind::Ccx => FemTool::Ccx,
     }
 }
 

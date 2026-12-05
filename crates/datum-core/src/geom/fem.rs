@@ -5,7 +5,7 @@
 //!
 //! Everything here is PLAIN DATA in canonical units — millimetres, newtons,
 //! megapascals, seconds — so `datum-core` stays free of the FEM engine (the
-//! `datum-fem` crate: gmsh + CalculiX run as subprocesses) and of the kernel. The
+//! `datum-fem` crate: Gmsh meshing and native structural solving) and of the kernel. The
 //! OCCT backend (`datum-occt`) maps these types to and from `datum-fem`; the
 //! dependency-free [`StubBackend`](super::StubBackend) answers every valid case
 //! with [`FemIndeterminate::NoKernel`].
@@ -514,7 +514,7 @@ pub struct FemTimings {
     pub mesh: Duration,
     /// Zones, region selection, input deck.
     pub setup: Duration,
-    /// CalculiX run + parse.
+    /// Native structural solve.
     pub solve: Duration,
     /// Stress recovery and extrema.
     pub post: Duration,
@@ -615,8 +615,10 @@ pub struct FemRun {
     pub forces: Vec<FemForceReport>,
     /// The gmsh version used.
     pub gmsh_version: String,
-    /// The CalculiX version used.
-    pub ccx_version: String,
+    /// The structural solver identity used.
+    pub solver_version: String,
+    /// Linear algebra work performed when this analysis was computed.
+    pub solver_work: String,
     /// Wall-clock time of the analysis when it was computed.
     pub elapsed: Duration,
     /// `true` when loaded from the result cache (identical numbers; `elapsed` and the
@@ -911,16 +913,13 @@ pub struct FemAssemblyReport {
 pub enum FemTool {
     /// The gmsh mesher (`DATUM_GMSH` overrides the lookup).
     Gmsh,
-    /// The CalculiX solver `ccx` (`DATUM_CCX` overrides the lookup).
-    Ccx,
 }
 
 impl FemTool {
-    /// The program name (`gmsh` / `ccx`).
+    /// The program name (`gmsh`).
     pub fn program(self) -> &'static str {
         match self {
             FemTool::Gmsh => "gmsh",
-            FemTool::Ccx => "ccx",
         }
     }
 }
@@ -934,7 +933,7 @@ pub enum FemStage {
     VersionProbe,
     /// The gmsh meshing run.
     Mesh,
-    /// The CalculiX solve.
+    /// The structural solve.
     Solve,
 }
 
@@ -944,7 +943,7 @@ impl FemStage {
         match self {
             FemStage::VersionProbe => "version probe",
             FemStage::Mesh => "gmsh meshing",
-            FemStage::Solve => "CalculiX solve",
+            FemStage::Solve => "structural solve",
         }
     }
 }
@@ -982,7 +981,7 @@ pub enum FemIndeterminate {
     /// An assembly's CONTACT solve did not converge (`W0807`): a member held only by
     /// contact slides or lifts off, a gap never closes.
     ContactNotConverged {
-        /// CalculiX's messages.
+        /// Numerical solver messages.
         detail: String,
     },
     /// An assembly's fastener did not get its preload (`W0809`) on a mesh level — a
@@ -1004,7 +1003,7 @@ pub enum FemIndeterminate {
         /// What is missing.
         detail: String,
     },
-    /// gmsh or ccx was not found.
+    /// Gmsh was not found.
     ToolMissing {
         /// Which tool.
         tool: FemTool,
@@ -1070,9 +1069,9 @@ pub enum FemIndeterminate {
         /// gmsh's error.
         detail: String,
     },
-    /// CalculiX failed.
+    /// The structural solver failed.
     SolverFailed {
-        /// ccx's error.
+        /// The numerical error.
         detail: String,
     },
     /// Any other failure of the pipeline (I/O, output parsing, region
@@ -1405,7 +1404,7 @@ impl fmt::Display for FemIndeterminate {
             }
             FemIndeterminate::MeshFailed { detail } => write!(f, "gmsh meshing failed: {detail}"),
             FemIndeterminate::SolverFailed { detail } => {
-                write!(f, "CalculiX solve failed: {detail}")
+                write!(f, "structural solve failed: {detail}")
             }
             FemIndeterminate::Failed { detail } => write!(f, "FEM analysis failed: {detail}"),
             FemIndeterminate::RegionUnderResolved {

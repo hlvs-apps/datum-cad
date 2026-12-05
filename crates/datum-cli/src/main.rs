@@ -120,7 +120,7 @@ enum Command {
         no_check_obligations: bool,
 
         /// Also run the FEM obligations (`safety_factor` / `max_deflection`): gmsh +
-        /// CalculiX, seconds to minutes per load case. Without it a design with FEM
+        /// FieldCraft, seconds to minutes per load case. Without it a design with FEM
         /// obligations exits 3 ("FEM obligations not run").
         #[arg(long)]
         fem: bool,
@@ -269,7 +269,7 @@ enum Command {
         target: Option<String>,
 
         /// Also run the FEM obligations (`safety_factor` / `max_deflection`): gmsh +
-        /// CalculiX. Without it a design with FEM obligations exits 3 ("FEM
+        /// FieldCraft. Without it a design with FEM obligations exits 3 ("FEM
         /// obligations not run").
         #[arg(long)]
         fem: bool,
@@ -281,14 +281,14 @@ enum Command {
 
     /// Run every FEM load case (`load_case(...)`) and discharge the FEM obligations.
     ///
-    /// Meshes each loaded part with gmsh and solves it with CalculiX at two mesh sizes
+    /// Meshes each loaded part with gmsh and solves it with FieldCraft at two mesh sizes
     /// (the convergence gate), then prints a deterministic table — part, case, material,
     /// max von Mises, max interlayer stress, safety factor, max deflection, mesh,
     /// status (settled / mesh-limited upper bound / fixture-rim) — plus notes, the FEM
     /// obligations' PASS / FAIL / INDETERMINATE, and (last, non-deterministic) the
     /// timings. `-o DIR` writes one VTU file per case (ParaView). Exits 1 on a defective
     /// load case or a failed FEM obligation, 3 when something could not be measured
-    /// (gmsh / ccx missing, not converged, timeout), else 0.
+    /// (Gmsh missing, not converged, timeout), else 0.
     ///
     /// `--motion` runs the MOTION check of every `ride(...)` instead (add `--fem` for
     /// both): the chain over a complete circulation (or its proven pattern period) — each

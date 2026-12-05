@@ -1,0 +1,252 @@
+//! Runtime loading of the CUDA 12/13 runtime and cuDSS 1.x C ABIs. The CPU
+//! distribution needs neither NVIDIA headers at build time nor a CUDA driver.
+use libloading::Library;
+use std::ffi::{c_void, OsString};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+pub(super) type Handle = *mut c_void;
+type Status = i32;
+
+pub(super) fn check(status: Status, call: &str) -> Result<(), String> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("{call} returned status {status}"))
+    }
+}
+
+// Signatures from cuda_runtime_api.h and cudss.h (NVIDIA cuDSS 1.0).
+macro_rules! api {
+    ($name:ident { $( $field:ident ($($arg:ty),*) ),+ $(,)? }) => {
+        #[allow(non_snake_case)]
+        pub(super) struct $name {
+            $( pub $field: unsafe extern "system" fn($($arg),*) -> Status, )+
+            _library: Library,
+        }
+
+        impl $name {
+            fn open(path: &std::ffi::OsStr) -> Result<Self, String> {
+                // All symbol pointers remain valid for the lifetime of the library, held
+                // alongside them. Only load versioned runtime libraries.
+                let library = unsafe { Library::new(path) }.map_err(|e| format!("loading {path:?}: {e}"))?;
+                Ok(Self {
+                    $( $field: unsafe {
+                        *library.get(concat!(stringify!($field), "\0").as_bytes()).map_err(|e| e.to_string())?
+                    }, )+
+                    _library: library,
+                })
+            }
+        }
+    };
+}
+
+api!(Runtime {
+    cudaMalloc(*mut Handle, usize),
+    cudaFree(Handle),
+    cudaMemset(Handle, i32, usize),
+    cudaMemcpy(Handle, *const c_void, usize, i32),
+    cudaGetDevice(*mut i32),
+    cudaSetDevice(i32),
+    cudaDeviceGetAttribute(*mut i32, i32, i32),
+    cudaDriverGetVersion(*mut i32),
+    cudaRuntimeGetVersion(*mut i32),
+    cudaStreamCreateWithFlags(*mut Handle, u32),
+    cudaStreamDestroy(Handle),
+    cudaStreamSynchronize(Handle),
+    cudaMemcpyAsync(Handle, *const c_void, usize, i32, Handle),
+});
+
+api!(Solver {
+    cudssGetProperty(i32, *mut i32),
+    cudssCreate(*mut Handle),
+    cudssDestroy(Handle),
+    cudssSetStream(Handle, Handle),
+    cudssConfigCreate(*mut Handle),
+    cudssConfigDestroy(Handle),
+    cudssConfigSet(Handle, i32, *const c_void, usize),
+    cudssDataCreate(Handle, *mut Handle),
+    cudssDataDestroy(Handle, Handle),
+    cudssDataGet(Handle, Handle, i32, Handle, usize, *mut usize),
+    cudssMatrixCreateDn(*mut Handle, i64, i64, i64, *const c_void, i32, i32),
+    cudssMatrixCreateCsr(*mut Handle, i64, i64, i64, *const c_void, *const c_void, *const c_void,
+                         *const c_void, i32, i32, i32, i32, i32, i32),
+    cudssMatrixDestroy(Handle),
+    cudssExecute(Handle, i32, Handle, Handle, Handle, Handle, Handle),
+});
+
+api!(Blas {
+    cublasCreate_v2(*mut Handle), cublasDestroy_v2(Handle), cublasSetStream_v2(Handle, Handle),
+    cublasGetProperty(i32,*mut i32),
+    cublasDdot_v2(Handle,i32,Handle,i32,Handle,i32,*mut f64),
+    cublasDaxpy_v2(Handle,i32,*const f64,Handle,i32,Handle,i32),
+    cublasDscal_v2(Handle,i32,*const f64,Handle,i32),
+    cublasDdgmm(Handle,i32,i32,i32,Handle,i32,Handle,i32,Handle,i32),
+});
+
+api!(Sparse {
+    cusparseCreate(*mut Handle), cusparseDestroy(Handle), cusparseSetStream(Handle,Handle),
+    cusparseGetProperty(i32,*mut i32),
+    cusparseCreateCsr(*mut Handle,i64,i64,i64,Handle,Handle,Handle,i32,i32,i32,i32),
+    cusparseDestroySpMat(Handle), cusparseCreateDnVec(*mut Handle,i64,Handle,i32),
+    cusparseDestroyDnVec(Handle), cusparseDnVecSetValues(Handle,Handle),
+    cusparseSpMV_bufferSize(Handle,i32,*const f64,Handle,Handle,*const f64,Handle,i32,i32,*mut usize),
+    cusparseSpMV(Handle,i32,*const f64,Handle,Handle,*const f64,Handle,i32,i32,Handle),
+});
+
+pub(super) struct KrylovApi {
+    pub blas: Blas,
+    pub sparse: Sparse,
+}
+
+impl KrylovApi {
+    pub fn get(api: &Api) -> Result<&'static Self, String> {
+        static LIBS: OnceLock<Result<KrylovApi, String>> = OnceLock::new();
+        LIBS.get_or_init(|| {
+            let mut runtime = 0;
+            check(
+                unsafe { (api.cuda.cudaRuntimeGetVersion)(&mut runtime) },
+                "cudaRuntimeGetVersion",
+            )?;
+            let major = runtime / 1000;
+            let name = |library: &str| {
+                if cfg!(windows) {
+                    format!("{library}64_{major}.dll")
+                } else {
+                    format!("lib{library}.so.{major}")
+                }
+            };
+            Ok(Self {
+                blas: Blas::open(name("cublas").as_ref())?,
+                sparse: Sparse::open(name("cusparse").as_ref())?,
+            })
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+    }
+
+    fn identity(&self) -> Result<String, String> {
+        let mut b = [0; 3];
+        let mut s = [0; 3];
+        for i in 0..3 {
+            check(
+                unsafe { (self.blas.cublasGetProperty)(i as i32, &mut b[i]) },
+                "cublasGetProperty",
+            )?;
+            check(
+                unsafe { (self.sparse.cusparseGetProperty)(i as i32, &mut s[i]) },
+                "cusparseGetProperty",
+            )?;
+        }
+        Ok(format!(
+            "blas{}.{}.{}-sparse{}.{}.{}",
+            b[0], b[1], b[2], s[0], s[1], s[2]
+        ))
+    }
+}
+
+pub(super) struct Api {
+    pub cuda: Runtime,
+    pub dss: Solver,
+    version: [i32; 3],
+}
+
+impl Api {
+    pub fn get() -> Result<&'static Api, &'static str> {
+        static API: OnceLock<Result<Api, String>> = OnceLock::new();
+        API.get_or_init(Self::load).as_ref().map_err(String::as_str)
+    }
+
+    fn load() -> Result<Api, String> {
+        // The cudss C library comes in CUDA-major-specific distributions. Select
+        // the matching CUDA runtime; the wheel's cudss SONAME itself lacks it.
+        let (runtimes, library): (&[&str], &str) = if cfg!(target_os = "linux") {
+            (&["libcudart.so.12", "libcudart.so.13"], "libcudss.so.1")
+        } else if cfg!(windows) {
+            (&["cudart64_12.dll", "cudart64_13.dll"], "cudss64_1.dll")
+        } else {
+            return Err("cuDSS is supported on Linux and Windows".into());
+        };
+        let dss = if let Some(path) = std::env::var_os("DATUM_CUDSS_LIBRARY") {
+            Solver::open(&path)?
+        } else {
+            Solver::open(library.as_ref()).or_else(|system_error| {
+                let root = std::env::var_os("XDG_DATA_HOME")
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share"))
+                    });
+                let Some(root) = root.filter(|_| cfg!(target_os = "linux")) else {
+                    return Err(system_error);
+                };
+                let path = root.join("datum/cuda/nvidia/cu12/lib").join(library);
+                Solver::open(path.as_os_str()).map_err(|detail| format!("{system_error}; {detail}"))
+            })?
+        };
+        let mut version = [0; 3];
+        for (i, v) in version.iter_mut().enumerate() {
+            check(
+                unsafe { (dss.cudssGetProperty)(i as i32, v) },
+                "cudssGetProperty",
+            )?;
+        }
+        if version[0] != 1 {
+            return Err(format!(
+                "expected cuDSS major version 1, found {}",
+                version[0]
+            ));
+        }
+        let paths = std::env::var_os("DATUM_CUDART_LIBRARY").map_or_else(
+            || runtimes.iter().map(OsString::from).collect(),
+            |path| vec![path],
+        );
+        let mut errors = Vec::new();
+        for path in paths {
+            match Runtime::open(&path) {
+                Ok(cuda) => return Ok(Api { cuda, dss, version }),
+                Err(e) => errors.push(e),
+            }
+        }
+        Err(errors.join(", "))
+    }
+
+    pub fn device(&self) -> Result<i32, String> {
+        let mut device = 0;
+        check(
+            unsafe { (self.cuda.cudaGetDevice)(&mut device) },
+            "cudaGetDevice",
+        )?;
+        Ok(device)
+    }
+
+    pub fn identity(&self) -> Result<String, String> {
+        let device = self.device()?;
+        let mut sm = 0;
+        let mut major = 0;
+        let mut minor = 0;
+        let mut driver = 0;
+        let mut runtime = 0;
+        for (attribute, value) in [(16, &mut sm), (75, &mut major), (76, &mut minor)] {
+            check(
+                unsafe { (self.cuda.cudaDeviceGetAttribute)(value, attribute, device) },
+                "cudaDeviceGetAttribute",
+            )?;
+        }
+        check(
+            unsafe { (self.cuda.cudaDriverGetVersion)(&mut driver) },
+            "cudaDriverGetVersion",
+        )?;
+        check(
+            unsafe { (self.cuda.cudaRuntimeGetVersion)(&mut runtime) },
+            "cudaRuntimeGetVersion",
+        )?;
+        let krylov = KrylovApi::get(self)
+            .and_then(|k| k.identity())
+            .unwrap_or_else(|_| "direct-only".into());
+        Ok(format!(
+            "cudss-{}.{}.{}-cuda{runtime}-driver{driver}-sm{major}{minor}x{sm}-device{device}-{krylov}",
+            self.version[0], self.version[1], self.version[2]
+        ))
+    }
+}

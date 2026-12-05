@@ -2,9 +2,9 @@
 //! `--fem` discharge on `build` / `verify`, plain `build` exiting 3 "FEM obligations not
 //! run" (D5), and the FEM E-codes / INDETERMINATE paths.
 //!
-//! These run REAL gmsh + CalculiX (the `datum-tight-fem` image). Decision D10: without the
+//! These run REAL Gmsh + FieldCraft (the `datum-tight-fem` image). Decision D10: without the
 //! tools they FAIL with the install hint — they never skip. The missing-tool path is
-//! tested by pointing `DATUM_GMSH` at a nonexistent file.
+//! tested by pointing `DATUM_GMSH_LIBRARY` at a nonexistent file.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -90,8 +90,7 @@ fn beam() -> Solid {{
     )
 }
 
-const TOOLS: &str =
-    "FEM tests need gmsh and CalculiX `ccx` (apt install gmsh calculix-ccx, or the \
+const TOOLS: &str = "FEM tests need Gmsh (apt install libgmsh-dev, or the \
                      datum-tight-fem image) — D10: they fail, never skip";
 
 /// The stdout before the (non-deterministic) timings block.
@@ -300,16 +299,19 @@ fn a_loaded_part_without_a_material_is_rejected_at_check_time() {
 #[test]
 fn a_missing_gmsh_is_indeterminate_exit_3_with_the_install_hint() {
     let (_, file) = source("no_gmsh", &beam("1.1", "20mm", true, "60mm"));
-    let env = [("DATUM_GMSH", "/nonexistent/gmsh")];
+    let env = [
+        ("DATUM_GMSH", ""),
+        ("DATUM_GMSH_LIBRARY", "/nonexistent/gmsh"),
+    ];
     let (code, out, err) = run(&["simulate", file.to_str().unwrap()], None, &env);
     assert_eq!(code, Some(3), "stdout:\n{out}\nstderr:\n{err}");
     assert!(err.contains("[W0801]"), "{err}");
     assert!(err.contains("`gmsh` not found"), "{err}");
-    assert!(err.contains("apt install gmsh calculix-ccx"), "{err}");
+    assert!(err.contains("apt install libgmsh-dev"), "{err}");
     assert!(out.contains("INDETERMINATE (W0801)"), "{out}");
     let (code, _, err) = run(&["verify", file.to_str().unwrap(), "--fem"], None, &env);
     assert_eq!(code, Some(3), "{err}");
-    assert!(err.contains("apt install gmsh calculix-ccx"), "{err}");
+    assert!(err.contains("apt install libgmsh-dev"), "{err}");
 }
 
 #[test]
@@ -467,7 +469,7 @@ fn the_print_orientation_decides_which_strength_governs() {
 /// 2 mm mesh that fillet was still one element across (`W0802`, +10.7 %); `datum-fem`'s
 /// curvature refinement now meshes it at 2π·1.4/12 ≈ 0.73 mm (0.44 mm on the refined level)
 /// and the case comes back MEASURED and settled, with no hand-tuned mesh size. `#[ignore]`d
-/// for its run time only: real gmsh + CalculiX on ≈ 81 k + 241 k tetrahedra (≈ 8 min in a
+/// for its run time only: real Gmsh + FieldCraft on ≈ 81 k + 241 k tetrahedra (≈ 8 min in a
 /// debug build, TODOS.md): run with
 /// `cargo test -p datum-cli --test cli_simulate -- --ignored socket_link`.
 #[test]
