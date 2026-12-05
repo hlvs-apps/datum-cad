@@ -1621,8 +1621,10 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No named arguments to builtins/contracts/standard-part builders** (positional
   only; named ⇒ `E0100`). Named arguments to **your own** `fn`s are fine and
   encouraged (`gear_pair(module: 2.0mm, z1: 17, …)`).
-- **Spring forms cover round-wire compression.** Use the dedicated wire stock and
-  position both seats with ordinary assembly connectors. Spring specs and installed sites
+- **Spring forms are the documented ones only:** purchased round-wire compression,
+  extension and torsion springs, disc and wave springs, O-rings, and printed leaves,
+  printed rectangular coils and living hinges (LANGUAGE.md). Use the dedicated wire or
+  filament stock and position both seats with ordinary assembly connectors. Spring specs and installed sites
   are separate values. `spring_force(site)` is an obligation-only metric.
 - **No block comments** (`/* */`); only `//` line comments.
 - **Empty list `[]`, empty tuple `()`, 1-element tuple `(a)`** as a tuple — rejected

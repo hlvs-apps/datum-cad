@@ -191,10 +191,10 @@ pub(crate) fn render(
         .poses
         .first()
         .and_then(|p| design.spring_sites.get(p.site.0));
+    if let Some(error) = &motion.error {
+        diags.push(motion_error_diagnostic(design, first_site, error));
+    }
     if let Some(site) = first_site {
-        if let Some(error) = &motion.error {
-            diags.push(site.diagnostic(design, error, "W0830"));
-        }
         if let Some(order) = order {
             let mount = if order.has_no_order() {
                 Status::Fail
@@ -410,6 +410,43 @@ pub(crate) fn render(
     status
 }
 
+/// The motion check's failure as a localized `W0830`. It sits on the first
+/// posed spring; without one (the check view never reached a pose), on the
+/// first declared spring, else on the stop, load or drive obligation that
+/// requested the settled check, so an INDETERMINATE verdict always names its
+/// code, place and reason.
+fn motion_error_diagnostic(
+    design: &Design,
+    first_site: Option<&datum_core::spring::SpringSite>,
+    error: &str,
+) -> datum_core::diag::Diagnostic {
+    if let Some(site) = first_site.or_else(|| design.spring_sites.first()) {
+        return site.diagnostic(design, error, "W0830");
+    }
+    let span = design
+        .spring_stops
+        .first()
+        .map(|s| s.span)
+        .or_else(|| design.applied_loads.first().map(|l| l.span))
+        .or_else(|| {
+            design
+                .obligations
+                .iter()
+                .find(|o| {
+                    o.predicate.as_ref().is_some_and(|p| {
+                        matches!(
+                            p.metric,
+                            datum_core::ir::Metric::DriveForce(..)
+                                | datum_core::ir::Metric::DriveTorque(..)
+                        )
+                    })
+                })
+                .map(|o| o.span)
+        })
+        .unwrap_or(datum_core::span::Span::new(0, 0));
+    datum_core::diag::Diagnostic::warning(error, span).with_code("W0830")
+}
+
 /// Print only the obligations that must be discharged before a geometry write.
 pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &SourceMap) -> Status {
     if !design.obligations.iter().any(discharge::is_spring_metric) {
@@ -436,12 +473,16 @@ pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &Sou
     }
 }
 
+/// The requested printed-spring FEM cross-checks. `spring_checks_run` says the
+/// command also runs the spring checks, which report a finished-geometry
+/// finding that stopped the FEM themselves: it still fails here, printed once.
 pub(crate) fn fem_status(
     design: &Design,
     roots: &[ShapeId],
     source: &SourceMap,
     run: bool,
     dir: Option<&std::path::Path>,
+    spring_checks_run: bool,
 ) -> Status {
     if design.fem_springs.is_empty() {
         return Status::Pass;
@@ -451,8 +492,8 @@ pub(crate) fn fem_status(
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
     let mut status = Status::Pass;
-    for result in datum_core::fem_run::check_springs(design, roots, run, dir, &mut backend) {
-        match result {
+    for check in datum_core::fem_run::check_springs(design, roots, run, dir, &mut backend) {
+        match check.result {
             Ok(r) => {
                 if let Some(analytic) = r.analytical_root_strain {
                     println!(
@@ -473,9 +514,52 @@ pub(crate) fn fem_status(
                     Status::Indeterminate
                 };
                 status = joint::worst(status, verdict);
+                if !(check.geometry_finding && spring_checks_run) {
+                    eprint!("{}", render_all_mapped(&[d], source));
+                }
+            }
+        }
+        // The field export, as `datum simulate -o DIR` reports a load case's.
+        match check.vtu {
+            Some(Ok(path)) => println!("wrote {}", path.display()),
+            Some(Err(d)) => {
+                status = Status::Fail;
                 eprint!("{}", render_all_mapped(&[d], source));
             }
+            None => {}
         }
     }
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::motion_error_diagnostic;
+
+    /// A settled check whose view never reached a spring pose still names its
+    /// code, place and reason (never a bare INDETERMINATE).
+    #[test]
+    fn a_motion_error_without_a_posed_spring_is_a_localized_w0830() {
+        let source = include_str!("../../../examples/spring_plunger.datum");
+        let result = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || datum_core::pipeline::compile(source))
+            .unwrap()
+            .join()
+            .unwrap();
+        let mut design = result.design.expect("the plunger example compiles");
+        let site = design.spring_sites.first().expect("a spring").span;
+        let stop = design.spring_stops.first().expect("a stop").span;
+
+        let d = motion_error_diagnostic(&design, None, "geometry could not be built");
+        assert_eq!(d.code.as_deref(), Some("W0830"));
+        assert_eq!(d.span, site);
+        assert_eq!(d.message, "geometry could not be built");
+
+        design.spring_sites.clear();
+        let d = motion_error_diagnostic(&design, None, "geometry could not be built");
+        assert_eq!(d.code.as_deref(), Some("W0830"));
+        assert_eq!(d.severity, datum_core::Severity::Warning);
+        assert_eq!(d.span, stop);
+    }
 }

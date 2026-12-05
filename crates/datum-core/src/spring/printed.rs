@@ -121,9 +121,17 @@ impl Leaf {
         }
         let strain = self.strain(delta);
         let across = up[0].abs() > 1e-6;
-        let allow = material.snap_strain(true, across).map_or(0.0, |q| q.value);
+        let layers = if across { "across" } else { "along" };
+        let Some(allow) = material.snap_strain(true, across).map(|q| q.value) else {
+            return Err((
+                "E0835",
+                format!(
+                    "printed leaf material `{}` has no tabulated repeated strain limit {layers} layers",
+                    material.ident
+                ),
+            ));
+        };
         if !(strain.is_finite() && strain <= allow) {
-            let layers = if across { "across" } else { "along" };
             return Err(("E0835", format!("printed leaf root strain {strain:.6} exceeds the repeated limit {allow:.6} {layers} layers")));
         }
         if delta > 0.1 * self.length {
@@ -235,10 +243,15 @@ impl Coil {
         }
         let tau = self.shear(length);
         let strain = tau / (2.0 * self.shear_modulus());
-        let allow = self
-            .material
-            .snap_strain(true, true)
-            .map_or(0.0, |q| q.value);
+        let Some(allow) = self.material.snap_strain(true, true).map(|q| q.value) else {
+            return Err((
+                "E0835",
+                format!(
+                    "printed coil material `{}` has no tabulated repeated strain limit across layers",
+                    self.material.ident
+                ),
+            ));
+        };
         // For S = tau * (u vᵀ + v uᵀ), u is the helix tangent and v
         // is any perpendicular section direction. Bound |n·u| over one
         // turn, then maximize |n·S n| and |(I - nnᵀ) S n|.
@@ -502,5 +515,21 @@ mod tests {
         close(coil.force(12.0), 0.040_626_6);
         close(coil.shear(12.0), 0.659_359);
         close(coil.shear(12.0) / coil.shear_modulus(), 0.000_815_207);
+    }
+
+    #[test]
+    fn a_material_without_a_strain_limit_says_so_instead_of_limit_zero() {
+        let alu = material_by_ident("aluminium_6061").unwrap();
+        let leaf = Leaf::new([30.0, 8.0, 1.0, 4.0, 1.5]).unwrap();
+        let Err((code, message)) = leaf.limits(alu, [0.0, 0.0, 1.0], leaf.nose - 0.5) else {
+            panic!("a material without a repeated strain limit is rejected");
+        };
+        assert_eq!(code, "E0835");
+        assert!(
+            message
+                .contains("`aluminium_6061` has no tabulated repeated strain limit along layers")
+                && !message.contains("0.000000"),
+            "{message}"
+        );
     }
 }

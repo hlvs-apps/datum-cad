@@ -1925,7 +1925,7 @@ impl GeometryBackend for OcctBackend {
         &mut self,
         case: &FemCase,
         gauge: datum_core::geom::FemLeafGauge,
-    ) -> GeometryResult<[datum_core::geom::FemLeafLevel; 2]> {
+    ) -> GeometryResult<datum_core::geom::FemLeafRun> {
         fem::structural_leaf(self, case, gauge)
     }
 

@@ -1359,7 +1359,7 @@ pattern, a mirror) keeps `min(length, depth)`. **Fix:** a longer screw thread or
 part thick enough around it.
 
 #### E0773 — bad mechanism-joint range or pose (eval)
-`pivot` / `slide` / `rail` / `rest` got the wrong arity, a range with `lo ≥ hi`, a pivot range
+`pivot` / `slide` / `rail` / `rest` / `flexure_joint` got the wrong arity, a range with `lo ≥ hi`, a pivot range
 over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
 does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
 around the pose, or the pose as `at`.
@@ -1978,8 +1978,9 @@ affected: such a screw is analysed with its force unmeasured.)
 
 #### E0811 — `datum simulate -o` output problem
 `-o` names an existing non-directory (exit 2, before anything runs), or a VTU file could not be
-written (exit 1; the analysis and the obligations still stand). **Fix:** pass a writable
-directory.
+written (exit 1; the analysis and the obligations still stand). A printed spring's FEM
+cross-check (`spring_fem`) writes its field the same way and fails the same way, at the spring.
+**Fix:** pass a writable directory.
 
 #### W0800 — FEM obligations not run (plain `build` / `verify` / `export`)
 The design has FEM obligations and the command ran without `--fem`. Each is INDETERMINATE with
@@ -2379,10 +2380,13 @@ geometry at export): it does not follow parameters `m`, `w` — a change of them
 re-export``. **Fix:** none needed to export. Re-export after changing those parameters, or build
 the shape from parametric constructs (boxes, profiles, extrudes, cuts …).
 
-An installed compression spring always emits `W0910`: the exact coil is frozen at
-its operating length and seat pose. The Fusion parameter script requires the free
-parameters to stay at their export values while the model contains this frozen coil.
-Re-export with `--set` to change those values.
+Every installed spring element always emits `W0910`: a purchased spring of any form
+(compression, extension, torsion, disc, wave, O-ring), a separate printed coil and a
+living-hinge web are each frozen at their operating pose (length, angle or squeeze) and
+seat pose, and a printed host whose integral leaf is deflected is frozen as one exact
+body. The Fusion parameter script requires the free parameters to stay at their export
+values while the model contains such a frozen spring body. Re-export with `--set` to
+change those values.
 
 #### W0911 — a derived parameter is not expressible (warning)
 A parameter's default formula reads other parameters but is computed by something no expression
@@ -2877,6 +2881,9 @@ Static axial checks allow for the seat locator tolerances.
 
 The theoretical nominal solid stress exceeds `0.56 * Rm`, or the corrected stress at the
 modeled or sampled operating length exceeds the [wire-specific limit](MATERIALS.md#round-spring-wire).
+A printed leaf, printed coil or living hinge exceeds its repeated strain or interlayer
+stress limits, or its material has no tabulated repeated strain limit for the loaded
+layer direction (the message names the material and the direction).
 
 **Fix:** reduce the travel or change the wire and coil dimensions, turn count, or material.
 
@@ -3039,6 +3046,9 @@ A passive loop, unswept or combined driver, or an unresolved bearing/guide/obsta
 interaction prevented a conservative bound between samples. A sampled failure
 still rejects the operating range. A successful force or torque calculation alone cannot
 certify hook or leg capture, wave sweep containment, or clearance over a changing gland.
+When the settled-spring check view cannot be built at all, W0830 carries the reason: on
+the first posed spring, else the first declared spring, else the first `spring_stop`, load or
+drive obligation.
 
 **Fix:** bound or constrain the driver, simplify the spring seats or guides, or
 increase moving clearance over the reported interval.

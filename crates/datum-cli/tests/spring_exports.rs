@@ -9,7 +9,7 @@ use datum_core::pipeline::CompileInput;
 use datum_core::units::Quantity;
 use datum_occt::OcctBackend;
 use datum_param::export::{lower, prepare, LowerOptions};
-use datum_param::lower::assembly::Placed;
+use datum_param::lower::assembly::{plan_deliverable, Placed, Source};
 use datum_param::model::{ComponentRole, FeatureKind, GuardStatus};
 use datum_param::replay::{compare_with_datum, DatumMapping, DatumSource};
 use datum_param::target::Scope;
@@ -267,4 +267,110 @@ fn frozen_coil_replays_exactly_at_both_exports_and_guards_fusion_updates() {
             .to_string_lossy()
             .contains(".fusion.data-")
     }));
+}
+
+/// The `field`-th (0-based) leading string argument of every `<entity>('…','…'` record in a
+/// STEP file, in file order (`PRODUCT` 0 = the product name, `NEXT_ASSEMBLY_USAGE_OCCURRENCE`
+/// 1 = the instance name).
+fn step_names(step: &str, entity: &str, field: usize) -> Vec<String> {
+    step.split(&format!("{entity}('"))
+        .skip(1)
+        .filter_map(|rest| rest.split('\'').nth(2 * field))
+        .map(str::to_string)
+        .collect()
+}
+
+// Value: protects=the assembled STEP of a spring in an assembly whose member is a NAMED part
+// (LANGUAGE.md §7.5): the coil is the plain product `spring-1` (no tab, no part-name prefix)
+// and its instance name differs from every member's, while the named member's product is its
+// part name and its instance keeps the member name; fails_when=`plan_springs` reserves the raw
+// `<product>\t<member>` item names (the coil renamed or prefixed), or `write_named_plan` splits
+// the `/` groups before the product tab (a tab or the part name leaks into a product or an
+// instance); why_new=the hand merge of origin/main's named parts (`member_step_names`) with
+// the springs branch's spring bodies in the assembled STEP (d829923); no_claim=the per-part
+// export (a part NAMED like a spring body is the next test's case).
+#[test]
+fn a_spring_beside_a_named_member_is_a_plain_product_in_the_assembled_step() {
+    let named = PARAMETRIC.replace(
+        "    let cap = box(24mm, 24mm, 4mm);",
+        "    let cap = box(24mm, 24mm, 4mm);\n    base.name = \"grundplatte\";",
+    );
+    assert_ne!(named, PARAMETRIC, "the fixture's anchor line moved");
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("spring.datum");
+    std::fs::write(&source, &named).unwrap();
+    let out = dir.path().join("assembly.step");
+    run(&source, "assembly", &["-o", out.to_str().unwrap()], 0);
+    coil_in_step(&out, 32.0);
+    let step = std::fs::read_to_string(&out).unwrap();
+    assert!(!step.contains('\t'), "a tab leaked into the STEP");
+    // The named member's product is its part name, the coil's is plain `spring-1`.
+    assert_eq!(
+        step_names(&step, "PRODUCT", 0),
+        ["rig", "grundplatte", "cap", "spring-1"]
+    );
+    // Every instance name is distinct: the members keep theirs, the coil does not take one.
+    assert_eq!(
+        step_names(&step, "NEXT_ASSEMBLY_USAGE_OCCURRENCE", 1),
+        ["base", "cap", "spring-1"]
+    );
+}
+
+#[test]
+fn a_part_named_like_a_spring_keeps_the_step_products_distinct() {
+    // A named part's product is its name (LANGUAGE.md §7.5); the spring's STEP
+    // name is its product too, so it must step aside from `spring-1`.
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("spring.datum");
+    std::fs::write(
+        &source,
+        PARAMETRIC.replace(
+            "    return assembly(base, cap);",
+            "    base.name = \"spring-1\";\n    return assembly(base, cap);",
+        ),
+    )
+    .unwrap();
+    let out = dir.path().join("a.step");
+    run(&source, "assembly", &["-o", out.to_str().unwrap()], 0);
+    let step = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        step.matches("PRODUCT('spring-1'").count(),
+        1,
+        "one product named spring-1:\n{step}"
+    );
+    assert!(step.contains("PRODUCT('spring-1-2'"), "{step}");
+}
+
+#[test]
+fn a_named_leaf_host_names_its_parametric_component() {
+    // The parametric export configures a part function: the example's `main` body
+    // becomes `rig()`, with the design-level process kept in `main`.
+    let src = include_str!("../../../examples/printed_leaf_spring.datum")
+        .replace(
+            "    base.print_up = (0, 0, 1);",
+            "    base.print_up = (0, 0, 1);\n    base.name = \"Federbasis\";",
+        )
+        .replace("fn main() {\n    process fdm;\n", "fn rig() -> Part {\n")
+        .replace(
+            "    emit assembly(base, pad, keeper);\n}",
+            "    return assembly(base, pad, keeper);\n}\nfn main() { process fdm; emit rig(); }",
+        );
+    assert!(src.contains("emit rig()") && src.contains("Federbasis"));
+    let prepared = prepare(CompileInput::Source(&src), None, &BTreeMap::new()).unwrap();
+    let mut backend = OcctBackend::new();
+    let plan = plan_deliverable(
+        prepared.design(),
+        Some(&prepared.report),
+        prepared.root(),
+        &prepared.model_name(),
+        &mut backend,
+    )
+    .unwrap();
+    let hosts: Vec<&str> = plan
+        .components
+        .iter()
+        .filter(|c| matches!(c.source, Source::LeafHost(_)))
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(hosts, ["Federbasis"]);
 }

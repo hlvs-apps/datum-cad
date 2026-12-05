@@ -1655,7 +1655,18 @@ fn solve_spring_order(
         return InsertionOrder::default();
     };
     let span = first.span;
-    if !geom.design.rides.is_empty() || !geom.design.screws.is_empty() {
+    // Only THIS assembly's connectors matter: a scoped design keeps the design-wide
+    // ride and screw tables, so a printed screw in another deliverable must not
+    // block this spring assembly.
+    let ride_or_screw = geom.graph.edges.iter().any(|e| {
+        geom.design.connectors.get(e.connector).is_some_and(|c| {
+            matches!(
+                c.kind,
+                crate::ir::ConnectorKind::Ride { .. } | crate::ir::ConnectorKind::Screw { .. }
+            )
+        })
+    });
+    if ride_or_screw {
         return failure(first.diagnostic(
             geom.design,
             "spring mounting cannot bound a ride or printed screw transition",

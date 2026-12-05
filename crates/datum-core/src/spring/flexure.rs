@@ -89,10 +89,15 @@ impl Hinge {
         // the relaxed print, as for a printed leaf.
         let projection = up[0].abs().min(1.0);
         let across = projection > 1e-6;
-        let allowable = self
-            .material
-            .snap_strain(true, across)
-            .map_or(0.0, |q| q.value);
+        let Some(allowable) = self.material.snap_strain(true, across).map(|q| q.value) else {
+            return Err((
+                "E0835",
+                format!(
+                    "living hinge material `{}` has no tabulated repeated strain limit across layers (the web's layers turn across its bending fibres)",
+                    self.material.ident
+                ),
+            ));
+        };
         let longitudinal = m.youngs_modulus.value * strain;
         let shear = 1.5 * tr / area;
         let normal_z = longitudinal * projection.powi(2) + shear;

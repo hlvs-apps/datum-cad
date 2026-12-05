@@ -270,3 +270,51 @@ fn failure_inside_the_stroke_refuses_export_even_without_author_obligations() {
     assert!(err.contains("E0833"), "{err}");
     assert!(!out.exists());
 }
+
+#[test]
+fn the_bom_buys_one_spring_per_machine_not_per_pose() {
+    // Two poses of one machine (the same prints): one spring to buy.
+    let (bom, _) = run(&example("compression_spring_travel.datum"), "bom", &[], 0);
+    assert!(bom.contains("total: 1 line item, 1 part"), "{bom}");
+
+    // A genuinely different second machine (a wider floor) buys its own spring.
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("two_machines.datum");
+    let travel = include_str!("../../../examples/compression_spring_travel.datum");
+    let two = travel
+        .replace(
+            "fn plunger_fixture(at: Length = 32mm) -> Part {",
+            "fn plunger_fixture(at: Length = 32mm, w: Length = 36mm) -> Part {",
+        )
+        .replace("box(36mm, 24mm, 4mm)", "box(w, 24mm, 4mm)")
+        .replace("plunger_fixture(28mm)", "plunger_fixture(28mm, 40mm)");
+    assert_ne!(two, travel);
+    std::fs::write(&source, two).unwrap();
+    let (bom, _) = run(&source, "bom", &[], 0);
+    assert!(bom.contains("total: 1 line item, 2 parts"), "{bom}");
+}
+
+#[test]
+fn a_printed_screw_in_another_deliverable_does_not_block_the_spring_assembly() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("spring_and_screw.datum");
+    let travel = include_str!("../../../examples/compression_spring_travel.datum");
+    let mixed = travel
+        .replace("    let pressed = plunger_fixture(28mm);\n", "")
+        .replace(
+            "    emit pressed;\n",
+            r#"    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 12mm), 1, 0, 0, 180deg), 110mm, 10mm, 10mm);
+    let block = cut(move(box(20mm, 20mm, 10mm), 100mm, 0mm, 0mm), hole);
+    let thread = move(printed_thread(6mm, 1mm, 5mm), 110mm, 10mm, 0mm);
+    screw(hole, thread);
+    emit assembly(block, thread);
+"#,
+        );
+    assert!(mixed.contains("screw(hole, thread)"));
+    std::fs::write(&source, mixed).unwrap();
+    let (out, err) = run(&source, "assembly", &[], 0);
+    assert!(
+        !out.contains("W0832") && !err.contains("W0832"),
+        "{out}\n{err}"
+    );
+}

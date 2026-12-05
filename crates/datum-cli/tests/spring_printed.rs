@@ -290,3 +290,111 @@ fn coil_fem_disagreement_is_indeterminate_and_blocks_export() {
     assert!(!report.contains("PASS: spring #0 FEM"), "{report}");
     assert!(!step.exists());
 }
+
+// Value: protects=the per-part print plan of a design with NAMED parts (LANGUAGE.md §7.5) and a
+// printed coil: each named part's file stem is exactly its name with its member beside it, the
+// coil keeps its own counted print, and every stem is distinct — a named part claims its stem
+// before the coil does (`printed-coil-1` taken by a part's name moves the coil, never the part);
+// fails_when=the merge of named parts and spring prints drops the coil, loses `member`, renames
+// a named part (`printed-coil-1-2`), or plans two prints onto one file; why_new=the hand merge of
+// origin/main's named parts with the springs branch's printed-coil / living-hinge prints in
+// `plan_named_parts` (d829923); no_claim=living-hinge prints (their members are fused into the
+// hinge print), the assembled STEP's names.
+#[test]
+fn named_parts_claim_their_stems_before_the_printed_coil_print() {
+    let named = COIL.replace(
+        "    let a = provide(base.spring_seat,",
+        "    base.name = \"grundplatte\";\n    lid.name = \"printed-coil-1\";\n    \
+         let a = provide(base.spring_seat,",
+    );
+    assert_ne!(named, COIL, "the example's anchor line moved");
+    let compiled = datum_core::pipeline::compile(&named);
+    assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+    let plan =
+        datum_core::part_plan::plan_parts(compiled.design.as_ref().unwrap(), &compiled.emits);
+    let rows: Vec<(&str, Option<&str>, bool, usize)> = plan
+        .parts
+        .iter()
+        .map(|p| {
+            (
+                p.stem.as_str(),
+                p.member.as_deref(),
+                p.coil.is_some(),
+                p.count,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("grundplatte", Some("base"), false, 1),
+            ("printed-coil-1", Some("lid"), false, 1),
+            ("printed-coil-1-2", None, true, 1),
+        ],
+        "{:?}",
+        plan.parts
+    );
+    let mut stems: Vec<String> = plan
+        .parts
+        .iter()
+        .map(|p| p.stem.to_ascii_lowercase())
+        .chain(plan.assemblies.iter().map(|a| a.stem.to_ascii_lowercase()))
+        .collect();
+    let total = stems.len();
+    stems.sort();
+    stems.dedup();
+    assert_eq!(stems.len(), total, "{plan:?}");
+
+    // The export writes exactly these files.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spring.datum");
+    fs::write(&path, &named).unwrap();
+    let export = dir.path().join("prints");
+    let (report, _) = run(&path, "export", &["-o", export.to_str().unwrap()], 0);
+    assert!(
+        report.contains("part `grundplatte` (member `base`)"),
+        "{report}"
+    );
+    for stem in ["grundplatte", "printed-coil-1", "printed-coil-1-2"] {
+        for extension in ["step", "stl"] {
+            assert!(
+                export.join(format!("{stem}.{extension}")).is_file(),
+                "{stem}.{extension}: {report}"
+            );
+        }
+    }
+    let (coil, _) = run(&export.join("printed-coil-1-2.step"), "inspect", &[], 0);
+    assert!(coil.contains("z 0.0000..14.0000"), "{coil}");
+}
+
+#[test]
+fn simulate_reports_the_printed_coil_field_it_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("coil.datum");
+    let out = dir.path().join("fields");
+    fs::write(&source, COIL_FEM).unwrap();
+    // The cross-check disagrees (INDETERMINATE), but the solver ran: its
+    // field is written and named, exactly as a load case's.
+    let (report, diagnostics) = run(&source, "simulate", &["-o", out.to_str().unwrap()], 3);
+    assert!(diagnostics.contains("W0833"), "{diagnostics}");
+    assert!(!diagnostics.contains("E0811"), "{diagnostics}");
+    let vtu = out.join("spring-1-pose-1.vtu");
+    assert!(
+        report.contains(&format!("wrote {}", vtu.display())),
+        "{report}"
+    );
+    assert!(vtu.is_file());
+}
+
+#[test]
+fn an_error_found_before_spring_fem_keeps_its_code_and_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("exposed_root.datum");
+    fs::write(&source, EXPOSED_ROOT).unwrap();
+    let (_, diagnostics) = run(&source, "simulate", &[], 1);
+    assert!(diagnostics.contains("[E0741] Error"), "{diagnostics}");
+    assert!(
+        diagnostics.contains("host backs 0.000000 mm² and requires 32.000000 mm²"),
+        "{diagnostics}"
+    );
+}

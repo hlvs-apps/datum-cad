@@ -73,10 +73,10 @@ pub use fem::{
     FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak,
     FemExtremum, FemFastener, FemFastenerKind, FemFastenerReport, FemFixture, FemFixtureReport,
     FemForce, FemForceReport, FemGoverningEdge, FemIndeterminate, FemInterfaceModel, FemInvalid,
-    FemJointReport, FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLevel, FemLimits, FemMaterial,
-    FemMember, FemMemberReport, FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint, FemQuantity,
-    FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings,
-    FemTool, FemVtu, FemZone, FEM_DEFLECTION_TOLERANCE,
+    FemJointReport, FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLeafRun, FemLevel, FemLimits,
+    FemMaterial, FemMember, FemMemberReport, FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint,
+    FemQuantity, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode,
+    FemTimings, FemTool, FemVtu, FemZone, FEM_DEFLECTION_TOLERANCE,
 };
 pub use memo::{GeomMemo, MemoSlot, MemoStats, StructId, GEOM_MEMO_ENV};
 
@@ -2178,12 +2178,13 @@ pub trait GeometryBackend {
     }
 
     /// Compute the two mesh levels of a printed leaf's nominal bending strain.
-    /// The caller checks convergence of this gauge and the deflection.
+    /// The caller checks convergence of this gauge and the deflection, and
+    /// reports [`FemLeafRun::vtu`] (written from [`FemCase::vtu`]).
     fn structural_leaf(
         &mut self,
         _case: &FemCase,
         _gauge: FemLeafGauge,
-    ) -> GeometryResult<[FemLeafLevel; 2]> {
+    ) -> GeometryResult<FemLeafRun> {
         Err(GeometryError::new(
             "printed leaf FEM needs the OCCT backend",
         ))

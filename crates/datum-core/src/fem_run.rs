@@ -888,4 +888,4 @@ pub fn run_fem_cases(
 }
 
 mod springs;
-pub use springs::{check_springs, SpringFemReport};
+pub use springs::{check_springs, SpringFemCheck, SpringFemReport};

@@ -65,7 +65,7 @@ use datum_core::geom::{
     BBox, FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind,
     FemEdgePeak, FemExtremum, FemFastenerKind, FemFastenerReport, FemFixtureReport, FemForceReport,
     FemGoverningEdge, FemIndeterminate, FemInterfaceModel, FemInvalid, FemJointReport,
-    FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLevel, FemMemberReport, FemOutcome,
+    FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLeafRun, FemLevel, FemMemberReport, FemOutcome,
     FemPeakSurface, FemQuantity, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage,
     FemStressMode, FemTimings, FemTool, FemVtu, FemZone, GeometryBackend, GeometryError,
     GeometryResult, Handle, PointClass,
@@ -426,7 +426,7 @@ pub(crate) fn structural_leaf(
     backend: &mut OcctBackend,
     case: &FemCase,
     gauge: FemLeafGauge,
-) -> GeometryResult<[FemLeafLevel; 2]> {
+) -> GeometryResult<FemLeafRun> {
     let [_, end] = gauge.stations();
     if ![
         gauge.length,
@@ -446,14 +446,16 @@ pub(crate) fn structural_leaf(
         result: None,
     };
     let outcome = structural_with(backend, case, Some(&mut probe))?;
-    probe.result.unwrap_or_else(|| {
+    let vtu = outcome.vtu().cloned();
+    let levels = probe.result.unwrap_or_else(|| {
         let detail = match outcome {
             FemOutcome::Invalid(reason) => format!("{reason:?}"),
             FemOutcome::Indeterminate(reason) => reason.to_string(),
             FemOutcome::Measured(_) => "no leaf section measurements were produced".into(),
         };
         Err(GeometryError::new(detail))
-    })
+    });
+    Ok(FemLeafRun { levels, vtu })
 }
 
 fn structural_with(

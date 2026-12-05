@@ -367,8 +367,13 @@ pub fn plan_deliverable<B: GeometryBackend>(
     for (i, (shape, name)) in members.iter().zip(&names).enumerate() {
         let component = if leaf_hosts.contains(&i) {
             let c = plan.components.len();
+            // Named like every other made part: its part name when set (§7.5).
+            let label = design
+                .part_name(*shape)
+                .map(str::to_string)
+                .unwrap_or_else(|| base_name(name));
             plan.components.push(PlannedComponent {
-                name: unique(&mut taken, &base_name(name)),
+                name: unique(&mut taken, &label),
                 source: Source::LeafHost(*shape),
             });
             c

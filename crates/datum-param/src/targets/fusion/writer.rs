@@ -1549,7 +1549,7 @@ impl<'m> Writer<'m> {
             ComponentRole::DeformedElement { .. } => {
                 self.line(&format!(
                     "{cv}.description = {};",
-                    js("purchased compression spring (frozen at its operating pose)")
+                    js("spring at its operating pose (frozen)")
                 ));
             }
             ComponentRole::Reference => {

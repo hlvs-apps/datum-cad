@@ -1640,7 +1640,7 @@ fn pre_write_gate(
     } else {
         Status::Pass
     };
-    let fem = spring_report::fem_status(design, roots, source, fem, None);
+    let fem = spring_report::fem_status(design, roots, source, fem, None, true);
     let status = datum_core::joint::worst(datum_core::joint::worst(physics, force), fem);
     let springs = spring_report::allow_write(status);
     match combine_exit(
@@ -2324,7 +2324,7 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
     let discharged = discharge_obligations(design, &source, true, fem, &roots);
     let spring_status = datum_core::joint::worst(
         spring_status,
-        spring_report::fem_status(design, &roots, &source, fem, None),
+        spring_report::fem_status(design, &roots, &source, fem, None, true),
     );
     let discharged = combine_exit(discharged, status_exit(spring_status));
     match joint_verdict {
@@ -2394,6 +2394,7 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
         &source,
         !motion || fem,
         output,
+        motion,
     );
     if !motion {
         let code = simulate::simulate(design, &result.emits, &source, output, &mut backend);
@@ -2610,7 +2611,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
     let force = spring_report::force_obligations(design, &roots, &source);
     let support = datum_core::joint::worst(
         force,
-        spring_report::fem_status(design, &roots, &source, fem, None),
+        spring_report::fem_status(design, &roots, &source, fem, None, true),
     );
     let mut code = ExitCode::SUCCESS;
     for (i, t) in targets.iter().enumerate() {

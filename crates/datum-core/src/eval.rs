@@ -7214,7 +7214,19 @@ impl<'a> Evaluator<'a> {
                 let at = match pose {
                     [] => None,
                     [(Value::Number(q, _), _)] => Some(q.value),
-                    _ => return Err(Abort),
+                    [(other, at), ..] => {
+                        let at = *at;
+                        let message = if pose.len() > 1 {
+                            "flexure_joint takes at most one pose angle after its range".to_string()
+                        } else {
+                            format!(
+                                "flexure_joint's pose must be an angle, found {}",
+                                other.kind_name()
+                            )
+                        };
+                        self.fatal(message, at, "E0773");
+                        return Err(Abort);
+                    }
                 };
                 let (lo, hi) = (lo.value, hi.value);
                 let angle = at.unwrap_or(0.0);

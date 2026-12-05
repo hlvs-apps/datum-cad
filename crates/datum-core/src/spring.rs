@@ -178,6 +178,9 @@ impl SpringKind {
             Self::PrintedCoil(coil) => match field {
                 "free_length" => coil.free,
                 "solid_length" => coil.solid_length(),
+                // The DEFAULT process on purpose: a field is read while `main` runs,
+                // before the design-level FDM settings the application check uses are
+                // final (`configure` never runs `main`). LANGUAGE.md documents it.
                 "min_length" => coil.min_length(crate::process::FdmSettings::defaults()),
                 "inner_d" => coil.diameter - coil.width,
                 "outer_d" => coil.diameter + coil.width,

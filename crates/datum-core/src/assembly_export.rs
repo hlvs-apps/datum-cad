@@ -205,12 +205,12 @@ pub fn lower_working_leaf_hosts(
 }
 
 /// Resolve the springs at the supplied placements, reserving names already used by
-/// members, nested assembly groups and other hardware.
+/// members, nested assembly groups, named parts' products and other hardware.
 pub fn plan_springs<'a>(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    used: impl IntoIterator<Item = &'a str>,
+    used_names: impl IntoIterator<Item = &'a str>,
     placements: &crate::geom::Placements,
     backend: &mut impl GeometryBackend,
 ) -> Result<Vec<NamedSpring>, Vec<Diagnostic>> {
@@ -236,17 +236,24 @@ pub fn plan_springs<'a>(
     if poses.elements.is_empty() && poses.general.is_empty() {
         return Ok(Vec::new());
     }
-    let mut used: Vec<_> = used
-        .into_iter()
-        .map(|name| {
-            // A named part's STEP name is `<product>\t<member>`; springs share the
-            // members' top-level instance names.
-            let name = name.split_once('\t').map_or(name, |(_, member)| member);
-            name.split_once('/')
-                .map_or(name, |(group, _)| group)
-                .to_string()
-        })
-        .collect();
+    // A spring's STEP name is both its product and its instance name, so it must
+    // differ from every member's top-level instance name AND from every named
+    // part's product name (`<product>\t<member>`, LANGUAGE.md §7.5): a part named
+    // `spring-1` beside a spring would otherwise give two different products the
+    // same name.
+    let mut used: Vec<String> = Vec::new();
+    for name in used_names {
+        let (product, member) = match name.split_once('\t') {
+            Some((product, member)) => (Some(product), member),
+            None => (None, name),
+        };
+        let instance = member.split_once('/').map_or(member, |(group, _)| group);
+        for n in product.into_iter().chain([instance]) {
+            if !used.iter().any(|u| u == n) {
+                used.push(n.to_string());
+            }
+        }
+    }
     let mut bodies: Vec<_> = poses
         .elements
         .into_iter()

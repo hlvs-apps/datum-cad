@@ -4,7 +4,7 @@ use crate::assembly::{build_graph, solve, Transform};
 use crate::diag::Diagnostic;
 use crate::geom::{
     lower_with_placements, placement_of, FemCase, FemFixture, FemForce, FemLeafGauge, FemOutcome,
-    GeometryBackend, GeometryError, GeometryResult, Handle,
+    FemVtu, GeometryBackend, GeometryError, GeometryResult, Handle,
 };
 use crate::ir::{Design, PartManufacturing, ShapeId};
 use crate::mechanism::place;
@@ -27,6 +27,39 @@ pub struct SpringFemReport {
     pub safety_factor: f64,
 }
 
+/// One requested spring's cross-check with the field export it produced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpringFemCheck {
+    pub result: Result<SpringFemReport, Diagnostic>,
+    /// The VTU export requested with an output directory, once the solver ran:
+    /// the written path, or the localized `E0811` that says why it was not
+    /// written (the analysis itself still stands).
+    pub vtu: Option<Result<std::path::PathBuf, Diagnostic>>,
+    /// `result` is the finished-geometry checks' finding (its own code and
+    /// severity) that stopped the FEM before it ran. The spring checks report the same finding, so a
+    /// command that runs them as well need not print it a second time.
+    pub geometry_finding: bool,
+}
+
+impl From<Result<SpringFemReport, Diagnostic>> for SpringFemCheck {
+    fn from(result: Result<SpringFemReport, Diagnostic>) -> Self {
+        Self {
+            result,
+            vtu: None,
+            geometry_finding: false,
+        }
+    }
+}
+
+/// Why the shared finished-assembly precheck stopped before any FEM ran.
+enum Blocked {
+    /// The check could not be measured: reissued as `W0833` for every site.
+    Unmeasured(String),
+    /// The finished-geometry checks' own finding: it keeps its code and
+    /// severity, so an error stays an error.
+    Found(Diagnostic),
+}
+
 /// Run requested linear checks with the normal solid/region FEM pipeline.
 /// An incomplete operating interval or an unavailable solution is unresolved.
 pub fn check_springs(
@@ -35,7 +68,7 @@ pub fn check_springs(
     run: bool,
     dir: Option<&Path>,
     backend: &mut impl GeometryBackend,
-) -> Vec<Result<SpringFemReport, Diagnostic>> {
+) -> Vec<SpringFemCheck> {
     if design.fem_springs.is_empty() {
         return Vec::new();
     }
@@ -80,20 +113,20 @@ pub fn check_springs(
         };
         if !run {
             out.extend(requested.into_iter().map(|id| {
-                Err(failure(
+                SpringFemCheck::from(Err(failure(
                     id,
                     "requested printed spring FEM was not run (use --fem or datum simulate)",
-                ))
+                )))
             }));
             continue;
         }
         let mark = backend.arena_mark();
-        let outcomes = (|| -> Result<_, String> {
+        let outcomes = (|| -> Result<_, Blocked> {
             let (_, placements) = lower_with_placements(&scoped, backend).map_err(|d| {
-                d.first().map_or_else(
+                Blocked::Unmeasured(d.first().map_or_else(
                     || "could not build the finished assembly".into(),
                     |d| d.message.clone(),
-                )
+                ))
             })?;
             let members: Vec<_> = graph
                 .parts
@@ -109,23 +142,28 @@ pub fn check_springs(
                 &members,
                 backend,
             )
-            .map_err(|d| d.message)?;
+            .map_err(Blocked::Found)?;
             let motion = crate::motion_check::check_motion(&scoped, &graph, backend);
             if motion.status() != crate::discharge::Status::Pass {
-                return Err("could not bound the operating load for printed spring FEM".into());
+                return Err(Blocked::Unmeasured(
+                    "could not bound the operating load for printed spring FEM".into(),
+                ));
             }
             Ok(requested
                 .iter()
                 .map(|&id| {
                     let Some(p) = poses.general.iter().find(|p| p.site == id) else {
-                        return Err(failure(
+                        return SpringFemCheck::from(Err(failure(
                             id,
                             "finished printed spring pose is unavailable for FEM",
-                        ));
+                        )));
                     };
-                    p.lower_world(&scoped, backend)
+                    if let Err(d) = p
+                        .lower_world(&scoped, backend)
                         .and_then(|body| p.bearing(&scoped, body, &members, backend))
-                        .map_err(|d| failure(id, &d.message))?;
+                    {
+                        return SpringFemCheck::from(Err(failure(id, &d.message)));
+                    }
                     let length = motion
                         .sweeps
                         .iter()
@@ -135,21 +173,91 @@ pub fn check_springs(
                         .fold(p.length, f64::min);
                     let name = format!("spring-{}-pose-{}", id.0 + 1, view + 1);
                     let path = dir.map(|d| d.join(format!("{name}.vtu")));
-                    run_case(&scoped, p, length, &members, name, path, backend)
+                    let mut vtu = None;
+                    let result =
+                        run_case(&scoped, p, length, &members, name, path, &mut vtu, backend);
+                    SpringFemCheck {
+                        result,
+                        vtu: vtu.map(|v| vtu_outcome(&scoped, id, v)),
+                        geometry_finding: false,
+                    }
                 })
                 .collect::<Vec<_>>())
         })();
+        let mut checks: Vec<SpringFemCheck> = match outcomes {
+            Ok(checks) => checks,
+            Err(Blocked::Unmeasured(why)) => requested
+                .iter()
+                .map(|&id| SpringFemCheck::from(Err(failure(id, &why))))
+                .collect(),
+            Err(Blocked::Found(d)) => {
+                // The finding names the site it is about; every other requested
+                // site could not be checked because of it.
+                let owner = requested.iter().position(|id| {
+                    scoped
+                        .spring_sites
+                        .get(id.0)
+                        .is_some_and(|s| s.span == d.span)
+                });
+                let blocked = format!("printed spring FEM was not run: {}", d.message);
+                let finding = |d: Diagnostic| SpringFemCheck {
+                    geometry_finding: true,
+                    ..SpringFemCheck::from(Err(d))
+                };
+                let mut checks: Vec<SpringFemCheck> = requested
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &id)| {
+                        if Some(i) == owner {
+                            finding(d.clone())
+                        } else {
+                            SpringFemCheck::from(Err(failure(id, &blocked)))
+                        }
+                    })
+                    .collect();
+                if owner.is_none() {
+                    checks.insert(0, finding(d));
+                }
+                checks
+            }
+        };
+        // A failed arena reset leaves no measured result trustworthy. It
+        // replaces a site's result instead of adding a second entry for it.
         if let Err(e) = backend.arena_truncate(mark) {
-            out.extend(requested.iter().map(|&id| Err(failure(id, &e.message))));
+            for check in &mut checks {
+                if let Ok(report) = &check.result {
+                    check.result = Err(failure(report.site, &e.message));
+                }
+            }
         }
-        match outcomes {
-            Ok(outcomes) => out.extend(outcomes),
-            Err(why) => out.extend(requested.into_iter().map(|id| Err(failure(id, &why)))),
-        }
+        out.extend(checks);
     }
     out
 }
 
+/// The outcome of a requested spring VTU export, localized at the spring.
+fn vtu_outcome(
+    design: &Design,
+    id: SpringSiteId,
+    vtu: FemVtu,
+) -> Result<std::path::PathBuf, Diagnostic> {
+    let Some(why) = vtu.error else {
+        return Ok(vtu.path);
+    };
+    let message = format!(
+        "VTU for spring #{} not written to {}: {why} (the analysis still stands)",
+        id.0,
+        vtu.path.display()
+    );
+    Err(design.spring_sites.get(id.0).map_or_else(
+        || Diagnostic::error(message.clone(), crate::span::Span::new(0, 0)).with_code("E0811"),
+        |s| s.diagnostic(design, message.clone(), "E0811"),
+    ))
+}
+
+/// Run one site's cross-check. `written` receives the VTU export outcome as
+/// soon as the solver produced one, whatever the verdict.
+#[allow(clippy::too_many_arguments)]
 fn run_case(
     design: &Design,
     p: &GeneralPose,
@@ -157,6 +265,7 @@ fn run_case(
     members: &[Option<Handle>],
     name: String,
     vtu: Option<std::path::PathBuf>,
+    written: &mut Option<FemVtu>,
     backend: &mut impl GeometryBackend,
 ) -> Result<SpringFemReport, Diagnostic> {
     let unresolved = |why: String| p.diagnostic(design, why, "W0833");
@@ -300,7 +409,9 @@ fn run_case(
         vtu,
     };
     if let Some((gauge, analytic_strain)) = leaf_gauge {
-        let [coarse, refined] = backend.structural_leaf(&case, gauge).map_err(geom)?;
+        let run = backend.structural_leaf(&case, gauge).map_err(geom)?;
+        *written = run.vtu;
+        let [coarse, refined] = run.levels.map_err(geom)?;
         let strain = coarse.root_strain.max(refined.root_strain);
         let displacement = coarse.deflection.max(refined.deflection);
         let safety_factor = coarse
@@ -332,6 +443,7 @@ fn run_case(
         });
     }
     let result = backend.structural(&case).map_err(geom)?;
+    *written = result.vtu().cloned();
     let report = match result {
         FemOutcome::Measured(r) => r,
         FemOutcome::Invalid(why) => {

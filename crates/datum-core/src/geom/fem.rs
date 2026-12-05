@@ -137,6 +137,15 @@ pub struct FemLeafLevel {
     pub observed_safety_factor: f64,
 }
 
+/// A printed leaf analysis that ran: both mesh levels' gauge measurements
+/// (or why the gauge could not be read), and the requested VTU export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FemLeafRun {
+    pub levels: Result<[FemLeafLevel; 2], crate::geom::GeometryError>,
+    /// [`FemCase::vtu`]'s outcome, whenever the solver produced fields.
+    pub vtu: Option<FemVtu>,
+}
+
 /// A fixture: the facets of [`FemCase::part`] inside `region` are clamped.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FemFixture {
@@ -364,6 +373,19 @@ impl FemOutcome {
         match self {
             FemOutcome::Measured(r) => Some(r),
             _ => None,
+        }
+    }
+
+    /// The requested VTU export (written, or why not), whenever the solver ran
+    /// far enough to produce fields: a measured or a non-converged case.
+    pub fn vtu(&self) -> Option<&FemVtu> {
+        match self {
+            FemOutcome::Measured(r) => r.run.vtu.as_ref(),
+            FemOutcome::Indeterminate(i) => match i.as_ref() {
+                FemIndeterminate::NonConverged { run, .. } => run.vtu.as_ref(),
+                _ => None,
+            },
+            FemOutcome::Invalid(_) => None,
         }
     }
 }
