@@ -16,6 +16,51 @@ pub(super) fn check(status: Status, call: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(not(windows))]
+fn open_library(path: &std::ffi::OsStr) -> Result<Library, String> {
+    unsafe { Library::new(path) }.map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn open_library(path: &std::ffi::OsStr) -> Result<Library, String> {
+    use libloading::os::windows::{
+        Library as WindowsLibrary, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+    };
+    use std::path::Path;
+
+    let path = Path::new(path);
+    let load_absolute = |path: &Path| unsafe {
+        WindowsLibrary::load_with_flags(
+            path,
+            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+        )
+    };
+    let library = if path.file_name() == Some(path.as_os_str()) {
+        // Search the trusted loader directories first, then explicit absolute PATH
+        // entries used by installations such as the CUDA Toolkit.
+        unsafe { WindowsLibrary::load_with_flags(path, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) }.or_else(
+            |error| {
+                let search = std::env::var_os("PATH").unwrap_or_default();
+                let installed = std::env::split_paths(&search)
+                    .filter(|dir| dir.is_absolute())
+                    .map(|dir| dir.join(path))
+                    .find(|candidate| candidate.is_file());
+                match installed {
+                    Some(path) => load_absolute(&path),
+                    None => Err(error),
+                }
+            },
+        )
+    } else {
+        let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
+        load_absolute(&absolute)
+    };
+    library
+        .map(Library::from)
+        .map_err(|error| error.to_string())
+}
+
 // Signatures from cuda_runtime_api.h and cudss.h (NVIDIA cuDSS 1.0).
 macro_rules! api {
     ($name:ident { $( $field:ident ($($arg:ty),*) ),+ $(,)? }) => {
@@ -29,7 +74,7 @@ macro_rules! api {
             fn open(path: &std::ffi::OsStr) -> Result<Self, String> {
                 // All symbol pointers remain valid for the lifetime of the library, held
                 // alongside them. Only load versioned runtime libraries.
-                let library = unsafe { Library::new(path) }.map_err(|e| format!("loading {path:?}: {e}"))?;
+                let library = open_library(path).map_err(|e| format!("loading {path:?}: {e}"))?;
                 Ok(Self {
                     $( $field: unsafe {
                         *library.get(concat!(stringify!($field), "\0").as_bytes()).map_err(|e| e.to_string())?
@@ -99,6 +144,18 @@ pub(super) struct KrylovApi {
     pub sparse: Sparse,
 }
 
+fn krylov_library_names(cuda_major: i32) -> [String; 2] {
+    let name = |library: &str, abi_major: i32| {
+        if cfg!(windows) {
+            format!("{library}64_{abi_major}.dll")
+        } else {
+            format!("lib{library}.so.{abi_major}")
+        }
+    };
+    // Both CUDA 12 and 13 ship cuSPARSE with ABI major 12.
+    [name("cublas", cuda_major), name("cusparse", 12)]
+}
+
 impl KrylovApi {
     pub fn get(api: &Api) -> Result<&'static Self, String> {
         static LIBS: OnceLock<Result<KrylovApi, String>> = OnceLock::new();
@@ -108,17 +165,10 @@ impl KrylovApi {
                 unsafe { (api.cuda.cudaRuntimeGetVersion)(&mut runtime) },
                 "cudaRuntimeGetVersion",
             )?;
-            let major = runtime / 1000;
-            let name = |library: &str| {
-                if cfg!(windows) {
-                    format!("{library}64_{major}.dll")
-                } else {
-                    format!("lib{library}.so.{major}")
-                }
-            };
+            let [blas, sparse] = krylov_library_names(runtime / 1000);
             Ok(Self {
-                blas: Blas::open(name("cublas").as_ref())?,
-                sparse: Sparse::open(name("cusparse").as_ref())?,
+                blas: Blas::open(blas.as_ref())?,
+                sparse: Sparse::open(sparse.as_ref())?,
             })
         })
         .as_ref()
@@ -142,6 +192,21 @@ impl KrylovApi {
             "blas{}.{}.{}-sparse{}.{}.{}",
             b[0], b[1], b[2], s[0], s[1], s[2]
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cuda_13_uses_cusparse_12_abi() {
+        let expected = if cfg!(windows) {
+            ["cublas64_13.dll", "cusparse64_12.dll"]
+        } else {
+            ["libcublas.so.13", "libcusparse.so.12"]
+        };
+        assert_eq!(krylov_library_names(13), expected);
     }
 }
 

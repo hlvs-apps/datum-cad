@@ -284,6 +284,14 @@ pub(super) struct Bolt {
 }
 
 impl Bolt {
+    pub fn rest_after_tightening(&self, u: &[f64], rest: f64) -> f64 {
+        if self.preload > 0.0 {
+            norm(add(self.axis_vector, self.map.displacement(u))) - self.preload / self.stiffness
+        } else {
+            rest
+        }
+    }
+
     pub fn force(&self, u: &[f64], preloading: bool, fraction: f64, rest: f64) -> (f64, Vec3, f64) {
         if self.linear {
             let len = norm(self.axis_vector);
@@ -341,6 +349,87 @@ pub(super) fn bolts(model: &Model, problem: &AssemblyProblem<'_>) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tied_bolt_transverse_motion_does_not_report_axial_force() {
+        let model = Model {
+            bodies: vec![],
+            mesh: TetMesh {
+                nodes: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+                elements: vec![],
+            },
+            facets: vec![],
+            facet_body: vec![],
+            interfaces: vec![],
+            fasteners: vec![],
+        };
+        let problem = AssemblyProblem {
+            bodies: vec![],
+            case: &crate::case::LoadCase::new("transverse"),
+            interface: InterfaceModel::Tied,
+            bonded: vec![],
+            fasteners: vec![],
+            contact_distance: 0.3,
+        };
+        let resolved = ResolvedCase {
+            fixed: vec![true, false],
+            fixture_facets: vec![],
+            nodal_forces: vec![],
+            fixtures: vec![],
+            forces: vec![],
+            selections: vec![],
+        };
+        let mut system = System::new(&model, &problem, &resolved, 1.0).unwrap();
+        system.bolts.push(Bolt {
+            map: Map::new([(0, -1.0), (1, 1.0)]),
+            axis_vector: [10.0, 0.0, 0.0],
+            preload: 0.0,
+            stiffness: 100.0,
+            fastener: 0,
+            linear: true,
+        });
+        let state = State {
+            q: system.reduce.restrict(&[0.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+            slip: vec![],
+        };
+        let stage = StageLoad {
+            thermal: 1.0,
+            external: 1.0,
+            preloading: false,
+        };
+        let result = system.result(&state, stage, &[10.0], 1).unwrap();
+        assert_eq!(result.bolt_force, [Some(0.0)]);
+    }
+
+    #[test]
+    fn tightening_only_changes_the_rest_length_of_preloaded_bolts() {
+        let passive = Bolt {
+            map: Map::new([(0, -1.0), (1, 1.0)]),
+            axis_vector: [10.0, 0.0, 0.0],
+            preload: 0.0,
+            stiffness: 100.0,
+            fastener: 0,
+            linear: false,
+        };
+        let active = Bolt {
+            preload: 30.0,
+            fastener: 1,
+            map: Map::new([(0, -1.0), (1, 1.0)]),
+            ..passive
+        };
+        let u = [0.0, 0.0, 0.0, 0.125, 0.0, 0.0];
+        let rest = norm(passive.axis_vector);
+        for (bolt, expected_force) in [(&passive, 12.5), (&active, 30.0)] {
+            let tightening_force = bolt.force(&u, true, 1.0, rest).0;
+            let rest_after_tightening = bolt.rest_after_tightening(&u, rest);
+            let service_force = bolt.force(&u, false, 1.0, rest_after_tightening).0;
+            assert_eq!(tightening_force, expected_force);
+            assert!(
+                (service_force - expected_force).abs() < 1e-10,
+                "{service_force} != {expected_force}"
+            );
+        }
+    }
 
     #[test]
     fn opening_releases_sliding_and_closing_restarts_stick() {

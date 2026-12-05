@@ -41,17 +41,46 @@ fn symbol(handle: *mut c_void, name: &CStr) -> *mut c_void {
 #[cfg(windows)]
 fn load(path: &OsStr) -> Result<*mut c_void, String> {
     use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn LoadLibraryW(path: *const u16) -> *mut c_void;
+        fn LoadLibraryExW(path: *const u16, reserved: *mut c_void, flags: u32) -> *mut c_void;
     }
-    let path: Vec<u16> = path.encode_wide().chain([0]).collect();
-    let handle = unsafe { LoadLibraryW(path.as_ptr()) };
-    if handle.is_null() {
-        return Err(std::io::Error::last_os_error().to_string());
+
+    const SEARCH_USER_DIRS: u32 = 0x0400;
+    const SEARCH_SYSTEM32: u32 = 0x0800;
+    const SEARCH_DLL_LOAD_DIR: u32 = 0x0100;
+    // The app directory contains only the extracted worker, never an installed
+    // Gmsh library. Leave it out of automatic and dependent DLL searches.
+    const SEARCH_INSTALLED_DIRS: u32 = SEARCH_SYSTEM32 | SEARCH_USER_DIRS;
+    let load = |path: &Path, flags| {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let handle = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), flags) };
+        if handle.is_null() {
+            Err(std::io::Error::last_os_error().to_string())
+        } else {
+            Ok(handle)
+        }
+    };
+    let path = Path::new(path);
+    if path.is_absolute() {
+        return load(path, SEARCH_INSTALLED_DIRS | SEARCH_DLL_LOAD_DIR);
     }
-    Ok(handle)
+    if path.file_name() != Some(path.as_os_str()) {
+        return Err("Gmsh library path must be absolute".into());
+    }
+    load(path, SEARCH_INSTALLED_DIRS).or_else(|error| {
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        let installed = std::env::split_paths(&search)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(path))
+            .find(|candidate| candidate.is_file());
+        match installed {
+            Some(path) => load(&path, SEARCH_INSTALLED_DIRS | SEARCH_DLL_LOAD_DIR),
+            None => Err(error),
+        }
+    })
 }
 
 #[cfg(windows)]

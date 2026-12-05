@@ -1,9 +1,7 @@
 //! Run the embedded worker with no dependency on a second installed executable.
 
 use std::io::{self, Write};
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -24,7 +22,10 @@ pub(crate) enum Worker {
         _image: std::fs::File,
         executable: PathBuf,
     },
-    Disk(tempfile::TempPath),
+    Disk {
+        _directory: tempfile::TempDir,
+        executable: PathBuf,
+    },
 }
 
 impl Worker {
@@ -39,19 +40,31 @@ impl Worker {
     }
 
     fn disk() -> io::Result<Self> {
-        let mut file = tempfile::Builder::new()
-            .prefix("datum-gmsh-worker-")
-            .suffix(std::env::consts::EXE_SUFFIX)
-            .tempfile()?;
-        file.write_all(IMAGE)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("datum-gmsh-worker-");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            file.as_file()
-                .set_permissions(std::fs::Permissions::from_mode(0o700))?;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        // Close the writable descriptor before trying to execute it.
-        Ok(Self::Disk(file.into_temp_path()))
+        // The extracted program's application directory is private, even
+        // when the OS temporary root is shared.
+        let directory = builder.tempdir()?;
+        let executable = directory
+            .path()
+            .join(format!("worker{}", std::env::consts::EXE_SUFFIX));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o700);
+        }
+        options.open(&executable)?.write_all(IMAGE)?;
+        Ok(Self::Disk {
+            _directory: directory,
+            executable,
+        })
     }
 
     pub(crate) fn run(
@@ -91,7 +104,7 @@ impl Worker {
                 }
                 result => result.map_err(FemError::from),
             },
-            Self::Disk(executable) => run(executable).map_err(FemError::from),
+            Self::Disk { executable, .. } => run(executable).map_err(FemError::from),
         }
     }
 }

@@ -186,6 +186,71 @@ fn tied_split_cantilever_is_the_one_piece_beam() {
     assert!(rel(r.max_deflection.value, d1) < 0.02);
 }
 
+// Fix only the outward face on the fixture block (the loaded block has an
+// opposing face at the same x). The loaded member must reach the fixture
+// through the bond in either member order.
+#[test]
+fn tied_interface_transmits_a_fixture_in_either_member_order() {
+    let (m, print) = (pla(), PrintModel::solid());
+    let fixture = geo("Box(1) = {0, 0, 0, 10, 10, 10};");
+    let loaded = geo("Box(1) = {10, 0, 0, 30, 10, 10};");
+    let support = FacetSelector::predicate("fixture-facing-side", |f| {
+        (f.centroid[0] - 10.0).abs() < 1e-6 && f.normal[0] > 0.99
+    });
+    let case = LoadCase::new("interface-fixture")
+        .fix("support", support)
+        .force("tip", plane_x(40.0), [30.0, 0.0, 0.0]);
+    let run = |case: &LoadCase, order: [(&str, &Geometry); 2]| {
+        let problem = AssemblyProblem {
+            bodies: order
+                .into_iter()
+                .map(|(name, geometry)| Body {
+                    name,
+                    geometry,
+                    material: &m,
+                    print: &print,
+                })
+                .collect(),
+            case,
+            interface: InterfaceModel::Tied,
+            bonded: Vec::new(),
+            fasteners: Vec::new(),
+            contact_distance: 0.3,
+        };
+        analyze(&problem, 4.0)
+            .refined
+            .max_deflection()
+            .unwrap()
+            .1
+            .value
+    };
+    let fixture_first = run(&case, [("fixture", &fixture), ("loaded", &loaded)]);
+    let fixture_second = run(&case, [("loaded", &loaded), ("fixture", &fixture)]);
+    let axial_deflection = 30.0 * 30.0 / (100.0 * m.youngs_modulus);
+    assert!(
+        rel(fixture_first, axial_deflection) < 0.05,
+        "{fixture_first}"
+    );
+    assert!(
+        rel(fixture_second, fixture_first) < 0.02,
+        "{fixture_second} vs {fixture_first}"
+    );
+
+    // Some nodes on the loaded side are now fixed directly. Their tie rows are
+    // redundant because the fixture already holds the whole opposing face.
+    let partial = case.fix(
+        "partial support on the loaded face",
+        FacetSelector::predicate("loaded-facing-side-partial", |f| {
+            (f.centroid[0] - 10.0).abs() < 1e-6 && f.normal[0] < -0.99 && f.centroid[1] < 5.0
+        }),
+    );
+    let both_sides = run(&partial, [("fixture", &fixture), ("loaded", &loaded)]);
+    assert!(
+        rel(both_sides, fixture_first) < 1e-8,
+        "{both_sides} vs {fixture_first}"
+    );
+}
+
 /// A bolted lap joint: block A (fixed at x = 0) under block B, overlapping on
 /// x ∈ [40, 60]; an M5 bolt along −Z through B into A at x = 50. One piece ≈ tied ≤
 /// contact; a pull on B's free end opens the joint at the lap's far edge, the bolt force

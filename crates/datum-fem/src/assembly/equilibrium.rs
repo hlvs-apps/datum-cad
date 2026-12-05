@@ -88,9 +88,7 @@ fn tie_rows(
     problem: &AssemblyProblem<'_>,
     fixed: &[bool],
 ) -> Result<Vec<Row<'static>>, FemError> {
-    // At a shared rim a node can lie on two secondary surfaces, or on a fixture.
-    // Impose a single interpolation per free translation; a prescribed secondary
-    // must not inadvertently prescribe the surrounding main face's free nodes.
+    // Keep one interpolation per secondary node, including nodes on a fixture.
     let mut bindings = BTreeMap::new();
     let mut bind = |slave: &[usize], master: &[usize], tolerance: f64| -> Result<(), FemError> {
         let surface = tie::Surface::new(model, master, tolerance);
@@ -102,7 +100,7 @@ fn tie_rows(
             if index % 128 == 0 {
                 fieldcraft_model::progress::check().map_err(solver_error)?;
             }
-            if fixed[n as usize] || bindings.contains_key(&n) {
+            if bindings.contains_key(&n) {
                 continue;
             }
             if let Some(binding) = surface.project(model.mesh.nodes[n as usize]) {
@@ -120,7 +118,13 @@ fn tie_rows(
         }
     }
     let mut rows = Vec::with_capacity(3 * bindings.len());
-    for (n, (master, w)) in bindings {
+    // Eliminate free secondary translations first so they keep their intended
+    // pivots. A fixed secondary still constrains the master interpolation.
+    // FieldCraft pivots on a free master term or drops a redundant equation.
+    let is_fixed = |n: u32| fixed[n as usize];
+    let free = bindings.iter().filter(|(n, _)| !is_fixed(**n));
+    let held = bindings.iter().filter(|(n, _)| is_fixed(**n));
+    for (&n, &(master, w)) in free.chain(held) {
         for d in 0..3 {
             let pivot = n as usize * 3 + d;
             let mut terms = vec![(pivot, 1.0)];
@@ -354,8 +358,7 @@ impl<'a> System<'a> {
         });
         let mut bolt_force = vec![None; n_fasteners];
         for (i, b) in self.bolts.iter().enumerate() {
-            // Measure elongation from the deformed bearing centres, also when the
-            // bonded upper bound used the spring's small-displacement tangent.
+            // Report the same axial force law used in the equilibrium residual.
             bolt_force[b.fastener] = if stage.preloading && b.preload > 0.0 {
                 // In the tightening step the length DOF is statically condensed:
                 // recover the transmitted force from virtual work of all *other*
@@ -376,8 +379,8 @@ impl<'a> System<'a> {
                 })
             } else {
                 Some(
-                    b.stiffness
-                        * (norm(add(b.axis_vector, b.map.displacement(&u))) - pre_length[i]),
+                    b.force(&u, stage.preloading, stage.thermal, pre_length[i])
+                        .0,
                 )
             };
         }
@@ -578,8 +581,7 @@ pub(super) fn solve(
         for (j, b) in sys.bolts.iter().enumerate() {
             // Lock in the bolt's achieved preload by its zero-force length at the
             // end of tightening. Service load may now increase or relax that tension.
-            pre_length[j] =
-                norm(add(b.axis_vector, b.map.displacement(&u))) - b.preload / b.stiffness;
+            pre_length[j] = b.rest_after_tightening(&u, pre_length[j]);
         }
     }
     let stage = sys.advance(&mut state, false, &pre_length)?;
