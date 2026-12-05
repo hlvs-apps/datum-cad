@@ -17,39 +17,34 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// One of the two external programs the engine drives.
+/// Optional meshing dependency used by the FEM engine.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum ToolKind {
-    /// The gmsh mesher (`gmsh`), overridable with `DATUM_GMSH`.
+    /// The Gmsh mesher, overridable with `DATUM_GMSH_LIBRARY` or `DATUM_GMSH`.
     Gmsh,
-    /// The CalculiX solver (`ccx`), overridable with `DATUM_CCX`.
-    Ccx,
 }
 
 impl ToolKind {
-    /// The executable name searched on `PATH` (`gmsh` / `ccx`).
+    /// The executable name searched on `PATH` (`gmsh`).
     pub fn program(self) -> &'static str {
         match self {
             ToolKind::Gmsh => "gmsh",
-            ToolKind::Ccx => "ccx",
         }
     }
 
-    /// The environment variable that overrides the lookup (`DATUM_GMSH` / `DATUM_CCX`).
+    /// The environment variable that overrides the lookup (`DATUM_GMSH`).
     pub fn env_var(self) -> &'static str {
         match self {
             ToolKind::Gmsh => "DATUM_GMSH",
-            ToolKind::Ccx => "DATUM_CCX",
         }
     }
 
     /// The Debian/Ubuntu package that provides the tool.
     pub fn apt_package(self) -> &'static str {
         match self {
-            ToolKind::Gmsh => "gmsh",
-            ToolKind::Ccx => "calculix-ccx",
+            ToolKind::Gmsh => "libgmsh-dev",
         }
     }
 }
@@ -62,19 +57,19 @@ impl fmt::Display for ToolKind {
 
 /// The install hint carried by every missing-tool error (and printed by the
 /// test suite when the tools are absent, decision D10).
-pub const INSTALL_HINT: &str = "install gmsh and CalculiX: `apt install gmsh calculix-ccx` \
-(or use the datum-tight-fem docker image), or set DATUM_GMSH / DATUM_CCX to the executables";
+pub const INSTALL_HINT: &str = "install the Gmsh shared library: `apt install libgmsh-dev` \
+(or use the datum-tight-fem docker image), or set DATUM_GMSH_LIBRARY to its file path";
 
 /// The subprocess stage that hit a limit.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum Stage {
-    /// `gmsh --version` / `ccx -v` while probing a tool.
+    /// Probe the Gmsh library or legacy executable version.
     VersionProbe,
     /// The gmsh meshing run.
     Mesh,
-    /// The CalculiX solve.
+    /// The structural solve.
     Solve,
 }
 
@@ -83,7 +78,7 @@ impl fmt::Display for Stage {
         f.write_str(match self {
             Stage::VersionProbe => "version probe",
             Stage::Mesh => "gmsh meshing",
-            Stage::Solve => "CalculiX solve",
+            Stage::Solve => "structural solve",
         })
     }
 }
@@ -115,22 +110,21 @@ impl fmt::Display for RegionKind {
 /// for the integrator.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FemError {
-    /// A tool could not be found. `searched` says where we looked (the
-    /// override variable's value, or `PATH`); `hint` is [`INSTALL_HINT`].
+    /// A meshing dependency could not be found. `searched` identifies the
+    /// shared-library search or explicit override. See [`INSTALL_HINT`].
     ToolNotFound {
         /// Which tool.
         tool: ToolKind,
-        /// Where the lookup looked (env override value or "PATH").
+        /// Where the tool lookup searched.
         searched: String,
         /// How to install it ([`INSTALL_HINT`]).
         hint: &'static str,
     },
-    /// The tool exists but its version probe failed (not executable, wrong
-    /// program, crashed).
+    /// The meshing dependency could not be loaded or version-probed.
     ToolUnusable {
         /// Which tool.
         tool: ToolKind,
-        /// The resolved executable.
+        /// The selected library or executable.
         path: PathBuf,
         /// What went wrong.
         detail: String,
@@ -158,9 +152,9 @@ pub enum FemError {
         /// gmsh's error lines or what was missing.
         detail: String,
     },
-    /// CalculiX failed (input error, singular system, non-positive Jacobian…).
+    /// structural solver failed (input error, singular system, non-positive Jacobian…).
     SolverFailed {
-        /// ccx's `*ERROR` lines or what was missing.
+        /// The numerical error.
         detail: String,
     },
     /// A tool's output file could not be parsed.
@@ -237,6 +231,38 @@ pub enum FemError {
         /// What failed.
         detail: String,
     },
+    /// An assembly's fastener cannot be modelled on the mesh: no thread surface in its
+    /// thread zone, a printed screw that touches no other member at or before its hole
+    /// entry (it floats), no head-bearing or thread-engagement face for a bolt. A defect
+    /// of the supplied case (the fastener's geometry), not a measurement failure.
+    Fastener {
+        /// The fastener's name.
+        name: String,
+        /// What is missing.
+        detail: String,
+    },
+    /// An assembly's CONTACT solve did not converge (structural solver cut the increment back
+    /// until it gave up): a member held only by frictionless / open contact, a gap that
+    /// never closes, a load that slides a joint apart. Could not be measured
+    /// (INDETERMINATE), never a number.
+    ContactNotConverged {
+        /// solver's last messages.
+        detail: String,
+    },
+    /// A fastener's preload (a contact case, a nonzero target) could not be applied or
+    /// its force not measured on a mesh level — a printed screw without a flat head face
+    /// bearing on a member ahead of the hole entry (a conical head, a shoulder seated at
+    /// the entry: no free shank), or with a free shank shorter than half an element: the
+    /// joint would be analysed without the clamping it has, so the case is not measured
+    /// (INDETERMINATE), never a number without the preload.
+    PreloadNotApplied {
+        /// The fastener's name.
+        name: String,
+        /// Why, and the fix.
+        detail: String,
+        /// The mesh size of the level that could not apply it, mm.
+        mesh_size: f64,
+    },
     /// VTU export failed.
     Export {
         /// What failed.
@@ -261,6 +287,8 @@ impl FemError {
                 | FemError::Cache { .. }
                 | FemError::Export { .. }
                 | FemError::SelectorFailed { .. }
+                | FemError::ContactNotConverged { .. }
+                | FemError::PreloadNotApplied { .. }
         )
     }
 
@@ -328,7 +356,7 @@ impl fmt::Display for FemError {
                 }
             }
             FemError::MeshFailed { detail } => write!(f, "gmsh meshing failed: {detail}"),
-            FemError::SolverFailed { detail } => write!(f, "CalculiX solve failed: {detail}"),
+            FemError::SolverFailed { detail } => write!(f, "structural solve failed: {detail}"),
             FemError::Parse { file, detail } => write!(f, "could not parse {file}: {detail}"),
             FemError::Io { context, detail } => write!(f, "{context}: {detail}"),
             FemError::InvalidInput { what } => write!(f, "invalid FEM input: {what}"),
@@ -373,6 +401,24 @@ impl fmt::Display for FemError {
             ),
             FemError::Cache { detail } => write!(f, "FEM result cache: {detail}"),
             FemError::Export { detail } => write!(f, "VTU export failed: {detail}"),
+            FemError::Fastener { name, detail } => {
+                write!(f, "fastener `{name}` cannot be modelled: {detail}")
+            }
+            FemError::ContactNotConverged { detail } => write!(
+                f,
+                "the assembly's contact solve did not converge ({detail}): a member held only \
+                 by contact can slide or lift off; hold it by a screw / bolt, or analyse the \
+                 tied upper bound (`tied()`)"
+            ),
+            FemError::PreloadNotApplied {
+                name,
+                detail,
+                mesh_size,
+            } => write!(
+                f,
+                "fastener `{name}`: its preload could not be applied at h = {mesh_size:.3} mm: \
+                 {detail}"
+            ),
         }
     }
 }

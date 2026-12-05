@@ -47,6 +47,11 @@ args of `peg_row`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    990..1006,
+                ),
             },
             ArgRow {
                 name: "peg_d",
@@ -59,6 +64,11 @@ args of `peg_row`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1012..1033,
+                ),
             },
             ArgRow {
                 name: "peg_h",
@@ -71,6 +81,11 @@ args of `peg_row`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1039..1060,
+                ),
             },
             ArgRow {
                 name: "pitch",
@@ -83,8 +98,14 @@ args of `peg_row`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1066..1088,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {
@@ -250,6 +271,11 @@ design: Design {
                     dim: Length,
                 },
             },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
             span: 0..0,
         },
         "sla": TargetInfo {

@@ -1,0 +1,9 @@
+// Fusion acceptance (datum-param): a square-to-round loft.
+fn main() {
+    process fdm;
+    emit transition();
+}
+
+fn transition(lw: Length = 40.0mm, lh: Length = 20.0mm, ld: Length = 15.0mm, loft_h: Length = 30.0mm) -> Solid {
+    return loft([rect_profile(lw, lh), circle_profile(ld)], loft_h, datum_z());
+}

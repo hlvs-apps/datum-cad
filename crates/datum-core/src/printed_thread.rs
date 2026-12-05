@@ -607,11 +607,11 @@ mod tests {
         // hole's minor bore; a builder passes when ITS screw engages by 0.1 mm
         for (d, p, printed, bought) in [
             (5.0, 0.8, f64::NAN, 0.290), // a bought ISO M5 screw in the tested M5 hole
-            (6.0, 1.0, 0.115, 0.415), // the tested printed M6 set
-            (6.0, 0.75, -0.051, 0.249), // a bought M6 x 0.75 fine screw in a printed hole
-            (6.0, 0.5, -0.217, 0.083), // too fine for either
-            (7.0, 1.0, 0.030, 0.380), // ISO coarse M7: the bought screw engages, the 0.9 one not
-            (8.0, 1.0, 0.346, 0.346), // from M8 the printed screw is the ISO one
+            (6.0, 1.0, 0.115, 0.415),    // the tested printed M6 set
+            (6.0, 0.75, -0.051, 0.249),  // a bought M6 x 0.75 fine screw in a printed hole
+            (6.0, 0.5, -0.217, 0.083),   // too fine for either
+            (7.0, 1.0, 0.030, 0.380),    // ISO coarse M7: the bought screw engages, the 0.9 one not
+            (8.0, 1.0, 0.346, 0.346),    // from M8 the printed screw is the ISO one
             (8.0, 1.25, 0.511, 0.511),
             (10.0, 1.5, 0.614, 0.614),
             (12.0, 1.75, 0.729, 0.729),
@@ -619,16 +619,21 @@ mod tests {
             (20.0, 1.0, -0.044, -0.044),
             (30.0, 1.5, -0.065, -0.065),
         ] {
-            for (kind, mate, want) in
-                [(Kind::Screw, Mate::Printed, printed), (Kind::Hole, Mate::Bought, bought)]
-            {
+            for (kind, mate, want) in [
+                (Kind::Screw, Mate::Printed, printed),
+                (Kind::Hole, Mate::Bought, bought),
+            ] {
                 if kind == Kind::Screw && d < MIN_SCREW {
                     continue;
                 }
                 let e = engagement(mate, d, p);
                 assert!((e - want).abs() < 5e-4, "{mate:?} M{d} x {p}: {e}");
                 let r = validate(kind, d, p, 20.0);
-                assert_eq!(r.is_ok(), want >= MIN_ENGAGEMENT, "{kind:?} M{d} x {p}: {r:?}");
+                assert_eq!(
+                    r.is_ok(),
+                    want >= MIN_ENGAGEMENT,
+                    "{kind:?} M{d} x {p}: {r:?}"
+                );
                 if let Err(msg) = r {
                     assert!(
                         msg.contains("does not engage") && msg.contains(&format!("{e:.3}")),
@@ -640,20 +645,41 @@ mod tests {
         // the message suggests the ISO coarse pitch when it engages, else the finest one that
         // does, and for the thin printed screw also a bought screw in the printed hole
         let msg = validate(Kind::Screw, 6.0, 0.75, 20.0).unwrap_err();
-        assert!(msg.contains("ISO coarse pitch, M6 x 1 (engagement 0.115 mm)"), "{msg}");
-        assert!(msg.contains("bought M6 x 1 screw") && msg.contains("(engagement 0.415 mm)"), "{msg}");
+        assert!(
+            msg.contains("ISO coarse pitch, M6 x 1 (engagement 0.115 mm)"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("bought M6 x 1 screw") && msg.contains("(engagement 0.415 mm)"),
+            "{msg}"
+        );
         let msg = validate(Kind::Hole, 6.0, 0.5, 20.0).unwrap_err();
         assert!(msg.contains("bought ISO M6 x 0.5 screw"), "{msg}");
-        assert!(msg.contains("ISO coarse pitch, M6 x 1 (engagement 0.415 mm)"), "{msg}");
+        assert!(
+            msg.contains("ISO coarse pitch, M6 x 1 (engagement 0.415 mm)"),
+            "{msg}"
+        );
         let msg = validate(Kind::Hole, 30.0, 1.5, 20.0).unwrap_err();
-        assert!(msg.contains("M30 x 3.5") && !msg.contains("; or put"), "{msg}");
+        assert!(
+            msg.contains("M30 x 3.5") && !msg.contains("; or put"),
+            "{msg}"
+        );
         let msg = validate(Kind::Screw, 7.0, 1.0, 20.0).unwrap_err();
-        assert!(msg.contains("at least 1.11 mm (engagement 0.103 mm"), "{msg}");
-        assert!(msg.contains("bought M7 x 1 screw") && msg.contains("(engagement 0.380 mm)"), "{msg}");
+        assert!(
+            msg.contains("at least 1.11 mm (engagement 0.103 mm"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("bought M7 x 1 screw") && msg.contains("(engagement 0.380 mm)"),
+            "{msg}"
+        );
         assert!(validate(Kind::Screw, 7.0, 1.11, 20.0).is_ok());
         // every ISO coarse pitch engages a bought screw; the printed one (from M6) all but M7
         for &(d, c) in &ISO_COARSE {
-            assert!(engagement(Mate::Bought, d, c) >= MIN_ENGAGEMENT, "M{d} x {c}");
+            assert!(
+                engagement(Mate::Bought, d, c) >= MIN_ENGAGEMENT,
+                "M{d} x {c}"
+            );
             if d >= MIN_SCREW {
                 let printed = engagement(Mate::Printed, d, c) >= MIN_ENGAGEMENT;
                 assert_eq!(printed, d != 7.0, "M{d} x {c}");
@@ -679,11 +705,21 @@ mod tests {
                     panic!("{mate:?} M{d}: nothing engages");
                 };
                 assert!(p <= d / 4.0, "{mate:?} M{d}: {p}");
-                assert!(engagement(mate, d, p) >= MIN_ENGAGEMENT, "{mate:?} M{d} x {p}");
-                assert_eq!(coarse, iso_coarse_pitch(d) == Some(p), "{mate:?} M{d} x {p}");
+                assert!(
+                    engagement(mate, d, p) >= MIN_ENGAGEMENT,
+                    "{mate:?} M{d} x {p}"
+                );
+                assert_eq!(
+                    coarse,
+                    iso_coarse_pitch(d) == Some(p),
+                    "{mate:?} M{d} x {p}"
+                );
                 if !coarse {
                     // the finest such pitch to 0.01 mm
-                    assert!(engagement(mate, d, p - 0.01) < MIN_ENGAGEMENT, "{mate:?} M{d} x {p}");
+                    assert!(
+                        engagement(mate, d, p - 0.01) < MIN_ENGAGEMENT,
+                        "{mate:?} M{d} x {p}"
+                    );
                 }
             }
         }
@@ -722,7 +758,10 @@ mod tests {
         assert!(validate(Kind::Hole, 6.0, 1.0, 0.6).is_err());
         assert!(validate(Kind::Hole, 6.0, 1.0, 0.665).is_ok());
         let msg = validate(Kind::Hole, 6.0, 1.0, 0.5).unwrap_err();
-        assert!(msg.contains("entry chamfer") && msg.contains("at least 0.665 mm"), "{msg}");
+        assert!(
+            msg.contains("entry chamfer") && msg.contains("at least 0.665 mm"),
+            "{msg}"
+        );
         // a short screw is still judged by its own tip-chamfer rule only
         assert!(validate(Kind::Screw, 6.0, 1.0, 0.6).is_err());
     }

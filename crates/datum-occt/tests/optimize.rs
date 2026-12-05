@@ -42,7 +42,9 @@ fn optimizer_finds_the_clearance_boundary_against_real_geometry() {
         Objective::minimize_param(),
     );
     let outcome = optimize(&config, &mut OcctBackend::new);
-    let p = outcome.point().expect("a feasible optimum against real geometry");
+    let p = outcome
+        .point()
+        .expect("a feasible optimum against real geometry");
     assert!(
         (p.value - 0.5).abs() < 0.05,
         "thinnest feasible blank_under should be ~0.5mm, got {}",
@@ -92,7 +94,10 @@ fn an_impossible_clearance_range_reports_no_feasible_value() {
         Objective::minimize_param(),
     );
     let outcome = optimize(&config, &mut OcctBackend::new);
-    assert!(!outcome.is_found(), "an impossible range must yield no solution");
+    assert!(
+        !outcome.is_found(),
+        "an impossible range must yield no solution"
+    );
     match outcome {
         OptimizeOutcome::NoFeasible(_) => {}
         other => panic!("expected NoFeasible, got {other:?}"),

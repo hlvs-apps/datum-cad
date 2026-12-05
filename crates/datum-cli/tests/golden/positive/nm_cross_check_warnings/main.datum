@@ -1,0 +1,10 @@
+// Accepted with warnings: W0201 (M is made by laser_cut, this part by fdm), W0202 (Rang 3 is a
+// single part, this is an assembly) and W0200 (no registry yet).
+fn main() {
+    process fdm;
+    let a = box(10mm, 10mm, 2mm);
+    a.name = "3-BS-M-2001_Platte";
+    let g = assembly(a);
+    g.name = "3-BS-D-2000_Gruppe";
+    emit g;
+}

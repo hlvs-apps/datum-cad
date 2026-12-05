@@ -1,0 +1,4 @@
+struct Cfg { tb: Length }
+context board: Cfg = Cfg { tb: 3mm };
+fn board() -> Solid { return box(1mm, 1mm, 1mm); }
+fn main() { process fdm; emit board(); }

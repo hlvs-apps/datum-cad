@@ -72,6 +72,22 @@ pub struct FemCaseRun {
 pub enum FemPrecheckError {
     /// The part has no material (`E0804`): FEM never assumes one.
     NoMaterial,
+    /// An assembly member has no material (`E0804`).
+    MemberNoMaterial {
+        /// The member's name.
+        member: String,
+    },
+    /// An assembly member has no process (`E0812`).
+    MemberNoProcess {
+        /// The member's name.
+        member: String,
+    },
+    /// An assembly load case on fewer than two structural members (`E0815`; a
+    /// `reference(…)` member is environment, not structure).
+    TooFewMembers {
+        /// How many it has.
+        found: usize,
+    },
     /// The part resolves to NO process (`E0812`): FEM never assumes one either — a
     /// silent "100 % solid" would overstate a sparse-infill print's strength.
     NoProcess,
@@ -233,11 +249,46 @@ pub fn precheck_case(
     let Some(lc) = design.fem_cases.get(id.0) else {
         return Vec::new();
     };
-    let pm = resolver.part(lc.part);
     let mut out = Vec::new();
-    if pm.process.is_none() {
-        out.push(FemPrecheckError::NoProcess);
-    }
+    let pm = if lc.assembly.is_some() {
+        // Every member resolves its own material and process.
+        let graph = crate::assembly::build_graph_for(design, lc.part);
+        let names = crate::assembly::member_display_names(design, &graph);
+        let members = fem_members(design, lc.part);
+        if members.len() < 2 {
+            out.push(FemPrecheckError::TooFewMembers {
+                found: members.len(),
+            });
+        }
+        for &(i, shape) in &members {
+            let m = resolver.part(shape);
+            let member = names.get(i).cloned().unwrap_or_default();
+            if m.material.is_none() {
+                out.push(FemPrecheckError::MemberNoMaterial {
+                    member: member.clone(),
+                });
+            }
+            if m.process.is_none() {
+                out.push(FemPrecheckError::MemberNoProcess { member });
+            }
+        }
+        // The case data is checked with the first member's numbers (or placeholders).
+        let first = members.first().map_or(lc.part, |&(_, s)| s);
+        let mut pm = resolver.part(first);
+        if pm.material.is_none() {
+            pm.material = crate::material::MATERIALS.first();
+        }
+        if pm.process.is_none() {
+            pm.process = Some(crate::process::BuiltinProcess::CncMill);
+        }
+        pm
+    } else {
+        let pm = resolver.part(lc.part);
+        if pm.process.is_none() {
+            out.push(FemPrecheckError::NoProcess);
+        }
+        pm
+    };
     for names in cancelling_forces(lc) {
         out.push(FemPrecheckError::CancellingForces { names });
     }
@@ -353,6 +404,11 @@ pub fn run_fem_case(
     };
     run.outcome = match design.fem_cases.get(id.0) {
         None => FemRunOutcome::Failed(format!("internal: no load case #{}", id.0)),
+        Some(lc) if lc.assembly.is_some() => {
+            run.material = "per member".to_string();
+            run.print = "per member".to_string();
+            run_assembly_case(design, backend, resolver, lc, names, opts)
+        }
         Some(lc) => run_case(design, backend, lc, &pm, names, opts),
     };
     run.elapsed = start.elapsed();
@@ -414,6 +470,409 @@ fn run_case(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Assembly load cases
+// ---------------------------------------------------------------------------
+
+/// Default Coulomb friction of a `contact()` interface (mirrors
+/// `datum_fem::assembly::DEFAULT_FRICTION`; a test in `datum-occt` keeps them equal):
+/// printed PLA / PETG on itself is 0.3–0.5, the lower value slips more (the compliant,
+/// safe side for stiffness).
+pub const DEFAULT_FRICTION: f64 = 0.3;
+
+/// A printed screw's default preload as a fraction of its core's tensile capacity
+/// (`min(S_xy, S_z) · π/4 · d3²`): hand-tight, after the plastic has crept.
+pub const PRINTED_SCREW_PRELOAD_FRACTION: f64 = 0.15;
+
+/// A bought bolt's default preload as a fraction of the clamped member's in-plane
+/// strength over the head's bearing ring: the plastic under the head, not the steel
+/// screw, limits a bolt in a printed part.
+pub const BOLT_BEARING_FRACTION: f64 = 0.25;
+
+/// Young's modulus of a bought steel bolt, MPa.
+pub const BOLT_STEEL_E: f64 = 210_000.0;
+
+/// The contact distance as a multiple of the members' largest `running_clearance` (the
+/// fit play a builder models), and its floor for members without an FDM process, mm.
+pub const CONTACT_DISTANCE_FACTOR: f64 = 1.5;
+/// See [`CONTACT_DISTANCE_FACTOR`].
+pub const CONTACT_DISTANCE_FLOOR: f64 = 0.05;
+
+/// How far past the HOLE thread's major radius (its groove roots) the receiver's fill
+/// reaches, mm: inside the part, so the fill swallows the roots instead of grazing them.
+pub const THREAD_FILL_MARGIN: f64 = 0.02;
+
+/// A printed screw's threads modelled as CYLINDERS for FEM: the screw's thread region
+/// filled to `r_screw` (the grooves closed) over its thread length, the hole's grooves
+/// filled to `r_hole_out` and bored smooth to `r_screw` — only where the receiver has
+/// material round the hole (sampled along the axis), so a through hole's exit gets no
+/// fill outside the part. Both surfaces then coincide: the thread zone ties them. `frame`
+/// is the hole's world frame (`+Z` into the hole, `0` at its entry).
+#[allow(clippy::too_many_arguments)]
+fn smooth_threads(
+    backend: &mut impl GeometryBackend,
+    frame: &crate::assembly::Transform,
+    (screw, receiver): (crate::geom::Handle, crate::geom::Handle),
+    r_screw: f64,
+    r_hole_out: f64,
+    thread_length: f64,
+    depth: f64,
+    pitch: f64,
+) -> crate::geom::GeometryResult<(crate::geom::Handle, crate::geom::Handle)> {
+    use crate::assembly::Transform;
+    let cyl = |backend: &mut _, r: f64, z0: f64, z1: f64| {
+        let c = GeometryBackend::cylinder(backend, 2.0 * r, z1 - z0)?;
+        crate::mechanism::place(
+            backend,
+            c,
+            &frame.compose(&Transform::translation(0.0, 0.0, z0)),
+        )
+    };
+    let fill = cyl(backend, r_screw, 0.0, thread_length)?;
+    let screw = backend.fuse(screw, fill)?;
+    // How deep the receiver's material reaches round the hole (4 directions, steps of
+    // half a pitch): the fill stops where any direction leaves the part.
+    let probe_r = r_hole_out + 0.5;
+    let step = (0.5 * pitch).max(0.1);
+    let mut reach = 0.0;
+    let mut s = 0.5 * step;
+    while s < depth {
+        let pts: Vec<[f64; 3]> = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+            .iter()
+            .map(|[x, y]| frame.apply([probe_r * x, probe_r * y, s]))
+            .collect();
+        let classes = backend.classify_points(receiver, &pts, 1e-6)?;
+        if classes.contains(&crate::geom::PointClass::Outside) {
+            break;
+        }
+        reach = (s + 0.5 * step).min(depth);
+        s += step;
+    }
+    if reach <= 0.0 {
+        return Ok((screw, receiver));
+    }
+    let tube = cyl(backend, r_hole_out, 0.0, reach)?;
+    let filled = backend.fuse(receiver, tube)?;
+    let bore = cyl(backend, r_screw, -pitch - 1.0, reach)?;
+    let receiver = backend.cut(filled, bore)?;
+    Ok((screw, receiver))
+}
+
+/// The analysable members of an assembly load case's part: its leaf members in the
+/// assembly graph's order, `reference(…)` members left out (environment, never
+/// structure). `(graph member index, shape)`.
+pub fn fem_members(design: &Design, root: crate::ir::ShapeId) -> Vec<(usize, crate::ir::ShapeId)> {
+    let graph = crate::assembly::build_graph_for(design, root);
+    graph
+        .parts
+        .iter()
+        .filter(|p| !design.is_reference(p.shape))
+        .map(|p| (p.index, p.shape))
+        .collect()
+}
+
+fn run_assembly_case(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    resolver: &ManufacturingResolver<'_>,
+    lc: &FemLoadCase,
+    names: &(String, String, String),
+    opts: &FemRunOptions,
+) -> FemRunOutcome {
+    match assemble_assembly_case(design, backend, resolver, lc, names, opts) {
+        Ok(case) => match backend.structural_assembly(&case) {
+            Ok(o) => FemRunOutcome::Outcome(o),
+            Err(e) => FemRunOutcome::Failed(e.message),
+        },
+        Err(AssemblyCaseError::Failed(msg)) => FemRunOutcome::Failed(msg),
+        Err(AssemblyCaseError::Invalid(inv)) => FemRunOutcome::Outcome(FemOutcome::Invalid(inv)),
+    }
+}
+
+enum AssemblyCaseError {
+    Failed(String),
+    Invalid(crate::geom::FemInvalid),
+}
+
+/// Build the backend's [`crate::geom::FemAssemblyCase`]: every member lowered at its
+/// SOLVED pose (the assembly's own lowering), its resolved material and print model
+/// (the build axis turned by its pose), the regions in the assembly frame, and the
+/// connectors that geometry cannot show: printed screws and bolts (fasteners), glue /
+/// panel mounts (bonded pairs). Every other connector's touching faces are found
+/// geometrically by the solver.
+fn assemble_assembly_case(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    resolver: &ManufacturingResolver<'_>,
+    lc: &FemLoadCase,
+    names: &(String, String, String),
+    opts: &FemRunOptions,
+) -> Result<crate::geom::FemAssemblyCase, AssemblyCaseError> {
+    use crate::geom::{
+        FemAssemblyCase, FemFastener, FemFastenerKind, FemInterfaceModel, FemInvalid, FemMember,
+    };
+    use crate::ir::{ConnectorKind, FemInterface};
+    let failed = |m: String| AssemblyCaseError::Failed(m);
+    let root = lc.part;
+    let graph = crate::assembly::build_graph_for(design, root);
+    let solved = crate::assembly::solve(design, &graph);
+    let lower_err = |what: &str, diags: Vec<crate::diag::Diagnostic>| {
+        let why = diags
+            .first()
+            .map(|d| d.message.clone())
+            .unwrap_or_else(|| "unknown lowering failure".to_string());
+        failed(format!("the {what} could not be built: {why}"))
+    };
+    let (_, placements) =
+        lower_shape_to(design, backend, root).map_err(|d| lower_err("assembly", d))?;
+    let display = crate::assembly::member_display_names(design, &graph);
+    // Graph member index → FEM member index.
+    let mut index_of: Vec<Option<usize>> = vec![None; graph.parts.len()];
+    let mut members: Vec<FemMember> = Vec::new();
+    let mut clearance: f64 = 0.0;
+    for p in &graph.parts {
+        if design.is_reference(p.shape) {
+            continue;
+        }
+        let name = display.get(p.index).cloned().unwrap_or_default();
+        let handle = crate::geom::placement_of(&placements, p.shape)
+            .ok_or_else(|| failed(format!("member `{name}` was not placed by the assembly")))?;
+        let pm = resolver.part(p.shape);
+        let material = fem_material(&pm)
+            .ok_or_else(|| failed(format!("member `{name}` has no material (E0804)")))?;
+        if pm.process.is_none() {
+            return Err(failed(format!("member `{name}` has no process (E0812)")));
+        }
+        let mut print = fem_print(&pm);
+        if let Some(pose) = solved.placement(p.index) {
+            print.build_axis = pose.apply_dir(print.build_axis);
+        }
+        if let Some(fdm) = &pm.fdm {
+            clearance = clearance.max(fdm.running_clearance.value);
+        }
+        index_of[p.index] = Some(members.len());
+        members.push(FemMember {
+            name,
+            part: handle,
+            material,
+            print,
+        });
+    }
+    let mut fasteners: Vec<FemFastener> = Vec::new();
+    let mut bonded: Vec<(usize, usize)> = Vec::new();
+    let (mut n_screw, mut n_bolt) = (0usize, 0usize);
+    for e in &graph.edges {
+        let Some(conn) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (index_of[e.a], index_of[e.b]) else {
+            continue; // a reference member: environment, not structure
+        };
+        match conn.kind {
+            ConnectorKind::Glued | ConnectorKind::PanelMount => bonded.push((a.min(b), a.max(b))),
+            ConnectorKind::Screw { screw } => {
+                n_screw += 1;
+                let name = format!("screw-{n_screw}");
+                let spec = design
+                    .screws
+                    .get(screw)
+                    .ok_or_else(|| failed("internal: no screw".into()))?;
+                let (Some(hole), Some(thread)) = (
+                    design.threads.get(spec.hole),
+                    design.threads.get(spec.thread),
+                ) else {
+                    return Err(failed("internal: a screw without its threads".into()));
+                };
+                // `conn.a` is the hole's interface (member e.a), `conn.b` the thread's.
+                let frame =
+                    crate::assembly::world_interface_frame(design, &graph, &solved, conn.a, e.a)
+                        .ok_or_else(|| {
+                            AssemblyCaseError::Invalid(FemInvalid::Fastener {
+                                name: name.clone(),
+                                detail: "its hole's frame cannot be derived".to_string(),
+                            })
+                        })?;
+                use crate::printed_thread::{radii, Kind};
+                let screw_r = radii(Kind::Screw, thread.d, thread.pitch);
+                let hole_r = radii(Kind::Hole, hole.d, hole.pitch);
+                let pm = resolver.part(graph.parts[e.b].shape);
+                let core = std::f64::consts::PI * screw_r.bottom * screw_r.bottom;
+                let preload = fem_material(&pm).map_or(0.0, |m| {
+                    PRINTED_SCREW_PRELOAD_FRACTION
+                        * m.tensile_strength_xy.min(m.tensile_strength_z)
+                        * core
+                });
+                // The threads as their engaged CYLINDERS (the helices would cost the mesh
+                // more than the whole part, and the zone is tied anyway).
+                // The screw at its MAJOR radius (a shank of that diameter continues it without
+                // a step), the hole bored to the same radius: the two surfaces coincide.
+                let r_s = screw_r.major;
+                let (screw_h, hole_h) = (members[b].part, members[a].part);
+                let smoothed = smooth_threads(
+                    backend,
+                    &frame,
+                    (screw_h, hole_h),
+                    r_s,
+                    hole_r.major + THREAD_FILL_MARGIN,
+                    thread.length,
+                    hole.length,
+                    hole.pitch,
+                )
+                .map_err(|e| {
+                    AssemblyCaseError::Invalid(FemInvalid::Fastener {
+                        name: name.clone(),
+                        detail: format!("its threads could not be modelled as cylinders: {e}"),
+                    })
+                })?;
+                members[b].part = smoothed.0;
+                members[a].part = smoothed.1;
+                fasteners.push(FemFastener {
+                    name,
+                    kind: FemFastenerKind::PrintedScrew {
+                        screw: b,
+                        receiver: a,
+                    },
+                    origin: frame.trans,
+                    axis: frame.z_axis(),
+                    engaged: spec.engaged,
+                    radius: screw_r.major.max(hole_r.major) + 0.05,
+                    tie_tolerance: 0.5 * thread.pitch.max(hole.pitch) + 0.1,
+                    preload,
+                });
+            }
+            ConnectorKind::Bolted { fastener }
+            | ConnectorKind::BoltedWithWasher { fastener, .. } => {
+                n_bolt += 1;
+                let name = format!("bolt-{n_bolt}");
+                let invalid = |detail: &str| {
+                    AssemblyCaseError::Invalid(FemInvalid::Fastener {
+                        name: name.clone(),
+                        detail: detail.to_string(),
+                    })
+                };
+                if !crate::assembly::connector_is_located(design, conn) {
+                    return Err(invalid(
+                        "an un-located bolt has no mate frame to place its axis on (give both \
+                         interfaces a locator, LANGUAGE.md §9.1)",
+                    ));
+                }
+                let part = design
+                    .standard_parts
+                    .get(fastener)
+                    .ok_or_else(|| failed("internal: no fastener".into()))?;
+                let dim = |k: &str| part.dimensions.get(k).map(|q| q.value);
+                let (Some(d), Some(length), Some(pitch), Some(dk)) = (
+                    dim("nominal"),
+                    dim("length"),
+                    dim("pitch"),
+                    dim("head_diameter"),
+                ) else {
+                    return Err(invalid("its norm dimensions are incomplete"));
+                };
+                let clamped = crate::geom::placement_of(&placements, graph.parts[e.b].shape);
+                let pose = crate::assembly_export::fastener_pose(
+                    design, &graph, &solved, e, part, clamped, backend,
+                )
+                .map_err(|why| invalid(&why))?;
+                let w =
+                    crate::assembly::world_interface_frame(design, &graph, &solved, conn.a, e.a)
+                        .ok_or_else(|| invalid("its mate frame cannot be derived"))?;
+                let up = w.z_axis();
+                let axis = [-up[0], -up[1], -up[2]];
+                let bearing = pose.apply([0.0, 0.0, length - conn.washer_thickness(design)]);
+                let tip = pose.apply([0.0, 0.0, 0.0]);
+                let along =
+                    |p: [f64; 3]| (0..3).map(|k| (p[k] - w.trans[k]) * axis[k]).sum::<f64>();
+                let head_offset = -along(bearing);
+                let engaged = along(tip);
+                if !(head_offset > 0.0 && engaged > 0.0) {
+                    return Err(invalid(
+                        "its shank does not reach from the clamped member into the base member",
+                    ));
+                }
+                let stress_d = d - 0.9382 * pitch;
+                let stress_area = std::f64::consts::PI / 4.0 * stress_d * stress_d;
+                let stiffness = BOLT_STEEL_E * stress_area / (head_offset + 0.4 * d);
+                let hole_radius = 0.5 * d + 0.2;
+                let head_radius = 0.5 * dk;
+                let ring = std::f64::consts::PI * (head_radius.powi(2) - hole_radius.powi(2));
+                let pm = resolver.part(graph.parts[e.b].shape);
+                let preload = fem_material(&pm).map_or(0.0, |m| {
+                    BOLT_BEARING_FRACTION * m.tensile_strength_xy * ring.max(0.0)
+                });
+                fasteners.push(FemFastener {
+                    name,
+                    kind: FemFastenerKind::Bolt {
+                        head: b,
+                        base: a,
+                        stiffness,
+                        head_radius,
+                        hole_radius,
+                        head_offset,
+                    },
+                    origin: w.trans,
+                    axis,
+                    engaged,
+                    radius: 0.6 * d + 0.3,
+                    tie_tolerance: 0.5 * pitch + 0.1,
+                    preload,
+                });
+            }
+            _ => {}
+        }
+    }
+    bonded.sort_unstable();
+    bonded.dedup();
+    let mut lower = |id, what: &str| {
+        lower_shape_to(design, backend, id)
+            .map(|(h, _)| h)
+            .map_err(|d| lower_err(what, d))
+    };
+    let mut fixtures = Vec::with_capacity(lc.fixtures.len());
+    for f in &lc.fixtures {
+        fixtures.push(crate::geom::FemFixture {
+            name: f.name.clone(),
+            region: lower(f.region, &format!("region `{}`", f.name))?,
+        });
+    }
+    let mut forces = Vec::with_capacity(lc.forces.len());
+    for f in &lc.forces {
+        forces.push(crate::geom::FemForce {
+            name: f.name.clone(),
+            region: lower(f.region, &format!("region `{}`", f.name))?,
+            force: f.force,
+        });
+    }
+    let interface = match lc.assembly.map(|a| a.interface) {
+        Some(FemInterface::Tied) => FemInterfaceModel::Tied,
+        Some(FemInterface::Contact { friction }) => FemInterfaceModel::Contact {
+            friction: friction.unwrap_or(DEFAULT_FRICTION),
+        },
+        None => FemInterfaceModel::Contact {
+            friction: DEFAULT_FRICTION,
+        },
+    };
+    Ok(FemAssemblyCase {
+        name: lc.name.clone(),
+        members,
+        fixtures,
+        forces,
+        interface,
+        bonded,
+        fasteners,
+        contact_distance: (CONTACT_DISTANCE_FACTOR * clearance).max(CONTACT_DISTANCE_FLOOR),
+        mesh: FemMeshSpec {
+            size: lc.mesh_size,
+            ..FemMeshSpec::default()
+        },
+        limits: opts.limits.clone(),
+        vtu: opts
+            .vtu_dir
+            .as_ref()
+            .map(|d| d.join(format!("{}.vtu", names.2))),
+    })
+}
+
 /// Run every load case of `design`, in [`Design::fem_cases`] order.
 pub fn run_fem_cases(
     design: &Design,
@@ -427,3 +886,6 @@ pub fn run_fem_cases(
         .map(|i| run_fem_case(design, backend, &resolver, FemCaseId(i), &names[i], opts))
         .collect()
 }
+
+mod springs;
+pub use springs::{check_springs, SpringFemCheck, SpringFemReport};

@@ -1,0 +1,22 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0122_a_context_named_like_a_function.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2276 bytes, sha256 d6e2c50e0666b35ee16a1892fe995ae1d9159075cb68a4190e77e8c3acd8a3ed
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0122] Error: context `board` has the name of a top-level item of this module; rename one of them
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0122_a_context_named_like_a_function.datum:2:9 ]
+   │
+ 2 │ context board: Cfg = Cfg { tb: 3mm };
+   │         ──┬──  
+   │           ╰──── context `board` has the name of a top-level item of this module; rename one of them
+ 3 │ fn board() -> Solid { return box(1mm, 1mm, 1mm); }
+   │    ──┬──  
+   │      ╰──── the item
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0122_a_context_named_like_a_function.datum` rejected with 1 error
+----- end -----

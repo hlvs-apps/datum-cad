@@ -1,0 +1,13 @@
+// Dovetail: a 4 mm neck for a 700 N pull-apart (E0797).
+fn main() {
+    process fdm;
+    let d = dovetail_joint(4mm, 9mm, 6mm, 14deg, 700N);
+    let t = d.tail;
+    let s = d.socket;
+    let a = fuse(move(box(20mm, 30mm, 6mm), -20mm, -15mm, 0mm), t);
+    a.material = pla;
+    let b = cut(move(box(14mm, 30mm, 6mm), 0mm, -15mm, 0mm), s);
+    b.material = pla;
+    joint(s, t);
+    emit assembly(b, a);
+}

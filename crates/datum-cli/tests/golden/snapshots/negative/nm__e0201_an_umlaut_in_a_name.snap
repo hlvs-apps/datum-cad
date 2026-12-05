@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/nm__e0201_an_umlaut_in_a_name.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1427 bytes, sha256 022e64e4ae1c584f869cbabb381bdddd651fbbdfa5ed2225ff468dbf5e5c373f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0201] Error: a part name may hold only letters A-Z / a-z, digits, `_` and `-` (it is a file name, a STEP product and a Fusion document name), found `ü` (write umlauts as ae, oe, ue, ss)
+   ╭─[ crates/datum-cli/tests/golden/negative/nm__e0201_an_umlaut_in_a_name.datum:5:14 ]
+   │
+ 5 │     a.name = "Fadenführung";
+   │              ───────┬──────  
+   │                     ╰──────── a part name may hold only letters A-Z / a-z, digits, `_` and `-` (it is a file name, a STEP product and a Fusion document name), found `ü` (write umlauts as ae, oe, ue, ss)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/nm__e0201_an_umlaut_in_a_name.datum` rejected with 1 error
+----- end -----

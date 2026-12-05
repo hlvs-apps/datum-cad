@@ -54,9 +54,10 @@ emits: [
     },
 ]
 args of `ring`: Err(
-    NonTunableParam {
+    NoConstructor {
         param: "s",
-        ty: "lib#0·Seat",
+        ty: "Seat",
+        why: "the parameter has no default",
     },
 )
 args of `move`: Err(
@@ -293,6 +294,11 @@ design: Design {
                     dim: Length,
                 },
             },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
             span: 0..0,
         },
         "sla": TargetInfo {

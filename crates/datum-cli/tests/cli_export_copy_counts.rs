@@ -54,7 +54,11 @@ fn files_sharing_a_part_name_print_their_own_copy_counts() {
         .expect("run datum");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     let lines: Vec<&str> = stdout
         .lines()
         .filter(|l| l.starts_with("part `brett`"))

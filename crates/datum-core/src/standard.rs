@@ -17,15 +17,8 @@
 //! "non-standard length") rather than a panic when the designation is outside the
 //! modeled subset, so the evaluator can surface a clean compile diagnostic.
 //!
-//! ## Scope note (deliberate, per the M3 roadmap)
-//!
-//! These factories are Rust, NOT `.datum` source. The full standard-part catalog
-//! and any `.datum` std-lib that names these parts are deferred to **post-v2**
-//! (the current language has no loops/arrays/strings and the surface is about to
-//! change). Only a MINIMAL set of language builders — `cap_screw` / `hex_nut` /
-//! `ball_bearing` — instantiate these from a `.datum` program (see
-//! [`crate::eval`]); the durable model and its data live here in Rust so they
-//! survive the planned language-surface rewrite.
+//! The surface builders `cap_screw`, `hex_nut`, `plain_washer`, and `ball_bearing`
+//! expose these factories through the evaluator.
 
 use std::collections::BTreeMap;
 
@@ -155,6 +148,44 @@ pub fn cap_screw(designation: &str, span: Span) -> Result<StandardPart, BuildErr
     })
 }
 
+/// Build an ISO 7089 plain washer for a metric screw, with its annular envelope.
+pub fn plain_washer(designation: &str, span: Span) -> Result<StandardPart, BuildError> {
+    let size = norms::parse_metric_thread(designation)
+        .filter(|t| t.length.is_none())
+        .ok_or_else(|| {
+            BuildError::new(format!(
+                "plain washer needs a bare metric size, found `{designation}`"
+            ))
+        })?;
+    let (bore, outer, thickness) = norms::plain_washer(size.nominal).ok_or_else(|| {
+        BuildError::new(format!(
+            "plain washer size {designation} is outside the modeled ISO 7089 subset"
+        ))
+    })?;
+    let dimensions = BTreeMap::from([
+        ("nominal".into(), Quantity::mm(size.nominal)),
+        ("bore".into(), Quantity::mm(bore)),
+        ("outer_diameter".into(), Quantity::mm(outer)),
+        ("thickness".into(), Quantity::mm(thickness)),
+    ]);
+    Ok(StandardPart {
+        designation: size.size_designation(),
+        kind: StandardPartKind::PlainWasher,
+        process: purchased(StandardPartKind::PlainWasher),
+        dimensions,
+        mounting: vec![MountingInterface::provides(
+            "bearing_face",
+            empty_signature("BearingFace"),
+        )],
+        envelope: Envelope::AnnularRing {
+            outer_diameter: Quantity::mm(outer),
+            bore: Quantity::mm(bore),
+            width: Quantity::mm(thickness),
+        },
+        span,
+    })
+}
+
 /// Build an ISO 4032 hexagon nut [`StandardPart`] from a bare metric size
 /// designation (e.g. `M8`), at the given source `span`.
 ///
@@ -252,10 +283,7 @@ pub fn ball_bearing(designation: &str, span: Span) -> Result<StandardPart, Build
 
     let mut dimensions = BTreeMap::new();
     dimensions.insert("bore".to_string(), Quantity::mm(b.bore));
-    dimensions.insert(
-        "outer_diameter".to_string(),
-        Quantity::mm(b.outer_diameter),
-    );
+    dimensions.insert("outer_diameter".to_string(), Quantity::mm(b.outer_diameter));
     dimensions.insert("width".to_string(), Quantity::mm(b.width));
 
     // A bearing PROVIDES rotation and REQUIRES a shaft seat (d) + a housing bore
@@ -381,7 +409,10 @@ mod tests {
     fn cap_screw_envelope_is_a_two_segment_stack_not_a_thread() {
         let screw = cap_screw("M8x20", span()).expect("M8x20 builds");
         let Envelope::StackedCylinders { segments } = &screw.envelope else {
-            panic!("cap screw envelope should be stacked cylinders, got {:?}", screw.envelope);
+            panic!(
+                "cap screw envelope should be stacked cylinders, got {:?}",
+                screw.envelope
+            );
         };
         assert_eq!(segments.len(), 2, "shank + head");
         assert_eq!(segments[0].0.value, 8.0); // shank diameter
@@ -441,7 +472,10 @@ mod tests {
         // the across-flats 13mm) — a conservative bound on the hex prism.
         let nut = hex_nut("M8", span()).expect("M8 nut builds");
         let Envelope::Cylinder { diameter, height } = &nut.envelope else {
-            panic!("hex nut envelope should be a cylinder, got {:?}", nut.envelope);
+            panic!(
+                "hex nut envelope should be a cylinder, got {:?}",
+                nut.envelope
+            );
         };
         assert!(diameter.value > 13.0, "across-corners exceeds across-flats");
         assert!((diameter.value - 13.0 * norms::ACROSS_CORNERS_FACTOR).abs() < 1e-9);
@@ -531,7 +565,10 @@ mod tests {
             width,
         } = &b.envelope
         else {
-            panic!("bearing envelope should be an annular ring, got {:?}", b.envelope);
+            panic!(
+                "bearing envelope should be an annular ring, got {:?}",
+                b.envelope
+            );
         };
         assert_eq!(outer_diameter.value, 22.0);
         assert_eq!(bore.value, 8.0);

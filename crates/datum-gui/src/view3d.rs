@@ -33,7 +33,10 @@ pub fn show(
     };
     // Re-render on an explicit `dirty` OR whenever the target size changed — so
     // switching between the drag tier and full-res forces exactly one re-raster.
-    let need = dirty || tex.as_ref().is_none_or(|t| t.size() != [tw as usize, th as usize]);
+    let need = dirty
+        || tex
+            .as_ref()
+            .is_none_or(|t| t.size() != [tw as usize, th as usize]);
     if need {
         let img = render_mesh(mesh, cam, tw, th);
         let color = ColorImage::from_rgb([tw as usize, th as usize], &img.rgb);

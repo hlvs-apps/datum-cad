@@ -1,0 +1,33 @@
+// Fusion acceptance (datum-param): a two-part ASSEMBLY — a base plate with two identical
+// pegs glued onto it. Two distinct parts (`base`, `peg`), the peg used twice: one Fusion
+// component per distinct part, the two pegs are occurrences of ONE definition.
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    emit pegboard();
+}
+
+fn base(w: Length, d: Length, t: Length) -> Solid {
+    let body = box(w, d, t);
+    // The seat markers: their construction frames sit on the top face, +Z up.
+    provide(body.s1, Seat { d: 6.0mm }, move(cylinder(6.0mm, 1.0mm, datum_z()), w / 4.0, d / 2.0, t));
+    provide(body.s2, Seat { d: 6.0mm }, move(cylinder(6.0mm, 1.0mm, datum_z()), 3.0 * w / 4.0, d / 2.0, t));
+    return body;
+}
+
+fn peg(peg_d: Length, peg_h: Length) -> Solid {
+    let body = cylinder(peg_d, peg_h, datum_z());
+    provide(body.foot, Seat { d: 6.0mm }, body);
+    return body;
+}
+
+pub fn pegboard(w: Length = 60.0mm, d: Length = 30.0mm, t: Length = 5.0mm,
+                peg_d: Length = 6.0mm, peg_h: Length = 12.0mm) -> Part {
+    let b = base(w, d, t);
+    let p1 = peg(peg_d, peg_h);
+    let p2 = peg(peg_d, peg_h);
+    glue(b.s1, p1.foot);
+    glue(b.s2, p2.foot);
+    return assembly(b, p1, p2);
+}

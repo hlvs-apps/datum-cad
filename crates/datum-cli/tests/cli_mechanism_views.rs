@@ -92,7 +92,7 @@ fn main() {{
 // parts); fails_when=every obligation of a mechanism design is discharged on the check view
 // again (the volume reads the thread's major cylinder, the upper-bound clearance the turn
 // envelopes); why_new=no test measured a mechanism obligation against the real parts;
-// seam=none; no_claim=the FEM obligations' view (same rule, not run here: needs gmsh/ccx)
+// seam=none; no_claim=the FEM obligations' view (same rule, not run here: needs Gmsh)
 #[test]
 fn a_mechanism_measures_only_the_conservative_forms_on_its_check_view() {
     let dir = scratch("obligations");
@@ -290,4 +290,92 @@ fn a_jointed_screw_mounts_identically_cold_and_from_the_gate_cache() {
     let (code, off, _) = run(&["assembly", &src]);
     assert_eq!(code, Some(0));
     assert_eq!(off, cold);
+}
+
+/// A bracket keyed in the square hole of a plate (the ground) by `panel_mount`, an M8 printed
+/// stud up, and a printed hex nut (13 across flats: its flat faces +X, 6.5 mm out; its corners
+/// 7.5 mm) screwed onto it. `turning` is the screw's optional third argument (with its comma);
+/// with `post`, a post rises from the plate 7 mm from the stud: clear of the nut's flat at its
+/// modeled angle, inside its turn envelope.
+fn nut_on_stud(turning: &str, post: bool) -> String {
+    let plate = "cut(box(40mm, 40mm, 2mm), move(box(8.4mm, 8.4mm, 4mm), 15.8mm, 15.8mm, -1mm))";
+    let plate = if post {
+        format!("fuse({plate}, move(box(2mm, 10mm, 10mm), 27mm, 15mm, 2mm))")
+    } else {
+        plate.to_string()
+    };
+    format!(
+        "struct Panel {{ d: Length, t: Length }}
+fn main() {{
+    process fdm;
+    let z: Axis = datum_z();
+    let plate = {plate};
+    provide(plate.hole, Panel {{ d: 8.4mm, t: 2mm }}, move(cylinder(2mm, 1mm, z), 20mm, 20mm, 2mm));
+    let stud = move(printed_thread(8mm, 1.25mm, 10mm), 0mm, 0mm, 3mm);
+    let bracket = fuse(cylinder(12mm, 3mm, z), move(box(8mm, 8mm, 2mm), -4mm, -4mm, -2mm), stud);
+    provide(bracket.flange, Panel {{ d: 8.4mm, t: 2mm }}, cylinder(12mm, 3mm, z));
+    panel_mount(plate.hole, bracket.flange);
+    let hole = printed_thread_hole(8mm, 1.25mm, 7mm);
+    let nut = cut(extrude(regular_profile(6, 13mm), 7mm, z), hole);
+    screw(hole, stud{turning});
+    emit assembly(plate, bracket, nut);
+}}"
+    )
+}
+
+// Value: protects=the check view turns the part a `screw` declares: `turning(hole)` sweeps the
+// nut (its bore kept empty, so the stud inside it is no collision) and leaves the keyed bracket
+// at its angle, while the default sweeps the bracket through its square hole and hints at
+// `turning(hole)` (W0772); fails_when=the thread side is turned whatever was declared (the
+// bracket's key "collides" with the plate, the nut passes the post at its modeled angle), or
+// the swept nut fills its own bore (the screw pair fails); why_new=a nut on a stud could not be
+// declared; seam=none; no_claim=the retention view's turn core of a nut (same function)
+#[test]
+fn a_nut_on_a_keyed_stud_is_turned_instead_of_the_stud() {
+    let dir = scratch("nut_on_stud");
+    // The default: the bracket swept round its stud reaches out of its square hole.
+    let src = write(&dir, "default.datum", &nut_on_stud("", false));
+    let (code, stdout, stderr) = run(&["assembly", &src]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.contains("FAIL: parts #0 / #1"), "{stdout}");
+    assert!(
+        format!("{stdout}{stderr}").contains("[W0772]"),
+        "the hint is printed:\n{stdout}\n{stderr}"
+    );
+    // The nut turns: everything is clear and it is screwed on last.
+    let src = write(&dir, "nut.datum", &nut_on_stud(", turning(hole)", false));
+    let (code, stdout, stderr) = run(&["assembly", &src]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        !format!("{stdout}{stderr}").contains("W0772"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("PASS: parts #0 / #1"), "{stdout}");
+    assert!(
+        stdout.contains("PASS: parts #1 / #2 — screwed in: overlap only inside the thread zone"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Screw `nut` onto the thread of `bracket` (M8 x 1.25"),
+        "{stdout}"
+    );
+    // … and is checked at every angle: its corners reach the post.
+    let src = write(&dir, "post.datum", &nut_on_stud(", turning(hole)", true));
+    let (code, stdout, stderr) = run(&["assembly", &src]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.contains("FAIL: parts #0 / #2"), "{stdout}");
+    assert!(stdout.contains("PASS: parts #0 / #1"), "{stdout}");
+    // Either may turn: both are swept, the bracket again out of its hole.
+    let src = write(
+        &dir,
+        "both.datum",
+        &nut_on_stud(", turning(hole, stud)", false),
+    );
+    let (code, stdout, stderr) = run(&["assembly", &src]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.contains("FAIL: parts #0 / #1"), "{stdout}");
+    assert!(
+        stdout.contains("PASS: parts #1 / #2 — screwed in"),
+        "{stdout}"
+    );
 }

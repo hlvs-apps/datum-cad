@@ -106,6 +106,7 @@ args of `ring`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 args of `torus`: Ok(
@@ -117,6 +118,7 @@ args of `torus`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 args of `track`: Ok(
@@ -128,6 +130,7 @@ args of `track`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 args of `climb`: Ok(
@@ -139,6 +142,7 @@ args of `climb`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 args of `gauge`: Ok(
@@ -150,6 +154,7 @@ args of `gauge`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {
@@ -769,6 +774,11 @@ design: Design {
                     dim: Length,
                 },
             },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
             span: 0..0,
         },
         "sla": TargetInfo {

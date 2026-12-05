@@ -2,6 +2,7 @@
 //! (A4) and its stdout/stderr go to files (no pipe deadlock on chatty tools).
 
 use std::fs::File;
+use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -23,14 +24,39 @@ pub(crate) struct RunOutput {
 
 /// Threading environment pinned on every tool run (determinism invariant:
 /// one thread, fixed options).
-pub(crate) const SINGLE_THREAD_ENV: [(&str, &str); 6] = [
+pub(crate) const SINGLE_THREAD_ENV: [(&str, &str); 3] = [
     ("OMP_NUM_THREADS", "1"),
     ("OPENBLAS_NUM_THREADS", "1"),
     ("MKL_NUM_THREADS", "1"),
-    ("CCX_NPROC_EQUATION_SOLVER", "1"),
-    ("CCX_NPROC_STIFFNESS", "1"),
-    ("CCX_NPROC_RESULTS", "1"),
 ];
+
+pub(crate) enum RunError {
+    Spawn {
+        program: String,
+        stage: Stage,
+        source: io::Error,
+    },
+    Other(FemError),
+}
+
+impl From<FemError> for RunError {
+    fn from(error: FemError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<RunError> for FemError {
+    fn from(error: RunError) -> Self {
+        match error {
+            RunError::Spawn {
+                program,
+                stage,
+                source,
+            } => FemError::io(format!("start `{program}` for the {stage}"), source),
+            RunError::Other(error) => error,
+        }
+    }
+}
 
 /// Run `cmd` in `dir`, killing it after `limit`. `log_stem` names the
 /// `<stem>.stdout` / `<stem>.stderr` capture files inside `dir`.
@@ -40,7 +66,7 @@ pub(crate) fn run_bounded(
     log_stem: &str,
     stage: Stage,
     limit: Duration,
-) -> Result<RunOutput, FemError> {
+) -> Result<RunOutput, RunError> {
     let out_path = dir.join(format!("{log_stem}.stdout"));
     let err_path = dir.join(format!("{log_stem}.stderr"));
     let out_file = File::create(&out_path)
@@ -55,9 +81,11 @@ pub(crate) fn run_bounded(
         cmd.env(k, v);
     }
     let program = cmd.get_program().to_string_lossy().into_owned();
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| FemError::io(format!("start `{program}` for the {stage}"), e))?;
+    let mut child = cmd.spawn().map_err(|source| RunError::Spawn {
+        program: program.clone(),
+        stage,
+        source,
+    })?;
     let status = match child
         .wait_timeout(limit)
         .map_err(|e| FemError::io(format!("wait for `{program}`"), e))?
@@ -67,7 +95,7 @@ pub(crate) fn run_bounded(
             // Over the limit: kill and reap so no zombie / runaway remains.
             let _ = child.kill();
             let _ = child.wait();
-            return Err(FemError::Timeout { stage, limit });
+            return Err(FemError::Timeout { stage, limit }.into());
         }
     };
     let stdout = read_lossy(&out_path)?;

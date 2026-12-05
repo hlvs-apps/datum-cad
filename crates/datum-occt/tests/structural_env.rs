@@ -1,4 +1,4 @@
-//! The REAL process-environment path of the FEM tool lookup (D10): `DATUM_GMSH`
+//! The REAL process-environment path of the FEM tool lookup (D10): `DATUM_GMSH_LIBRARY`
 //! pointing at a nonexistent file makes `structural` INDETERMINATE with the install
 //! hint — never a panic, never a number. One test in this binary: it mutates the
 //! process environment.
@@ -13,7 +13,10 @@ use datum_occt::OcctBackend;
 fn datum_gmsh_pointing_nowhere_is_indeterminate_with_the_hint() {
     // SAFETY: this binary has exactly one test, so no other thread reads the
     // environment concurrently.
-    unsafe { std::env::set_var("DATUM_GMSH", "/nonexistent/datum-test/gmsh") };
+    unsafe {
+        std::env::remove_var("DATUM_GMSH");
+        std::env::set_var("DATUM_GMSH_LIBRARY", "/nonexistent/datum-test/gmsh");
+    }
     let mut b = OcctBackend::new();
     let part = b.box3(100.0, 10.0, 10.0).unwrap();
     let root = b.box3(1.0, 20.0, 20.0).unwrap();
@@ -45,7 +48,7 @@ fn datum_gmsh_pointing_nowhere_is_indeterminate_with_the_hint() {
         vtu: None,
     };
     let out = b.structural(&case);
-    unsafe { std::env::remove_var("DATUM_GMSH") };
+    unsafe { std::env::remove_var("DATUM_GMSH_LIBRARY") };
     match out.expect("a missing tool is an outcome, not a backend error") {
         FemOutcome::Indeterminate(i) => {
             match &*i {
@@ -59,8 +62,8 @@ fn datum_gmsh_pointing_nowhere_is_indeterminate_with_the_hint() {
                 other => panic!("expected ToolMissing, got {other:?}"),
             }
             let msg = i.to_string();
-            assert!(msg.contains("apt install gmsh calculix-ccx"), "{msg}");
-            assert!(i.hint().contains("DATUM_GMSH"), "{}", i.hint());
+            assert!(msg.contains("apt install libgmsh-dev"), "{msg}");
+            assert!(i.hint().contains("DATUM_GMSH_LIBRARY"), "{}", i.hint());
         }
         other => panic!("expected INDETERMINATE, got {other:?}"),
     }

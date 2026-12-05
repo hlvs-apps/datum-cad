@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 datum-core = { path = "../datum-core" }
+# The parametric export (`datum export --target fusion`): the neutral model + the writers.
+datum-param = { path = "../datum-param" }
 datum-occt = { path = "../datum-occt", optional = true }
 datum-gui = { path = "../datum-gui", optional = true }
 serde_json.workspace = true
@@ -21,6 +23,8 @@ serde.workspace = true
 sha2 = "0.10"
 # A uniquely-named staging directory for `datum export` (never a pid-derived name).
 tempfile = "3"
+# `datum fusion-push`: the Fusion MCP server over HTTPS (blocking, rustls).
+ureq = "3"
 
 # The build script hashes the verdict-computing compiler sources (DATUM_GATE_SOURCE_HASH).
 [build-dependencies]

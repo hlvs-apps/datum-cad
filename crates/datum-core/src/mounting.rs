@@ -37,8 +37,7 @@ impl Mounting {
     }
 }
 
-/// Whether a design gets mounting instructions from its verified order (it uses printed
-/// screws or mechanism joints). Every other design keeps its historical output.
+/// Whether a design gets the mechanism-specific mounting instructions and search.
 pub fn applies(design: &Design) -> bool {
     !design.screws.is_empty() || !design.mech_joints.is_empty()
 }
@@ -63,7 +62,13 @@ pub fn direction_words(d: [f64; 3]) -> String {
     let h = std::f64::consts::FRAC_1_SQRT_2;
     let comps: Vec<String> = (0..3)
         .filter(|&k| (d[k].abs() - h).abs() < 1e-6)
-        .map(|k| format!("{}{}", if d[k] > 0.0 { "+" } else { "−" }, ["X", "Y", "Z"][k]))
+        .map(|k| {
+            format!(
+                "{}{}",
+                if d[k] > 0.0 { "+" } else { "−" },
+                ["X", "Y", "Z"][k]
+            )
+        })
         .collect();
     if comps.len() == 2 && (0..3).filter(|&k| d[k].abs() < 1e-6).count() == 1 {
         return format!("diagonally toward {} {}", comps[0], comps[1]);
@@ -75,20 +80,93 @@ pub fn direction_words(d: [f64; 3]) -> String {
 pub fn instructions(
     design: &Design,
     graph: &AssemblyGraph,
-    _solved: &SolveResult,
+    solved: &SolveResult,
     order: &InsertionOrder,
 ) -> Mounting {
     let names = crate::assembly::member_display_names(design, graph);
+    // A named part shows its name beside its member name (LANGUAGE.md §7.5).
     let name = |m: usize| -> String {
-        names
-            .get(m)
-            .cloned()
-            .unwrap_or_else(|| format!("part #{m}"))
+        match (names.get(m), graph.parts.get(m)) {
+            (Some(n), Some(p)) => crate::assembly::labelled(design, p.shape, n),
+            (Some(n), None) => n.clone(),
+            _ => format!("part #{m}"),
+        }
     };
     let mut steps = Vec::new();
     let Some(&ground) = order.order.first() else {
         return Mounting { steps };
     };
+    let hinges = crate::part_plan::hinge_prints(design, graph);
+    if !hinges.is_empty() {
+        let poses = crate::spring_pose::resolve_poses(design, graph, solved);
+        let mut placed = std::collections::BTreeSet::new();
+        for &member in &order.order {
+            if placed.contains(&member) {
+                continue;
+            }
+            let group = hinges
+                .iter()
+                .find(|h| [h.members.a, h.members.b].contains(&member));
+            let (members, what, angle) = if let Some(group) = group {
+                let (a, b) = (name(group.members.a), name(group.members.b));
+                let q = poses
+                    .general
+                    .iter()
+                    .find(|p| p.site == group.site)
+                    .map(|p| p.length);
+                (
+                    vec![group.members.a, group.members.b],
+                    format!("the single relaxed print containing `{a}` and `{b}`"),
+                    q.filter(|q| q.abs() > 1e-8),
+                )
+            } else {
+                (vec![member], format!("`{}`", name(member)), None)
+            };
+            let bend = angle.map(|q| {
+                format!(
+                    "Bend the living hinge to {}° in free space and hold it at that pose.",
+                    fmt(q.to_degrees())
+                )
+            });
+            if let Some(axis) = order.withdrawals.get(member).copied().flatten() {
+                let direction = direction_words(axis.map(|x| -x));
+                let mut mates = Vec::new();
+                for e in &graph.edges {
+                    let is_bond = design
+                        .connectors
+                        .get(e.connector)
+                        .is_some_and(|c| c.kind == ConnectorKind::Glued);
+                    if !is_bond {
+                        continue;
+                    }
+                    if members.contains(&e.a) && placed.contains(&e.b) {
+                        mates.push(name(e.b));
+                    }
+                    if members.contains(&e.b) && placed.contains(&e.a) {
+                        mates.push(name(e.a));
+                    }
+                }
+                mates.sort();
+                mates.dedup();
+                let mates = mates
+                    .into_iter()
+                    .map(|m| format!("`{m}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if let Some(bend) = bend {
+                    steps.push(format!("Set out {what}. {bend}"));
+                    steps.push(format!("Insert the held print {direction}, then bond it to {mates} and let the adhesive cure."));
+                } else {
+                    steps.push(format!("Insert {what} {direction}, then bond it to {mates} and let the adhesive cure."));
+                }
+            } else {
+                steps.push(format!("Place {what} (the base)."));
+                steps.extend(bend);
+            }
+            placed.extend(members);
+        }
+        return Mounting { steps };
+    }
     steps.push(format!("Place `{}` (the base).", name(ground)));
     let position: Vec<Option<usize>> = (0..graph.parts.len())
         .map(|m| order.order.iter().position(|&x| x == m))
@@ -135,27 +213,112 @@ pub fn instructions(
             .map(|w| direction_words([-w[0], -w[1], -w[2]]));
         // An L-shaped path: in along the reversed second leg, then the first leg reversed.
         let pre = order.withdrawal_pre.get(m).copied().flatten();
-        let moving = match (dir, pre) {
-            (Some(d), Some((a, l))) => format!(
+        let mut parts = Vec::new();
+        let spring = order
+            .spring_steps
+            .iter()
+            .find(|s| s.closer == m && s.action == crate::spring_mount::MountAction::CompressCoil);
+        let moving = match (dir, pre, spring) {
+            (Some(d), _, Some(s)) => {
+                let hold = if s.release_at_stop.is_some() {
+                    "Maintain that hold through the remaining assembly steps.".to_owned()
+                } else {
+                    format!("Maintain that hold while securing `{}`.", name(m))
+                };
+                let mut during = Vec::new();
+                for &(connector, entry) in &s.guide_entries {
+                    if let Some(i) = now.iter().position(|&(c, _)| c == connector) {
+                        let (c, other) = now.remove(i);
+                        let text = action(design, graph, c, m, other, &name);
+                        if entry >= s.stroke {
+                            parts.push(format!("{text}, moving {d}."));
+                        } else {
+                            during.push(format!("{text} as the spring compresses."));
+                        }
+                    }
+                }
+                parts.push(if parts.is_empty() {
+                    format!(
+                        "Bring `{}` in {d} until it contacts spring #{}.",
+                        name(m),
+                        s.site
+                    )
+                } else {
+                    format!(
+                        "Continue {d} until `{}` contacts spring #{}.",
+                        name(m),
+                        s.site
+                    )
+                });
+                let compression = if during.is_empty() {
+                    "Compress the spring by"
+                } else {
+                    parts.extend(during);
+                    "Continue to a total spring compression of"
+                };
+                parts.push(format!(
+                    "{compression} {} mm with ≈ {} N at full compression. {hold}",
+                    fmt(s.stroke),
+                    fmt(s.peak_force)
+                ));
+                String::new()
+            }
+            (Some(d), Some((a, l)), _) => format!(
                 ", moving {d}, then {} mm {} into place",
                 fmt(l),
                 direction_words([-a[0], -a[1], -a[2]])
             ),
-            (Some(d), None) => format!(", moving {d}"),
+            (Some(d), None, _) => format!(", moving {d}"),
             _ => String::new(),
         };
-        let mut parts: Vec<String> = Vec::new();
         // The primary action: the strongest connector to a placed part.
         now.sort_by_key(|&(c, o)| (rank(design, c), c, o));
+        let is_dovetail = |c: usize| {
+            design
+                .connectors
+                .get(c)
+                .is_some_and(|k| matches!(k.kind, ConnectorKind::Dovetail { .. }))
+        };
+        // A part slid into dovetail sockets: one sentence for all its tails into one part, then
+        // the screws / bolts that hold the slide.
+        let dovetail_onto = now
+            .first()
+            .filter(|&&(c, _)| is_dovetail(c))
+            .map(|&(_, o)| o);
         for (i, &(c, o)) in now.iter().enumerate() {
             if i == 0 {
                 let text = action(design, graph, c, m, o, &name);
                 parts.push(format!("{text}{moving}."));
+            } else if dovetail_onto == Some(o) && is_dovetail(c) {
+                continue;
+            } else if dovetail_onto.is_some()
+                && design.connectors.get(c).is_some_and(|k| {
+                    matches!(
+                        k.kind,
+                        ConnectorKind::Bolted { .. }
+                            | ConnectorKind::BoltedWithWasher { .. }
+                            | ConnectorKind::Screw { .. }
+                    )
+                })
+            {
+                let fix = if matches!(
+                    design.connectors.get(c).map(|k| k.kind),
+                    Some(ConnectorKind::Screw { .. })
+                ) {
+                    "screw"
+                } else {
+                    "bolt"
+                };
+                parts.push(format!(
+                    "Then {fix} `{}` to `{}`: that holds the tail in its socket.",
+                    name(m),
+                    name(o)
+                ));
             } else {
                 parts.push(format!("{}.", also(design, graph, c, m, o, &name)));
             }
         }
-        if now.is_empty() {
+        if now.is_empty() && spring.is_none_or(|s| s.guide_entries.is_empty()) {
             let first_later = later.iter().min().copied();
             parts.push(match first_later {
                 Some(p) => format!(
@@ -179,7 +342,11 @@ pub fn instructions(
     // The maneuvers' undo steps, last maneuver first at the same place.
     for mv in order.maneuvers.iter().rev() {
         let at = undo_after(mv);
-        let who: Vec<String> = mv.members.iter().map(|&m| format!("`{}`", name(m))).collect();
+        let who: Vec<String> = mv
+            .members
+            .iter()
+            .map(|&m| format!("`{}`", name(m)))
+            .collect();
         let back = [-mv.axis[0], -mv.axis[1], -mv.axis[2]];
         let how = match design.connectors.get(mv.connector).map(|c| c.kind) {
             Some(ConnectorKind::Rest { .. }) => {
@@ -191,7 +358,9 @@ pub fn instructions(
                     .unwrap_or_default();
                 format!(" until it rests on {onto}")
             }
-            Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }) => " along its guides".into(),
+            Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }) => {
+                " along its guides".into()
+            }
             _ => String::new(),
         };
         lines.push((
@@ -205,20 +374,85 @@ pub fn instructions(
         ));
     }
     // Stable order: by assembly position; a part's line before an undo at the same place.
-    let mut indexed: Vec<(usize, usize, String)> = lines
+    let mut indexed: Vec<_> = lines
         .into_iter()
         .enumerate()
-        .map(|(i, (p, t))| (p, i, t))
+        .map(|(i, (p, t))| (p, 1, Some(i), t))
         .collect();
-    indexed.sort_by_key(|(p, i, _)| (*p, *i));
+    for spring in &order.spring_steps {
+        let Some(at) = position.get(spring.closer).copied().flatten() else {
+            continue;
+        };
+        use crate::spring_mount::MountAction;
+        let direction = direction_words(spring.approach);
+        let stroke = fmt(spring.stroke);
+        let force = fmt(spring.peak_force);
+        let seat = name(spring.seat);
+        let closer = name(spring.closer);
+        let site = spring.site;
+        let general = match spring.action {
+            MountAction::CompressCoil => None,
+            MountAction::FlexLeaf => {
+                let hold = if spring.release_at_stop.is_some() {
+                    "Hold until the rail keeper is secured."
+                } else {
+                    "Hold until the pad is secured."
+                };
+                Some(format!("Bring `{closer}` in {direction} to preload the integral leaf #{site} on `{seat}` by {stroke} mm with {force} N. {hold}"))
+            }
+            MountAction::CompressPrintedCoil | MountAction::CompressDisc | MountAction::CompressWave => Some(format!(
+                "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
+            )),
+            MountAction::SqueezeRing => Some(format!(
+                "Stretch O-ring #{site} onto the inner wall of the groove in `{seat}`, moving {direction}. Install `{closer}` axially and squeeze the ring by {stroke} mm."
+            )),
+            MountAction::HookOn => Some(format!(
+                "Stretch spring #{site} by {stroke} mm with up to {force} N. Slide both hooks onto the pins, moving {direction}, and fit keeper `{closer}` before releasing the hold."
+            )),
+            MountAction::WindLegs => {
+                let entry = format!("Slide relaxed spring #{site} onto the axle, moving {direction}, and hold leg A in its slot in `{seat}`.");
+                let winding = if let Some(angle) = spring.hub_entry_angle {
+                    let entry_angle = fmt(angle.to_degrees());
+                    let take_up = fmt((spring.stroke + angle).to_degrees());
+                    let close = fmt(-angle.to_degrees());
+                    format!("Slide `{closer}` on at {entry_angle}° from its final angle. Wind leg B by {take_up}° into its slot and turn the hub by {close}° to its final position. Use about {force} N·mm at peak wind.")
+                } else {
+                    let degrees = fmt(spring.stroke.to_degrees());
+                    format!("Wind leg B by {degrees}° with about {force} N·mm. Slide `{closer}` axially onto leg B.")
+                };
+                Some(format!("{entry} {winding} Maintain the hold until the retainers are in place."))
+            }
+        };
+        if let Some(text) = general {
+            indexed.push((at, 0, None, text));
+            continue;
+        }
+        let [x, y, z] = spring.seat_origin.map(fmt);
+        indexed.push((at, 0, None, format!(
+            "Seat the relaxed spring #{} on `{}` at ({x}, {y}, {z}) mm, moving {}. Hold it on the seat until `{}` makes contact.",
+            spring.site, name(spring.seat), direction_words(spring.approach), name(spring.closer)
+        )));
+        if let Some(travel) = spring.release_at_stop {
+            indexed.push((order.order.len(), 2, None, format!(
+                "After the fixed joints have cured, release the preload hold on spring #{} onto the verified rail end stop ({} mm opening travel).",
+                spring.site, fmt(travel)
+            )));
+        } else {
+            indexed.push((at, 2, None, format!(
+            "Release the preload hold on spring #{} after `{}` is secured (allow any adhesive joint carrying preload to cure).",
+            spring.site, name(spring.closer)
+            )));
+        }
+    }
+    indexed.sort_by_key(|(p, phase, i, _)| (*p, *phase, *i));
     // The final step number of each part's line (the ground is step 1).
     let mut number: Vec<usize> = vec![0; order.order.len()];
-    for (k, (p, i, _)) in indexed.iter().enumerate() {
-        if *i < order.order.len().saturating_sub(1) {
+    for (k, (p, _, i, _)) in indexed.iter().enumerate() {
+        if i.is_some_and(|i| i < r) {
             number[*p] = k + 2;
         }
     }
-    for (_, _, t) in indexed {
+    for (_, _, _, t) in indexed {
         let mut out = String::new();
         let mut parts = t.split('\u{0}');
         if let Some(first) = parts.next() {
@@ -253,7 +487,11 @@ fn offset_words(u: [f64; 3]) -> String {
 fn rank(design: &Design, c: usize) -> u8 {
     match design.connectors.get(c).map(|c| c.kind) {
         Some(ConnectorKind::Screw { .. }) => 0,
-        Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }) => 1,
+        Some(
+            ConnectorKind::Slide { .. }
+            | ConnectorKind::Rail { .. }
+            | ConnectorKind::Dovetail { .. },
+        ) => 1,
         Some(ConnectorKind::Pivot { .. }) => 2,
         Some(ConnectorKind::Rest { .. }) => 3,
         _ => 4,
@@ -285,22 +523,26 @@ fn also(
             range_words(design, joint)
         ),
         // `slide(guide, carriage)` / `rail(guide, carriage)`: the second operand slides.
-        Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) if m_is_second => format!(
-            "`{who}` now also slides on `{onto}` ({})",
-            range_words(design, joint)
-        ),
+        Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) if m_is_second => {
+            format!(
+                "`{who}` now also slides on `{onto}` ({})",
+                range_words(design, joint)
+            )
+        }
         Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) => format!(
             "`{who}` is also the guide of `{onto}` ({})",
             range_words(design, joint)
         ),
         // `rest(support, part)`: the second operand is the one that rests.
-        Some(ConnectorKind::Rest { .. }) if m_is_second => format!("`{who}` now also rests on `{onto}`"),
+        Some(ConnectorKind::Rest { .. }) if m_is_second => {
+            format!("`{who}` now also rests on `{onto}`")
+        }
         Some(ConnectorKind::Rest { .. }) => format!("`{onto}` now also rests on `{who}`"),
         // A screw connector's first operand is the hole part, its second the screw (in
         // either source order).
-        Some(ConnectorKind::Screw { .. }) if m_is_second => format!(
-            "`{who}` is also screwed into `{onto}`: turn it in as well until it seats"
-        ),
+        Some(ConnectorKind::Screw { .. }) if m_is_second => {
+            format!("`{who}` is also screwed into `{onto}`: turn it in as well until it seats")
+        }
         Some(ConnectorKind::Screw { .. }) => format!(
             "`{who}` is also screwed onto the thread of `{onto}`: turn it on as well until it seats"
         ),
@@ -375,10 +617,90 @@ fn action(
         }
         ConnectorKind::Glued => format!("Bond `{who}` to `{onto}` with adhesive"),
         ConnectorKind::Nested => format!("Seat `{who}` in its pocket in `{onto}`"),
+        ConnectorKind::Dovetail { .. } => {
+            let edges: Vec<_> = graph
+                .edges
+                .iter()
+                .filter(|e| (e.a == m && e.b == o) || (e.a == o && e.b == m))
+                .filter(|e| {
+                    design
+                        .connectors
+                        .get(e.connector)
+                        .is_some_and(|k| matches!(k.kind, ConnectorKind::Dovetail { .. }))
+                })
+                .collect();
+            let tails = edges.len();
+            // A stacked LAP joint (`lap_dovetail`): the part is lowered onto the other, its
+            // tails into their sockets and its sockets over the other's tails at once, until
+            // its layer rests on the lap.
+            let is_lap = |c: usize| {
+                design.connectors.get(c).is_some_and(|k| match k.kind {
+                    ConnectorKind::Dovetail { dovetail } => {
+                        design.dovetails.get(dovetail).is_some_and(|d| d.dims.lap)
+                    }
+                    _ => false,
+                })
+            };
+            if !edges.is_empty() && edges.iter().all(|e| is_lap(e.connector)) {
+                let own = edges.iter().filter(|e| e.b == m).count();
+                let over = tails - own;
+                let plural = |n: usize, one: &str, many: &str| {
+                    if n == 1 {
+                        format!("its dovetail {one}")
+                    } else {
+                        format!("its {n} dovetail {many}")
+                    }
+                };
+                let mut what = Vec::new();
+                if own > 0 {
+                    let into = if own == 1 {
+                        "its socket"
+                    } else {
+                        "their sockets"
+                    };
+                    what.push(format!(
+                        "{} into {into} in `{onto}`",
+                        plural(own, "tail", "tails")
+                    ));
+                }
+                if over > 0 {
+                    what.push(format!(
+                        "{} over {} of `{onto}`",
+                        plural(over, "socket", "sockets"),
+                        if over == 1 { "the tail" } else { "the tails" }
+                    ));
+                }
+                return format!(
+                    "Lower `{who}` onto `{onto}` ({}) until it rests on the lap",
+                    what.join(" and ")
+                );
+            }
+            match (tails, m_is_second) {
+                (1, true) => format!(
+                    "Slide the dovetail tail of `{who}` into its socket in `{onto}` until it \
+                     sits on the stop ledge"
+                ),
+                (n, true) => format!(
+                    "Slide the {n} dovetail tails of `{who}` into their sockets in `{onto}` until \
+                     they sit on the stop ledges"
+                ),
+                (1, false) => format!(
+                    "Slide the dovetail socket of `{who}` over the tail of `{onto}` until the \
+                     tail sits on the stop ledge"
+                ),
+                (n, false) => format!(
+                    "Slide the {n} dovetail sockets of `{who}` over the tails of `{onto}` until \
+                     the tails sit on the stop ledges"
+                ),
+            }
+        }
         ConnectorKind::PanelMount => {
             format!("Mount `{who}` through `{onto}` and tighten its panel nut from behind")
         }
         ConnectorKind::Bolted { .. } => format!("Bolt `{who}` to `{onto}`"),
+        ConnectorKind::BoltedWithWasher { .. } => {
+            format!("Bolt `{who}` to `{onto}` with the plain washer under the screw head")
+        }
         k => format!("Fit `{who}` to `{onto}` ({})", k.name()),
     }
 }

@@ -1,0 +1,21 @@
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let rod = move(cylinder(16.3mm, 14mm, datum_z()), 15mm, 15mm, 3mm);
+    let post = move(box(5mm, 30mm, 12mm), 29mm, 0mm, 3mm);
+    let base = fuse(box(34mm, 30mm, 3mm), post, rod);
+    let bore = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let lid = cut(box(34mm, 30mm, 3mm), bore);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 31mm, 15mm, 15mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 31mm, 15mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(lid.deck, Seat { d: 1mm }, top));
+
+    let a = provide(base.spring_seat, Seat { d: 20mm }, rod);
+    let b = provide(lid.spring_seat, Seat { d: 20mm }, bore);
+    let guide = spring_rod(provide(base.rod, Seat { d: 16.3mm }, rod), 0.6mm);
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    let bias = spring(a, b, coil, guide);
+    obligation(spring_force(bias) >= 0.05N, fdm);
+    emit assembly(base, lid);
+}

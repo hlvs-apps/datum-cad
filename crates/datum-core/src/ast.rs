@@ -67,6 +67,13 @@ pub enum Item {
     Struct(StructDecl),
     /// `pub? fn name(args) -> Ret { body }`
     Fn(FnDecl),
+    /// `context name: Type = default;` — a module-level CONTEXT parameter
+    /// ([`crate::context`]). It lowers to ordinary function parameters: every
+    /// function of the module that reads it (directly or through a call) gets a
+    /// leading [`FnParam`] with [`FnParam::context`] set, and every call between
+    /// functions of modules declaring the same context passes it on. The item
+    /// stays in the flat program for the tools (configure, the parametric export).
+    Context(ContextDecl),
 }
 
 impl Item {
@@ -78,6 +85,7 @@ impl Item {
             Item::ImportAssembly(d) => d.span,
             Item::Struct(d) => d.span,
             Item::Fn(d) => d.span,
+            Item::Context(d) => d.span,
         }
     }
 
@@ -90,6 +98,7 @@ impl Item {
             Item::ImportAssembly(d) => Some(&d.name.node),
             Item::Struct(d) => Some(&d.name.node),
             Item::Fn(d) => Some(&d.name.node),
+            Item::Context(d) => Some(&d.name.node),
         }
     }
 
@@ -98,9 +107,10 @@ impl Item {
     /// fixed local asset, like a private `let`, not an exported symbol).
     pub fn visibility(&self) -> Visibility {
         match self {
-            Item::Import(_) | Item::ImportGeometry(_) | Item::ImportAssembly(_) => {
-                Visibility::Private
-            }
+            Item::Import(_)
+            | Item::ImportGeometry(_)
+            | Item::ImportAssembly(_)
+            | Item::Context(_) => Visibility::Private,
             Item::Struct(d) => d.vis,
             Item::Fn(d) => d.vis,
         }
@@ -213,6 +223,32 @@ impl ImportAssemblyDecl {
     }
 }
 
+/// `context name: Type = default;` — a module-level context parameter.
+///
+/// Declared once per module; every function of the module may read `name` without
+/// declaring it. It is passed down automatically to every call into a function of a
+/// module that declares the same context (same name and type), it cannot be set
+/// inside such a module, and it is set by NAMED argument (`name: value`) only where
+/// the module is entered from outside (`fn main`, or a module that does not declare
+/// it); omitted there, it is `default`. See [`crate::context`] for the lowering.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextDecl {
+    /// The context's name — the name functions read and the named argument that
+    /// sets it. Never mangled.
+    pub name: Spanned<String>,
+    pub ty: TypeExpr,
+    /// The default value: evaluated (in the declaring module, with no locals in
+    /// scope) when the module is entered without the context being set.
+    pub default: Expr,
+    /// The mangling prefix of the declaring module (`""` for the entry module),
+    /// filled by the module loader — functions of that module are `prefix·name`.
+    pub module: String,
+    /// Its DESCRIPTION: the `///` doc comment written for it ([`crate::doc`]) — the
+    /// description of the group of parameters it flattens into.
+    pub doc: Option<String>,
+    pub span: Span,
+}
+
 /// `pub? struct Name { field: Type, ... }`
 ///
 /// Structs declare typed interface signatures (e.g. `Bore`, `GearMesh`) as well
@@ -230,6 +266,9 @@ pub struct StructDecl {
 pub struct StructField {
     pub name: Spanned<String>,
     pub ty: TypeExpr,
+    /// Its DESCRIPTION: the `///` doc comment written for it ([`crate::doc`]); it also
+    /// describes the constructor parameter of the same name.
+    pub doc: Option<String>,
     pub span: Span,
 }
 
@@ -266,6 +305,14 @@ pub struct FnParam {
     pub ty: TypeExpr,
     /// The default value expression, if the parameter was written `name: T = e`.
     pub default: Option<Expr>,
+    /// Whether this is a module CONTEXT parameter inserted by [`crate::context`]
+    /// (never written in source): it is bound by NAME only — a positional argument
+    /// never binds it — and its default is the context's declared default.
+    pub context: bool,
+    /// Its DESCRIPTION: the `///` doc comment written for it ([`crate::doc`]) — what an
+    /// export shows next to the parameter (a Fusion user parameter's comment). A context
+    /// parameter carries its context's.
+    pub doc: Option<String>,
     pub span: Span,
 }
 
@@ -326,6 +373,16 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    /// `target.name = "3-BS-A-2001_Kopf";` — a part's NAME (LANGUAGE.md §7.5): the one
+    /// assignment whose value is a string literal (the second legal place for one, after
+    /// an `import` path). The parser accepts any target; typeck / eval require
+    /// `<part>.name` (or `<list of parts>.name`).
+    Name {
+        target: Expr,
+        /// The literal's text (quotes stripped) and the literal's span.
+        name: Spanned<String>,
+        span: Span,
+    },
     /// A bare expression statement, e.g. `require(...);`, `connect(...);`.
     Expr { expr: Expr, span: Span },
     /// `if cond { .. } else { .. }` — a statement (NOT an expression; mirrors how
@@ -365,6 +422,7 @@ impl Stmt {
             Stmt::Process { span, .. } => *span,
             Stmt::Emit { span, .. } => *span,
             Stmt::Assign { span, .. } => *span,
+            Stmt::Name { span, .. } => *span,
             Stmt::Expr { span, .. } => *span,
             Stmt::If { span, .. } => *span,
             Stmt::For { span, .. } => *span,

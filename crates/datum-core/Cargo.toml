@@ -13,6 +13,9 @@ ariadne.workspace = true
 serde.workspace = true
 sha2 = "0.11.1"
 rayon.workspace = true
+cavalier_contours = "0.9"
+# The project file (`datum.toml`) and the name registry: a spanned TOML parse.
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 
 # build.rs: the build-time SHA-256 of `src/` (`SOURCE_HASH`).
 [build-dependencies]

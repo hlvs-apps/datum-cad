@@ -59,6 +59,11 @@ args of `spaced`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1447..1469,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -71,6 +76,11 @@ args of `spaced`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1471..1485,
+                ),
             },
             ArgRow {
                 name: "z2",
@@ -83,6 +93,11 @@ args of `spaced`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1487..1501,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -95,8 +110,14 @@ args of `spaced`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    1503..1520,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {
@@ -443,6 +464,11 @@ design: Design {
                     dim: Length,
                 },
             },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
             span: 0..0,
         },
         "sla": TargetInfo {

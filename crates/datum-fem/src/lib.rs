@@ -1,7 +1,6 @@
-//! # datum-fem — approximate print-aware FEM for datum (gmsh + CalculiX)
+//! # datum-fem — approximate print-aware FEM for datum (Gmsh + FieldCraft)
 //!
-//! A standalone engine wrapper (decision D4: gmsh mesh + CalculiX solve, both
-//! run as separate processes; no dependency on `datum-core`). The integration
+//! A standalone structural analysis engine with Gmsh meshing and a native FieldCraft solver. The integration
 //! layer (wave W4b: `GeometryBackend::structural`, E-codes, STEP export,
 //! region classification) drives it through typed Rust APIs and maps every
 //! [`FemError`] to its own diagnostics.
@@ -14,7 +13,7 @@
 //!   → TetMesh (own msh 4.1 parser) → boundary facets
 //!   → shell volume fraction per tet (within perimeters × line width of the boundary)
 //!   → LoadCase resolved on facets (fixtures: all DOF; forces: uniform traction, consistent loads)
-//!   → CalculiX .inp (C3D10, *STATIC, one material per shell-fraction level) → ccx (1 thread) → .dat
+//!   → FieldCraft Tet10 solve → nodal displacements and integration-point stresses
 //!   → per-element extrapolated, stiffness-weighted nodal material stress
 //!   → Solution (max von Mises, interlayer stress (layer normal + shear), safety factor, max deflection)
 //! Engine::analyze = Solution at h and at h × refinement + convergence gate → Analysis
@@ -25,7 +24,7 @@
 //! ```no_run
 //! use datum_fem::*;
 //! # fn main() -> Result<(), FemError> {
-//! let tools = Toolchain::discover()?; // DATUM_GMSH / DATUM_CCX / PATH, version-probed
+//! let tools = Toolchain::discover()?; // libgmsh, version-probed
 //! let engine = Engine::new(tools).with_cache(ResultCache::new("/var/cache/datum/fem"));
 //! let geometry = Geometry::step_file("link.step")?;
 //! let case = LoadCase::new("chain tension")
@@ -75,15 +74,15 @@
 //!   3D meshing from the solid volume and again on the written mesh.
 //! * **No false PASS** (A8): empty regions, missing fixture, no load, a load
 //!   swallowed by a fixture, unconstrained mesh pieces → typed errors; a
-//!   stress that grows under mesh refinement (singularity) →
+//!   stress that grows under mesh refinement outside the singular-edge zone
+//!   (a point-like load, an unresolved concentration) →
 //!   [`Convergence::NonConverged`] naming the location, never a number.
 //! * **Never on the unsafe side**: the convergence gate is one-sided
 //!   (approximate FEM, user decision D1). Every reported value is the larger
 //!   of the base- and refined-mesh values; a value that shrank under
 //!   refinement is reported as a [`Bound::MeshLimitedUpperBound`]. See
 //!   [`analysis`] for the rule.
-//! * **Deterministic**: gmsh and ccx pinned to one thread with fixed
-//!   options; all iteration is over `Vec`s / sorted keys. Identical inputs give
+//! * **Deterministic**: Gmsh uses one thread and the numerical backend uses deterministic ordering; all iteration is over `Vec`s / sorted keys. Identical inputs give
 //!   identical numbers run-to-run (tested).
 //! * **Units**: millimetres, newtons, megapascals throughout.
 //! * **Print strength in three modes**: in-plane von Mises vs XY strength,
@@ -101,32 +100,39 @@
 //! evaluated per element, the strength criterion and its assumptions, and
 //! [`PrintModel::resolving_mesh_size`] for mesh-size guidance when infill < 1.
 //!
-//! ## Stresses next to fixtures
+//! ## Stresses next to singular edges
 //!
-//! An all-DOF fixture is an idealized clamp whose rim is a stress
-//! singularity; nodes within [`Settings::exclusion`] (default: one coarse mesh
-//! size) of a fixture facet are left out of the stress extrema. See
-//! [`solve`].
+//! An all-DOF fixture's rim, the edge of an assembly's contact / tied face or
+//! a fastener's thread zone, and a sharp re-entrant edge may be stress
+//! singularities of the model; nodes within [`Settings::exclusion`] (default:
+//! one base mesh size; a re-entrant edge's `√2 ×` the print shell depth more when the
+//! infill is softer than the shell) of such an edge form its edge zone, which the
+//! convergence gate does not judge. A zone whose peak GROWS under mesh
+//! refinement is singular: it never governs the safety factor and is reported
+//! separately ([`Reported::edge_peaks`]); a zone whose peak settles counts like
+//! any stress. See [`solve`] and [`analysis`].
 
 #![warn(missing_docs)]
 
 pub mod analysis;
+pub mod assembly;
 pub mod cache;
 pub mod case;
-mod ccx;
 pub mod error;
 mod geom;
+mod gmsh_worker;
 pub mod material;
 pub mod mesh;
+mod native;
 mod process;
 pub mod solve;
 pub mod tools;
 pub mod vtu;
 
 pub use analysis::{
-    convergence, Analysis, Bound, Changes, Convergence, ConvergencePolicy, Engine, NonConvergence,
-    Quantity, Reported, Settings, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_REFINEMENT,
-    DEFAULT_STRESS_TOLERANCE,
+    convergence, Analysis, Bound, Changes, Convergence, ConvergencePolicy, EdgePeak, Engine,
+    GoverningEdge, NonConvergence, Quantity, Reported, Settings, DEFAULT_DEFLECTION_TOLERANCE,
+    DEFAULT_REFINEMENT, DEFAULT_STRESS_TOLERANCE,
 };
 pub use cache::{
     cache_key, CacheKey, ResultCache, CACHE_FORMAT_VERSION, DEFAULT_CACHE_MAX_BYTES, SOURCE_HASH,
@@ -146,8 +152,9 @@ pub use mesh::{
     TETS_PER_CUBIC_SIZE,
 };
 pub use solve::{
-    Extremum, Field, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor, Solution,
-    StressDirection, Timings, DEFAULT_ELEMENT_CAP, DEFAULT_TIMEOUT,
+    EdgeZone, Extremum, Field, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor,
+    SingularEdge, Solution, StressDirection, Timings, DEFAULT_ELEMENT_CAP, DEFAULT_TIMEOUT,
+    REENTRANT_TURN_DEG,
 };
 pub use tools::{Tool, Toolchain, PROBE_TIMEOUT};
 pub use vtu::{write_vtu, VTU_SAFETY_FACTOR_CAP};

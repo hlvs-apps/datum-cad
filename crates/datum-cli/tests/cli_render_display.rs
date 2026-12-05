@@ -84,7 +84,10 @@ fn a_server_that_never_reports_its_display_is_killed_and_e0471() {
     let fake = dir.join("wedged-xvfb");
     std::fs::write(
         &fake,
-        format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 600\n", pid_file.display()),
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 600\n",
+            pid_file.display()
+        ),
     )
     .expect("write the fake server");
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -124,7 +127,10 @@ fn a_server_that_never_reports_its_display_is_killed_and_e0471() {
     let stderr = reader.join().expect("stderr reader");
     assert_eq!(status.code(), Some(1), "stderr:\n{stderr}");
     assert!(stderr.contains("E0471"), "{stderr}");
-    assert!(stderr.contains("did not open a display within 10 s"), "{stderr}");
+    assert!(
+        stderr.contains("did not open a display within 10 s"),
+        "{stderr}"
+    );
     assert!(!out.exists(), "no grey drawing may be written");
     // The fake server was killed (and reaped), not left sleeping.
     let pid = std::fs::read_to_string(&pid_file).expect("the fake server ran");

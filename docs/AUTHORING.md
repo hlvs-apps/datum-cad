@@ -41,7 +41,7 @@ syntax. If a form is not shown here, it does not exist.
 ## 2. Program skeleton
 
 A program is a set of top-level **items**: `import`, `import_geometry`,
-`import_assembly`, `struct`, and `fn` (in any order, no top-level header). The entry
+`import_assembly`, `struct`, `fn` and `context` (in any order, no top-level header). The entry
 point is `fn main`, which:
 
 - takes **no parameters** and returns unit;
@@ -301,10 +301,63 @@ without it, exit 3.
 
 ---
 
+### Shared configuration: a module `context`
+
+A module's dimensions live in ONE struct value that every function of the module reads — declare
+it once as a **context** (LANGUAGE.md §3.7):
+
+```datum
+// lib/params.datum
+pub struct Cfg { tb: Length, ll: Length }
+pub fn cfg(tb: Length = 3mm, ll: Length = 14mm) -> Cfg { return Cfg { tb: tb, ll: ll }; }
+context c: Cfg = cfg();
+// lib/parts.datum — any function of `lib` reads `c` (no parameter, no `let c = cfg();`)
+pub fn board(len: Length) -> Solid { return box(16mm, len, c.tb); }
+```
+
+- Inside the module `c` is passed down by itself; **never** write `f(c: …)` there (`E0123`) and
+  never name a parameter / `let` / loop variable `c` (`E0122`).
+- From OUTSIDE (`fn main`, a test file, a module without the declaration) set it by NAME where you
+  enter the module, overriding only what differs through `cfg`'s default arguments:
+  `lib::board(40mm, c: lib::cfg(tb: 4mm))`. Omitted, it is the default `cfg()`.
+- `fn main` cannot read `c` itself (`E0127`); call a function of the module that returns what you
+  need. A one-off variant inside the module is an ordinary parameter (`fn board(len: Length,
+  t: Length = c.tb)`).
+- `datum check` prints a note `N0002` at every call that enters the context.
+
+### Describe every exported parameter (`///`)
+
+A parameter someone may change outside datum — every argument of an exported part function and
+every field of its `context` — needs a **description**: a `///` doc comment (LANGUAGE.md §1.1).
+The parametric export carries it, verbatim, as the parameter's comment (Fusion: the comment column
+of the parameter dialog, docs/targets/FUSION.md §3.4) — for someone with only the Fusion document
+it is the only explanation there is. datum adds the documents the parameter changes and its range;
+say what PHYSICALLY changes and what special values mean, short (one line, under 160 characters,
+`W0961`), in the team's language:
+
+```datum
+pub struct Cfg {
+    tb: Length,   /// Dicke der Schalbretter (radial, innen am Turm)
+    ll: Length,   /// Länge der Lenker (Drehpunkt zu Drehpunkt)
+}
+pub fn maschine(
+    /// Hub des Jochs: 0 = Führung, 9,28 mm = Freigabe
+    hub: Length,
+) -> Part { … }
+```
+
+- `///` above the item, or ONE `///` after it on its line (it describes the item that ends on
+  that line); both at once is `E0960`. A struct field's `///` also describes the constructor
+  parameter of the same name — describe a context's fields once, on the struct.
+- A plain `//` is never exported — keep implementation notes there.
+- An exported parameter without a description is `W0960` at export (it names the parameter and
+  points at its declaration).
+
 ## 3. The type system (what is assignable to what)
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
-`Bool`, `Solid`, `Part`, `Axis`, `FitClass`, `StandardPart`, `Material`, any declared
+`Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`,
+`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, any declared
 **struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
 list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
 `s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
@@ -387,9 +440,12 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `intersect(a: Solid, b: Solid)` | `Solid` | `intersect(cylinder(10.0mm, 20.0mm, datum_z()), slab)` — keep only the material inside **both** (clip to an envelope; a tab = `box` ∩ `cylinder`). A `union` operand keeps each body's overlap. Disjoint / only-touching operands (empty result) → `E0490` |
 | `rotate(solid: Solid, ax, ay, az, angle: Angle)` | `Solid` | `rotate(widget, 1, 0, 0, 90deg)` — rigidly **rotate** `solid` by `angle` about the direction `(ax,ay,az)` through the **origin** (bare numbers: `1,0,0`=`+X`, `0,0,1`=`+Z`; need not be unit length). Zero axis `(0,0,0)` → `E0464`; `angle == 0` is a valid identity; non-finite → `E0408`. Compose with `move` to rotate about another point. `bore_hole` tolerates a rotation **about `+Z`** of its blank (it commutes with the bore), but a rotation **off `+Z`** tilts the blank → `E0465`; rotate about `+Z`, or drill BEFORE the rotation. |
 | `rect_profile(w: Length, h: Length)` | `Profile` | `rect_profile(40.0mm, 20.0mm)` — a closed 2D `w`x`h` rectangle centred on the origin. Dimensions **positive** else `E0439` |
-| `circle_profile(d: Length)` | `Profile` | `circle_profile(12.0mm)` — a closed circle of **diameter** `d`. `d` **positive** else `E0439` |
+| `circle_profile(d: Length)` | `Profile` | `circle_profile(12.0mm)` — a closed circle of **diameter** `d`, built as the **exact** circle (no polygon facets). `d` **positive** else `E0439` |
 | `regular_profile(n: Count, across_flats: Length)` | `Profile` | `regular_profile(6, 18.0mm)` — a regular `n`-gon sized by its **across-flats** distance (the hex-bar spanner size). `n >= 3` else `E0439` |
-| `rounded_rect_profile(w: Length, h: Length, r: Length)` | `Profile` | `rounded_rect_profile(40.0mm, 20.0mm, 5.0mm)` — a `w`x`h` rectangle with corner radius `r` (a slot). dims **positive**, `2r <= w` and `2r <= h`, else `E0439` |
+| `rounded_rect_profile(w: Length, h: Length, r: Length)` | `Profile` | `rounded_rect_profile(40.0mm, 20.0mm, 5.0mm)` — a `w`x`h` rectangle with corner radius `r` (a slot): **exact** straight sides and true quarter-arc corners (`2r == h` is a stadium). dims **positive**, `2r <= w` and `2r <= h`, else `E0439` |
+| `surface_patch(rows: [[(Length, Length, Length)]])` | `Surface` | Draw a 2×2 through 64×64 rectangular control net in the modeling frame. Columns run along u and rows along v. Each interior pole influences its local knot spans. A 2×2 net produces a bilinear face, a 4×4 net a bicubic Bézier face. Convert the face to a solid to emit it. |
+| `ellipse_profile(width: Length, height: Length)` | `Profile` | `ellipse_profile(38mm, 22mm)` — an exact ellipse centered at the origin, full diameters along X and Y. Both positive (`E0439`). Fusion keeps both diameters editable in extrusions, revolutions, arc sweeps and ordinary lofts. Re-export if the major axis changes or the diameters become equal. |
+| `spline_profile(points: [(Length, Length)])` | `Profile` | `spline_profile([(6mm,0mm),(2mm,4mm),(-5mm,2mm),(-4mm,-2mm),(0mm,-3mm)])` — smooth closed outline through 3–1024 ordered landmarks. Omit the repeated endpoint. A degenerate or crossed landmark polygon gives `E0486`, a self-crossing interpolant gives `E0443` on build. |
 | `polygon_profile(points: [(Length, Length)])` | `Profile` | `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])` — an **arbitrary** closed outline through section-local points (either winding; do **not** repeat the first point). Vertices may be computed (`(w - h * tan(lean), h)`). < 3 / > 1024 points, a repeated point, zero area or a self-intersection → `E0486` at `datum check` |
 | `offset_profile(p: Profile, d: Length)` | `Profile` | `offset_profile(outline, 0.4mm)` — grow `p` outward by `d` (round convex corners), shrink when `d < 0`. An inward offset that collapses/splits the outline → `E0487` |
 | `fillet_profile(p: Profile, r: Length \| [Length])` | `Profile` | `fillet_profile(rect_profile(40.0mm, 20.0mm), 3.0mm)` rounds every sharp corner; `fillet_profile(poly, [0.0mm, 2.0mm, 2.0mm, 0.0mm])` one radius **per corner** in order (polygon: authored order; rect: CCW from lower-left; `0mm` = sharp). A radius that does not fit, a wrong count, or a round base → `E0488` |
@@ -398,7 +454,12 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440`. `sweep` takes the profile as the helix's **axial section** (local `+X` radially outward, `+Y` along the axis, origin on the helix; the axis runs through `(-radius, 0, 0)`, a right-hand helix) — a V profile on a core is a screw thread; taller than `pitch` or reaching the axis → `E0443` |
 | `point_path(points: [(Length, Length, Length)], up)` / `closed_point_path(points, up)` | `Path` | `closed_point_path([(30mm * cos(i * 15deg), 20mm * sin(i * 15deg), 0mm) for i in 0..24], (0, 0, 1))` — a **smooth 3D spine through the points** (open, or a closed loop — do not repeat the first point). `up` keeps a swept profile upright: one unit-less direction `(x, y, z)`, or a `[(x, y, z)]` with **one per point** (for a path that climbs vertically or banks). < 2 (closed: 3) or > 10000 points, a repeated point, a collinear loop, a zero `up`, a wrong `up` count, or `up`s > 90° apart → `E0494` |
 | `sweep(profile: Profile, path: Path)` | `Solid` | `sweep(circle_profile(10.0mm), arc_path(30.0mm, 90deg))` — **drag** a 2D `profile` along a curved `path` (a pipe/elbow/spring). A degenerate profile → `E0439`; a degenerate path → `E0440`; a self-intersecting sweep (the path bends tighter than the section) → `E0443` |
+| `trim_surface(s: Surface, u_min, u_max, v_min, v_max)` | `Surface` | `trim_surface(s, 0.25, 0.75, 0, 1)` keeps the middle half in U over the full V range. Bounds are dimensionless fractions of the input surface's UV domain. Each interval must satisfy `0 <= min < max <= 1` (E0515). |
+| `sweep_sections(profiles: [Profile], path: Path)` | `Solid` | `sweep_sections([circle_profile(6mm), circle_profile(12mm)], arc_path(30mm,90deg))` builds a widening elbow. Give one profile per point of a point path, or 2–256 at equal angular intervals on an arc/helix. Closed paths wrap back to the first section. |
 | `loft(profiles: [Profile], height: Length, axis: Axis)` | `Solid` | `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())` — **blend** between 2+ `profiles` placed evenly along `axis` (`+Z`) over `height` (a square-to-round transition). Fewer than 2 (or more than 256) profiles → `E0442`; height **positive** else `E0441`; incompatible sections → `E0443` |
+| `stitch(patches: [Surface])` | `Solid` | Sew 2–256 patch faces into one closed solid. Share the boundary curves along a seam. A missing side, duplicate patch, or disconnected shell fails with `E0513`. |
+| `thicken(patch: Surface, distance: Length)` | `Solid` | Offset one patch along its normal and close the sides. A negative length offsets the opposite way. A zero distance or failed solid is `E0514`. |
+| `loft_sections([(profile, (x, y, z), (rx, ry, rz)), …])` | `Solid` | Blend 2–256 independently placed sections, in list order. Give each origin in lengths and each rotation in angles about fixed X, Y, Z in that order. For parallel horizontal sections use `(0deg, 0deg, 0deg)`. |
 | `shell(solid: Solid, open: FaceSet \| [FaceSet], thickness: Length)` | `Solid` | `shell(b, b.face_top, 2.0mm)` — **hollow** `solid` to a uniform wall `thickness`, removing the named open faces (an open-top cup). The open faces are **face sets** from `.face_<tag>` on a `box`: `top` / `bottom` / `xmin` / `xmax` / `ymin` / `ymax` / `all`. A tag naming no face → `E0434`; thickness **positive** and under half the smallest extent else `E0437`; the open set non-empty and not all faces else `E0438` |
 | `fillet_edges(edges: EdgeSet, radius: Length)` | `Solid` | `fillet_edges(b.edge_vertical, 5.0mm)` — round **only** the named edges of a solid at a uniform `radius` (the **selective** fillet). `edges` is an **edge set** from `.edge_<tag>` on a `box`: `top` (4 top-rim) / `bottom` (4 bottom-rim) / `vertical` (4 uprights) / `all` (12) — or an `edge_between(...)`. A tag naming no edge → `E0434`; radius **positive** else `E0435`; too large for the smallest selected edge → `E0436` |
 | `chamfer_edges(edges: EdgeSet, distance: Length)` | `Solid` | `chamfer_edges(b.edge_top, 2.0mm)` — bevel **only** the named edges at a uniform setback `distance` (the **selective** chamfer). Same edge sets and error codes as `fillet_edges` |
@@ -429,6 +490,8 @@ All three accept the `..list` spread in their variadic slot (§7).
 |---|---|---|
 | `mesh(part: Solid)` | `Face` | `connect(mesh(g1), mesh(g2))` — the gear-mesh interface (needs a provided `GearMesh`; else `E0311`) |
 | `center_distance(a: Solid, b: Solid)` | `Length` | `ensure(center_distance(g1, g2) == module*(z1+z2)/2)` |
+| `spring_force(site: SpringSite)` | `Force` | compare the solved pose force in an obligation (§6.14) |
+| `wire_tensile_strength(wire: Material, d: Length)` | `Stress` | tabulated tensile minimum for round spring wire |
 | `clearance(a: Solid, b: Solid)` | `Length` | **only inside `obligation(...)`** — `obligation(clearance(a,b) >= 0.2mm, fdm)`. Direct use is `E0313` |
 | `interference(a: Solid, b: Solid)` | `Count` | **only inside `obligation(...)`** — `obligation(interference(g1,g2) <= 0.0, fdm)`. Direct use is `E0313` |
 | `interference(x: Solid)` | `Count` | **only inside `obligation(...)`** — the solids of `x` against EACH OTHER, every pair: `obligation(interference(layout) <= 0.0, fdm)` (§6.13). Direct use is `E0313` |
@@ -454,6 +517,7 @@ These take **bare norm tokens** (an identifier like `M8`, or an integer like `60
 | Signature | Returns | Use it like this |
 |---|---|---|
 | `cap_screw(size, length)` | `StandardPart` | `cap_screw(M8, 20)` → ISO 4762 M8x20 (length is **required**) |
+| `plain_washer(size)` | `StandardPart` | `plain_washer(M8)` → ISO 7089 plain washer for an M8 screw |
 | `hex_nut(size)` | `StandardPart` | `hex_nut(M8)` → ISO 4032 (must **not** carry a length) |
 | `ball_bearing(designation)` | `StandardPart` | `ball_bearing(608)` → ISO 15 / DIN 625 |
 
@@ -464,6 +528,8 @@ Modeled subsets — outside these ⇒ `E0343`:
   M8 ∈ {12,16,20,25,30,35,40,50,60,70,80}). **M2.5 is written `M2_5`** (`M2.5` is not one
   token) and designated `M2.5x8`. `cap_screw(M7, 20)` → E0343 (unmodeled size);
   `cap_screw(M8, 23)` → E0343 (non-standard length).
+- **Plain washers** use the same nine sizes as cap screws. Read `nominal`, `bore`, `outer_diameter`, and `thickness`. For M8 these are 8, 8.4, 16, and 1.6 mm.
+  At a located bolt, provide bearing material under the washer's ring and leave room for nearby hardware. Two M8 washers on the same flat face intersect at 14 mm centre spacing. Run `datum assembly` to check the seated parts.
 - **Hex nuts** sizes `M2 M2_5 M3 M4 M5 M6 M8 M10 M12`.
 - **Ball bearings** exactly `623 625 608 6000 6200 6201`.
 
@@ -486,9 +552,11 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `nest(pocket: Face, part: Face)` | form-fit nest — located, NOT fastened; must be retained by a part closed over it | `nest(bin.coil_seat, coil.seat);` |
 | `panel_mount(hole: Face, part: Face[, nut])` | bought part through a panel hole, clamped by its own nut (all 6 DOF); the optional `nut` (`hex_nut(M…)` or a nut `Solid`) is placed under the panel, exported and collision-checked — needs `t: Length` in the hole's signature | `panel_mount(bin.socket_hole, socket.flange, hex_nut(M8));` |
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
-| `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
+| `bolt(a: Face, b: Face, fastener: StandardPart[, washer: StandardPart])` | join two interfaces through a fastener, optionally seating a matching washer beneath a cap screw head | `bolt(plate_a.inner, plate_b.inner, cap_screw(M8, 20), plain_washer(M8));` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 | `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` / `tongue_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
+| `joint(socket: Solid, tail: Solid)` over a `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | a DOVETAIL: a split part's tail slid down into its socket onto a 45° stop; a screw / bolt must hold the slide back out (idiom 6.16) | `joint(move(d.socket, 0mm, 15mm, 0mm), move(d.tail, 0mm, 15mm, 0mm));` |
+| `joint(socket: Solid, tail: Solid)` over a `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` | a STACKED LAP's dovetail: a plain tail (no ledge, no fillet) in one layer of the lap, its socket a pocket whose floor is the lap plane; screws through both layers hold the lift (idiom 6.16) | `joint(move(d.socket, 12mm, 0mm, 5mm), move(d.tail, 12mm, 0mm, 5mm));` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
 
 Notes:
@@ -536,9 +604,9 @@ Notes:
 
 ### 4.5 Processes, materials, fit classes
 
-- **Processes** (bare idents): `fdm`, `sla`, `cnc_mill`, `turning`, `casting`. Use in
+- **Processes** (bare idents): `fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`. Use in
   `process fdm;`, `part.process = cnc_mill;`, and as the 2nd arg of `obligation`. Any
-  other ident is `E0100` ("expected one of fdm, sla, cnc_mill, turning, casting").
+  other ident is `E0100` ("expected one of fdm, sla, cnc_mill, turning, casting, laser_cut").
   Declaring a process also enables **DFM (buildability) checks** — the compiler measures
   manufacturability off the IR and *rejects* a part its process cannot make (a hard
   `check`-phase error, not a deferred obligation). v1: the **minimum wall** of a bored
@@ -553,7 +621,11 @@ Notes:
   the `fit: FitClass` field of an interface struct: `Bore { d: 8.0mm, fit: H7 }`. A
   fit pair needs exactly one hole + one shaft; `H7/H7` (two holes) is invalid. An
   unmodeled symbol (`z9`) errors.
-- **Process settings** (FDM only): `process fdm { infill: 0.2, perimeters: 3,
+- **Laser cutting.** Use `process laser_cut { kerf: 0.16mm };` for sheet stock or
+  set `panel.process = laser_cut;` in a mixed assembly. Model through holes in a
+  constant-thickness solid. Run `datum verify <design>`, then `datum export <design> -o parts` for
+  kerf-compensated SVG and DXF files. [Laser-cut sheet parts](../LANGUAGE.md#laser-cut-sheet-parts)
+- **FDM settings**: `process fdm { infill: 0.2, perimeters: 3,
   running_clearance: 0.3mm };` as the FIRST statement of `fn main` declares the design's
   print settings; `part.process = fdm { infill: 1.0 };` overrides per part (unset fields
   inherit). Settings: `running_clearance`, `print_in_place_clearance`, `xy_tolerance`,
@@ -584,7 +656,7 @@ emit expr;                       // fn main only; expr must be Solid/Part/Standa
 if cond { … } else { … }         // STATEMENT (no value); else optional
 for v in lo..hi { … }            // bounded range loop (lo..hi half-open, Count bounds)
 for v in list { … }              // list loop
-part.process = cnc_mill;         // assignment: part.process / part.material only
+part.process = cnc_mill;         // assignment: part.process / .material / .print_up / .name only
 part.material = petg;
 require(pred);  connect(a, b);   // bare expression statement
 ```
@@ -992,7 +1064,7 @@ A part carries a LOAD CASE: region solids (thin slabs flush with the faces) say 
 clamped and where the force acts, in the part's own frame (`+Z` = build direction, unless the
 part sets `p.print_up = (x, y, z);` — e.g. `(1, 0, 0)` printed standing on its end). The part
 MUST have a material (`E0804` otherwise). `datum check` validates it; `datum simulate` (or
-`build`/`verify --fem`) meshes and solves it with gmsh + CalculiX and gates the obligations.
+`build`/`verify --fem`) meshes and solves it with Gmsh + FieldCraft and gates the obligations.
 
 ```datum
 fn main() {
@@ -1015,9 +1087,19 @@ fn beam() -> Solid {
 
 A region that misses the part is `E0806` (never a ~0 MPa pass); `safety_factor` outside an
 `obligation` is `E0313`. `INDETERMINATE` (exit 3) from `simulate` means "not measured" (tools
-missing `W0801`, not converged `W0802` — fillet the sharp corner it names, or, when its hint
+missing `W0801`, not converged `W0802` — fillet the corner it names, or, when its hint
 names a small curved face, give the case the smaller mesh size it suggests (small fillets are
 already refined automatically), element cap / timeout `W0803`), never "passed".
+
+**Singular edges (`W0816`).** At a fixture's edge, a joint edge (assemblies) or a sharp
+re-entrant edge (an unfilleted step, > 60°) the FE stress can grow without bound under mesh
+refinement — a singularity of the model. Such a peak does NOT count in `safety_factor` (it is
+evaluated away from it; the edge contributes its hot-spot stress, the field nearby extrapolated
+to it) and is listed as `W0816` with its location, stress and the safety factor it would imply —
+a warning, the exit code is unchanged. A peak there that SETTLES under refinement (a cantilever's
+root at its clamp) is a real stress and counts. Read `W0816` on a support or joint edge as "the
+idealization's edge"; on a sharp corner that carries load, fillet it — its finite peak then
+counts (a sharp corner can read better than a filleted one, because its real peak is unknown).
 
 A part loaded THROUGH its joints (a chain link: held by the link behind, pulled by the link
 ahead) needs no hand-drawn regions: `joint_tension(link, rear, front, 42N)` takes the two PLACED
@@ -1025,9 +1107,55 @@ joint features of the link (the bindings you fused in — `let rear = move(j.bal
 where the partner presses on `rear` and pulls it toward `front` where the partner presses on
 `front` — the builder knows those bearing patches (a socket's far wall, a ball's near side, on the
 rigid seat). Pull ACROSS the joints' opening axes (a snap joint's hooks hold only its `hold`:
-`E0814` otherwise). Fillet where a neck meets its bar (`fillet_in`), or the sharp corner is
-`W0802`; keep the fillet above `j.mover_top − 2 × running_clearance` so the joint proofs still
+`E0814` otherwise). Fillet where a neck meets its bar (`fillet_in`), or the sharp corner's peak
+is an uncounted `W0816` (or `W0802` when its influence reaches past one mesh size); keep the fillet above `j.mover_top − 2 × running_clearance` so the joint proofs still
 decide the bar analytically. The whole chain: `examples/stand_in_gate.datum`.
+
+**Proving a SPLIT part is rigid** (a part too big for the printer, cut in two and joined by
+dovetails + screws): give the ASSEMBLY the load case — never fuse the halves, never clamp
+each half at the joint. The members are meshed separately; the faces that touch (a split plane,
+dovetail flanks, a screw head on its plate) become CONTACT pairs found geometrically, a printed
+`screw(hole, thread)` is tied in its thread and preloaded, a bought `bolt` is a preloaded
+spring. Then state the three things "rigid" means — stiff, closed, strong — and compare with
+the one-piece part under the SAME supports, loads and mesh size:
+
+```datum
+fn main() {
+    process fdm { infill: 0.4 };
+    let head = assembly(left, right, s1, s2);   // the halves + their printed screws, placed
+    head.material = petg;                       // by the dovetail / screw connectors
+    let kopf = whole();                          // the one-piece reference part
+    kopf.material = petg;
+    let base = move(box(300mm, 2mm, 300mm), -10mm, -2mm, -10mm);   // assembly frame
+    let tip = move(box(300mm, 300mm, 2mm), -10mm, -10mm, 120mm);
+    let split = load_case(head, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm);
+    let one = load_case(kopf, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm);
+    obligation(max_deflection(head, split) <= 1.2 * max_deflection(kopf, one), fdm);  // stiff
+    obligation(joint_gap(head, split) <= 0.05mm, fdm);                                // closed
+    obligation(safety_factor(head, split) >= 2, fdm);                                 // strong
+    emit head;
+}
+```
+
+The regions are in the assembly's frame (the ground member's own, where `datum assembly`
+places everything). `datum simulate` prints per member the safety factor and deflection, per
+joint the gap / slip / pressure, per screw the preload and the force under load. Iterate on
+`tied()` first (`load_case(…, 4mm, tied())`: linear and fast, the stiffness UPPER bound — if
+that fails, contact will too), then prove it with the default `contact()`. Contact is slow on
+big parts (minutes to hours); a contact solve that finds no equilibrium is `W0807` (a member
+held only by contact: add a screw). `joint_gap` belongs on the `contact()` case only (on a
+`tied()` case it is `E0816`: a tied face never opens), and it measures faces that TOUCH in the
+design — a joint modelled with only play measures nothing (`W0808`, never `0 mm`). A printed
+screw through a thin plate needs a mesh size of at most twice its free shank, or the case is
+`W0809` (no preload, so nothing of it is measured).
+
+"Strong" is judged away from the joint's idealized edges: where a printed screw's tied thread
+zone starts, where a contact pair (split plane, dovetail flank, screw head) ends, and at a
+dovetail's sharp root, the FE stress is a singularity that grows with every mesh refinement — it
+does NOT count in `safety_factor(head, split)` and is listed as `W0816` per member (location,
+stress, the safety factor it would imply). So a split part's safety factor is no longer dragged
+to ~0.5 by those edge values; read the `W0816` list to see where the real joint needs care
+(a fillet at a loaded dovetail root, a longer thread engagement).
 
 ### 6.11 A joint that must never fall apart — `ball_joint` + `joint`
 
@@ -1143,7 +1271,10 @@ part. A `union` of moved solids gets none of that — only the clearances someon
 down. If a connector the machine needs does not exist, say so and extend datum; never fall back
 to a union layout.
 
-- printed screws: `screw(placed_hole_cutter, placed_thread)` — keep the placed features;
+- printed screws: `screw(placed_hole_cutter, placed_thread)` — keep the placed features; the
+  thread's part is the one that turns (checked at every angle). A NUT turned onto a fixed stud is
+  `screw(hole, thread, turning(hole))`; `turning(hole, thread)` when either may turn (`W0772`
+  hints at a nut on a held stud);
 - turning / sliding / set-down parts: `pivot`, `slide`, `rail`, `rest` with LOCATED interfaces
   (a marker disc carries the frame; fuse it to a cylinder spanning the pin's / guide's length);
   a `rest`'s locators sit ON the touching faces — a part `datum assembly` measures more than
@@ -1184,6 +1315,218 @@ For a loose COLLECTION of solids that is not mounted (a print bed, a kit of sepa
 0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
 imports one product of a supplied STEP.
 
+### 6.14 A spring-loaded part
+
+Assemble the base and cap with a rigid connector. Locate the coil on two planar seats with
+both locator +Z axes pointing toward the cap. The pin's finished surface guides the
+spring. Its 0.7 mm limit is radial play. Tie the force requirement to the installed site
+and check the assembly before exporting it.
+
+```datum
+struct Seat { d: Length }
+
+fn spring_fixture(force_min: Force = 39N) -> Part {
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 36mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));
+    obligation(spring_force(bias) >= force_min, fdm);
+    return assembly(base, cap);
+}
+
+fn main() { process fdm; emit spring_fixture(); }
+```
+
+Use `datum check` for alignment, stock and operating limits, then `datum assembly`
+for finished bearings, clearance and relaxed insertion under preload. For travel, use a
+real `rail` or `slide` range, place the assembly at each desired driver coordinate, and
+read the certified bounds with `datum simulate --motion`. The two-pose
+[plunger example](../examples/compression_spring_travel.datum) gives 39.794922 N at
+32 mm and 66.324870 N at 28 mm. See [Springs](../LANGUAGE.md#96-springs).
+
+#### A printed leaf spring in one piece with its part
+
+Use `printed_leaf` to build the relaxed cantilever. Place it with `move` or
+`rotate`, fuse its full embedded root into the host, and keep that placed
+binding for `leaf_between`. Apply `process fdm` and assign the host filament and
+`print_up`. The leaf's +X runs along the beam, +Y across its width and +Z
+toward the pad.
+
+- Keep the flexible span at least ten thicknesses long and meet the FDM minimum wall.
+- Back both broad faces of the root overlap with host material over its full length and width.
+- Locate the second part's finished pad with +Z toward the pad material. Leave
+  0.025 mm edge margin around the crown contact throughout travel.
+- Keep the leaf preloaded and the deflection at or below 10% of the span.
+  Check the repeated strain throughout travel. Printing with the beam axis in
+  the layer plane gives the along-layer allowance.
+- Keep the beam gauge and crown intact and leave space for the full bend.
+  Provide a straight pad approach and retain the pad mechanically.
+
+The [complete sliding-pad example](../examples/printed_leaf_spring.datum)
+mounts the pad on a rail with a keeper. Run `datum check` and `datum assembly`
+to verify the root, force and mounting order. `datum export` writes the relaxed
+host for printing and the deflected host in the assembled STEP. Add
+`spring_fem(site)` and run `datum assembly --fem` to request the linear cross-check.
+
+#### A box with a printed living hinge
+
+Model the box and lid as two members. Put a located root at each edge, with
+both +Z axes along the intended hinge axis and relaxed +X pointing from the
+box toward the lid. Reserve the full web's width and thickness at each root.
+Put the box behind A's root plane and the lid beyond B's root plane, and leave
+space for the web and lid to sweep. Use matching FDM settings and filament on
+both parts.
+
+Inside the design function, after defining the two located faces `ra` and `rb`,
+add the web and hinge as follows.
+
+```datum
+let web = living_hinge(12mm, 8mm, 1mm, petg);
+let hinge = flexure_joint(ra, rb, web, 0deg, 20deg, 10deg);
+obligation(spring_torque(hinge) >= 14N * 1mm, fdm);
+```
+
+- Keep the flexible span at least ten times the thickness. For a flat print,
+  use at least two layers of thickness and two extrusion widths of web width.
+  When printing with the hinge axis vertical, use at least two extrusion
+  widths of thickness and two layers of web width.
+- Keep the full operating range within ±30°. A longer web reduces strain for
+  the same angle within that range. The repeated strain limit can narrow the
+  range further.
+- For along-layer bending, keep both resolved build directions perpendicular
+  to the relaxed web span. A build direction with a component along that span
+  incurs the across-layer knockdown.
+- Supplying `at` holds the angle externally. Under an applied load, the
+  external hold must supply the drive torque reported by `datum assembly`
+  (W0834). Omit `at` to solve for a passive equilibrium.
+- Emit both members in one `assembly`. Verify with `datum check` and
+  `datum assembly`. Use `datum export` for the one connected, straight print
+  and the separate working assembly with the curved web.
+
+The [complete clip example](../examples/printed_living_hinge.datum) uses the
+same root and print layout. Its 10° pose requires 14.544410 N·mm of bending
+moment, and assembly certifies the 0–20° operating range.
+
+#### A pull spring on two pins
+
+Place the pins with ordinary rigid connectors. Locate the bearing points with +Z along
+the pull and +Y along both pins. Use `spring(a, b, pull)` and leave a common pin end
+accessible until both hooks are seated. Install the backing keeper before releasing
+the preload. [Extension fixture](../examples/extension_spring.datum)
+
+#### A torsion-sprung lid
+
+Reuse the axle and hub from a ranged `pivot`. Put one locator inside each slot
+with +X across the slot and +Y perpendicular to the axle. Use `torsion_on` to
+set the preload at the closed stop, then compare `spring_torque(site)` with a
+`Torque` threshold. Allow the tip to move inside the backed slot as the spring
+shrinks radially and grows axially. A sloped bearing wall can follow the leg's
+transverse movement as it rises.
+
+The example uses a 1.2 mm wire spring with a 6 mm mean diameter, eight active
+turns, and 25 mm and 10 mm legs. Its 60° flap has a bore sized with
+`fdm.running_clearance`. The cheek and covers leave an axial entry for the
+relaxed coil and go on after the coil and flap. `datum assembly` certifies its
+54–190 N·mm torque range and reports the winding angle and torque in the
+verified mounting order. [Torsion-sprung flap](../examples/torsion_spring.datum)
+
+#### A disc spring under a cap
+
+Apply one `disc_spring` between the lower outer rim seat and the upper inner rim seat.
+Make both planes continuous across their respective rims, and leave the full insertion
+stroke before fastening the cap. Disc stacks and multi-turn wave springs are outside
+the supported model. [Disc fixture](../examples/disc_spring.datum), [wave fixture](../examples/wave_spring.datum)
+
+#### An O-ring face seal
+
+Cut a rectangular groove with uninterrupted cylindrical walls in the floor member.
+Locate the floor and lid on their finished planes. Use `o_ring_gland` with a fractional
+service swell and allow straight lid closure from the open groove. The report checks
+geometry and leaves sealing pressure unspecified. [Face seal fixture](../examples/spring_o_ring.datum)
+
+### 6.15 A plunger held closed by its spring
+
+Use a captive rail with a round guide and an anti-rotation key. Omit `at` so the
+carriage settles under the coil force and the declared dead load. Put a located
+bearing on the cap and another on the carriage. Point both stop axes into the
+allowed half-space and use `spring_stop` on those faces. Bond the cap to the base
+through its own connector so the supporting path reaches ground independently of
+the carriage. Put the hit face on the spring-loaded body or on a member rigidly
+fixed to it. Keep the rail mechanically captive if the load opens the stop.
+
+Run `datum check examples/spring_plunger.datum`, then
+`datum assembly examples/spring_plunger.datum`. The latter reports the measured
+stop reaction and its bearing. With the 10 N load applied, the upper stop carries
+3.265 N and passes the `>= 3N` obligation. Assembly credits preload only when
+the stop has a certified positive lower reaction bound at the same pose with all
+`load(...)` calls removed from the balance. To check a released plunger, use 20 N and compare
+its upper reaction with `== 0N`. The carriage settles at about 6.985 mm. To check
+the effort needed to hold a pose, prescribe `at` on the rail and use
+`drive_force` on its two located interfaces. [Complete plunger example](../examples/spring_plunger.datum)
+
+### 6.16 Splitting a part that is too big for the printer — `dovetail_joint`, `lap_dovetail`
+
+Split the part at a seam plane into two halves (each fits the bed), join them with 2–3
+DOVETAILS along the seam and ONE screw / bolt (the dovetails hold everything but the slide back
+out; the screw holds that). Recipe:
+
+1. Build each half in the SAME frame as the whole part, cut at the seam: the tail half ends on
+   the seam plane, the socket half starts there. Put the seam on a plane you can name.
+2. `let d = dovetail_joint(neck, depth, plate, 14deg, hold);` — `plate` = the thickness AT the
+   seam (a raised rib: the rib's height there, or move the seam off the rib), `hold` = the
+   pull-apart force ONE tail must carry. Leave the fit out: it comes from the process tolerance.
+3. Place the builder frame on the seam: origin on the seam at the plate's BOTTOM, `+x` into the
+   socket half, `+z` up through the plate (a seam along `y` needs no rotation; along `x`:
+   `rotate(…, 0, 0, 1, 90deg)` first). Place `d.tail` and `d.socket` with the SAME `move` /
+   `rotate` for each tail position; fuse every tail into the tail half; cut every socket from the
+   socket half LAST.
+4. `joint(socket_k, tail_k);` per tail; add the screw: a located `bolt(…)` across the seam (the
+   socket half's far face takes the head) or a printed `screw(…)`.
+5. Print both halves with the plate's normal along `print_up` (the default `+Z` when the plate
+   lies flat in its frame).
+6. `datum check` (undercut / fit / strength / printable, analytic); `datum assembly` (zero DOF,
+   the measured proofs per tail, "Slide the 2 dovetail tails … moving down (−Z). Then bolt …").
+
+`examples/dovetail_split_block.datum` is the complete program (two tails + one M3 cap screw).
+Without the screw `datum assembly` reports the tail half loose (`E0366`, "not held in its
+dovetail"); a fit looser than the process' running clearance is `E0796`; a neck too thin for
+`hold` is `E0797` (the message names the width that carries it).
+
+**The stacked lap — `lap_dovetail` (the stronger split, no ledges).** Along the seam half A keeps
+the UPPER layer of the plate, half B the LOWER layer; the layers lie on each other (the lap) and
+each layer carries tails that reach past the lap into the other half; screws go vertically
+through BOTH layers (a clearance hole in A, the thread only in B). Recipe:
+
+1. Pick the lap `x1 ≤ x ≤ x2` (wide enough for the screws: hole + 2 × wall) and the lap plane
+   `zl`. Build A as the whole part ∩ (`x < x1`, all `z`) ∪ (`x1 ≤ x ≤ x2 − g`, `z ≥ zl`), B as the
+   whole part ∩ (`x > x2`) ∪ (`x1 + g ≤ x ≤ x2`, `z < zl`) — `g` = the fit, so only the lap face,
+   the flanks and the screws position the halves.
+2. One `lap_dovetail(neck, depth, layer, angle, hold [, supported])` per layer (`layer` = that
+   layer's thickness). UPPER tails (A's, into B): `move(d.tail, x2, y, zl)` /
+   `move(d.socket, x2, y, zl)`. LOWER tails (B's, into A): the same turned 180° about `y` —
+   `move(rotate(d.tail, 0, 1, 0, 180deg), x1, y, zl)`. Fuse the tails, cut the sockets LAST.
+3. Keep every socket in B's upper half free of B material ABOVE it (anything of B over a socket
+   traps A's tail — `datum assembly` then finds no insertion order).
+4. `joint(socket_k, tail_k);` per tail; `screw(hole, thread)` per printed screw (its thread
+   hole cut from B at the lap plane, its clearance hole from A, the head on A's top).
+5. Print both halves plate down. The upper-layer half's tails and its layer look down above the
+   bed: print it WITH SUPPORT there and say so with `supported` (else the measured printable
+   proof is `E0798`) — or print it upside down if its top is flat.
+6. `datum assembly`: zero DOF with the screws (loose without, `E0366`), "Lower `a` onto `b` (its
+   tails into their sockets … and its sockets over the tails …) until it rests on the lap", then
+   the screws; every dovetail proof per tail.
+
+`examples/lap_dovetail_block.datum` is the complete program (one tail per layer, two M6 screws).
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
@@ -1202,10 +1545,12 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 
 ## 8. Per-part process, material & emit
 
-- `part.process = <process_ident>;` (optionally with settings: `= fdm { infill: 1.0 };`)
-  and `part.material = <material>;` are the **only** assignment forms. The base must be
+- `part.process = <process_ident>;` (optionally with settings: `= fdm { infill: 1.0 };`),
+  `part.material = <material>;`, `part.print_up = (x, y, z);` and `part.name = "<literal>";`
+  (*Part names* below) are the **only** assignment forms. The base must be
   a `let`-bound `Solid`/`Part`; the value must be a process (`fdm`, `cnc_mill`, …) /
-  a material (`petg`, …). Any other assignment target (e.g. `xs[0] = v;`) is rejected.
+  a material (`petg`, …) / a direction / a name literal. Any other assignment target (e.g.
+  `xs[0] = v;`) is rejected.
 - A part's process, settings and material belong to its **geometry**: `let b = a;` makes
   `b` the same part (giving `a` and `b` different processes, settings or materials is
   `E0707` — and so is any part written differently by two bindings, e.g. two calls of a
@@ -1220,6 +1565,23 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   single `emit` is exported to one `-o` file; multiple `emit`s with one `-o` is a
   usage error (split them). `datum export <path> -o <dir>` writes EVERY part — each
   emitted part and each member of an emitted assembly — as `<part>.step` + `<part>.stl`.
+
+### Part names (LANGUAGE.md §7.5)
+
+- `part.name = "3-BS-A-2001_Kopf";` — a STRING LITERAL, on a part, an `assembly(...)` or a list
+  of parts, wherever the code holds that ONE distinct part: inside a builder that makes exactly
+  one part (every call names its copy alike), or where the part is bound. Without a project file
+  any 1–96 characters of `[A-Za-z0-9_-]` (`E0201`; umlauts as `ae`/`oe`/`ue`/`ss`).
+- One name = one distinct part (same geometry, made and printed the same way): two different
+  parts with one name `E0203`, copies named differently `E0202`. A builder that makes SEVERAL
+  distinct parts (its parameters change the geometry) cannot name them with one literal — name
+  each where it is bound: `let brett_a = [b1, b2]; brett_a.name = "…";`.
+- A `datum.toml` above the design (LANGUAGE.md §7.5) adds the project's naming CONVENTION
+  (`E0206` names the wrong field) and the name REGISTRY: a new name is `W0200` until `datum names
+  register <path>` records it (the writing commands refuse it, `E0209`); a number already used or
+  retired is `E0208` — pick a new one, never edit the registry by hand.
+- Names show up as the export's file names, STEP products, Fusion documents, the BOM's `named
+  parts`, and beside the member names in `datum assembly`.
 
 ---
 
@@ -1237,12 +1599,17 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No maps/dicts/sets.** Only homogeneous lists `[T]` and fixed tuples `(T, U, …)`.
 - **No user types beyond `struct`.** No enums, type aliases, unions, generics,
   function types, optionals.
-- **No general strings.** The only string literal is the `import "path";` path.
+- **No globals, no top-level `let` / parameters.** The only module-level value is a
+  `context c: T = default;` (§2): read by the module's functions, set only by name
+  where the module is entered from outside, never inside it (`E0123`).
+- **No general strings.** A string literal is legal only as an `import "path";` path and as
+  a part NAME, `part.name = "3-BS-A-2001_Kopf";` (LANGUAGE.md §7.5) — never a value you bind,
+  pass or compare (`E0200`).
 - **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable forms are
-  `part.process = <process>;`, `part.material = <material>;` and
+  `part.process = <process>;`, `part.material = <material>;`,
   `part.print_up = (x, y, z);` (the print orientation: the part-local direction that points
   up when printed — the FEM / snap-joint build axis; `datum export` writes the STL turned so
-  it points `+Z`).
+  it points `+Z`) and `part.name = "<literal>";` (see *Part names* below).
 - **No absolute coordinates for *part placement*.** A `Part`'s position in an
   assembly derives from connectors (`connect`/`bolt`/`mesh`), never x/y/z. (You
   *may* rigidly `move`/`rotate` a **`Solid`** to re-frame its own geometry — e.g.
@@ -1254,6 +1621,11 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No named arguments to builtins/contracts/standard-part builders** (positional
   only; named ⇒ `E0100`). Named arguments to **your own** `fn`s are fine and
   encouraged (`gear_pair(module: 2.0mm, z1: 17, …)`).
+- **Spring forms are the documented ones only:** purchased round-wire compression,
+  extension and torsion springs, disc and wave springs, O-rings, and printed leaves,
+  printed rectangular coils and living hinges (LANGUAGE.md). Use the dedicated wire or
+  filament stock and position both seats with ordinary assembly connectors. Spring specs and installed sites
+  are separate values. `spring_force(site)` is an obligation-only metric.
 - **No block comments** (`/* */`); only `//` line comments.
 - **Empty list `[]`, empty tuple `()`, 1-element tuple `(a)`** as a tuple — rejected
   / collapses. Tuple arity is always ≥ 2.
@@ -1334,7 +1706,7 @@ Repair-loop heuristics, most common first:
 ## 11. Error code reference (verified)
 
 Front end: `E0001` lex (illegal char/operator), `E0004` lex (numeric overflow),
-`E0002` parse (any unsupported syntax form). `N0001` = advisory note (obligations
+`E0002` parse (any unsupported syntax form), `E0960` an item described twice by `///`. `N0001` = advisory note (obligations
 deferred — **not** an error).
 
 Type checker: **`E0100`** is the catch-all (dimension mismatch, annotation mismatch,
@@ -1345,6 +1717,8 @@ Collection/control-flow band is precise: `E0110` non-Bool `if`, `E0111` dimensio
 arity/non-tuple, `E0114` bad list/tuple literal (empty list, `()`, mixed types),
 `E0116` non-Count index, `E0117` indexing a tuple, `E0118` `len`/index misuse,
 `E0119` bad spread (non-list or wrong element type). `E0118` also covers `concat` misuse.
+Module contexts (§2 *Shared configuration*): `E0122`–`E0128`. Part names (§8 *Part names*,
+LANGUAGE.md §7.5): `E0200`–`E0210`, warnings `W0200`–`W0202`.
 
 Evaluator / static-compose (these need a valid `fn main` to be reached): `E0300` fuel
 exhausted, `E0301` arithmetic overflow, `E0305` division by zero, `E0311` `mesh` with
@@ -1370,7 +1744,22 @@ mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
-`E0510` a write failed (the export's files are removed).
+`E0510` a write failed (the export's files are removed), `E0512` invalid laser stock or cut path. Parametric export (`datum export
+--target fusion -o <dir>`, §4e of ERRORS.md): `W0901` a value that moves with a parameter but no
+expression records (exported frozen), `W0910` a subtree exported as a frozen body, `W0911` a
+derived parameter no expression records, `W0912` a decision no expression records, `W0913` a
+feature held in its form at export (a dropped `cut_opt`), `W0920` a fixed assembly pose that
+moves with a parameter, `W0921` a component frozen because the target cannot build it, `W0922` a
+condition on the parameters Fusion cannot check, `W0923` a script larger than one Fusion call,
+`W0940` a connector closing a loop that moves, `W0941` a freedom no joint kind holds, `W0960` an
+exported parameter without a `///` description, `W0961` a description over 160 characters,
+`W0962` a parameter that changes no Fusion document, `E0920`
+`--strict` refused a fallback, `E0921` an underivable pose, `E0922` the target cannot build the
+model, `E0923` an unknown `--part`, `E0924` the parametric compile does not build what datum
+builds (exit 1), `E0927` a `--motion` value where datum's plan has another structure; datum's own geometry build of the design at the exported values runs first
+(its `E04xx`, exit 1, nothing written).
+
+Dovetails (`dovetail_joint`, LANGUAGE.md §9.3): `E0793` a builder argument / field, `E0794` bad `joint(socket, tail)` operands or a dovetail joining nothing, `E0795` the tail pulls out across the seam, `E0796` the fit jams / is too loose / misses its ledge, `E0797` the tail too weak for `hold`, `E0798` not printable in `print_up`, `E0799` (`datum assembly`) the built halves lack the features (a tail not fused whole or not attached to its half, material left in the socket); `W0787` default hold, `W0788` never joined, `W0789` a measured proof undecided.
 
 Retained joints (`ball_joint` / `hinge_joint` / `joint`, LANGUAGE.md §9.3): `E0720` a builder
 argument, `E0721` an unknown style (`keyed` / `snap` / `snap_repeated`), `E0722` no printable
@@ -1398,12 +1787,16 @@ FEM (§6.10, `docs/ERRORS.md` §4c): check time `E0800` bad `fixture`/`force`/`l
 `E0801` no fixture, `E0802` no nonzero force, `E0803` bad mesh size, `E0804` loaded part without
 a material, `E0805` malformed FEM obligation (incl. `safety_factor <=`/`==`, `max_deflection >=`/`==`),
 `E0812` loaded part without a process, `E0813` / `E0814` a bad `joint_tension` (not a placed joint
-feature of the part / pulling a joint toward its opening); `simulate`/`--fem` `E0806` empty region, `E0807` bad
+feature of the part / pulling a joint toward its opening), `E0815` a bad assembly load case /
+joint model, `E0816` `joint_gap` on a single-part or `tied()` case; `simulate`/`--fem` `E0806` empty region, `E0807` bad
 region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusion covers the part,
-`E0811` `simulate -o` output; INDETERMINATE `W0800` not run (no `--fem`), `W0801` tools missing,
+`E0811` `simulate -o` output, `E0817` an assembly fastener that cannot be modelled; INDETERMINATE
+`W0800` not run (no `--fem`), `W0801` tools missing,
 `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a
 mesh-limited upper bound, `W0806` a region the mesh cannot resolve (smaller mesh size / wider
-region).
+region), `W0807` an assembly's contact solve not converged, `W0808` a `joint_gap` that measured
+nothing, `W0809` a fastener the mesh could not preload; `W0816` singular edge peaks not counted in
+the safety factor (a warning, exit unchanged).
 
 ---
 
@@ -1420,7 +1813,19 @@ region).
       `Solid`.
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
       does not.
+- [ ] Emit the whole spring application in one assembly with both seats, any guide and both torsion leg slots.
+- [ ] Fuse each printed leaf by its full root and keep its span and layer strain within the limits above.
+- [ ] Use `spring_force` for axial springs and leaves and `spring_torque` for torsion. Use geometry checks for O-rings.
+- [ ] Keep hook-on, winding or groove entry accessible before installing the last keeper or lid.
+- [ ] Put stop locators on finished bearing planes and use a support rigidly anchored to ground.
+- [ ] Apply operating loads in the ground axes. Use a separate emitted pose for each load case.
+- [ ] Keep pin and rail retention when a stop opens. Run `datum assembly` to verify it.
+- [ ] Read the stop reaction or signed drive effort against the intended pose obligation.
+      Check prescribed ranges with `datum simulate --motion` and resolve any W0830.
+      Check preload through the full range and leave room for relaxed installation.
 - [ ] Each face gets at most one `provide` (or several LOCATED ones, each with its own locator).
+- [ ] Every parameter an export exposes (part-function arguments, `context` fields) has a `///`
+      description of what it changes (`W0960`).
 
 ---
 

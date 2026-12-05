@@ -1,0 +1,8 @@
+// A module context: declared once, read by every function of `lib` that needs it.
+pub struct Cfg { tb: Length, wb: Length, n: Count }
+pub fn cfg(tb: Length = 3mm, wb: Length = 16mm, n: Count = 2) -> Cfg {
+    return Cfg { tb: tb, wb: wb, n: n };
+}
+context c: Cfg = cfg();
+pub fn half_t() -> Length { return c.tb / 2.0; }
+pub fn thickness() -> Length { return c.tb; }

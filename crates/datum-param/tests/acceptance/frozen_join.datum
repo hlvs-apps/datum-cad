@@ -1,0 +1,13 @@
+// Fusion acceptance (datum-param): a parametric plate (z = -plate_t .. 0) fused with a
+// fixed block — in the Fusion model the block is a FROZEN exact body joined to the plate
+// (the spike's 11-frozen-body.ts geometry).
+fn main() {
+    process fdm;
+    emit frozen_join();
+}
+
+fn frozen_join(plate_t: Length = 3.0mm) -> Solid {
+    let plate = move(box(30.0mm, 20.0mm, plate_t), 0.0mm, 0.0mm, -plate_t);
+    let block = move(box(12.0mm, 8.0mm, 5.0mm), 3.0mm, 4.0mm, 0.0mm);
+    return fuse(plate, block);
+}

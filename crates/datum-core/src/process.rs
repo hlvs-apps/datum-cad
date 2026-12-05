@@ -2,7 +2,7 @@
 //!
 //! v2 replaces v1's top-level `target NAME = PROCESS { ... };` declarations with
 //! a small, fixed set of BUILT-IN process idents — `fdm`, `sla`, `cnc_mill`,
-//! `turning`, `casting` — whose manufacturing parameters (minimum wall, draft
+//! `turning`, `casting`, `laser_cut` — whose manufacturing parameters (minimum wall, draft
 //! angle, tool radius, ...) live HERE, in Rust, rather than in `.datum` source.
 //!
 //! These idents are what `process <ident>;` (the build default, set in `fn main`)
@@ -23,7 +23,7 @@
 //! perimeters: 3, running_clearance: 0.3mm };` in `fn main` declares the design's
 //! settings block, and `part.process = fdm { infill: 1.0 };` overrides fields per part.
 //! Unset fields inherit the declared block, which inherits the built-in defaults
-//! below. Only [`BuiltinProcess::Fdm`] has settings in this version
+//! below. FDM and laser cutting have settings
 //! ([`BuiltinProcess::settings`]); a settings block on any other process is `E0700`.
 //!
 //! The settings are deliberately NOT part of [`BuiltinProcess::params`] /
@@ -73,18 +73,21 @@ pub enum BuiltinProcess {
     Turning,
     /// Casting (net-shape, draft + minimum wall driven).
     Casting,
+    /// Through-cutting flat sheet stock.
+    LaserCut,
 }
 
 impl BuiltinProcess {
     /// All built-in processes, in a fixed, deterministic order. Used to seed
     /// [`crate::ir::Design::targets`] so every process is a resolvable obligation
     /// target regardless of whether the program names it.
-    pub const ALL: [BuiltinProcess; 5] = [
+    pub const ALL: [BuiltinProcess; 6] = [
         BuiltinProcess::Fdm,
         BuiltinProcess::Sla,
         BuiltinProcess::CncMill,
         BuiltinProcess::Turning,
         BuiltinProcess::Casting,
+        BuiltinProcess::LaserCut,
     ];
 
     /// Resolve a source ident (`"fdm"`, `"cnc_mill"`, ...) to a built-in process,
@@ -95,6 +98,7 @@ impl BuiltinProcess {
             "sla" => BuiltinProcess::Sla,
             "cnc_mill" => BuiltinProcess::CncMill,
             "turning" => BuiltinProcess::Turning,
+            "laser_cut" => BuiltinProcess::LaserCut,
             "casting" => BuiltinProcess::Casting,
             _ => return None,
         })
@@ -109,6 +113,7 @@ impl BuiltinProcess {
             BuiltinProcess::CncMill => "cnc_mill",
             BuiltinProcess::Turning => "turning",
             BuiltinProcess::Casting => "casting",
+            BuiltinProcess::LaserCut => "laser_cut",
         }
     }
 
@@ -122,6 +127,7 @@ impl BuiltinProcess {
             BuiltinProcess::CncMill => "CNC_MILL",
             BuiltinProcess::Turning => "TURNING",
             BuiltinProcess::Casting => "CASTING",
+            BuiltinProcess::LaserCut => "LASER_CUT",
         }
     }
 
@@ -148,6 +154,7 @@ impl BuiltinProcess {
                 m.insert("min_wall".to_string(), Quantity::mm(0.8));
                 m.insert("tool_radius".to_string(), Quantity::mm(0.4));
             }
+            BuiltinProcess::LaserCut => {} // Sheet stock has no process-wide minimum wall.
             BuiltinProcess::Casting => {
                 m.insert("min_wall".to_string(), Quantity::mm(3.0));
                 m.insert("draft".to_string(), deg(2.0));
@@ -160,9 +167,7 @@ impl BuiltinProcess {
     /// [`Quantity`] in mm — the thinnest wall the process can reliably produce.
     /// Reads the single source of truth, [`BuiltinProcess::params`], so the DFM
     /// checker ([`crate::dfm`]) and the obligation engine see the SAME number.
-    /// Every built-in process declares a `min_wall`, so this never returns `None`
-    /// for a real process; the `Option` is defensive against a future process
-    /// that omits it (the DFM rule then simply does not fire — no false positive).
+    /// Laser cutting has no process-wide minimum wall and returns `None`.
     pub fn min_wall(self) -> Option<Quantity> {
         self.params().get("min_wall").copied()
     }
@@ -182,11 +187,12 @@ impl BuiltinProcess {
 
 impl BuiltinProcess {
     /// The tunable SETTINGS this process accepts (`process fdm { … }`), in
-    /// documentation order. Only FDM has settings in this version; every other
+    /// documentation order. FDM and laser cutting have settings; every other
     /// process returns an empty slice (a settings block on it is `E0700`).
     pub fn settings(self) -> &'static [SettingSpec] {
         match self {
             BuiltinProcess::Fdm => &FDM_SETTINGS,
+            BuiltinProcess::LaserCut => std::slice::from_ref(&LASER_KERF),
             _ => &[],
         }
     }
@@ -387,6 +393,13 @@ impl SettingSpec {
         }
     }
 }
+
+/// Full measured cut width in mm. Zero exports nominal paths for CAM compensation.
+pub const LASER_KERF: SettingSpec = SettingSpec {
+    name: "kerf",
+    kind: SettingKind::NonNegativeLength,
+    default: 0.0,
+};
 
 /// The FDM settings, in documentation order (see the module docs for every
 /// default's source). [`FdmSettings`] holds one resolved value per entry.
@@ -643,15 +656,15 @@ mod tests {
         for p in BuiltinProcess::ALL {
             let info = t.get(p.ident()).expect("process seeded");
             assert_eq!(info.kind, p.kind_name());
-            assert!(!info.fields.is_empty(), "{} has params", p.ident());
+            assert_eq!(info.fields, p.params());
         }
     }
 
     #[test]
-    fn every_process_declares_a_min_wall_dfm_threshold() {
+    fn min_wall_thresholds_match_the_process_catalog() {
         // The DFM min-wall rule reads `min_wall` from the same params table the
-        // obligation engine does. Every built-in process must declare one (a
-        // Length), so the rule has a threshold to measure against.
+        // obligation engine does. Sheet cutting verifies its profile on the built solid.
+        assert!(BuiltinProcess::LaserCut.min_wall().is_none());
         let expected = [
             (BuiltinProcess::Fdm, 1.2),
             (BuiltinProcess::Sla, 0.6),
@@ -660,7 +673,7 @@ mod tests {
             (BuiltinProcess::Casting, 3.0),
         ];
         for (p, mm) in expected {
-            let w = p.min_wall().expect("every process declares min_wall");
+            let w = p.min_wall().expect("process declares min_wall");
             assert_eq!(w.dim, Dimension::Length);
             assert!(
                 crate::units::approx_eq(w.value, mm, 1e-12),
@@ -671,10 +684,10 @@ mod tests {
     }
 
     #[test]
-    fn only_fdm_has_settings_and_every_default_is_valid() {
+    fn supported_process_settings_and_defaults() {
         assert_eq!(BuiltinProcess::Fdm.settings().len(), FDM_SETTINGS.len());
         for p in BuiltinProcess::ALL {
-            if p != BuiltinProcess::Fdm {
+            if !matches!(p, BuiltinProcess::Fdm | BuiltinProcess::LaserCut) {
                 assert!(p.settings().is_empty(), "{} has no settings", p.ident());
             }
         }

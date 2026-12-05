@@ -4,10 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "datum cad — approximate print-aware FEM: gmsh meshing + CalculiX solve as subprocesses (no datum-core dependency)"
+description = "datum cad — approximate print-aware FEM: Gmsh meshing and native FieldCraft structural analysis (no datum-core dependency)"
 
 [dependencies]
+datum-cudss = { path = "../datum-cudss" }
+feral-metis = "0.4.0"
+fieldcraft-model = { git = "https://github.com/tangency-labs/fieldcraft", rev = "e7b62333049ea788043becac7cf16c454f9b75e0" }
+fieldcraft-fem = { git = "https://github.com/tangency-labs/fieldcraft", rev = "e7b62333049ea788043becac7cf16c454f9b75e0" }
+fieldcraft-solver = { git = "https://github.com/tangency-labs/fieldcraft", rev = "e7b62333049ea788043becac7cf16c454f9b75e0" }
 postcard = { version = "1.2.0", features = ["use-std"] }
+rayon.workspace = true
 rstar = "0.14.0"
 serde.workspace = true
 sha2 = "0.11.1"
@@ -15,6 +21,9 @@ tempfile = "3.27.0"
 vtkio = { version = "=0.7.0-rc2", default-features = false, features = ["xml"] }
 wait-timeout = "0.2.1"
 which = "8.0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 sha2 = "0.11.1"

@@ -177,16 +177,7 @@ pub fn rotate_shape(
     angle: Quantity,
     span: Span,
 ) -> ShapeId {
-    design.add_shape(
-        ShapeKind::Rotate {
-            ax,
-            ay,
-            az,
-            angle,
-        },
-        span,
-        vec![solid],
-    )
+    design.add_shape(ShapeKind::Rotate { ax, ay, az, angle }, span, vec![solid])
 }
 
 /// Symbolically MIRROR `solid` across the plane through its local origin with
@@ -291,7 +282,12 @@ pub fn arc_path(design: &mut Design, radius: Quantity, angle: Quantity) -> PathI
 /// `helix_path(radius, pitch, turns)` — a helical path (a spring/thread). Records
 /// the `Path::Helix` in the path arena; the §3 discretization to a wire and the
 /// degeneracy check (E0440: non-positive radius/pitch/turns) fire at lowering.
-pub fn helix_path(design: &mut Design, radius: Quantity, pitch: Quantity, turns: Quantity) -> PathId {
+pub fn helix_path(
+    design: &mut Design,
+    radius: Quantity,
+    pitch: Quantity,
+    turns: Quantity,
+) -> PathId {
     design.add_path(Path::Helix {
         radius,
         pitch,
@@ -498,13 +494,7 @@ pub fn insertion_channel(
 /// Build an axis-aligned rectangular box of the given extents, one corner at the
 /// origin. Returns the new shape's id. Like `cylinder`, it has no construction
 /// inputs (it is a primitive) and records its dimensions for lowering.
-pub fn box3(
-    design: &mut Design,
-    dx: Quantity,
-    dy: Quantity,
-    dz: Quantity,
-    span: Span,
-) -> ShapeId {
+pub fn box3(design: &mut Design, dx: Quantity, dy: Quantity, dz: Quantity, span: Span) -> ShapeId {
     design.add_shape(ShapeKind::Box { dx, dy, dz }, span, Vec::new())
 }
 
@@ -760,11 +750,17 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             | ShapeKind::Cone { .. }
             | ShapeKind::Revolve { .. }
             // A sphere / general revolve (W3) is likewise not a meshing primitive.
+            | ShapeKind::SurfacePatch { .. }
             | ShapeKind::Sphere { .. }
             | ShapeKind::RevolveProfile { .. }
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }
+            | ShapeKind::SweepSections { .. }
             | ShapeKind::Loft { .. }
+            | ShapeKind::Stitch
+            | ShapeKind::Thicken { .. }
+            | ShapeKind::TrimSurface { .. }
+            | ShapeKind::PlacedLoft { .. }
             // An intersection's outer size is bounded by BOTH operands, so it has no
             // IR-knowable pitch diameter of its own (it may cut a gear's teeth away):
             // it contributes nothing rather than over-reporting a base's diameter.
@@ -856,7 +852,14 @@ mod tests {
         let mut d = Design::default();
         let ax = datum_z(&mut d, span());
         let peg = cylinder(&mut d, Quantity::mm(6.0), Quantity::mm(4.0), ax, span());
-        let row = linear_pattern(&mut d, peg, Quantity::count(5.0), Quantity::mm(10.0), ax, span());
+        let row = linear_pattern(
+            &mut d,
+            peg,
+            Quantity::count(5.0),
+            Quantity::mm(10.0),
+            ax,
+            span(),
+        );
         let s = &d.shapes[row.0];
         assert!(matches!(
             s.kind,
@@ -921,7 +924,14 @@ mod tests {
         let mut d = Design::default();
         let ax = datum_z(&mut d, span());
         let cyl = cylinder(&mut d, Quantity::mm(34.0), Quantity::mm(6.0), ax, span());
-        let row = linear_pattern(&mut d, cyl, Quantity::count(4.0), Quantity::mm(50.0), ax, span());
+        let row = linear_pattern(
+            &mut d,
+            cyl,
+            Quantity::count(4.0),
+            Quantity::mm(50.0),
+            ax,
+            span(),
+        );
         let dia = pitch_diameter(&d, row).expect("a pattern reports its base diameter");
         assert_eq!(dia.value, 34.0);
     }
@@ -933,8 +943,14 @@ mod tests {
         let mut d = Design::default();
         let ax = datum_z(&mut d, span());
         let boss = cylinder(&mut d, Quantity::mm(6.0), Quantity::mm(4.0), ax, span());
-        let circle =
-            circular_pattern(&mut d, boss, Quantity::count(6.0), Quantity::mm(25.0), ax, span());
+        let circle = circular_pattern(
+            &mut d,
+            boss,
+            Quantity::count(6.0),
+            Quantity::mm(25.0),
+            ax,
+            span(),
+        );
         let s = &d.shapes[circle.0];
         assert!(matches!(
             s.kind,
@@ -949,7 +965,13 @@ mod tests {
         // The fillet is `[base]`-linked (the same single-shape-input shape a
         // bore_hole's blank uses): input 0 is the base solid.
         let mut d = Design::default();
-        let block = box3(&mut d, Quantity::mm(50.0), Quantity::mm(30.0), Quantity::mm(20.0), span());
+        let block = box3(
+            &mut d,
+            Quantity::mm(50.0),
+            Quantity::mm(30.0),
+            Quantity::mm(20.0),
+            span(),
+        );
         let rounded = fillet(&mut d, block, Quantity::mm(4.0), span());
         let s = &d.shapes[rounded.0];
         assert!(matches!(
@@ -1028,7 +1050,13 @@ mod tests {
         // The chamfer is `[base]`-linked (the same single-shape-input shape a
         // fillet's base uses): input 0 is the base solid.
         let mut d = Design::default();
-        let block = box3(&mut d, Quantity::mm(50.0), Quantity::mm(30.0), Quantity::mm(20.0), span());
+        let block = box3(
+            &mut d,
+            Quantity::mm(50.0),
+            Quantity::mm(30.0),
+            Quantity::mm(20.0),
+            span(),
+        );
         let bevelled = chamfer(&mut d, block, Quantity::mm(4.0), span());
         let s = &d.shapes[bevelled.0];
         assert!(matches!(
@@ -1056,7 +1084,13 @@ mod tests {
         // and records the edge SubShapeRef + radius for lowering.
         use crate::ir::SubShapeKind;
         let mut d = Design::default();
-        let block = box3(&mut d, Quantity::mm(50.0), Quantity::mm(30.0), Quantity::mm(20.0), span());
+        let block = box3(
+            &mut d,
+            Quantity::mm(50.0),
+            Quantity::mm(30.0),
+            Quantity::mm(20.0),
+            span(),
+        );
         let edges = SubShapeRef {
             shape: block,
             kind: SubShapeKind::Edge,
@@ -1078,7 +1112,13 @@ mod tests {
         // the edge ref + distance are recorded.
         use crate::ir::SubShapeKind;
         let mut d = Design::default();
-        let block = box3(&mut d, Quantity::mm(50.0), Quantity::mm(30.0), Quantity::mm(20.0), span());
+        let block = box3(
+            &mut d,
+            Quantity::mm(50.0),
+            Quantity::mm(30.0),
+            Quantity::mm(20.0),
+            span(),
+        );
         let edges = SubShapeRef {
             shape: block,
             kind: SubShapeKind::Edge,
@@ -1108,7 +1148,8 @@ mod tests {
             tag: "all".to_string(),
         };
         let rounded = fillet_edges(&mut d, cyl, edges, Quantity::mm(2.0), span());
-        let dia = pitch_diameter(&d, rounded).expect("a selective fillet reports its base diameter");
+        let dia =
+            pitch_diameter(&d, rounded).expect("a selective fillet reports its base diameter");
         assert_eq!(dia.value, 34.0);
     }
 
@@ -1120,8 +1161,14 @@ mod tests {
         let mut d = Design::default();
         let ax = datum_z(&mut d, span());
         let cyl = cylinder(&mut d, Quantity::mm(12.0), Quantity::mm(6.0), ax, span());
-        let circle =
-            circular_pattern(&mut d, cyl, Quantity::count(8.0), Quantity::mm(40.0), ax, span());
+        let circle = circular_pattern(
+            &mut d,
+            cyl,
+            Quantity::count(8.0),
+            Quantity::mm(40.0),
+            ax,
+            span(),
+        );
         let dia = pitch_diameter(&d, circle).expect("a pattern reports its base diameter");
         assert_eq!(dia.value, 12.0);
     }

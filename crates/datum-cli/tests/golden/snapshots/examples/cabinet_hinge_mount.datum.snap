@@ -47,6 +47,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2541..2571,
+                ),
             },
             ArgRow {
                 name: "base_thick",
@@ -59,6 +64,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2577..2607,
+                ),
             },
             ArgRow {
                 name: "channel_thick",
@@ -71,6 +81,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2613..2643,
+                ),
             },
             ArgRow {
                 name: "bp_width",
@@ -83,6 +98,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2649..2679,
+                ),
             },
             ArgRow {
                 name: "side_clear",
@@ -95,6 +115,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2733..2763,
+                ),
             },
             ArgRow {
                 name: "cav_w",
@@ -109,6 +134,11 @@ args of `cabinet_hinge_mount`: Ok(
                 formula: Some(
                     "bp_width + side_clear",
                 ),
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2818..2863,
+                ),
             },
             ArgRow {
                 name: "lip_over",
@@ -121,6 +151,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2924..2954,
+                ),
             },
             ArgRow {
                 name: "mouth_width",
@@ -135,6 +170,11 @@ args of `cabinet_hinge_mount`: Ok(
                 formula: Some(
                     "cav_w - 2 * lip_over",
                 ),
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3013..3057,
+                ),
             },
             ArgRow {
                 name: "side_wall",
@@ -147,6 +187,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3106..3137,
+                ),
             },
             ArgRow {
                 name: "rib_width",
@@ -161,6 +206,11 @@ args of `cabinet_hinge_mount`: Ok(
                 formula: Some(
                     "cav_w + 2 * side_wall",
                 ),
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3183..3228,
+                ),
             },
             ArgRow {
                 name: "wing_width",
@@ -173,6 +223,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3251..3281,
+                ),
             },
             ArgRow {
                 name: "plate_width",
@@ -187,6 +242,11 @@ args of `cabinet_hinge_mount`: Ok(
                 formula: Some(
                     "rib_width + 2 * wing_width",
                 ),
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3330..3380,
+                ),
             },
             ArgRow {
                 name: "bp_thick",
@@ -199,6 +259,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3398..3428,
+                ),
             },
             ArgRow {
                 name: "lip_thick",
@@ -211,6 +276,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3434..3464,
+                ),
             },
             ArgRow {
                 name: "slide_clear",
@@ -223,6 +293,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3470..3500,
+                ),
             },
             ArgRow {
                 name: "back_stop",
@@ -235,6 +310,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3578..3608,
+                ),
             },
             ArgRow {
                 name: "screw_d",
@@ -247,6 +327,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3614..3644,
+                ),
             },
             ArgRow {
                 name: "head_d",
@@ -259,6 +344,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3650..3680,
+                ),
             },
             ArgRow {
                 name: "cs_depth",
@@ -273,6 +363,11 @@ args of `cabinet_hinge_mount`: Ok(
                 formula: Some(
                     "(head_d - screw_d) / 2",
                 ),
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3686..3732,
+                ),
             },
             ArgRow {
                 name: "edge_margin",
@@ -285,6 +380,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3751..3781,
+                ),
             },
             ArgRow {
                 name: "round_d",
@@ -297,6 +397,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3787..3817,
+                ),
             },
             ArgRow {
                 name: "screw_spacing",
@@ -309,6 +414,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3823..3853,
+                ),
             },
             ArgRow {
                 name: "slot_w",
@@ -321,6 +431,11 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3859..3889,
+                ),
             },
             ArgRow {
                 name: "slot_len",
@@ -333,8 +448,14 @@ args of `cabinet_hinge_mount`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    3895..3925,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {
@@ -1976,6 +2097,11 @@ design: Design {
                     dim: Length,
                 },
             },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
             span: 0..0,
         },
         "sla": TargetInfo {

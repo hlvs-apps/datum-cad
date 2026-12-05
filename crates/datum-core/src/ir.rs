@@ -73,6 +73,10 @@ pub enum Profile {
     Rect { w: Quantity, h: Quantity },
     /// `circle_profile(d)` — a circle of DIAMETER `d`, centred on the origin.
     Circle { d: Quantity },
+    /// Exact ellipse centred at the origin, full diameters along local X and Y.
+    Ellipse { w: Quantity, h: Quantity },
+    /// Closed interpolating spline through section-local landmarks in boundary order.
+    Spline { points: Vec<(Quantity, Quantity)> },
     /// `regular_profile(n, across_flats)` — a regular `n`-gon (`n >= 3`) sized by
     /// its across-flats distance (the inscribed-circle DIAMETER), centred on the
     /// origin. A hex bar / nut profile.
@@ -368,9 +372,19 @@ pub struct SubShapeRef {
     pub tag: String,
 }
 
+/// One placed profile of a loft. Rotate the section in X/Y/Z order before translation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoftSection {
+    pub profile: ProfileId,
+    pub origin: [Quantity; 3],
+    pub rotation: [Quantity; 3],
+}
+
 /// Which symbolic builder produced a [`Shape`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeKind {
+    /// Rectangular control net, ordered by row (v) then column (u).
+    SurfacePatch { net: Vec<Vec<[Quantity; 3]>> },
     /// A datum axis (`datum_z()`) — a named construction-history node, not
     /// geometry. Carries no dimensions.
     Axis,
@@ -394,6 +408,8 @@ pub enum ShapeKind {
         top_diameter: Quantity,
         height: Quantity,
     },
+    /// Rectangular UV subdomain relative to the input surface's current domain.
+    TrimSurface { bounds: [Quantity; 4] },
     /// `box(x, y, z)` — an axis-aligned rectangular solid with one corner at the
     /// origin, extents along `+X`/`+Y`/`+Z`. Lowers to [`crate::geom::GeometryBackend::box3`].
     Box {
@@ -594,6 +610,11 @@ pub enum ShapeKind {
     /// self-intersecting sweep — (E0443) is rejected at lowering, mirroring the box
     /// (E0422) positivity guard.
     Sweep { profile: ProfileId, path: PathId },
+    /// A guided sweep with profiles at each authored point or at equally spaced angles.
+    SweepSections {
+        profiles: Vec<ProfileId>,
+        path: PathId,
+    },
     /// `loft(profiles, height, axis)` — blend between 2+ 2D [`Profile`] sections
     /// (by `profiles`, indices into [`Design::profiles`]) placed evenly along the
     /// `axis` (`inputs[0]`, the `+Z` datum) over `height`, producing a smoothly
@@ -610,6 +631,12 @@ pub enum ShapeKind {
         profiles: Vec<ProfileId>,
         height: Quantity,
     },
+    /// Sew all input surface patches into one closed solid.
+    Stitch,
+    /// Offset input surface along its oriented normal and close the perimeter.
+    Thicken { distance: Quantity },
+    /// A through-sections solid in independently placed section planes.
+    PlacedLoft { sections: Vec<LoftSection> },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
     /// involute tooth profile (straight, or twisted for a non-zero helix angle).
@@ -954,6 +981,8 @@ impl Signature {
 pub enum StandardPartKind {
     /// An ISO 4762 hexagon socket head cap screw.
     CapScrew,
+    /// ISO 7089 plain washer.
+    PlainWasher,
     /// An ISO 4032 hexagon (regular) nut.
     HexNut,
     /// A deep-groove ball bearing (ISO 15 / DIN 625).
@@ -966,6 +995,7 @@ impl StandardPartKind {
         match self {
             StandardPartKind::CapScrew => "cap screw",
             StandardPartKind::HexNut => "hex nut",
+            StandardPartKind::PlainWasher => "plain washer",
             StandardPartKind::BallBearing => "ball bearing",
         }
     }
@@ -975,6 +1005,7 @@ impl StandardPartKind {
         match self {
             StandardPartKind::CapScrew => "ISO 4762",
             StandardPartKind::HexNut => "ISO 4032",
+            StandardPartKind::PlainWasher => "ISO 7089",
             StandardPartKind::BallBearing => "ISO 15 / DIN 625",
         }
     }
@@ -1087,7 +1118,10 @@ impl MountingInterface {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Envelope {
     /// A right circular cylinder (`diameter` × `height`).
-    Cylinder { diameter: Quantity, height: Quantity },
+    Cylinder {
+        diameter: Quantity,
+        height: Quantity,
+    },
     /// A stack of coaxial cylinders along `+Z`, in order from the base up. Each
     /// `(diameter, height)` is one segment; the segments are fused into one
     /// stepped solid. A cap screw is `[(shank_d, length), (head_d, head_h)]`.
@@ -1363,6 +1397,8 @@ pub enum ConnectorKind {
     /// (coaxial 2T + flush 1T + 2 tilt); leaves spin about the bolt axis (a 2nd
     /// bolt / anti-rotation feature removes that residual spin).
     Bolted { fastener: usize },
+    /// A cap screw bearing on an ISO plain washer on its head side.
+    BoltedWithWasher { fastener: usize, washer: usize },
     /// A gear mesh: fixed center distance `module*(z1+z2)/2`, parallel axes. The
     /// relative placement is fully pinned EXCEPT the gear's intentional spin, so
     /// it removes 5 DOF and declares the remaining spin (`Rz`) as an intentional
@@ -1449,6 +1485,8 @@ pub enum ConnectorKind {
         /// Index into [`Design::screws`].
         screw: usize,
     },
+    /// Integral printed web with one bounded angular coordinate.
+    Flexure { joint: usize },
     /// A HUB TURNING ON A PIN (`pivot(axle, hub [, lo, hi [, at]])`): the hub's part
     /// turns about the axle frame's `+Z`; everything else is held. The turn is a JOINT
     /// COORDINATE (index into [`Design::mech_joints`]).
@@ -1481,6 +1519,18 @@ pub enum ConnectorKind {
     /// space-claim geometry (`reference(…)` — a plug's room, a placeholder) that moves
     /// with `a`'s part. Rigid; never a mounting step, never in the BOM.
     Attach,
+    /// A DOVETAIL (`joint(socket, tail)` over a `dovetail_joint(...)`'s two placed
+    /// features; `dovetail` indexes [`Design::dovetails`]). Interface `a` is the socket
+    /// cutter on the receiving half, `b` the tail on the other; their builder frames
+    /// coincide (the tail seated on the socket's stop ledge). The flanks hold the pull
+    /// apart and the slide across (`Tx`, `Ty`), the long contact both tilts and the spin
+    /// (`Rx Ry Rz`), the ledge the push further in (`−Z`); the slide back OUT along `+Z`
+    /// is free — another connector (a screw, a bolt) must hold it, else the DOF check
+    /// leaves the tail half pending a lift-out proof like a nest's ([`crate::retention`]).
+    Dovetail {
+        /// Index into [`Design::dovetails`].
+        dovetail: usize,
+    },
 }
 
 impl ConnectorKind {
@@ -1489,7 +1539,7 @@ impl ConnectorKind {
         match self {
             ConnectorKind::Coaxial => "coaxial",
             ConnectorKind::FaceMate => "face-mate",
-            ConnectorKind::Bolted { .. } => "bolted",
+            ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } => "bolted",
             ConnectorKind::GearMesh => "gear-mesh",
             ConnectorKind::Bayonet { .. } => "bayonet",
             ConnectorKind::Glued => "adhesive bond",
@@ -1502,10 +1552,12 @@ impl ConnectorKind {
             ConnectorKind::Ride { .. } => "ride",
             ConnectorKind::Screw { .. } => "printed screw",
             ConnectorKind::Pivot { .. } => "pivot",
+            ConnectorKind::Flexure { .. } => "flexure_joint",
             ConnectorKind::Slide { .. } => "slide",
             ConnectorKind::Rail { .. } => "rail",
             ConnectorKind::Rest { .. } => "rest",
             ConnectorKind::Attach => "attached reference",
+            ConnectorKind::Dovetail { .. } => "dovetail",
         }
     }
 
@@ -1514,6 +1566,7 @@ impl ConnectorKind {
     pub fn mech_joint(self) -> Option<usize> {
         match self {
             ConnectorKind::Pivot { joint }
+            | ConnectorKind::Flexure { joint }
             | ConnectorKind::Slide { joint }
             | ConnectorKind::Rail { joint }
             | ConnectorKind::Rest { joint } => Some(joint),
@@ -1577,13 +1630,14 @@ impl ConnectorKind {
     /// | slide     | Tx Ty Rx Ry             | Tz — the travel; Rz spin (held by others) |
     /// | rail      | Tx Ty Rx Ry Rz          | Tz — the travel              |
     /// | rest      | Tz Rx Ry                | Tx Ty Rz — set down, in-plane |
+    /// | dovetail  | Tx Ty Rx Ry Rz          | Tz OUT along the slide — another connector must hold it |
     pub fn removed_dof(self) -> DofSet {
         match self {
-            ConnectorKind::Coaxial => {
-                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
-            }
+            ConnectorKind::Coaxial => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
             ConnectorKind::FaceMate => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
-            ConnectorKind::Bolted { .. } | ConnectorKind::GearMesh => {
+            ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
+            | ConnectorKind::GearMesh => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
             }
             // A bayonet seats like a bolt (Tx Ty Tz Rx Ry) AND its twist LOCKS the
@@ -1618,17 +1672,24 @@ impl ConnectorKind {
             ConnectorKind::Screw { .. } | ConnectorKind::Attach => DofSet::ALL,
             // A pivot holds the hub on its axis (the axial hold is a retention claim the
             // geometry must prove, `crate::retention`); the turn about +Z is free.
-            ConnectorKind::Pivot { .. } => {
+            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
             }
             // A round slide holds the carriage on the axis; travel and spin stay free.
-            ConnectorKind::Slide { .. } => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
+            ConnectorKind::Slide { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
+            }
             // A keyed rail also holds the spin.
             ConnectorKind::Rail { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
             }
             // A rest holds the part ON its support: no sinking, no tilt.
             ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
+            // A dovetail holds everything but the slide back out along its axis (+Z):
+            // that is another connector's job, or a lift-out claim (like a nest's).
+            ConnectorKind::Dovetail { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
+            }
         }
     }
 }
@@ -1711,7 +1772,9 @@ impl Connector {
             // A mechanism joint's coordinates are its purpose: the pivot's turn, the
             // travel of a slide / rail (NOT a round slide's spin), a rest's in-plane
             // freedom (set down — reported as such, not loose).
-            ConnectorKind::Pivot { .. } => DofSet::from_slice(&[Dof::Rz]),
+            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
+                DofSet::from_slice(&[Dof::Rz])
+            }
             ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => {
                 DofSet::from_slice(&[Dof::Tz])
             }
@@ -1721,6 +1784,7 @@ impl Connector {
             ConnectorKind::Coaxial
             | ConnectorKind::FaceMate
             | ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
             | ConnectorKind::Bayonet { .. }
             | ConnectorKind::Glued
             | ConnectorKind::Nested
@@ -1729,7 +1793,8 @@ impl Connector {
             | ConnectorKind::Peg { .. }
             | ConnectorKind::Lock { .. }
             | ConnectorKind::Screw { .. }
-            | ConnectorKind::Attach => DofSet::EMPTY,
+            | ConnectorKind::Attach
+            | ConnectorKind::Dovetail { .. } => DofSet::EMPTY,
         }
     }
 
@@ -1794,11 +1859,28 @@ impl Connector {
         self.kind.removed_dof()
     }
 
+    /// The washer underneath the head of a cap screw, when requested.
+    pub fn washer(&self) -> Option<usize> {
+        match self.kind {
+            ConnectorKind::BoltedWithWasher { washer, .. } => Some(washer),
+            _ => None,
+        }
+    }
+
+    /// Nominal axial stack added beneath this fastener's head.
+    pub fn washer_thickness(&self, design: &Design) -> f64 {
+        self.washer()
+            .and_then(|idx| design.standard_parts.get(idx))
+            .and_then(|p| p.dimensions.get("thickness"))
+            .map_or(0.0, |q| q.value)
+    }
+
     /// The fastener (standard-part index) this connector uses, if it is a
     /// [`ConnectorKind::Bolted`]; `None` otherwise.
     pub fn fastener(&self) -> Option<usize> {
         match self.kind {
-            ConnectorKind::Bolted { fastener } => Some(fastener),
+            ConnectorKind::Bolted { fastener }
+            | ConnectorKind::BoltedWithWasher { fastener, .. } => Some(fastener),
             _ => None,
         }
     }
@@ -1832,6 +1914,30 @@ pub struct ThreadFeature {
     pub span: Span,
 }
 
+/// Which part of a `screw` TURNS (its final angle is not controlled, so the assembly views
+/// turn it: its turn envelope / core): `screw(hole, thread, turning(…))`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrewTurning {
+    /// The thread's part (a screw turned into a hole) — also the undeclared default.
+    Thread,
+    /// The hole's part (a nut turned onto a fixed stud): `turning(hole)`.
+    Hole,
+    /// Either may turn: both are turned (`turning(hole, thread)`).
+    Both,
+}
+
+impl ScrewTurning {
+    /// Whether the thread's part turns.
+    pub fn thread(self) -> bool {
+        self != ScrewTurning::Hole
+    }
+
+    /// Whether the hole's part turns.
+    pub fn hole(self) -> bool {
+        self != ScrewTurning::Thread
+    }
+}
+
 /// One `screw(hole, thread)` connection: the two traced thread features and the engaged
 /// length the kernel-free proof computed.
 #[derive(Clone, Debug, PartialEq)]
@@ -1846,23 +1952,39 @@ pub struct ScrewSpec {
     pub thread_shape: ShapeId,
     /// Engaged thread length `min(length, depth)`, mm.
     pub engaged: f64,
+    /// The part(s) that turn as DECLARED (`turning(…)`); `None`: not declared — the
+    /// thread's part turns ([`ScrewSpec::turns`]).
+    pub turning: Option<ScrewTurning>,
     pub span: Span,
+}
+
+impl ScrewSpec {
+    /// The part(s) that turn: as declared, else the thread's.
+    pub fn turns(&self) -> ScrewTurning {
+        self.turning.unwrap_or(ScrewTurning::Thread)
+    }
 }
 
 /// The kind of a [`MechJoint`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MechKind {
     Pivot,
+    Flexure { site: crate::spring::SpringSiteId },
     Slide,
     Rail,
     Rest,
 }
 
 impl MechKind {
+    pub fn is_angular(self) -> bool {
+        matches!(self, Self::Pivot | Self::Flexure { .. })
+    }
+
     /// The source form (`pivot`, `slide`, …).
     pub fn form(self) -> &'static str {
         match self {
             MechKind::Pivot => "pivot",
+            MechKind::Flexure { .. } => "flexure_joint",
             MechKind::Slide => "slide",
             MechKind::Rail => "rail",
             MechKind::Rest => "rest",
@@ -2025,7 +2147,7 @@ pub struct Obligation {
 /// The two parts are named by their [`ShapeId`]s, resolved at `obligation(...)`
 /// time, so the discharge engine can build and measure exactly the referenced
 /// geometry.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ObligationPredicate {
     /// Which measurement discharges this predicate.
     pub metric: Metric,
@@ -2040,6 +2162,41 @@ pub struct ObligationPredicate {
     pub threshold: Quantity,
     /// The source span of the predicate expression (for a localized caret).
     pub span: Span,
+    /// A FEM COMPARISON: the threshold is `scale ×` ANOTHER FEM measurement
+    /// (`max_deflection(split, c) <= 1.2 * max_deflection(whole, d)`), measured at
+    /// discharge; `threshold` then holds `scale` (dimensionless). `None` for a
+    /// constant threshold.
+    pub reference: Option<FemReference>,
+}
+
+// (By hand: `reference` is shown only when set, so every dump of a design without a
+// FEM comparison is unchanged.)
+impl std::fmt::Debug for ObligationPredicate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("ObligationPredicate");
+        d.field("metric", &self.metric)
+            .field("a", &self.a)
+            .field("b", &self.b)
+            .field("op", &self.op)
+            .field("threshold", &self.threshold)
+            .field("span", &self.span);
+        if let Some(r) = &self.reference {
+            d.field("reference", r);
+        }
+        d.finish()
+    }
+}
+
+/// The other side of a FEM comparison ([`ObligationPredicate::reference`]): the same
+/// metric of another part / load case, scaled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemReference {
+    /// The reference measurement (`MaxDeflection(case)`).
+    pub metric: Metric,
+    /// The reference part (the case's own part).
+    pub part: ShapeId,
+    /// The factor, `> 0`.
+    pub scale: f64,
 }
 
 /// A geometric measurement an obligation can be discharged by. Each maps to one
@@ -2070,6 +2227,10 @@ pub enum Metric {
     /// of `part` under the load case. A single-part predicate like
     /// [`Metric::SafetyFactor`].
     MaxDeflection(FemCaseId),
+    /// `joint_gap(assembly, case)` — the largest OPENING (mm) of faces that touch in
+    /// the design, over every interface of an ASSEMBLY load case (contact model; a tied
+    /// interface never opens). Single-part like [`Metric::SafetyFactor`].
+    JointGap(FemCaseId),
     /// `volume(part)` (B14) — the exact kernel volume (mm³) of the part, or the SUM over
     /// an assembly's leaf members ([`crate::geom::GeometryBackend::volume`], each member
     /// lowered on its own). A single-part predicate: `a` and `b` are both the part.
@@ -2081,6 +2242,17 @@ pub enum Metric {
     /// `weight(part)` (B14) — the mass times standard gravity
     /// ([`crate::units::STANDARD_GRAVITY`]), in N. Single-part, like [`Metric::Volume`].
     Weight,
+    /// `spring_force(site)` — axial load magnitude at each applicable emitted pose.
+    /// The predicate's `a` and `b` identify the seats' provided shapes.
+    SpringForce(crate::spring::SpringSiteId),
+    /// Measured magnitude of a torsional element’s elastic moment.
+    SpringTorque(crate::spring::SpringSiteId),
+    /// Compressive normal reaction of an emitted stop.
+    StopReaction(crate::spring_statics::StopSiteId),
+    /// Signed force holding an axial driver, identified by its two interface IDs.
+    DriveForce(usize, usize),
+    /// Signed torque holding a pivot driver, identified by its two interface IDs.
+    DriveTorque(usize, usize),
 }
 
 impl Metric {
@@ -2091,9 +2263,15 @@ impl Metric {
             Metric::Interference | Metric::InterferenceWithin => "interference",
             Metric::SafetyFactor(_) => "safety factor",
             Metric::MaxDeflection(_) => "max deflection",
+            Metric::JointGap(_) => "joint gap",
             Metric::Volume => "volume",
             Metric::Mass => "mass",
             Metric::Weight => "weight",
+            Metric::SpringForce(_) => "spring force",
+            Metric::SpringTorque(_) => "spring torque",
+            Metric::StopReaction(_) => "stop reaction",
+            Metric::DriveForce(..) => "drive force",
+            Metric::DriveTorque(..) => "drive torque",
         }
     }
 
@@ -2107,11 +2285,15 @@ impl Metric {
     /// mm³ for a volume, nothing for a safety factor), for human-readable reports.
     pub fn unit(self) -> &'static str {
         match self {
-            Metric::Clearance | Metric::MaxDeflection(_) => "mm",
+            Metric::Clearance | Metric::MaxDeflection(_) | Metric::JointGap(_) => "mm",
             Metric::Interference | Metric::InterferenceWithin | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
             Metric::Mass => "t",
-            Metric::Weight => "N",
+            Metric::Weight
+            | Metric::SpringForce(_)
+            | Metric::StopReaction(_)
+            | Metric::DriveForce(..) => "N",
+            Metric::DriveTorque(..) | Metric::SpringTorque(_) => "N·mm",
         }
     }
 
@@ -2120,13 +2302,18 @@ impl Metric {
     /// discharged only by `datum simulate` and `--fem`).
     pub fn fem_case(self) -> Option<FemCaseId> {
         match self {
-            Metric::SafetyFactor(c) | Metric::MaxDeflection(c) => Some(c),
+            Metric::SafetyFactor(c) | Metric::MaxDeflection(c) | Metric::JointGap(c) => Some(c),
             Metric::Clearance
             | Metric::Interference
             | Metric::InterferenceWithin
             | Metric::Volume
             | Metric::Mass
-            | Metric::Weight => None,
+            | Metric::Weight
+            | Metric::SpringForce(_)
+            | Metric::SpringTorque(_)
+            | Metric::StopReaction(_)
+            | Metric::DriveForce(..)
+            | Metric::DriveTorque(..) => None,
         }
     }
 }
@@ -2239,8 +2426,9 @@ pub struct FemCaseId(pub usize);
 /// ([`crate::geom::FemCase`]) is built from it at discharge time together with the
 /// part's resolved material and print settings. Every region and the part are in the
 /// part's OWN (unplaced) modeling frame — the frame its function built it in — whose
-/// `+Z` is the build direction.
-#[derive(Clone, Debug, PartialEq)]
+/// `+Z` is the build direction. An ASSEMBLY case ([`FemLoadCase::assembly`]) is in
+/// the assembly's frame (its ground member's own frame) instead.
+#[derive(Clone, PartialEq)]
 pub struct FemLoadCase {
     /// The case name: the first `let` binding the case value (`let bend =
     /// load_case(...)` → `bend`), else `case-<n>` (its 1-based index).
@@ -2260,6 +2448,49 @@ pub struct FemLoadCase {
     pub mesh_size: Option<f64>,
     /// The `load_case(...)` call.
     pub span: Span,
+    /// `Some` when [`FemLoadCase::part`] is an ASSEMBLY: its members are meshed
+    /// separately and joined by the interface model (LANGUAGE.md §9.2, assemblies).
+    pub assembly: Option<FemAssemblyOptions>,
+}
+
+// (By hand: `assembly` is shown only when set, so every dump of a design without an
+// assembly load case is unchanged.)
+impl std::fmt::Debug for FemLoadCase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("FemLoadCase");
+        d.field("name", &self.name)
+            .field("part", &self.part)
+            .field("part_label", &self.part_label)
+            .field("fixtures", &self.fixtures)
+            .field("forces", &self.forces)
+            .field("mesh_size", &self.mesh_size)
+            .field("span", &self.span);
+        if let Some(a) = &self.assembly {
+            d.field("assembly", a);
+        }
+        d.finish()
+    }
+}
+
+/// How an assembly load case joins its members (the optional `contact(…)` / `tied()`
+/// argument of `load_case`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FemInterface {
+    /// Surface-to-surface contact; `friction` `None` = the default
+    /// (`datum_fem::assembly::DEFAULT_FRICTION`).
+    Contact {
+        /// The Coulomb friction coefficient, `>= 0`.
+        friction: Option<f64>,
+    },
+    /// Every interface tied: the stiffness upper bound.
+    Tied,
+}
+
+/// The assembly part of a [`FemLoadCase`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemAssemblyOptions {
+    /// Contact (default) or tied.
+    pub interface: FemInterface,
 }
 
 /// A fixture of a [`FemLoadCase`]: the part's surface inside `region` is clamped.
@@ -2418,6 +2649,8 @@ pub struct Design {
     /// assignment, keyed by the part's geometry. Resolve a part with
     /// [`Design::part_manufacturing`].
     pub manufacturing: Manufacturing,
+    /// Emitted members whose manufacturing changed later in `main`.
+    pub emitted_manufacturing: BTreeMap<ShapeId, ObservedManufacturing>,
     /// RETAINED JOINTS (W5): every `ball_joint(...)` / `hinge_joint(...)` spec, in
     /// evaluation order. A [`ConnectorKind::Ball`] / [`ConnectorKind::Hinge`]
     /// connector indexes into it. See [`crate::joint`].
@@ -2428,6 +2661,19 @@ pub struct Design {
     /// RIDES (W6b): every `ride(...)`, in evaluation order. A
     /// [`ConnectorKind::Ride`] connector indexes into it. See [`crate::ride`].
     pub rides: Vec<RideSpec>,
+    /// Relaxed spring specifications, indexed by [`crate::spring::SpringId`].
+    pub springs: Vec<crate::spring::SpringSpec>,
+    /// Physical force elements, indexed by [`crate::spring::SpringSiteId`].
+    /// The indices remain stable in a [`Design::scoped_to`] copy.
+    pub spring_sites: Vec<crate::spring::SpringSite>,
+    /// Relaxed leaf builders, keyed by their feature shape before placement.
+    pub printed_leaves: BTreeMap<ShapeId, crate::spring::printed::Leaf>,
+    /// Printed spring applications explicitly requesting a linear FEM check.
+    pub fem_springs: Vec<crate::spring::SpringSiteId>,
+    /// Unilateral contacts with stable site IDs across scoped copies.
+    pub spring_stops: Vec<crate::spring_statics::SpringStop>,
+    /// Dead wrenches in each applicable deliverable's ground axes.
+    pub applied_loads: Vec<crate::spring_statics::AppliedLoad>,
     /// The deliverable this design's single-root analyses are SCOPED to
     /// ([`Design::scoped_to`]): the root [`crate::assembly::build_graph`], the inferred
     /// lowering ([`crate::geom::lower_with_placements`]) and the insertion order read.
@@ -2458,6 +2704,9 @@ pub struct Design {
     /// Every mechanism joint (`pivot` / `slide` / `rail` / `rest`): its range and pose.
     /// Rendered only when non-empty.
     pub mech_joints: Vec<MechJoint>,
+    /// Every `dovetail_joint(...)` built, in evaluation order (index of
+    /// [`ConnectorKind::Dovetail`]; see [`crate::dovetail`]). Rendered only when non-empty.
+    pub dovetails: Vec<crate::dovetail::DovetailSpec>,
     /// Set only on the assembly CHECK VIEW ([`crate::mechanism::check_view`]): printed
     /// threads are conservative cylinders and screwed parts their turn envelopes. Never
     /// set by the compiler; not rendered.
@@ -2472,6 +2721,36 @@ pub struct Design {
     /// presentation table (the mechanism designs' instructions, reports and STEP names read
     /// it); not rendered.
     pub spread_names: Vec<(ShapeId, String)>,
+    /// The PARAMETRIC record (parametric export, Phase 1): which expression over the part
+    /// function's parameters the run's numbers are, and the decisions they made. `None`
+    /// on every ordinary compile; set only by [`crate::param::compile_parametric`]. No
+    /// other pass reads it — adding it changes no behavior. Rendered only when `Some`.
+    pub param: Option<crate::param::ParamRecord>,
+    /// PART NAMES (`part.name = "3-BS-A-2001_Kopf";`, LANGUAGE.md §7.5), keyed by the
+    /// named shape (a leaf part's geometry, or an `assembly(...)` compound). Copies of a
+    /// part (another call of its builder, a rigid move of it) are looked up through
+    /// [`Design::part_name`]. Rendered only when non-empty.
+    pub part_names: BTreeMap<ShapeId, PartName>,
+}
+
+/// One named shape's NAME and every place in the source that wrote it (LANGUAGE.md §7.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartName {
+    /// The name exactly as written (the literal without its quotes).
+    pub name: String,
+    /// Every assignment that wrote it, in evaluation order, each once (by literal span).
+    pub sites: Vec<NameSite>,
+}
+
+/// One `x.name = "…";` that named a shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameSite {
+    /// The string literal's span (diagnostics point here).
+    pub literal: Span,
+    /// The span of the whole statement (the enclosing function is found from it).
+    pub stmt: Span,
+    /// The binding the name was assigned on (`teil` in `teil.name = …`).
+    pub binding: String,
 }
 
 /// The source name of one `union(...)` argument: the binding it was written as (`kopf`
@@ -2507,6 +2786,38 @@ impl Design {
             }
         }
         Some(out)
+    }
+
+    /// The NAME of part (or assembly) `id` (`part.name = "…";`, LANGUAGE.md §7.5): its
+    /// own, else that of the shape it is a rigid copy of (`move` / `rotate` / `mirror`
+    /// of a named part); `None` when unnamed.
+    pub fn part_name(&self, id: ShapeId) -> Option<&str> {
+        if let Some(n) = self.part_names.get(&id) {
+            return Some(n.name.as_str());
+        }
+        self.part_name_entry(id).map(|n| n.name.as_str())
+    }
+
+    /// The [`PartName`] [`Design::part_name`] reads: `id`'s own, else the nearest one down
+    /// its chain of rigid moves (`move` / `rotate`; a mirror is another part).
+    pub fn part_name_entry(&self, id: ShapeId) -> Option<&PartName> {
+        if self.part_names.is_empty() {
+            return None;
+        }
+        let mut cur = id;
+        for _ in 0..=self.shapes.len() {
+            if let Some(n) = self.part_names.get(&cur) {
+                return Some(n);
+            }
+            let s = self.shapes.get(cur.0)?;
+            match &s.kind {
+                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => {
+                    cur = *s.inputs.first()?
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Whether member shape `id` is ENVIRONMENT geometry — marked `reference(…)` or an
@@ -2556,9 +2867,16 @@ impl std::fmt::Debug for Design {
             dim_provenance,
             member_names,
             manufacturing,
+            emitted_manufacturing,
             joints,
             fem_cases,
             rides,
+            springs,
+            spring_sites,
+            printed_leaves,
+            fem_springs,
+            spring_stops,
+            applied_loads,
             scope_root,
             // Presentation metadata (STEP product names), never read by the lowering:
             // not rendered, so the golden IR dumps stay byte-identical.
@@ -2567,10 +2885,13 @@ impl std::fmt::Debug for Design {
             threads,
             screws,
             mech_joints,
+            dovetails,
             check_view: _,
             view_subset: _,
             references,
             spread_names: _,
+            param,
+            part_names,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2594,6 +2915,9 @@ impl std::fmt::Debug for Design {
         if manufacturing.uses_settings_or_materials() {
             d.field("manufacturing", manufacturing);
         }
+        if !emitted_manufacturing.is_empty() {
+            d.field("emitted_manufacturing", emitted_manufacturing);
+        }
         // Omitted while empty: only a design that selects a STEP product renders it.
         if !asset_products.is_empty() {
             d.field("asset_products", asset_products);
@@ -2611,6 +2935,24 @@ impl std::fmt::Debug for Design {
         if !rides.is_empty() {
             d.field("rides", rides);
         }
+        if !springs.is_empty() {
+            d.field("springs", springs);
+        }
+        if !spring_sites.is_empty() {
+            d.field("spring_sites", spring_sites);
+        }
+        if !printed_leaves.is_empty() {
+            d.field("printed_leaves", printed_leaves);
+        }
+        if !fem_springs.is_empty() {
+            d.field("fem_springs", fem_springs);
+        }
+        if !spring_stops.is_empty() {
+            d.field("spring_stops", spring_stops);
+        }
+        if !applied_loads.is_empty() {
+            d.field("applied_loads", applied_loads);
+        }
         // Omitted while empty: only a design with printed threads / mechanism
         // connectors renders them, so every other IR dump is unchanged (D9).
         if !threads.is_empty() {
@@ -2622,12 +2964,23 @@ impl std::fmt::Debug for Design {
         if !mech_joints.is_empty() {
             d.field("mech_joints", mech_joints);
         }
+        if !dovetails.is_empty() {
+            d.field("dovetails", dovetails);
+        }
         if !references.is_empty() {
             d.field("references", references);
         }
         // Never set by the compiler (only on an analysis copy, `Design::scoped_to`).
         if let Some(root) = scope_root {
             d.field("scope_root", root);
+        }
+        // Only a parametric compile sets it, so every ordinary IR dump is unchanged.
+        if let Some(param) = param {
+            d.field("param", param);
+        }
+        // Only a design that names a part renders it (LANGUAGE.md §7.5).
+        if !part_names.is_empty() {
+            d.field("part_names", part_names);
         }
         d.finish()
     }
@@ -2658,14 +3011,33 @@ pub struct Manufacturing {
 }
 
 impl Manufacturing {
+    /// A process field after layering local overrides on the design block and catalog.
+    pub fn setting(
+        &self,
+        process: crate::process::BuiltinProcess,
+        spec: &crate::process::SettingSpec,
+        overrides: Option<&BTreeMap<String, Quantity>>,
+    ) -> Quantity {
+        overrides
+            .and_then(|m| m.get(spec.name))
+            .or_else(|| {
+                self.default_settings
+                    .get(spec.name)
+                    .filter(|_| self.default_process.as_deref() == Some(process.ident()))
+            })
+            .copied()
+            .unwrap_or_else(|| spec.default_quantity())
+    }
+
     /// Whether anything here came from the W2 syntax (a settings block or a
     /// material) or names a print orientation (W7) — the condition for [`Design`]'s
     /// `Debug` to render this record.
     pub fn uses_settings_or_materials(&self) -> bool {
         !self.default_settings.is_empty()
-            || self.parts.values().any(|p| {
-                !p.settings.is_empty() || p.material.is_some() || p.print_up.is_some()
-            })
+            || self
+                .parts
+                .values()
+                .any(|p| !p.settings.is_empty() || p.material.is_some() || p.print_up.is_some())
     }
 }
 
@@ -2725,6 +3097,8 @@ pub struct PartManufacturing {
     /// defaults ← the declared `process fdm { … }` block ← enclosing then own
     /// `fdm { … }` overrides); `None` for any other process.
     pub fdm: Option<crate::process::FdmSettings>,
+    /// Full cut width for laser-cut plates, including inherited settings.
+    pub laser_kerf: Option<Quantity>,
     /// The part's material: its own, else the nearest enclosing assembly's; `None`
     /// when unset.
     pub material: Option<&'static crate::material::Material>,
@@ -2736,11 +3110,28 @@ pub struct PartManufacturing {
     pub print_up: [f64; 3],
 }
 
+/// Manufacturing at one point in evaluation, including the source of its material.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObservedManufacturing {
+    pub manufacturing: PartManufacturing,
+    pub material_span: Option<Span>,
+}
+
+impl ObservedManufacturing {
+    fn from_context(m: &Manufacturing, c: &MfgContext) -> Self {
+        Self {
+            manufacturing: resolve_context(m, c),
+            material_span: c.material_span,
+        }
+    }
+}
+
 impl std::fmt::Debug for PartManufacturing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let PartManufacturing {
             process,
             fdm,
+            laser_kerf,
             material,
             print_up,
         } = self;
@@ -2748,6 +3139,9 @@ impl std::fmt::Debug for PartManufacturing {
         d.field("process", process)
             .field("fdm", fdm)
             .field("material", material);
+        if let Some(kerf) = laser_kerf {
+            d.field("laser_kerf", kerf);
+        }
         if *print_up != crate::process::BUILD_AXIS {
             d.field("print_up", print_up);
         }
@@ -2908,8 +3302,12 @@ fn resolve_context(m: &Manufacturing, c: &MfgContext) -> PartManufacturing {
         .material
         .as_deref()
         .and_then(crate::material::material_by_ident);
+    let laser_kerf = process
+        .filter(|p| *p == BuiltinProcess::LaserCut)
+        .map(|p| m.setting(p, &crate::process::LASER_KERF, c.settings.get(p.ident())));
     PartManufacturing {
         process,
+        laser_kerf,
         fdm,
         material,
         print_up: c.print_up.unwrap_or(crate::process::BUILD_AXIS),
@@ -2959,7 +3357,7 @@ pub struct ManufacturingResolver<'d> {
 }
 
 impl<'d> ManufacturingResolver<'d> {
-    fn new(design: &'d Design) -> Self {
+    fn new(design: &'d Design, scope: Option<&[bool]>) -> Self {
         use std::rc::Rc;
         let m = &design.manufacturing;
         let n = design.shapes.len();
@@ -2976,7 +3374,7 @@ impl<'d> ManufacturingResolver<'d> {
         // made a part reused in n assemblies O(n²)).
         let mut parents: Vec<Vec<ShapeId>> = vec![Vec::new(); n];
         for (ai, shape) in design.shapes.iter().enumerate() {
-            if !is_container(ai) {
+            if scope.is_some_and(|included| !included[ai]) || !is_container(ai) {
                 continue;
             }
             let a = ShapeId(ai);
@@ -3098,10 +3496,17 @@ impl<'d> ManufacturingResolver<'d> {
     /// [`Design::part_manufacturing`]). An unknown id resolves like an unassigned,
     /// unassembled part.
     pub fn part(&self, part: ShapeId) -> PartManufacturing {
+        self.observation(part).manufacturing
+    }
+
+    pub(crate) fn observation(&self, part: ShapeId) -> ObservedManufacturing {
+        if let Some(&captured) = self.design.emitted_manufacturing.get(&part) {
+            return captured;
+        }
         let m = &self.design.manufacturing;
         match self.ctx.get(part.0).and_then(|cs| cs.first()) {
-            Some(c) => resolve_context(m, c),
-            None => resolve_context(m, &MfgContext::default()),
+            Some(c) => ObservedManufacturing::from_context(m, c),
+            None => ObservedManufacturing::from_context(m, &MfgContext::default()),
         }
     }
 
@@ -3109,8 +3514,8 @@ impl<'d> ManufacturingResolver<'d> {
     /// if any: the innermost of its own and its enclosing assemblies' (through the
     /// first assembly it resolves through).
     pub fn material_source(&self, part: ShapeId) -> Option<(&str, Option<Span>)> {
-        let c = self.ctx.get(part.0)?.first()?;
-        Some((c.material.as_deref()?, c.material_span))
+        let seen = self.observation(part);
+        Some((seen.manufacturing.material?.ident, seen.material_span))
     }
 
     /// Every part / sub-assembly two assemblies make differently, by part id.
@@ -3152,7 +3557,30 @@ impl Design {
     /// Resolve every part's manufacturing in ONE linear pass over the design (see
     /// [`ManufacturingResolver`]).
     pub fn manufacturing_resolver(&self) -> ManufacturingResolver<'_> {
-        ManufacturingResolver::new(self)
+        ManufacturingResolver::new(self, None)
+    }
+
+    /// Manufacturing inherited along the member paths inside this emitted compound.
+    /// Other assemblies can contain the same leaf with different settings.
+    pub(crate) fn emitted_assembly_resolver(&self, root: ShapeId) -> ManufacturingResolver<'_> {
+        let mut included = vec![false; self.shapes.len()];
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            if std::mem::replace(&mut included[id.0], true) {
+                continue;
+            }
+            if matches!(self.shapes[id.0].kind, ShapeKind::Union) {
+                pending.extend(self.shapes[id.0].inputs.iter().copied());
+            }
+        }
+        ManufacturingResolver::new(self, Some(&included))
+    }
+
+    /// The assignments and build default of a leaf emitted on its own.
+    pub(crate) fn emitted_leaf_manufacturing(&self, part: ShapeId) -> ObservedManufacturing {
+        let m = &self.manufacturing;
+        let c = MfgContext::default().with(m.parts.get(&part), None);
+        ObservedManufacturing::from_context(m, &c)
     }
 
     /// Allocate a new shape, returning its id. Deterministic: ids are assigned
@@ -3343,7 +3771,11 @@ mod tests {
         // a clearance hole at the nominal diameter.
         let screw = m8x20_cap_screw();
         let reqs: Vec<&MountingInterface> = screw.requirements().collect();
-        assert_eq!(reqs.len(), 1, "a cap screw requires exactly the clearance hole");
+        assert_eq!(
+            reqs.len(),
+            1,
+            "a cap screw requires exactly the clearance hole"
+        );
         let hole = reqs[0];
         assert_eq!(hole.role, MountingRole::Requires);
         assert_eq!(hole.label, "clearance_hole");
@@ -3362,7 +3794,10 @@ mod tests {
         // The envelope is a coarse shank+head stack — explicitly NOT a thread.
         let screw = m8x20_cap_screw();
         let Envelope::StackedCylinders { segments } = &screw.envelope else {
-            panic!("cap screw envelope should be stacked cylinders, got {:?}", screw.envelope);
+            panic!(
+                "cap screw envelope should be stacked cylinders, got {:?}",
+                screw.envelope
+            );
         };
         assert_eq!(segments.len(), 2, "shank + head");
         // Shank: nominal diameter 8mm, length 20mm.
@@ -3382,12 +3817,18 @@ mod tests {
         let reqs: Vec<&MountingInterface> = bearing.requirements().collect();
         assert_eq!(reqs.len(), 2, "shaft seat + housing bore");
 
-        let seat = reqs.iter().find(|m| m.label == "shaft_seat").expect("a shaft seat");
+        let seat = reqs
+            .iter()
+            .find(|m| m.label == "shaft_seat")
+            .expect("a shaft seat");
         match &seat.signature {
             Signature::Shaft { d, .. } => assert_eq!(d.value, 8.0, "608 bore = 8mm shaft seat"),
             other => panic!("shaft seat should be a Shaft, got {:?}", other),
         }
-        let housing = reqs.iter().find(|m| m.label == "housing_bore").expect("a housing bore");
+        let housing = reqs
+            .iter()
+            .find(|m| m.label == "housing_bore")
+            .expect("a housing bore");
         match &housing.signature {
             Signature::Bore { d, .. } => assert_eq!(d.value, 22.0, "608 OD = 22mm housing bore"),
             other => panic!("housing bore should be a Bore, got {:?}", other),
@@ -3404,7 +3845,10 @@ mod tests {
             width,
         } = &bearing.envelope
         else {
-            panic!("bearing envelope should be an annular ring, got {:?}", bearing.envelope);
+            panic!(
+                "bearing envelope should be an annular ring, got {:?}",
+                bearing.envelope
+            );
         };
         assert_eq!(outer_diameter.value, 22.0);
         assert_eq!(bore.value, 8.0);

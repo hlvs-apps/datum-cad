@@ -1,0 +1,49 @@
+struct Seat { d: Length }
+
+// Plunger variant: the spring pushes `moving` up. Part `hang` sits in two
+// downward-opening nests under `moving` (lift-out direction = world -Z) and
+// overhangs onto a ground ledge. The ledge stop pushes `hang` DOWN, i.e. out
+// of its nests: physically `hang` drops out and `moving` rises to the cap.
+fn plunger(press: Force) -> Part {
+    let key = move(box(6mm, 6mm, 40mm), 37mm, 9mm, 4mm);
+    let stop_lo = move(box(12mm, 12mm, 2mm), 34mm, 6mm, 30mm);
+    let pin = move(cylinder(13mm, 42mm, datum_z()), 12mm, 12mm, 4mm);
+    let column = move(box(4mm, 12mm, 35mm), 58mm, 6mm, 4mm);
+    let ledge = move(box(11mm, 12mm, 4mm), 51mm, 6mm, 39mm);
+    let base = fuse(box(62mm, 24mm, 4mm), key, stop_lo, pin, column, ledge);
+    let way = move(box(7mm, 7mm, 4mm), 36.5mm, 8.5mm, 0mm);
+    let clearance_hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let moving = cut(cut(box(50mm, 24mm, 4mm), way), clearance_hole);
+    let hang = move(box(10mm, 24mm, 2mm), 47mm, 0mm, -2mm);
+    let cap = move(box(12mm, 12mm, 4mm), 34mm, 6mm, 0mm);
+    let rail_origin = move(cylinder(13mm, 14mm, datum_z()), 12mm, 12mm, 32mm);
+    let g = provide(base.way, Seat { d: 13mm }, rail_origin);
+    let c = provide(moving.way, Seat { d: 13.6mm }, clearance_hole);
+    rail(g, c, 0mm, 8mm);
+    let cap_seat = move(cylinder(1mm, 1mm, datum_z()), 40mm, 12mm, 0mm);
+    let key_end = move(cylinder(1mm, 1mm, datum_z()), 40mm, 12mm, 44mm);
+    glue(provide(base.cap, Seat { d: 1mm }, key_end), provide(cap.mount, Seat { d: 1mm }, cap_seat));
+    let n1 = rotate(move(cylinder(1mm, 1mm, datum_z()), 49mm, -4mm, 0mm), 1, 0, 0, 180deg);
+    let n2 = rotate(move(cylinder(1mm, 1mm, datum_z()), 49mm, -20mm, 0mm), 1, 0, 0, 180deg);
+    nest(provide(moving.pocket1, Seat { d: 1mm }, n1), provide(hang.seat1, Seat { d: 1mm }, n1));
+    nest(provide(moving.pocket2, Seat { d: 1mm }, n2), provide(hang.seat2, Seat { d: 1mm }, n2));
+    let lower = move(cylinder(1mm, 1mm, datum_z()), 35mm, 12mm, 32mm);
+    let lower_hit = move(cylinder(1mm, 1mm, datum_z()), 35mm, 12mm, 0mm);
+    spring_stop(provide(base.stop, Seat { d: 1mm }, lower), provide(moving.bottom, Seat { d: 1mm }, lower_hit));
+    let ledge_face = move(rotate(move(cylinder(1mm, 1mm, datum_z()), 54mm, 12mm, 0mm), 1, 0, 0, 180deg), 0mm, 24mm, 39mm);
+    let hang_top = move(rotate(move(cylinder(1mm, 1mm, datum_z()), 54mm, 12mm, 0mm), 1, 0, 0, 180deg), 0mm, 24mm, 0mm);
+    let stop = spring_stop(provide(base.ledge, Seat { d: 1mm }, ledge_face), provide(hang.top, Seat { d: 1mm }, hang_top));
+    let a = provide(base.bias, Seat { d: 18mm }, pin);
+    let b = provide(moving.bias, Seat { d: 18mm }, clearance_hole);
+    let guide = provide(base.guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(a, b, coil, spring_rod(guide, 0.7mm));
+    load(c, (0N, 0N, -press));
+    obligation(stop_reaction(stop) >= 3N, fdm);
+    return assembly(base, moving, cap, hang);
+}
+
+fn main() {
+    process fdm;
+    emit plunger(10N);
+}

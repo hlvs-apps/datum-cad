@@ -32,10 +32,17 @@ This repository contains the **complete M0→M12 pipeline**:
 | **M11.2** | **Pillar 1, Phase 2a — PDF + PNG (image) export:** `datum draw FILE -o out.{svg\|pdf\|png}` now writes three formats, picked by extension — the same projected drawing rendered through **one shared `SheetLayout`** (so they can never disagree). **`.pdf`** is a deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14 Helvetica) — the literal Pillar-1 "vector PDF drawing", validated with `qpdf --check`. **`.png`** is a deterministic, dependency-free **8-bit grayscale raster** (1188×840 @ 4 px/mm, hand-rolled CRC-32 / Adler-32 / stored-DEFLATE + an embedded 5×7 bitmap font) — the Pillar-7 AI-readback format (vision models consume raster). Both hand-rolled (no new crates), both byte-identical per platform. Remaining Phase-2: fit/GD&T callouts, hidden lines, `drawing{}` grammar, per-feature dimensions, section/detail views |
 | **M11.3** | **Pillar 1, Phase 2 — hidden lines + an OCCT shaded `--color` render:** occluded features (e.g. a through-bore in an edge-on view) now render as **dashed hidden lines** — `project_hlr` also returns the `HCompound`/`OutLineHCompound` edges, tagged via `EdgeKind {Visible,Hidden}`, dashed deterministically in all three formats (plus a one-char fix for upside-down PNG text). Opt-in **`datum draw … --color`** is now a real **OpenCascade shaded render** (offscreen `V3d_View::ToPixMap`): correct shading, **hidden-surface removal**, and **real holes** (a bore is an actual hole, not a black edge over a fill), each SOLID in its own per-part color; all three formats embed the RGB raster (PNG blit, SVG `<image data:…>`, PDF image XObject). It replaced the old per-face painter's fill (which was noise and could not cut holes); `bounding_extent` now boxes exact geometry so the title-block dims are clean (Ø20 → 20, not 20.0761). The shaded render is a **GPU render** — deterministic per-machine, *not* cross-platform byte-stable; the default line drawing keeps the full guarantee. Remaining Phase-2: fit/GD&T callouts, `drawing{}` grammar, per-feature dimensions, section/detail views |
 | **M11.4** | **Robotic assembly — `datum robot-plan FILE -o DIR`:** solve the connector graph, then write a plan FOLDER — **`plan.json`**, a **deterministic** per-part manifest (declared feeder `pick_pose`, solved `seat`, a **measured grasp** — grip point / jaw-close axis / jaw width, computed on the part's OWN-frame AABB — and the pick→seat **motion path**: Approach → Insert, plus a **`Twist`** for a bayonet-locked part), plus **one shaded four-view sheet per part** rendered **in its own feeder frame** with the **grip point + jaw-close direction** drawn on (a red crosshair + inward jaw arrows, projected consistently into all four views). The symbolic planner (`datum_core::robot_plan`) is pure/kernel-free and finiteness-gated (`E060x`); the CLI lowers each member SEPARATELY for its own-frame image. `plan.json` is byte-deterministic; the sheets are per-machine GPU renders. Needs the `occt` feature to measure grasps — without it every grasp is INDETERMINATE and the command exits **3** |
+| **Compression springs** | Model a purchased round-wire coil between located seats. Check preload, stress, bearings, guides, clearance and installation, certify force over declared travel, and include each operating coil in assembled STEP and the BOM. [Language reference](LANGUAGE.md#96-springs) · [Fixed cap](examples/compression_spring.datum) · [Rail travel](examples/compression_spring_travel.datum) |
+| **More springs and flexible printed parts** | Pull springs on measured pins, torsion springs on pivots, disc and wave springs, geometry-only O-ring face glands, printed leaf springs fused into their host, separate printed coils and one-piece living hinges (`living_hinge` / `flexure_joint`). Check force or torque, capture, fit, root attachment, repeated strain, clearance and mounting; settle passive mechanisms under `load` and `spring_stop`. The working shapes appear in assembled STEP and Fusion export, bought springs and separate prints in the BOM. [Language reference](LANGUAGE.md#96-springs) · [Extension](examples/extension_spring.datum) · [Torsion](examples/torsion_spring.datum) · [Disc](examples/disc_spring.datum) · [Wave](examples/wave_spring.datum) · [O-ring](examples/spring_o_ring.datum) · [Printed leaf](examples/printed_leaf_spring.datum) · [Printed coil](examples/printed_coil_spring.datum) · [Living hinge](examples/printed_living_hinge.datum) · [Settled plunger](examples/spring_plunger.datum) |
 
 Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
 ---
+
+Laser-cut parts use `process laser_cut { kerf: 0.16mm };`. To try it,
+run `cargo run -p datum-cli -- export examples/laser_plate_stack.datum -o parts`.
+Each plate gets a millimetre-scale SVG and DXF with compensated cut paths.
+[Laser cutting and plate assemblies](LANGUAGE.md#laser-cut-sheet-parts)
 
 ## Quick start
 
@@ -72,13 +79,15 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 
 | Command                          | What it does                                                                          |
 | -------------------------------- | ------------------------------------------------------------------------------------- |
-| `datum check <PATH>`             | Parse, type-check, and discharge obligations. Exit `0` accepted, `1` rejected.        |
-| `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl`/`.step`); with no `-o` it behaves like `check`. Exit `3` if an obligation could not be MEASURED (indeterminate). With a single `emit`, `-o` exports the EMITTED shape; with multiple `emit`s, `-o` is a usage error (exit `2`) — disambiguate. |
+| `datum check <PATH>`             | Parse, type-check, and check composition. Exit `0` accepted, `1` rejected.        |
+| `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. With `-o` it writes STL, STEP, or a cutter SVG or DXF for a single laser-cut plate. With no `-o` it behaves like `check`. Exit `3` if an obligation could not be MEASURED (indeterminate). With a single `emit`, `-o` exports the EMITTED shape; with multiple `emit`s, `-o` is a usage error (exit `2`) — disambiguate. |
 | `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs; exit `3` if any obligation could not be MEASURED (indeterminate). |
 | `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Exit `1` on a loose/colliding/obstructed part or no insertion order; exit `3` if a collision / accessibility / insertion result could not be MEASURED (indeterminate). |
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
-| `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
+| `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts and springs — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
 | `datum inspect <PATH>`           | Measure a `.step` / `.stp` / `.stl` file or a design's built deliverables: per-body volume, box, topology; `--section` curves, `--ray` crossings, `--thread` fits (pitch, diameters, matching ISO 68-1 profile) and screw / hole pairs (flank gap, axial play, engagement). See `AGENTS.md`. |
+| `datum export <PATH> -o <dir>`   | Write one `<part>.step` + `<part>.stl` per fabricated part into a directory, plus SVG and DXF for each laser-cut plate. With `--target fusion [--fn <part>] [--set name=value]… [--part <name>] [--strict] [--no-references]` it is instead a **parametric** export to Autodesk Fusion: a TypeScript script (`<design>.fusion.ts`, plus `<design>.fusion.params.ts`) that rebuilds the design with its parameters as Fusion user parameters, assemblies as components placed by joints (`--no-references` leaves playing fields and other environment geometry out). Joint proofs, spring proofs and obligations run before anything is written. `datum fusion-push <design>.fusion.ts [--project <name>]` then runs it in cloud Fusion over the Fusion MCP server and saves it into a project. See [`docs/targets/FUSION.md`](docs/targets/FUSION.md). |
+| `datum names list\|register\|rename\|retire\|rebind\|csv\|backfill <PATH> …` | Part names (`part.name = "…";`) and the project's name registry `datum-names.toml`: list the named parts, register new names, rename / retire / rebind one, write the part list as CSV for Excel (`csv`) or record a known registry date (`backfill`). The naming convention lives in `datum.toml`. See [`LANGUAGE.md` §7.5](LANGUAGE.md#75-part-names-the-project-file-and-the-name-registry). |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
 
 Exit codes:
@@ -101,6 +110,9 @@ Exit codes:
 | [`LANGUAGE.md`](LANGUAGE.md) | The complete surface-language reference: grammar, types, every builtin signature. |
 | [`docs/AUTHORING.md`](docs/AUTHORING.md) | A guide for authoring datum source in a generate → compile-check → repair loop: idioms, the grammar's hard limits, and patterns that compile. |
 | [`docs/ERRORS.md`](docs/ERRORS.md) | Every diagnostic code (`E0xxx` / `W0xxx`) the compiler emits, with the condition that fires it and the fix. |
+| [`docs/targets/MODEL.md`](docs/targets/MODEL.md) | The neutral parametric model behind `datum export --target`: its contract and the per-target capability table. |
+| [`docs/targets/FUSION.md`](docs/targets/FUSION.md) | The Autodesk Fusion target (`--target fusion`): the proven Fusion TypeScript recipes the writer uses, with runnable spike scripts. |
+| [`docs/targets/JOINTS.md`](docs/targets/JOINTS.md) | How an exported assembly's occurrences are placed by joints. |
 
 The short version:
 
@@ -201,6 +213,8 @@ crates/datum-cli/     binary `datum`: CLI driver
   tests/cli_build.rs         49 CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   tests/                     82 discharge, export, optimize, assembly tests
+crates/datum-fem/     Gmsh meshing and print-aware structural analysis with FieldCraft
+crates/datum-cudss/   optional NVIDIA cuDSS acceleration for structural solves
 examples/             37 example programs (33 single-file + 4 directory modules; 39 .datum files)
 artifacts/            built STL + STEP outputs committed for reference
 ```
@@ -210,21 +224,41 @@ artifacts/            built STL + STEP outputs committed for reference
 ## Building and testing
 
 `datum` builds natively against an installed **OpenCASCADE ≥ 7.9** (the
-`datum-occt` crate). The full test suite also needs **gmsh** and **CalculiX
-`ccx`** — the FEM tests **fail, not skip,** without them, so a green run proves
-FEM ran — and **Xvfb** for the shaded renders (`draw --color`, robot-plan sheets): OCCT's
+`datum-occt` crate). The full test suite also needs the **Gmsh shared library** for FEM and **Xvfb**
+for shaded renders (`draw --color`, robot-plan sheets). OCCT's
 renderer is GLX, so with no `DISPLAY` datum starts a private Xvfb by itself (no `xvfb-run`
 needed; without Xvfb those renders are `E0471`). `datum-core` builds with zero OCCT — the
 geometry kernel stays behind a trait.
 
 - **Ubuntu 26.04** (OCCT 7.9.2 from apt — found automatically under `/usr`):
-  `sudo apt install 'libocct-*-dev' gmsh calculix-ccx xvfb`
+  `sudo apt install 'libocct-*-dev' libgmsh-dev xvfb`
 - **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
 - **Any other install**: `DATUM_OCCT_PREFIX=<prefix>` (the directory holding
   `include/opencascade`); `DATUM_OCCT_LIBDIR=<dir>` when the libraries are not in
   `<prefix>/lib`, `<prefix>/lib/<multiarch>` or `<prefix>/lib64`. A lib dir outside
   the dynamic loader's search path also needs `LD_LIBRARY_PATH=<dir>` to run
   `datum`. The full lookup order is in `crates/datum-occt/build.rs`.
+
+`datum simulate` loads the Gmsh shared library to mesh the geometry and uses an embedded
+FieldCraft solver to compute displacements and stresses. Set
+`DATUM_GMSH_LIBRARY` to select a specific shared library file. Set
+`DATUM_GMSH` to opt into a legacy Gmsh executable and override library selection.
+
+Set `DATUM_FEM_SOLVER=cpu` to force CPU execution. The default `auto` can accelerate larger eligible systems
+when the NVIDIA CUDA runtime and cuDSS 1.x shared libraries are available.
+`DATUM_FEM_SOLVER=cuda` requests GPU factorization explicitly.
+`DATUM_CUDSS_LIBRARY` can point to the installed cuDSS shared library, and
+`DATUM_CUDART_LIBRARY` can select its matching CUDA runtime. On Linux with
+a working NVIDIA driver and CUDA 12 runtime, cuBLAS and NVRTC installed,
+datum also discovers this user-local installation:
+
+```sh
+python3 -m pip install --no-deps --target "${XDG_DATA_HOME:-$HOME/.local/share}/datum/cuda" nvidia-cudss-cu12==1.0.0.35
+```
+
+See the [FEM validation results](artifacts/fem-validation/README.md) for solver
+comparisons and regression runs. The [solver study archive](artifacts/fem-solver-study.zip)
+contains prototype reproduction instructions for datum revision `a7f6105`.
 
 ```sh
 cargo build --workspace

@@ -5,7 +5,10 @@
 use std::process::Command;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("datum_cli_discharge_poses_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "datum_cli_discharge_poses_{name}_{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -80,7 +83,10 @@ fn an_interference_report_on_a_union_of_members_names_its_leaves() {
     let (code, out) = run(&["verify", &f]);
     let line = verdict(&out, "interference(teile)");
     assert!(line.starts_with("FAIL: "), "{out}");
-    assert!(line.contains("bretter/brett <-> bretter/brett2: 75mm³"), "{line}");
+    assert!(
+        line.contains("bretter/brett <-> bretter/brett2: 75mm³"),
+        "{line}"
+    );
     assert_eq!(code, Some(1), "{out}");
 }
 
@@ -120,7 +126,10 @@ fn an_obligation_on_the_emitted_root_reads_its_screwed_parts_at_every_angle() {
     );
     let f = write(&dir, "root.datum", &src);
     let (code, out) = run(&["verify", &f]);
-    assert!(verdict(&out, "clearance(demo, wall)").starts_with("FAIL: "), "{out}");
+    assert!(
+        verdict(&out, "clearance(demo, wall)").starts_with("FAIL: "),
+        "{out}"
+    );
     // The block alone keeps its 2 mm.
     assert!(
         verdict(&out, "clearance(block, wall)").contains("measured clearance 2mm"),
@@ -154,7 +163,10 @@ fn an_obligation_is_measured_within_one_deliverable() {
         let f = write(&dir, "poses.datum", &src);
         let (code, out) = run(&["verify", &f]);
         let line = verdict(&out, "clearance(bolt, cap)");
-        assert!(line.starts_with("FAIL: ") && line.contains("measured clearance 0mm"), "{emits}: {out}");
+        assert!(
+            line.starts_with("FAIL: ") && line.contains("measured clearance 0mm"),
+            "{emits}: {out}"
+        );
         assert_eq!(code, Some(1), "{emits}: {out}");
     }
 }
@@ -180,7 +192,10 @@ fn a_layout_interference_reads_screwed_parts_at_every_angle() {
     let (code, out) = run(&["verify", &f]);
     let line = verdict(&out, "interference(machine)");
     assert!(line.starts_with("FAIL: "), "{out}");
-    assert!(line.contains("lever <-> wall") && !line.contains("block <->"), "{line}");
+    assert!(
+        line.contains("lever <-> wall") && !line.contains("block <->"),
+        "{line}"
+    );
     assert_eq!(code, Some(1), "{out}");
     // A round-headed screw with nothing in its reach: the engaged thread is no overlap.
     let hex = SCREWED.replace(
@@ -193,7 +208,10 @@ fn a_layout_interference_reads_screwed_parts_at_every_angle() {
     let f = write(&dir, "hex.datum", &hex);
     let (code, out) = run(&["verify", &f]);
     let line = verdict(&out, "interference(machine)");
-    assert!(line.starts_with("PASS: ") && line.contains("measured interference 0mm³"), "{out}");
+    assert!(
+        line.starts_with("PASS: ") && line.contains("measured interference 0mm³"),
+        "{out}"
+    );
     assert_eq!(code, Some(0), "{out}");
 }
 
@@ -238,8 +256,14 @@ fn a_screw_pair_obligation_reads_the_screwed_part_at_every_angle() {
     // The long lever reaches the post once it turns.
     let f = write(&dir, "long.datum", &posted(30.0, 3.7, obligations));
     let (code, out) = run(&["verify", &f]);
-    assert!(verdict(&out, "interference(block, lever)").starts_with("FAIL: "), "{out}");
-    assert!(verdict(&out, "clearance(block, lever)").starts_with("FAIL: "), "{out}");
+    assert!(
+        verdict(&out, "interference(block, lever)").starts_with("FAIL: "),
+        "{out}"
+    );
+    assert!(
+        verdict(&out, "clearance(block, lever)").starts_with("FAIL: "),
+        "{out}"
+    );
     assert_eq!(code, Some(1), "{out}");
     // A short one never does: the engaged thread is neither an overlap nor a contact.
     let f = write(&dir, "short.datum", &posted(10.0, 3.7, obligations));
@@ -248,6 +272,9 @@ fn a_screw_pair_obligation_reads_the_screwed_part_at_every_angle() {
         verdict(&out, "interference(block, lever)").starts_with("PASS: "),
         "{out}"
     );
-    assert!(verdict(&out, "clearance(block, lever)").starts_with("PASS: "), "{out}");
+    assert!(
+        verdict(&out, "clearance(block, lever)").starts_with("PASS: "),
+        "{out}"
+    );
     assert_eq!(code, Some(0), "{out}");
 }

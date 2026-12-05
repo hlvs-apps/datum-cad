@@ -1,0 +1,10 @@
+---
+source: crates/datum-cli/tests/spring_integration.rs
+expression: rows(&travel_report)
+---
+== assembly `extended` ==
+5. After the fixed joints have cured, release the preload hold on spring #0 onto the verified rail end stop (0 mm opening travel).
+spring #0: 39.794922 N at 32.000000 mm | bearing PASS, clearance PASS, strength PASS (237.617644/891.000000 MPa), guide PASS | certified force range for rail #0: 39.794922 N at 32.000000 mm to 66.324870 N at 28.000000 mm
+== assembly `pressed` ==
+5. After the fixed joints have cured, release the preload hold on spring #1 onto the verified rail end stop (4 mm opening travel).
+spring #1: 66.324870 N at 28.000000 mm | bearing PASS, clearance PASS, strength PASS (396.029407/891.000000 MPa), guide PASS | certified force range for rail #1: 39.794922 N at 32.000000 mm to 66.324870 N at 28.000000 mm

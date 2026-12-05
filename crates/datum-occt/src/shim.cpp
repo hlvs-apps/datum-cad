@@ -96,6 +96,8 @@
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <BOPAlgo_ArgumentAnalyzer.hxx>
 #include <Standard_Version.hxx>
 #include <BRepClass3d.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
@@ -115,9 +117,24 @@
 #include <ChFi2d_ConstructionError.hxx>
 #include <gp_Pln.hxx>
 #include <vector>
+#include <tuple>
 #include <BRepOffset_Mode.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <GeomConvert.hxx>
+#include <Geom2dConvert.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_BezierCurve.hxx>
+#include <Geom2d_Circle.hxx>
+#include <Geom2d_Ellipse.hxx>
+#include <Geom2d_Hyperbola.hxx>
+#include <Geom2d_Parabola.hxx>
+#include <Geom_SweptSurface.hxx>
+#include <ShapeFix_Edge.hxx>
+#include <TColgp_Array1OfPnt2d.hxx>
+#include <TColgp_Array2OfPnt.hxx>
+#include <TColStd_Array2OfReal.hxx>
+#include <gp_Ax22d.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -155,6 +172,8 @@
 #include <GeomAdaptor_Surface.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
+#include <GeomAPI.hxx>
+#include <Geom2dAPI_InterCurveCurve.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
@@ -1631,6 +1650,27 @@ std::size_t OcctCtx::intersect(std::size_t a, std::size_t b) {
   }
 }
 
+std::size_t OcctCtx::trim_surface(std::size_t h, double u0, double u1, double v0, double v1) {
+  try {
+    const TopoDS_Face face = TopoDS::Face(at(h));
+    if (!(0 <= u0 && u0 < u1 && u1 <= 1 && 0 <= v0 && v0 < v1 && v1 <= 1)) {
+      throw std::runtime_error("trim_surface needs increasing bounds between zero and one");
+    }
+    double a, b, c, d;
+    BRepTools::UVBounds(face, a, b, c, d);
+    BRepBuilderAPI_MakeFace cut(BRep_Tool::Surface(face),
+        a + u0*(b-a), a + u1*(b-a), c + v0*(d-c), c + v1*(d-c), Precision::Confusion());
+    if (!cut.IsDone() || !BRepCheck_Analyzer(cut.Face()).IsValid()) {
+      throw std::runtime_error("could not construct a valid face within the requested surface bounds");
+    }
+    TopoDS_Face result = cut.Face();
+    result.Orientation(face.Orientation());
+    return push(result);
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT trim_surface: ") + e.GetMessageString());
+  }
+}
+
 std::size_t OcctCtx::mirror(std::size_t h, double nx, double ny, double nz) {
   try {
     if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(nz)) {
@@ -2069,6 +2109,125 @@ std::size_t OcctCtx::finish_profile_face(TopoDS_Face face, const char* what) {
     throw std::runtime_error(std::string(what) + ": the result has no area");
   }
   return push(face);
+}
+
+// Fill the wire on the exact sketch plane.
+static TopoDS_Face closed_profile_face(const TopoDS_Wire& wire) {
+  BRepBuilderAPI_MakeFace face(gp_Pln(gp::XOY()), wire, true);
+  if (!face.IsDone()) throw std::runtime_error("could not fill the closed profile");
+  return face.Face();
+}
+
+// Open-uniform knots with full multiplicity at both ends, normalized to [0,1].
+static void patch_knots(int degree, TColStd_Array1OfReal& knots, TColStd_Array1OfInteger& mults) {
+  for (int i = 1; i <= knots.Length(); ++i) {
+    knots(i) = static_cast<double>(i - 1) / (knots.Length() - 1);
+    mults(i) = (i == 1 || i == knots.Length()) ? degree + 1 : 1;
+  }
+}
+
+std::size_t OcctCtx::surface_patch(std::size_t cols, rust::Slice<const double> coords) {
+  try {
+    if (cols < 2 || cols > 64 || coords.size() % (3 * cols) != 0 ||
+        coords.size() < 6 * cols || coords.size() > 3 * cols * 64) {
+      throw std::runtime_error("invalid control net dimensions");
+    }
+    const int nu = static_cast<int>(cols);
+    const int nv = static_cast<int>(coords.size() / (3 * cols));
+    TColgp_Array2OfPnt poles(1, nu, 1, nv);
+    for (int v = 1; v <= nv; ++v) {
+      for (int u = 1; u <= nu; ++u) {
+        const auto i = 3 * ((v - 1) * nu + (u - 1));
+        if (!std::isfinite(coords[i]) || !std::isfinite(coords[i + 1]) || !std::isfinite(coords[i + 2])) {
+          throw std::runtime_error("non-finite control point");
+        }
+        poles(u, v) = gp_Pnt(coords[i], coords[i + 1], coords[i + 2]);
+      }
+    }
+    const int du = std::min(3, nu - 1), dv = std::min(3, nv - 1);
+    TColStd_Array1OfReal uk(1, nu - du + 1), vk(1, nv - dv + 1);
+    TColStd_Array1OfInteger um(1, uk.Length()), vm(1, vk.Length());
+    patch_knots(du, uk, um);
+    patch_knots(dv, vk, vm);
+    Handle(Geom_BSplineSurface) surface = new Geom_BSplineSurface(poles, uk, vk, um, vm, du, dv);
+    BRepBuilderAPI_MakeFace make(surface, Precision::Confusion());
+    if (!make.IsDone() || !BRepCheck_Analyzer(make.Face()).IsValid()) {
+      throw std::runtime_error("the control net produces an invalid face");
+    }
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(make.Face(), props);
+    if (!std::isfinite(props.Mass()) || props.Mass() <= Precision::SquareConfusion()) {
+      throw std::runtime_error("the control net produces a zero-area or unmeasurable face");
+    }
+    return push(make.Face());
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT surface_patch: ") + e.GetMessageString());
+  }
+}
+
+std::size_t OcctCtx::profile_ellipse(double rx, double ry) {
+  try {
+    if (!(rx > 0 && ry > 0 && std::isfinite(rx) && std::isfinite(ry))) {
+      throw std::runtime_error("ellipse radii must be positive and finite");
+    }
+    // OCCT stores the major radius first; keep the seam at +X for both aspect ratios.
+    gp_Ax2 axes(gp::Origin(), gp::DZ(), rx >= ry ? gp::DX() : gp::DY());
+    Handle(Geom_Ellipse) curve = new Geom_Ellipse(axes, std::max(rx, ry), std::min(rx, ry));
+    const double first = rx >= ry ? 0.0 : -M_PI / 2;
+    BRepBuilderAPI_MakeEdge edge(curve, first, first + curve->Period());
+    BRepBuilderAPI_MakeWire wire(edge.Edge());
+    return finish_profile_face(closed_profile_face(wire.Wire()), "ellipse_profile");
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT ellipse_profile: ") + e.GetMessageString());
+  }
+}
+
+std::size_t OcctCtx::profile_spline(rust::Slice<const double> pts) {
+  try {
+    if (pts.size() < 6 || pts.size() > 2048 || pts.size() % 2 != 0) {
+      throw std::runtime_error("spline_profile needs 3 to 1024 landmarks");
+    }
+    const int count = static_cast<int>(pts.size() / 2);
+    Handle(TColgp_HArray1OfPnt) points = new TColgp_HArray1OfPnt(1, count);
+    for (int i = 0; i < count; ++i) {
+      if (!std::isfinite(pts[2 * i]) || !std::isfinite(pts[2 * i + 1])) {
+        throw std::runtime_error("non-finite spline_profile landmark");
+      }
+      points->SetValue(i + 1, gp_Pnt(pts[2 * i], pts[2 * i + 1], 0));
+    }
+    GeomAPI_Interpolate interp(points, /*PeriodicFlag=*/true, Precision::Confusion());
+    interp.Perform();
+    if (!interp.IsDone()) throw std::runtime_error("could not interpolate spline_profile landmarks");
+    const auto curve = interp.Curve();
+    Geom2dAPI_InterCurveCurve crossings(GeomAPI::To2d(curve, gp_Pln(gp::XOY())),
+                                        Precision::Confusion());
+    if (!crossings.Intersector().IsDone() || crossings.NbSegments()) {
+      throw std::runtime_error("could not establish a simple spline_profile (crossing or tangency)");
+    }
+    // A closed curve meets itself at the endpoints of its parameter interval. Allow
+    // only that one pair; a third branch passing through the same point still fails.
+    for (int i = 1; i <= crossings.NbPoints(); ++i) {
+      const auto& hit = crossings.Intersector().Point(i);
+      const double a = std::min(hit.ParamOnFirst(), hit.ParamOnSecond());
+      const double b = std::max(hit.ParamOnFirst(), hit.ParamOnSecond());
+      if (std::abs(a - curve->FirstParameter()) > Precision::PConfusion() ||
+          std::abs(b - curve->LastParameter()) > Precision::PConfusion()) {
+        throw std::runtime_error("spline_profile crosses itself between landmarks");
+      }
+    }
+    // Keep exact curve segments separated at the interpolation knots. This exposes
+    // the polynomial spans to OCCT's mass integrator and section correspondence.
+    BRepBuilderAPI_MakeWire wire;
+    for (int i = curve->FirstUKnotIndex(); i < curve->LastUKnotIndex(); ++i) {
+      BRepBuilderAPI_MakeEdge edge(curve, curve->Knot(i), curve->Knot(i + 1));
+      if (!edge.IsDone()) throw std::runtime_error("could not build a spline_profile span");
+      wire.Add(edge.Edge());
+      if (!wire.IsDone()) throw std::runtime_error("could not join the spline_profile spans");
+    }
+    return finish_profile_face(closed_profile_face(wire.Wire()), "spline_profile");
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT spline_profile: ") + e.GetMessageString());
+  }
 }
 
 std::size_t OcctCtx::offset_profile(std::size_t h, double distance) {
@@ -4559,15 +4718,8 @@ static void tight_box(const TopoDS_Shape& s, double lo[3], double hi[3]) {
   b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
 }
 
-// True iff `face` is planar and its TRIMMED extent lies on p[axis] = offset: its tight
-// bbox along `axis` sits within SECTION_PLANE_TOL of the plane at both ends. (Comparing a
-// plane's origin + normal is not enough: a face tilted by 0.001° passes a normal test,
-// yet a plane through its origin still cuts material.)
-static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
-  BRepAdaptor_Surface s(face, Standard_False);
-  if (s.GetType() != GeomAbs_Plane) {
-    return false;
-  }
+// A face's trimmed extent must lie within the plane tolerance even at its extremes.
+static bool face_extent_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
   Bnd_Box b;
   BRepBndLib::AddOptimal(face, b, Standard_False, Standard_False);
   if (b.IsVoid()) {
@@ -4577,6 +4729,114 @@ static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offs
   b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
   return std::abs(lo[axis] - offset) <= SECTION_PLANE_TOL &&
          std::abs(hi[axis] - offset) <= SECTION_PLANE_TOL;
+}
+
+static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
+  BRepAdaptor_Surface surface(face, Standard_False);
+  return surface.GetType() == GeomAbs_Plane && face_extent_on_plane(face, axis, offset);
+}
+
+// The cutter follows the boundary of a straight prism. Comparing both Boolean
+// differences catches blind features, internal cavities and undercuts even when
+// the top and bottom faces have identical outlines.
+static bool laser_difference_empty(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  BRepAlgoAPI_Cut cut;
+  TopTools_ListOfShape objects, tools;
+  objects.Append(a);
+  tools.Append(b);
+  cut.SetArguments(objects);
+  cut.SetTools(tools);
+  cut.SetNonDestructive(true);
+  cut.Build();
+  return cut.IsDone() && !cut.Shape().IsNull() && !TopExp_Explorer(cut.Shape(), TopAbs_SOLID).More();
+}
+
+// Each vertex carries the DXF bulge of its outgoing segment. Circular edges
+// are split into at most half circles, including periodic single-edge holes.
+static void laser_wire(const TopoDS_Wire& wire, double index, rust::Vec<double>& data) {
+  if (!BRep_Tool::IsClosed(wire)) throw std::runtime_error("open laser boundary");
+  int count = 0;
+  auto vertex = [&](const gp_Pnt& p, double bulge) {
+    data.push_back(index);
+    data.push_back(p.X());
+    data.push_back(p.Y());
+    data.push_back(bulge);
+  };
+  for (BRepTools_WireExplorer ex(wire); ex.More(); ex.Next()) {
+    ++count;
+    const auto& edge = ex.Current();
+    BRepAdaptor_Curve curve(edge);
+    double a = curve.FirstParameter(), b = curve.LastParameter();
+    bool reverse = edge.Orientation() == TopAbs_REVERSED;
+    if (reverse) std::swap(a, b);
+    if (curve.GetType() == GeomAbs_Line) {
+      vertex(curve.Value(a), 0);
+    } else if (curve.GetType() == GeomAbs_Circle) {
+      int n = std::max(1, int(std::ceil(std::abs(b-a) / M_PI)));
+      double delta = (b-a) / n;
+      double sign = curve.Circle().Axis().Direction().Z() > 0 ? 1 : -1;
+      for (int i = 0; i < n; ++i) vertex(curve.Value(a + i*delta), std::tan(sign*delta/4));
+    } else {
+      GCPnts_QuasiUniformDeflection sample(curve, 0.001);
+      if (!sample.IsDone() || sample.NbPoints() < 2)
+        throw std::runtime_error("could not approximate a laser boundary curve");
+      for (int i = 1; i < sample.NbPoints(); ++i)
+        vertex(sample.Value(reverse ? sample.NbPoints()+1-i : i), 0);
+    }
+  }
+  int expected = 0;
+  for (TopExp_Explorer ex(wire, TopAbs_EDGE); ex.More(); ex.Next()) ++expected;
+  if (!count || count != expected) throw std::runtime_error("disconnected laser boundary");
+}
+
+rust::Vec<double> OcctCtx::laser_profile(std::size_t h) {
+  try {
+    const auto& shape = at(h);
+    TopExp_Explorer solids(shape, TopAbs_SOLID);
+    if (!solids.More()) throw std::runtime_error("laser cutting requires a solid plate");
+    solids.Next();
+    if (solids.More()) throw std::runtime_error("laser cutting requires one plate per part");
+    ShapeUpgrade_UnifySameDomain unify(BRepBuilderAPI_Copy(shape).Shape(), true, true, false);
+    unify.Build();
+    const auto& solid = unify.Shape();
+    double lo[3], hi[3];
+    tight_box(solid, lo, hi);
+    TopoDS_Face top, bottom;
+    for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+      auto f = TopoDS::Face(ex.Current());
+      // An end of a thickened surface patch can be flat even when OCCT
+      // represents it as a spline or an offset surface.
+      if (face_extent_on_plane(f, 2, lo[2])) bottom = f;
+      if (!face_extent_on_plane(f, 2, hi[2])) continue;
+      if (!top.IsNull()) throw std::runtime_error("multiple disjoint top faces on a laser plate");
+      top = f;
+    }
+    if (top.IsNull() || bottom.IsNull())
+      throw std::runtime_error("laser plate needs flat ends normal to print_up");
+    // Tight boxes of splines can include a kernel tolerance. Use the actual
+    // endpoints for the stock measurement and verify the whole prism below.
+    TopExp_Explorer upper(top, TopAbs_VERTEX), lower(bottom, TopAbs_VERTEX);
+    if (!upper.More() || !lower.More()) throw std::runtime_error("laser plate has no end vertices");
+    const double thickness = BRep_Tool::Pnt(TopoDS::Vertex(upper.Current())).Z()
+                           - BRep_Tool::Pnt(TopoDS::Vertex(lower.Current())).Z();
+    BRepPrimAPI_MakePrism prism(top, gp_Vec(0, 0, -thickness), true);
+    if (!prism.IsDone() || !laser_difference_empty(solid, prism.Shape()) ||
+        !laser_difference_empty(prism.Shape(), solid))
+      throw std::runtime_error("laser plate must have constant thickness and only through cuts");
+    auto outer = BRepTools::OuterWire(top);
+    if (outer.IsNull()) throw std::runtime_error("laser plate has no outline");
+    rust::Vec<double> data;
+    data.push_back(thickness);
+    int index = 0;
+    for (TopExp_Explorer ex(top, TopAbs_WIRE); ex.More(); ex.Next()) {
+      auto w = TopoDS::Wire(ex.Current());
+      if (!w.IsSame(outer)) laser_wire(w, index++, data);
+    }
+    laser_wire(outer, index, data);
+    return data;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("laser profile: ") + e.GetMessageString());
+  }
 }
 
 // Tessellate one boundary edge of a cut face into `out` as [fi, a.xyz, b.xyz] segments,
@@ -5126,7 +5386,8 @@ struct PipePiece {
 // perpendicular to `up` instead, which tilts the sections off the path on a ramp.)
 static PipePiece pipe_piece(const Handle(Geom_BSplineCurve)& curve, const SpineStation& a,
                             const SpineStation& b, bool seat_end, const TopoDS_Face& face,
-                            const Handle(Geom_BSplineCurve)& guide, double ga, double gb) {
+                            const Handle(Geom_BSplineCurve)& guide, double ga, double gb,
+                            const TopoDS_Face* end_face = nullptr) {
   BRepBuilderAPI_MakeEdge mke(curve, a.u, b.u);
   if (!mke.IsDone()) {
     throw std::runtime_error("could not build the spine edge");
@@ -5161,7 +5422,7 @@ static PipePiece pipe_piece(const Handle(Geom_BSplineCurve)& curve, const SpineS
   mk.Add(seat_section(face, a.p, a.T, a.X), TopExp::FirstVertex(edge, /*CumOri=*/Standard_True),
          /*WithContact=*/Standard_False, /*WithCorrection=*/Standard_False);
   if (seat_end) {
-    mk.Add(seat_section(face, b.p, b.T, b.X), TopExp::LastVertex(edge, /*CumOri=*/Standard_True),
+    mk.Add(seat_section(end_face ? *end_face : face, b.p, b.T, b.X), TopExp::LastVertex(edge, /*CumOri=*/Standard_True),
            /*WithContact=*/Standard_False, /*WithCorrection=*/Standard_False);
   }
   mk.Build();
@@ -5317,6 +5578,113 @@ static TopoDS_Shape helix_sweep(const TopoDS_Face& face, double radius, double p
   return sew_stretches(pieces, caps);
 }
 
+// A regular face/shell topology check alone misses a surface crossing itself.
+static void check_varying_sweep(const TopoDS_Shape& solid) {
+  BOPAlgo_ArgumentAnalyzer check;
+  check.SetShape1(solid);
+  check.SelfInterMode() = Standard_True;
+  check.Perform();
+  if (check.HasErrors()) throw std::runtime_error("could not check sweep for self-intersection");
+  if (check.HasFaulty()) throw std::runtime_error("the swept solid intersects itself");
+}
+
+// An exact circular arc or cylindrical helix; each authored station is pinned
+// to an actual spine vertex. Full circles use periodic stations without a duplicate.
+std::size_t OcctCtx::analytic_sweep_sections(rust::Slice<const std::size_t> profiles,
+                                             double radius, double angle, double pitch) {
+  try {
+    const double tau = 2.0 * M_PI;
+    const bool helix = pitch > 0;
+    if (profiles.size() < 2 || profiles.size() > 256 || !std::isfinite(radius) || radius <= 0 ||
+        !std::isfinite(angle) || angle <= 0 || !std::isfinite(pitch) || pitch < 0 ||
+        (!helix && angle > tau + 1e-12) || angle > tau * 10000) {
+      throw std::runtime_error("invalid analytic sweep stations or path");
+    }
+    const bool closed = !helix && std::abs(angle - tau) < 1e-12;
+    const std::size_t spans = profiles.size() - (closed ? 0 : 1);
+    const gp_Ax1 axis = helix ? gp_Ax1(gp_Pnt(-radius, 0, 0), gp_Dir(0, 0, 1))
+                              : gp_Ax1(gp_Pnt(radius, 0, 0), gp_Dir(0, 1, 0));
+    const gp_Ax2 arc_axis(gp_Pnt(radius, 0, 0), gp_Dir(0, 1, 0), gp_Dir(-1, 0, 0));
+    const gp_Circ circle(arc_axis, radius);
+    const gp_Ax3 helix_axis(gp_Pnt(-radius, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0));
+    Handle(Geom_CylindricalSurface) cyl = new Geom_CylindricalSurface(helix_axis, radius);
+    Handle(Geom2d_Line) line = new Geom2d_Line(gp_Lin2d(gp_Pnt2d(0, 0), gp_Dir2d(tau, pitch)));
+    const double helix_scale = std::hypot(tau, pitch) / tau;
+
+    std::vector<TopoDS_Wire> sections;
+    for (std::size_t i = 0; i < profiles.size(); ++i) {
+      const auto face = planar_z0_face(at(profiles[i]));
+      Bnd_Box bounds;
+      BRepBndLib::AddOptimal(face, bounds, Standard_False, Standard_False);
+      double x0, y0, z0, x1, y1, z1;
+      bounds.Get(x0, y0, z0, x1, y1, z1);
+      if ((helix ? -x0 : x1) >= radius - 1e-6) {
+        throw std::runtime_error("the sweep folds on itself: section reaches its rotation axis");
+      }
+      if (helix && y1 - y0 >= pitch - 1e-6) {
+        throw std::runtime_error("the section must be shorter along the axis than one pitch");
+      }
+      const double theta = angle * i / spans;
+      gp_Trsf transform;
+      transform.SetRotation(axis, theta);
+      if (helix) {
+        gp_Trsf start, rise;
+        start.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), M_PI / 2);
+        rise.SetTranslation(gp_Vec(0, 0, pitch * theta / tau));
+        transform = rise * transform * start;
+      }
+      sections.push_back(TopoDS::Wire(BRepBuilderAPI_Transform(
+          BRepTools::OuterWire(face), transform, Standard_True).Shape()));
+    }
+    std::vector<PipePiece> pieces;
+    for (std::size_t i = 0; i < spans; ++i) {
+      const double a = angle * i / spans, b = angle * (i + 1) / spans;
+      // OCCT's tight box can miss the outer rim of a single half-circle face.
+      // Limit circular spine edges to a quarter turn and keep the half-turn
+      // limit for helical booleans. These vertices add no section constraint.
+      const double max_edge_angle = helix ? M_PI : M_PI / 2;
+      const int edges = std::max(1, static_cast<int>(std::ceil((b - a) / max_edge_angle - 1e-10)));
+      BRepBuilderAPI_MakeWire spine;
+      for (int j = 0; j < edges; ++j) {
+        const double t0 = a + (b - a) * j / edges, t1 = a + (b - a) * (j + 1) / edges;
+        TopoDS_Edge edge;
+        if (helix) {
+          edge = BRepBuilderAPI_MakeEdge(line, cyl, t0 * helix_scale, t1 * helix_scale).Edge();
+          if (!BRepLib::BuildCurve3d(edge, 1e-6, GeomAbs_C1, 14, 30))
+            throw std::runtime_error("could not build helical spine");
+        } else {
+          edge = BRepBuilderAPI_MakeEdge(circle, t0, t1).Edge();
+        }
+        spine.Add(edge);
+      }
+      if (!spine.IsDone()) throw std::runtime_error("could not join analytic spine edges");
+      TopoDS_Vertex first, last;
+      TopExp::Vertices(spine.Wire(), first, last);
+      BRepOffsetAPI_MakePipeShell mk(spine.Wire());
+      if (helix) mk.SetMode(gp_Dir(0, 0, 1)); else mk.SetMode(Standard_True);
+      mk.Add(sections[i], first, Standard_False, Standard_False);
+      mk.Add(sections[(i + 1) % sections.size()], last, Standard_False, Standard_False);
+      mk.Build();
+      if (!mk.IsDone()) throw std::runtime_error("could not sweep between analytic stations");
+      PipePiece piece;
+      piece.err = mk.ErrorOnSurface();
+      piece.shell = mk.Shape();
+      pieces.push_back(piece);
+    }
+    std::vector<TopoDS_Face> caps;
+    if (!closed) {
+      for (const auto& w : {sections.front(), sections.back()}) {
+        caps.push_back(BRepBuilderAPI_MakeFace(w, Standard_True).Face());
+      }
+    }
+    auto solid = sew_stretches(pieces, caps);
+    check_varying_sweep(solid);
+    return push(solid);
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT analytic sweep: ") + e.GetMessageString());
+  }
+}
+
 // Whether two sub-stretch solids touch or overlap (`where` = a meeting point). Disjoint
 // bounding boxes (BRepBndLib boxes never undersize a shape) settle "apart" outright. A
 // BRepExtrema distance of ~0 is NOT trusted on its own — on long B-spline sweeps it can
@@ -5377,7 +5745,7 @@ static bool sub_stretches_meet(const TopoDS_Shape& a, const TopoDS_Shape& b, gp_
   return false;
 }
 
-std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> path_pts,
+std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, rust::Slice<const double> path_pts,
                                       bool closed, rust::Slice<const double> up_dirs) {
   try {
     // ---- inputs (re-guarded: datum-core validates the same rules first) ------------
@@ -5447,14 +5815,24 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
       }
     }
     field.params = params;
-    const TopoDS_Face face = planar_z0_face(at(h));
-    int nwires = 0;
-    for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next()) {
-      ++nwires;
+    const bool varying = profiles.size() > 1;
+    if (profiles.size() == 0 || (varying && (profiles.size() != n || n > 256))) {
+      throw std::runtime_error("a varying sweep needs one section per path point (at most 256)");
     }
-    if (nwires != 1) {
-      throw std::runtime_error("the profile must be a single closed outline (no holes)");
+    std::vector<TopoDS_Face> faces;
+    std::vector<std::vector<gp_XY>> boundaries;
+    for (std::size_t h : profiles) {
+      auto face = planar_z0_face(at(h));
+      int nwires = 0;
+      for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next()) ++nwires;
+      if (nwires != 1) {
+        throw std::runtime_error("the profile must be a single closed outline (no holes)");
+      }
+      faces.push_back(face);
+      boundaries.push_back(profile_boundary_points(face));
+      if (boundaries.back().empty()) throw std::runtime_error("the profile has no boundary");
     }
+    const TopoDS_Face& face = faces.front();
 
     // ---- the spine: a C2 cubic through every point at its chord-length parameter ------
     Handle(Geom_BSplineCurve) curve = interpolate_through(pts, params, closed);
@@ -5472,9 +5850,9 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
         PP_MAX_STATIONS));
     std::vector<SpineStation> st(static_cast<std::size_t>(ns) + 1);
     double kappa_max = 0.0;
-    for (int k = 0; k <= ns; ++k) {
-      SpineStation& s = st[static_cast<std::size_t>(k)];
-      s.u = k == ns ? u1 : u0 + (u1 - u0) * static_cast<double>(k) / static_cast<double>(ns);
+    auto station_at = [&](double u) -> SpineStation {
+      SpineStation s;
+      s.u = u;
       curve->D2(s.u, s.p, s.d1, s.d2);
       const double m = s.d1.Magnitude();
       if (!(m > 1e-12)) {
@@ -5495,6 +5873,12 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
       }
       s.U = gp_Dir(uperp);
       s.X = s.U.Crossed(s.T);
+      return s;
+    };
+    for (int k = 0; k <= ns; ++k) {
+      SpineStation& s = st[static_cast<std::size_t>(k)];
+      s = station_at(k == ns ? u1 : u0 + (u1 - u0) * static_cast<double>(k) / ns);
+      const double m = s.d1.Magnitude();
       kappa_max = std::max(kappa_max, s.d1.Crossed(s.d2).Magnitude() / (m * m * m));
     }
 
@@ -5502,10 +5886,7 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
     // The sweep map c(s) + x X(s) + y U(s) folds where 1 - k(s).offset <= 0 (k = the
     // curvature vector, pointing at the centre of curvature): the inner side of a bend
     // tighter than the profile's reach toward it. Exact criterion, checked per station.
-    const std::vector<gp_XY> prof = profile_boundary_points(face);
-    if (prof.empty()) {
-      throw std::runtime_error("the profile has no boundary");
-    }
+    const std::vector<gp_XY>& prof = boundaries.front();
     for (const SpineStation& s : st) {
       const double m2 = s.d1.SquareMagnitude();
       const gp_Vec kv = s.d1.Crossed(s.d2).Crossed(s.d1) / (m2 * m2);
@@ -5516,10 +5897,24 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
       const double kx = kv.Dot(gp_Vec(s.X));
       const double ky = kv.Dot(gp_Vec(s.U));
       double reach = 0.0;
-      for (const gp_XY& q : prof) {
-        reach = std::max(reach, q.X() * kx + q.Y() * ky);
+      auto extent = [&](const std::vector<gp_XY>& boundary) {
+        for (const gp_XY& q : boundary) reach = std::max(reach, q.X() * kx + q.Y() * ky);
+      };
+      if (varying) {
+        // Both profiles bounding this span must clear its inside bend.
+        std::size_t next = std::upper_bound(params.begin(), params.end(), s.u) - params.begin();
+        next = std::min(next, params.size() - 1);
+        extent(boundaries[next - 1]);
+        extent(boundaries[next % n]);
+      } else {
+        extent(prof);
       }
       if (reach >= 1.0 - 1e-9) {
+        if (varying) {
+          throw std::runtime_error(
+              "the section envelope reaches the bend at " + pp_point(s.p) +
+              "; insert a smaller section near the bend or increase the bend radius");
+        }
         char buf[160];
         std::snprintf(buf, sizeof(buf),
                       ": the path bends at radius %.4g mm there but the profile reaches "
@@ -5612,6 +6007,35 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
         gb = std::min(gb, u1);
       }
     };
+    if (varying) {
+      // Interpolate between consecutive profiles on the exact cubic spine. At every
+      // authored point, both adjacent pipe shells share the same oriented boundary.
+      std::vector<PipePiece> pieces;
+      std::vector<TopoDS_Face> caps;
+      for (std::size_t i = 0; i + 1 < params.size(); ++i) {
+        const auto a = station_at(params[i]);
+        auto b = station_at(params[i + 1]);
+        const std::size_t next = (i + 1) % n;
+        if (closed && next == 0) {
+          b = station_at(params.front());
+          b.u = params.back();
+        }
+        double ga, gb;
+        guide_range(a.u, b.u, ga, gb);
+        pieces.push_back(pipe_piece(curve, a, b, true, faces[i], guide, ga, gb, &faces[next]));
+      }
+      if (!closed && pieces.size() > 1) {
+        for (std::size_t i : {std::size_t(0), n - 1}) {
+          const auto s = station_at(params[i]);
+          BRepBuilderAPI_MakeFace cap(TopoDS::Wire(seat_section(faces[i], s.p, s.T, s.X)), Standard_True);
+          if (!cap.IsDone()) throw std::runtime_error("could not cap the varying sweep");
+          caps.push_back(cap.Face());
+        }
+      }
+      const auto solid = pieces.size() == 1 ? pieces.front().solid : sew_stretches(pieces, caps);
+      check_varying_sweep(solid);
+      return push(solid);
+    }
     // The sweep itself is built stretch by stretch whenever there is more than one: one
     // long pipe over many turns (a coil of 10+ turns) makes OCCT's guide law fail.
     std::vector<PipePiece> pieces;
@@ -5808,7 +6232,87 @@ rust::Vec<double> OcctCtx::sample_point_path_spine(rust::Slice<const double> pat
   }
 }
 
-std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections) {
+// A finished surface solid must have finite positive volume and no intersecting
+// sub-shapes. A BRepCheck alone checks local topology and misses crossing faces.
+static TopoDS_Shape checked_surface_solid(TopoDS_Shape shape) {
+  if (shape.IsNull() || shape.ShapeType() != TopAbs_SOLID) {
+    throw std::runtime_error("the surfaces did not produce one solid");
+  }
+  TopExp_Explorer shells(shape, TopAbs_SHELL);
+  if (!shells.More() || !BRep_Tool::IsClosed(shells.Current())) {
+    throw std::runtime_error("the solid has an open or missing shell");
+  }
+  shells.Next();
+  if (shells.More()) throw std::runtime_error("the solid contains more than one shell");
+  shape = require_valid_positive_solid(shape);
+  BOPAlgo_ArgumentAnalyzer check;
+  check.SetShape1(shape);
+  check.SelfInterMode() = Standard_True;
+  check.Perform();
+  if (check.HasErrors() || check.HasFaulty()) {
+    throw std::runtime_error("the solid intersects itself or its intersection check failed");
+  }
+  return shape;
+}
+
+std::size_t OcctCtx::stitch(rust::Slice<const std::size_t> faces) {
+  try {
+    if (faces.size() < 2 || faces.size() > 256) {
+      throw std::runtime_error("stitch needs 2 to 256 patches");
+    }
+    BRepBuilderAPI_Sewing sewing(1e-6);
+    sewing.SetMaxTolerance(1e-6);
+    for (const auto id : faces) {
+      const auto& face = at(id);
+      if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
+        throw std::runtime_error("stitch requires surface faces");
+      }
+      sewing.Add(private_operand(face, "stitch"));
+    }
+    sewing.Perform();
+    if (sewing.NbFreeEdges() || sewing.NbMultipleEdges() || sewing.NbDeletedFaces()) {
+      throw std::runtime_error("sewing left " + std::to_string(sewing.NbFreeEdges()) +
+        " free edges, " + std::to_string(sewing.NbMultipleEdges()) + " non-manifold edges and " +
+        std::to_string(sewing.NbDeletedFaces()) + " deleted faces");
+    }
+    const auto& sewn = sewing.SewedShape();
+    if (sewn.IsNull() || sewn.ShapeType() != TopAbs_SHELL || !BRep_Tool::IsClosed(sewn)) {
+      throw std::runtime_error("the patches do not form one closed shell");
+    }
+    TopTools_IndexedMapOfShape retained;
+    TopExp::MapShapes(sewn, TopAbs_FACE, retained);
+    if (static_cast<std::size_t>(retained.Extent()) != faces.size()) {
+      throw std::runtime_error("the shell does not contain every supplied patch exactly once");
+    }
+    BRepBuilderAPI_MakeSolid make(TopoDS::Shell(sewn));
+    if (!make.IsDone()) throw std::runtime_error("could not make a solid from the sewn shell");
+    auto solid = make.Solid();
+    if (!BRepLib::OrientClosedSolid(solid)) {
+      throw std::runtime_error("the sewn shell has no consistent inside and outside");
+    }
+    return push(checked_surface_solid(solid));
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT stitch: ") + e.GetMessageString());
+  }
+}
+
+std::size_t OcctCtx::thicken(std::size_t id, double distance) {
+  try {
+    const auto& face = at(id);
+    if (face.IsNull() || face.ShapeType() != TopAbs_FACE || !std::isfinite(distance) ||
+        distance == 0.0) {
+      throw std::runtime_error("thicken requires one face and a finite nonzero offset");
+    }
+    BRepOffsetAPI_MakeThickSolid make;
+    make.MakeThickSolidBySimple(private_operand(face, "thicken"), distance);
+    if (!make.IsDone()) throw std::runtime_error("could not offset and close the patch");
+    return push(checked_surface_solid(make.Shape()));
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT thicken: ") + e.GetMessageString());
+  }
+}
+
+std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections, bool check_intersections) {
   try {
     // A loft needs >= 2 sections to blend. The lowerer already rejects a <2-section
     // loft (E0442), but the boundary re-guards so a direct caller cannot FAULT the
@@ -5817,6 +6321,8 @@ std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections) {
       throw std::runtime_error("loft: needs at least two sections");
     }
     BRepOffsetAPI_ThruSections mk(/*isSolid=*/Standard_True, /*ruled=*/Standard_False);
+    int first_edge_count = 0;
+    bool matching_counts = true;
     for (std::size_t i = 0; i < sections.size(); ++i) {
       const TopoDS_Shape& face = at(sections[i]);
       if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
@@ -5827,7 +6333,23 @@ std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections) {
       if (!wexp.More()) {
         throw std::runtime_error("loft: a section face has no wire");
       }
-      mk.AddWire(TopoDS::Wire(wexp.Current()));
+      const TopoDS_Wire wire = TopoDS::Wire(wexp.Current());
+      if (check_intersections) {
+        int n = 0;
+        for (TopExp_Explorer edge(wire, TopAbs_EDGE); edge.More(); edge.Next()) ++n;
+        if (i == 0) first_edge_count = n;
+        else if (n != first_edge_count) matching_counts = false;
+      }
+      mk.AddWire(wire);
+    }
+    if (check_intersections) {
+      // The stations can be uneven and closely spaced. A high-degree fit can fold
+      // between them even when the sections vary smoothly. Interpolate cubically.
+      mk.SetMaxDegree(3);
+      // Preserve authored edge correspondence (including each spline landmark);
+      // reseaming against adjacent wires can twist the skin. With unequal edge
+      // counts the compatibility pass subdivides wires to make them match.
+      mk.CheckCompatibility(!matching_counts);
     }
     mk.Build();
     if (!mk.IsDone()) {
@@ -5837,6 +6359,9 @@ std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections) {
     TopoDS_Shape solid = mk.Shape();
     if (solid.IsNull()) {
       throw std::runtime_error("loft: produced a null solid");
+    }
+    if (check_intersections) {
+      solid = checked_surface_solid(solid);
     }
     return push(solid);
   } catch (const Standard_Failure& e) {
@@ -6414,6 +6939,293 @@ static std::vector<PathSolid> fuse_groups(const std::vector<PathSolid>& side,
     }
   }
   return out;
+}
+
+bool OcctCtx::valid_single_solid(std::size_t body) {
+  try {
+    const TopoDS_Shape& shape = at(body);
+    TopTools_IndexedMapOfShape solids, faces, solid_faces;
+    TopExp::MapShapes(shape, TopAbs_SOLID, solids);
+    if (solids.Extent() != 1) {
+      return false;
+    }
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    TopExp::MapShapes(solids(1), TopAbs_FACE, solid_faces);
+    return faces.Extent() == solid_faces.Extent() &&
+           BRepCheck_Analyzer(shape).IsValid() && signed_volume(solids(1)) > 0.0;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT solid validation: ") + e.GetMessageString());
+  }
+}
+
+// Both the bearing overlap and its exemption are bounded by the exact trimmed
+// ground face. A ledge elsewhere on the same seat plane cannot enlarge them.
+static TopoDS_Shape bearing_common(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  BRepAlgoAPI_Common op;
+  TopTools_ListOfShape objects, tools;
+  objects.Append(a);
+  tools.Append(b);
+  op.SetArguments(objects);
+  op.SetTools(tools);
+  op.SetNonDestructive(Standard_True);
+  op.Build();
+  if (!op.IsDone() || op.HasErrors()) {
+    throw std::runtime_error("spring bearing intersection failed");
+  }
+  return op.Shape();
+}
+
+static TopoDS_Shape bearing_prism(const TopoDS_Shape& face, const gp_Dir& axis, double half) {
+  gp_Trsf offset;
+  offset.SetTranslation(gp_Vec(axis) * -half);
+  BRepPrimAPI_MakePrism prism(face.Moved(TopLoc_Location(offset)), gp_Vec(axis) * (2.0 * half));
+  prism.Build();
+  if (!prism.IsDone() || prism.Shape().IsNull()) {
+    throw std::runtime_error("spring bearing extrusion failed");
+  }
+  return prism.Shape();
+}
+
+static std::vector<TopoDS_Face> bearing_faces(const TopoDS_Shape& shape,
+                                             const gp_Dir& outward, double cosine) {
+  TopTools_IndexedMapOfShape faces;
+  for (TopExp_Explorer solid(shape, TopAbs_SOLID); solid.More(); solid.Next()) {
+    TopExp::MapShapes(solid.Current(), TopAbs_FACE, faces);
+  }
+  if (faces.IsEmpty()) {
+    throw std::runtime_error("spring bearing needs a solid with oriented faces");
+  }
+  std::vector<TopoDS_Face> result;
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    const TopoDS_Face face = TopoDS::Face(faces(i));
+    const BRepAdaptor_Surface surface(face);
+    if (surface.GetType() != GeomAbs_Plane) {
+      continue;
+    }
+    const gp_Ax3 plane = surface.Plane().Position();
+    gp_Dir normal = plane.XDirection().Crossed(plane.YDirection());
+    if (face.Orientation() == TopAbs_REVERSED) {
+      normal.Reverse();
+    }
+    if (normal.Dot(outward) >= cosine) {
+      result.push_back(face);
+    }
+  }
+  return result;
+}
+
+std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
+                                   rust::Slice<const double> plane, double tolerance,
+                                   double& area, double& offset) {
+  try {
+    if (plane.size() != 9 || !std::isfinite(tolerance) || tolerance <= 0.0) {
+      throw std::runtime_error("invalid spring bearing plane");
+    }
+    const gp_Pnt origin(plane[0], plane[1], plane[2]);
+    const gp_Dir axis(plane[3], plane[4], plane[5]);
+    const gp_Dir inward(plane[6], plane[7], plane[8]);
+    constexpr double eps = 1e-6;
+    const auto pads = bearing_faces(at(coil), axis, 1.0 - 1e-10);
+    const auto seats = bearing_faces(at(seat), inward.Reversed(), std::cos(M_PI / 1800.0));
+    TopoDS_Compound mask;
+    BRep_Builder builder;
+    builder.MakeCompound(mask);
+    area = 0.0;
+    offset = 0.0;
+    for (const TopoDS_Face& pad : pads) {
+      const gp_Pnt pos = BRepAdaptor_Surface(pad).Plane().Location();
+      const double delta = gp_Vec(pos, origin).Dot(gp_Vec(axis));
+      if (std::abs(delta) > eps) {
+        continue;
+      }
+      gp_Trsf to_plane;
+      to_plane.SetTranslation(gp_Vec(axis) * delta);
+      const TopoDS_Shape prism = bearing_prism(pad.Moved(TopLoc_Location(to_plane)), axis, tolerance);
+      for (const TopoDS_Face& base : seats) {
+        Bnd_Box pad_box, seat_box;
+        BRepBndLib::Add(prism, pad_box);
+        BRepBndLib::Add(base, seat_box);
+        if (pad_box.IsOut(seat_box)) {
+          continue;
+        }
+        const gp_Pln plane = BRepAdaptor_Surface(base).Plane();
+        const gp_Dir normal = plane.Axis().Direction();
+        const double signed_offset =
+            gp_Vec(origin, plane.Location()).Dot(gp_Vec(normal)) / normal.Dot(axis);
+        const bool parallel = gp_Vec(normal).Crossed(gp_Vec(axis)).Magnitude() <= 1e-10;
+        if (parallel && std::abs(signed_offset) > tolerance) {
+          continue;
+        }
+        const TopoDS_Shape overlap = bearing_common(base, prism);
+        for (TopExp_Explorer f(overlap, TopAbs_FACE); f.More(); f.Next()) {
+          GProp_GProps props;
+          BRepGProp::SurfaceProperties(f.Current(), props);
+          const double patch_area = props.Mass();
+          if (!std::isfinite(patch_area)) {
+            throw std::runtime_error("non-finite spring bearing area");
+          }
+          if (patch_area > eps * eps) {
+            if (!parallel || !std::isfinite(signed_offset)) {
+              throw std::runtime_error("finished spring bearing is tilted relative to the coil plane");
+            }
+            if (area > 0.0 && std::abs(signed_offset - offset) > eps) {
+              throw std::runtime_error("finished spring bearing has more than one height");
+            }
+            offset = signed_offset;
+            builder.Add(mask, bearing_prism(f.Current(), axis, tolerance));
+            area += patch_area;
+          }
+        }
+      }
+    }
+    return area > 0.0 ? push(mask) : 0;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT spring bearing: ") + e.GetMessageString());
+  }
+}
+
+rust::Vec<double> OcctCtx::cylindrical_spans(std::size_t member, double nominal_radius,
+                                             bool bore) {
+  try {
+    struct Cylinder {
+      double radius;
+      gp_Pnt origin;
+      gp_Dir axis;
+      std::vector<std::pair<double, double>> covered;
+      std::vector<TopoDS_Face> faces;
+      std::vector<double> trims;
+    };
+    constexpr double eps = 1e-7;
+    const double two_pi = 2.0 * M_PI;
+    const double cos_limit = std::cos(M_PI / 1800.0);
+    std::vector<Cylinder> cylinders;
+    TopTools_IndexedMapOfShape faces;
+    for (TopExp_Explorer solid(at(member), TopAbs_SOLID); solid.More(); solid.Next()) {
+      TopExp::MapShapes(solid.Current(), TopAbs_FACE, faces);
+    }
+    if (faces.IsEmpty()) {
+      throw std::runtime_error("spring guide needs a solid with oriented faces");
+    }
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces(i));
+      const BRepAdaptor_Surface surface(face);
+      if (surface.GetType() != GeomAbs_Cylinder) {
+        continue;
+      }
+      const gp_Cylinder cylinder = surface.Cylinder();
+      const bool inward = cylinder.Direct() == (face.Orientation() == TopAbs_REVERSED);
+      if (inward != bore) {
+        continue;
+      }
+      const gp_Dir dir = cylinder.Axis().Direction();
+      if (std::abs(dir.Z()) < cos_limit) {
+        continue;
+      }
+      const gp_Pnt base = cylinder.Location();
+      const gp_Pnt origin = base.Translated(gp_Vec(dir) * (-base.Z() / dir.Z()));
+      if (std::hypot(origin.X(), origin.Y()) > 0.025 + eps) {
+        continue;
+      }
+      const gp_Dir axis = dir.Z() > 0.0 ? dir : dir.Reversed();
+      const double radius = cylinder.Radius();
+      auto same = std::find_if(cylinders.begin(), cylinders.end(), [&](const Cylinder& c) {
+        return std::abs(radius - c.radius) < eps &&
+               origin.Distance(c.origin) < eps && axis.Angle(c.axis) < eps;
+      });
+      if (same == cylinders.end()) {
+        cylinders.push_back({radius, origin, axis, {}, {}, {}});
+        same = std::prev(cylinders.end());
+      }
+      same->faces.push_back(face);
+      double u0, u1, v0, v1;
+      BRepTools::UVBounds(face, u0, u1, v0, v1);
+      const auto to_z = [&](double v) { return base.Z() + dir.Z() * v; };
+      const double z0 = to_z(v0), z1 = to_z(v1);
+      const double full_area = two_pi * radius * (v1 - v0);
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(face, props, 1e-10);
+      if (std::abs(u1 - u0 - two_pi) <= eps && full_area > 0.0 &&
+          std::abs(props.Mass() - full_area) <= eps * std::max(1.0, full_area)) {
+        same->covered.emplace_back(std::min(z0, z1), std::max(z0, z1));
+        continue;
+      }
+      // A trimmed face can still cover complete rings away from the cuts.
+      // Split at the axial limits of its edge curves and check the whole
+      // resulting bands against the actual (possibly split) cylinder faces.
+      same->trims.insert(same->trims.end(), {z0, z1});
+      for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+        BRepTools::UVBounds(face, TopoDS::Edge(edges.Current()), u0, u1, v0, v1);
+        same->trims.insert(same->trims.end(), {to_z(v0), to_z(v1)});
+      }
+    }
+    std::sort(cylinders.begin(), cylinders.end(), [nominal_radius](const Cylinder& a, const Cylinder& b) {
+      const auto key = [nominal_radius](const Cylinder& c) {
+        return std::tuple(std::abs(c.radius - nominal_radius), c.radius, c.origin.X(),
+                          c.origin.Y(), c.axis.X(), c.axis.Y());
+      };
+      return key(a) < key(b);
+    });
+    rust::Vec<double> result;
+    for (Cylinder& c : cylinders) {
+      if (!c.trims.empty()) {
+        TopoDS_Compound walls;
+        BRep_Builder builder;
+        builder.MakeCompound(walls);
+        for (const TopoDS_Face& face : c.faces) {
+          builder.Add(walls, face);
+        }
+        for (const auto& [lo, hi] : c.covered) {
+          c.trims.insert(c.trims.end(), {lo, hi});
+        }
+        std::sort(c.trims.begin(), c.trims.end());
+        c.trims.erase(std::unique(c.trims.begin(), c.trims.end()), c.trims.end());
+        if (c.trims.size() > 256 || c.faces.size() > 256) {
+          throw std::runtime_error("trimmed spring guide exceeds the measurement budget");
+        }
+        const gp_Cylinder copy(gp_Ax3(c.origin, c.axis), c.radius);
+        for (std::size_t k = 1; k < c.trims.size(); ++k) {
+          const double lo = c.trims[k - 1], hi = c.trims[k];
+          if (hi - lo <= eps || std::any_of(c.covered.begin(), c.covered.end(),
+                [lo, hi](const auto& span) { return lo >= span.first && hi <= span.second; })) {
+            continue;
+          }
+          BRepBuilderAPI_MakeFace band(copy, 0.0, two_pi, lo / c.axis.Z(), hi / c.axis.Z());
+          if (!band.IsDone()) {
+            throw std::runtime_error("could not construct a spring guide measurement band");
+          }
+          const TopoDS_Shape overlap = bearing_common(band.Face(), walls);
+          const double wanted = two_pi * c.radius * (hi - lo) / c.axis.Z();
+          GProp_GProps measure;
+          BRepGProp::SurfaceProperties(overlap, measure, 1e-10);
+          const double area = measure.Mass();
+          if (!std::isfinite(area) || area > wanted + eps * std::max(1.0, wanted)) {
+            throw std::runtime_error("ambiguous surface coverage on the spring guide");
+          }
+          if (area >= wanted - eps * std::max(1.0, wanted)) {
+            c.covered.emplace_back(lo, hi);
+          }
+        }
+      }
+      std::sort(c.covered.begin(), c.covered.end());
+      std::vector<std::pair<double, double>> merged;
+      for (const auto& [lo, hi] : c.covered) {
+        if (!merged.empty() && lo <= merged.back().second + eps) {
+          merged.back().second = std::max(merged.back().second, hi);
+        } else {
+          merged.emplace_back(lo, hi);
+        }
+      }
+      for (const auto& [lo, hi] : merged) {
+        for (double value : {c.radius, c.origin.X(), c.origin.Y(), c.axis.X(), c.axis.Y(),
+                             c.axis.Z(), lo, hi}) {
+          result.push_back(value);
+        }
+      }
+    }
+    return result;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT spring guide: ") + e.GetMessageString());
+  }
 }
 
 double OcctCtx::common_volume(std::size_t a, std::size_t b) {
@@ -7186,6 +7998,898 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
     throw;
   } catch (...) {
     throw std::runtime_error("OCCT survey: unknown C++ exception");
+  }
+}
+
+// ---- the kernel-neutral B-rep description (`describe_brep` / `brep_rebuild`) ---------------
+//
+// `describe_brep` writes the EXACT B-rep of a shape as one flat record of doubles (counts and
+// indices are exact small integers), decoded by `lib.rs` (`brep::decode`) into
+// `datum_core::geom::BrepDesc`; `brep_rebuild` reads the same record back into a shape (the
+// completeness self-check of `tests/brep_desc.rs`). Layout:
+//
+//   [version = 1]
+//   [nv]     nv x [x, y, z, tol]
+//   [ne]     ne x [start, end, tol, t0, t1, curve]
+//   [nf]     nf x [reversed, tol, surface, nloops, nloops x [nco, nco x coedge]]
+//   [nshell] nshell x [closed, nfaces, faces...]
+//   [nsolid] nsolid x [nshells, shells...]            (outer shell first)
+//   [nloose] loose faces...
+//   coedge:  [edge, reversed, has_pcurve, (p0, p1, curve2d) if has_pcurve]
+//   frame:   [origin(3), x(3), y(3), z(3)]
+//   curve:   0 degenerate | 1 line [o(3), d(3)] | 2 circle [frame, r] | 3 ellipse [frame, a, b]
+//            | 4 bspline [degree, periodic, rational, npoles, nknots, poles(3n), weights(n if
+//            rational), knots(k), mults(k)] | 5 hyperbola [frame, a, b] | 6 parabola [frame, f]
+//   surface: 1 plane [frame] | 2 cylinder [frame, r] | 3 cone [frame, r, semi-angle]
+//            | 4 sphere [frame, r] | 5 torus [frame, R, r] | 6 bspline [udeg, vdeg, uper, vper,
+//            rational, nu, nv, nuk, nvk, poles(3 nu nv, u-major), weights(nu nv if rational),
+//            uknots, umults, vknots, vmults]
+//   curve2d: 1 line [o(2), d(2)] | 2 circle [c(2), x(2), y(2), r] | 3 ellipse [c(2), x(2), y(2),
+//            a, b] | 4 bspline [as curve, poles 2D] | 5 hyperbola [c(2), x(2), y(2), a, b]
+//            | 6 parabola [c(2), x(2), y(2), f]
+//
+// Faces are face USES (orientation as in the solid), coedges carry their effective
+// orientation (the loop has the face on its left seen from outside) and the pcurve of THAT
+// use (`BRep_Tool::CurveOnSurface` picks a seam's side by the face-relative orientation).
+// Conversions are exact or refused (`E0511`): a trimmed curve / surface becomes its basis, a
+// Bézier a B-spline, an offset surface its equivalent elementary surface, a surface of
+// extrusion / revolution its exact rational B-spline (pcurves dropped when that changes the
+// parameters); a B-spline EDGE curve is segmented to the edge's range (exact knot insertion,
+// parameters unchanged). Only per-shape geometry is read or built — no process-global
+// kernel state, so no lock is needed (AGENTS.md "Kernel threads").
+namespace {
+
+const double BREP_DESC_VERSION = 1.0;
+
+[[noreturn]] void brep_unsupported(const std::string& what) {
+  throw std::runtime_error("E0511: " + what);
+}
+
+std::string brep_curve_name(const Handle(Standard_Transient)& c) {
+  if (c->IsKind(STANDARD_TYPE(Geom_OffsetCurve)) || c->IsKind(STANDARD_TYPE(Geom2d_OffsetCurve))) {
+    return "offset curve";
+  }
+  if (c->IsKind(STANDARD_TYPE(Geom_Hyperbola))) return "hyperbola";
+  if (c->IsKind(STANDARD_TYPE(Geom_Parabola))) return "parabola";
+  return c->DynamicType()->Name();
+}
+
+std::string brep_surface_name(const Handle(Geom_Surface)& s) {
+  if (s->IsKind(STANDARD_TYPE(Geom_OffsetSurface))) return "offset surface";
+  if (s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return "B-spline surface";
+  if (s->IsKind(STANDARD_TYPE(Geom_BezierSurface))) return "Bezier surface";
+  if (s->IsKind(STANDARD_TYPE(Geom_SurfaceOfRevolution))) return "surface of revolution";
+  if (s->IsKind(STANDARD_TYPE(Geom_SurfaceOfLinearExtrusion))) return "surface of extrusion";
+  return s->DynamicType()->Name();
+}
+
+void brep_put3(rust::Vec<double>& out, const gp_XYZ& p) {
+  out.push_back(p.X());
+  out.push_back(p.Y());
+  out.push_back(p.Z());
+}
+
+void brep_put2(rust::Vec<double>& out, const gp_XY& p) {
+  out.push_back(p.X());
+  out.push_back(p.Y());
+}
+
+void brep_put_frame(rust::Vec<double>& out, const gp_Ax3& a) {
+  brep_put3(out, a.Location().XYZ());
+  brep_put3(out, a.XDirection().XYZ());
+  brep_put3(out, a.YDirection().XYZ());
+  brep_put3(out, a.Direction().XYZ());
+}
+
+void brep_put_frame(rust::Vec<double>& out, const gp_Ax2& a) {
+  brep_put3(out, a.Location().XYZ());
+  brep_put3(out, a.XDirection().XYZ());
+  brep_put3(out, a.YDirection().XYZ());
+  brep_put3(out, a.Direction().XYZ());
+}
+
+void brep_put_bspline3(rust::Vec<double>& out, const Handle(Geom_BSplineCurve)& c) {
+  const bool rational = c->IsRational();
+  out.push_back(c->Degree());
+  out.push_back(c->IsPeriodic() ? 1.0 : 0.0);
+  out.push_back(rational ? 1.0 : 0.0);
+  out.push_back(c->NbPoles());
+  out.push_back(c->NbKnots());
+  for (Standard_Integer i = 1; i <= c->NbPoles(); ++i) brep_put3(out, c->Pole(i).XYZ());
+  if (rational) {
+    for (Standard_Integer i = 1; i <= c->NbPoles(); ++i) out.push_back(c->Weight(i));
+  }
+  for (Standard_Integer i = 1; i <= c->NbKnots(); ++i) out.push_back(c->Knot(i));
+  for (Standard_Integer i = 1; i <= c->NbKnots(); ++i) out.push_back(c->Multiplicity(i));
+}
+
+void brep_put_bspline2(rust::Vec<double>& out, const Handle(Geom2d_BSplineCurve)& c) {
+  const bool rational = c->IsRational();
+  out.push_back(c->Degree());
+  out.push_back(c->IsPeriodic() ? 1.0 : 0.0);
+  out.push_back(rational ? 1.0 : 0.0);
+  out.push_back(c->NbPoles());
+  out.push_back(c->NbKnots());
+  for (Standard_Integer i = 1; i <= c->NbPoles(); ++i) brep_put2(out, c->Pole(i).XY());
+  if (rational) {
+    for (Standard_Integer i = 1; i <= c->NbPoles(); ++i) out.push_back(c->Weight(i));
+  }
+  for (Standard_Integer i = 1; i <= c->NbKnots(); ++i) out.push_back(c->Knot(i));
+  for (Standard_Integer i = 1; i <= c->NbKnots(); ++i) out.push_back(c->Multiplicity(i));
+}
+
+// An edge's 3D curve over [f, l] (`curve` record).
+void brep_put_curve3(rust::Vec<double>& out, Handle(Geom_Curve) c, double f, double l) {
+  while (auto t = Handle(Geom_TrimmedCurve)::DownCast(c)) c = t->BasisCurve();
+  if (auto ln = Handle(Geom_Line)::DownCast(c)) {
+    out.push_back(1.0);
+    brep_put3(out, ln->Lin().Location().XYZ());
+    brep_put3(out, ln->Lin().Direction().XYZ());
+    return;
+  }
+  if (auto ci = Handle(Geom_Circle)::DownCast(c)) {
+    out.push_back(2.0);
+    brep_put_frame(out, ci->Position());
+    out.push_back(ci->Radius());
+    return;
+  }
+  if (auto el = Handle(Geom_Ellipse)::DownCast(c)) {
+    out.push_back(3.0);
+    brep_put_frame(out, el->Position());
+    out.push_back(el->MajorRadius());
+    out.push_back(el->MinorRadius());
+    return;
+  }
+  if (auto hy = Handle(Geom_Hyperbola)::DownCast(c)) {
+    out.push_back(5.0);
+    brep_put_frame(out, hy->Position());
+    out.push_back(hy->MajorRadius());
+    out.push_back(hy->MinorRadius());
+    return;
+  }
+  if (auto pa = Handle(Geom_Parabola)::DownCast(c)) {
+    out.push_back(6.0);
+    brep_put_frame(out, pa->Position());
+    out.push_back(pa->Focal());
+    return;
+  }
+  Handle(Geom_BSplineCurve) bs;
+  if (auto b = Handle(Geom_BSplineCurve)::DownCast(c)) {
+    bs = Handle(Geom_BSplineCurve)::DownCast(b->Copy());
+  } else if (auto bz = Handle(Geom_BezierCurve)::DownCast(c)) {
+    bs = GeomConvert::CurveToBSplineCurve(bz);  // exact, the parameter unchanged
+  }
+  if (bs.IsNull()) {
+    brep_unsupported("an edge lies on a " + brep_curve_name(c) +
+                     ", which has no exact line / conic / B-spline description");
+  }
+  const double eps = Precision::PConfusion();
+  if (bs->IsPeriodic() || f > bs->FirstParameter() + eps || l < bs->LastParameter() - eps) {
+    bs->Segment(f, l);  // exact knot insertion; the parameter values are unchanged
+  }
+  out.push_back(4.0);
+  brep_put_bspline3(out, bs);
+}
+
+// A pcurve (`curve2d` record).
+void brep_put_curve2(rust::Vec<double>& out, Handle(Geom2d_Curve) c) {
+  while (auto t = Handle(Geom2d_TrimmedCurve)::DownCast(c)) c = t->BasisCurve();
+  if (auto ln = Handle(Geom2d_Line)::DownCast(c)) {
+    out.push_back(1.0);
+    brep_put2(out, ln->Lin2d().Location().XY());
+    brep_put2(out, ln->Lin2d().Direction().XY());
+    return;
+  }
+  if (auto ci = Handle(Geom2d_Circle)::DownCast(c)) {
+    out.push_back(2.0);
+    brep_put2(out, ci->Position().Location().XY());
+    brep_put2(out, ci->Position().XDirection().XY());
+    brep_put2(out, ci->Position().YDirection().XY());
+    out.push_back(ci->Radius());
+    return;
+  }
+  if (auto el = Handle(Geom2d_Ellipse)::DownCast(c)) {
+    out.push_back(3.0);
+    brep_put2(out, el->Position().Location().XY());
+    brep_put2(out, el->Position().XDirection().XY());
+    brep_put2(out, el->Position().YDirection().XY());
+    out.push_back(el->MajorRadius());
+    out.push_back(el->MinorRadius());
+    return;
+  }
+  if (auto hy = Handle(Geom2d_Hyperbola)::DownCast(c)) {
+    out.push_back(5.0);
+    brep_put2(out, hy->Position().Location().XY());
+    brep_put2(out, hy->Position().XDirection().XY());
+    brep_put2(out, hy->Position().YDirection().XY());
+    out.push_back(hy->MajorRadius());
+    out.push_back(hy->MinorRadius());
+    return;
+  }
+  if (auto pa = Handle(Geom2d_Parabola)::DownCast(c)) {
+    out.push_back(6.0);
+    brep_put2(out, pa->Position().Location().XY());
+    brep_put2(out, pa->Position().XDirection().XY());
+    brep_put2(out, pa->Position().YDirection().XY());
+    out.push_back(pa->Focal());
+    return;
+  }
+  Handle(Geom2d_BSplineCurve) bs;
+  if (auto b = Handle(Geom2d_BSplineCurve)::DownCast(c)) {
+    bs = b;
+  } else if (auto bz = Handle(Geom2d_BezierCurve)::DownCast(c)) {
+    bs = Geom2dConvert::CurveToBSplineCurve(bz);
+  }
+  if (bs.IsNull()) {
+    brep_unsupported("a pcurve is a " + brep_curve_name(c) +
+                     ", which has no exact line / conic / B-spline description");
+  }
+  out.push_back(4.0);
+  brep_put_bspline2(out, bs);
+}
+
+// A face's surface (`surface` record). Returns whether the surface keeps the original
+// parametrization (so the face's pcurves stay valid on it).
+bool brep_put_surface(rust::Vec<double>& out, Handle(Geom_Surface) s, const TopoDS_Face& face) {
+  for (;;) {
+    if (auto t = Handle(Geom_RectangularTrimmedSurface)::DownCast(s)) {
+      s = t->BasisSurface();
+      continue;
+    }
+    if (auto o = Handle(Geom_OffsetSurface)::DownCast(s)) {
+      Handle(Geom_Surface) eq = o->Surface();
+      if (eq.IsNull()) {
+        brep_unsupported("a face lies on an offset surface of a " +
+                         brep_surface_name(o->BasisSurface()) +
+                         ", which has no exact description");
+      }
+      s = eq;
+      continue;
+    }
+    break;
+  }
+  if (auto p = Handle(Geom_Plane)::DownCast(s)) {
+    out.push_back(1.0);
+    brep_put_frame(out, p->Position());
+    return true;
+  }
+  if (auto c = Handle(Geom_CylindricalSurface)::DownCast(s)) {
+    out.push_back(2.0);
+    brep_put_frame(out, c->Position());
+    out.push_back(c->Radius());
+    return true;
+  }
+  if (auto c = Handle(Geom_ConicalSurface)::DownCast(s)) {
+    out.push_back(3.0);
+    brep_put_frame(out, c->Position());
+    out.push_back(c->RefRadius());
+    out.push_back(c->SemiAngle());
+    return true;
+  }
+  if (auto c = Handle(Geom_SphericalSurface)::DownCast(s)) {
+    out.push_back(4.0);
+    brep_put_frame(out, c->Position());
+    out.push_back(c->Radius());
+    return true;
+  }
+  if (auto c = Handle(Geom_ToroidalSurface)::DownCast(s)) {
+    out.push_back(5.0);
+    brep_put_frame(out, c->Position());
+    out.push_back(c->MajorRadius());
+    out.push_back(c->MinorRadius());
+    return true;
+  }
+  Handle(Geom_BSplineSurface) bs;
+  bool preserved = true;
+  if (auto b = Handle(Geom_BSplineSurface)::DownCast(s)) {
+    bs = b;
+  } else if (auto bz = Handle(Geom_BezierSurface)::DownCast(s)) {
+    bs = GeomConvert::SurfaceToBSplineSurface(bz);  // exact, same [0, 1] x [0, 1] parameters
+  } else if (s->IsKind(STANDARD_TYPE(Geom_SurfaceOfLinearExtrusion)) ||
+             s->IsKind(STANDARD_TYPE(Geom_SurfaceOfRevolution))) {
+    // Exact rational B-spline over the face's parameter box. An extrusion of a B-spline,
+    // Bézier or line keeps its parameters; a revolution (its angle becomes a rational
+    // parameter) or an extrusion of a conic does not — the face's pcurves are dropped.
+    Handle(Geom_Curve) basis = Handle(Geom_SweptSurface)::DownCast(s)->BasisCurve();
+    while (auto t = Handle(Geom_TrimmedCurve)::DownCast(basis)) basis = t->BasisCurve();
+    preserved = s->IsKind(STANDARD_TYPE(Geom_SurfaceOfLinearExtrusion)) &&
+                (basis->IsKind(STANDARD_TYPE(Geom_BSplineCurve)) ||
+                 basis->IsKind(STANDARD_TYPE(Geom_BezierCurve)) ||
+                 basis->IsKind(STANDARD_TYPE(Geom_Line)));
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    double su0, su1, sv0, sv1;
+    s->Bounds(su0, su1, sv0, sv1);
+    if (!s->IsUPeriodic()) {
+      u0 = std::max(u0, su0);
+      u1 = std::min(u1, su1);
+    }
+    if (!s->IsVPeriodic()) {
+      v0 = std::max(v0, sv0);
+      v1 = std::min(v1, sv1);
+    }
+    Handle(Geom_RectangularTrimmedSurface) box =
+        new Geom_RectangularTrimmedSurface(s, u0, u1, v0, v1);
+    bs = GeomConvert::SurfaceToBSplineSurface(box);
+  }
+  if (bs.IsNull()) {
+    brep_unsupported("a face lies on a " + brep_surface_name(s) +
+                     ", which has no exact plane / cylinder / cone / sphere / torus / B-spline "
+                     "description");
+  }
+  // A periodic B-spline (a closed NURBS face as imported STEPs carry it) becomes a clamped one
+  // over the face's own parameter range in each periodic direction. Segment is an exact knot
+  // insertion that keeps the parameter values, so the face's pcurves stay valid; consumers
+  // (Fusion's BRepBodyDefinition) take clamped NURBS only.
+  if (bs->IsUPeriodic() || bs->IsVPeriodic()) {
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    double su0, su1, sv0, sv1;
+    bs->Bounds(su0, su1, sv0, sv1);
+    if (bs->IsUPeriodic()) {
+      u1 = std::min(u1, u0 + bs->UPeriod());
+    } else {
+      u0 = su0;
+      u1 = su1;
+    }
+    if (bs->IsVPeriodic()) {
+      v1 = std::min(v1, v0 + bs->VPeriod());
+    } else {
+      v0 = sv0;
+      v1 = sv1;
+    }
+    bs = Handle(Geom_BSplineSurface)::DownCast(bs->Copy());
+    bs->Segment(u0, u1, v0, v1);
+    if (bs->IsUPeriodic()) bs->SetUNotPeriodic();
+    if (bs->IsVPeriodic()) bs->SetVNotPeriodic();
+    // Segment may land a whole period away (a face starting a rounding error below a knot is
+    // segmented one period up): shift the knots back so the parameters equal the pcurves'.
+    const auto shift = [](Handle(Geom_BSplineSurface)& s, bool u, double want) {
+      const double have = u ? s->UKnot(1) : s->VKnot(1);
+      if (std::abs(have - want) <= Precision::PConfusion()) return;
+      const Standard_Integer n = u ? s->NbUKnots() : s->NbVKnots();
+      TColStd_Array1OfReal k(1, n);
+      for (Standard_Integer i = 1; i <= n; ++i) k(i) = (u ? s->UKnot(i) : s->VKnot(i)) - have + want;
+      if (u) {
+        s->SetUKnots(k);
+      } else {
+        s->SetVKnots(k);
+      }
+    };
+    shift(bs, true, u0);
+    shift(bs, false, v0);
+  }
+  const bool rational = bs->IsURational() || bs->IsVRational();
+  const Standard_Integer nu = bs->NbUPoles(), nv = bs->NbVPoles();
+  out.push_back(6.0);
+  out.push_back(bs->UDegree());
+  out.push_back(bs->VDegree());
+  out.push_back(bs->IsUPeriodic() ? 1.0 : 0.0);
+  out.push_back(bs->IsVPeriodic() ? 1.0 : 0.0);
+  out.push_back(rational ? 1.0 : 0.0);
+  out.push_back(nu);
+  out.push_back(nv);
+  out.push_back(bs->NbUKnots());
+  out.push_back(bs->NbVKnots());
+  for (Standard_Integer i = 1; i <= nu; ++i) {
+    for (Standard_Integer j = 1; j <= nv; ++j) brep_put3(out, bs->Pole(i, j).XYZ());
+  }
+  if (rational) {
+    for (Standard_Integer i = 1; i <= nu; ++i) {
+      for (Standard_Integer j = 1; j <= nv; ++j) out.push_back(bs->Weight(i, j));
+    }
+  }
+  for (Standard_Integer i = 1; i <= bs->NbUKnots(); ++i) out.push_back(bs->UKnot(i));
+  for (Standard_Integer i = 1; i <= bs->NbUKnots(); ++i) out.push_back(bs->UMultiplicity(i));
+  for (Standard_Integer i = 1; i <= bs->NbVKnots(); ++i) out.push_back(bs->VKnot(i));
+  for (Standard_Integer i = 1; i <= bs->NbVKnots(); ++i) out.push_back(bs->VMultiplicity(i));
+  return preserved;
+}
+
+// The coedges of wire `w` of face `f` in traversal order with their effective orientation:
+// BRepTools_WireExplorer (connectivity order, seam / degenerate aware); when it does not
+// visit every edge use, the wire's storage order (reversed for a reversed wire).
+std::vector<TopoDS_Edge> brep_wire_coedges(const TopoDS_Wire& w, const TopoDS_Face& f) {
+  std::vector<TopoDS_Edge> stored;
+  for (TopoDS_Iterator it(w); it.More(); it.Next()) {
+    if (it.Value().ShapeType() == TopAbs_EDGE) stored.push_back(TopoDS::Edge(it.Value()));
+  }
+  std::vector<TopoDS_Edge> walked;
+  for (BRepTools_WireExplorer wx(w, f); wx.More(); wx.Next()) walked.push_back(wx.Current());
+  if (walked.size() == stored.size()) return walked;
+  if (w.Orientation() == TopAbs_REVERSED) std::reverse(stored.begin(), stored.end());
+  return stored;
+}
+
+struct BrepReader {
+  const double* p;
+  std::size_t n;
+  std::size_t i = 0;
+  double next() {
+    if (i >= n) throw std::runtime_error("brep_rebuild: the record ends early");
+    const double v = p[i++];
+    if (!std::isfinite(v)) throw std::runtime_error("brep_rebuild: a non-finite number");
+    return v;
+  }
+  // A count / index in [0, bound).
+  std::size_t index(std::size_t bound) {
+    const double v = next();
+    if (v < 0.0 || v != std::floor(v) || v >= static_cast<double>(bound)) {
+      throw std::runtime_error("brep_rebuild: an index or count out of range");
+    }
+    return static_cast<std::size_t>(v);
+  }
+  // A count no larger than what the rest of the record could hold.
+  std::size_t count() { return index(n - i + 1); }
+  bool flag() { return next() != 0.0; }
+  gp_XYZ xyz() {
+    const double x = next(), y = next(), z = next();
+    return gp_XYZ(x, y, z);
+  }
+  gp_XY xy() {
+    const double x = next(), y = next();
+    return gp_XY(x, y);
+  }
+  gp_Ax3 frame() {
+    const gp_Pnt o(xyz());
+    const gp_Dir x(xyz()), y(xyz()), z(xyz());
+    gp_Ax3 a(o, z, x);
+    if (x.Crossed(y).Dot(z) < 0.0) a.YReverse();
+    return a;
+  }
+};
+
+void brep_read_knots(BrepReader& r, std::size_t k, TColStd_Array1OfReal& knots,
+                     TColStd_Array1OfInteger& mults) {
+  for (std::size_t i = 1; i <= k; ++i) knots(static_cast<Standard_Integer>(i)) = r.next();
+  for (std::size_t i = 1; i <= k; ++i) {
+    mults(static_cast<Standard_Integer>(i)) = static_cast<Standard_Integer>(r.index(1u << 20));
+  }
+}
+
+Handle(Geom_Curve) brep_read_curve3(BrepReader& r) {
+  switch (static_cast<int>(r.next())) {
+    case 0:
+      return Handle(Geom_Curve)();
+    case 1: {
+      const gp_Pnt o(r.xyz());
+      const gp_Dir d(r.xyz());
+      return new Geom_Line(gp_Ax1(o, d));
+    }
+    case 2: {
+      const gp_Ax3 a = r.frame();
+      return new Geom_Circle(a.Ax2(), r.next());
+    }
+    case 3: {
+      const gp_Ax3 a = r.frame();
+      const double maj = r.next(), min = r.next();
+      return new Geom_Ellipse(a.Ax2(), maj, min);
+    }
+    case 4: {
+      const int degree = static_cast<int>(r.index(64));
+      const bool periodic = r.flag(), rational = r.flag();
+      const std::size_t n = r.count(), k = r.count();
+      if (n < 2 || k < 2) throw std::runtime_error("brep_rebuild: a B-spline curve too small");
+      TColgp_Array1OfPnt poles(1, static_cast<Standard_Integer>(n));
+      for (std::size_t i = 1; i <= n; ++i) poles(static_cast<Standard_Integer>(i)) = gp_Pnt(r.xyz());
+      TColStd_Array1OfReal weights(1, static_cast<Standard_Integer>(n));
+      for (std::size_t i = 1; i <= n; ++i) {
+        weights(static_cast<Standard_Integer>(i)) = rational ? r.next() : 1.0;
+      }
+      TColStd_Array1OfReal knots(1, static_cast<Standard_Integer>(k));
+      TColStd_Array1OfInteger mults(1, static_cast<Standard_Integer>(k));
+      brep_read_knots(r, k, knots, mults);
+      if (rational) return new Geom_BSplineCurve(poles, weights, knots, mults, degree, periodic);
+      return new Geom_BSplineCurve(poles, knots, mults, degree, periodic);
+    }
+    case 5: {
+      const gp_Ax3 a = r.frame();
+      const double maj = r.next(), min = r.next();
+      return new Geom_Hyperbola(a.Ax2(), maj, min);
+    }
+    case 6: {
+      const gp_Ax3 a = r.frame();
+      return new Geom_Parabola(a.Ax2(), r.next());
+    }
+    default:
+      throw std::runtime_error("brep_rebuild: unknown curve kind");
+  }
+}
+
+Handle(Geom2d_Curve) brep_read_curve2(BrepReader& r) {
+  const int kind = static_cast<int>(r.next());
+  switch (kind) {
+    case 1: {
+      const gp_Pnt2d o(r.xy());
+      const gp_Dir2d d(r.xy());
+      return new Geom2d_Line(o, d);
+    }
+    case 2:
+    case 3:
+    case 5:
+    case 6: {
+      const gp_Pnt2d c(r.xy());
+      const gp_Dir2d x(r.xy()), y(r.xy());
+      const gp_Ax22d a(c, x, y);
+      const double ra = r.next();
+      if (kind == 2) return new Geom2d_Circle(a, ra);
+      if (kind == 6) return new Geom2d_Parabola(a, ra);
+      const double rb = r.next();
+      if (kind == 3) return new Geom2d_Ellipse(a, ra, rb);
+      return new Geom2d_Hyperbola(a, ra, rb);
+    }
+    case 4: {
+      const int degree = static_cast<int>(r.index(64));
+      const bool periodic = r.flag(), rational = r.flag();
+      const std::size_t n = r.count(), k = r.count();
+      if (n < 2 || k < 2) throw std::runtime_error("brep_rebuild: a B-spline pcurve too small");
+      TColgp_Array1OfPnt2d poles(1, static_cast<Standard_Integer>(n));
+      for (std::size_t i = 1; i <= n; ++i) poles(static_cast<Standard_Integer>(i)) = gp_Pnt2d(r.xy());
+      TColStd_Array1OfReal weights(1, static_cast<Standard_Integer>(n));
+      for (std::size_t i = 1; i <= n; ++i) {
+        weights(static_cast<Standard_Integer>(i)) = rational ? r.next() : 1.0;
+      }
+      TColStd_Array1OfReal knots(1, static_cast<Standard_Integer>(k));
+      TColStd_Array1OfInteger mults(1, static_cast<Standard_Integer>(k));
+      brep_read_knots(r, k, knots, mults);
+      if (rational) return new Geom2d_BSplineCurve(poles, weights, knots, mults, degree, periodic);
+      return new Geom2d_BSplineCurve(poles, knots, mults, degree, periodic);
+    }
+    default:
+      throw std::runtime_error("brep_rebuild: unknown pcurve kind");
+  }
+}
+
+Handle(Geom_Surface) brep_read_surface(BrepReader& r) {
+  switch (static_cast<int>(r.next())) {
+    case 1:
+      return new Geom_Plane(r.frame());
+    case 2: {
+      const gp_Ax3 a = r.frame();
+      return new Geom_CylindricalSurface(a, r.next());
+    }
+    case 3: {
+      const gp_Ax3 a = r.frame();
+      const double radius = r.next(), semi = r.next();
+      return new Geom_ConicalSurface(a, semi, radius);
+    }
+    case 4: {
+      const gp_Ax3 a = r.frame();
+      return new Geom_SphericalSurface(a, r.next());
+    }
+    case 5: {
+      const gp_Ax3 a = r.frame();
+      const double maj = r.next(), min = r.next();
+      return new Geom_ToroidalSurface(a, maj, min);
+    }
+    case 6: {
+      const int ud = static_cast<int>(r.index(64)), vd = static_cast<int>(r.index(64));
+      const bool up = r.flag(), vp = r.flag(), rational = r.flag();
+      const std::size_t nu = r.count(), nv = r.count(), nuk = r.count(), nvk = r.count();
+      if (nu < 2 || nv < 2 || nuk < 2 || nvk < 2 || nu * nv > r.n) {
+        throw std::runtime_error("brep_rebuild: a B-spline surface of the wrong size");
+      }
+      const Standard_Integer iu = static_cast<Standard_Integer>(nu);
+      const Standard_Integer iv = static_cast<Standard_Integer>(nv);
+      TColgp_Array2OfPnt poles(1, iu, 1, iv);
+      for (Standard_Integer i = 1; i <= iu; ++i) {
+        for (Standard_Integer j = 1; j <= iv; ++j) poles(i, j) = gp_Pnt(r.xyz());
+      }
+      TColStd_Array2OfReal weights(1, iu, 1, iv);
+      for (Standard_Integer i = 1; i <= iu; ++i) {
+        for (Standard_Integer j = 1; j <= iv; ++j) weights(i, j) = rational ? r.next() : 1.0;
+      }
+      TColStd_Array1OfReal uk(1, static_cast<Standard_Integer>(nuk));
+      TColStd_Array1OfReal vk(1, static_cast<Standard_Integer>(nvk));
+      TColStd_Array1OfInteger um(1, static_cast<Standard_Integer>(nuk));
+      TColStd_Array1OfInteger vm(1, static_cast<Standard_Integer>(nvk));
+      brep_read_knots(r, nuk, uk, um);
+      brep_read_knots(r, nvk, vk, vm);
+      if (rational) return new Geom_BSplineSurface(poles, weights, uk, vk, um, vm, ud, vd, up, vp);
+      return new Geom_BSplineSurface(poles, uk, vk, um, vm, ud, vd, up, vp);
+    }
+    default:
+      throw std::runtime_error("brep_rebuild: unknown surface kind");
+  }
+}
+
+}  // namespace
+
+rust::Vec<double> OcctCtx::describe_brep(std::size_t h) {
+  try {
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull()) throw std::runtime_error("describe_brep: the shape is null");
+    TopTools_IndexedMapOfShape verts, edges, face_shapes;
+    TopExp::MapShapes(s, TopAbs_VERTEX, verts);
+    TopExp::MapShapes(s, TopAbs_EDGE, edges);
+
+    // The face USES in traversal order: solids (outer shell first), free shells, loose
+    // faces. A face is one use per (face, orientation).
+    std::vector<TopoDS_Face> faces;
+    std::vector<std::vector<std::pair<TopAbs_Orientation, std::size_t>>> uses;
+    auto face_index = [&](const TopoDS_Shape& f) -> std::size_t {
+      const std::size_t k = static_cast<std::size_t>(face_shapes.Add(f));
+      if (k > uses.size()) uses.resize(k);
+      for (const auto& u : uses[k - 1]) {
+        if (u.first == f.Orientation()) return u.second;
+      }
+      faces.push_back(TopoDS::Face(f));
+      uses[k - 1].push_back({f.Orientation(), faces.size() - 1});
+      return faces.size() - 1;
+    };
+    std::vector<double> shells, solids;
+    std::size_t nshell = 0, nsolid = 0;
+    auto add_shell = [&](const TopoDS_Shape& sh) -> std::size_t {
+      std::vector<std::size_t> fs;
+      for (TopExp_Explorer fx(sh, TopAbs_FACE); fx.More(); fx.Next()) {
+        fs.push_back(face_index(fx.Current()));
+      }
+      shells.push_back(BRep_Tool::IsClosed(sh) ? 1.0 : 0.0);
+      shells.push_back(static_cast<double>(fs.size()));
+      for (std::size_t f : fs) shells.push_back(static_cast<double>(f));
+      return nshell++;
+    };
+    for (TopExp_Explorer sx(s, TopAbs_SOLID); sx.More(); sx.Next()) {
+      const TopoDS_Solid so = TopoDS::Solid(sx.Current());
+      const TopoDS_Shell outer = BRepClass3d::OuterShell(so);
+      std::vector<TopoDS_Shape> parts;
+      for (TopoDS_Iterator it(so); it.More(); it.Next()) {
+        if (it.Value().ShapeType() == TopAbs_SHELL) parts.push_back(it.Value());
+      }
+      std::stable_partition(parts.begin(), parts.end(), [&](const TopoDS_Shape& p) {
+        return !outer.IsNull() && p.IsSame(outer);
+      });
+      std::vector<std::size_t> ids;
+      for (const TopoDS_Shape& p : parts) ids.push_back(add_shell(p));
+      solids.push_back(static_cast<double>(ids.size()));
+      for (std::size_t i : ids) solids.push_back(static_cast<double>(i));
+      ++nsolid;
+    }
+    for (TopExp_Explorer sx(s, TopAbs_SHELL, TopAbs_SOLID); sx.More(); sx.Next()) {
+      add_shell(sx.Current());
+    }
+    std::vector<std::size_t> loose;
+    for (TopExp_Explorer fx(s, TopAbs_FACE, TopAbs_SHELL); fx.More(); fx.Next()) {
+      loose.push_back(face_index(fx.Current()));
+    }
+
+    rust::Vec<double> out;
+    out.push_back(BREP_DESC_VERSION);
+    out.push_back(verts.Extent());
+    for (Standard_Integer i = 1; i <= verts.Extent(); ++i) {
+      const TopoDS_Vertex& v = TopoDS::Vertex(verts(i));
+      brep_put3(out, BRep_Tool::Pnt(v).XYZ());
+      out.push_back(BRep_Tool::Tolerance(v));
+    }
+    out.push_back(edges.Extent());
+    for (Standard_Integer i = 1; i <= edges.Extent(); ++i) {
+      const TopoDS_Edge e = TopoDS::Edge(edges(i).Oriented(TopAbs_FORWARD));
+      TopoDS_Vertex v0, v1;
+      TopExp::Vertices(e, v0, v1);
+      if (v0.IsNull() || v1.IsNull()) {
+        brep_unsupported("an edge has no end vertices (an infinite edge)");
+      }
+      out.push_back(verts.FindIndex(v0) - 1);
+      out.push_back(verts.FindIndex(v1) - 1);
+      out.push_back(BRep_Tool::Tolerance(e));
+      double f = 0.0, l = 0.0;
+      if (BRep_Tool::Degenerated(e)) {
+        BRep_Tool::Range(e, f, l);
+        out.push_back(f);
+        out.push_back(l);
+        out.push_back(0.0);
+        continue;
+      }
+      Handle(Geom_Curve) c = BRep_Tool::Curve(e, f, l);
+      if (c.IsNull()) brep_unsupported("an edge has no 3D curve");
+      out.push_back(f);
+      out.push_back(l);
+      brep_put_curve3(out, c, f, l);
+    }
+    out.push_back(static_cast<double>(faces.size()));
+    for (const TopoDS_Face& f : faces) {
+      if (f.Orientation() != TopAbs_FORWARD && f.Orientation() != TopAbs_REVERSED) {
+        brep_unsupported("an internal / external face (it bounds no material)");
+      }
+      Handle(Geom_Surface) surf = BRep_Tool::Surface(f);
+      if (surf.IsNull()) brep_unsupported("a face has no surface (a mesh-only face)");
+      out.push_back(f.Orientation() == TopAbs_REVERSED ? 1.0 : 0.0);
+      out.push_back(BRep_Tool::Tolerance(f));
+      const bool preserved = brep_put_surface(out, surf, f);
+      const TopoDS_Wire outer = BRepTools::OuterWire(f);
+      std::vector<TopoDS_Wire> wires;
+      for (TopExp_Explorer wx(f, TopAbs_WIRE); wx.More(); wx.Next()) {
+        wires.push_back(TopoDS::Wire(wx.Current()));
+      }
+      std::stable_partition(wires.begin(), wires.end(), [&](const TopoDS_Wire& w) {
+        return !outer.IsNull() && w.IsSame(outer);
+      });
+      out.push_back(static_cast<double>(wires.size()));
+      for (const TopoDS_Wire& w : wires) {
+        const std::vector<TopoDS_Edge> co = brep_wire_coedges(w, f);
+        out.push_back(static_cast<double>(co.size()));
+        for (const TopoDS_Edge& e : co) {
+          if (e.Orientation() != TopAbs_FORWARD && e.Orientation() != TopAbs_REVERSED) {
+            brep_unsupported("a face has an internal / external edge");
+          }
+          out.push_back(edges.FindIndex(e) - 1);
+          out.push_back(e.Orientation() == TopAbs_REVERSED ? 1.0 : 0.0);
+          double pf = 0.0, pl = 0.0;
+          Handle(Geom2d_Curve) pc;
+          if (preserved) pc = BRep_Tool::CurveOnSurface(e, f, pf, pl);
+          if (pc.IsNull()) {
+            out.push_back(0.0);
+            continue;
+          }
+          out.push_back(1.0);
+          out.push_back(pf);
+          out.push_back(pl);
+          brep_put_curve2(out, pc);
+        }
+      }
+    }
+    out.push_back(static_cast<double>(nshell));
+    for (double v : shells) out.push_back(v);
+    out.push_back(static_cast<double>(nsolid));
+    for (double v : solids) out.push_back(v);
+    out.push_back(static_cast<double>(loose.size()));
+    for (std::size_t f : loose) out.push_back(static_cast<double>(f));
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT describe_brep: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT describe_brep: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::brep_rebuild(rust::Slice<const double> data) {
+  try {
+    BrepReader r{data.data(), data.size()};
+    if (r.next() != BREP_DESC_VERSION) {
+      throw std::runtime_error("brep_rebuild: unknown record version");
+    }
+    BRep_Builder bb;
+    const std::size_t nv = r.count();
+    std::vector<TopoDS_Vertex> verts(nv);
+    for (std::size_t i = 0; i < nv; ++i) {
+      const gp_Pnt p(r.xyz());
+      bb.MakeVertex(verts[i], p, r.next());
+    }
+    const std::size_t ne = r.count();
+    std::vector<TopoDS_Edge> edges(ne);
+    std::vector<double> etol(ne);
+    for (std::size_t i = 0; i < ne; ++i) {
+      const std::size_t a = r.index(nv), b = r.index(nv);
+      etol[i] = r.next();
+      const double t0 = r.next(), t1 = r.next();
+      Handle(Geom_Curve) c = brep_read_curve3(r);
+      if (c.IsNull()) {
+        bb.MakeEdge(edges[i]);
+        bb.Degenerated(edges[i], Standard_True);
+      } else {
+        bb.MakeEdge(edges[i], c, etol[i]);
+      }
+      bb.Add(edges[i], verts[a].Oriented(TopAbs_FORWARD));
+      bb.Add(edges[i], verts[b].Oriented(TopAbs_REVERSED));
+      if (!c.IsNull()) bb.Range(edges[i], t0, t1);
+    }
+    const std::size_t nf = r.count();
+    std::vector<TopoDS_Face> faces(nf);
+    for (std::size_t i = 0; i < nf; ++i) {
+      const bool reversed = r.flag();
+      const double tol = r.next();
+      Handle(Geom_Surface) surf = brep_read_surface(r);
+      TopoDS_Face f;
+      bb.MakeFace(f, surf, tol);
+      // Per edge of this face: its pcurve by face-relative orientation (FORWARD, REVERSED).
+      using Pc = std::pair<Handle(Geom2d_Curve), std::array<double, 2>>;
+      std::map<std::size_t, std::array<Pc, 2>> pcs;
+      std::map<std::size_t, int> uses;
+      bool missing = false;
+      const std::size_t nl = r.count();
+      for (std::size_t l = 0; l < nl; ++l) {
+        TopoDS_Wire w;
+        bb.MakeWire(w);
+        const std::size_t nc = r.count();
+        for (std::size_t c = 0; c < nc; ++c) {
+          const std::size_t e = r.index(ne);
+          const bool rel_rev = r.flag() != reversed;
+          bb.Add(w, edges[e].Oriented(rel_rev ? TopAbs_REVERSED : TopAbs_FORWARD));
+          ++uses[e];
+          if (r.flag()) {
+            const double p0 = r.next(), p1 = r.next();
+            Handle(Geom2d_Curve) pc = brep_read_curve2(r);
+            pcs[e][rel_rev ? 1 : 0] = Pc(pc, {p0, p1});
+          } else {
+            missing = true;
+          }
+        }
+        w.Closed(BRep_Tool::IsClosed(w));
+        bb.Add(f, w);
+      }
+      for (const auto& entry : pcs) {
+        const std::size_t e = entry.first;
+        const Pc& fw = entry.second[0];
+        const Pc& rv = entry.second[1];
+        if (!fw.first.IsNull() && !rv.first.IsNull()) {
+          bb.UpdateEdge(edges[e], fw.first, rv.first, f, etol[e]);
+        } else {
+          bb.UpdateEdge(edges[e], fw.first.IsNull() ? rv.first : fw.first, f, etol[e]);
+        }
+        const std::array<double, 2>& range = fw.first.IsNull() ? rv.second : fw.second;
+        bb.Range(edges[e], f, range[0], range[1]);
+      }
+      if (missing) {
+        // The surface was re-parametrized: project the edges onto it again.
+        ShapeFix_Edge fix;
+        for (const auto& entry : uses) {
+          if (pcs.count(entry.first) == 0) {
+            fix.FixAddPCurve(edges[entry.first], f, entry.second >= 2, Precision::Confusion());
+            BRepLib::SameParameter(edges[entry.first], Precision::Confusion());
+          }
+        }
+      }
+      faces[i] = TopoDS::Face(f.Oriented(reversed ? TopAbs_REVERSED : TopAbs_FORWARD));
+    }
+    const std::size_t nsh = r.count();
+    std::vector<TopoDS_Shell> shells(nsh);
+    for (std::size_t i = 0; i < nsh; ++i) {
+      const bool closed = r.flag();
+      bb.MakeShell(shells[i]);
+      const std::size_t n = r.count();
+      for (std::size_t k = 0; k < n; ++k) bb.Add(shells[i], faces[r.index(nf)]);
+      shells[i].Closed(closed);
+    }
+    std::vector<bool> in_solid(nsh, false);
+    const std::size_t nso = r.count();
+    std::vector<TopoDS_Solid> solids(nso);
+    for (std::size_t i = 0; i < nso; ++i) {
+      bb.MakeSolid(solids[i]);
+      const std::size_t n = r.count();
+      for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t sh = r.index(nsh);
+        in_solid[sh] = true;
+        bb.Add(solids[i], shells[sh]);
+      }
+    }
+    const std::size_t nloose = r.count();
+    std::vector<TopoDS_Face> loose;
+    for (std::size_t i = 0; i < nloose; ++i) loose.push_back(faces[r.index(nf)]);
+    if (r.i != r.n) throw std::runtime_error("brep_rebuild: trailing data after the record");
+    std::size_t free_shells = 0;
+    for (bool b : in_solid) free_shells += b ? 0 : 1;
+    if (nso == 1 && free_shells == 0 && loose.empty()) return push(solids[0]);
+    TopoDS_Compound comp;
+    bb.MakeCompound(comp);
+    for (const TopoDS_Solid& so : solids) bb.Add(comp, so);
+    for (std::size_t i = 0; i < nsh; ++i) {
+      if (!in_solid[i]) bb.Add(comp, shells[i]);
+    }
+    for (const TopoDS_Face& f : loose) bb.Add(comp, f);
+    return push(comp);
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT brep_rebuild: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT brep_rebuild: unknown C++ exception");
+  }
+}
+
+bool OcctCtx::brep_check_valid(std::size_t h) {
+  try {
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull()) throw std::runtime_error("brep_check_valid: the shape is null");
+    BRepCheck_Analyzer analyzer(s);
+    return analyzer.IsValid();
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT brep_check_valid: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT brep_check_valid: unknown C++ exception");
   }
 }
 
@@ -8662,8 +10366,12 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
       }
       const long g = static_cast<long>(entries.size());
       entries.push_back({par, true, name_list[i], TopoDS_Shape()});
+      // A NAMED leaf ("<part>\t<member>", LANGUAGE.md §7.5) names the group; its solids are
+      // `<member> 1`, `<member> 2`, …
+      const std::size_t tab = name_list[i].find('\t');
+      const std::string base = tab == std::string::npos ? name_list[i] : name_list[i].substr(tab + 1);
       for (std::size_t k = 0; k < subs.size(); ++k) {
-        entries.push_back({g, false, name_list[i] + " " + std::to_string(k + 1), subs[k]});
+        entries.push_back({g, false, base + " " + std::to_string(k + 1), subs[k]});
       }
     }
     // One product per distinct leaf shape (rigid copies share it).
@@ -8730,26 +10438,37 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
       const Entry& en = entries[e];
       const TDF_Label& into = en.parent < 0 ? top : group[static_cast<std::size_t>(en.parent)];
       if (en.group) {
+        // "<product>\t<instance>" (a named part, LANGUAGE.md §7.5): the group's product is
+        // the part's name, its instance the member's.
+        const std::size_t tab = en.name.find('\t');
         group[e] = shapes->NewShape();
-        set_name(group[e], en.name);
+        set_name(group[e], tab == std::string::npos ? en.name : en.name.substr(0, tab));
         TDF_Label comp = shapes->AddComponent(into, group[e], TopLoc_Location());
         if (comp.IsNull()) {
           throw std::runtime_error("named STEP: could not add a sub-assembly");
         }
-        set_name(comp, en.name);
+        set_name(comp, tab == std::string::npos ? en.name : en.name.substr(tab + 1));
         continue;
       }
       const std::size_t li = leaf_i++;
       const std::size_t pj = proto[li];
+      // "<product>\t<instance>": a NAMED part's product carries its part name and its
+      // instance the member name (LANGUAGE.md §7.5); without a tab the product is the
+      // name without its copy number.
+      auto split = [](const std::string& full, bool product) {
+        const std::size_t tab = full.find('\t');
+        if (tab == std::string::npos) return product ? product_base_name(full) : full;
+        return product ? full.substr(0, tab) : full.substr(tab + 1);
+      };
       if (product[pj].IsNull()) {
         product[pj] = shapes->AddShape(info[pj].shape.Located(TopLoc_Location()), Standard_False);
-        set_name(product[pj], product_base_name(entries[leaves[pj]].name));
+        set_name(product[pj], split(entries[leaves[pj]].name, true));
       }
       TDF_Label comp = shapes->AddComponent(into, product[pj], place[li]);
       if (comp.IsNull()) {
         throw std::runtime_error("named STEP: could not add a component");
       }
-      set_name(comp, en.name);
+      set_name(comp, split(en.name, false));
     }
     // A deliverable whose leaves are all at the root would still be a valid assembly; an
     // empty one never reaches here (a union has members).
@@ -8866,7 +10585,14 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
       if (s.IsNull()) {
         throw std::runtime_error("assembly STEP: a member shape is null");
       }
-      const TCollection_ExtendedString nm(name_list[i].c_str(), Standard_True);
+      // "<product>\t<instance>": a NAMED part's product carries its part name and its
+      // instance the member name (LANGUAGE.md §7.5); without a tab both are the name.
+      const std::string& full = name_list[i];
+      const std::size_t tab = full.find('\t');
+      const std::string product_name = tab == std::string::npos ? full : full.substr(0, tab);
+      const std::string instance_name = tab == std::string::npos ? full : full.substr(tab + 1);
+      const TCollection_ExtendedString nm(product_name.c_str(), Standard_True);
+      const TCollection_ExtendedString inm(instance_name.c_str(), Standard_True);
       TDF_Label part = shapes->AddShape(s, Standard_False);
       TDataStd_Name::Set(part, nm);
       colors->SetColor(part, Quantity_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2],
@@ -8876,7 +10602,7 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
       if (comp.IsNull()) {
         throw std::runtime_error("assembly STEP: could not add a component");
       }
-      TDataStd_Name::Set(comp, nm);
+      TDataStd_Name::Set(comp, inm);
     }
     shapes->UpdateAssemblies();
 

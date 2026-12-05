@@ -62,6 +62,7 @@ args of `block`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 args of `ring`: Ok(
@@ -73,6 +74,7 @@ args of `ring`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 args of `spring`: Ok(
@@ -84,6 +86,7 @@ args of `spring`: Ok(
             "Solid",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {
@@ -476,6 +479,11 @@ design: Design {
                     dim: Length,
                 },
             },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
             span: 0..0,
         },
         "sla": TargetInfo {

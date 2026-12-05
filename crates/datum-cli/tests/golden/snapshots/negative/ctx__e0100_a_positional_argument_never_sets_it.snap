@@ -1,0 +1,33 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0100_a_positional_argument_never_sets_it
+exit: 1
+stdout: 0 bytes
+stderr: 4622 bytes, sha256 21a00ea98b1dae7615e802f9ca735329685a85cae61eb5f6bc6756cda08ad212
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[N0002] Advice: `lib::board` reads the context `c: Cfg` of lib (fields `tb`): not set here, so it is the default `Cfg{ tb: 3mm }`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0100_a_positional_argument_never_sets_it/main.datum:2:31 ]
+   │
+ 2 │ fn main() { process fdm; emit lib::board(lib::cfg(1mm)); }
+   │                               ────────────┬────────────  
+   │                                           ╰────────────── `lib::board` reads the context `c: Cfg` of lib (fields `tb`): not set here, so it is the default `Cfg{ tb: 3mm }`
+   │
+   ├─[ crates/datum-cli/tests/golden/negative/ctx__e0100_a_positional_argument_never_sets_it/lib/l.datum:2:9 ]
+   │
+ 2 │ context c: Cfg = Cfg { tb: 3mm };
+   │         ┬  
+   │         ╰── the context
+───╯
+
+[E0100] Error: `lib#0·board` takes 0 argument(s), but more were given (its context `c` is set by name only: `c: …`)
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0100_a_positional_argument_never_sets_it/main.datum:2:42 ]
+   │
+ 2 │ fn main() { process fdm; emit lib::board(lib::cfg(1mm)); }
+   │                                          ──────┬──────  
+   │                                                ╰──────── `lib#0·board` takes 0 argument(s), but more were given (its context `c` is set by name only: `c: …`)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0100_a_positional_argument_never_sets_it` rejected with 1 error
+----- end -----

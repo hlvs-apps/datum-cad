@@ -1,0 +1,445 @@
+//! DOVETAILS against the REAL OCCT kernel: `examples/dovetail_split_block.datum` — a block
+//! split in two, joined by two dovetails and one M3 screw — is fully constrained, assembles
+//! as "slide the tails in, then screw", and every dovetail proof passes on the built halves;
+//! each way of getting it wrong fails with its own code.
+
+use datum_core::assembly::{build_graph, loose_parts, solve, LooseReason};
+use datum_core::discharge::Status;
+use datum_core::insertion::{solve_order, OrderOutcome};
+use datum_core::pipeline::compile;
+use datum_occt::OcctBackend;
+
+const SPLIT: &str = include_str!("../../../examples/dovetail_split_block.datum");
+
+fn design(src: &str) -> datum_core::ir::Design {
+    let r = compile(src);
+    assert!(r.accepted(), "front end rejected:\n{:?}", r.diagnostics);
+    r.design.expect("design")
+}
+
+/// The codes `datum check` reports (errors and warnings).
+fn check_codes(src: &str) -> Vec<String> {
+    compile(src)
+        .diagnostics
+        .iter()
+        .filter_map(|d| d.code.clone())
+        .collect()
+}
+
+/// The fixture with `from` replaced by `to` (exactly once).
+fn variant(from: &str, to: &str) -> String {
+    assert_eq!(SPLIT.matches(from).count(), 1, "{from}");
+    SPLIT.replace(from, to)
+}
+
+fn report(d: &datum_core::ir::Design) -> datum_core::dovetail::DovetailReport {
+    let graph = build_graph(d);
+    let solved = solve(d, &graph);
+    let mut backend = OcctBackend::new();
+    datum_core::dovetail::report(d, &graph, &solved, &mut backend)
+}
+
+#[test]
+fn two_dovetails_and_a_screw_join_the_halves_rigidly() {
+    let d = design(SPLIT);
+    assert!(check_codes(SPLIT).is_empty(), "{:?}", check_codes(SPLIT));
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    // Zero DOF: the dovetails hold five, the screw the slide back out.
+    let loose = loose_parts(&d, &graph, &solved);
+    assert!(loose.loose.is_empty(), "{loose:?}");
+
+    // Every proof, analytic and measured, on both tails.
+    let r = report(&d);
+    let table = r.render_table();
+    eprintln!("{table}");
+    assert_eq!(r.rows.len(), 2, "{table}");
+    assert_eq!(r.status(), Status::Pass, "{table}");
+    for row in &r.rows {
+        let n = &row.analytic.numbers;
+        assert!(n.undercut >= n.margin, "{n:?}");
+        assert!(
+            n.gap_min >= datum_core::dovetail::MIN_GAP_MM - 1e-9,
+            "{n:?}"
+        );
+        assert!(n.capacity >= 1.25 * 80.0, "{n:?}");
+        assert!(
+            row.kernel.pulled.detail.contains("meets `socket_half`"),
+            "{table}"
+        );
+    }
+
+    // The order: the socket half, then the tail half slid DOWN onto the ledges, then bolted.
+    let mut backend = OcctBackend::new();
+    let o = solve_order(&d, &graph, &solved, &mut backend);
+    assert_eq!(o.outcome, OrderOutcome::Ordered, "{}", o.detail);
+    assert_eq!(o.order, vec![0, 1], "{:?}", o.order);
+    let w = o.withdrawals[1].expect("withdrawal");
+    assert!((w[2] - 1.0).abs() < 1e-9, "withdrawn along +Z: {w:?}");
+    let m = datum_core::mounting::instructions(&d, &graph, &solved, &o).render();
+    assert!(
+        m.contains("Slide the 2 dovetail tails of `tail_half` into their sockets"),
+        "{m}"
+    );
+    assert!(m.contains("moving down (−Z)"), "{m}");
+    assert!(m.contains("Then bolt `tail_half` to `socket_half`"), "{m}");
+}
+
+#[test]
+fn without_the_screw_the_tail_half_slides_back_out_e0366() {
+    let src = variant(
+        "    bolt(tail_half.screw_hole, socket_half.screw_hole, cap_screw(M3, 20));\n",
+        "",
+    );
+    let d = design(&src);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let loose = loose_parts(&d, &graph, &solved);
+    let lp = loose.loose.iter().find(|l| l.member == 1).expect("pending");
+    assert_eq!(lp.reason, LooseReason::PendingRetention, "{lp:?}");
+    assert!(
+        lp.detail.as_deref().unwrap_or("").contains("dovetail"),
+        "{lp:?}"
+    );
+    let mut backend = OcctBackend::new();
+    let ret = datum_core::retention::prove_retention(&d, &graph, &solved, &loose, &mut backend);
+    assert!(
+        ret.results.iter().all(|r| r.status == Status::Fail),
+        "{ret:?}"
+    );
+    let diags = datum_core::retention::retention_diagnostics(&d, &ret);
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0366")
+            && d.message.contains("not held in its dovetail")),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn a_too_loose_fit_and_a_too_thin_neck_fail_with_their_codes() {
+    let loose = variant(
+        "dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N)",
+        "dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N, 0.6mm)",
+    );
+    assert!(
+        check_codes(&loose).iter().any(|c| c == "E0796"),
+        "{:?}",
+        check_codes(&loose)
+    );
+    let jam = variant(
+        "dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N)",
+        "dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N, 0.1mm)",
+    );
+    assert!(
+        check_codes(&jam).iter().any(|c| c == "E0796"),
+        "{:?}",
+        check_codes(&jam)
+    );
+    let thin = variant(
+        "dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N)",
+        "dovetail_joint(4mm, 9mm, 10mm, 14deg, 700N)",
+    );
+    assert!(
+        check_codes(&thin).iter().any(|c| c == "E0797"),
+        "{:?}",
+        check_codes(&thin)
+    );
+}
+
+#[test]
+fn material_left_in_a_socket_is_e0799() {
+    // A plug fused back into the second socket after it was cut.
+    let src = variant(
+        "    socket_half.material = pla;\n",
+        "    let socket_half = fuse(socket_half, move(box(4mm, 6mm, 8mm), 2mm, 12mm, 1mm));\n    \
+         socket_half.material = pla;\n",
+    );
+    let d = design(&src);
+    let r = report(&d);
+    let table = r.render_table();
+    assert_eq!(r.rows[0].kernel.intact.status, Status::Pass, "{table}");
+    assert_eq!(r.rows[1].kernel.intact.status, Status::Fail, "{table}");
+    assert_eq!(r.rows[1].kernel.intact.code, "E0799", "{table}");
+}
+
+#[test]
+fn a_tail_detached_from_its_half_is_e0799() {
+    // The tail half's plate 2 mm back from the seam (x −32..−2) with both tails still in the
+    // `fuse`: each tail's root ends at x = −1 mm, a 1 mm gap to the plate. Every tail is
+    // still wholly material of `tail_half` (OCCT returns the three solids as one compound),
+    // so containment alone passed it — but printed, the tails fall off their half.
+    let src = variant(
+        "move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm)",
+        "move(box(30mm, 60mm, 10mm), -32mm, -30mm, 0mm)",
+    );
+    let d = design(&src);
+    let r = report(&d);
+    let table = r.render_table();
+    eprintln!("{table}");
+    assert_eq!(r.rows.len(), 2, "{table}");
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.status, Status::Fail, "{table}");
+        assert_eq!(l.code, "E0799", "{table}");
+        assert!(l.detail.contains("NOT ATTACHED"), "{table}");
+        assert!(l.detail.contains("shares no face"), "{table}");
+    }
+    assert_eq!(r.status(), Status::Fail, "{table}");
+    let diags = r.kernel_diagnostics(&d);
+    assert!(
+        diags
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("E0799"))
+            .count()
+            == 2,
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn a_tail_butted_on_its_half_is_attached_a_hairline_one_is_not() {
+    // The plate's seam face moved back onto the tails' root face (x = −1): fused face to face
+    // over the whole root — one piece, attached.
+    let butted = variant(
+        "move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm)",
+        "move(box(30mm, 60mm, 10mm), -31mm, -30mm, 0mm)",
+    );
+    let r = report(&design(&butted));
+    let table = r.render_table();
+    eprintln!("{table}");
+    for row in &r.rows {
+        assert_eq!(row.kernel.intact.status, Status::Pass, "{table}");
+        assert!(
+            row.kernel.intact.detail.contains("fused to the rest"),
+            "{table}"
+        );
+    }
+    // The same, but the plate only 3 mm tall (its pilot hole lowered with it): the tails touch
+    // it over a strip of their root face, far less than the neck section the strength proof
+    // loads.
+    let hairline = variant(
+        "move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm)",
+        "move(box(30mm, 60mm, 3mm), -31mm, -30mm, 0mm)",
+    );
+    assert_eq!(hairline.matches("-8mm, 0mm, 5mm)").count(), 1);
+    let hairline = hairline.replace("-8mm, 0mm, 5mm)", "-8mm, 0mm, 1.5mm)");
+    let r = report(&design(&hairline));
+    let table = r.render_table();
+    eprintln!("{table}");
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.status, Status::Fail, "{table}");
+        assert_eq!(l.code, "E0799", "{table}");
+        assert!(l.detail.contains("neck section"), "{table}");
+    }
+}
+
+#[test]
+fn a_tail_half_in_two_pieces_is_e0799() {
+    // A stray block fused into the tail half, clear of the plate: the tails sit on the plate,
+    // but the half prints as two pieces — the piece a tail sits on is not proven its body.
+    let src = variant(
+        "pilot), t1, t2);",
+        "pilot), t1, t2, move(box(2mm, 2mm, 2mm), -50mm, 0mm, 0mm));",
+    );
+    let r = report(&design(&src));
+    let table = r.render_table();
+    eprintln!("{table}");
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.status, Status::Fail, "{table}");
+        assert_eq!(l.code, "E0799", "{table}");
+        assert!(l.detail.contains("2 separate pieces"), "{table}");
+    }
+}
+
+#[test]
+fn a_tail_floating_above_the_bed_is_e0798() {
+    // The tail half's plate reaches 2 mm below the dovetail's bottom: the tail's flat bottom
+    // looks down in mid-air.
+    let src = variant(
+        "move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm)",
+        "move(box(30mm, 60mm, 12mm), -30mm, -30mm, -2mm)",
+    );
+    let d = design(&src);
+    let r = report(&d);
+    let table = r.render_table();
+    assert_eq!(r.rows[0].kernel.bed.status, Status::Fail, "{table}");
+    assert_eq!(r.rows[0].kernel.bed.code, "E0798", "{table}");
+}
+
+#[test]
+fn a_threaded_hole_on_the_bed_face_keeps_the_tail_on_the_bed() {
+    // A printed M6 thread cut UP into the tail half from its bed face (a leg screwed in from
+    // below): its helical B-spline faces start on the bed plane, so OCCT's CONSERVATIVE box
+    // (control poles) reaches below the part. The bed is the part's real lowest point — the
+    // tail's flat bottom, flush with the plate's, still lies on it (the regression: a measured
+    // E0798 "0.8 mm above the bed" on the split Verschalung head).
+    let src = variant(
+        "let tail_half = fuse(cut(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm), pilot), t1, t2);",
+        "let thread = move(printed_thread_hole(6mm, 1mm, 6mm), -20mm, 0mm, 0mm);\n    \
+         let tail_half = fuse(cut(cut(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm), pilot), thread), t1, t2);",
+    );
+    let d = design(&src);
+    let r = report(&d);
+    let table = r.render_table();
+    for row in &r.rows {
+        assert_eq!(row.kernel.bed.status, Status::Pass, "{table}");
+    }
+}
+
+#[test]
+fn the_stub_backend_never_passes_a_measured_proof() {
+    let d = design(SPLIT);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let mut backend = datum_core::geom::StubBackend::new();
+    let r = datum_core::dovetail::report(&d, &graph, &solved, &mut backend);
+    assert_eq!(r.status(), Status::Indeterminate, "{}", r.render_table());
+    let diags = r.kernel_diagnostics(&d);
+    assert!(
+        diags.iter().all(|d| d.code.as_deref() == Some("W0789")),
+        "{diags:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The STACKED LAP (`lap_dovetail`): `examples/lap_dovetail_block.datum` — one dovetail per layer,
+// opposed, and two printed M6 screws through both layers.
+// ---------------------------------------------------------------------------------------------
+
+const LAP: &str = include_str!("../../../examples/lap_dovetail_block.datum");
+
+/// The lap fixture with `from` replaced by `to` (exactly once).
+fn lap_variant(from: &str, to: &str) -> String {
+    assert_eq!(LAP.matches(from).count(), 1, "{from}");
+    LAP.replace(from, to)
+}
+
+/// The lap fixture without its two screws.
+fn lap_without_screws() -> String {
+    let src = lap_variant("    screw(loch1, s1.gewinde);\n", "");
+    let src = src.replace("    screw(loch2, s2.gewinde);\n", "");
+    src.replace(
+        "emit assembly(lower_half, upper_half, schraube_1, schraube_2);",
+        "emit assembly(lower_half, upper_half);",
+    )
+}
+
+#[test]
+fn a_stacked_lap_with_its_screws_is_rigid_and_lowered_on() {
+    let d = design(LAP);
+    assert!(check_codes(LAP).is_empty(), "{:?}", check_codes(LAP));
+    // Two lap dovetails, no ledge, no fillet.
+    assert_eq!(d.dovetails.len(), 1);
+    let dims = d.dovetails[0].dims;
+    assert!(
+        dims.lap && dims.ledge == 0.0 && dims.root_r == 0.0,
+        "{dims:?}"
+    );
+    assert!(d.dovetails[0].supported);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    // Zero DOF: the opposed dovetails hold five, the screws (their heads on the upper layer) the lift.
+    let loose = loose_parts(&d, &graph, &solved);
+    let mut backend = OcctBackend::new();
+    let ret = datum_core::retention::prove_retention(&d, &graph, &solved, &loose, &mut backend);
+    assert!(
+        loose
+            .loose
+            .iter()
+            .all(|l| l.reason == LooseReason::PendingRetention),
+        "{loose:?}"
+    );
+    assert!(
+        ret.results.iter().all(|r| r.status == Status::Pass),
+        "{ret:?}"
+    );
+
+    // Every proof, analytic and measured, on both tails — one per layer, opposed.
+    let r = report(&d);
+    let table = r.render_table();
+    eprintln!("{table}");
+    assert_eq!(r.rows.len(), 2, "{table}");
+    assert_eq!(r.status(), Status::Pass, "{table}");
+    assert_eq!(
+        r.rows[0].site.names,
+        ("lower_half".into(), "upper_half".into())
+    );
+    assert_eq!(
+        r.rows[1].site.names,
+        ("upper_half".into(), "lower_half".into())
+    );
+    for row in &r.rows {
+        let n = &row.analytic.numbers;
+        assert!(n.undercut >= n.margin, "{n:?}");
+        assert!(n.kt > 5.9, "a sharp corner: {n:?}");
+        assert!(row.kernel.fit.detail.contains("its floor"), "{table}");
+    }
+    // The upper-layer half's down-facing faces are printed on support (`supported`).
+    assert!(
+        r.rows[0].kernel.bed.detail.contains("ON SUPPORT"),
+        "{table}"
+    );
+    assert!(
+        r.rows[1]
+            .kernel
+            .bed
+            .detail
+            .contains("of `lower_half` on the bed"),
+        "{table}"
+    );
+
+    // The order: the lower half, the upper half lowered on (−Z), then the screws.
+    let o = solve_order(&d, &graph, &solved, &mut backend);
+    assert_eq!(o.outcome, OrderOutcome::Ordered, "{}", o.detail);
+    assert_eq!(o.order[..2], [0, 1], "{:?}", o.order);
+    let m = datum_core::mounting::instructions(&d, &graph, &solved, &o).render();
+    assert!(
+        m.contains(
+            "Lower `upper_half` onto `lower_half` (its dovetail tail into its socket in \
+             `lower_half` and its dovetail socket over the tail of `lower_half`) until it rests \
+             on the lap, moving down (−Z)"
+        ),
+        "{m}"
+    );
+    assert!(m.contains("Screw `schraube_1` into `lower_half`"), "{m}");
+}
+
+#[test]
+fn a_stacked_lap_without_its_screws_lifts_off_e0366() {
+    let src = lap_without_screws();
+    let d = design(&src);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let loose = loose_parts(&d, &graph, &solved);
+    let lp = loose.loose.iter().find(|l| l.member == 1).expect("pending");
+    assert_eq!(lp.reason, LooseReason::PendingRetention, "{lp:?}");
+    let mut backend = OcctBackend::new();
+    let ret = datum_core::retention::prove_retention(&d, &graph, &solved, &loose, &mut backend);
+    assert!(
+        ret.results.iter().all(|r| r.status == Status::Fail),
+        "{ret:?}"
+    );
+    let diags = datum_core::retention::retention_diagnostics(&d, &ret);
+    assert!(
+        diags.iter().any(|d| d.code.as_deref() == Some("E0366")
+            && d.message.contains("not held in its dovetail")),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn a_stacked_lap_printed_upright_without_support_is_e0798() {
+    let src = lap_variant("60N, supported)", "60N)");
+    let d = design(&src);
+    assert!(!d.dovetails[0].supported);
+    let r = report(&d);
+    let table = r.render_table();
+    // Both dovetails have a face of `upper_half` looking down 5 mm above its bed.
+    for row in &r.rows {
+        assert_eq!(row.kernel.bed.status, Status::Fail, "{table}");
+        assert_eq!(row.kernel.bed.code, "E0798", "{table}");
+        assert!(row.kernel.bed.fix.contains("supported"), "{table}");
+    }
+}

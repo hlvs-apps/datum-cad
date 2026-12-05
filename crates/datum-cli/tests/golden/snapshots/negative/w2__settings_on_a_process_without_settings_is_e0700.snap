@@ -4,15 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w2__settings_on_a_process_without_settings_is_e0700.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2490 bytes, sha256 43484bc624d1a339ed2fea19b418927ecc75d6fadc54199209024f3a9f937c0c
+stderr: 2406 bytes, sha256 32a8be8e00cbf52ac6b81f8baedf851ed28bf1cd2dd9d243767955336b7e3df9
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
-[E0700] Error: process `cnc_mill` takes no settings (only `fdm` has settings in this version), found `infill`
+[E0700] Error: process `cnc_mill` takes no settings, found `infill`
    ╭─[ crates/datum-cli/tests/golden/negative/w2__settings_on_a_process_without_settings_is_e0700.datum:1:77 ]
    │
  1 │ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.process = cnc_mill { infill: 0.2 }; emit p; }
    │                                                                             ───┬──  
-   │                                                                                ╰──── process `cnc_mill` takes no settings (only `fdm` has settings in this version), found `infill`
+   │                                                                                ╰──── process `cnc_mill` takes no settings, found `infill`
 ───╯
 
 error: `crates/datum-cli/tests/golden/negative/w2__settings_on_a_process_without_settings_is_e0700.datum` rejected with 1 error

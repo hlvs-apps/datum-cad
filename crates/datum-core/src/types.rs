@@ -17,6 +17,8 @@ pub enum Type {
     Scalar(Dimension),
     /// A boolean (the result of a comparison; argument to require/ensure).
     Bool,
+    /// A finite parametric surface face. Stitch or thicken it to produce a solid.
+    Surface,
     /// An opaque solid shape (the result of geometry builders / fn returns).
     Solid,
     /// A PART (LANGUAGE v2): a single solid or a hierarchy of sub-parts joined by
@@ -82,12 +84,28 @@ pub enum Type {
     /// assignable to `part.material`; its properties read as dimensioned values
     /// (`petg.youngs_modulus` is a `Stress`). Annotatable as `Material`.
     Material,
+    /// Immutable spring specification.
+    Spring,
+    /// A spring builder whose kind is known at type checking time.
+    KnownSpring(crate::spring::SpringFamily),
+    /// Formed strip stock for disc and wave springs.
+    SpringStrip,
+    /// One physical force element between located seats.
+    SpringSite,
+    /// A declared unilateral contact.
+    StopSite,
+    /// An opaque rod or bore guide claim.
+    SpringGuide,
     /// A RETAINED JOINT spec (W5): the result of `ball_joint(...)` / `hinge_joint(...)`.
     /// Its fields are the two generated features (`j.ball` / `j.socket`, `j.pin` /
     /// `j.barrel` — `Solid`s in the joint frame) and their attachment dimensions
     /// (`j.mover_top`, `j.receiver_bottom`, `j.receiver_width` — `Length`s).
     /// Annotatable as `Joint` (`fn link(j: Joint) -> Solid`).
     Joint,
+    /// A DOVETAIL spec: the result of `dovetail_joint(...)` — its fields are the two
+    /// features (`d.tail`, `d.socket`: `Solid`s in the builder frame) and its sizes.
+    /// Annotatable as `Dovetail` (`fn half(d: Dovetail) -> Solid`).
+    Dovetail,
     /// A norm-referenced, PURCHASED standard part (the result of a standard-part
     /// builder: `cap_screw`, `hex_nut`, `ball_bearing`). Distinct from `Solid`: a
     /// standard part is bought (it carries mounting interfaces + an envelope, not
@@ -104,6 +122,9 @@ pub enum Type {
     /// in the IR ([`crate::ir::FemLoadCase`]) and read by the `safety_factor` /
     /// `max_deflection` obligation metrics. Annotatable as `LoadCase`.
     LoadCase,
+    /// How an assembly load case joins its members (`contact(…)` / `tied()`).
+    /// Annotatable as `JointModel`; consumed by `load_case(...)` as its last argument.
+    JointModel,
     /// A ride TENSIONER (W6b): `tensioner(points, direction, lo, hi [, idler])` — which
     /// track-path points slide, along which direction, over which travel, and the idler
     /// part it moves. Annotatable as `Tensioner`; consumed by `ride(...)`.
@@ -115,6 +136,9 @@ pub enum Type {
     /// `thread_from(entry [, direction])`. Annotatable as `RideAssembly`; consumed by
     /// `ride(...)` as its last argument.
     RideAssembly,
+    /// Which part(s) of a `screw` turn: `turning(hole)`, `turning(hole, thread)`.
+    /// Annotatable as `Turning`; consumed by `screw(...)` as its third argument.
+    Turning,
     /// A homogeneous list `[T]`. An eval-time-only collection; never reaches IR.
     List(Box<Type>),
     /// A heterogeneous, fixed-arity tuple `(T1, T2, ...)`. Eval-time only;
@@ -164,6 +188,7 @@ impl Type {
         }
         match name {
             "Bool" => Some(Type::Bool),
+            "Surface" => Some(Type::Surface),
             "Solid" => Some(Type::Solid),
             "Part" => Some(Type::Part),
             "Axis" => Some(Type::Axis),
@@ -177,16 +202,25 @@ impl Type {
             "StandardPart" => Some(Type::StandardPart),
             // A tabulated material (`fn link(m: Material = petg)`).
             "Material" => Some(Type::Material),
+            "Spring" => Some(Type::Spring),
+            "SpringStrip" => Some(Type::SpringStrip),
+            "SpringSite" => Some(Type::SpringSite),
+            "StopSite" => Some(Type::StopSite),
+            "SpringGuide" => Some(Type::SpringGuide),
             // A retained-joint spec (`fn link(j: Joint)`).
             "Joint" => Some(Type::Joint),
+            // A dovetail spec (`fn half(d: Dovetail)`).
+            "Dovetail" => Some(Type::Dovetail),
             // FEM load cases (W4b), annotatable so a helper can build one.
             "Fixture" => Some(Type::Fixture),
             "ForceLoad" => Some(Type::ForceLoad),
             "LoadCase" => Some(Type::LoadCase),
+            "JointModel" => Some(Type::JointModel),
             // A ride tensioner (W6b), annotatable so a helper can build one.
             "Tensioner" => Some(Type::Tensioner),
             "Wheel" => Some(Type::Wheel),
             "RideAssembly" => Some(Type::RideAssembly),
+            "Turning" => Some(Type::Turning),
             _ => None,
         }
     }
@@ -216,7 +250,7 @@ impl Type {
             // v2: a `Solid` auto-casts to a `Part` where a `Part` is expected
             // (`-> Part { return some_solid; }`, `emit some_solid;`). A
             // `StandardPart` (a purchased norm part) is also a `Part`.
-            (Type::Solid, Type::Part) => true,
+            (Type::Solid, Type::Part) | (Type::KnownSpring(_), Type::Spring) => true,
             (Type::StandardPart, Type::Part) => true,
             // Covariant in the element under the SAME assignability rule, so
             // `[Solid]` -> `[Part]` and `[Count]` -> `[Dimensionless]` compose
@@ -248,6 +282,7 @@ impl Type {
             Type::Axis => "Axis".to_string(),
             Type::Profile => "Profile".to_string(),
             Type::Path => "Path".to_string(),
+            Type::Surface => "Surface".to_string(),
             Type::Face => "Face".to_string(),
             Type::FaceSet => "FaceSet".to_string(),
             Type::EdgeSet => "EdgeSet".to_string(),
@@ -256,14 +291,22 @@ impl Type {
             Type::Target => "Target".to_string(),
             Type::ProcessSettings => "ProcessSettings".to_string(),
             Type::Material => "Material".to_string(),
+            Type::Spring | Type::KnownSpring(_) => "Spring".to_string(),
+            Type::SpringStrip => "SpringStrip".to_string(),
+            Type::SpringSite => "SpringSite".to_string(),
+            Type::StopSite => "StopSite".to_string(),
+            Type::SpringGuide => "SpringGuide".to_string(),
             Type::Joint => "Joint".to_string(),
+            Type::Dovetail => "Dovetail".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
             Type::Fixture => "Fixture".to_string(),
             Type::ForceLoad => "ForceLoad".to_string(),
             Type::LoadCase => "LoadCase".to_string(),
+            Type::JointModel => "JointModel".to_string(),
             Type::Tensioner => "Tensioner".to_string(),
             Type::Wheel => "Wheel".to_string(),
             Type::RideAssembly => "RideAssembly".to_string(),
+            Type::Turning => "Turning".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(
                 "({})",
@@ -395,8 +438,13 @@ mod tests {
         assert!(!tuple(vec![Type::length(), Type::Solid])
             .assignable_to(&tuple(vec![Type::angle(), Type::Solid])));
         // ARITY mismatch fails: a 2-tuple is not assignable to a 3-tuple (or 1).
-        assert!(!tuple(vec![Type::Solid, Type::Solid])
-            .assignable_to(&tuple(vec![Type::Solid, Type::Solid, Type::Solid])));
+        assert!(
+            !tuple(vec![Type::Solid, Type::Solid]).assignable_to(&tuple(vec![
+                Type::Solid,
+                Type::Solid,
+                Type::Solid
+            ]))
+        );
         // a tuple is not assignable to a non-tuple.
         assert!(!tuple(vec![Type::Solid, Type::Solid]).assignable_to(&Type::Solid));
     }

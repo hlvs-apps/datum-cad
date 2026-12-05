@@ -1,0 +1,35 @@
+# datum part-name registry (LANGUAGE.md §7.5): every name this project ever gave a part,
+# with the part's identity (where it is named: <file>:<fn>:<binding>).
+# Written by `datum names`; a name is never deleted — a renamed or retired name stays
+# here as `retired`, so its number is never given to another part.
+
+[[name]]
+name = "1-BS-D-2000_Gruppe"
+part = "main.datum:main:g"
+status = "active"
+
+[[name]]
+name = "3-BS-A-2001_Platte"
+part = "lib/teile.datum:platte:teil"
+status = "active"
+
+[[name]]
+name = "3-BS-A-2002_Alt"
+part = "main.datum:main:alt"
+status = "retired"
+note = "the old plate"
+
+[[name]]
+name = "3-BS-A-2003_Leiste_kurz"
+part = "main.datum:main:kurz"
+status = "active"
+
+[[name]]
+name = "3-BS-A-2004_Leiste_lang"
+part = "main.datum:main:lang"
+status = "active"
+
+[[name]]
+name = "3-BS-M-2005_Deckel"
+part = "main.datum:main:deckel"
+status = "active"

@@ -1,0 +1,9 @@
+pub fn board(len: Length) -> Solid { return box(c.wb, len, c.tb); }
+// a written parameter's default may read the context (it is bound first)
+pub fn pair(len: Length, extra: Length = half_t()) -> Part {
+    let a = board(len);
+    let b = move(board(len + extra), 0mm, 0mm, 10mm);
+    return assembly(a, b);
+}
+// reads no context: its signature stays as written
+pub fn plain(w: Length) -> Solid { return box(w, w, w); }

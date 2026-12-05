@@ -1,0 +1,8 @@
+// The project file is checked strictly: an unknown key (`digit` for `digits`) is E0205, the
+// caret in datum.toml.
+fn main() {
+    process fdm;
+    let a = box(10mm, 10mm, 2mm);
+    a.name = "2001_Platte";
+    emit a;
+}

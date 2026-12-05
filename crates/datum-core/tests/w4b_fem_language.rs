@@ -2,7 +2,7 @@
 //! the check-time E-codes (`E0800`–`E0805`, `E0313`), the `safety_factor` /
 //! `max_deflection` obligation predicates, and their discharge lattice against a
 //! SCRIPTED backend (every `FemOutcome` → PASS / FAIL / INDETERMINATE with its code),
-//! plus `concat`. The real gmsh + CalculiX runs are `datum-cli/tests/cli_simulate.rs`.
+//! plus `concat`. The real Gmsh + FieldCraft runs are `datum-cli/tests/cli_simulate.rs`.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -13,10 +13,11 @@ use datum_core::discharge::{
 };
 use datum_core::fem_run::{run_fem_cases, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{
-    FemBound, FemCase, FemChanges, FemExtremum, FemForceReport, FemIndeterminate, FemInvalid,
-    FemLayerPeak, FemLevel, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor,
-    FemStressMode, FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult,
-    Handle, StubBackend,
+    FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak, FemExtremum,
+    FemForceReport, FemGoverningEdge, FemIndeterminate, FemInvalid, FemJointReport, FemLayerPeak,
+    FemLevel, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStressMode,
+    FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle,
+    StubBackend,
 };
 use datum_core::ir::{CompareOp, Design, FemCaseId, Metric};
 use datum_core::pipeline::{compile, CompileResult};
@@ -200,21 +201,238 @@ fn no_fixture_no_load_and_a_bad_mesh_size_are_e_codes() {
     rejected_with(&src, "E0803");
 }
 
-#[test]
-fn an_assembly_as_the_part_is_e0800() {
-    let src = r#"
-fn main() {
+/// Two blocks stacked by a `rest` connector, one load case on the assembly; `tail` is
+/// spliced after the load case's forces (`, 2mm, tied()`), `extra` before the emit.
+fn two_block_src(tail: &str, extra: &str) -> String {
+    format!(
+        r#"
+struct Seat {{ w: Length }}
+fn main() {{
     process fdm;
-    let a = box(10mm, 10mm, 10mm);
-    let b = box(10mm, 10mm, 10mm);
-    let both = assembly(a, b);
+    let low = box(40mm, 10mm, 10mm);
+    provide(low.top, Seat {{ w: 10mm }}, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm));
+    let up = box(40mm, 10mm, 10mm);
+    provide(up.bottom, Seat {{ w: 10mm }}, up);
+    rest(low.top, up.bottom);
+    let both = assembly(low, up);
     both.material = petg;
-    let r = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);
-    let c = load_case(both, [fixture(r)], [force(r, (1N, 0N, 0N))]);
+    let whole = box(40mm, 10mm, 20mm);
+    whole.material = petg;
+    let r = move(box(1mm, 20mm, 30mm), -1mm, -5mm, -5mm);
+    let t = move(box(1mm, 20mm, 30mm), 40mm, -5mm, -5mm);
+    let c = load_case(both, [fixture(r)], [force(t, (0N, 0N, -5N))]{tail});
+    let one = load_case(whole, [fixture(r)], [force(t, (0N, 0N, -5N))]);
+    {extra}
     emit both;
+}}
+"#
+    )
 }
-"#;
-    rejected_with(src, "E0800");
+
+#[test]
+fn an_assembly_load_case_records_its_joint_model() {
+    use datum_core::ir::FemInterface;
+    // The default: contact with the default friction.
+    let d = accepted(&two_block_src("", ""));
+    let c = &d.fem_cases[0];
+    assert_eq!(
+        c.assembly.map(|a| a.interface),
+        Some(FemInterface::Contact { friction: None })
+    );
+    assert!(
+        d.fem_cases[1].assembly.is_none(),
+        "the one-piece case is a part's"
+    );
+    assert!(format!("{:?}", d.fem_cases[1]).find("assembly").is_none());
+    // tied(), a mesh size and a friction.
+    let d = accepted(&two_block_src(", 2mm, tied()", ""));
+    assert_eq!(d.fem_cases[0].mesh_size, Some(2.0));
+    assert_eq!(
+        d.fem_cases[0].assembly.map(|a| a.interface),
+        Some(FemInterface::Tied)
+    );
+    let d = accepted(&two_block_src(", contact(0.2)", ""));
+    assert_eq!(
+        d.fem_cases[0].assembly.map(|a| a.interface),
+        Some(FemInterface::Contact {
+            friction: Some(0.2)
+        })
+    );
+    // joint_gap and a stiffness comparison against the one-piece part.
+    let d = accepted(&two_block_src(
+        "",
+        "obligation(joint_gap(both, c) <= 0.05mm, fdm);\n    \
+         obligation(max_deflection(both, c) <= 1.2 * max_deflection(whole, one), fdm);",
+    ));
+    let preds: Vec<_> = d
+        .obligations
+        .iter()
+        .filter_map(|o| o.predicate.as_ref())
+        .collect();
+    assert_eq!(preds[0].metric, Metric::JointGap(FemCaseId(0)));
+    let r = preds[1].reference.expect("a FEM comparison");
+    assert_eq!(r.metric, Metric::MaxDeflection(FemCaseId(1)));
+    assert_eq!(r.scale, 1.2);
+    assert!(has_fem_obligations(&d));
+}
+
+#[test]
+fn bad_joint_models_and_a_single_part_joint_gap_are_e0815_e0816() {
+    // A joint model on a single part.
+    let src = beam_src("", "").replace(
+        "[force(tip, (0N, 0N, -50N))]);",
+        "[force(tip, (0N, 0N, -50N))], tied());",
+    );
+    rejected_with(&src, "E0815");
+    // A negative friction.
+    rejected_with(&two_block_src(", contact(-0.2)", ""), "E0815");
+    // joint_gap on a single-part case.
+    rejected_with(
+        &beam_src("obligation(joint_gap(body, bend) <= 0.05mm, fdm);", ""),
+        "E0816",
+    );
+    // joint_gap on a `tied()` case: every joint bonded, its gap zero by the MODEL — a
+    // pass that measured nothing (review finding 1c).
+    let r = rejected_with(
+        &two_block_src(", tied()", "obligation(joint_gap(both, c) <= 0.05mm, fdm);"),
+        "E0816",
+    );
+    assert!(
+        r.diagnostics.iter().any(|d| d
+            .message
+            .contains("is `tied()`: every joint is bonded and never opens")),
+        "{:#?}",
+        r.diagnostics
+    );
+    // joint_gap is an upper bound: only `<=` proves anything.
+    rejected_with(
+        &two_block_src("", "obligation(joint_gap(both, c) >= 0.05mm, fdm);"),
+        "E0805",
+    );
+    // A comparison must compare two deflections.
+    rejected_with(
+        &two_block_src(
+            "",
+            "obligation(safety_factor(both, c) >= 0.8 * safety_factor(whole, one), fdm);",
+        ),
+        "E0805",
+    );
+}
+
+#[test]
+fn a_stiffness_comparison_reads_the_reference_s_smaller_level() {
+    let d = accepted(&two_block_src(
+        "",
+        "obligation(max_deflection(both, c) <= 1.2 * max_deflection(whole, one), fdm);",
+    ));
+    // The reference's levels are 1.0 (base) and 0.95 mm (refined): the threshold is
+    // 1.2 × its smaller level = 1.14 mm, so 1.0 passes and 1.2 fails.
+    let with_levels = |defl: f64, base: f64, refined: f64| {
+        let mut out = report(3.0, defl, FemBound::Settled, false);
+        if let FemOutcome::Measured(r) = &mut out {
+            r.run.coarse.max_deflection = base;
+            r.run.refined.max_deflection = refined;
+        }
+        let mut b = Scripted::new(out);
+        discharge_with(&d, &mut b, &fem_opts())
+    };
+    let r = with_levels(1.0, 1.0, 0.95);
+    assert!(r.is_all_pass(), "{:#?}", r.results);
+    assert!((r.results[0].threshold.unwrap() - 1.14).abs() < 1e-12);
+    let r = with_levels(1.2, 1.0, 0.95);
+    assert_eq!(r.failed(), 1, "{:#?}", r.results);
+    // A reference whose deflection GROWS under refinement (0.9 → 1.0 mm, 11 %) is no
+    // measurement: INDETERMINATE W0802, never a threshold.
+    let r = with_levels(1.0, 0.9, 1.0);
+    assert_eq!(r.results[0].status, Status::Indeterminate);
+    assert_eq!(r.results[0].code, Some("W0802"));
+}
+
+/// A scripted ASSEMBLY report: [`report`]'s headline plus `joints` and the joint gap.
+fn assembly_outcome(joint_gap: Option<f64>, joints: Vec<FemJointReport>) -> FemOutcome {
+    let mut out = report(3.0, 1.0, FemBound::Settled, false);
+    if let FemOutcome::Measured(r) = &mut out {
+        r.assembly = Some(Box::new(FemAssemblyReport {
+            members: Vec::new(),
+            governing: 0,
+            deflection_member: 0,
+            joint_gap: joint_gap.map(|value| FemExtremum {
+                value,
+                location: [40.0, 5.0, 10.0],
+                zone: None,
+            }),
+            joints,
+            fasteners: Vec::new(),
+        }));
+    }
+    out
+}
+
+/// One joint between the two blocks: contact (or tied), `closed` mm² touching in the
+/// design, its gap when it measured one.
+fn joint(tied: bool, closed: f64, gap: Option<f64>) -> FemJointReport {
+    FemJointReport {
+        a: 0,
+        b: 1,
+        tied,
+        area: 400.0,
+        closed_area: closed,
+        max_gap: gap.map(|value| FemExtremum {
+            value,
+            location: [40.0, 5.0, 10.0],
+            zone: None,
+        }),
+        max_slip: 0.0,
+        max_pressure: 0.0,
+    }
+}
+
+// Value: protects=`joint_gap` decides only on a gap that was measured; fails_when=an
+// assembly whose joints all have play over the closed gap, or no joint within the contact
+// distance, reports a 0 mm gap and `joint_gap <= x` PASSES on nothing; why_new=review
+// finding 1; seam=datum-occt assembly_report → discharge; no_claim=the solver (scripted).
+#[test]
+fn a_joint_gap_nothing_measured_is_indeterminate_w0808_never_a_pass() {
+    let d = accepted(&two_block_src(
+        "",
+        "obligation(joint_gap(both, c) <= 0.05mm, fdm);",
+    ));
+    let run = |outcome: FemOutcome| {
+        let mut b = Scripted::new(outcome);
+        discharge_with(&d, &mut b, &fem_opts())
+    };
+    // A contact joint with only play (nothing touches in the design): not measured.
+    let r = run(assembly_outcome(None, vec![joint(false, 0.0, None)]));
+    let o = &r.results[0];
+    assert_eq!(o.status, Status::Indeterminate, "{}", o.detail);
+    assert_eq!(o.code, Some("W0808"));
+    assert!(o.measured.is_none());
+    assert!(
+        o.detail
+            .contains("no face of its 1 contact joint touches in the design"),
+        "{}",
+        o.detail
+    );
+    // No joint at all (nothing within the contact distance), or only tied ones.
+    let r = run(assembly_outcome(None, Vec::new()));
+    assert_eq!(r.results[0].code, Some("W0808"));
+    assert!(r.results[0].detail.contains("no joint was found"));
+    let r = run(assembly_outcome(None, vec![joint(true, 400.0, None)]));
+    assert_eq!(r.results[0].code, Some("W0808"));
+    assert!(r.results[0].detail.contains("every joint is tied"));
+    assert!(!r.is_all_pass() && !r.has_hard_failure());
+    // A MEASURED gap decides: 0.01 mm passes, 0.08 mm fails.
+    let r = run(assembly_outcome(
+        Some(0.01),
+        vec![joint(false, 400.0, Some(0.01))],
+    ));
+    assert!(r.is_all_pass(), "{:#?}", r.results);
+    assert_eq!(r.results[0].measured, Some(0.01));
+    let r = run(assembly_outcome(
+        Some(0.08),
+        vec![joint(false, 400.0, Some(0.08))],
+    ));
+    assert_eq!(r.failed(), 1, "{:#?}", r.results);
 }
 
 #[test]
@@ -338,6 +556,13 @@ impl GeometryBackend for Scripted {
         self.seen.push(case.clone());
         Ok(self.outcome.clone())
     }
+    fn structural_assembly(
+        &mut self,
+        _case: &datum_core::geom::FemAssemblyCase,
+    ) -> GeometryResult<FemOutcome> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(self.outcome.clone())
+    }
 }
 
 fn level() -> FemLevel {
@@ -349,6 +574,7 @@ fn level() -> FemLevel {
         infill_elements: 150,
         mixed_elements: 50,
         excluded_nodes: 4,
+        max_deflection: 1.0,
         timings: FemTimings {
             mesh: Duration::ZERO,
             setup: Duration::ZERO,
@@ -384,7 +610,6 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
             mode: FemStressMode::InPlane,
             stress: 50.0 / sf,
             strength: 50.0,
-            at_fixture_rim: rim,
         },
         max_deflection: FemExtremum {
             value: defl,
@@ -397,7 +622,30 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
             interlayer: 0.0,
             deflection: 0.0,
         },
-        fixture_rim_governs: rim,
+        // `rim`: the governing value is a settled stress next to the clamp, and the
+        // clamp's singular edge peak (62.5 MPa, SF 0.8) is listed, not counted.
+        governing_edge: rim.then_some(FemGoverningEdge {
+            edge: FemEdgeKind::FixtureRim,
+            hot_spot: false,
+        }),
+        edge_peaks: if rim {
+            vec![FemEdgePeak {
+                member: None,
+                edge: FemEdgeKind::FixtureRim,
+                safety_factor: FemSafetyFactor {
+                    value: 0.8,
+                    location: [0.0, 0.0, 10.0],
+                    zone: FemZone::Shell,
+                    mode: FemStressMode::InPlane,
+                    stress: 62.5,
+                    strength: 50.0,
+                },
+                growth: 0.25,
+            }]
+        } else {
+            Vec::new()
+        },
+        assembly: None,
         run: FemRun {
             coarse: level(),
             refined: level(),
@@ -415,7 +663,8 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
                 fixture_share: 0.0,
             }],
             gmsh_version: "4.12.1".into(),
-            ccx_version: "2.21".into(),
+            solver_version: "FieldCraft".into(),
+            solver_work: "2 CPU solves".into(),
             elapsed: Duration::ZERO,
             from_cache: false,
             vtu: None,
@@ -482,12 +731,33 @@ fn with_fem_a_measured_case_passes_or_fails_and_runs_once() {
     let r = discharge_with(&d, &mut b, &fem_opts());
     assert_eq!(r.failed(), 2, "{:#?}", r.results);
     assert!(r.results.iter().all(|o| o.code.is_none()));
+    // The safety factor (1.5) is the one away from the clamp's singular peak: the
+    // obligation says where it governs and that a peak was not counted …
+    let detail = &r.results[0].detail;
+    assert!(detail.contains("measured safety factor 1.5"), "{detail}");
     assert!(
-        r.results[0]
-            .detail
-            .contains("governed at fixture edge (idealized clamp)"),
+        detail.contains("; governed at a fixture edge (its peak settled under mesh refinement)"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("; 1 singular edge peak not counted (W0816), the lowest implying 0.8"),
+        "{detail}"
+    );
+    // … and the peak itself is a W0816 warning at the load case, with its location,
+    // stress and the safety factor it would imply — never a status.
+    let w: Vec<_> = r
+        .warnings
+        .iter()
+        .filter(|w| w.code.as_deref() == Some("W0816"))
+        .collect();
+    assert_eq!(w.len(), 1, "{:#?}", r.warnings);
+    assert!(
+        w[0].message.contains(
+            "fixture edge at (0.000, 0.000, 10.000) mm, 62.5 MPa vs 50 MPa (xy check), \
+             implies safety factor 0.8 (grew 25 % under mesh refinement)"
+        ),
         "{}",
-        r.results[0].detail
+        w[0].message
     );
 }
 
@@ -538,10 +808,10 @@ fn an_indeterminate_case_carries_its_reason_and_code() {
             FemIndeterminate::ToolMissing {
                 tool: FemTool::Gmsh,
                 searched: "DATUM_GMSH=/nonexistent".into(),
-                hint: "apt install gmsh calculix-ccx".into(),
+                hint: "apt install libgmsh-dev".into(),
             },
             "W0801",
-            "apt install gmsh calculix-ccx",
+            "apt install libgmsh-dev",
         ),
         (
             FemIndeterminate::Timeout {
@@ -578,12 +848,39 @@ fn an_indeterminate_case_carries_its_reason_and_code() {
             FemIndeterminate::RegionUnderResolved {
                 kind: FemRegionKind::Force,
                 name: "tip".into(),
+                member: None,
                 exact_area: 4.0,
                 selected_area: None,
                 mesh_size: 2.5,
             },
             "W0806",
             "a mesh size below about a third of the region's width",
+        ),
+        // An assembly member's share of a region the mesh misses names the member.
+        (
+            FemIndeterminate::RegionUnderResolved {
+                kind: FemRegionKind::Force,
+                name: "tip".into(),
+                member: Some("up".into()),
+                exact_area: 0.06,
+                selected_area: None,
+                mesh_size: 5.0,
+            },
+            "W0806",
+            "force region `tip` covers 0.060 mm² of member `up` but the mesh (h = 5.000 mm) \
+             has no surface facet in it",
+        ),
+        // A fastener the mesh could not preload: nothing of the case is a measurement.
+        (
+            FemIndeterminate::PreloadNotApplied {
+                fastener: "screw-1".into(),
+                detail: "the free shank (1.600 mm between the head and the hole) is shorter \
+                         than half an element"
+                    .into(),
+                mesh_size: 4.0,
+            },
+            "W0809",
+            "fastener `screw-1` got no preload at h = 4.000 mm",
         ),
     ];
     for (i, code, needle) in cases {
@@ -605,6 +902,7 @@ fn an_under_resolved_region_is_indeterminate_w0806_at_the_region() {
         FemIndeterminate::RegionUnderResolved {
             kind: FemRegionKind::Force,
             name: "tip".into(),
+            member: None,
             exact_area: 100.0,
             selected_area: Some(20.0),
             mesh_size: 4.0,

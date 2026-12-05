@@ -1,0 +1,13 @@
+// Dovetail: a shallow 5° tail whose tip does not undercut the socket at worst case (E0795).
+fn main() {
+    process fdm;
+    let d = dovetail_joint(10mm, 6mm, 6mm, 5deg, 60N);
+    let t = d.tail;
+    let s = d.socket;
+    let a = fuse(move(box(20mm, 30mm, 6mm), -20mm, -15mm, 0mm), t);
+    a.material = pla;
+    let b = cut(move(box(14mm, 30mm, 6mm), 0mm, -15mm, 0mm), s);
+    b.material = pla;
+    joint(s, t);
+    emit assembly(b, a);
+}

@@ -44,13 +44,16 @@
 //! `Indeterminate` — exercising the soft-fail path without a kernel. `datum-core`
 //! therefore builds and tests this engine with NO OCCT dependency.
 
+use crate::diag::Diagnostic;
 use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
-    lower_with_placements_with_warnings, placement_of, FemBound, FemIndeterminate, FemInvalid,
-    FemOutcome, FemRegionKind, FemReport, FemStressMode, GeometryBackend, Handle, Placements,
+    lower_with_placements, lower_with_placements_with_warnings, placement_of, FemBound,
+    FemIndeterminate, FemInvalid, FemOutcome, FemRegionKind, FemReport, FemStressMode,
+    GeometryBackend, Handle, Placements,
 };
 use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate};
 use crate::span::Span;
+use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
 
 /// The near-boundary half-band, in canonical base units (mm for a distance, mm³
@@ -217,30 +220,51 @@ pub fn discharge_with(
     backend: &mut impl GeometryBackend,
     opts: &DischargeOptions,
 ) -> DischargeReport {
-    // Build the assembly once, capturing each member's placed handle so parts are
-    // measured in their assembled positions.
-    let (placements, mut warnings, mut untraced) = match lower_with_placements_with_warnings(design, backend) {
-        Ok(lowered) => (Some(lowered.placements), lowered.warnings, lowered.untraced),
-        Err(diags) => {
-            // The geometry could not be built. We still emit one result per
-            // obligation (never a silent pass): every one is indeterminate,
-            // attributing the lowering failure.
-            let detail = diags
-                .first()
-                .map(|d| format!("geometry could not be built: {}", d.message))
-                .unwrap_or_else(|| "geometry could not be built".to_string());
-            let results = design
+    let mut spring_forces = SpringMetrics::collect(design, &opts.roots, backend);
+    if design.obligations.iter().all(is_spring_metric) && !design.obligations.is_empty() {
+        return DischargeReport {
+            results: design
                 .obligations
                 .iter()
-                .map(|o| indeterminate_obligation(o, &detail))
-                .collect();
-            return DischargeReport {
-                results,
-                warnings: Vec::new(),
-                notes: Vec::new(),
-            };
-        }
-    };
+                .enumerate()
+                .map(|(i, o)| spring_forces.discharge(i, o))
+                .collect(),
+            warnings: spring_forces.warnings,
+            ..DischargeReport::default()
+        };
+    }
+    // Build the assembly once, capturing each member's placed handle so parts are
+    // measured in their assembled positions.
+    let (placements, mut warnings, mut untraced) =
+        match lower_with_placements_with_warnings(design, backend) {
+            Ok(lowered) => (Some(lowered.placements), lowered.warnings, lowered.untraced),
+            Err(diags) => {
+                // The geometry could not be built. We still emit one result per
+                // obligation (never a silent pass): every one is indeterminate,
+                // attributing the lowering failure.
+                let detail = diags
+                    .first()
+                    .map(|d| format!("geometry could not be built: {}", d.message))
+                    .unwrap_or_else(|| "geometry could not be built".to_string());
+                let results = design
+                    .obligations
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| {
+                        if is_spring_metric(o) {
+                            spring_forces.discharge(i, o)
+                        } else {
+                            indeterminate_obligation(o, &detail)
+                        }
+                    })
+                    .collect();
+                return DischargeReport {
+                    results,
+                    warnings: spring_forces.warnings,
+                    notes: Vec::new(),
+                };
+            }
+        };
     let mut placements = placements.unwrap_or_default();
     // In a design whose shapes all stay where they were built (no connectors), an operand
     // that is not a member of the emitted union — `obligation(interference(layout) <= 0.0)`
@@ -260,14 +284,27 @@ pub fn discharge_with(
             .enumerate()
             .filter_map(|(i, o)| o.predicate.as_ref().map(|p| (i, p)))
         {
-            if pred.metric.is_physical() || pred.metric.fem_case().is_some() {
+            if pred.metric.is_physical()
+                || pred.metric.fem_case().is_some()
+                || matches!(
+                    pred.metric,
+                    Metric::SpringForce(_)
+                        | Metric::SpringTorque(_)
+                        | Metric::StopReaction(_)
+                        | Metric::DriveForce(..)
+                        | Metric::DriveTorque(..)
+                )
+            {
                 continue;
             }
             // A fit pocket's foreign part is seated in the pocket as built (both at the
             // built pose by construction).
             let fit_pocket = matches!(
                 design.shapes.get(pred.a.0).map(|s| &s.kind),
-                Some(crate::ir::ShapeKind::PocketToFit { .. } | crate::ir::ShapeKind::InsertionBevel { .. })
+                Some(
+                    crate::ir::ShapeKind::PocketToFit { .. }
+                        | crate::ir::ShapeKind::InsertionBevel { .. }
+                )
             );
             if pred.a != pred.b && !fit_pocket && !same_frame(&frames, pred.a, pred.b) {
                 unframed[i] = true;
@@ -286,8 +323,15 @@ pub fn discharge_with(
     // A MECHANISM design: every emitted deliverable (each pose of the machine) is lowered
     // on its own, and each obligation is measured within ONE pose's placements — never a
     // member of one pose against a member of another ([`Poses`]).
-    let mut poses = if crate::mounting::applies(design) {
-        Some(Poses::lower(design, backend, opts, &placements, &mut warnings, &mut untraced))
+    let mut poses = if crate::mounting::applies(design) || !design.printed_leaves.is_empty() {
+        Some(Poses::lower(
+            design,
+            backend,
+            opts,
+            &placements,
+            &mut warnings,
+            &mut untraced,
+        ))
     } else {
         None
     };
@@ -299,6 +343,10 @@ pub fn discharge_with(
     let mut volumes = VolumeMemo::new();
     let mut results = Vec::with_capacity(design.obligations.len());
     for (i, obligation) in design.obligations.iter().enumerate() {
+        if is_spring_metric(obligation) {
+            results.push(spring_forces.discharge(i, obligation));
+            continue;
+        }
         if unframed.get(i).copied().unwrap_or(false) {
             results.push(indeterminate_obligation(obligation, UNFRAMED_OPERANDS));
             continue;
@@ -313,10 +361,15 @@ pub fn discharge_with(
                 let reads = |id: crate::ir::ShapeId, s: crate::ir::ShapeId| {
                     id == s || crate::assembly::leaf_members(design, id).contains(&s)
                 };
-                untraced.iter().find(|u| reads(p.a, u.shape) || reads(p.b, u.shape))
+                untraced
+                    .iter()
+                    .find(|u| reads(p.a, u.shape) || reads(p.b, u.shape))
             });
         if let Some(u) = on_untraced {
-            let detail = format!("{}: not measured at every angle; left indeterminate", u.note());
+            let detail = format!(
+                "{}: not measured at every angle; left indeterminate",
+                u.note()
+            );
             results.push(indeterminate_obligation(obligation, &detail));
             continue;
         }
@@ -343,11 +396,30 @@ pub fn discharge_with(
         let result = match (fem_case, &opts.fem) {
             (Some((pred, _)), None) => fem_not_run(obligation, pred),
             (Some((pred, id)), Some(fem)) => {
-                let run = fem_runs.entry(id).or_insert_with(|| {
-                    let names = fem_names.get(id.0).cloned().unwrap_or_default();
-                    crate::fem_run::run_fem_case(design, backend, &resolver, id, &names, fem)
-                });
-                fem_obligation_result(design, obligation, pred, run)
+                let reference = pred.reference.and_then(|r| r.metric.fem_case());
+                for case in std::iter::once(id).chain(reference) {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = fem_runs.entry(case) {
+                        let names = fem_names.get(case.0).cloned().unwrap_or_default();
+                        slot.insert(crate::fem_run::run_fem_case(
+                            design, backend, &resolver, case, &names, fem,
+                        ));
+                    }
+                }
+                match fem_runs.get(&id) {
+                    Some(run) => fem_obligation_result(
+                        design,
+                        obligation,
+                        pred,
+                        run,
+                        reference.and_then(|r| fem_runs.get(&r)),
+                    ),
+                    None => fem_indeterminate(
+                        obligation,
+                        pred,
+                        "W0804",
+                        "internal: the load case was not run".to_string(),
+                    ),
+                }
             }
             (None, _) => match (obligation.predicate.as_ref(), poses.as_mut()) {
                 (Some(pred), Some(poses)) => poses.discharge(design, obligation, pred, backend),
@@ -365,10 +437,418 @@ pub fn discharge_with(
             fem_cache_note(r).map(|w| format!("load case `{}`: result cache: {w}", r.case))
         })
         .collect();
+    warnings.append(&mut spring_forces.warnings);
+    // Singular edge peaks of the measured cases (W0816): reported, never a status.
+    warnings.extend(
+        fem_runs
+            .values()
+            .filter_map(|r| fem_edge_peak_warning(design, r)),
+    );
     DischargeReport {
         results,
         warnings,
         notes,
+    }
+}
+
+/// Whether this obligation reads the axial force of a spring at its emitted poses.
+pub fn is_spring_force(obligation: &Obligation) -> bool {
+    obligation
+        .predicate
+        .as_ref()
+        .is_some_and(|p| matches!(p.metric, Metric::SpringForce(_) | Metric::SpringTorque(_)))
+}
+
+/// Whether an obligation must be discharged before a geometry write.
+pub fn is_spring_metric(obligation: &Obligation) -> bool {
+    is_spring_force(obligation)
+        || obligation.predicate.as_ref().is_some_and(|p| {
+            matches!(
+                p.metric,
+                Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..)
+            )
+        })
+}
+
+/// Discharge the spring and statics obligations against the finished pose of
+/// each applicable emitted assembly.
+pub fn discharge_spring_forces(
+    design: &Design,
+    roots: &[crate::ir::ShapeId],
+    backend: &mut impl GeometryBackend,
+) -> DischargeReport {
+    let forces = SpringMetrics::collect(design, roots, backend);
+    DischargeReport {
+        results: design
+            .obligations
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| is_spring_metric(o))
+            .map(|(i, o)| forces.discharge(i, o))
+            .collect(),
+        warnings: forces.warnings,
+        ..DischargeReport::default()
+    }
+}
+
+struct SpringMetrics {
+    forces: SpringForces,
+    statics: std::collections::BTreeMap<usize, Vec<(usize, ObligationResult)>>,
+    warnings: Vec<Diagnostic>,
+}
+
+impl SpringMetrics {
+    fn collect(
+        design: &Design,
+        roots: &[crate::ir::ShapeId],
+        backend: &mut impl GeometryBackend,
+    ) -> Self {
+        use crate::spring::{Owner, SpringBindings};
+        use crate::spring_statics::{self, FinishedStatics};
+
+        let mut metrics = Self {
+            forces: SpringForces::collect(design, roots, backend),
+            statics: Default::default(),
+            warnings: Vec::new(),
+        };
+        let statics: Vec<_> = design
+            .obligations
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| is_spring_metric(o) && !is_spring_force(o))
+            .filter_map(|(i, o)| Some((i, o, o.predicate.as_ref()?)))
+            .collect();
+        if statics.is_empty() {
+            return metrics;
+        }
+        let roots = if roots.is_empty() {
+            vec![None]
+        } else {
+            roots.iter().copied().map(Some).collect()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (root_id, root) in roots
+            .into_iter()
+            .enumerate()
+            .filter(|(_, r)| seen.insert(*r))
+        {
+            let scoped = crate::joint::scoped_design(design, root);
+            let graph = crate::assembly::build_graph(&scoped);
+            let bindings = SpringBindings::new(&scoped, &graph);
+            let applicable: Vec<_> = statics
+                .iter()
+                .filter_map(|&(i, o, p)| {
+                    let driver = match p.metric {
+                        Metric::StopReaction(id) => {
+                            let stop = scoped.spring_stops.get(id.0)?;
+                            if [stop.support, stop.hit]
+                                .iter()
+                                .any(|&f| bindings.owner(f) == Owner::Missing)
+                            {
+                                return None;
+                            }
+                            None
+                        }
+                        _ => Some(
+                            spring_statics::drive_joint(&scoped, &graph, p.metric, p.span)
+                                .ok()??,
+                        ),
+                    };
+                    Some((i, o, p, driver))
+                })
+                .collect();
+            if applicable.is_empty() {
+                continue;
+            }
+
+            let mark = backend.arena_mark();
+            let proof = lower_with_placements(&scoped, backend)
+                .ok()
+                .map(|(_, placements)| {
+                    let base = crate::assembly::solve(&scoped, &graph);
+                    let members: Vec<_> = graph
+                        .parts
+                        .iter()
+                        .map(|p| placement_of(&placements, p.shape))
+                        .collect();
+                    FinishedStatics::measure(&scoped, &graph, &base, &members, backend).1
+                });
+            let arena_ok = backend.arena_truncate(mark).is_ok();
+            for (i, o, p, driver) in applicable {
+                let mut result = None;
+                if let Some(eq) = proof
+                    .as_ref()
+                    .and_then(|p| p.equilibrium.as_ref())
+                    .filter(|_| arena_ok)
+                {
+                    result = match p.metric {
+                        Metric::StopReaction(id) => eq
+                            .stops
+                            .iter()
+                            .find(|s| s.site == id)
+                            .map(|s| bounded_reaction(o, p, s.bounds, s.reaction.value())),
+                        _ => eq
+                            .drivers
+                            .iter()
+                            .find(|d| Some(d.joint) == driver && d.component == 0)
+                            .and_then(|d| d.effort.value())
+                            .map(|value| measured_obligation(o, p, value)),
+                    };
+                    if result
+                        .as_ref()
+                        .is_none_or(|r| r.status == Status::Indeterminate && r.measured.is_none())
+                    {
+                        metrics.warnings.push(Diagnostic::warning(
+                            format!("{} has no unique effort or decisive reaction bound in emitted pose #{}", p.metric.name(), root_id + 1),
+                            p.span,
+                        ).with_code("W0833"));
+                    }
+                }
+                let result = result.unwrap_or_else(|| {
+                    indeterminate_obligation(
+                        o,
+                        "could not measure the effort at the verified settled pose",
+                    )
+                });
+                metrics
+                    .statics
+                    .entry(i)
+                    .or_default()
+                    .push((root_id + 1, result));
+            }
+        }
+        metrics
+    }
+
+    fn discharge(&self, index: usize, obligation: &Obligation) -> ObligationResult {
+        if is_spring_force(obligation) {
+            return self.forces.discharge(obligation);
+        }
+        if let Some(poses) = self.statics.get(&index) {
+            if let Some((i, result)) = poses.iter().max_by_key(|(_, r)| match r.status {
+                Status::Pass => 0,
+                Status::Indeterminate => 1,
+                Status::Fail => 2,
+            }) {
+                let mut result = result.clone();
+                if poses.len() > 1 {
+                    result.detail.push_str(&format!(" (emitted pose #{i})"));
+                }
+                return result;
+            }
+        }
+        indeterminate_obligation(obligation, "no emitted pose resolves this effort metric")
+    }
+}
+
+fn bounded_reaction(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    bounds: crate::spring_statics::ReactionBounds,
+    estimate: Option<f64>,
+) -> ObligationResult {
+    if bounds.upper.is_none() {
+        if let Some(value) = estimate {
+            return measured_obligation(obligation, pred, value);
+        }
+    }
+    let mut result =
+        indeterminate_obligation(obligation, "the reaction interval straddles the threshold");
+    let lower = evaluate_predicate(bounds.lower, pred);
+    let upper = bounds.upper.map(|v| evaluate_predicate(v, pred));
+    result.status = match pred.op {
+        CompareOp::Ge | CompareOp::Gt if lower == Status::Pass => Status::Pass,
+        CompareOp::Ge | CompareOp::Gt if upper == Some(Status::Fail) => Status::Fail,
+        CompareOp::Le | CompareOp::Lt if upper == Some(Status::Pass) => Status::Pass,
+        CompareOp::Le | CompareOp::Lt if lower == Status::Fail => Status::Fail,
+        CompareOp::Eq if lower == Status::Pass && upper == Some(Status::Pass) => Status::Pass,
+        CompareOp::Eq
+            if bounds.lower > pred.threshold.value + NEAR_BOUNDARY_EPSILON
+                || bounds
+                    .upper
+                    .is_some_and(|v| v < pred.threshold.value - NEAR_BOUNDARY_EPSILON) =>
+        {
+            Status::Fail
+        }
+        _ => Status::Indeterminate,
+    };
+    result.measured = estimate;
+    let upper = bounds
+        .upper
+        .map_or_else(|| "unbounded".into(), |v| format!("{v:.6} N"));
+    result.detail = format!(
+        "certified stop reaction interval [{:.6} N, {upper}] against required {} {}N",
+        bounds.lower,
+        pred.op.symbol(),
+        trim(pred.threshold.value),
+    );
+    result
+}
+
+#[derive(Default)]
+struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<(usize, Option<f64>)>>);
+
+impl SpringForces {
+    fn collect(
+        design: &Design,
+        roots: &[crate::ir::ShapeId],
+        backend: &mut impl GeometryBackend,
+    ) -> Self {
+        use crate::spring_pose::{measure_pose, resolve_finished_poses, Effort};
+
+        let mut forces = Self::default();
+        if !design.obligations.iter().any(is_spring_force) {
+            return forces;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let roots = if roots.is_empty() {
+            vec![None]
+        } else {
+            roots.iter().copied().map(Some).collect()
+        };
+        for (i, root) in roots
+            .into_iter()
+            .enumerate()
+            .filter(|(_, r)| seen.insert(*r))
+        {
+            let scoped = crate::joint::scoped_design(design, root);
+            let graph = crate::assembly::build_graph(&scoped);
+            let bindings = crate::spring::SpringBindings::new(&scoped, &graph);
+            let sites: Vec<_> = scoped
+                .spring_sites
+                .iter()
+                .enumerate()
+                .filter(|(_, site)| !matches!(bindings.resolve(site), Ok(None)))
+                .map(|(i, _)| SpringSiteId(i))
+                .collect();
+            if sites.is_empty() {
+                continue;
+            }
+            let solved = crate::assembly::solve(&scoped, &graph);
+            let mut values = std::collections::BTreeMap::new();
+            let mark = backend.arena_mark();
+            if let Ok((_, placements)) = lower_with_placements(&scoped, backend) {
+                let members: Vec<_> = graph
+                    .parts
+                    .iter()
+                    .map(|p| placement_of(&placements, p.shape))
+                    .collect();
+                let statics_verified = !crate::spring_statics::requested(&scoped)
+                    || crate::spring_statics::FinishedStatics::measure(
+                        &scoped, &graph, &solved, &members, backend,
+                    )
+                    .1
+                    .status()
+                        == Status::Pass;
+                let poses = resolve_finished_poses(&scoped, &graph, &solved, &members, backend);
+                for p in &poses.elements {
+                    let Effort::Force(force) = p.effort else {
+                        continue;
+                    };
+                    if statics_verified
+                        && force.is_finite()
+                        && measure_pose(&scoped, p, &members, backend).status() == Status::Pass
+                    {
+                        values.insert(p.site, force);
+                    }
+                }
+                if statics_verified {
+                    let roots_intact = crate::spring_pose::printed::leaf_views(
+                        &scoped,
+                        &solved.placements,
+                        &poses.general,
+                        &members,
+                        backend,
+                    )
+                    .is_ok();
+                    for p in &poses.general {
+                        if crate::spring_pose::printed::is_leaf(p) && !roots_intact {
+                            continue;
+                        }
+                        let value = match p.effort {
+                            Effort::Force(v) | Effort::Torque(v) => v,
+                            Effort::GeometryOnly => continue,
+                        };
+                        if value.is_finite()
+                            && p.lower_world(&scoped, backend)
+                                .and_then(|body| p.bearing(&scoped, body, &members, backend))
+                                .is_ok()
+                        {
+                            values.insert(p.site, value);
+                        }
+                    }
+                }
+            }
+            if backend.arena_truncate(mark).is_err() {
+                values.clear();
+            }
+            for id in sites {
+                forces
+                    .0
+                    .entry(id)
+                    .or_default()
+                    .push((i + 1, values.get(&id).copied()));
+            }
+        }
+        forces
+    }
+
+    fn discharge(&self, obligation: &Obligation) -> ObligationResult {
+        let Some(pred) = &obligation.predicate else {
+            return indeterminate_obligation(obligation, "spring force predicate is missing");
+        };
+        let (Metric::SpringForce(id) | Metric::SpringTorque(id)) = pred.metric else {
+            return indeterminate_obligation(obligation, "expected a spring force predicate");
+        };
+        let Some(poses) = self.0.get(&id) else {
+            return indeterminate_obligation(
+                obligation,
+                "no emitted pose resolves this spring site",
+            );
+        };
+        poses
+            .iter()
+            .map(|(i, force)| {
+                let mut result = match force {
+                    Some(force) => measured_obligation(obligation, pred, *force),
+                    None => indeterminate_obligation(
+                        obligation,
+                        if matches!(pred.metric, Metric::SpringTorque(_)) {
+                            "could not measure the spring torque at the solved pivot"
+                        } else {
+                            "could not measure the spring force at the solved seats"
+                        },
+                    ),
+                };
+                if poses.len() > 1 {
+                    result
+                        .detail
+                        .push_str(&format!(" (spring #{} in emitted pose #{i})", id.0));
+                }
+                result
+            })
+            .reduce(|a, b| {
+                let worst = crate::joint::worst(a.status, b.status);
+                // Among equal verdicts, report the least favorable measurement.
+                let b_worse = a
+                    .measured
+                    .zip(b.measured)
+                    .is_some_and(|(x, y)| match pred.op {
+                        CompareOp::Ge | CompareOp::Gt => y < x,
+                        CompareOp::Le | CompareOp::Lt => y > x,
+                        CompareOp::Eq => {
+                            (y - pred.threshold.value).abs() > (x - pred.threshold.value).abs()
+                        }
+                    });
+                if a.status != worst || (b.status == worst && b_worse) {
+                    b
+                } else {
+                    a
+                }
+            })
+            .unwrap_or_else(|| {
+                indeterminate_obligation(obligation, "no emitted pose resolves this spring site")
+            })
     }
 }
 
@@ -407,7 +887,10 @@ impl Pose {
         let mut owned = vec![false; design.shapes.len()];
         if let Some(r) = root {
             let members = crate::assembly::leaf_members(design, r);
-            for (i, o) in crate::assembly::member_owner_map(design, &members).into_iter().enumerate() {
+            for (i, o) in crate::assembly::member_owner_map(design, &members)
+                .into_iter()
+                .enumerate()
+            {
                 if o.is_some() {
                     owned[i] = true;
                 }
@@ -420,7 +903,11 @@ impl Pose {
         if !design.screws.is_empty() {
             let graph = crate::assembly::build_graph(&scoped);
             for e in &graph.edges {
-                if !design.connectors.get(e.connector).is_some_and(|c| c.kind.screw().is_some()) {
+                if !design
+                    .connectors
+                    .get(e.connector)
+                    .is_some_and(|c| c.kind.screw().is_some())
+                {
                     continue;
                 }
                 if let (Some(h), Some(s)) = (graph.parts.get(e.a), graph.parts.get(e.b)) {
@@ -451,8 +938,12 @@ impl Pose {
         if owned(id) {
             return true;
         }
-        matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union))
-            && crate::assembly::leaf_members(design, id).into_iter().any(owned)
+        matches!(
+            design.shapes.get(id.0).map(|s| &s.kind),
+            Some(crate::ir::ShapeKind::Union)
+        ) && crate::assembly::leaf_members(design, id)
+            .into_iter()
+            .any(owned)
     }
 
     /// The thread exemption of `screw` connector `ci` in this pose (built once).
@@ -493,6 +984,66 @@ struct Poses {
     free: std::collections::BTreeMap<crate::ir::ShapeId, Option<Handle>>,
 }
 
+fn working_placements(
+    design: &Design,
+    mut placements: Placements,
+    backend: &mut impl GeometryBackend,
+) -> Result<Placements, String> {
+    if !design.printed_leaves.is_empty() {
+        let graph = crate::assembly::build_graph(design);
+        let solved = crate::assembly::solve(design, &graph);
+        crate::spring_pose::printed::apply_working_members(
+            design,
+            &graph,
+            &solved,
+            &mut placements,
+            true,
+            backend,
+        )
+        .map_err(|d| format!("[{}] {}", d.code.as_deref().unwrap_or("W0831"), d.message))?;
+    }
+    if design
+        .spring_sites
+        .iter()
+        .any(|s| matches!(s.mount, crate::spring::SpringMount::Flexure { .. }))
+    {
+        if let Some(root) = crate::history::assembly_root(design) {
+            let graph = crate::assembly::build_graph_for(design, root);
+            let solved = crate::assembly::solve(design, &graph);
+            let groups = crate::part_plan::hinge_prints(design, &graph);
+            if !groups.is_empty() {
+                let members: Vec<_> = graph
+                    .parts
+                    .iter()
+                    .map(|p| placement_of(&placements, p.shape))
+                    .collect();
+                let poses = crate::spring_pose::resolve_poses(design, &graph, &solved);
+                let mut assembly = members
+                    .iter()
+                    .copied()
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("a finished living-hinge assembly member is unavailable")?;
+                for group in groups {
+                    let p = poses
+                        .general
+                        .iter()
+                        .find(|p| p.site == group.site)
+                        .ok_or("the living-hinge web does not resolve at this pose")?;
+                    let body = p
+                        .lower_world(design, backend)
+                        .and_then(|body| p.bearing(design, body, &members, backend).map(|()| body))
+                        .map_err(|d| d.message)?;
+                    assembly.push(body);
+                }
+                let body = backend.compound(&assembly).map_err(|e| e.message)?;
+                placements.retain(|(shape, _)| *shape != root);
+                placements.push((root, body));
+            }
+        }
+    }
+    Ok(placements)
+}
+
 impl Poses {
     /// Lower every emitted deliverable of `opts.roots` (the design's inferred root —
     /// already lowered to `inferred` — when there are none), collecting each pose's
@@ -508,7 +1059,8 @@ impl Poses {
         let mut poses = Vec::new();
         if opts.roots.is_empty() {
             let root = crate::history::assembly_root(design);
-            poses.push(Pose::new(design, design.clone(), root, Ok(inferred.clone())));
+            let placed = working_placements(design, inferred.clone(), backend);
+            poses.push(Pose::new(design, design.clone(), root, placed));
         }
         let mut seen = std::collections::BTreeSet::new();
         for &root in opts.roots.iter().filter(|r| seen.insert(**r)) {
@@ -524,7 +1076,7 @@ impl Poses {
                             untraced.push(u.clone());
                         }
                     }
-                    Ok(l.placements)
+                    working_placements(&scoped, l.placements, backend)
                 }
                 Err(diags) => Err(diags
                     .first()
@@ -549,17 +1101,26 @@ impl Poses {
     ) -> ObligationResult {
         let within = pred.metric == Metric::InterferenceWithin;
         let holding = |id: crate::ir::ShapeId| -> Vec<usize> {
-            (0..self.poses.len()).filter(|&i| self.poses[i].holds(design, id)).collect()
+            (0..self.poses.len())
+                .filter(|&i| self.poses[i].holds(design, id))
+                .collect()
         };
         let in_a = holding(pred.a);
-        let in_b = if within { in_a.clone() } else { holding(pred.b) };
+        let in_b = if within {
+            in_a.clone()
+        } else {
+            holding(pred.b)
+        };
         let candidates: Vec<Option<usize>> = match (in_a.is_empty(), in_b.is_empty()) {
             (true, true) => vec![None],
             (true, false) => in_b.into_iter().map(Some).collect(),
             (false, true) => in_a.into_iter().map(Some).collect(),
             (false, false) => {
-                let both: Vec<Option<usize>> =
-                    in_a.into_iter().filter(|i| in_b.contains(i)).map(Some).collect();
+                let both: Vec<Option<usize>> = in_a
+                    .into_iter()
+                    .filter(|i| in_b.contains(i))
+                    .map(Some)
+                    .collect();
                 if both.is_empty() {
                     return indeterminate_obligation(obligation, NO_COMMON_POSE);
                 }
@@ -643,7 +1204,10 @@ impl Poses {
         if let Some(c) = self.poses[i].compounds.get(&id) {
             return *c;
         }
-        let c = if matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union)) {
+        let c = if matches!(
+            design.shapes.get(id.0).map(|s| &s.kind),
+            Some(crate::ir::ShapeKind::Union)
+        ) {
             self.leaf_handles(design, Some(i), id, backend)
                 .filter(|hs| !hs.is_empty())
                 .and_then(|hs| backend.compound(&hs).ok())
@@ -666,10 +1230,12 @@ impl Poses {
     ) -> Option<Vec<Handle>> {
         crate::assembly::leaf_members(design, id)
             .into_iter()
-            .map(|l| match pose.and_then(|i| placement_of(&self.poses[i].placements, l)) {
-                Some(h) => Some(h),
-                None => self.free_handle(design, l, backend),
-            })
+            .map(
+                |l| match pose.and_then(|i| placement_of(&self.poses[i].placements, l)) {
+                    Some(h) => Some(h),
+                    None => self.free_handle(design, l, backend),
+                },
+            )
             .collect()
     }
 
@@ -686,7 +1252,9 @@ impl Poses {
         let h = if self.poses.iter().any(|p| p.holds(design, id)) {
             None
         } else {
-            crate::geom::lower_shape_to(design, backend, id).ok().map(|(h, _)| h)
+            crate::geom::lower_shape_to(design, backend, id)
+                .ok()
+                .map(|(h, _)| h)
         };
         self.free.insert(id, h);
         h
@@ -707,9 +1275,13 @@ impl Poses {
         backend: &mut impl GeometryBackend,
     ) -> ObligationResult {
         let x = pred.a;
-        let is_union = matches!(design.shapes.get(x.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union));
+        let is_union = matches!(
+            design.shapes.get(x.0).map(|s| &s.kind),
+            Some(crate::ir::ShapeKind::Union)
+        );
         let unmeasured = |why: String| indeterminate_obligation(obligation, &why);
-        let unresolved = "could not resolve a referenced part to built geometry; left indeterminate";
+        let unresolved =
+            "could not resolve a referenced part to built geometry; left indeterminate";
         if !is_union {
             let Some(h) = self.resolve(design, pose, x, backend) else {
                 return unmeasured(unresolved.to_string());
@@ -757,7 +1329,9 @@ impl Poses {
                     .exemption(ci, backend)
                     .ok_or_else(|| screw_zone_unbuilt(ci))?;
                 let outside = backend.cut(handles[lj], ex.region).map_err(|e| e.message)?;
-                let v = backend.common_volume(outside, handles[li]).map_err(|e| e.message)?;
+                let v = backend
+                    .common_volume(outside, handles[li])
+                    .map_err(|e| e.message)?;
                 let mut first = true;
                 for p in pairs.iter_mut().filter(|p| between(p)) {
                     p.volume = if std::mem::take(&mut first) { v } else { 0.0 };
@@ -808,7 +1382,9 @@ impl Poses {
             .screws
             .iter()
             .copied()
-            .filter(|(h, s, _)| (la.contains(h) && lb.contains(s)) || (la.contains(s) && lb.contains(h)))
+            .filter(|(h, s, _)| {
+                (la.contains(h) && lb.contains(s)) || (la.contains(s) && lb.contains(h))
+            })
             .collect();
         if pairs.is_empty() {
             return None;
@@ -816,13 +1392,19 @@ impl Poses {
         let clearance = pred.metric == Metric::Clearance;
         let measured = (|| -> Result<(f64, Option<String>), String> {
             let unresolved = || "could not resolve a referenced part to built geometry".to_string();
-            let mut ha = self.leaf_handles(design, Some(i), pred.a, backend).ok_or_else(unresolved)?;
-            let mut hb = self.leaf_handles(design, Some(i), pred.b, backend).ok_or_else(unresolved)?;
+            let mut ha = self
+                .leaf_handles(design, Some(i), pred.a, backend)
+                .ok_or_else(unresolved)?;
+            let mut hb = self
+                .leaf_handles(design, Some(i), pred.b, backend)
+                .ok_or_else(unresolved)?;
             let (oa, ob) = (ha.clone(), hb.clone());
             let mut pieces: Vec<(bool, usize, Handle)> = Vec::new();
             let mut unproven = None;
             for &(h, s, ci) in &pairs {
-                let ex = self.poses[i].exemption(ci, backend).ok_or_else(|| screw_zone_unbuilt(ci))?;
+                let ex = self.poses[i]
+                    .exemption(ci, backend)
+                    .ok_or_else(|| screw_zone_unbuilt(ci))?;
                 let keep_out = if clearance { ex.zone } else { ex.region };
                 if !clearance {
                     if let Some(why) = &ex.unbounded {
@@ -832,16 +1414,33 @@ impl Poses {
                 // The screwed part on its side, less the zone; its inside piece is measured
                 // against the hole side's other parts.
                 let s_on_a = la.contains(&s) && lb.contains(&h);
-                let (side, orig, leaves) = if s_on_a { (&mut ha, &oa, &la) } else { (&mut hb, &ob, &lb) };
+                let (side, orig, leaves) = if s_on_a {
+                    (&mut ha, &oa, &la)
+                } else {
+                    (&mut hb, &ob, &lb)
+                };
                 let k = leaves.iter().position(|&l| l == s).ok_or_else(unresolved)?;
                 side[k] = backend.cut(side[k], keep_out).map_err(|e| e.message)?;
-                let inside = backend.intersect(orig[k], keep_out).map_err(|e| e.message)?;
+                let inside = backend
+                    .intersect(orig[k], keep_out)
+                    .map_err(|e| e.message)?;
                 let hole_leaves = if s_on_a { &lb } else { &la };
-                let hk = hole_leaves.iter().position(|&l| l == h).ok_or_else(unresolved)?;
+                let hk = hole_leaves
+                    .iter()
+                    .position(|&l| l == h)
+                    .ok_or_else(unresolved)?;
                 pieces.push((s_on_a, hk, inside));
             }
-            let a = if ha.len() == 1 { ha[0] } else { backend.compound(&ha).map_err(|e| e.message)? };
-            let b = if hb.len() == 1 { hb[0] } else { backend.compound(&hb).map_err(|e| e.message)? };
+            let a = if ha.len() == 1 {
+                ha[0]
+            } else {
+                backend.compound(&ha).map_err(|e| e.message)?
+            };
+            let b = if hb.len() == 1 {
+                hb[0]
+            } else {
+                backend.compound(&hb).map_err(|e| e.message)?
+            };
             let mut v = measure(pred.metric, a, b, backend)?;
             for (s_on_a, hk, inside) in pieces {
                 // Every part of the hole's side but the hole part itself.
@@ -924,9 +1523,9 @@ fn worst_of(
     note: &str,
 ) -> ObligationResult {
     if results.len() <= 1 {
-        return results
-            .pop()
-            .unwrap_or_else(|| indeterminate_obligation(obligation, "not measured; left indeterminate"));
+        return results.pop().unwrap_or_else(|| {
+            indeterminate_obligation(obligation, "not measured; left indeterminate")
+        });
     }
     let rank = |s: Status| match s {
         Status::Fail => 0,
@@ -986,7 +1585,9 @@ fn deliverable_frames(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<Fram
     };
     let mut work: Vec<usize> = Vec::new();
     let merge = |frames: &mut Vec<Frame>, work: &mut Vec<usize>, id: usize, f: Frame| {
-        let Some(slot) = frames.get_mut(id) else { return };
+        let Some(slot) = frames.get_mut(id) else {
+            return;
+        };
         let next = match (&*slot, &f) {
             (Frame::Unseen, _) => f,
             (Frame::Many, _) => return,
@@ -1000,11 +1601,19 @@ fn deliverable_frames(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<Fram
         merge(&mut frames, &mut work, r.0, Frame::One(Vec::new()));
     }
     while let Some(id) = work.pop() {
-        let Some(shape) = design.shapes.get(id) else { continue };
+        let Some(shape) = design.shapes.get(id) else {
+            continue;
+        };
         let child = match (&frames[id], &shape.kind) {
             (Frame::Unseen, _) => continue,
-            (Frame::Many, _) | (_, ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. }) => Frame::Many,
-            (Frame::One(chain), ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } | ShapeKind::Mirror { .. }) => {
+            (Frame::Many, _)
+            | (_, ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. }) => {
+                Frame::Many
+            }
+            (
+                Frame::One(chain),
+                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } | ShapeKind::Mirror { .. },
+            ) => {
                 let mut c = chain.clone();
                 c.push(id);
                 Frame::One(c)
@@ -1051,7 +1660,9 @@ fn same_frame(frames: &[Frame], a: crate::ir::ShapeId, b: crate::ir::ShapeId) ->
 pub fn conservative_on_check_view(o: &Obligation) -> bool {
     o.predicate.as_ref().is_some_and(|p| match p.metric {
         Metric::Clearance => matches!(p.op, CompareOp::Ge | CompareOp::Gt),
-        Metric::Interference | Metric::InterferenceWithin => matches!(p.op, CompareOp::Le | CompareOp::Lt),
+        Metric::Interference | Metric::InterferenceWithin => {
+            matches!(p.op, CompareOp::Le | CompareOp::Lt)
+        }
         _ => false,
     })
 }
@@ -1071,7 +1682,10 @@ enum Side {
 
 /// The `(hole part, screwed part)` member shapes of every `screw` connector in the
 /// deliverables `roots` (the design's one inferred root when empty), deduplicated.
-fn screw_member_pairs(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<(crate::ir::ShapeId, crate::ir::ShapeId)> {
+fn screw_member_pairs(
+    design: &Design,
+    roots: &[crate::ir::ShapeId],
+) -> Vec<(crate::ir::ShapeId, crate::ir::ShapeId)> {
     let graphs: Vec<crate::assembly::AssemblyGraph> = if roots.is_empty() {
         vec![crate::assembly::build_graph(design)]
     } else {
@@ -1083,7 +1697,11 @@ fn screw_member_pairs(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<(cra
     let mut out: Vec<(crate::ir::ShapeId, crate::ir::ShapeId)> = Vec::new();
     for g in &graphs {
         for e in &g.edges {
-            if !design.connectors.get(e.connector).is_some_and(|c| c.kind.screw().is_some()) {
+            if !design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.kind.screw().is_some())
+            {
                 continue;
             }
             if let (Some(a), Some(b)) = (g.parts.get(e.a), g.parts.get(e.b)) {
@@ -1102,7 +1720,11 @@ fn screw_member_pairs(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<(cra
 /// the minor bore — they overlap by construction — so the view measures them outside the
 /// screw's thread zone, and a clearance between them is also measured on the real parts
 /// ([`Side::Both`]).
-fn reads_a_screw_pair(design: &Design, pairs: &[(crate::ir::ShapeId, crate::ir::ShapeId)], o: &Obligation) -> bool {
+fn reads_a_screw_pair(
+    design: &Design,
+    pairs: &[(crate::ir::ShapeId, crate::ir::ShapeId)],
+    o: &Obligation,
+) -> bool {
     let Some(p) = &o.predicate else {
         return false;
     };
@@ -1144,7 +1766,10 @@ pub fn discharge_with_check_view(
         .map(|o| {
             if !conservative_on_check_view(o) {
                 Side::Real
-            } else if o.predicate.as_ref().is_some_and(|p| p.metric == Metric::Clearance)
+            } else if o
+                .predicate
+                .as_ref()
+                .is_some_and(|p| p.metric == Metric::Clearance)
                 && reads_a_screw_pair(design, &screws, o)
             {
                 Side::Both
@@ -1194,7 +1819,10 @@ fn merge_in_order(
             Side::View => from_view.next(),
             Side::Real => from_real.next(),
             Side::Both => {
-                let both: Vec<ObligationResult> = [from_view.next(), from_real.next()].into_iter().flatten().collect();
+                let both: Vec<ObligationResult> = [from_view.next(), from_real.next()]
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 match &o.predicate {
                     Some(pred) => Some(worst_of(
                         both,
@@ -1235,6 +1863,87 @@ fn fem_cache_note(run: &FemCaseRun) -> Option<&str> {
     }
 }
 
+/// `v` with 3 significant figures (display only).
+fn sig3(v: f64) -> String {
+    if !v.is_finite() {
+        return crate::ir::format_value(v);
+    }
+    crate::ir::format_value(round_sig(v, 3))
+}
+
+/// One singular edge peak in words: `member `low`: joint edge at (…) mm, 23.4 MPa vs
+/// 50 MPa (xy check), implies safety factor 0.56 (grew 27 % under refinement)`.
+pub fn fem_edge_peak_text(p: &crate::geom::FemEdgePeak) -> String {
+    let sf = &p.safety_factor;
+    format!(
+        "{}{} at {}, {} MPa vs {} MPa ({} check), implies safety factor {} (grew {} % \
+         under mesh refinement)",
+        p.member
+            .as_ref()
+            .map_or(String::new(), |m| format!("member `{m}`: ")),
+        p.edge.label(),
+        fmt_point(&sf.location),
+        sig3(sf.stress),
+        sig3(sf.strength),
+        sf.mode.label(),
+        sig3(sf.value),
+        sig3(100.0 * p.growth)
+    )
+}
+
+/// `; governed at a fixture edge (its peak settled under refinement)` /
+/// `; governed at a joint edge (hot-spot stress: …)` — where a governing value next to
+/// an edge came from.
+pub fn fem_governing_edge_text(g: crate::geom::FemGoverningEdge) -> String {
+    if g.hot_spot {
+        format!(
+            "; governed at a {} (hot-spot stress: the field outside its singular peak \
+             extrapolated to the edge)",
+            g.edge.label()
+        )
+    } else {
+        format!(
+            "; governed at a {} (its peak settled under mesh refinement)",
+            g.edge.label()
+        )
+    }
+}
+
+/// `W0816` — a MEASURED case's singular edge peaks (stress peaks at an idealized clamp /
+/// tie / contact edge or a sharp re-entrant corner that GREW under mesh refinement):
+/// they do not govern the safety factor (evaluated away from them, the usual
+/// engineering practice), but each one that implies a lower safety factor is reported
+/// with its location and value. A warning that never changes a status or the exit code.
+pub fn fem_edge_peak_warning(design: &Design, run: &FemCaseRun) -> Option<crate::diag::Diagnostic> {
+    let FemRunOutcome::Outcome(FemOutcome::Measured(r)) = &run.outcome else {
+        return None;
+    };
+    if r.edge_peaks.is_empty() {
+        return None;
+    }
+    let span = design.fem_cases.get(run.id.0)?.span;
+    let peaks: Vec<String> = r.edge_peaks.iter().map(fem_edge_peak_text).collect();
+    let n = peaks.len();
+    Some(
+        crate::diag::Diagnostic::warning(
+            format!(
+                "load case `{}` (part `{}`): {n} singular edge peak{} not counted in the \
+                 safety factor {} (it is evaluated away from them): {} — the stress at such \
+                 an edge grows without bound as the mesh is refined, so its value is the \
+                 mesh's, not the part's; fillet a sharp corner (its finite peak then counts) \
+                 or check the real support / joint there",
+                run.case,
+                run.part,
+                if n == 1 { "" } else { "s" },
+                sig3(r.safety_factor.value),
+                peaks.join("; ")
+            ),
+            span,
+        )
+        .with_code("W0816"),
+    )
+}
+
 /// Discharge ONLY the FEM obligations of `design` against already-run load cases
 /// (`datum simulate`, which runs every case once for its table), in IR order. An
 /// obligation whose case has no run is INDETERMINATE (`W0804`), never a pass.
@@ -1245,8 +1954,12 @@ pub fn discharge_fem(design: &Design, runs: &[FemCaseRun]) -> DischargeReport {
         .filter_map(|o| {
             let pred = o.predicate.as_ref()?;
             let id = pred.metric.fem_case()?;
+            let reference = pred
+                .reference
+                .and_then(|r| r.metric.fem_case())
+                .and_then(|rid| runs.iter().find(|r| r.id == rid));
             Some(match runs.iter().find(|r| r.id == id) {
-                Some(run) => fem_obligation_result(design, o, pred, run),
+                Some(run) => fem_obligation_result(design, o, pred, run, reference),
                 None => fem_indeterminate(
                     o,
                     pred,
@@ -1297,7 +2010,8 @@ fn fem_indeterminate(
     }
 }
 
-/// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`, `W0806`).
+/// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`, `W0806`, `W0807`,
+/// `W0809`).
 pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
     match i {
         FemIndeterminate::NoKernel { .. }
@@ -1311,6 +2025,11 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         // A real region (positive exact overlap) the mesh cannot resolve: the mesh
         // size, not the case, is at fault.
         FemIndeterminate::RegionUnderResolved { .. } => "W0806",
+        // An assembly's contact solve that never settled: not a source defect.
+        FemIndeterminate::ContactNotConverged { .. } => "W0807",
+        // A fastener the mesh could not preload: the mesh size, not the case, is at
+        // fault — and a joint without its clamping is no measurement.
+        FemIndeterminate::PreloadNotApplied { .. } => "W0809",
     }
 }
 
@@ -1336,6 +2055,7 @@ pub fn fem_invalid_code(e: &FemInvalid) -> &'static str {
         FemInvalid::LoadAbsorbedByFixture { .. } => "E0808",
         FemInvalid::Unconstrained { .. } => "E0809",
         FemInvalid::ExclusionCoversModel { .. } => "E0810",
+        FemInvalid::Fastener { .. } => "E0817",
     }
 }
 
@@ -1395,8 +2115,17 @@ pub fn fem_indeterminate_span(
 pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
     match metric {
         Metric::SafetyFactor(_) => matches!(op, CompareOp::Ge | CompareOp::Gt),
-        Metric::MaxDeflection(_) => matches!(op, CompareOp::Le | CompareOp::Lt),
-        Metric::Clearance | Metric::Interference | Metric::InterferenceWithin => true,
+        Metric::MaxDeflection(_) | Metric::JointGap(_) => {
+            matches!(op, CompareOp::Le | CompareOp::Lt)
+        }
+        Metric::Clearance
+        | Metric::Interference
+        | Metric::InterferenceWithin
+        | Metric::SpringForce(_)
+        | Metric::SpringTorque(_)
+        | Metric::StopReaction(_)
+        | Metric::DriveForce(..)
+        | Metric::DriveTorque(..) => true,
         // (Physical properties are judged per part at discharge: a sparse-infill FDM
         // part's solid mass is only an upper bound — see `discharge_physical`.)
         Metric::Volume | Metric::Mass | Metric::Weight => true,
@@ -1438,6 +2167,76 @@ pub fn fem_null_response(r: &FemReport) -> Option<String> {
     None
 }
 
+/// The deflection of a case from its two mesh levels (`coarse` at `h`, `refined` at
+/// `0.6 h`): `None` when it grows beyond [`crate::geom::FEM_DEFLECTION_TOLERANCE`] (not
+/// converged), else the envelope (the larger level) and whether it is a mesh-limited
+/// UPPER bound (it shrank beyond the tolerance).
+fn deflection_envelope(coarse: f64, refined: f64) -> Option<(f64, bool)> {
+    let tol = crate::geom::FEM_DEFLECTION_TOLERANCE;
+    if !(coarse > 0.0 && refined.is_finite() && refined <= coarse * (1.0 + tol)) {
+        return None;
+    }
+    Some((coarse.max(refined), refined < coarse * (1.0 - tol)))
+}
+
+/// A `max_deflection <=` obligation on a case whose STRESS did not converge (a sharp
+/// corner) but whose deflection did: decided on the envelope of both mesh levels.
+fn fem_deflection_despite_stress(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    case: &str,
+    levels: &crate::geom::FemRun,
+) -> ObligationResult {
+    let (c, f) = (levels.coarse.max_deflection, levels.refined.max_deflection);
+    let Some((measured, upper)) = deflection_envelope(c, f) else {
+        return fem_indeterminate(
+            obligation,
+            pred,
+            "W0802",
+            format!(
+                "load case `{case}`: its stress did not converge and its max deflection grows \
+                 under mesh refinement ({} -> {} mm); give it a smaller mesh size",
+                trim(c),
+                trim(f)
+            ),
+        );
+    };
+    let mut status = evaluate_predicate(measured, pred);
+    let mut code = None;
+    let mut detail = verdict_detail(status, measured, pred);
+    if status == Status::Fail && upper {
+        status = Status::Indeterminate;
+        code = Some("W0805");
+        detail = format!(
+            "measured max deflection {}mm is a mesh-limited UPPER bound (it shrank under mesh \
+             refinement) that violates the required {} {}mm: give `load_case` a smaller mesh \
+             size to decide",
+            trim(measured),
+            pred.op.symbol(),
+            trim(pred.threshold.value)
+        );
+    }
+    ObligationResult {
+        status,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: Some(measured),
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail: format!(
+            "{detail} — load case `{case}` (the envelope of {} mm at h = {} mm and {} mm at h = \
+             {} mm; its STRESS did not converge — a sharp corner — so no safety factor is \
+             claimed)",
+            trim(c),
+            trim(levels.coarse.mesh_size),
+            trim(f),
+            trim(levels.refined.mesh_size)
+        ),
+        span: pred.span,
+        code,
+    }
+}
+
 /// Decide one FEM obligation against its case's run (see the module docs' lattice and
 /// [`crate::geom::fem`]): MEASURED → PASS / FAIL on the safety factor or the max
 /// deflection (a FAIL whose value is a mesh-limited bound is INDETERMINATE `W0805`: the
@@ -1451,8 +2250,81 @@ pub fn fem_obligation_result(
     obligation: &Obligation,
     pred: &ObligationPredicate,
     run: &FemCaseRun,
+    reference: Option<&FemCaseRun>,
 ) -> ObligationResult {
     let case = &run.case;
+    // A FEM COMPARISON: the threshold is `scale ×` the reference case's measurement —
+    // its SMALLER mesh level (a lower estimate of its deflection), so a compared value
+    // the mesh overstates can never pass against a reference the mesh understates.
+    let resolved;
+    let pred = match pred.reference {
+        None => pred,
+        Some(r) => {
+            let why = |detail: String| fem_indeterminate(obligation, pred, "W0804", detail);
+            let Some(ref_run) = reference else {
+                return why("internal: the reference load case was not run".to_string());
+            };
+            // The reference needs only its DEFLECTION: a stress that did not converge
+            // (a sharp corner of the one-piece part) does not stop a stiffness comparison.
+            let levels = match &ref_run.outcome {
+                FemRunOutcome::Outcome(FemOutcome::Measured(rep)) => &rep.run,
+                FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
+                    FemIndeterminate::NonConverged { quantity, run, .. }
+                        if *quantity != crate::geom::FemQuantity::MaxDeflection =>
+                    {
+                        run.as_ref()
+                    }
+                    other => {
+                        return fem_indeterminate(
+                            obligation,
+                            pred,
+                            fem_indeterminate_code(other),
+                            format!(
+                                "the reference load case `{}`: {}; left indeterminate",
+                                ref_run.case,
+                                fem_indeterminate_detail(other)
+                            ),
+                        );
+                    }
+                },
+                FemRunOutcome::Outcome(FemOutcome::Invalid(e)) => {
+                    return why(format!(
+                        "the reference load case `{}` is defective: {e} ({})",
+                        ref_run.case,
+                        fem_invalid_code(e)
+                    ))
+                }
+                FemRunOutcome::Failed(msg) => {
+                    return why(format!(
+                        "the reference load case `{}` could not run: {msg}",
+                        ref_run.case
+                    ))
+                }
+            };
+            let (c, f) = (levels.coarse.max_deflection, levels.refined.max_deflection);
+            // The reference's deflection must have converged (it grows ≤ 5 %).
+            if !(c > 0.0 && f <= c * (1.0 + crate::geom::FEM_DEFLECTION_TOLERANCE)) {
+                return fem_indeterminate(
+                    obligation,
+                    pred,
+                    "W0802",
+                    format!(
+                        "the reference load case `{}`: its max deflection grows under mesh \
+                         refinement ({} -> {} mm); give it a smaller mesh size",
+                        ref_run.case,
+                        trim(c),
+                        trim(f)
+                    ),
+                );
+            }
+            let base = c.min(f);
+            let mut p = pred.clone();
+            p.threshold = crate::units::Quantity::mm(r.scale * base);
+            p.reference = None;
+            resolved = p;
+            &resolved
+        }
+    };
     if !fem_op_is_sound(pred.metric, pred.op) {
         // The evaluator rejects these (E0805); never decide one here.
         return fem_indeterminate(
@@ -1478,6 +2350,24 @@ pub fn fem_obligation_result(
         }
         FemRunOutcome::Outcome(o) => o,
     };
+    // A DEFLECTION needs only the deflection: a stress that did not converge (a sharp
+    // corner — infinite in theory, finite deflection) does not stop a `max_deflection <=`
+    // obligation, as it does not stop the reference of a comparison. Its value is the
+    // envelope of both mesh levels and must itself have converged (it grows ≤ 5 %).
+    if let FemOutcome::Indeterminate(i) = outcome {
+        if let FemIndeterminate::NonConverged {
+            quantity,
+            run: levels,
+            ..
+        } = i.as_ref()
+        {
+            if matches!(pred.metric, Metric::MaxDeflection(_))
+                && *quantity != crate::geom::FemQuantity::MaxDeflection
+            {
+                return fem_deflection_despite_stress(obligation, pred, case, levels);
+            }
+        }
+    }
     let report = match outcome {
         FemOutcome::Indeterminate(i) => {
             let mut r = fem_indeterminate(
@@ -1521,6 +2411,59 @@ pub fn fem_obligation_result(
         );
     }
     let (measured, upper, at) = match pred.metric {
+        Metric::JointGap(_) => {
+            let Some(asm) = report.assembly.as_ref() else {
+                return fem_indeterminate(
+                    obligation,
+                    pred,
+                    "W0804",
+                    format!("load case `{case}` is not an assembly case: it has no joint (E0816)"),
+                );
+            };
+            // A gap nothing measured is no `0 mm`: no contact joint has faces that
+            // touch in the design on both levels (more play than the closed gap, nothing
+            // within the contact distance, or every joint tied — a tied face never opens).
+            let Some(g) = asm.joint_gap.as_ref() else {
+                let contact = asm.joints.iter().filter(|j| !j.tied).count();
+                return fem_indeterminate(
+                    obligation,
+                    pred,
+                    "W0808",
+                    format!(
+                        "load case `{case}`: no joint gap was measured — {}; `joint_gap` \
+                         measures how far faces that TOUCH in the design (a modelled play of \
+                         at most 0.1 mm, or a third of the contact distance when less) open, \
+                         so there was nothing to measure; left indeterminate, \
+                         not silently passed (model the joint's faces touching, or drop the \
+                         obligation)",
+                        if asm.joints.is_empty() {
+                            "no faces of two members lie within the contact distance (no \
+                             joint was found)"
+                                .to_string()
+                        } else if contact == 0 {
+                            "every joint is tied (a tied face never opens)".to_string()
+                        } else {
+                            format!(
+                                "no face of its {contact} contact joint{} touches in the \
+                                 design on both mesh levels (every face pair has more play)",
+                                if contact == 1 { "" } else { "s" }
+                            )
+                        }
+                    ),
+                );
+            };
+            (
+                g.value,
+                matches!(
+                    report.bound,
+                    FemBound::MeshLimitedUpperBound {
+                        deflection: true,
+                        ..
+                    }
+                ),
+                format!("at {}", fmt_point(&g.location)),
+            )
+        }
         Metric::MaxDeflection(_) => (
             report.max_deflection.value,
             matches!(
@@ -1586,8 +2529,24 @@ pub fn fem_obligation_result(
     if report.bound.is_upper_bound() {
         notes.push_str("; mesh-limited upper bound");
     }
-    if report.fixture_rim_governs && matches!(pred.metric, Metric::SafetyFactor(_)) {
-        notes.push_str("; governed at fixture edge (idealized clamp)");
+    if matches!(pred.metric, Metric::SafetyFactor(_)) {
+        if let Some(g) = report.governing_edge {
+            notes.push_str(&fem_governing_edge_text(g));
+        }
+        let n = report.edge_peaks.len();
+        if n > 0 {
+            notes.push_str(&format!(
+                "; {n} singular edge peak{} not counted (W0816), the lowest implying {}",
+                if n == 1 { "" } else { "s" },
+                sig3(
+                    report
+                        .edge_peaks
+                        .iter()
+                        .map(|p| p.safety_factor.value)
+                        .fold(f64::INFINITY, f64::min)
+                )
+            ));
+        }
     }
     notes.push(')');
     detail.push_str(&notes);
@@ -1646,9 +2605,8 @@ fn discharge_one(
             measured: None,
             threshold: Some(pred.threshold.value),
             metric: Some(pred.metric),
-            detail:
-                "could not resolve a referenced part to built geometry; left indeterminate"
-                    .to_string(),
+            detail: "could not resolve a referenced part to built geometry; left indeterminate"
+                .to_string(),
             span: pred.span,
             code: None,
         };
@@ -1678,7 +2636,15 @@ fn discharge_one(
         }
     };
 
-    // (4) Decide pass/fail/near-boundary against the threshold.
+    measured_obligation(obligation, pred, measured)
+}
+
+/// Decide pass/fail/near-boundary for a pose or a kernel measurement.
+fn measured_obligation(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    measured: f64,
+) -> ObligationResult {
     let status = evaluate_predicate(measured, pred);
     let detail = verdict_detail(status, measured, pred);
     ObligationResult {
@@ -1815,8 +2781,14 @@ fn measure(
             .map(|pairs| pairs.iter().map(|p| p.volume).sum()),
         // FEM metrics never reach here: `discharge_with` routes them to the load-case
         // run. Defensive, never a number.
-        Metric::SafetyFactor(_) | Metric::MaxDeflection(_) => {
+        Metric::SafetyFactor(_) | Metric::MaxDeflection(_) | Metric::JointGap(_) => {
             return Err("a FEM metric is measured by its load case, not here".to_string())
+        }
+        Metric::SpringForce(_) | Metric::SpringTorque(_) => {
+            return Err("spring force requires a spring pose proof".to_owned())
+        }
+        Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..) => {
+            return Err("this metric requires a settled statics proof".to_owned())
         }
         // Physical properties never reach here: `discharge_with` measures each leaf
         // member on its own (`discharge_physical`). Defensive, never a number.
@@ -2118,7 +3090,14 @@ fn predicate_holds(measured: f64, threshold: f64, op: CompareOp) -> bool {
 fn verdict_detail(status: Status, measured: f64, pred: &ObligationPredicate) -> String {
     let unit = pred.metric.unit();
     let metric = pred.metric.name();
-    let m = trim(measured);
+    let m = if matches!(
+        pred.metric,
+        Metric::SpringForce(_) | Metric::SpringTorque(_)
+    ) {
+        format!("{measured:.6}")
+    } else {
+        trim(measured)
+    };
     let t = trim(pred.threshold.value);
     let op = pred.op.symbol();
     match status {
@@ -2205,6 +3184,18 @@ fn round_sig(v: f64, sig: i32) -> f64 {
 mod tests {
     use super::*;
     use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, StubBackend};
+
+    #[test]
+    fn a_deflection_decides_despite_a_stress_singularity_only_when_it_converged() {
+        // Settled: the larger level, not a bound.
+        assert_eq!(deflection_envelope(1.0, 1.03), Some((1.03, false)));
+        // Shrinking (the print-shell model converges from above): the larger, an upper bound.
+        assert_eq!(deflection_envelope(4.4, 3.99), Some((4.4, true)));
+        // Growing beyond 5 %: no number.
+        assert_eq!(deflection_envelope(1.43, 1.71), None);
+        assert_eq!(deflection_envelope(0.0, 0.0), None);
+        assert_eq!(deflection_envelope(1.0, f64::NAN), None);
+    }
     use crate::pipeline::compile;
     use crate::units::Quantity;
 
@@ -2475,6 +3466,7 @@ mod tests {
             op: CompareOp::Le,
             threshold: Quantity::mm(0.0),
             span: Span::new(0, 0),
+            reference: None,
         };
         for sliver in [1e-10, 1e-6, 5e-5] {
             assert_eq!(
@@ -2507,7 +3499,10 @@ mod tests {
         let r = &report.results[0];
         assert_eq!(r.status, Status::Indeterminate);
         assert_ne!(r.status, Status::Pass);
-        assert!(r.measured.is_none(), "no measurement for an unsupported predicate");
+        assert!(
+            r.measured.is_none(),
+            "no measurement for an unsupported predicate"
+        );
     }
 
     #[test]
@@ -2521,7 +3516,10 @@ mod tests {
         let r = &report.results[0];
         assert_eq!(r.status, Status::Indeterminate);
         assert!(r.measured.is_none());
-        assert!(!report.has_hard_failure(), "indeterminate is a soft, not hard, fail");
+        assert!(
+            !report.has_hard_failure(),
+            "indeterminate is a soft, not hard, fail"
+        );
         assert!(!report.is_all_pass());
     }
 
@@ -2573,6 +3571,7 @@ mod tests {
             op: CompareOp::Ge,
             threshold: Quantity::mm(0.2),
             span: Span::new(0, 0),
+            reference: None,
         };
         // Just inside the band (0.2 + half-epsilon): indeterminate.
         assert_eq!(
@@ -2642,11 +3641,18 @@ mod tests {
         assert!(r[1].detail.contains("1.24g"), "{}", r[1].detail);
         // The pair: 2.48 g × g₀ = 0.024320 N; `2 * weight <= 1N` is `weight <= 0.5N`.
         let w = r[2].measured.unwrap();
-        assert!((w - 2.48e-6 * crate::units::STANDARD_GRAVITY).abs() < 1e-12, "{w}");
+        assert!(
+            (w - 2.48e-6 * crate::units::STANDARD_GRAVITY).abs() < 1e-12,
+            "{w}"
+        );
         assert_eq!(r[2].threshold, Some(0.5));
         assert_eq!(r[2].status, Status::Pass);
         assert_eq!(r[3].status, Status::Fail);
-        assert!(r[3].detail.contains("violates required >= 1N"), "{}", r[3].detail);
+        assert!(
+            r[3].detail.contains("violates required >= 1N"),
+            "{}",
+            r[3].detail
+        );
         // The two cubes are the same construction: measured ONCE for the whole run.
         assert_eq!(b.volume_calls, 1);
     }
@@ -2661,7 +3667,11 @@ mod tests {
         let report = discharge(&d, &mut FakeBackend::with_volume(1000.0));
         let r = &report.results;
         assert_eq!(r[0].status, Status::Pass);
-        assert!(r[0].detail.contains("upper bound of the printed one"), "{}", r[0].detail);
+        assert!(
+            r[0].detail.contains("upper bound of the printed one"),
+            "{}",
+            r[0].detail
+        );
         assert_eq!(r[1].status, Status::Indeterminate);
         assert!(r[1].detail.contains("20 % infill"), "{}", r[1].detail);
     }

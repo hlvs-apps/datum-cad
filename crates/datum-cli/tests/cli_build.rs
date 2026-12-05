@@ -25,7 +25,12 @@ fn build_bushing_to_stl_exits_zero_and_writes_solid() {
     let out = unique_tmp("datum_cli_bushing", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("bushing.datum"), "-o", out.to_str().unwrap()])
+        .args([
+            "build",
+            &example("bushing.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum");
     assert!(status.success(), "datum build should exit 0");
@@ -175,7 +180,10 @@ fn build_fillet_edges_box_to_step_exits_zero_and_writes_valid_header() {
         ])
         .status()
         .expect("run datum");
-    assert!(status.success(), "datum build of fillet_edges_box should exit 0");
+    assert!(
+        status.success(),
+        "datum build of fillet_edges_box should exit 0"
+    );
     let text = std::fs::read_to_string(&out).expect("step written");
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
@@ -196,7 +204,10 @@ fn build_extrude_hexpost_to_step_exits_zero_and_writes_valid_header() {
         ])
         .status()
         .expect("run datum");
-    assert!(status.success(), "datum build of extrude_hexpost should exit 0");
+    assert!(
+        status.success(),
+        "datum build of extrude_hexpost should exit 0"
+    );
     let text = std::fs::read_to_string(&out).expect("step written");
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
@@ -217,7 +228,10 @@ fn build_revolve_disc_to_step_exits_zero_and_writes_valid_header() {
         ])
         .status()
         .expect("run datum");
-    assert!(status.success(), "datum build of revolve_disc should exit 0");
+    assert!(
+        status.success(),
+        "datum build of revolve_disc should exit 0"
+    );
     let text = std::fs::read_to_string(&out).expect("step written");
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
@@ -238,7 +252,10 @@ fn build_linear_pattern_to_step_exits_zero_and_writes_valid_header() {
         ])
         .status()
         .expect("run datum");
-    assert!(status.success(), "datum build of linear_pattern should exit 0");
+    assert!(
+        status.success(),
+        "datum build of linear_pattern should exit 0"
+    );
     let text = std::fs::read_to_string(&out).expect("step written");
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
@@ -292,7 +309,12 @@ fn build_bushing_to_step_exits_zero() {
     let out = unique_tmp("datum_cli_bushing", "step");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("bushing.datum"), "-o", out.to_str().unwrap()])
+        .args([
+            "build",
+            &example("bushing.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum");
     assert!(status.success());
@@ -306,11 +328,19 @@ fn build_rejected_program_exits_one_and_writes_nothing() {
     let out = unique_tmp("datum_cli_should_not_exist", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("bad_module.datum"), "-o", out.to_str().unwrap()])
+        .args([
+            "build",
+            &example("bad_module.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum");
     assert!(!status.success(), "a rejected program must not exit 0");
-    assert!(!out.exists(), "no geometry file should be written on rejection");
+    assert!(
+        !out.exists(),
+        "no geometry file should be written on rejection"
+    );
 }
 
 // ---- Milestone 2: obligation discharge through the CLI -------------------
@@ -321,7 +351,10 @@ fn run(args: &[&str]) -> (bool, String) {
         .args(args)
         .output()
         .expect("run datum");
-    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
 }
 
 /// Run `datum <args...>` and return (exit code, stdout, stderr).
@@ -357,7 +390,10 @@ fn check_bad_dfm_min_wall_exits_one_and_prints_e0500() {
     // min-wall diagnostic on stderr naming the wall, process, and threshold.
     let (code, _stdout, stderr) = run_full(&["check", &example("bad_dfm_min_wall.datum")]);
     assert_eq!(code, Some(1), "the bad DFM example must exit 1");
-    assert!(stderr.contains("E0500"), "stderr must carry the E0500 code:\n{stderr}");
+    assert!(
+        stderr.contains("E0500"),
+        "stderr must carry the E0500 code:\n{stderr}"
+    );
     assert!(
         stderr.contains("minimum wall") && stderr.contains("fdm") && stderr.contains("1.2mm"),
         "stderr must explain the min-wall violation:\n{stderr}"
@@ -380,7 +416,10 @@ fn build_bad_dfm_min_wall_exits_one_and_writes_nothing() {
         .status()
         .expect("run datum");
     assert!(!status.success(), "a DFM-rejected program must not exit 0");
-    assert!(!out.exists(), "no geometry file should be written on a DFM rejection");
+    assert!(
+        !out.exists(),
+        "no geometry file should be written on a DFM rejection"
+    );
 }
 
 #[test]
@@ -429,7 +468,12 @@ fn build_passing_example_discharges_and_keeps_the_export() {
     let out = unique_tmp("datum_cli_spaced", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("spaced_gears.datum"), "-o", out.to_str().unwrap()])
+        .args([
+            "build",
+            &example("spaced_gears.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum");
     assert!(status.success(), "passing build should exit 0");
@@ -446,10 +490,18 @@ fn build_failing_obligation_exits_nonzero_but_still_exports() {
     let out = unique_tmp("datum_cli_interf_fail", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("interference_demo.datum"), "-o", out.to_str().unwrap()])
+        .args([
+            "build",
+            &example("interference_demo.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum");
-    assert!(!status.success(), "a hard-failing obligation must exit nonzero");
+    assert!(
+        !status.success(),
+        "a hard-failing obligation must exit nonzero"
+    );
     let bytes = std::fs::read(&out).expect("stl still written despite the failed obligation");
     assert!(bytes.starts_with(b"solid"), "STL should still be exported");
     let _ = std::fs::remove_file(&out);
@@ -477,8 +529,7 @@ fn verify_indeterminate_obligation_exits_three() {
     // BUG D1: an obligation the kernel cannot MEASURE discharges to INDETERMINATE.
     // `verify` must exit with the DISTINCT code 3 (not 0, so CI never green-lights
     // an unmeasured design; not 1, so it reads apart from a measured violation).
-    let (code, stdout, stderr) =
-        run_code(&["verify", &example("indeterminate_obligation.datum")]);
+    let (code, stdout, stderr) = run_code(&["verify", &example("indeterminate_obligation.datum")]);
     assert_eq!(
         code,
         Some(3),
@@ -674,7 +725,12 @@ fn build_bolted_plate_to_stl_exits_zero_and_writes_solid() {
     let out = unique_tmp("datum_cli_bolted_plate", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("bolted_plate.datum"), "-o", out.to_str().unwrap()])
+        .args([
+            "build",
+            &example("bolted_plate.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum");
     assert!(status.success(), "bolted_plate build should exit 0");
@@ -762,7 +818,10 @@ fn assembly_bolted_example_prints_instructions_and_no_loose_parts_exits_zero() {
     // The fully-constrained two-bolt assembly: instructions are printed, no loose
     // parts, no collision => exit 0.
     let (ok, stdout) = run(&["assembly", &example("bolted_assembly")]);
-    assert!(ok, "a fully-constrained assembly must exit 0, got:\n{stdout}");
+    assert!(
+        ok,
+        "a fully-constrained assembly must exit 0, got:\n{stdout}"
+    );
     assert!(
         stdout.contains("Assembly instructions:"),
         "expected instructions, got:\n{stdout}"
@@ -813,7 +872,10 @@ fn assembly_gear_pair_is_constrained_with_intentional_spin() {
     let (ok, stdout) = run(&["assembly", &example("gear_pair")]);
     assert!(ok, "a meshed gear pair must not be loose, got:\n{stdout}");
     assert!(stdout.contains("no loose parts"), "got:\n{stdout}");
-    assert!(stdout.contains("gear-mesh"), "the mate kind is named, got:\n{stdout}");
+    assert!(
+        stdout.contains("gear-mesh"),
+        "the mate kind is named, got:\n{stdout}"
+    );
 }
 
 // ---- M4-CHECKS: fastener ACCESSIBILITY + INSERTION ORDER through the CLI ----
@@ -824,7 +886,10 @@ fn assembly_bolted_example_reports_reachable_fasteners_and_an_order_exits_zero()
     // sits above their heads) and a collision-free insertion order exists (the plate
     // slides straight down onto the ground), so the assembly passes (exit 0).
     let (ok, stdout) = run(&["assembly", &example("bolted_assembly")]);
-    assert!(ok, "an accessible, orderable assembly must exit 0, got:\n{stdout}");
+    assert!(
+        ok,
+        "an accessible, orderable assembly must exit 0, got:\n{stdout}"
+    );
     assert!(
         stdout.contains("REACHABLE: fastener"),
         "each fastener must be reported REACHABLE, got:\n{stdout}"
@@ -851,7 +916,10 @@ fn assembly_blocked_screw_example_reports_obstruction_and_exits_nonzero() {
     // though there are NO loose parts and NO collisions (the obstruction alone fails
     // the build).
     let (ok, stdout) = run(&["assembly", &example("blocked_screw.datum")]);
-    assert!(!ok, "an obstructed fastener must exit nonzero, got:\n{stdout}");
+    assert!(
+        !ok,
+        "an obstructed fastener must exit nonzero, got:\n{stdout}"
+    );
     assert!(
         stdout.contains("no loose parts"),
         "the blocked-screw assembly is fully constrained, got:\n{stdout}"
@@ -877,7 +945,10 @@ fn assembly_colliding_example_also_reports_no_insertion_order() {
     // position it already overlaps the first. The CLI reports both; the collision
     // alone already makes it exit nonzero.
     let (ok, stdout) = run(&["assembly", &example("colliding_gears.datum")]);
-    assert!(!ok, "a colliding assembly must exit nonzero, got:\n{stdout}");
+    assert!(
+        !ok,
+        "a colliding assembly must exit nonzero, got:\n{stdout}"
+    );
     assert!(
         stdout.contains("NO-ORDER:"),
         "an interpenetrating assembly has no insertion order, got:\n{stdout}"
@@ -941,10 +1012,7 @@ fn check_helical_gear_compiles_exit_zero() {
     // A helical gear (M8): involute teeth cut along a helix. The check command must
     // compile the example and exit 0 — geometry compiles, no constraint violations.
     let (ok, stdout) = run(&["check", &example("helical_gear.datum")]);
-    assert!(
-        ok,
-        "helical_gear check must exit 0, got:\n{stdout}"
-    );
+    assert!(ok, "helical_gear check must exit 0, got:\n{stdout}");
     assert!(
         stdout.contains("helical_gear") || stdout.contains("spur") || stdout.contains("OK"),
         "helical_gear must be reported as a deliverable, got:\n{stdout}"
@@ -969,10 +1037,7 @@ fn check_per_part_process_reports_two_deliverables_with_distinct_processes() {
     // [cnc_mill] and printed_cover [fdm]. check must report BOTH with their
     // effective process labels — the override on one part must not affect the other.
     let (ok, stdout) = run(&["check", &example("per_part_process.datum")]);
-    assert!(
-        ok,
-        "per_part_process check must exit 0, got:\n{stdout}"
-    );
+    assert!(ok, "per_part_process check must exit 0, got:\n{stdout}");
     assert!(
         stdout.contains("cnc_mill"),
         "machined_housing must report process cnc_mill, got:\n{stdout}"
@@ -1030,7 +1095,12 @@ fn build_gear_chain_to_stl_exits_zero_and_writes_solid() {
     let out = unique_tmp("datum_cli_gear_chain", "stl");
     let _ = std::fs::remove_file(&out);
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["build", &example("gear_chain.datum"), "-o", out.to_str().unwrap()])
+        .args([
+            "build",
+            &example("gear_chain.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ])
         .status()
         .expect("run datum build");
     assert!(status.success(), "gear_chain build should exit 0");
@@ -1077,7 +1147,10 @@ fn build_loft_transition_to_step_exits_zero_and_writes_valid_header() {
         ])
         .status()
         .expect("run datum");
-    assert!(status.success(), "datum build of loft_transition should exit 0");
+    assert!(
+        status.success(),
+        "datum build of loft_transition should exit 0"
+    );
     let text = std::fs::read_to_string(&out).expect("step written");
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
@@ -1094,16 +1167,35 @@ fn bom_bolt_circle_lists_the_screw_line_item_and_exits_zero() {
     // BOM must collapse them into ONE counted line item (qty 6) and exit 0, with the
     // norm, designation, and kind all present in the columnar table.
     let (code, stdout, _stderr) = run_full(&["bom", &example("bolt_circle.datum")]);
-    assert_eq!(code, Some(0), "a valid design's BOM must exit 0, stdout:\n{stdout}");
-    assert!(stdout.contains("Qty"), "the table header must appear:\n{stdout}");
-    assert!(stdout.contains("ISO 4762"), "the screw norm must appear:\n{stdout}");
-    assert!(stdout.contains("M8x20"), "the screw designation must appear:\n{stdout}");
-    assert!(stdout.contains("cap screw"), "the kind must appear:\n{stdout}");
+    assert_eq!(
+        code,
+        Some(0),
+        "a valid design's BOM must exit 0, stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Qty"),
+        "the table header must appear:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("ISO 4762"),
+        "the screw norm must appear:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("M8x20"),
+        "the screw designation must appear:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("cap screw"),
+        "the kind must appear:\n{stdout}"
+    );
     // Six identical screws ⇒ one line item with quantity 6 (the M8x20 data row
     // carries both the count and every column, regardless of exact padding).
     assert!(
         stdout.lines().any(|l| {
-            l.contains("M8x20") && l.contains("ISO 4762") && l.contains("cap screw") && l.contains('6')
+            l.contains("M8x20")
+                && l.contains("ISO 4762")
+                && l.contains("cap screw")
+                && l.contains('6')
         }),
         "the M8x20 line item must show quantity 6:\n{stdout}"
     );
@@ -1128,7 +1220,11 @@ fn bom_design_with_no_standard_parts_prints_empty_line_and_exits_zero() {
     // A made-only design (a plain box, no purchasable parts) is NOT an error: the
     // BOM prints an empty-BOM line and exits 0.
     let (code, stdout, _stderr) = run_full(&["bom", &example("box_plate.datum")]);
-    assert_eq!(code, Some(0), "an empty BOM is still success, stdout:\n{stdout}");
+    assert_eq!(
+        code,
+        Some(0),
+        "an empty BOM is still success, stdout:\n{stdout}"
+    );
     assert!(
         stdout.contains("empty") && stdout.contains("no purchasable standard parts"),
         "an empty BOM must print the empty-BOM line:\n{stdout}"
@@ -1140,17 +1236,22 @@ fn bom_rejected_design_exits_one() {
     // A design rejected at compile time exits 1 (the rejection path), not 0/2.
     let (code, _stdout, stderr) = run_full(&["bom", &example("bad_module.datum")]);
     assert_eq!(code, Some(1), "a rejected design's BOM must exit 1");
-    assert!(stderr.contains("rejected"), "stderr must report the rejection:\n{stderr}");
+    assert!(
+        stderr.contains("rejected"),
+        "stderr must report the rejection:\n{stderr}"
+    );
 }
 
 #[test]
 fn bom_missing_file_exits_two() {
     // A missing path is a usage / I/O error: exit 2, distinct from a compile
     // rejection (exit 1).
-    let (code, _stdout, stderr) =
-        run_full(&["bom", &example("no_such_file_at_all_12345.datum")]);
+    let (code, _stdout, stderr) = run_full(&["bom", &example("no_such_file_at_all_12345.datum")]);
     assert_eq!(code, Some(2), "a missing file must exit 2");
-    assert!(stderr.contains("cannot read"), "stderr must report the read failure:\n{stderr}");
+    assert!(
+        stderr.contains("cannot read"),
+        "stderr must report the read failure:\n{stderr}"
+    );
 }
 
 #[test]
@@ -1165,7 +1266,12 @@ fn every_file_subcommand_maps_a_missing_file_to_exit_two() {
         vec!["verify", missing.as_str()],
         vec!["assembly", missing.as_str()],
         // `build` WITH an output path takes the export branch.
-        vec!["build", missing.as_str(), "-o", "/tmp/datum_missing_out.stl"],
+        vec![
+            "build",
+            missing.as_str(),
+            "-o",
+            "/tmp/datum_missing_out.stl",
+        ],
     ] {
         let label = cmd[0];
         let (code, _stdout, stderr) = run_full(&cmd);
@@ -1380,7 +1486,10 @@ fn draw_box_plate_to_svg_exits_zero_and_writes_structural_svg() {
         svg.starts_with("<?xml") || svg.contains("<svg"),
         "the drawing must be an SVG document:\n{svg}"
     );
-    assert!(svg.contains("<line"), "the drawing must contain projected edges:\n{svg}");
+    assert!(
+        svg.contains("<line"),
+        "the drawing must contain projected edges:\n{svg}"
+    );
     assert!(svg.contains("</svg>"), "the SVG must be closed:\n{svg}");
     let _ = std::fs::remove_file(&out);
 }
@@ -1408,7 +1517,10 @@ fn draw_revolve_disc_to_svg_exits_zero_curved_edge_path() {
         svg.starts_with("<?xml") || svg.contains("<svg"),
         "the drawing must be an SVG document:\n{svg}"
     );
-    assert!(svg.contains("<line"), "the curved part must still project edges:\n{svg}");
+    assert!(
+        svg.contains("<line"),
+        "the curved part must still project edges:\n{svg}"
+    );
     assert!(svg.contains("</svg>"), "the SVG must be closed:\n{svg}");
     let _ = std::fs::remove_file(&out);
 }
@@ -1445,12 +1557,19 @@ fn draw_unsupported_output_extension_exits_two() {
         "-o",
         out.to_str().unwrap(),
     ]);
-    assert_eq!(code, Some(2), "a `.dxf` (unsupported) output extension must exit 2");
+    assert_eq!(
+        code,
+        Some(2),
+        "a `.dxf` (unsupported) output extension must exit 2"
+    );
     assert!(
         stderr.contains(".svg") && stderr.contains(".pdf") && stderr.contains(".png"),
         "the usage error must list the supported extensions:\n{stderr}"
     );
-    assert!(!out.exists(), "no file must be written for a bad output extension");
+    assert!(
+        !out.exists(),
+        "no file must be written for a bad output extension"
+    );
 }
 
 #[test]
@@ -1572,7 +1691,10 @@ fn draw_box_plate_to_svg_still_exits_zero_regression() {
         "datum draw of box_plate to .svg should still exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let svg = std::fs::read_to_string(&out).expect("svg written");
-    assert!(svg.contains("<svg"), "the drawing must still be an SVG document:\n{svg}");
+    assert!(
+        svg.contains("<svg"),
+        "the drawing must still be an SVG document:\n{svg}"
+    );
     let _ = std::fs::remove_file(&out);
 }
 
@@ -1734,7 +1856,10 @@ fn draw_color_pdf_embeds_an_image_xobject() {
         "datum draw --color to .pdf should exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let bytes = std::fs::read(&out).expect("pdf written");
-    assert!(bytes.starts_with(b"%PDF"), "the output must be a PDF document");
+    assert!(
+        bytes.starts_with(b"%PDF"),
+        "the output must be a PDF document"
+    );
     // Decode latin1 (each byte is a code point) so we can substring-search the binary
     // PDF for the image XObject subtype.
     let text: String = bytes.iter().map(|&b| b as char).collect();
@@ -1760,7 +1885,11 @@ fn draw_without_color_stays_grayscale_line_drawing() {
         "-o",
         png.to_str().unwrap(),
     ]);
-    assert_eq!(pc, Some(0), "default png draw must exit 0; stdout:\n{ps}\nstderr:\n{pe}");
+    assert_eq!(
+        pc,
+        Some(0),
+        "default png draw must exit 0; stdout:\n{ps}\nstderr:\n{pe}"
+    );
     let png_bytes = std::fs::read(&png).expect("png written");
     assert!(png_bytes.starts_with(PNG_SIGNATURE), "must be a PNG");
     assert_eq!(
@@ -1775,7 +1904,11 @@ fn draw_without_color_stays_grayscale_line_drawing() {
         "-o",
         svg.to_str().unwrap(),
     ]);
-    assert_eq!(sc, Some(0), "default svg draw must exit 0; stdout:\n{ss}\nstderr:\n{se}");
+    assert_eq!(
+        sc,
+        Some(0),
+        "default svg draw must exit 0; stdout:\n{ss}\nstderr:\n{se}"
+    );
     let svg_text = std::fs::read_to_string(&svg).expect("svg written");
     assert!(
         !svg_text.contains("<image"),
@@ -1810,19 +1943,34 @@ fn draw_color_png_is_a_valid_rgb_render() {
         out2.to_str().unwrap(),
         "--color",
     ]);
-    assert_eq!(c1, Some(0), "first colored png run must exit 0; stderr:\n{e1}");
-    assert_eq!(c2, Some(0), "second colored png run must exit 0; stderr:\n{e2}");
+    assert_eq!(
+        c1,
+        Some(0),
+        "first colored png run must exit 0; stderr:\n{e1}"
+    );
+    assert_eq!(
+        c2,
+        Some(0),
+        "second colored png run must exit 0; stderr:\n{e2}"
+    );
     let png1 = std::fs::read(&out1).expect("png 1 written");
     let png2 = std::fs::read(&out2).expect("png 2 written");
     for png in [&png1, &png2] {
-        assert!(png.starts_with(PNG_SIGNATURE), "each run must be a valid PNG");
+        assert!(
+            png.starts_with(PNG_SIGNATURE),
+            "each run must be a valid PNG"
+        );
         assert_eq!(
             png[PNG_COLORTYPE_OFFSET], 2,
             "a shaded (--color) PNG must be RGB (IHDR color type 2)"
         );
     }
     // Same sheet, same size — a sanity floor below full byte-identity.
-    assert_eq!(png1.len(), png2.len(), "both renders are the same fixed sheet size");
+    assert_eq!(
+        png1.len(),
+        png2.len(),
+        "both renders are the same fixed sheet size"
+    );
     let _ = std::fs::remove_file(&out1);
     let _ = std::fs::remove_file(&out2);
 }
@@ -1879,11 +2027,23 @@ fn configure_writes_go_style_wrapper_and_exits_zero() {
     assert!(status.success(), "datum configure should exit 0");
     let text = std::fs::read_to_string(&out).expect("wrapper written");
     assert!(text.contains("fn cabinet_hinge_mount_configured() -> Solid"));
-    assert!(text.contains("plate_len: 72mm,"), "the --set override is pinned");
+    assert!(
+        text.contains("plate_len: 72mm,"),
+        "the --set override is pinned"
+    );
     // PINNED-ONLY (V6): free rows are seeded/pinned (present) but the DERIVED width
     // rows are omitted, so editing a driver keeps them following their formulas.
-    assert!(text.contains("        bp_width: 25.1mm,"), "a free driver row is present");
-    for derived in ["cav_w", "mouth_width", "rib_width", "plate_width", "cs_depth"] {
+    assert!(
+        text.contains("        bp_width: 25.1mm,"),
+        "a free driver row is present"
+    );
+    for derived in [
+        "cav_w",
+        "mouth_width",
+        "rib_width",
+        "plate_width",
+        "cs_depth",
+    ] {
         assert!(
             !text.contains(&format!("        {derived}:")),
             "the unpinned derived row `{derived}` must be omitted"
@@ -1917,7 +2077,10 @@ fn configure_pinning_a_driver_keeps_dependents_following() {
         .expect("run datum configure");
     assert!(status.success(), "pinning a derived driver should exit 0");
     let text = std::fs::read_to_string(&out).expect("wrapper written");
-    assert!(text.contains("        cav_w: 26.5mm,"), "the pinned driver is written");
+    assert!(
+        text.contains("        cav_w: 26.5mm,"),
+        "the pinned driver is written"
+    );
     assert!(
         !text.contains("        mouth_width:"),
         "a dependent derived row stays unpinned (follows the formula)"
@@ -2010,7 +2173,10 @@ fn configure_required_param_without_a_value_is_e0478() {
         .expect("run datum configure");
     assert!(ok.success(), "supplying the required value should exit 0");
     let text = std::fs::read_to_string(&out).expect("wrapper written");
-    assert!(text.contains("        w: 5mm,"), "the required value is pinned");
+    assert!(
+        text.contains("        w: 5mm,"),
+        "the required value is pinned"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2028,7 +2194,11 @@ fn configure_unknown_fn_is_usage_error() {
         ])
         .status()
         .expect("run datum configure");
-    assert_eq!(status.code(), Some(2), "unknown fn is a usage error (exit 2)");
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "unknown fn is a usage error (exit 2)"
+    );
 }
 
 #[test]
@@ -2069,12 +2239,19 @@ fn configure_set_non_finite_value_is_e0477() {
             "--set",
             bad,
         ]);
-        assert_eq!(code, Some(2), "`--set {bad}` must be a usage error (exit 2)");
+        assert_eq!(
+            code,
+            Some(2),
+            "`--set {bad}` must be a usage error (exit 2)"
+        );
         assert!(
             stderr.contains("E0477"),
             "`--set {bad}` must carry the E0477 code:\n{stderr}"
         );
-        assert!(!out.exists(), "no wrapper is written when `--set {bad}` is rejected");
+        assert!(
+            !out.exists(),
+            "no wrapper is written when `--set {bad}` is rejected"
+        );
     }
 }
 
@@ -2214,7 +2391,11 @@ fn configure_headless_refuses_to_overwrite_the_source_file() {
         "-o",
         part.to_str().unwrap(),
     ]);
-    assert_eq!(code, Some(2), "overwriting the source must be a usage error (exit 2)");
+    assert_eq!(
+        code,
+        Some(2),
+        "overwriting the source must be a usage error (exit 2)"
+    );
     assert!(
         stderr.contains("E0479"),
         "refusing to clobber the source must carry E0479:\n{stderr}"
@@ -2239,7 +2420,11 @@ fn build_section_and_fillet_in_example_to_step_exits_zero() {
         "-o",
         out.to_str().unwrap(),
     ]);
-    assert_eq!(code, Some(0), "build must exit 0; stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        code,
+        Some(0),
+        "build must exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     let text = std::fs::read_to_string(&out).expect("step written");
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
@@ -2262,10 +2447,20 @@ fn p() -> Solid {
     let out = unique_tmp("datum_cli_fillet_in_e0483_out", "step");
     let (code, stdout, stderr) =
         run_code(&["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
-    assert_eq!(code, Some(1), "an empty region selection is a design error (exit 1)");
+    assert_eq!(
+        code,
+        Some(1),
+        "an empty region selection is a design error (exit 1)"
+    );
     let all = format!("{stdout}{stderr}");
-    assert!(all.contains("E0483"), "the diagnostic must carry E0483:\n{all}");
-    assert!(all.contains("region selects no edges"), "and say why:\n{all}");
+    assert!(
+        all.contains("E0483"),
+        "the diagnostic must carry E0483:\n{all}"
+    );
+    assert!(
+        all.contains("region selects no edges"),
+        "and say why:\n{all}"
+    );
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&out);
 }
@@ -2289,14 +2484,23 @@ fn draw_section_views_to_svg_exit_zero_with_hatched_section_groups() {
     assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("(2 section views)"), "{stdout}");
     let svg = std::fs::read_to_string(&out).expect("svg written");
-    assert!(svg.contains(r#"<g data-section="SECTION X=40">"#), "X section group");
-    assert!(svg.contains(r#"<g data-section="SECTION Z=5">"#), "Z section group");
+    assert!(
+        svg.contains(r#"<g data-section="SECTION X=40">"#),
+        "X section group"
+    );
+    assert!(
+        svg.contains(r#"<g data-section="SECTION Z=5">"#),
+        "Z section group"
+    );
     assert!(svg.contains(r#"stroke-width="0.13""#), "hatch lines");
     // The four standard views are still there, and the sheet grew by one section row.
     for view in ["FRONT", "TOP", "RIGHT", "ISO"] {
         assert!(svg.contains(&format!(r#"data-view="{view}""#)), "{view}");
     }
-    assert!(svg.contains(r#"viewBox="0 0 297 300""#), "sheet grew to 210 + 90 mm");
+    assert!(
+        svg.contains(r#"viewBox="0 0 297 300""#),
+        "sheet grew to 210 + 90 mm"
+    );
     let _ = std::fs::remove_file(&out);
 }
 
@@ -2318,7 +2522,10 @@ fn draw_section_output_is_byte_identical_across_two_runs_in_every_format() {
         }
         let (a, b) = (std::fs::read(&out1).unwrap(), std::fs::read(&out2).unwrap());
         assert!(!a.is_empty());
-        assert_eq!(a, b, "the {ext} section drawing must be byte-identical across runs");
+        assert_eq!(
+            a, b,
+            "the {ext} section drawing must be byte-identical across runs"
+        );
         match ext {
             "pdf" => assert!(a.starts_with(b"%PDF")),
             "png" => assert!(a.starts_with(PNG_SIGNATURE)),
@@ -2343,14 +2550,21 @@ fn draw_section_plane_on_a_face_is_nudged_with_a_note() {
         "--section",
         "z=10",
     ]);
-    assert_eq!(code, Some(0), "an on-face plane is nudged, not refused:\n{stdout}{stderr}");
+    assert_eq!(
+        code,
+        Some(0),
+        "an on-face plane is nudged, not refused:\n{stdout}{stderr}"
+    );
     assert!(
         stdout.contains("note: SECTION Z=10 lies on a planar face of the part; cut at Z=10.01"),
         "{stdout}"
     );
     let svg = std::fs::read_to_string(&out).expect("the drawing is written");
     assert!(svg.contains(r#"data-section="SECTION Z=10""#), "{svg}");
-    assert!(svg.contains("SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)"), "{svg}");
+    assert!(
+        svg.contains("SECTION Z=10 (CUT AT Z=10.01: PLANE ON A FACE)"),
+        "{svg}"
+    );
     let _ = std::fs::remove_file(&out);
 }
 
@@ -2367,7 +2581,11 @@ fn draw_section_plane_outside_the_part_exits_one_with_e0484() {
             "--section",
             spec,
         ]);
-        assert_eq!(code, Some(1), "{spec}: a bad plane is a design-level error (exit 1)");
+        assert_eq!(
+            code,
+            Some(1),
+            "{spec}: a bad plane is a design-level error (exit 1)"
+        );
         let all = format!("{stdout}{stderr}");
         assert!(all.contains("E0484") && all.contains(why), "{spec}:\n{all}");
         assert!(!out.exists(), "{spec}: no drawing is written");
@@ -2382,9 +2600,24 @@ fn draw_malformed_or_too_many_sections_exit_two_before_compiling() {
         vec!["--section", "x=inf"],
         vec!["--section", "x=3cm"],
         vec![
-            "--section", "x=1", "--section", "x=2", "--section", "x=3", "--section", "x=4",
-            "--section", "x=5", "--section", "x=6", "--section", "x=7", "--section", "x=8",
-            "--section", "x=9",
+            "--section",
+            "x=1",
+            "--section",
+            "x=2",
+            "--section",
+            "x=3",
+            "--section",
+            "x=4",
+            "--section",
+            "x=5",
+            "--section",
+            "x=6",
+            "--section",
+            "x=7",
+            "--section",
+            "x=8",
+            "--section",
+            "x=9",
         ],
     ] {
         // A real, valid design so only the --section usage error can fire.
@@ -2421,7 +2654,10 @@ fn assembly_writes_a_named_byte_deterministic_assembled_step() {
     let b = unique_tmp("datum_cli_glued_b", "step");
     let (code, stdout, stderr) = assembly_run(&["-o", a.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
-    assert!(stdout.contains("RETAINED: part #1 nest lift-out"), "{stdout}");
+    assert!(
+        stdout.contains("RETAINED: part #1 nest lift-out"),
+        "{stdout}"
+    );
     assert!(
         stdout.contains("assembled STEP: 5 part(s) + 3 fastener(s)"),
         "{stdout}"
@@ -2430,11 +2666,24 @@ fn assembly_writes_a_named_byte_deterministic_assembled_step() {
     assert_eq!(code_b, Some(0));
     let ta = std::fs::read(&a).expect("first STEP");
     let tb = std::fs::read(&b).expect("second STEP");
-    assert_eq!(ta, tb, "two exports of the same assembly are byte-identical");
+    assert_eq!(
+        ta, tb,
+        "two exports of the same assembly are byte-identical"
+    );
     let text = String::from_utf8_lossy(&ta);
     assert!(text.contains("FILE_NAME('glued_assembly','1970-01-01T00:00:00'"));
-    for name in ["'base'", "'disc'", "'board'", "'cover'", "'pad'", "'ISO 4762 M2x6-3'"] {
-        assert!(text.contains(&format!("PRODUCT({name}")), "missing product {name}");
+    for name in [
+        "'base'",
+        "'disc'",
+        "'board'",
+        "'cover'",
+        "'pad'",
+        "'ISO 4762 M2x6-3'",
+    ] {
+        assert!(
+            text.contains(&format!("PRODUCT({name}")),
+            "missing product {name}"
+        );
     }
     assert_eq!(text.matches("MANIFOLD_SOLID_BREP").count(), 8);
     let _ = std::fs::remove_file(&a);
@@ -2458,8 +2707,14 @@ fn an_unretained_nest_is_loose_with_e0366_and_exit_1() {
         .replace("    bolt(base.h1, cover.h1, cap_screw(M2, 6));\n", "")
         .replace("    bolt(base.h2, cover.h2, cap_screw(M2, 6));\n", "")
         .replace("    bolt(base.h3, cover.h3, cap_screw(M2, 6));\n", "")
-        .replace("    glue(cover.pad_spot, pad.bottom);       // adhesive bond\n", "")
-        .replace("assembly(base, disc, board, cover, pad)", "assembly(base, disc, board)");
+        .replace(
+            "    glue(cover.pad_spot, pad.bottom);       // adhesive bond\n",
+            "",
+        )
+        .replace(
+            "assembly(base, disc, board, cover, pad)",
+            "assembly(base, disc, board)",
+        );
     let file = unique_tmp("datum_cli_unretained", "datum");
     std::fs::write(&file, src).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_datum"))
@@ -2471,7 +2726,10 @@ fn an_unretained_nest_is_loose_with_e0366_and_exit_1() {
     assert_eq!(out.status.code(), Some(1), "{stdout}\n{stderr}");
     assert!(stderr.contains("E0366"), "{stderr}");
     assert!(stderr.contains("not retained in its nest"), "{stderr}");
-    assert!(stdout.contains("NOT RETAINED: part #1 nest lift-out"), "{stdout}");
+    assert!(
+        stdout.contains("NOT RETAINED: part #1 nest lift-out"),
+        "{stdout}"
+    );
     let _ = std::fs::remove_file(&file);
 }
 
@@ -2510,14 +2768,22 @@ fn build_reports_a_missing_cut_opt_as_w0491_and_still_exits_zero() {
         .output()
         .expect("run datum build");
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "a cut_opt miss is a warning, not an error: {stderr}");
-    assert!(stderr.contains("W0491"), "the warning must be printed: {stderr}");
+    assert!(
+        run.status.success(),
+        "a cut_opt miss is a warning, not an error: {stderr}"
+    );
+    assert!(
+        stderr.contains("W0491"),
+        "the warning must be printed: {stderr}"
+    );
     assert!(stderr.contains("cut_opt removed no material"), "{stderr}");
     assert!(out.exists(), "the base is still exported");
     // The SAME program with `cut` is the hard E0468 (the strict form is unchanged).
     std::fs::write(
         &src,
-        std::fs::read_to_string(&src).unwrap().replace("cut_opt(", "cut("),
+        std::fs::read_to_string(&src)
+            .unwrap()
+            .replace("cut_opt(", "cut("),
     )
     .unwrap();
     let strict = Command::new(env!("CARGO_BIN_EXE_datum"))
@@ -2545,7 +2811,9 @@ fn two_single_file_deliverables_build_from_one_shared_helper_file() {
     for (name, w) in [("left", "20.0mm"), ("right", "30.0mm")] {
         std::fs::write(
             dir.join(format!("{name}.datum")),
-            format!("import \"common.datum\";\nfn main() {{ process fdm; emit common::plate({w}); }}\n"),
+            format!(
+                "import \"common.datum\";\nfn main() {{ process fdm; emit common::plate({w}); }}\n"
+            ),
         )
         .unwrap();
     }
@@ -2583,8 +2851,14 @@ fn two_single_file_deliverables_build_from_one_shared_helper_file() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(1), "{stderr}");
     assert_eq!(stderr.matches("E0381").count(), 1, "{stderr}");
-    assert!(!stderr.contains("E0380"), "no second, mislocated I/O error: {stderr}");
-    assert!(!stderr.contains("E0389"), "a missing file is not a root escape: {stderr}");
+    assert!(
+        !stderr.contains("E0380"),
+        "no second, mislocated I/O error: {stderr}"
+    );
+    assert!(
+        !stderr.contains("E0389"),
+        "a missing file is not a root escape: {stderr}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2597,7 +2871,11 @@ fn a_relative_entry_file_inside_its_module_dir_still_sees_its_siblings() {
     let dir = unique_tmp("rel_entry", "d");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("main.datum"), "fn main() { process fdm; emit widget(); }\n").unwrap();
+    std::fs::write(
+        dir.join("main.datum"),
+        "fn main() { process fdm; emit widget(); }\n",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("lib.datum"),
         "pub fn widget() -> Solid { return box(10.0mm, 10.0mm, 2.0mm); }\n",
@@ -2629,8 +2907,15 @@ fn build_profiles_trig_mirror_example_to_step_exits_zero_without_warnings() {
         "-o",
         out.to_str().unwrap(),
     ]);
-    assert_eq!(code, Some(0), "build must exit 0; stdout:\n{stdout}\nstderr:\n{stderr}");
-    assert!(!stderr.contains("W0491"), "the default notch reaches: {stderr}");
+    assert_eq!(
+        code,
+        Some(0),
+        "build must exit 0; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("W0491"),
+        "the default notch reaches: {stderr}"
+    );
     let text = std::fs::read_to_string(&out).expect("step written");
     assert!(text.contains("ISO-10303-21"));
     let _ = std::fs::remove_file(&out);
@@ -2679,19 +2964,32 @@ fn a_warning_inside_an_imported_helper_names_the_helper_file_and_line() {
     );
     let entry = dir.join("uses.datum");
     let out = dir.join("x.stl");
-    let (code, _stdout, stderr) =
-        run_full(&["build", entry.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    let (code, _stdout, stderr) = run_full(&[
+        "build",
+        entry.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
     let plain = strip_ansi(&stderr);
     assert_eq!(code, Some(0), "a warning never fails the build:\n{plain}");
     assert!(plain.contains("W0491"), "the warning is reported:\n{plain}");
-    assert!(plain.contains("lib.datum:3:12"), "it names the helper's file + line:\n{plain}");
-    assert!(!plain.contains("uses.datum:"), "it must not name the entry file:\n{plain}");
+    assert!(
+        plain.contains("lib.datum:3:12"),
+        "it names the helper's file + line:\n{plain}"
+    );
+    assert!(
+        !plain.contains("uses.datum:"),
+        "it must not name the entry file:\n{plain}"
+    );
 
     let svg = dir.join("x.svg");
     let (_code, _stdout, stderr) =
         run_full(&["draw", entry.to_str().unwrap(), "-o", svg.to_str().unwrap()]);
     let plain = strip_ansi(&stderr);
-    assert!(plain.contains("lib.datum:3:12"), "draw names the helper too:\n{plain}");
+    assert!(
+        plain.contains("lib.datum:3:12"),
+        "draw names the helper too:\n{plain}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2707,7 +3005,10 @@ fn an_error_and_a_failed_require_inside_an_imported_file_name_that_file() {
     let (code, _stdout, stderr) = run_full(&["check", entry.to_str().unwrap()]);
     let plain = strip_ansi(&stderr);
     assert_eq!(code, Some(1), "the failed requirement rejects:\n{plain}");
-    assert!(plain.contains("lib.datum:3:"), "the require is in lib.datum line 3:\n{plain}");
+    assert!(
+        plain.contains("lib.datum:3:"),
+        "the require is in lib.datum line 3:\n{plain}"
+    );
 
     // A type error (an unknown name) inside the imported file, under `check`.
     std::fs::write(
@@ -2718,8 +3019,14 @@ fn an_error_and_a_failed_require_inside_an_imported_file_name_that_file() {
     let (code, _stdout, stderr) = run_full(&["check", entry.to_str().unwrap()]);
     let plain = strip_ansi(&stderr);
     assert_eq!(code, Some(1), "the unknown name rejects:\n{plain}");
-    assert!(plain.contains("lib.datum:3:"), "the error is in lib.datum line 3:\n{plain}");
-    assert!(!plain.contains("uses.datum:9"), "never a line past the entry's end:\n{plain}");
+    assert!(
+        plain.contains("lib.datum:3:"),
+        "the error is in lib.datum line 3:\n{plain}"
+    );
+    assert!(
+        !plain.contains("uses.datum:9"),
+        "never a line past the entry's end:\n{plain}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2780,13 +3087,23 @@ fn configure_an_imported_part_entry_writes_an_importing_wrapper_and_round_trips_
         "--set",
         "case_t=10.8mm",
     ]);
-    assert_eq!(code, Some(0), "configure exits 0\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        code,
+        Some(0),
+        "configure exits 0\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     let text = std::fs::read_to_string(&out).expect("wrapper written");
     assert!(text.contains("import \"holder_parts.datum\";"), "{text}");
     assert!(text.contains("fn holder_configured() -> Solid {"), "{text}");
     assert!(text.contains("return holder_parts::holder("), "{text}");
-    assert!(text.contains("        case_t: 10.8mm,\n"), "the --set is pinned:\n{text}");
-    assert!(!text.contains("        slot_gap:"), "a derived row stays live:\n{text}");
+    assert!(
+        text.contains("        case_t: 10.8mm,\n"),
+        "the --set is pinned:\n{text}"
+    );
+    assert!(
+        !text.contains("        slot_gap:"),
+        "a derived row stays live:\n{text}"
+    );
 
     // Re-running over our own wrapper is allowed (it is recognized as generated) and
     // the new pin replaces the old one.
@@ -2839,13 +3156,20 @@ fn build_to_step_twice_writes_byte_identical_files() {
     let mut runs = Vec::new();
     for _ in 0..2 {
         let _ = std::fs::remove_file(&out);
-        let (code, _stdout, stderr) =
-            run_full(&["build", &example("bushing.datum"), "-o", out.to_str().unwrap()]);
+        let (code, _stdout, stderr) = run_full(&[
+            "build",
+            &example("bushing.datum"),
+            "-o",
+            out.to_str().unwrap(),
+        ]);
         assert_eq!(code, Some(0), "{stderr}");
         runs.push(std::fs::read(&out).expect("step written"));
         std::thread::sleep(std::time::Duration::from_millis(1100));
     }
-    assert!(runs[0] == runs[1], "two part STEP exports must be byte-identical");
+    assert!(
+        runs[0] == runs[1],
+        "two part STEP exports must be byte-identical"
+    );
     let _ = std::fs::remove_file(&out);
 }
 
@@ -2862,7 +3186,10 @@ fn a_broken_import_inside_an_imported_file_names_that_file() {
     let plain = strip_ansi(&stderr);
     assert_eq!(code, Some(1), "{plain}");
     assert!(plain.contains("E0381"), "{plain}");
-    assert!(plain.contains("lib.datum:2:1"), "the error is at lib.datum line 2:\n{plain}");
+    assert!(
+        plain.contains("lib.datum:2:1"),
+        "the error is at lib.datum line 2:\n{plain}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2896,8 +3223,14 @@ fn configure_regenerates_over_a_stale_wrapper_in_the_module_folder() {
     ]);
     assert_eq!(code, Some(0), "{stderr}");
     let text = std::fs::read_to_string(&wrapper).unwrap();
-    assert!(text.contains("        w: 7mm,\n") && !text.contains("gone.datum"), "{text}");
-    assert!(!stderr.contains("note:"), "saved beside the part: no sibling note:\n{stderr}");
+    assert!(
+        text.contains("        w: 7mm,\n") && !text.contains("gone.datum"),
+        "{text}"
+    );
+    assert!(
+        !stderr.contains("note:"),
+        "saved beside the part: no sibling note:\n{stderr}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2942,15 +3275,26 @@ fn assembly_analyses_the_emitted_assembly_never_a_later_built_one() {
     let src = src.to_str().unwrap();
     let (code, stdout, stderr) = run_full(&["assembly", src]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
-    assert!(stdout.contains("`base`") && stdout.contains("`lid`"), "{stdout}");
-    assert!(!stdout.contains("rig_a") && !stderr.contains("LOOSE"), "{stdout}\n{stderr}");
-    assert!(!stdout.contains("== assembly"), "one deliverable, no section headers");
+    assert!(
+        stdout.contains("`base`") && stdout.contains("`lid`"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("rig_a") && !stderr.contains("LOOSE"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("== assembly"),
+        "one deliverable, no section headers"
+    );
     let out = unique_tmp("datum_cli_emitted_assembly", "step");
-    let (code, stdout, stderr) =
-        run_full(&["assembly", src, "-o", out.to_str().unwrap()]);
+    let (code, stdout, stderr) = run_full(&["assembly", src, "-o", out.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     let step = std::fs::read_to_string(&out).expect("the assembled STEP");
-    assert!(step.contains("PRODUCT('exit_end'"), "the top product is the emit's name");
+    assert!(
+        step.contains("PRODUCT('exit_end'"),
+        "the top product is the emit's name"
+    );
     assert!(step.contains("PRODUCT('base'") && step.contains("PRODUCT('lid'"));
     assert!(!step.contains("rig_a") && !step.contains("rig_b"));
     let _ = std::fs::remove_file(&out);
@@ -2968,8 +3312,14 @@ fn assembly_analyses_every_emitted_assembly_and_refuses_one_o_for_several() {
     let a = stdout.find("== assembly `exit_end` ==").expect(&stdout);
     let b = stdout.find("== assembly `r` ==").expect(&stdout);
     assert!(a < b, "{stdout}");
-    assert!(!stdout.contains("== assembly `box` =="), "a single solid is no assembly");
-    assert!(stdout[a..b].contains("OK: assembly is fully constrained"), "{stdout}");
+    assert!(
+        !stdout.contains("== assembly `box` =="),
+        "a single solid is no assembly"
+    );
+    assert!(
+        stdout[a..b].contains("OK: assembly is fully constrained"),
+        "{stdout}"
+    );
     assert!(stderr.contains("LOOSE"), "{stderr}");
     let out = unique_tmp("datum_cli_emitted_assemblies", "step");
     let (code, _, stderr) = run_full(&["assembly", src, "-o", out.to_str().unwrap()]);
@@ -2995,7 +3345,10 @@ fn draw_and_build_place_the_emitted_assembly_even_when_another_shape_is_built_la
         let (code, stdout, stderr) = run_full(&["draw", src, "-o", svg.to_str().unwrap()]);
         assert_eq!(code, Some(0), "{stdout}\n{stderr}");
         let text = std::fs::read_to_string(&svg).expect("the drawing");
-        assert!(text.contains("60 × 30 × 8 mm"), "the lid sits ON the base: {src}");
+        assert!(
+            text.contains("60 × 30 × 8 mm"),
+            "the lid sits ON the base: {src}"
+        );
         svgs.push(text);
         let (code, stdout, stderr) = run_full(&["build", src, "-o", step.to_str().unwrap()]);
         assert_eq!(code, Some(0), "{stdout}\n{stderr}");

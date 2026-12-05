@@ -4,7 +4,10 @@
 use std::process::Command;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("datum_cli_discharge_views_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "datum_cli_discharge_views_{name}_{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -54,7 +57,10 @@ fn an_obligation_on_a_screw_pair_does_not_count_the_engaged_thread() {
         out.contains("PASS: interference(bolt, block) <= 0 [fdm] — measured interference 0mm³"),
         "{out}"
     );
-    assert!(out.contains("obligations: 1 passed, 0 failed, 0 indeterminate"), "{out}");
+    assert!(
+        out.contains("obligations: 1 passed, 0 failed, 0 indeterminate"),
+        "{out}"
+    );
     assert_eq!(code, Some(0), "{out}");
 }
 
@@ -81,7 +87,11 @@ fn an_obligation_on_operands_the_deliverable_moves_apart_is_indeterminate() {
         ("moved", "union(move(a, 50mm, 0mm, 0mm), b, c)"),
         ("nested", "union(move(union(a, c), 50mm, 0mm, 0mm), b)"),
     ] {
-        let f = write(&dir, &format!("{name}.datum"), &TWO_CUBES.replace("EMIT", emit));
+        let f = write(
+            &dir,
+            &format!("{name}.datum"),
+            &TWO_CUBES.replace("EMIT", emit),
+        );
         let (code, out) = run(&["verify", &f]);
         assert!(out.contains(unframed), "{name}: {out}");
         assert!(!out.contains("FAIL: clearance(a, b)"), "{name}: {out}");
@@ -89,13 +99,27 @@ fn an_obligation_on_operands_the_deliverable_moves_apart_is_indeterminate() {
     }
     // `a` and `c` moved together are measured where they were built (their gap is the
     // deliverable's); `b` beside them unmoved is not.
-    let f = write(&dir, "nested_pair.datum", &TWO_CUBES.replace("EMIT", "union(move(union(a, c), 50mm, 0mm, 0mm), b)"));
+    let f = write(
+        &dir,
+        "nested_pair.datum",
+        &TWO_CUBES.replace("EMIT", "union(move(union(a, c), 50mm, 0mm, 0mm), b)"),
+    );
     let (_, out) = run(&["verify", &f]);
-    assert!(out.contains("PASS: clearance(a, c) >= 5mm [fdm] — measured clearance 10mm"), "{out}");
+    assert!(
+        out.contains("PASS: clearance(a, c) >= 5mm [fdm] — measured clearance 10mm"),
+        "{out}"
+    );
     // Both moved alike: measured.
-    let f = write(&dir, "together.datum", &TWO_CUBES.replace("EMIT", "move(union(a, b, c), 50mm, 0mm, 0mm)"));
+    let f = write(
+        &dir,
+        "together.datum",
+        &TWO_CUBES.replace("EMIT", "move(union(a, b, c), 50mm, 0mm, 0mm)"),
+    );
     let (code, out) = run(&["verify", &f]);
-    assert!(out.contains("FAIL: clearance(a, b) >= 15mm [fdm] — measured clearance 10mm"), "{out}");
+    assert!(
+        out.contains("FAIL: clearance(a, b) >= 15mm [fdm] — measured clearance 10mm"),
+        "{out}"
+    );
     assert!(out.contains("PASS: clearance(a, c) >= 5mm"), "{out}");
     assert_eq!(code, Some(1), "{out}");
 }

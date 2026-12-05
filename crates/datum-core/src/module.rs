@@ -90,6 +90,9 @@ pub struct LoadedModule {
     /// configure` uses it to resolve `--fn alias::name` / a qualified `emit` target
     /// and to write the `import` a generated wrapper needs.
     pub entry_imports: Vec<EntryImport>,
+    /// Every module `context` and the functions that read it
+    /// ([`crate::context::lower`], already applied to [`LoadedModule::program`]).
+    pub contexts: Vec<crate::context::ContextInfo>,
 }
 
 /// One `import` of the ENTRY module, resolved (see [`LoadedModule::entry_imports`]).
@@ -181,9 +184,7 @@ fn resolve_entry(entry: &Path) -> PathBuf {
     let datum_files: Vec<PathBuf> = read
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("datum")
-        })
+        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("datum"))
         .collect();
     // A lone file gains nothing from promotion; load it directly.
     if datum_files.len() < 2 {
@@ -566,8 +567,12 @@ impl Loader {
     /// shape failure is returned as `(message, code)` (never reported here): the
     /// CALLER knows where the caret belongs (the `import` statement, or the entry).
     fn read_module(&mut self, path: &Path, prefix: String) -> Result<ModuleUnit, ReadError> {
-        let meta = std::fs::metadata(path)
-            .map_err(|e| (format!("cannot read module `{}`: {}", path.display(), e), "E0380"))?;
+        let meta = std::fs::metadata(path).map_err(|e| {
+            (
+                format!("cannot read module `{}`: {}", path.display(), e),
+                "E0380",
+            )
+        })?;
         if meta.is_dir() {
             self.read_dir_module(path, prefix)
         } else {
@@ -697,6 +702,7 @@ impl Loader {
                 diagnostics: self.diagnostics,
                 files,
                 entry_imports: Vec::new(),
+                contexts: Vec::new(),
             };
         }
         let aliases = self.collect_aliases(&bases);
@@ -710,12 +716,16 @@ impl Loader {
                 diagnostics: self.diagnostics,
                 files,
                 entry_imports: Vec::new(),
+                contexts: Vec::new(),
             };
         }
 
         // Flatten: parse each file, rebase its spans, mangle its module's names,
         // rewrite its paths, and collect the items.
         let mut program: Program = Vec::new();
+        // The `<part>_configured` wrappers `datum configure` generated (their file opens
+        // with its header): they enter their module from outside, like `fn main`.
+        let mut entries: BTreeSet<String> = BTreeSet::new();
         let root = self.root.clone();
         for mi in 0..self.modules.len() {
             let prefix = self.modules[mi].prefix.clone();
@@ -757,10 +767,24 @@ impl Loader {
                         continue;
                     }
                     if let Some(item) = rw.rewrite_item(item) {
+                        if let Item::Fn(f) = &item {
+                            if crate::configure::generated_wrapper_fn(&text, &f.name.node) {
+                                entries.insert(f.name.node.clone());
+                            }
+                        }
                         program.push(item);
                     }
                 }
             }
+        }
+
+        // Module contexts lower to ordinary parameters on the FLAT program (they pass
+        // across module boundaries). Only a cleanly loaded program is lowered.
+        let mut contexts = Vec::new();
+        if !self.has_errors() {
+            let report = crate::context::lower_with_entries(&mut program, &entries);
+            self.diagnostics.extend(report.diagnostics);
+            contexts = report.contexts;
         }
 
         LoadedModule {
@@ -769,6 +793,7 @@ impl Loader {
             diagnostics: self.diagnostics,
             files,
             entry_imports: self.entry_imports,
+            contexts,
         }
     }
 
@@ -812,7 +837,9 @@ impl Loader {
                         // multi-member `Part`). Registered like `import_geometry` — mangled
                         // per-module, duplicate-checked, module-private (never `pub`).
                         Item::ImportAssembly(d) => (d.name.node.clone(), d.name.span, false),
-                        Item::Import(_) => continue,
+                        // A `context` binds no top-level symbol: its name is read like a
+                        // parameter (crate::context checks it against the module's items).
+                        Item::Import(_) | Item::Context(_) => continue,
                     };
                     let mangled = mangle(&prefix, &name);
                     if let Some(prev) = local.get(&name) {
@@ -821,10 +848,7 @@ impl Loader {
                         let here = Span::new(base + span.start, base + span.end);
                         self.diagnostics.push(
                             Diagnostic::error(
-                                format!(
-                                    "`{}` is declared more than once in this module",
-                                    name
-                                ),
+                                format!("`{}` is declared more than once in this module", name),
                                 here,
                             )
                             .with_code("E0383")
@@ -1076,7 +1100,10 @@ fn project_root_of(entry_key: &Path) -> PathBuf {
     let module_dir = if entry_key.is_dir() {
         entry_key.to_path_buf()
     } else {
-        entry_key.parent().map(Path::to_path_buf).unwrap_or_else(|| entry_key.to_path_buf())
+        entry_key
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| entry_key.to_path_buf())
     };
     canonicalize(&module_dir)
         .parent()
@@ -1101,7 +1128,11 @@ fn project_root_of(entry_key: &Path) -> PathBuf {
 /// exactly as a module `import` path does); `root` is the project root (`None` only
 /// for a not-yet-rooted loader, which bounds nothing — but the loader always sets the
 /// root before any item is rewritten).
-fn resolve_asset_within_root(dir: &Path, root: Option<&Path>, asset_path: &str) -> Result<String, ()> {
+fn resolve_asset_within_root(
+    dir: &Path,
+    root: Option<&Path>,
+    asset_path: &str,
+) -> Result<String, ()> {
     // An absolute asset path is never project-relative: reject outright, before
     // resolution (so `import_geometry x "/abs"` is rejected even if `/abs` is inside).
     if Path::new(asset_path).is_absolute() {
@@ -1258,6 +1289,24 @@ impl Rewriter<'_> {
             Item::ImportAssembly(d) => self.rewrite_import_assembly(d).map(Item::ImportAssembly),
             Item::Struct(s) => Some(Item::Struct(self.rewrite_struct(s))),
             Item::Fn(f) => Some(Item::Fn(self.rewrite_fn(f))),
+            Item::Context(c) => Some(Item::Context(self.rewrite_context(c))),
+        }
+    }
+
+    /// Rewrite a `context name: T = default;` item: its type and default resolve in
+    /// this module (mangled like a function's), its name stays as written (it is the
+    /// parameter name functions read and callers set), and it records the module.
+    fn rewrite_context(&mut self, c: crate::ast::ContextDecl) -> crate::ast::ContextDecl {
+        let mark = self.locals.len();
+        let default = self.rewrite_expr(c.default);
+        self.locals.truncate(mark);
+        crate::ast::ContextDecl {
+            name: Spanned::new(c.name.node, self.sp(c.name.span)),
+            ty: self.rewrite_type(c.ty),
+            default,
+            module: self.prefix.to_string(),
+            doc: c.doc,
+            span: self.sp(c.span),
         }
     }
 
@@ -1371,6 +1420,7 @@ impl Rewriter<'_> {
         StructField {
             name: Spanned::new(f.name.node, self.sp(f.name.span)),
             ty: self.rewrite_type(f.ty),
+            doc: f.doc,
             span: self.sp(f.span),
         }
     }
@@ -1379,7 +1429,11 @@ impl Rewriter<'_> {
         let mark = self.locals.len();
         let name = Spanned::new(mangle(self.prefix, &f.name.node), self.sp(f.name.span));
         // A default sees the parameters declared BEFORE it (left-to-right binding).
-        let params = f.params.into_iter().map(|p| self.rewrite_param(p)).collect();
+        let params = f
+            .params
+            .into_iter()
+            .map(|p| self.rewrite_param(p))
+            .collect();
         let ret = f.ret.map(|t| self.rewrite_type(t));
         let body = self.rewrite_block(f.body);
         self.locals.truncate(mark);
@@ -1400,6 +1454,8 @@ impl Rewriter<'_> {
             name: Spanned::new(p.name.node, self.sp(p.name.span)),
             ty: self.rewrite_type(p.ty),
             default,
+            context: p.context,
+            doc: p.doc,
             span: self.sp(p.span),
         }
     }
@@ -1526,6 +1582,11 @@ impl Rewriter<'_> {
                 value: self.rewrite_expr(value),
                 span: self.sp(span),
             },
+            Stmt::Name { target, name, span } => Stmt::Name {
+                target: self.rewrite_expr(target),
+                name: Spanned::new(name.node, self.sp(name.span)),
+                span: self.sp(span),
+            },
             Stmt::Expr { expr, span } => Stmt::Expr {
                 expr: self.rewrite_expr(expr),
                 span: self.sp(span),
@@ -1598,11 +1659,7 @@ impl Rewriter<'_> {
                     span: self.sp(span),
                 }
             }
-            Expr::Path {
-                module,
-                name,
-                span,
-            } => self.resolve_path(module, name, span),
+            Expr::Path { module, name, span } => self.resolve_path(module, name, span),
             Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
                 op,
                 lhs: Box::new(self.rewrite_expr(*lhs)),
@@ -1650,7 +1707,10 @@ impl Rewriter<'_> {
                 Expr::StructLit {
                     module: None,
                     name: Spanned::new(symbol, self.sp(name.span)),
-                    fields: fields.into_iter().map(|f| self.rewrite_field_init(f)).collect(),
+                    fields: fields
+                        .into_iter()
+                        .map(|f| self.rewrite_field_init(f))
+                        .collect(),
                     span: self.sp(span),
                 }
             }
@@ -1794,12 +1854,7 @@ impl Rewriter<'_> {
     ///
     /// On any failure it still returns a (rebased) placeholder ident so the rest of
     /// the program can be walked; the recorded error makes the program rejected.
-    fn resolve_path(
-        &mut self,
-        module: Spanned<String>,
-        name: Spanned<String>,
-        span: Span,
-    ) -> Expr {
+    fn resolve_path(&mut self, module: Spanned<String>, name: Spanned<String>, span: Span) -> Expr {
         let here = self.sp(span);
         let Some(&target_idx) = self.module_aliases.get(&module.node) else {
             self.err(
@@ -1845,10 +1900,7 @@ impl Rewriter<'_> {
             }
             None => {
                 self.err(
-                    format!(
-                        "module `{}` has no item named `{}`",
-                        module.node, name.node
-                    ),
+                    format!("module `{}` has no item named `{}`", module.node, name.node),
                     self.sp(name.span),
                     "E0386",
                 );
@@ -1932,7 +1984,10 @@ mod tests {
         // resolves — the README quick-start `datum build foo/main.datum` scenario,
         // which previously failed with E0100 unknown function.
         let t = TempTree::new();
-        t.write("m/main.datum", "fn main() { process fdm; emit widget(); }\n");
+        t.write(
+            "m/main.datum",
+            "fn main() { process fdm; emit widget(); }\n",
+        );
         t.write(
             "m/lib.datum",
             "pub fn widget() -> Solid { let axis: Axis = datum_z(); return cylinder(10.0mm, 6.0mm, axis); }\n",
@@ -2253,8 +2308,7 @@ mod tests {
         // Positive control: a missing asset in a PLAIN (non-symlinked) in-tree subdir
         // is ACCEPTED (its absence surfaces as E0445 at build time, not a sandbox
         // rejection), so the fix does not over-reject the normal case.
-        let in_tree =
-            resolve_asset_within_root(&module_dir, Some(&root), "assets/part.step");
+        let in_tree = resolve_asset_within_root(&module_dir, Some(&root), "assets/part.step");
         assert!(
             in_tree.is_ok(),
             "a missing but in-tree asset must pass the sandbox (E0445 fires at build), got: {in_tree:?}"
@@ -2271,8 +2325,7 @@ mod tests {
         let root = canonicalize(&t.path("project"));
         let module_dir = root.join("main");
         std::fs::create_dir_all(&module_dir).expect("create module dir");
-        let escaped =
-            resolve_asset_within_root(&module_dir, Some(&root), "../../escape/part.step");
+        let escaped = resolve_asset_within_root(&module_dir, Some(&root), "../../escape/part.step");
         assert!(
             escaped.is_err(),
             "a `../..` climb out of the root must be rejected even for a missing asset, got: {escaped:?}"
@@ -2316,17 +2369,20 @@ mod tests {
 
     #[test]
     fn a_private_item_of_an_imported_file_is_e0385() {
-        let t = shared_helper_tree(
-            "fn plate(w: Length) -> Solid { return box(w, w, 3.0mm); }\n",
-        );
+        let t = shared_helper_tree("fn plate(w: Length) -> Solid { return box(w, w, 3.0mm); }\n");
         let loaded = load(&t.path("parts/left.datum"));
-        assert!(error_codes(&loaded).iter().any(|c| c == "E0385"), "{:?}", error_messages(&loaded));
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0385"),
+            "{:?}",
+            error_messages(&loaded)
+        );
     }
 
     #[test]
     fn a_missing_imported_file_is_one_e0381_at_the_import() {
         let t = TempTree::new();
-        let src = "import \"nope.datum\";\nfn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }\n";
+        let src =
+            "import \"nope.datum\";\nfn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }\n";
         t.write("solo/main.datum", src);
         let loaded = load(&t.path("solo/main.datum"));
         let errs: Vec<&Diagnostic> = loaded
@@ -2337,7 +2393,12 @@ mod tests {
         assert_eq!(errs.len(), 1, "exactly one diagnostic, got {errs:?}");
         let d = errs[0];
         assert_eq!(d.code.as_deref(), Some("E0381"));
-        assert!(d.message.contains("cannot load imported module `nope.datum`: cannot read"), "{}", d.message);
+        assert!(
+            d.message
+                .contains("cannot load imported module `nope.datum`: cannot read"),
+            "{}",
+            d.message
+        );
         // The caret is on the `import` statement, not at the start of an unrelated line.
         let at = &loaded.source[d.span.start..d.span.end];
         assert!(at.contains("nope.datum"), "span covers `{at}`");
@@ -2350,12 +2411,24 @@ mod tests {
             "solo/main.datum",
             "import \"notes.txt\";\nfn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }\n",
         );
-        t.write("solo/notes.txt", "SECRET-TOKEN-1234 this is not datum source\n");
+        t.write(
+            "solo/notes.txt",
+            "SECRET-TOKEN-1234 this is not datum source\n",
+        );
         let loaded = load(&t.path("solo/main.datum"));
-        assert_eq!(error_codes(&loaded), vec!["E0381".to_string()], "{:?}", error_messages(&loaded));
+        assert_eq!(
+            error_codes(&loaded),
+            vec!["E0381".to_string()],
+            "{:?}",
+            error_messages(&loaded)
+        );
         assert!(error_messages(&loaded)[0].contains("not a `.datum` source file"));
         assert!(
-            !loaded.source.contains("SECRET-TOKEN") && loaded.diagnostics.iter().all(|d| !d.message.contains("SECRET")),
+            !loaded.source.contains("SECRET-TOKEN")
+                && loaded
+                    .diagnostics
+                    .iter()
+                    .all(|d| !d.message.contains("SECRET")),
             "the non-datum file's bytes must never be loaded"
         );
     }
@@ -2373,9 +2446,16 @@ mod tests {
         );
         // a.datum is the only `fn main`, so the entry is promoted to the `app` module;
         // load the FILE through a folder with a second script so it is loaded alone.
-        t.write("proj/app/other.datum", "fn main() { process fdm; emit box(2.0mm, 2.0mm, 2.0mm); }\n");
+        t.write(
+            "proj/app/other.datum",
+            "fn main() { process fdm; emit box(2.0mm, 2.0mm, 2.0mm); }\n",
+        );
         let loaded = load(&t.path("proj/app/a.datum"));
-        assert!(error_codes(&loaded).iter().any(|c| c == "E0387"), "{:?}", error_messages(&loaded));
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0387"),
+            "{:?}",
+            error_messages(&loaded)
+        );
 
         t.write(
             "proj/app/esc.datum",
@@ -2383,7 +2463,11 @@ mod tests {
         );
         t.write("outside.datum", "pub fn f() -> Length { return 1.0mm; }\n");
         let loaded = load(&t.path("proj/app/esc.datum"));
-        assert!(error_codes(&loaded).iter().any(|c| c == "E0389"), "{:?}", error_messages(&loaded));
+        assert!(
+            error_codes(&loaded).iter().any(|c| c == "E0389"),
+            "{:?}",
+            error_messages(&loaded)
+        );
     }
 
     /// W7 B5 / B6: a `lib/` module exporting a record struct, and an entry `main.datum`.
@@ -2469,7 +2553,11 @@ mod tests {
                 "import \"lib\";\nfn main() {{ process fdm; {body} emit box(1mm, 1mm, 1mm); }}\n"
             ));
             let r = crate::pipeline::compile_path(&t.path("proj/main.datum"));
-            let codes: Vec<String> = r.diagnostics.iter().filter_map(|d| d.code.clone()).collect();
+            let codes: Vec<String> = r
+                .diagnostics
+                .iter()
+                .filter_map(|d| d.code.clone())
+                .collect();
             assert!(codes.iter().any(|c| c == code), "{body}: {codes:?}");
         }
     }
@@ -2504,7 +2592,11 @@ mod tests {
         assert!(
             !imported.has_errors(),
             "{:?}",
-            imported.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+            imported
+                .diagnostics
+                .iter()
+                .map(|d| &d.message)
+                .collect::<Vec<_>>()
         );
         // The same module as the ENTRY builds the same geometry.
         t.write(
@@ -2532,7 +2624,10 @@ mod tests {
     fn a_module_qualified_call_is_a_measured_obligations_threshold() {
         // B15, the conveyor's form: `obligation(2 * weight(chain) <= core::chain_hold(), fdm)`.
         let t = TempTree::new();
-        t.write("proj/core/params.datum", "pub fn chain_hold() -> Force { return 26N; }\n");
+        t.write(
+            "proj/core/params.datum",
+            "pub fn chain_hold() -> Force { return 26N; }\n",
+        );
         t.write(
             "proj/rig/main.datum",
             "import \"../core\";\n\
@@ -2626,7 +2721,11 @@ mod tests {
         let tails: Vec<(String, Option<String>)> = assets
             .iter()
             .map(|(path, product)| {
-                let file = Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+                let file = Path::new(path)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
                 (file, product.clone())
             })
             .collect();
@@ -2664,7 +2763,9 @@ mod tests {
             "{errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.starts_with("[E0447]") && e.contains("asm.step#top")),
+            errors
+                .iter()
+                .any(|e| e.starts_with("[E0447]") && e.contains("asm.step#top")),
             "{errors:?}"
         );
     }

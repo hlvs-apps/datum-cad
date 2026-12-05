@@ -47,6 +47,11 @@ args of `clip_body`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    395..413,
+                ),
             },
             ArgRow {
                 name: "draft",
@@ -59,6 +64,11 @@ args of `clip_body`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    415..436,
+                ),
             },
             ArgRow {
                 name: "inset",
@@ -72,6 +82,11 @@ args of `clip_body`: Ok(
                 derived: true,
                 formula: Some(
                     "w * tan(draft)",
+                ),
+                description: None,
+                group: None,
+                declared_at: Some(
+                    455..485,
                 ),
             },
             ArgRow {
@@ -87,6 +102,11 @@ args of `clip_body`: Ok(
                 formula: Some(
                     "inset + 1.2mm",
                 ),
+                description: None,
+                group: None,
+                declared_at: Some(
+                    487..515,
+                ),
             },
             ArgRow {
                 name: "teeth",
@@ -99,8 +119,14 @@ args of `clip_body`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    534..550,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {
@@ -303,6 +329,11 @@ design: Design {
                     dim: Length,
                 },
             },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
             span: 0..0,
         },
         "sla": TargetInfo {

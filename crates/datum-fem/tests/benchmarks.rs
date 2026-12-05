@@ -116,17 +116,19 @@ fn check_tension(a: &Analysis) {
         "gated max vM {}",
         a.refined.max_von_mises.value
     );
-    // The reported whole-part value is never below F/A, and the safety factor
-    // never above the nominal S_xy / (F/A); the clamp rim's Poisson
-    // constraint raises them, flagged.
+    // The reported value is never below F/A, and the safety factor never above
+    // the nominal S_xy / (F/A): the clamp rim's Poisson constraint raises the
+    // stress next to it, and that raise counts unless it GROWS under refinement
+    // (then it is a listed edge peak, within one base mesh size of the clamp).
     assert!(
         r.max_von_mises.value >= 0.99 * sigma && r.max_von_mises.value <= 1.3 * sigma,
         "reported max vM {}",
         r.max_von_mises.value
     );
     assert!(r.safety_factor.value <= pla().tensile_strength_xy / sigma);
-    if r.safety_factor.at_fixture_rim {
-        assert!(r.fixture_rim_governs);
+    for e in &r.edge_peaks {
+        assert!(e.safety_factor.value < r.safety_factor.value);
+        assert!(e.safety_factor.location[0] <= 5.0 + 1e-9, "{e:?}");
     }
     assert!(rel(r.max_deflection.value, delta) < 0.03);
     // Every requested newton reached free nodes.
@@ -149,24 +151,19 @@ fn tension_bar_matches_f_over_a_and_fl_over_ea() {
 /// gmsh/OCC and run the identical case through `Geometry::Step`.
 #[test]
 fn tension_bar_from_step_bytes() {
-    let dir = work_root().join("step-export");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("bar.geo"),
-        format!("SetFactory(\"OpenCASCADE\");\nBox(1) = {{0, 0, 0, {L}, {B}, {H}}};\nSave \"bar.step\";\n"),
-    )
-    .unwrap();
-    let status = std::process::Command::new(&tools().gmsh.path)
-        .current_dir(&dir)
-        .args(["bar.geo", "-0", "-nt", "1"])
-        .output()
-        .unwrap();
-    assert!(
-        status.status.success(),
-        "{}",
-        String::from_utf8_lossy(&status.stdout)
-    );
-    let step = Geometry::step_file(dir.join("bar.step")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let geometry = Geometry::GeoScript(format!(
+        "SetFactory(\"OpenCASCADE\");\nBox(1) = {{0, 0, 0, {L}, {B}, {H}}};\nSave \"bar.step\";\n"
+    ));
+    let options = MeshOptions {
+        size: 10.0,
+        local: Vec::new(),
+        curvature: None,
+        element_cap: 10_000,
+        timeout: std::time::Duration::from_secs(30),
+    };
+    mesh_geometry(&tools(), &geometry, &options, dir.path()).unwrap();
+    let step = Geometry::step_file(dir.path().join("bar.step")).unwrap();
     assert!(step.content_bytes().starts_with(b"ISO-10303-21"));
     let a = tension(&step);
     report("tension bar (step)", &a);
@@ -253,8 +250,19 @@ fn cantilever_matches_beam_theory() {
 /// load: beam-theory root stress 12.0 MPa, SF 50 / 12 = 4.17. Excluding the
 /// whole clamp neighbourhood used to report 9.41 MPa / SF 5.31 at h = 4 and
 /// 10.42 MPa / SF 4.80 at h = 2 (unsafe), and the gate agreed. The reported
-/// stress must now never fall below the root stress, the safety factor
-/// never above the beam-theory one, and a clamp-rim value must be flagged.
+/// stress must now never fall (materially) below the root stress and the
+/// safety factor never above the beam-theory one:
+/// * h = 4: the clamp rim's zone peak SETTLES under refinement (12.45 → 12.55
+///   MPa: the root bending stress, not a singularity), so it counts (3 %
+///   discretization slack, as before) — flagged as governed at the fixture
+///   edge — and is no edge peak.
+/// * h = 2: the rim zone's peak GROWS (12.6 → 15.9 MPa, the clamp-edge
+///   singularity; its layer-normal component implies SF 2.05): it is a listed
+///   edge peak, and the zone contributes its HOT-SPOT stress, the outside field
+///   (10.4 MPa at 2.1 mm, ~3 % under beam theory there on this mesh) linearly
+///   extrapolated back to the clamp: 11.45 MPa. The slack is 5 % there — the
+///   FE field's own 3 % at the reference points plus the extrapolation —
+///   against −13 % for merely dropping the zone.
 #[test]
 fn short_cantilever_never_under_reports_the_root_stress() {
     let (l, p) = (20.0, 100.0);
@@ -274,20 +282,55 @@ fn short_cantilever_never_under_reports_the_root_stress() {
             .unwrap();
         report(&format!("short cantilever h={h}"), &a);
         let r = a.result().expect("accepted");
+        let rim = |s: &datum_fem::Solution| {
+            s.edge_zones
+                .iter()
+                .find(|z| z.edge == SingularEdge::FixtureRim)
+                .map(|z| z.max_von_mises.value)
+        };
+        eprintln!(
+            "short cantilever h={h}: outside the zone {} → {} MPa; rim zone {:?} → {:?} MPa; \
+             SF {} (governing edge {:?}), edge peaks {:?}",
+            a.coarse.max_von_mises.value,
+            a.refined.max_von_mises.value,
+            rim(&a.coarse),
+            rim(&a.refined),
+            r.safety_factor.value,
+            r.governing_edge,
+            r.edge_peaks
+        );
+        let hot_spot = r.governing_edge.is_some_and(|g| g.hot_spot);
+        assert_eq!(hot_spot, h == 2.0, "h = {h}: {:?}", r.governing_edge);
+        let slack = if hot_spot { 0.95 } else { 0.97 };
         assert!(
-            r.max_von_mises.value >= 0.97 * root,
+            r.max_von_mises.value >= slack * root,
             "h = {h}: reported {} < root stress {root}",
             r.max_von_mises.value
         );
         assert!(
-            r.safety_factor.value <= m.tensile_strength_xy / (0.97 * root),
+            r.safety_factor.value <= m.tensile_strength_xy / (slack * root),
             "h = {h}: SF {} above beam theory {}",
             r.safety_factor.value,
             m.tensile_strength_xy / root
         );
-        // The governing value sits on the idealized clamp's rim: flagged.
-        assert!(r.fixture_rim_governs, "h = {h}: {:?}", r.safety_factor);
+        // The governing value sits next to the idealized clamp's rim: flagged.
+        assert_eq!(
+            r.governing_edge.map(|g| g.edge),
+            Some(SingularEdge::FixtureRim),
+            "h = {h}: {:?}",
+            r.safety_factor
+        );
+        for e in &r.edge_peaks {
+            assert!(e.safety_factor.value < r.safety_factor.value);
+            assert!(e.growth > 0.10, "{e:?}");
+        }
+        assert_eq!(
+            r.edge_peaks.is_empty(),
+            !hot_spot,
+            "h = {h}: {:?}",
+            r.edge_peaks
+        );
         assert!(a.refined.excluded_nodes > 0);
-        assert!(a.refined.rim_max_von_mises.is_some());
+        assert!(rim(&a.refined).is_some());
     }
 }

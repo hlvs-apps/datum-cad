@@ -6,6 +6,7 @@
 //! (path length, path, content length, content), with `/` separators.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
@@ -24,22 +25,66 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+// Build the worker for the same target as the library, including Cargo's
+// configured linker. Its source is independent of the workspace dependencies.
+fn build_worker(source: &Path) {
+    let filename = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        "datum-gmsh-worker.exe"
+    } else {
+        "datum-gmsh-worker"
+    };
+    let output =
+        PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR")).join(filename);
+    let mut rustc = Command::new(std::env::var_os("RUSTC").expect("Cargo sets RUSTC"));
+    rustc
+        .arg("--target")
+        .arg(std::env::var_os("TARGET").expect("Cargo sets TARGET"))
+        .args([
+            "--edition=2021",
+            "--crate-name",
+            "datum_gmsh_worker",
+            "-C",
+            "strip=debuginfo",
+        ])
+        .arg(source)
+        .arg("-o")
+        .arg(output);
+    if let Some(linker) = std::env::var_os("RUSTC_LINKER") {
+        let mut option = std::ffi::OsString::from("linker=");
+        option.push(linker);
+        rustc.arg("-C").arg(option);
+    }
+    let status = rustc.status().expect("start rustc for the mesh worker");
+    assert!(status.success(), "build the Gmsh worker");
+}
+
 fn main() {
     let root =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
-    let mut files = vec![root.join("Cargo.toml"), root.join("build.rs")];
-    collect(&root.join("src"), &mut files);
-    let mut rel: Vec<(String, PathBuf)> = files
+    let workspace = root
+        .parent()
+        .and_then(Path::parent)
+        .expect("crate under crates/");
+    let worker = root.join("worker/main.rs");
+    build_worker(&worker);
+    let mut files = vec![root.join("build.rs"), workspace.join("Cargo.lock"), worker];
+    for dir in [root.clone(), workspace.join("crates/datum-cudss")] {
+        files.push(dir.join("Cargo.toml"));
+        let src = dir.join("src");
+        collect(&src, &mut files);
+        println!("cargo:rerun-if-changed={}", src.display());
+    }
+    let mut rel: Vec<_> = files
         .into_iter()
-        .map(|p| {
-            let r = p
-                .strip_prefix(&root)
-                .unwrap_or(&p)
+        .map(|path| {
+            let name = path
+                .strip_prefix(workspace)
+                .expect("source in workspace")
                 .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .map(|c| c.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            (r, p)
+            (name, path)
         })
         .collect();
     rel.sort();
@@ -53,8 +98,6 @@ fn main() {
         hasher.update(&bytes);
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    // New or removed source files.
-    println!("cargo:rerun-if-changed={}", root.join("src").display());
     let hex: String = hasher
         .finalize()
         .iter()

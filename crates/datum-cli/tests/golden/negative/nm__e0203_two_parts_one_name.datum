@@ -1,0 +1,11 @@
+// A name names ONE distinct part: two different parts with one name is E0203 — also when a
+// builder makes several distinct parts and names them all with one literal.
+fn brett(l: Length) -> Solid {
+    let teil = box(l, 10mm, 2mm);
+    teil.name = "brett";
+    return teil;
+}
+fn main() {
+    process fdm;
+    emit assembly(brett(10mm), brett(20mm));
+}

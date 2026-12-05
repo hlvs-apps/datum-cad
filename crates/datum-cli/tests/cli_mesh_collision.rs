@@ -215,7 +215,10 @@ fn the_mesh_judge_really_runs_in_the_default_mode() {
         .expect("the pivot fixture");
     let ((meshes, apart, touch), line) = judge_counts(pivot, true);
     assert!(meshes > 0, "no part was meshed: {line}");
-    assert!(apart > 0 && touch > 0, "no pose was decided on the meshes: {line}");
+    assert!(
+        apart > 0 && touch > 0,
+        "no pose was decided on the meshes: {line}"
+    );
     // Switched off, nothing is meshed: the parity test's two runs differ.
     let ((meshes, apart, touch), line) = judge_counts(pivot, false);
     assert_eq!((meshes, apart, touch), (0, 0, 0), "{line}");
@@ -238,7 +241,10 @@ fn the_mesh_collision_reports_exactly_what_the_kernel_reports() {
     let mut cases = example_programs();
     assert!(cases.len() >= 20, "the example list looks wrong: {cases:?}");
     let goldens = w5_goldens();
-    assert!(goldens.len() >= 3, "the W5 goldens are missing: {goldens:?}");
+    assert!(
+        goldens.len() >= 3,
+        "the W5 goldens are missing: {goldens:?}"
+    );
     cases.extend(goldens);
     cases.extend(mechanism_fixtures(&dir));
     let next = AtomicUsize::new(0);

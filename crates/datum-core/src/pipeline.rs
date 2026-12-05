@@ -72,6 +72,13 @@ pub struct CompileResult {
     /// single-source compile. Render through [`CompileResult::source_map`] so a caret
     /// raised inside an IMPORTED file shows that file's path and line.
     pub files: Vec<crate::diag::SourceFile>,
+    /// Every module `context` and the functions that read it ([`crate::context`]).
+    pub contexts: Vec<crate::context::ContextInfo>,
+    /// The PROJECT governing a module compile (`datum.toml`, found walking up from the
+    /// entry, LANGUAGE.md §7.5): its naming convention and name registry, both appended to
+    /// [`CompileResult::source`] / [`CompileResult::files`] so their diagnostics render
+    /// under their own paths. `None` for a single-source compile or without a project file.
+    pub project: Option<crate::naming::LoadedProject>,
 }
 
 impl CompileResult {
@@ -155,9 +162,24 @@ pub fn compile_up_to_with_overrides(
     // garbage stays reported.
 
     // --- Phase: Parse ---
+    let toks = crate::doc::toks(&lexed.tokens);
     let parsed = crate::parser::parse(lexed.tokens, source.len());
     result.program = parsed.program;
     result.diagnostics.extend(parsed.errors);
+    // The `///` doc comments describe parameters, fields and contexts (LANGUAGE.md §1.1).
+    result.diagnostics.extend(crate::doc::attach(
+        &mut result.program,
+        &toks,
+        &lexed.comments,
+    ));
+    // Module contexts lower to ordinary parameters (the module loader does this for
+    // a module compile; a single source is one module) — part of the front end, so a
+    // `Parse`-phase compile hands on the lowered program like `module::load` does.
+    if !result.has_errors() {
+        let report = crate::context::lower(&mut result.program);
+        result.diagnostics.extend(report.diagnostics);
+        result.contexts = report.contexts;
+    }
     result.reached = Some(Phase::Parse);
     if up_to == Phase::Parse || result.has_errors() {
         return result;
@@ -204,7 +226,10 @@ fn run_semantic_phases(
     }
 
     // --- Phase: Check ---
-    let check = crate::check::check_design(&eval.design);
+    let check = crate::check::check_design_for_roots(
+        &eval.design,
+        result.emits.iter().filter_map(|emit| emit.shape),
+    );
     result.deferred_obligations = check.deferred_obligations;
     result.diagnostics.extend(check.diagnostics);
 
@@ -262,12 +287,38 @@ fn run_semantic_phases(
         result
             .diagnostics
             .extend(crate::mechanism::check_diagnostics(&eval.design));
+        // Printed screws: which part turns, when the declaration looks like the wrong one
+        // (W0772, a hint only).
+        if !eval.design.screws.is_empty() {
+            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
+            result
+                .diagnostics
+                .extend(crate::mechanism::screw_turning_hints(&eval.design, &graphs));
+        }
         if !eval.design.joints.is_empty() {
             result
                 .diagnostics
                 .extend(crate::joint::analytic_diagnostics(&eval.design, &graphs));
         }
+        // Dovetails: the analytic proofs (cannot pull apart, the fit, the tail's strength,
+        // printable) with each half's resolved tolerance, material and print orientation;
+        // the measured ones run in `datum assembly`.
+        if !eval.design.dovetails.is_empty() {
+            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
+            result
+                .diagnostics
+                .extend(crate::dovetail::analytic_diagnostics(&eval.design, &graphs));
+        }
     }
+
+    // --- Phase: Check / part names ---
+    // LANGUAGE.md §7.5: every name names one distinct part, follows the project's
+    // convention and agrees with its registry (kernel-free).
+    result.diagnostics.extend(crate::naming::check_design(
+        &eval.design,
+        &result.program,
+        result.project.as_ref(),
+    ));
 
     // --- Phase: Check / DFM ---
     // Design-for-manufacture obligations (buildability pillar): measure each
@@ -338,6 +389,7 @@ pub fn compile_path_up_to_with_overrides(
         source: loaded.source,
         diagnostics: loaded.diagnostics,
         files: loaded.files,
+        contexts: loaded.contexts,
         ..CompileResult::default()
     };
     // The loader has done lex + parse + flatten. Treat that as having reached the
@@ -346,7 +398,20 @@ pub fn compile_path_up_to_with_overrides(
     if up_to == Phase::Lex || up_to == Phase::Parse || result.has_errors() {
         return result;
     }
+    // The project file + name registry (LANGUAGE.md §7.5), for the full pipeline only.
+    // Their own errors are reported AFTER the design's, so a broken project file never
+    // hides the design's diagnostics.
+    let mut project_diags = Vec::new();
+    if up_to == Phase::Check {
+        if let Some((project, diags)) =
+            crate::naming::load_project(entry, &mut result.source, &mut result.files)
+        {
+            result.project = Some(project);
+            project_diags = diags;
+        }
+    }
     run_semantic_phases(&mut result, up_to, overrides);
+    result.diagnostics.extend(project_diags);
     result
 }
 
@@ -361,6 +426,7 @@ pub fn compile_path_with_sibling(entry: &Path, sibling: &Path, text: &str) -> Co
         source: loaded.source,
         diagnostics: loaded.diagnostics,
         files: loaded.files,
+        contexts: loaded.contexts,
         ..CompileResult::default()
     };
     result.reached = Some(Phase::Parse);

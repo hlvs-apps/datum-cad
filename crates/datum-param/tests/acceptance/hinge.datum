@@ -1,0 +1,26 @@
+// Fusion acceptance (datum-param, Phase 6 — joints): a FREE motion. A lever whose pin turns in
+// a bore of the base plate (`pivot`, limited to -30° … 60°), held down on its pin by a cap glued
+// to the base's post. The pivot is exported as a REVOLUTE joint with datum's range as its limits;
+// the glue joints are rigid. `pin_x` moves the bore (the pivot's frame), `plate_t` the plate's
+// top (the lever's seat and the cap's post): the lever and the cap follow their joints.
+struct Axle { d: Length }
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    emit hinge();
+}
+
+pub fn hinge(pin_x: Length = 10.0mm, arm: Length = 25.0mm, plate_t: Length = 10.0mm) -> Part {
+    let bore = move(cylinder(7.8mm, plate_t, datum_z()), pin_x, 15.0mm, 0.0mm);
+    let post = move(box(6.0mm, 30.0mm, 16.0mm), 34.0mm, 0.0mm, plate_t);
+    let base = cut(fuse(box(40.0mm, 30.0mm, plate_t), post), bore);
+    let pin = move(cylinder(7.0mm, 16.0mm, datum_z()), 0.0mm, 0.0mm, 0.0mm - 16.0mm);
+    let axle = fuse(move(cylinder(7.0mm, 0.2mm, datum_z()), 0.0mm, 0.0mm, 0.0mm - plate_t), pin);
+    let lever = fuse(move(box(arm, 10.0mm, 4.0mm), -5.0mm, -5.0mm, 0.0mm), pin);
+    pivot(provide(lever.pin, Axle { d: 7.0mm }, axle), provide(base.bore, Axle { d: 7.8mm }, bore), -30.0deg, 60.0deg);
+    provide(base.cap_seat, Seat { d: 1.0mm }, move(box(1.0mm, 1.0mm, 1.0mm), 34.0mm, 0.0mm, plate_t + 16.0mm));
+    let cap = box(36.0mm, 30.0mm, 4.0mm);
+    glue(base.cap_seat, provide(cap.seat, Seat { d: 1.0mm }, move(box(1.0mm, 1.0mm, 1.0mm), 30.0mm, 0.0mm, 0.0mm)));
+    return assembly(base, lever, cap);
+}

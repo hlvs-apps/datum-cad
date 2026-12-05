@@ -4605,6 +4605,21 @@ fn canon_kind(design: &Design, kind: &crate::ir::ShapeKind) -> String {
             canon_profile(design, *profile, 0),
             design.paths.get(path.0)
         ),
+        K::SweepSections { profiles, path } => format!(
+            "SweepSections({:?},{:?})",
+            profiles
+                .iter()
+                .map(|p| canon_profile(design, *p, 0))
+                .collect::<Vec<_>>(),
+            design.paths.get(path.0)
+        ),
+        K::PlacedLoft { sections } => format!(
+            "PlacedLoft({:?})",
+            sections
+                .iter()
+                .map(|s| (canon_profile(design, s.profile, 0), s.origin, s.rotation))
+                .collect::<Vec<_>>()
+        ),
         K::Loft { profiles, height } => format!(
             "Loft({:?},{height:?})",
             profiles

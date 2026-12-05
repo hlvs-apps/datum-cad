@@ -59,6 +59,11 @@ args of `spaced_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2651..2678,
+                ),
             },
             ArgRow {
                 name: "module",
@@ -71,6 +76,11 @@ args of `spaced_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2680..2702,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -83,6 +93,11 @@ args of `spaced_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2704..2718,
+                ),
             },
             ArgRow {
                 name: "z2",
@@ -95,6 +110,11 @@ args of `spaced_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2720..2734,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -107,8 +127,14 @@ args of `spaced_gears`: Ok(
                 ),
                 derived: false,
                 formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    2736..2753,
+                ),
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {
@@ -469,6 +495,11 @@ design: Design {
                     dim: Length,
                 },
             },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
             span: 0..0,
         },
         "sla": TargetInfo {

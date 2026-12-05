@@ -1,0 +1,9 @@
+// Fusion acceptance (datum-param): derived parameters — the depth and height follow `w`.
+fn main() {
+    process fdm;
+    emit block();
+}
+
+fn block(w: Length = 40.0mm, d: Length = w / 2.0, h: Length = w / 4.0 + 2.0mm) -> Solid {
+    return box(w, d, h);
+}

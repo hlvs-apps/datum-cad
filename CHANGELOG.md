@@ -18,6 +18,310 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - The circulation check tests asymmetric wheel parts individually. A crank whose entire
   turning envelope clears its neighbors can be certified over the link pattern's period.
 
+## [0.20.0.0] - 2026-12-05
+
+### Changed
+
+- **Run structural simulations without installing CalculiX.** Single parts and assemblies now use the embedded FieldCraft solver. Datum meshes each part using the Gmsh shared library through a bundled worker. Existing FEM source files and obligations use the new backend automatically.
+
+### Added
+
+- **Accelerate larger structural solves on NVIDIA GPUs.** The default backend selects CPU or double-precision cuDSS. Set `DATUM_FEM_SOLVER=cpu` or `cuda` to choose explicitly. Large systems can use a two-level iterative solver that checks the residual of the original equations. The timings report which backend did the work.
+
+### Fixed
+
+- **Measure assemblies even at very small loads.** The solver checks equilibrium relative to the applied load so small forces remain visible to the convergence test.
+
+## [0.19.0.0] - 2026-12-05
+
+### Added
+
+- Define a round-wire compression spring between two located seats using DH or
+  1.4310 wire. Check operating preload and stress, measure bearings and guide fit,
+  certify clearance and force over declared motion, and verify installation under
+  preload before writing geometry. Use `spring_force` obligations to check the
+  emitted poses.
+- Show the operating coil in assembled CAD and drawings, list its purchase
+  specification in the BOM, and export the solved coil as an exact frozen body
+  to Fusion. See the [fixed-cap example](examples/compression_spring.datum) and
+  [two-pose plunger](examples/compression_spring_travel.datum).
+
+- Add pull springs on measured pins, torsion springs on pivots, single-disc and
+  single-turn wave springs, and geometry-only O-ring face glands. Check
+  kind-specific force, torque, capture and fit, and include the working shapes in
+  assembled STEP, Fusion export and the BOM.
+- Fuse a printed leaf spring into its host or apply a separate rectangular printed
+  coil. Check finished root attachment, installed clearance, repeated strain and
+  layer orientation, and request a linear cross-check with `spring_fem`. Assembled
+  STEP shows the working shape. Fabrication STEP/STL preserves the relaxed print.
+  [Integral leaf](examples/printed_leaf_spring.datum) · [Printed coil](examples/printed_coil_spring.datum)
+- Use `living_hinge` and `flexure_joint` for a one-piece FDM hinge with curved
+  working poses. Verify both finished roots, repeated strain and clearance over
+  the supported range, and measure its moment with `spring_torque`. Export one
+  relaxed STEP/STL print and the bent assembly. [Example](examples/printed_living_hinge.datum)
+- Settle passive spring mechanisms under `load` and unilateral `spring_stop` contact.
+  Assembly verifies finished stop bearings and reports preload-held contact, reaction
+  and signed holding effort. Use `stop_reaction`, `drive_force` and `drive_torque`
+  obligations to check emitted poses before writing geometry.
+  [Settled plunger example](examples/spring_plunger.datum)
+
+## [0.18.0.0] - 2026-12-04
+
+### Added
+
+- **Push a design into cloud Fusion and keep it in sync.** `datum export --target fusion --documents`
+  writes one Fusion document per part, a shared parameters document and an assembly with real
+  Fusion joints. `datum fusion-push` builds them in a live Fusion session and checks every part
+  against datum's own build. A later push edits a changed part in place and keeps its joint origins
+  and face references. It rebuilds only what changed, and it refuses to overwrite a document someone
+  edited in Fusion (`E0929`) or one datum did not make (`E0928`). `--tree <root>` files every
+  document into a folder tree by the `[tree]` rules in `datum.toml` (`--tree /` is the project
+  root), `--hub <name>` picks the hub, and `--only`, `--keep-going`, `--checks-only` and `--dry-run`
+  narrow a push. `--param-check` moves a parameter and proves that every document that reads it
+  follows.
+- **Name your parts and keep a part list.** `part.name = "…";` gives a part its project name. The
+  naming convention in `datum.toml` checks it (`E0200`–`E0210`), and the registry `datum-names.toml`
+  keeps every name unique with its number and dates. `datum names list | register | rename | retire
+  | rebind | backfill` manage it, and `datum names csv` writes the part list as a CSV for Excel,
+  with the columns you define in `[partlist]`.
+- **Split a part too big for the printer.** `dovetail_joint(...)` with `joint(socket, tail)`, and the
+  stacked `lap_dovetail(...)`, join two printed halves rigidly. `datum check` proves the undercut,
+  the sliding fit, the neck strength and that it prints (`E0793`–`E0798`). `datum assembly` measures
+  the built joint: pulled apart, seated, lifted, pushed, and each tail attached and intact
+  (`E0799`). The mounting instructions say to slide the tails in, then bolt.
+- **Run FEM on an assembly.** `load_case(assembly, …, contact(mu) | tied())` analyses the members
+  together, joined the way the real parts are. Touching faces are in contact or tied, printed
+  screws carry their preload, and bolts are springs. Two new obligations are `joint_gap(a, c)` and the stiffness comparison
+  `max_deflection(a, c) <= k * max_deflection(b, d)`.
+- **Share one configuration across a module.** `context c: Cfg = cfg();` makes a configuration
+  available to every function of a module without passing it along. `datum configure` and the
+  parametric export flatten a struct argument or a context into its fields.
+- **Describe a parameter with a `///` doc comment.** Write `///` above a function parameter,
+  struct field or module `context`, or once after it on its line (`tb: Length = 3mm, /// …`).
+  The parametric export carries the description verbatim. A Fusion user parameter's comment is
+  now the description, the documents the parameter changes and its range
+  (`Dicke der Schalbretter … → 1-BS-A-2001_Unterjoch, … (+12) [≥ 1 mm]`) instead of
+  `datum: c.tb`. Plain `//` comments are never exported. An item described twice is `E0960`; an
+  exported parameter without a description is `W0960`, a description over 160 characters `W0961`,
+  a parameter that changes no exported document `W0962` (its comment ends `→ –`).
+- Fusion user parameters are recognised by a `datum` / `name` attribute instead of their comment.
+  `datum fusion-push` updates a changed description in place (an `update`, never a rebuild) and
+  stamps documents of older exports on their next update.
+
+### Changed
+
+- **A stress peak at an idealised sharp edge no longer decides `safety_factor`.** A peak at a
+  fixture edge, a joint rim or a sharp inner corner that keeps growing as the mesh is refined is a
+  singularity of the model. It is replaced by the hot-spot stress from the field around it and
+  listed as warning `W0816`. Each edge is judged on its own, so a peak that settles still counts.
+  Next to a singular clamp edge, `safety_factor` may read up to about 5 % above beam theory.
+- One named assembly exported in several poses writes `<name>_<pose>.step`, not `<name>-2.step`.
+- Fusion scripts are minified by default (`--readable` writes the long form), and large exports
+  are split into staged calls.
+- `fusion-push` now also rebuilds a document when its constant geometry or its joints change, and
+  renaming a part rebuilds its assembly. A parameter change is still an update in place. On the
+  first push with this release, a document pushed by an older datum whose content changed is
+  rebuilt once, edited in place first so its faces and joint origins stay.
+
+### Fixed
+
+- `fusion-push` never closes a Fusion document with unsaved changes. It never takes over another
+  export's documents, never re-signs a document edited in Fusion, and sets a parameter back when its
+  check fails part-way. `--dry-run` changes nothing in Fusion. Rerunning a stopped push in the same
+  session closes datum's own unfinished copies.
+- `fusion-push` rebuilds a part whose constant geometry or joints changed. Before, it reported the
+  part as up to date.
+- Assembly FEM no longer passes what it did not measure. An unmeasured joint gap is now `W0808`, a
+  screw preload the mesh cannot apply is `W0809`, and a missed share of a load region is `W0806`.
+  `joint_gap` on a `tied()` case is `E0816`.
+- A dovetail tail that is not attached to its half fails `E0799`.
+- A part that reads a module context builds the same in `datum configure`, the parametric export
+  and the plain build. A configure wrapper for a context declared in the entry module compiles.
+- `datum assembly --help` shows its own description again.
+
+## [0.17.0.0] - 2026-12-01
+
+### Added
+
+- **Cut sheet parts from a datum assembly.** Select `laser_cut` to export one millimetre-scale SVG and DXF per plate alongside its STEP and STL. Set `kerf` to the measured cut width, or leave it at zero for compensation in CAM.
+- Verify sheet thickness, through cuts and cutter reach on the built solid. The tab-and-slot stand and bonded window examples show how flat cutter paths correspond to solved 3D assemblies. Fusion exports retain parametric plates and joints and record each plate's kerf and sheet normal.
+
+### Fixed
+
+- Each emitted part keeps its manufacturing settings. Later assignments cannot change its cutter files, wall check, or material diagnostic. Conflicting manufacturing settings for a shared part report both uses.
+
+## [0.16.0.0] - 2026-12-01
+
+### Added
+
+- `ellipse_profile(width, height)` constructs an ellipse from its full diameters.
+  `spline_profile(points)` interpolates a closed outline through ordered 2D landmarks.
+  Both can be extruded, revolved, swept, or used as loft sections. Fusion exports
+  ellipses in native sketch features with driving dimensions for both radii.
+- `loft_sections([(profile, origin, rotation), …])` blends profiles at independently
+  positioned and rotated stations. Fusion exports these features as frozen geometry.
+- `surface_patch(rows)` constructs a tensor-product B-spline face from a 3D control net.
+  Move an interior control point to reshape its local knot spans. `trim_surface` retains
+  a rectangular UV region. `thicken` gives a face signed thickness, and `stitch`
+  sews faces sharing their boundaries into a closed solid. Fusion exports the trimmed
+  sheet as an exact base feature followed by native Thicken or Stitch. Thickness can
+  be edited in Fusion. Control-net and trim edits require re-export from Datum.
+- `sweep_sections(profiles, path)` varies the section along open or closed point paths,
+  circular arcs, and helices. Each section is pinned to its path station.
+- `plain_washer(M8)` and the optional fourth argument of `bolt` add an ISO 7089
+  head-side washer. Its thickness shifts the screw, and the assembly export and bill
+  of materials include the installed washer.
+
+## [0.15.0.0] - 2026-11-30
+
+### Added
+
+- **Parametric export to Autodesk Fusion: `datum export <PATH> --target fusion -o <dir>`.** The
+  part function (`--fn`, else the first `emit`) becomes `<design>.fusion.ts`, a script for the
+  Fusion MCP that rebuilds it with its parameters as Fusion user parameters, plus
+  `<design>.fusion.params.ts` to change them in the open document.
+  - It exports what `datum build` builds. For the deliverable `fn main` emits, the values are
+    the emitted call's arguments (`emit plate(80mm)` is an 80 mm plate, a computed argument by
+    its value, said in the parameter's comment) and `main`'s `process … { … }` settings apply;
+    `--set name=value` overrides a value. With several emits of the function the first is
+    exported (a note names the others). Before anything is written the export is compared with
+    datum's own build at the same values; any difference is `E0924`, naming the first
+    differing number and the likely cause.
+  - An assembly keeps its parts, with one Fusion component per distinct part (datum export's
+    distinct-print rule, and the same parameters), identical copies occurrences of it at the
+    solved poses `datum assembly -o` writes, `br/a` members inside a sub-assembly `br`,
+    fasteners and norm panel nuts as purchased components (part number, envelope), custom nut
+    solids as parts, `reference(…)` geometry as reference components.
+  - **Poses follow the parameters: every part is placed by a Fusion joint.** The connector that
+    placed a part in datum's solve becomes a joint — its two mate frames and its motion as
+    expressions of the parameters (`docs/targets/JOINTS.md`): glued, nested, bolted and
+    panel-mounted parts and screws are rigid joints, a `pivot` is a revolute joint limited to
+    its range, a `slide` / `rail` a slider, a `rest` a planar joint, a gear mesh a revolute
+    joint at its centre distance, a ball / hinge joint a ball / revolute joint; fasteners ride
+    on the plate their head bears on, panel nuts on their panel. Change `plate_height` of the
+    `bolted_assembly` in Fusion and plate `b` and both screws move with it.
+  - A located interface's mate frame (`provide(face, sig, locator)`) now follows its locator's
+    `move` / `rotate` numbers (no more `W0901` for `frame origin ← …`), and a panel mount's
+    panel thickness follows the signature's `t`.
+  - A pose its joint cannot follow — a fastener's seat or a panel nut's top measured on
+    geometry, a mechanism driver `at`, a solved loop, a ride, a gear's tooth phase — is
+    reported (`W0920`); a loop that moves (`W0940`) and a freedom no joint kind holds (`W0941`)
+    too. A component Fusion cannot build is exported as one exact frozen body (`W0921`).
+    A value that follows a parameter but cannot stay parametric is one `W0901` per object, not
+    one per number.
+  - The joint proofs and the obligations run on the exported design before anything is
+    written, with `datum export`'s exit codes. `--strict` refuses any frozen, fixed or
+    structural fallback (`E0920`); `--part <name>` exports one component.
+  - A script too large for one MCP call (~30 KB) moves its frozen bodies' data into
+    `<design>.fusion.data-01.ts`, `-02`, … (a fixed two-digit width), run first in the order
+    the main script's header lists by name; a file still over the limit is warned (`W0923`).
+    Every data script stores a mark with the export's identity, and the main script checks
+    them all before it builds, so data an older export left in the document under the same body
+    names is refused, never built.
+  - **datum's conditions are checked in Fusion.** The design's `require` / `ensure`
+    predicates, `if` decisions and ranges are written as Fusion expressions over the same live
+    parameters the geometry follows (editing a derived parameter directly is checked too): the
+    parameters script checks them with ALL the new values together (a value that refers to
+    another parameter sees its new value) BEFORE it changes any parameter and refuses (naming
+    the condition) a value datum would decide otherwise; both scripts check them again after
+    the recompute, and a failure there puts every parameter back before the script fails. A
+    condition that is a tie at export (`require(a + b <= c)` at 1 + 2 = 3 mm, which Fusion's
+    centimetres evaluate as 0.30000000000000004 > 0.3) keeps its outcome; only a clear
+    difference counts. A comparison with a count on either side is exact, as in datum. A
+    parameter named `constructor` works. A condition Fusion cannot evaluate is warned
+    (`W0922`, pointing at its `require` / `if`).
+  - The parameters script only changes its own export. The build script stamps the design
+    with the export's identity (its file name, its scope — the assembly or the `--part`
+    component — and a hash of the model); the parameters script refuses another open design
+    and changes nothing unless every parameter it sets exists.
+  - **The export builds the design first.** datum's own geometry build of the design at the
+    exported values runs before anything is written: `--set width=0mm` on a box is `E0422`,
+    exit 1, nothing written. With `--part` the name is checked first (a wrong one is `E0923`,
+    exit 2) and only the parts it exports are built.
+  - **A re-export cleans up after the previous one.** Files of an earlier export of the same
+    design into the same directory that this export no longer writes (an old data script, a
+    parameters script) are removed in the same transaction — only files the export wrote and
+    nobody edited since: every file starts with a `// datum export <name> <hash>` line. A file
+    that is only named like one (your own, an edited parameters script) is kept and reported.
+  - `--strict` also refuses a feature held in its form at export (`W0913`: a `cut_opt` whose
+    tool misses — also a fixed tool beside a plate whose size is a parameter —, a zero offset), a condition Fusion cannot check (`W0922`) and a file over the
+    size of one call (`W0923`); without `--strict` each is a warning.
+  - A `pivot` whose range does not contain the principal angle of its pose (limits
+    250° … 290° at 270°) is limited to −20° … 20° about the exported pose, not 340° … 380°.
+    A pivot is exported at the turn datum placed it at, so a full-turn pivot at its upper stop
+    (`at = 360°`, range 0° … 360°) turns −360° … 0° from there, and a turn already inside a
+    range wider than a turn stays where it is.
+  - Checked in Fusion: a plate, the `sub_assembly` and the `bolted_assembly` examples and a
+    hinge match datum's STEPs body for body, before and after a parameter change — the moved
+    plate, the screws and the lever where datum puts them, the hinge's revolute joint limited
+    to datum's range and turned to a pose datum builds the same way.
+    The script's report names every body by the member that holds it, whatever order Fusion
+    lists the occurrences in.
+
+### Changed
+
+- **`circle_profile(d)` is an exact circle.** It used to be the inscribed 64-gon, so an
+  extrude was a 64-sided prism, a revolve a band of 64 cones and a sweep a faceted pipe. The
+  kernel now builds two true half-circle edges for every consumer — `extrude`, `revolve`,
+  `sweep` (arc, helix and point paths), `loft` and `offset_profile` — so the faces are real
+  cylinders, tori and pipes. Existing designs change slightly, because a solid built from a circle
+  grows by the 64-gon's missing area (+0.161 % in volume for an extrude, sweep or revolve of
+  a circle, e.g. `examples/sweep_pipe.datum` 3695.1591 → 3701.1017 mm³); a loft through a
+  circle blends different surfaces (`examples/loft_transition.datum` about +0.7 %). The
+  parametric export's equivalence checks no longer carry a 64-gon allowance: datum and the
+  exported model agree within 1e-6 for circles too, lofts included.
+- **`rounded_rect_profile(w, h, r)` builds exact corner arcs.** Each corner used to be a
+  16-segment polygon (the whole outline a 68-gon); the kernel now builds four straight sides
+  and four true quarter arcs for every consumer (`2r == h` is a stadium, `2r == w == h` the
+  circle), so the corners are real cylinder / torus faces. A small geometry change: a solid
+  built from a rounded rect grows by the polygon's missing corner area, e.g.
+  `extrude(rounded_rect_profile(40mm, 20mm, 9mm), 10mm)` 7300.60 → 7304.69 mm³ (the exact
+  `(w·h − (4−π)·r²)·height`, +0.056 %). The parametric export's rounded rectangle now
+  matches datum within 1e-6.
+- **A `fillet_profile` of an offset round profile says "already round" again.**
+  `fillet_profile(offset_profile(circle_profile(d), -1mm), 0.5mm)` built before the circle
+  became exact (the offset 64-gon had corners) and then failed in the kernel with a vague
+  "no sharp corner to round". `datum check` now rejects it with the `E0488` "base is already
+  round" message — likewise an offset of a `rounded_rect_profile` whose corners stay round;
+  an inward offset deeper than the corner radius leaves sharp corners, which a fillet rounds
+  as before. An offset that collapses the profile (`offset_profile(circle_profile(10mm),
+  -6mm)`) is not called round: its own `E0487` is reported. The chain walk of this check is
+  charged to the evaluation fuel.
+- **A rounded rect whose side is shorter than 1e-7 mm builds.** A side of `rounded_rect_profile`
+  between 1e-9 and 1e-7 mm long (`w − 2r = 5e-8 mm`) was kept as an edge the kernel refuses
+  (`E0443`); it is dropped like a stadium's, in datum and in the parametric export.
+
+## [0.14.0.0] - 2026-11-30
+
+### Added
+
+- **Say which part of a printed screw turns.** `screw(hole, thread, turning(hole))` turns the
+  hole's part: a nut screwed onto a fixed stud is checked at every angle, and the stud's part
+  (a bracket keyed in its hole) stays at its modeled angle instead of being swept round its stud
+  into false collisions. `turning(hole, thread)` turns both, for when either may turn or it does
+  not matter which. Without the argument the thread's part turns, as before. A swept nut keeps
+  its threaded bore empty, so the stud inside it is no collision. `turning(…)` names the screw's
+  own operands, each once (`E0770`).
+- `W0772`: a hint at `check` when a `screw` turns a part that is held (the ground part, or fixed
+  to it by a panel mount, a bond, …) while its hole's part is free; `turning(thread)` silences
+  it. The same hint flags `turning(hole)` on a held hole part while the thread's part is free;
+  `turning(hole, thread)` silences that one.
+
+## [0.13.1.0] - 2026-11-30
+
+### Fixed
+
+- **A part that floats on its `rest` holds nothing down.** A hinged lid whose `rest` contact is
+  not proven (`E0786`, or `W0786` when it cannot be measured) was let back in as a stop once its
+  own slide-off claims held, and then retained a part nested under it. It is now no stop for
+  another part, and neither is a part fixed to it (unless that body is fixed to ground). The
+  nested part is `E0366` beside an `E0786`, and INDETERMINATE beside a `W0786`. A part turning
+  on a pin of the lid is still held on that pin.
+- **A far moving pair of an untraced screwed part is not passed.** A moving pair with a screwed
+  part the view cannot turn (`W0771`) was dropped unlisted when its boxes at the modeled angle
+  were apart over the whole sweep, so that motion's line read PASS. It is now listed
+  INDETERMINATE, and so is the motion.
+
 ## [0.13.0.0] - 2026-11-29
 
 ### Added

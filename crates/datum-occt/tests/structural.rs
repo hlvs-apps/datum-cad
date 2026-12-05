@@ -1,22 +1,23 @@
 //! `GeometryBackend::structural` through the REAL backend path (W4b, T8): OCCT solid →
-//! deterministic STEP bytes → gmsh → CalculiX → convergence gate, with fixtures and
+//! deterministic STEP bytes → Gmsh → FieldCraft → convergence gate, with fixtures and
 //! forces selected by REGION SOLIDS (OCCT classification of every boundary-facet
 //! centroid; IN or ON ⇒ selected).
 //!
-//! These tests need gmsh and CalculiX (`ccx`). Decision D10: without them they FAIL
+//! These tests need Gmsh. Decision D10: without them they FAIL
 //! (never skip), and the failure carries the install hint.
 //!
 //! Beam-theory tolerances are datum-fem's (crates/datum-fem/tests/benchmarks.rs): tip
-//! deflection 3 %; the reported max stress (the whole-part maximum, clamp rim
-//! included) within [0.97, 1.25] × the root bending stress; the safety factor never
+//! deflection 3 %; the reported max stress (singular clamp-edge peaks excluded, the
+//! clamp zone counted or its hot spot) within [0.97, 1.25] × the root bending stress (0.95
+//! for a hot spot); the safety factor never
 //! above the beam-theory one (3 % slack).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use datum_core::geom::{
-    FemBound, FemCase, FemFixture, FemForce, FemIndeterminate, FemInvalid, FemLimits, FemMaterial,
-    FemMeshSpec, FemOutcome, FemPrint, FemQuantity, FemRegionKind, FemReport, FemStressMode,
+    FemBound, FemCase, FemEdgeKind, FemFixture, FemForce, FemIndeterminate, FemInvalid, FemLimits,
+    FemMaterial, FemMeshSpec, FemOutcome, FemPrint, FemRegionKind, FemReport, FemStressMode,
     FemTimings, FemTool, GeometryBackend, Handle, StubBackend,
 };
 use datum_occt::{FemConfig, OcctBackend};
@@ -32,7 +33,7 @@ fn tmp_root() -> PathBuf {
 }
 
 /// A backend with scratch under the target dir and NO result cache (every test
-/// really runs gmsh + ccx).
+/// really runs Gmsh + FieldCraft).
 fn backend() -> OcctBackend {
     let mut b = OcctBackend::new();
     b.set_fem_config(
@@ -93,12 +94,13 @@ fn measured(what: &str, outcome: FemOutcome) -> FemReport {
         FemOutcome::Measured(r) => {
             let run = &r.run;
             eprintln!(
-                "[fem] {what}: SF {:.3} ({}, rim {}) vM {:.2} MPa il {:.2} MPa (outside the \
+                "[fem] {what}: SF {:.3} ({}, edge {:?}, edge peaks {:?}) vM {:.2} MPa il {:.2} MPa (outside the \
                  rim: σn {:.2} τ {:.2}) defl {:.4} mm {:?} | \
                  h {:.3}/{:.3} mm, {}+{} tets, {:.2} s (cache {})",
                 r.safety_factor.value,
                 r.safety_factor.mode.label(),
-                r.fixture_rim_governs,
+                r.governing_edge,
+                r.edge_peaks,
                 r.max_von_mises.value,
                 r.max_interlayer.value,
                 r.max_layer_normal.value,
@@ -116,7 +118,7 @@ fn measured(what: &str, outcome: FemOutcome) -> FemReport {
         }
         FemOutcome::Indeterminate(i) => panic!(
             "{what}: expected a measurement, got INDETERMINATE: {i} (fix: {}). \
-             FEM tests need gmsh and CalculiX (D10: fail, never skip)",
+             FEM tests need Gmsh (D10: fail, never skip)",
             i.hint()
         ),
         FemOutcome::Invalid(e) => panic!("{what}: expected a measurement, got INVALID: {e}"),
@@ -168,30 +170,42 @@ fn cantilever_matches_beam_theory_through_the_backend() {
     );
     assert!((r.max_deflection.location[0] - L).abs() < 1e-6);
 
-    // Root stress vs 6PL/(b h²): never below (3 %), the clamp rim may raise it (25 %).
+    // Root stress vs 6PL/(b h²): never below (3 %; 5 % when it is the clamp zone's
+    // hot-spot stress — datum-fem's benchmarks), the clamp rim may raise it (25 %).
     let root = 6.0 * P * L / (B * H * H);
     let vm = r.max_von_mises.value;
+    let slack = if r.governing_edge.is_some_and(|g| g.hot_spot) {
+        0.95
+    } else {
+        0.97
+    };
     assert!(
-        vm >= 0.97 * root && vm <= 1.25 * root,
+        vm >= slack * root && vm <= 1.25 * root,
         "max vM {vm} vs root {root}"
     );
     assert!(r.max_von_mises.location[0] <= r.run.coarse.mesh_size + 1e-9);
     // The safety factor is never above the beam-theory one. Printed along +Z the
     // bending stress lies in the layer plane; only the all-DOF clamp (its suppressed
     // Poisson contraction) puts tension across the layers at the root, so when an
-    // interlayer check governs it must be the idealized clamp's rim — flagged.
-    assert!(r.safety_factor.value <= pla().tensile_strength_xy / (0.97 * root));
+    // interlayer check governs it must be next to the idealized clamp's rim — flagged.
+    assert!(r.safety_factor.value <= pla().tensile_strength_xy / (slack * root));
     assert!(r.safety_factor.value <= pla().tensile_strength_xy / vm + 1e-12);
     if r.safety_factor.mode != FemStressMode::InPlane {
-        assert!(
-            r.safety_factor.at_fixture_rim && r.fixture_rim_governs,
+        assert_eq!(
+            r.governing_edge.map(|g| g.edge),
+            Some(FemEdgeKind::FixtureRim),
             "{:?}",
             r.safety_factor
         );
         assert_eq!(r.safety_factor.strength, pla().tensile_strength_z);
     }
+    // A singular clamp-edge peak is listed (W0816), never counted.
+    for p in &r.edge_peaks {
+        assert_eq!(p.edge, FemEdgeKind::FixtureRim, "{p:?}");
+        assert!(p.safety_factor.value < r.safety_factor.value);
+    }
     assert!(!r.run.from_cache);
-    assert!(!r.run.gmsh_version.is_empty() && !r.run.ccx_version.is_empty());
+    assert!(!r.run.gmsh_version.is_empty() && !r.run.solver_version.is_empty());
 }
 
 #[test]
@@ -388,11 +402,11 @@ fn missing_gmsh_is_indeterminate_with_the_install_hint() {
                             searched.contains("DATUM_GMSH=/nonexistent/gmsh"),
                             "{searched}"
                         );
-                        assert!(hint.contains("apt install gmsh calculix-ccx"), "{hint}");
+                        assert!(hint.contains("apt install libgmsh-dev"), "{hint}");
                     }
                     other => panic!("expected ToolMissing, got {other:?}"),
                 }
-                assert!(i.to_string().contains("apt install gmsh calculix-ccx"));
+                assert!(i.to_string().contains("apt install libgmsh-dev"));
             }
             other => panic!("expected Indeterminate, got {other:?}"),
         }
@@ -487,8 +501,13 @@ fn two_runs_give_identical_numbers_and_a_cached_rerun_too() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A sharp re-entrant corner's stress is a singularity: it GROWS under refinement. It
+/// used to leave the case NOT CONVERGED (`W0802`); now (LANGUAGE.md §9.2, singular edges)
+/// the case is measured away from it and the corner's peak is a listed edge peak
+/// (`W0816`) at the corner, implying a lower safety factor than the governing one. (The
+/// kernel's sharp-edge hint for a `W0802` that does occur is covered below.)
 #[test]
-fn a_sharp_reentrant_corner_is_not_converged_and_names_the_corner() {
+fn a_sharp_reentrant_corner_is_an_edge_peak_at_the_corner() {
     let mut b = backend();
     // An L bracket: arm A along X ([0,40]×[0,10]), arm B along Y ([0,10]×[0,40]),
     // 10 mm thick; the sharp 270° edge runs along Z at (10, 10).
@@ -520,52 +539,27 @@ fn a_sharp_reentrant_corner_is_not_converged_and_names_the_corner() {
         limits: FemLimits::default(),
         vtu: Some(tmp_root().join("vtu").join("l-bracket.vtu")),
     };
-    match b.structural(&case).unwrap() {
-        FemOutcome::Indeterminate(i) => {
-            let msg = i.to_string();
-            let hint = i.hint();
-            match *i {
-                FemIndeterminate::NonConverged {
-                    quantity,
-                    coarse,
-                    refined,
-                    location,
-                    peak_surface,
-                    ref run,
-                    ..
-                } => {
-                    eprintln!("[fem] L bracket: {msg}");
-                    // A stress (von Mises or interlayer — both are singular at the
-                    // sharp edge; the gate names the first that grows).
-                    assert!(
-                        matches!(
-                            quantity,
-                            FemQuantity::MaxVonMises | FemQuantity::MaxInterlayer
-                        ),
-                        "{quantity:?}"
-                    );
-                    assert!(refined > coarse);
-                    let d = ((location[0] - 10.0).powi(2) + (location[1] - 10.0).powi(2)).sqrt();
-                    assert!(d <= run.refined.mesh_size, "location {location:?}");
-                    assert!(msg.contains("NOT CONVERGED"), "{msg}");
-                    // The kernel sees the sharp re-entrant edge at the peak: the
-                    // singularity hint, never mesh-size advice.
-                    let surface = peak_surface.expect("the peak's surface is queried");
-                    assert!(surface.sharp_reentrant_edge, "{surface:?}");
-                    assert!(
-                        hint.contains("a stress singularity") && hint.contains("fillet"),
-                        "{hint}"
-                    );
-                    // The VTU of the refined mesh is written for inspection.
-                    let vtu = run.vtu.as_ref().expect("a VTU was requested");
-                    assert_eq!(vtu.error, None);
-                    assert!(std::fs::metadata(&vtu.path).unwrap().len() > 1000);
-                }
-                ref other => panic!("expected NonConverged, got {other:?}"),
-            }
-        }
-        other => panic!("expected INDETERMINATE (not converged), got {other:?}"),
-    }
+    let r = measured("L bracket", b.structural(&case).unwrap());
+    let corner = r
+        .edge_peaks
+        .iter()
+        .find(|p| p.edge == FemEdgeKind::ReentrantCorner)
+        .unwrap_or_else(|| panic!("the corner's peak is listed: {:?}", r.edge_peaks));
+    assert_eq!(corner.member, None);
+    assert!(corner.growth > 0.10, "{corner:?}");
+    assert!(corner.safety_factor.value < r.safety_factor.value);
+    let at = corner.safety_factor.location;
+    let d = ((at[0] - 10.0).powi(2) + (at[1] - 10.0).powi(2)).sqrt();
+    assert!(d <= r.run.coarse.mesh_size, "peak at {at:?}");
+    // The governing stress is no singular peak.
+    assert!(
+        r.max_von_mises.value < corner.safety_factor.stress
+            || corner.safety_factor.mode != FemStressMode::InPlane
+    );
+    // The VTU of the refined mesh is written for inspection.
+    let vtu = r.run.vtu.as_ref().expect("a VTU was requested");
+    assert_eq!(vtu.error, None);
+    assert!(std::fs::metadata(&vtu.path).unwrap().len() > 1000);
 }
 
 /// The L bracket of the test above: arm A along X, arm B along Y, 10 mm thick, the

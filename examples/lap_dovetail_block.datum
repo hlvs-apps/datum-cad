@@ -1,0 +1,73 @@
+// lap_dovetail_block.datum — a plate too big for the printer, split in two and joined again by
+// a STACKED LAP: along the seam the upper half keeps the UPPER layer of the plate, the lower half
+// the LOWER layer; the two layers lie on each other, and each layer carries a dovetail tail that
+// reaches past the lap into the other half (`lap_dovetail`, no ledge, no fillet). Two printed M6
+// screws go through BOTH layers: a clearance hole in the upper layer (the head on top), the
+// thread only in the lower layer — they press the layers together and hold the one direction the
+// dovetails leave free, the lift.
+//
+//   x:  upper_half  -30 ......... 0 ==== lap ==== 12 ......... 42  lower_half
+//       upper layer (z 5..10):  upper_half to x = 12, its tail on into a socket of lower_half
+//       lower layer (z 0..5):   lower_half from x = 0, its tail on into a socket of upper_half
+//
+// Assembly: lower `upper_half` onto `lower_half` (its tail into the upper socket, its socket over
+// the lower tail) until it rests on the lap, then screw.
+//
+//   datum check    examples/lap_dovetail_block.datum
+//   datum assembly examples/lap_dovetail_block.datum
+
+// A printed M6 screw, own frame: axis +Z, the head's outer face on Z = 0 (printed head down),
+// a Ø10 × 4 head with a 5 mm hex socket, a plain shank through the 5 mm upper layer, 5 mm of thread.
+struct Schraube { teil: Solid, gewinde: Solid }
+fn schraube() -> Schraube {
+    let kopf = cut(cylinder(10mm, 4mm, datum_z()),
+                   move(extrude(regular_profile(6, 5mm), 3.01mm, datum_z()), 0mm, 0mm, -0.01mm));
+    let schaft = move(cylinder(5mm, 5.02mm, datum_z()), 0mm, 0mm, 3.99mm);
+    let gewinde = move(printed_thread(6mm, 1mm, 5mm), 0mm, 0mm, 9mm);
+    return Schraube { teil: fuse(kopf, schaft, gewinde), gewinde: gewinde };
+}
+
+fn main() {
+    process fdm;
+    // One lap dovetail per layer: 10 mm neck, 6 mm deep, the 5 mm layer tall, 14°, 60 N each.
+    // The upper-layer half prints with support under its layer (`supported`).
+    let d = lap_dovetail(10mm, 6mm, 5mm, 14deg, 60N, supported);
+    // Upper layer: the builder frame on lower_half's step face (x = 12) at the lap plane (z = 5).
+    let tail_o = move(d.tail, 12mm, 0mm, 5mm);
+    let sock_o = move(d.socket, 12mm, 0mm, 5mm);
+    // Lower layer: the same features turned 180° about the seam's y, on upper_half's step face
+    // (x = 0): the tail points into upper_half and hangs below the lap plane.
+    let tail_u = move(rotate(d.tail, 0, 1, 0, 180deg), 0mm, 0mm, 5mm);
+    let sock_u = move(rotate(d.socket, 0, 1, 0, 180deg), 0mm, 0mm, 5mm);
+
+    // The two screws in the lap (x = 6, y = ±14): thread holes in lower_half's layer, clearance
+    // holes through upper_half's layer.
+    let loch1 = move(rotate(printed_thread_hole(6mm, 1mm, 6mm), 1, 0, 0, 180deg), 6mm, -14mm, 5mm);
+    let loch2 = move(rotate(printed_thread_hole(6mm, 1mm, 6mm), 1, 0, 0, 180deg), 6mm, 14mm, 5mm);
+    let frei = fuse(move(cylinder(6.6mm, 7mm, datum_z()), 6mm, -14mm, 4mm),
+                    move(cylinder(6.6mm, 7mm, datum_z()), 6mm, 14mm, 4mm));
+
+    // The halves: each its full region and its layer of the lap, the butt faces 0.25 mm (the fit)
+    // apart; tails fused in, sockets cut LAST.
+    let oben = fuse(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm),
+                    move(box(11.75mm, 60mm, 5mm), 0mm, -30mm, 5mm));
+    let upper_half = cut(fuse(cut(oben, frei), tail_o), sock_u);
+    upper_half.material = pla;
+    let unten = fuse(move(box(30mm, 60mm, 10mm), 12mm, -30mm, 0mm),
+                     move(box(11.75mm, 60mm, 5mm), 0.25mm, -30mm, 0mm));
+    let lower_half = cut(cut(cut(fuse(unten, tail_u), loch1), loch2), sock_o);
+    lower_half.material = pla;
+
+    let s1 = schraube();
+    let s2 = schraube();
+    let schraube_1 = s1.teil;
+    let schraube_2 = s2.teil;
+    schraube_1.material = pla;
+    schraube_2.material = pla;
+
+    joint(sock_o, tail_o);
+    joint(sock_u, tail_u);
+    screw(loch1, s1.gewinde);
+    screw(loch2, s2.gewinde);
+    emit assembly(lower_half, upper_half, schraube_1, schraube_2);
+}

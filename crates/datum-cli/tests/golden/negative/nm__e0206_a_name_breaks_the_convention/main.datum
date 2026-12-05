@@ -1,0 +1,8 @@
+// With a project file every name follows its convention: the caret points at the wrong
+// field (here the group `XX`).
+fn main() {
+    process fdm;
+    let a = box(10mm, 10mm, 2mm);
+    a.name = "3-XX-A-2001_Platte";
+    emit a;
+}

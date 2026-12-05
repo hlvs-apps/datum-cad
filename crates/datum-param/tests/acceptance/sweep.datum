@@ -1,0 +1,9 @@
+// Fusion acceptance (datum-param): a pipe elbow — a circle swept along an arc.
+fn main() {
+    process fdm;
+    emit elbow();
+}
+
+fn elbow(pipe_d: Length = 6.0mm, bend_r: Length = 30.0mm, bend: Angle = 90.0deg) -> Solid {
+    return sweep(circle_profile(pipe_d), arc_path(bend_r, bend));
+}

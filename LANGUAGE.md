@@ -29,7 +29,7 @@ Generating any of these is a compile error. They are called out here so you neve
   there is no such pattern either, because `let` requires an initializer and bindings do not
   reassign. Compute the value with a helper function or arithmetic instead.
 - **No `while`, no `loop`, no `match`, no `break`/`continue`.** The only loop is the bounded
-  `for` over a range or a list ([§7.2](#72-for--bounded-loop)); its expression twin is the
+  `for` over a range or a list ([§7.3](#73-for--bounded-loop)); its expression twin is the
   list comprehension `[e for i in lo..hi]` ([§6.1](#61-lists-t)). `while true {}` → `E0002`.
 - **No boolean operators or extra arithmetic operators.** The complete operator set is
   `+  -  *  /  >=  >  <=  <  ==  =`. There is **no** `!=`, `&&`, `||`, `!`, `%`, exponent,
@@ -39,8 +39,12 @@ Generating any of these is a compile error. They are called out here so you neve
   fixed tuple `(T, U, …)`.
 - **No user-defined types beyond `struct`.** No enums, type aliases, unions, traits, generics,
   or function types.
-- **No general string type.** A string literal is legal **only** as an `import` path
-  (`import "lib/parts";`). There are no string escapes and no block comments (`/* */`).
+- **No general string type.** A string literal is legal in exactly two places: an `import`
+  path (`import "lib/parts";`, also the asset path of `import_geometry` / `import_assembly`) and
+  the right-hand side of a part NAME, `part.name = "3-BS-A-2001_Kopf";`
+  ([§7.5](#75-part-names-the-project-file-and-the-name-registry)). A string is never a value: it
+  cannot be bound (`let s = "x";` is `E0002`), passed, returned or compared, and any other
+  assignment of one is `E0200`. There are no string escapes and no block comments (`/* */`).
 - **No boolean literals.** `true` / `false` are not keywords; they lex as identifiers and
   resolve to "unknown name" (`E0100`). Get a `Bool` from a comparison.
 - **Tuple arity is ≥ 2.** `(a)` is grouping (collapses to `a`), not a 1-tuple. `()` parses but
@@ -49,9 +53,15 @@ Generating any of these is a compile error. They are called out here so you neve
   A spread is legal only in a call's argument list, into a variadic builtin. (The `..` of a range
   `lo..hi` in a `for` or a list comprehension is not a spread.)
 - **Assignment `=` is a statement, not an expression**, and the **only** assignable places are
-  `part.process`, `part.material` and `part.print_up` ([§7.4](#74-process-emit-and-the-per-part-process)).
+  `part.process`, `part.material` and `part.print_up` ([§7.4](#74-process-emit-and-the-per-part-process))
+  and `part.name` ([§7.5](#75-part-names-the-project-file-and-the-name-registry)).
   `xs[i] = v;` parses but is rejected.
 - **`let` requires an initializer.** No uninitialized or top-level `let`.
+- **No global variables and no top-level parameters.** The ONLY module-level value is a
+  `context` ([§3.7](#37-context--a-module-context-parameter)): typed, with a default, read by the
+  module's functions, passed down automatically, and set only where the module is entered from
+  outside (`lib::maschine(0mm, c: lib::cfg(tb: 4mm))`). Inside its module it cannot be set
+  (`E0123`), and no binding may reuse its name (`E0122`).
 - **A non-unit function must contain a `return`.** Bodies are flat (no implicit
   last-expression return). A `fn` declaring a return type but with no `return` is `E0100`.
 - **`fn main` takes no parameters and returns unit.** Only `main` may contain `process` and
@@ -66,7 +76,7 @@ top-level header and no top-level statements or `let`.
 
 ```ebnf
 program := item*
-item    := import | struct | fn
+item    := import | import_geometry | import_assembly | struct | fn | context
 ```
 
 ### 1.1 Whitespace and comments
@@ -75,12 +85,55 @@ Whitespace (space, tab, CR, LF, form-feed) separates tokens and is otherwise ins
 Line comments are `//` to end of line. **There are no block comments**: a `/* */` sequence
 lexes `/` and `*` as the division and multiplication operators.
 
+**Doc comments — describing a parameter.** A `///` comment (three slashes, not four) DESCRIBES
+the function parameter, struct field or module `context` it belongs to. The description is
+carried, verbatim, to every export target as that parameter's description — in Fusion the user
+parameter's comment (docs/targets/FUSION.md §3.4), which is all someone who has only the Fusion
+document sees. Two placements, one per item:
+
+```datum
+pub struct Cfg {
+    tb: Length,   /// Dicke der Schalbretter (radial, innen am Turm)
+    ty: Length,   // an ordinary note: never exported
+}
+pub fn cfg(
+    /// Dicke der Schalbretter — overrides the field's own description
+    tb: Length = 3mm,
+    ty: Length = 3mm, /// Dicke des Jochs
+) -> Cfg { return Cfg { tb: tb, ty: ty }; }
+/// Maschinenkonfiguration (the group: shown for a field that has no description of its own)
+context c: Cfg = cfg();
+pub fn maschine(
+    /// Hub des Jochs: 0 = Führung, 9,28 mm = Freigabe
+    hub: Length,
+) -> Part { … }
+```
+
+- **Leading:** the `///` lines directly above the item (only whitespace and comments between
+  them and it), joined by single spaces.
+- **Trailing:** a `///` on the same line right after the item, or after the `,` / `;` that ends
+  it. It always describes the item that ENDS on its line, never the next one — so
+  `a: Length, /// …` describes `a`.
+- An item described both ways is `E0960`. A struct field's description also describes the
+  constructor parameter of the same name (unless that parameter has its own), so a `context`'s
+  flattened parameters (`c.tb`, §3.7) can be described once, on the struct.
+- A plain `//` comment **never** describes anything — ordinary comments stay private notes and
+  never reach an export. A `///` anywhere else (before a `fn`, a `struct`, a statement) is an
+  ordinary comment.
+- Write the description in the team's language and say what physically changes, with the meaning
+  of special values (`0 = …`). datum adds only the documents the parameter changes and its range.
+  An exported parameter without one is `W0960` at export.
+
+Why `///` and not every trailing `//`: `///` is the doc-comment convention authors (and AI
+authors) already know, it is unambiguous to write, and it keeps every ordinary comment — English
+implementation notes, `≈ 25.5` reminders — out of a document a client or team mate reads.
+
 ### 1.2 Reserved words
 
 These cannot be used as identifiers:
 
 ```
-import   pub   struct   fn   let   return   process   emit
+import   pub   struct   fn   let   return   process   emit   context
 if   else   for   in
 ```
 
@@ -144,7 +197,9 @@ Str := "[^"\n]*"
 ```
 
 Double-quoted, **no escapes**, may not contain `"` or a newline. Used **only** by
-`import "path";`. There is no general string value in the language.
+`import "path";` (and the asset paths of `import_geometry` / `import_assembly`) and as the value
+of a part name, `part.name = "…";` ([§7.5](#75-part-names-the-project-file-and-the-name-registry)).
+There is no general string value in the language.
 
 ### 1.6 Operators and punctuation (longest match)
 
@@ -187,7 +242,8 @@ type := Ident                              ; a named type
 | Mass | `Mass` | (no literal suffix; canonical unit tonne `t`) |
 | Time | `Time` | (no literal suffix; canonical unit `s`) |
 | Density | `Density` | `Mass / Volume` (t/mm³; no literal suffix) |
-| *(derived)* | *(not writable; shown as its unit, e.g. `N·mm/rad`)* | any other product/quotient (`Torque / Angle`, `1 / Length`) |
+| RotationalStiffness | `RotationalStiffness` | `Torque / Angle` (N·mm/rad) |
+| *(derived)* | *(shown as its unit)* | other products or quotients such as `1 / Length` |
 | Bool | `Bool` | a comparison result; arg to `require`/`ensure`/`obligation` |
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
@@ -195,6 +251,7 @@ type := Ident                              ; a named type
 | Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)`; `provide(...)` (the interface it registers) |
 | FaceSet | *(not writable as an annotation)* | a `.face_<tag>` access on a Solid/Part (`b.face_top`) — a deterministic set of faces |
 | EdgeSet | *(not writable as an annotation)* | a `.edge_<tag>` access (`b.edge_vertical`) or `edge_between(...)` — a deterministic set of edges |
+| Surface | `Surface` | a 3D patch built by `surface_patch` or `trim_surface`, finished with `stitch` or `thicken` |
 | Profile | `Profile` | a `*_profile(...)` builtin (`rect_profile`, `circle_profile`, …) — an opaque closed 2D section |
 | Path | `Path` | a `*_path(...)` builtin (`arc_path`, `helix_path`, `point_path`, `closed_point_path`) — an opaque sweep path |
 | FitClass | `FitClass` | a fit symbol ident (`H7`, `g6`) |
@@ -206,19 +263,23 @@ type := Ident                              ; a named type
 | Fixture | `Fixture` | `fixture(region)` — a FEM support ([§9.2](#92-fem-load-cases-and-structural-obligations)) |
 | ForceLoad | `ForceLoad` | `force(region, (Fx, Fy, Fz))` — a FEM load (§9.2) |
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
+| JointModel | `JointModel` | `contact()` / `contact(friction)` / `tied()` — how an assembly load case's touching faces behave (§9.2) |
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
+| Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
+| SpringStrip | `SpringStrip` | stock properties for formed disc and wave springs ([§9.6](#96-springs)) |
+| StopSite | `StopSite` | unilateral contact created by `spring_stop` ([§9.6](#96-springs)) |
+| Dovetail | `Dovetail` | `dovetail_joint(…)` / `lap_dovetail(…)` — a dovetail spec; fields `tail`/`socket` (`Solid`), its sizes (`Length`) and `angle` (§9.3) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
 | Unit | *(shown as `()` in diagnostics)* | statement / void fn; `connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit (`provide` returns the interface it registers, §9.5) |
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
-`Stress`, `Torque`, `Stiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
+`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
-any declared struct name, plus
+`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
-`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension (`N·mm/rad`) has **no**
-annotation: leave such a `let` unannotated. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
+`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
 `Profile` and `Path` *are* writable (like `Solid`), so a helper may declare
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
@@ -546,6 +607,97 @@ a `Part` (many bodies), it **never casts back to a single `Solid`**.
 The point of a multi-body import is **assembly-motion inference**: `datum robot-plan … --infer`
 (§14) recovers the insertion — and any lock twist — directly from the mounted geometry, with **no
 declared connector**.
+
+### 3.7 `context` — a module context parameter
+
+```ebnf
+context := 'context' Ident ':' type '=' expr ';'
+```
+
+A context is the module's shared configuration, declared ONCE, typed, with a default:
+
+```datum
+// lib/params.datum
+pub struct Cfg { tb: Length, ty: Length, ll: Length }
+pub fn cfg(tb: Length = 3mm, ty: Length = 3mm, ll: Length = 14mm) -> Cfg {
+    return Cfg { tb: tb, ty: ty, ll: ll };
+}
+context c: Cfg = cfg();
+
+// lib/parts.datum — same module: reads `c` without declaring it
+pub fn board(len: Length) -> Solid { return box(16mm, len, c.tb); }
+pub fn maschine(hub: Length) -> Part { … board(40mm) … }   // `c` passed on to `board`
+
+// main.datum — OUTSIDE the module: set it by name where the module is entered
+import "lib";
+fn main() {
+    process fdm;
+    emit lib::maschine(0mm);                              // c = the default `cfg()`
+    // emit lib::maschine(0mm, c: lib::cfg(tb: 4mm));     // c = cfg() with tb = 4 mm
+}
+```
+
+The rules (each violation is a localized error, `docs/ERRORS.md` E0122–E0128):
+
+1. **Read anywhere in the module.** Every function of the declaring module (all its files) reads
+   `c` like a parameter — `c.tb`, `c` — including in its parameters' defaults
+   (`fn board(t: Length = c.tb)`). A module that does not declare it never sees it (`E0100`
+   `unknown name`).
+2. **Passed down automatically** to every call into a function of a module that declares the same
+   context — the same NAME and TYPE (`E0125` for the same name with another type) — the declaring
+   module's own functions and those of imported modules alike.
+3. **Never set inside the module.** `f(…, c: …)` from a function of a module that declares `c` is
+   `E0123`. A one-off variant is an ordinary parameter of that function. No parameter, `let`, loop
+   or comprehension variable, and no top-level item of the module may be named `c` (`E0122`).
+4. **Set only where the module is entered from outside** — from `fn main`, from a function of a
+   module that does not declare it, or from the `<part>_configured` wrapper `datum configure`
+   generates (its file opens with `// GENERATED by \`datum configure\``) — by NAMED argument at
+   that call: `lib::maschine(0mm, c: v)`.
+   Omitted there, it is the declared default. A positional argument never sets it; setting it at a
+   function that does not read it is `E0124`. `fn main` itself cannot read it (`E0127`).
+5. **The default** is evaluated in the declaring module with no locals in scope, each time the
+   module is entered without the context being set; it must have the declared type (`E0128`) and
+   must not read a context of its own module (`E0126`).
+
+Because `cfg` takes its values as DEFAULT ARGUMENTS, overriding only what differs needs no extra
+syntax: `c: lib::cfg(tb: 4mm)`. That makes robustness checks a loop in a test file's `fn main`:
+
+```datum
+for tb in [2.5mm, 3mm, 4mm] {
+    let m = lib::maschine(0mm, c: lib::cfg(tb: tb));
+    …
+}
+```
+
+**Who gets it.** Only the functions that read the context — directly, or through a call into a
+function that reads it — receive it (inferred over the call graph, which is exact: there are no
+function values). A function that reads no context keeps exactly the signature it was written
+with. Every call from outside into a function that reads a context is reported by the note `N0002`
+(`datum check` prints it): which context, which of its fields the function reads (through its
+calls), and whether the call sets it or uses the default — the hidden dependency shown where the
+module is entered.
+
+**Lowering.** A context is sugar over ordinary parameters (the same IR): each reading function
+gets a leading parameter `c: Cfg` whose default is the context's default, and each call between
+functions of modules declaring it passes `c: c`. So `datum configure`, `--set` and the parametric
+export (`datum export --target fusion`) see the context as an argument of the exported function —
+see [§14](#14-cli-and-exit-codes) and `docs/targets/MODEL.md`.
+
+**As parameters (configure / export).** A struct-typed context — or an ordinary struct argument —
+whose default is a CONSTRUCTOR call (`cfg()`, `cfg(n: 4)`: a user function whose parameters are
+all numbers of a named dimension, called with constant arguments, in the function's own module or
+the entry module, `pub` when imported) flattens into one parameter per constructor parameter,
+named `<context>.<parameter>` — `c.tb`, `c.ll`. A field whose value is a constant (an argument of
+the default call, else the constructor's constant default) is FREE; one the constructor computes
+from its earlier parameters (`half: Length = tb / 2.0`) is DERIVED and follows them. So `--set
+c.tb=4mm` means `c: lib::cfg(tb: 4mm, …the default call's arguments…)`, the configure wrapper
+writes exactly that call (a pinned field's value, else the default call's own argument), a call the
+emitted `fn main` passes REPLACES the default call (a field it leaves out is the constructor's own
+default, as in the ordinary build), and the Fusion export names the user parameter `c_tb`. What
+cannot flatten is a usage error: `E0474` (the default is no constructor call, the call passes a
+non-constant, the constructor lives in another module or is private, or the exported call passes
+the context something other than a constructor call), `E0491` (a constructor parameter that is not
+a number of a named dimension).
 
 ---
 
@@ -891,7 +1043,7 @@ expr_or_assign := expr ( '=' expr )? ';'
 ```
 
 - **`process <ident>;`** sets the build's default process. Only valid in `fn main`; `<ident>`
-  must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+  must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`).
 - **`process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm };`** also declares
   the design's process **settings** ([§11.2](#112-process-settings-fdm)): every part made by
   that process inherits them, every unset field keeps its built-in default. A `process`
@@ -924,8 +1076,13 @@ expr_or_assign := expr ( '=' expr )? ';'
   needs no rotating in the slicer (which only drops it onto the bed). The STEP stays in the
   modeling frame — it is the B-rep CAD deliverable (`build -o part.step` writes the same
   file), not a print file.
-- `part.process`, `part.material` and `part.print_up` are the **only** assignable forms; any
-  other assignment target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
+- `part.process`, `part.material`, `part.print_up` and `part.name`
+  ([§7.5](#75-part-names-the-project-file-and-the-name-registry)) are the **only** assignable
+  forms; any other assignment target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
+- An `emit` captures the manufacturing settings of its members. A later `process`
+  statement or part assignment applies to subsequent emits. If two emits include the
+  same part with different manufacturing settings, the compiler reports `E0707` at
+  the second emit and labels the first. Call the builder again for a separate part.
 - **A part's process, settings, material and print orientation belong to its geometry.** Two
   names bound to the same geometry (`let b = a;`) are one part: an assignment through either
   applies to both; two BINDINGS that WRITE different processes, settings, materials or print
@@ -966,6 +1123,225 @@ written as statements: `require(...);`, `connect(...);`, `provide(...);`, `bolt(
 
 Statements nest arbitrarily: `if c { for i in 0..3 { … } }`.
 
+### 7.5 Part names, the project file and the name registry
+
+```ebnf
+name_assign := Ident '.' 'name' '=' Str ';'
+```
+
+A part's identifier is its `let` binding / member name. Projects number their parts by a
+convention an identifier cannot spell (`3-BS-A-2001_Kopf`: a leading digit, hyphens). A NAME is
+set like the print orientation — an assignment on the part, wherever the code holds that one
+distinct part: inside the function that builds exactly one part, or where the part is bound.
+
+```datum
+pub fn kopf_t() -> Solid {
+    let teil = cut(body(), holes());
+    teil.name = "3-BS-A-2001_Kopf";        // every copy kopf_t() builds is this part
+    return teil;
+}
+fn main() {
+    process fdm;
+    let boards = [brett_t(0, 1), brett_t(1, 1)];   // one builder, two distinct parts:
+    let brett_a = [boards[0]];                     // name each where it is bound —
+    brett_a.name = "3-BS-A-2010_Brett_A";          // also a list of copies, every element
+    let m = assembly(kopf_t(), ..brett_a);
+    m.name = "1-BS-D-2000_Verschalung";            // an assembly is named too
+    emit m;
+}
+```
+
+- **The value is a string LITERAL** (the only other place one is legal is an `import` path,
+  [§0](#0-limits--forms-that-do-not-exist-read-this-first)) — never computed, so a name is always
+  greppable in the source. Any other field given a string, or `.name` given anything else, is
+  `E0200`. Without a project file a name is 1–96 characters of `[A-Za-z0-9_-]`, not starting
+  with `-`, not a Windows device name (`E0201`): it is used UNCHANGED as a file name, a STEP
+  product and a Fusion document name. Write umlauts as `ae` / `oe` / `ue` / `ss`.
+- **The base** is a named part (`Solid` / `Part`), an `assembly(...)`, or a LIST of them (each
+  element is named). The name belongs to the part's geometry, like the material: a rigid copy
+  (`move` / `rotate`) carries it; a mirror is another part.
+- **One name = one distinct part.** Distinct is `datum export`'s DISTINCT-PRINT rule: the same
+  geometry (content digest), made and printed the same way (resolved process + settings, material,
+  `print_up`). An assembly is one distinct assembly when its leaf members — environment geometry
+  (`reference(…)`, imports) aside — are the same distinct parts, as often (the same machine in
+  another pose is one assembly). So: copies of a part share its name (calling the builder again names the new
+  copy with the same literal — fine); two DIFFERENT distinct parts with one name, or two names that
+  differ only in case, are `E0203`; one distinct part with two names (also: one shape named twice
+  differently) is `E0202`. **A name does not make parts distinct**: it labels the part the way a
+  drawing number labels a drawing — two identical prints are one item with one number and a count,
+  and the export writes ONE file per distinct part, which carries one name. A function that builds
+  several distinct parts (`brett_t(bld, um)` makes four) therefore names nothing with a single
+  literal — name each where it is bound (or branch on the parameters with `if` around literals).
+- **An unnamed part keeps today's behaviour** everywhere.
+
+**Where a name appears.** `datum check`'s headline (`verschalung «1-BS-D-2000_Verschalung» [fdm]`);
+`datum assembly`'s instructions and mounting steps beside the member name (`` part #3 `kopf`
+«3-BS-A-2001_Kopf» ``, `` `hebel 12 «3-BS-A-2004_Hebel»` ``); the assembled STEP (`assembly -o`,
+the export's global STEP): a named member's PRODUCT is its name, its instance the member name — the
+top product the assembly's name; `datum export`: the files are `<name>.step` / `<name>.stl` (one
+file per name with its copy count, the member name beside it: `` part `3-BS-A-2004_Hebel` (member
+`hebel`) × 32 ``), the part's STEP product is its name; `datum bom`: a `named parts` list (qty,
+name, kind, member); the parametric export (`--target fusion`): the component — with
+`--documents` the Fusion DOCUMENT — of a named part is its name, a named root names the design
+(its file stem `<name>.fusion.ts`, `fusion-push`'s document and folder).
+
+**The project file `datum.toml`.** Found by walking up from the entry's directory, stopping after
+the first directory that holds `.git` (the repository root) or at the file system root; without
+one, names are only checked as above. TOML, read with byte spans: every error is an E-code with a
+caret INTO the file (`E0204` syntax, `E0205` schema — unknown keys are refused). The convention is a
+PATTERN of fields and literal separators (`[A-Za-z0-9_-]`):
+
+```toml
+[project]
+name = "Hochhaus-Roboter"                 # optional
+
+[naming]
+pattern = "{rang}-{gruppe}-{verfahren}-{person}{nummer}_{beschreibung}"
+key = ["person", "nummer"]                # the fields that identify a part (the number); default: the whole name
+registry = "datum-names.toml"             # optional, relative to datum.toml (this is the default)
+
+[field.rang]
+title = "Rang"
+choices = [
+  { code = "0", meaning = "System", kind = "assembly" },
+  { code = "3", meaning = "Einzelteil", kind = "part" },
+]
+
+[field.verfahren]
+title = "Fertigungsverfahren"
+choices = [
+  { code = "A", meaning = "Additiv", processes = ["fdm", "sla"] },
+  { code = "F", meaning = "Fischertechnik", processes = ["reference"] },
+  { code = "D", meaning = "Divers" },     # no processes: anything
+]
+
+[field.nummer]
+digits = 3                                # exactly n decimal digits
+
+[field.beschreibung]
+text = true                               # or { min = 1, max = 60 }; letters, digits, `_`; always last
+```
+
+A field is `choices` (codes of letters / digits, prefix-free; a bare `"EX"` or a table with
+`meaning`, `kind` = `"assembly"` / `"part"`, `processes` = built-in process idents plus `reference`
+— environment geometry — and `none`), `digits = n`, or `text` (the last piece). With a pattern every
+name must match it, field by field; `E0206` puts the caret on the wrong field and says what it
+allows (`` field `Gruppe` must be one of `EX`, `BS`, …; found `XX` ``). Two cross-checks WARN: a
+choice's `kind` against what is named (`W0202`: a Rang-3 name on an `assembly(...)`, a Rang-0/1/2
+name on a single part) and its `processes` against the part's resolved process (`W0201`; not for
+assemblies).
+
+**The name registry `datum-names.toml`** (checked in, next to the project file): every name the
+project ever gave, with the IDENTITY of its part, sorted by name, written only by `datum names`:
+
+```toml
+[[name]]
+name = "3-BS-A-2001_Kopf"
+part = "hochhaus-verschalung/lib/maschine.datum:kopf_t:teil"
+status = "active"                          # or "retired" (+ renamed_to = "…", note = "…")
+registered_on = "2026-12-03"               # the day it was registered (+ retired_on = "…")
+```
+
+The identity of a part is its NAMING SITE `<file relative to the project>:<fn>:<binding>` — the
+first `.name` assignment of that name in source order. It survives every geometry edit (the
+numbers, the features, the file's line numbers); it changes only when the assignment moves
+(another function, file or binding), and then deliberately: `datum names rebind <path> <NAME>`.
+A name is judged by its KEY (`key` fields, else the whole name): its number held by another active
+name, a retired name or number, or the name registered for another site are `E0208` (the label
+points at the entry); a name not registered yet is `W0200` — the design is accepted, but `build
+-o`, `export` (also `--target`) and `assembly -o` refuse it (`E0209`) until `datum names register
+<path>` records it. Nothing is ever deleted: `datum names rename <path> OLD NEW` gives the part a
+new name (OLD stays, `retired`, `renamed_to = NEW` — a same-number rename keeps the number, a new
+number burns the old), `datum names retire <path> NAME [--note …]` retires a part's name for good
+— a retired number is never given to another part. `datum fusion-push` never saves over a document
+datum did not make (`E0928`), and a part's Fusion document carries its naming site as its identity:
+after a rename the next push renames that document (a new version), never makes another
+(docs/targets/FUSION.md §14).
+
+`register`, `rename` and `retire` stamp the DAY of the action (`registered_on` on the new name,
+`retired_on` on the retired one; UTC, or `SOURCE_DATE_EPOCH` when set). A registry written before
+dates were kept has none — never invented: `datum names backfill <path> --registered 2026-12-03
+[--retired …] [NAME …]` records a day you know for the entries that have none (it never overwrites
+one; without names: every entry).
+
+**The part list `[partlist]`.** `datum names csv <path> [--include-retired] [-o FILE]` writes the
+project's PART LIST: one row per ACTIVE registered name (`--include-retired`: the retired ones too),
+sorted by the number (the convention's `key`, then the name), as CSV for a German Excel — `;`,
+UTF-8 with a BOM, CRLF, a cell quoted only when it holds the separator, a quote, a line break or an
+edge blank. The registry is the list: a design is not compiled. The COLUMNS come from the project
+file, so a team matches its own sheet (errors `E0965`, caret into the file):
+
+```toml
+[partlist]
+columns = [                               # in this order; `value` is a template
+  { title = "Nr", value = "{number}" },   # the key fields' values joined (`2001`); no key: the name
+  { title = "Rang", value = "{rang}" },   # any convention field
+  { title = "Status", value = "{status}" },
+  { title = "Dateiname", value = "{name}" },
+  { title = "Rev" },                      # no value: always empty
+  { title = "Datum", value = "{date}" },  # registered_on, in date_format
+  { title = "Quelle", value = "datum" },  # literal text: a constant
+]
+status = { active = "A", retired = "V" }  # default "active" / "retired"
+date_format = "dd.mm.yyyy"                # yyyy / mm / dd and . - / blank; default yyyy-mm-dd
+# separator = ";"                         # or "," / "\t"
+# [partlist.creator]                      # optional: `{creator}` = the name of a field's code
+# field = "person"
+# names = { "2" = "…" }
+```
+
+Placeholders: the convention's field ids, `{name}`, `{number}`, `{status}`, `{date}`,
+`{retired_date}`, `{note}`, `{renamed_to}`, `{part}` (the naming site), `{creator}`. Without
+`[partlist]` the columns are the name, each field (by its title), the status and the date. A name
+that does not follow the convention gets empty field cells (`W0965`); an entry without a date an
+empty date cell (`W0966`).
+
+**The folder tree `[tree]`.** Where `datum fusion-push --tree <root>` puts every document of a
+documents export in a PDM folder tree (docs/targets/FUSION.md §15). No language feature: the layout
+is RULES in the project file, next to the convention, read when the export is made (each document's
+folder goes into its manifest). Errors are `E0950` with a caret into the file.
+
+```toml
+[tree]
+subsystem = "{beschreibung}"              # the SUBSYSTEM folder of an export, from its root's name:
+                                          # `{name}` (the default) or the convention's fields
+retired   = "Verworfen"                   # a document whose name the registry retired goes here
+reference = "Referenzsysteme"             # environment geometry (`reference(…)`, imports), if pushed
+helpers   = "Subsysteme/{subsystem}"      # datum's parameters document (default: beside the assembly)
+# unnamed = "Komponenten/{subsystem}"     # an unnamed part; without it the push refuses one (E0951)
+# collapse = false                        # fixed folders (default true: see below)
+
+[[tree.rule]]                             # first match wins
+when = { rang = "3" }                     # convention fields → a code or a list of codes
+path = "Komponenten/{subsystem}"          # below the tree root; `{subsystem}` and `{<field>}` filled in
+
+[[tree.rule]]
+when = { rang = ["1", "2"] }
+kind = "assembly"                         # optional: only an assembly ("part": only a single part)
+path = "Subsysteme/{subsystem}"
+
+[[tree.rule]]
+when = { rang = "0" }
+path = "Systeme"
+
+[tree.subsystems]                         # optional, per export root: its subsystem folder
+"1-BS-D-2000_Verschalung" = "Verschalung"
+```
+
+- A NAMED document (a part, the export's root assembly) gets the first rule whose `when` fields
+  hold (and whose `kind` fits); none: `W0950` at export, `E0951` at the push. An UNNAMED part goes to
+  `unnamed`, environment geometry to `reference`, the parameters document to `helpers`, a document
+  of the tree whose name the registry RETIRED (and that the export no longer has) to `retired`.
+- The SUBSYSTEM is per export: `[tree.subsystems]`'s entry for the root's name, else `subsystem`
+  filled from the root's name (`{beschreibung}` of `1-BS-D-2000_Verschalung` is `Verschalung`), else
+  the design's name.
+- Folder names: `/`-separated, no empty name, no blank at either end, none of `/ \ : * ? " < > |`.
+- `collapse` (default `true`): a folder is made only where a document goes, and a SUBFOLDER (below
+  a top-level folder) that would hold ONE document is not made — the document goes into its parent
+  (`Systeme/Verschalung` with one document → `Systeme`). The push moves documents when such a folder
+  grows to two or shrinks to one, and removes a folder it made that ends empty. `false`: every rule
+  folder as written (still made only when a document goes there).
+
 ---
 
 ## 8. Builders and accessors
@@ -976,6 +1352,8 @@ All take **positional arguments only**.
 
 | Builtin | Signature | Returns |
 |---|---|---|
+| `compression_spring(d, D, L0, n, wire)` | `(Length, Length, Length, Count, Material)` | `Spring` (§9.6) |
+| `spring_rod(face, max_play)` / `spring_bore(face, max_play)` | `(Face, Length)` | `SpringGuide` (§9.6) |
 | `datum_z()` | `()` | `Axis` |
 | `cylinder(diameter, height, axis)` | `(Length, Length, Axis)` | `Solid` |
 | `cone(base_diameter, top_diameter, height, axis)` | `(Length, Length, Length, Axis)` | `Solid` |
@@ -998,6 +1376,12 @@ All take **positional arguments only**.
 | `chamfer_in(solid, distance, region)` | `(Solid, Length, Solid)` | `Solid` |
 | `edge_between(a, b)` | `(FaceSet, FaceSet)` | `EdgeSet` |
 | `shell(solid, open, thickness)` | `(Solid, FaceSet \| [FaceSet], Length)` | `Solid` |
+| `surface_patch(rows)` | `([[(Length, Length, Length)]])` | `Surface` |
+| `trim_surface(surface, u_min, u_max, v_min, v_max)` | `(Surface, Number, Number, Number, Number)` | `Surface` |
+| `stitch(patches)` | `([Surface])` | `Solid` |
+| `thicken(surface, distance)` | `(Surface, Length)` | `Solid` |
+| `ellipse_profile(width, height)` | `(Length, Length)` | `Profile` |
+| `spline_profile(points)` | `([(Length, Length)])` | `Profile` |
 | `rect_profile(w, h)` | `(Length, Length)` | `Profile` |
 | `circle_profile(diameter)` | `(Length)` | `Profile` |
 | `regular_profile(sides, across_flats)` | `(Count, Length)` | `Profile` |
@@ -1011,6 +1395,8 @@ All take **positional arguments only**.
 | `point_path(points, up)` | `([(Length, Length, Length)], (n, n, n) \| [(n, n, n)])` | `Path` |
 | `closed_point_path(points, up)` | `([(Length, Length, Length)], (n, n, n) \| [(n, n, n)])` | `Path` |
 | `sweep(profile, path)` | `(Profile, Path)` | `Solid` |
+| `sweep_sections(profiles, path)` | `([Profile], Path)` | `Solid` |
+| `loft_sections(sections)` | `([(Profile, (Length, Length, Length), (Angle, Angle, Angle))])` | `Solid` |
 | `loft(profiles, height, axis)` | `([Profile], Length, Axis)` | `Solid` |
 | `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
 | `circular_pattern(solid, count, radius, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
@@ -1211,9 +1597,41 @@ holds); see the tag catalog in §8.3.
 - `rect_profile` / `circle_profile` / `regular_profile` / `rounded_rect_profile` build a closed 2D
   **`Profile`** centred on the local origin: a `w`×`h` rectangle, a circle of **diameter** `d`, a
   regular `n`-gon by **across-flats** distance (`n >= 3`), and a corner-radius slot (`2r <= w,h`).
-  A non-positive/degenerate dimension → `E0439`. A circle/rounded corner is discretized in
-  `datum-core` at a **fixed segment count**, so the same source yields the same polygon across
-  OCCT versions.
+  A non-positive/degenerate dimension → `E0439`. A circle is **exact**: the kernel builds two
+  true half-circle edges, so an extrude is a real cylinder, a revolve a real torus, a sweep a
+  real pipe (no polygon facets). A rounded rect is **exact** too: four straight sides and four
+  true quarter-arc corners (`2r == h` drops the two sides the arcs meet across — a stadium;
+  `2r == w == h` is the circle).
+- `surface_patch(rows: [[(Length, Length, Length)]]) -> Surface` creates a tensor-product
+  B-spline face from a rectangular net of control points in the part's modeling frame. Supply
+  2–64 rows of 2–64 columns with finite length coordinates. Columns run along **u**, rows
+  along **v**, and the face normal follows the cross product of those two tangents. In each
+  direction with `n` poles the degree is `min(3, n - 1)`. The distinct knots are evenly
+  spaced from 0 to 1, each end knot has multiplicity degree + 1 and every internal knot
+  has multiplicity 1. Weights are all 1. The four corners interpolate the corner poles.
+  Interior poles pull the surface over their local knot spans. A 4×4 net is one bicubic
+  Bézier patch. A larger net has interior knots for localized edits. A function may return
+  `Surface` or accept it in a list. A surface must be converted to a solid for fabrication.
+  A ragged or oversized net, or a zero-area or invalid face on build, gives `E0512`.
+  Fusion export puts the patch and any nested rectangular trims in one exact sheet
+  base feature. Changing a parameter that drives its poles or trim bounds requires
+  re-export (`W0910`); a constant sheet can feed a parametric thicken.
+  Example of a bilinear patch:
+  `surface_patch([[(0mm,0mm,0mm),(20mm,0mm,0mm)],[(0mm,10mm,0mm),(20mm,10mm,4mm)]])`.
+- `ellipse_profile(width: Length, height: Length)` builds an exact ellipse centered at the origin.
+  The arguments are the full diameters along local X and Y, in either size order. Both must be
+  positive (`E0439`). Example: `extrude(ellipse_profile(36mm, 24mm), 4mm, datum_z())`.
+  In native Fusion extrusions, revolutions, arc sweeps and ordinary lofts, the center and
+  orientation are constrained and both radii follow the diameter expressions. An ellipse
+  with equal diameters is exported as a circle. Re-export if an edit changes which
+  diameter is longer, including entering or leaving the circular case.
+- `spline_profile(points: [(Length, Length)])` builds a periodic interpolating B-spline through
+  3–1024 section-local landmarks. List them in boundary order, clockwise or counterclockwise,
+  and leave off the repeated endpoint. The landmark polygon must pass the same simplicity and
+  area checks as `polygon_profile` (`E0486`). The smooth curve may extend beyond the landmarks.
+  A curve that crosses itself between landmarks fails when built (`E0443`). For example,
+  `spline_profile([(6mm, 0mm), (2mm, 4mm), (-5mm, 2mm), (-4mm, -2mm), (0mm, -3mm)])`.
+  In Fusion export a closed spline uses the frozen-body fallback.
 - `polygon_profile([(x, y), …])` builds an **arbitrary simple polygon** through section-local
   `(Length, Length)` points in authored order (either winding — it is normalized to CCW keeping
   point 0 first). The first point is **not** repeated at the end. Vertices may be computed
@@ -1237,13 +1655,21 @@ holds); see the tag catalog in §8.3.
   `20×10` rect — is allowed and makes a stadium). `E0488` for: a non-positive radius (negative
   per-corner), all radii `0mm`, a radius list whose length is not the corner count, a positive
   radius on a straight-through vertex, a radius that does not fit, a `circle_profile` /
-  `rounded_rect_profile` base (already round), a per-corner list on an `offset_profile` /
+  `rounded_rect_profile` base (already round — also an `offset_profile` of one: an offset
+  circle is a circle, an offset rounded rect keeps round corners unless an inward offset
+  deeper than its radius made them sharp), a per-corner list on an `offset_profile` /
   `fillet_profile` result (not corner-addressable — give one radius), or such a result with no
   sharp vertex left. Example: `fillet_profile(rect_profile(40.0mm, 20.0mm), [3.0mm, 3.0mm, 0.0mm, 0.0mm])`.
   Profile ops compose: `fillet_profile(offset_profile(outline, 1.0mm), 0.5mm)`.
 - `extrude(profile, height, axis)` drags a `Profile` straight along `axis` (`+Z`) for `height`
   (a prism) — the degenerate, path-free sweep. height **positive** (`E0441`); a kernel build
   failure → `E0443`. Example: `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — a hex post.
+- `trim_surface(surface, u_min, u_max, v_min, v_max) -> Surface` takes the rectangular
+  subdomain of a surface. U runs across control-net columns and V along rows.
+  Each pair of dimensionless bounds must satisfy `0 <= min < max <= 1` (E0515).
+  The retained face follows the original surface exactly. Another trim uses fractions
+  of that retained domain. For example, `trim_surface(s, 0.5, 1, 0, 1)` keeps the
+  second half in U. Use `thicken` or `stitch` to finish the face as a solid.
 - `arc_path(radius, angle)` / `helix_path(radius, pitch, turns)` build a **`Path`**: a circular
   arc (an elbow/bend) or a helix (a spring/thread, axial rise `pitch` per turn). radius **positive**
   and the arc angle in `(0, 2π]` (else `E0440`); a runaway helix turn count is also `E0440`.
@@ -1305,6 +1731,50 @@ holds); see the tag catalog in §8.3.
   point count / builder, the same ops) blend corner-to-corner in order, so author them starting
   from the corresponding corner. Mixed structures are matched by the kernel (may twist).
   Example: `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())`.
+- `stitch(patches: [Surface]) -> Solid` sews 2–256 patches along coincident boundary
+  curves (1e-6 mm sewing tolerance), closes their shell, and orients it outward. Shared
+  edges can meet at a deliberate crease. The result must contain every supplied patch,
+  form one closed manifold shell, and pass the kernel's solid and self-intersection
+  checks. An open seam, extra patch, or disconnected shell is `E0513`. Fusion export
+  sews the sheet bodies with a native Stitch feature at the same tolerance.
+  For a smooth join between two bicubic Bézier patches, give them the same four
+  boundary poles in corresponding order. For each boundary pole B, choose the
+  adjacent control poles A and C on opposite sides so that C − B = B − A.
+  This matches the cross-boundary derivatives as well as positions. Stitching
+  alone also accepts a crease.
+- `thicken(patch: Surface, distance: Length) -> Solid` offsets a patch by a signed distance
+  along its normal and closes the perimeter to form a solid. The positive normal is
+  the cross product of increasing column and row directions. A negative length grows
+  material on the other side. Zero distance or an invalid result is `E0514`.
+  For example, `thicken(surface_patch([[(0mm,0mm,0mm), (10mm,0mm,0mm)],
+  [(0mm,8mm,0mm), (10mm,8mm,0mm)]]), 2mm)` makes a 10 × 8 × 2 mm slab above XY.
+  Fusion export emits a native one-sided Thicken feature with a signed thickness expression.
+- `sweep_sections(profiles: [Profile], path: Path) -> Solid` sweeps between successive
+  sections along the spine. Supply 2–256 compatible closed profiles. On a point path, profile
+  `i` lies at point `i` in its tangent/up frame, including a per-point bank. On an arc or
+  helix the stations are equally spaced in angle. A partial arc and a helix include both
+  endpoints. A full-turn arc with `n` sections puts them at `360deg * i / n`. Closed paths
+  join the final section back to the first. Each span uses a separate guided pipe so a
+  change in taper can form a crease at a station. A helix uses the same radial/axial frame
+  and section clearance rules as `sweep`. On a point path, both endpoint profiles must
+  clear the inside bend throughout their span. This conservative check can reject a taper
+  that would fit at its local width. Add a smaller station near the bend or increase its
+  radius. Fusion exports the result as a frozen body.
+  Example: `sweep_sections([circle_profile(8mm), ellipse_profile(12mm, 6mm),
+  circle_profile(5mm)], arc_path(40mm, 90deg))`.
+- `loft_sections([(profile, (x, y, z), (rx, ry, rz)), …]) -> Solid` blends profiles through
+  independently placed section planes in list order. Each profile starts in XY. The angles turn
+  the outline about the fixed part-local X axis, then Y, then Z, through the origin. The three
+  lengths then translate it to the section origin. Sections may tilt and be spaced unevenly.
+  The fit between stations is at most cubic. When every outline has the same number of
+  edges, the loft preserves their order. For spline sections, start at corresponding
+  landmarks and keep their winding consistent. With unequal edge counts the kernel
+  subdivides and matches the outlines.
+  For example, an offset transition ending on a tilted plane:
+  `loft_sections([(rect_profile(24mm, 12mm), (0mm, 0mm, 0mm), (0deg, 0deg, 0deg)), (circle_profile(14mm), (8mm, 0mm, 30mm), (0deg, 15deg, 0deg))])`.
+  Supply 2–256 sections (`E0442`). Incompatible sections, invalid solids and detected
+  self-intersections fail during geometry build (`E0443`). Parametric Fusion export uses
+  a frozen body for this operation.
 - `linear_pattern(solid, count, spacing, axis)` makes a **compound** of `count` copies of `solid`,
   copy `k` translated `k·spacing` along `axis` (`+Z`) — a row. It is a compound (never a boolean
   fuse), robust even when copies touch; `count == 1` is just the base. `count >= 1` (`E0423`),
@@ -1453,6 +1923,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³); an assembly sums its leaf members — same restriction as `clearance` (`E0313`) |
 | `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
+| `spring_force(site)` | `(SpringSite)` | `Force` | axial force at the applicable emitted poses, inside `obligation` (§9.6) |
+| `wire_tensile_strength(wire, d)` | `(Material, Length)` | `Stress` | tabulated tensile minimum for round spring wire (§9.6) |
 | `standard_gravity()` | `()` | `mm/s²` | the constant g₀ = 9.80665 m/s² (exact) = 9806.65 mm/s²; usable anywhere (`mass × g₀` is a `Force`) |
 
 `mesh`'s `Face` result is what `connect` consumes.
@@ -1538,7 +2010,7 @@ parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, l
 Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
-The exception is the forms added after user programs existed — `screw`, `pivot`, `slide`,
+The exception is the forms added after user programs existed — `screw`, `turning`, `pivot`, `slide`,
 `rail`, `rest`, `attach`, `reference`: a user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
 the builtin).
@@ -1555,21 +2027,22 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`) compared, on either side, with ANY expression that evaluates to a number — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
-| `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
+| `bolt(a, b, fastener[, washer])` | 3–4 | `Face`, `Face`, `StandardPart`[, `StandardPart`] | joins two provided interfaces. With four arguments, use a cap screw and matching plain washer. |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
-| `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands) |
+| `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third — or a `dovetail_joint`'s / `lap_dovetail`'s `socket` and `tail`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands); a DOVETAIL: a split part's tail slid into its socket onto a 45° stop, or a `lap_dovetail`'s tail onto its floor in the lap plane (§9.3, `E0794`) |
 | `ride(track, path, links, phase [, tensioner])` | 4–5 | `Solid`, `Path` (a `closed_point_path`), `[Solid]`, `Length`, optional `Tensioner` | a CLOSED CHAIN of `links` riding the track path, its loop closed by the tensioner (§9.4) — the links' poses are SOLVED, never stated |
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
-| `screw(hole, thread)` | 2 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order) | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF (§9.5) |
+| `screw(hole, thread [, turning(…)])` | 2–3 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order), optional `Turning` | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF; the optional `turning(hole)` / `turning(hole, thread)` names the part that turns (§9.5) |
 | `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub turns on the axle's `+Z` — a joint COORDINATE (§9.5) |
 | `slide(guide, carriage, lo, hi [, at])` / `rail(…)` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z`; a `slide` is round (spin free), a `rail` keyed (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
+| `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite` (§9.6) |
 
 Key semantics:
 
@@ -1688,7 +2161,7 @@ fn main() {
 ### 9.2 FEM load cases and structural obligations
 
 A part can carry **load cases**: where it is held, where it is pushed, and how hard. They are
-measured by a finite-element analysis (gmsh meshes the part, CalculiX solves it; the print-aware
+measured by a finite-element analysis (gmsh meshes the part, FieldCraft solves it; the print-aware
 two-zone model reads the part's FDM settings and material) — and they gate the design through two
 **single-part obligation metrics**.
 
@@ -1697,9 +2170,12 @@ two-zone model reads the part's FDM settings and material) — and they gate the
 | `fixture(region)` | `Solid` | `Fixture` — the part's surface inside `region` is clamped (every DOF) |
 | `force(region, (Fx, Fy, Fz))` | `Solid`, `(Force, Force, Force)` | `ForceLoad` — the TOTAL force, spread evenly over the part's surface inside `region` |
 | `load_case(part, fixtures, forces)` / `load_case(part, fixtures, forces, mesh_size)` | `Part` (one solid), `[Fixture]`, `[ForceLoad]`, optional `Length` | `LoadCase`, recorded on the design |
+| `load_case(assembly, fixtures, forces [, mesh_size] [, joints])` | an `assembly(...)`, …, optional `Length`, optional `JointModel` (`contact(…)` / `tied()`, last) | `LoadCase` on the ASSEMBLY: members meshed separately, joined by contact / ties / fasteners (*Assemblies* below) |
+| `contact()` / `contact(friction)` / `tied()` | optional plain number `>= 0` | `JointModel` — how an assembly case's touching faces behave (default `contact()`, friction 0.3) |
 | `joint_tension(part, a, b, tension)` / `joint_tension(part, a, b, tension, mesh_size)` | `Part` (one solid), `Solid`, `Solid` (two placed joint features of the part, §9.3), `Force`, optional `Length` | `LoadCase` — a chain tension through the part's two joints (below) |
 | `safety_factor(part, case)` | `Part`, `LoadCase` | `Dimensionless` — **only inside `obligation(...)`** |
 | `max_deflection(part, case)` | `Part`, `LoadCase` | `Length` — **only inside `obligation(...)`** |
+| `joint_gap(assembly, case)` | `Part` (the assembly), `LoadCase` (an assembly `contact()` case) | `Length` — the largest opening of faces that touch in the design; **only inside `obligation(...)`** |
 
 ```datum
 fn beam() -> Solid {
@@ -1737,7 +2213,8 @@ fn main() {
   and the forces on ONE region solid must not cancel (`E0802`; opposite forces on different regions
   are fine). At least one fixture is required (`E0801`). A force region overlapping a fixture is
   `E0808`; a piece of the part with no fixture is `E0809`.
-- **The part** is ONE solid (an `assembly(...)` is `E0800`: give each member its own case). Its
+- **The part** is ONE solid — or an `assembly(...)`, analysed as an assembly (*Assemblies*
+  below; `joint_tension` stays single-part, `E0800`). Its
   **material is required** — `part.material = petg;` on the part or an enclosing assembly
   (`E0804`) — and so is its **process** — `process fdm;` in `fn main` or `part.process = fdm;`
   (`E0812`): FEM assumes neither. An `fdm` part's print model is its resolved `fdm { … }`
@@ -1745,9 +2222,10 @@ fn main() {
   a part made by any other declared process (`cnc_mill`, `casting`, …) is analysed as fully solid.
 - **Mesh size.** Omitted, it is automatic (about two quadratic elements through the thinnest wall,
   capped at 1,000,000 tetrahedra); `load_case(…, 0.8mm)` sets the base size (`> 0`, else
-  `E0803`). Every case is solved at `h` and `0.6 h`; a quantity that GROWS under refinement (a sharp
-  re-entrant corner, a point load) is NOT CONVERGED (INDETERMINATE `W0802`, the location named);
-  one that shrinks is reported at its larger value, flagged as a **mesh-limited upper bound**.
+  `E0803`). Every case is solved at `h` and `0.6 h`; a quantity that GROWS under refinement away
+  from the edges below (a point load, an unresolved concentration) is NOT CONVERGED (INDETERMINATE
+  `W0802`, the location named); one that shrinks is reported at its larger value, flagged as a
+  **mesh-limited upper bound**.
   **Small fillets are refined automatically:** a curved face of radius `R` (a fillet, a hole, a
   round) gets elements of about `2πR / 12` (12 per full turn — three across a quarter-round
   fillet), never larger than `h` and never smaller than `h / 4`; the refined solve uses 20 per
@@ -1755,8 +2233,45 @@ fn main() {
   tests the fillet. A 1.4 mm fillet at `h = 2 mm` is meshed at ≈ 0.73 mm, so normal printed parts
   need no hand-tuned `mesh_size`. A face below the floor (`R` under about `0.48 h`) is meshed at
   `h / 4` only; if its stress then grows, the `W0802` hint names the face's radius and the mesh
-  size that lets the refinement reach it. Sharp edges have no curvature to refine: a sharp
-  re-entrant corner stays NOT CONVERGED — fillet it.
+  size that lets the refinement reach it.
+- **Singular edges — peaks that keep rising never govern.** Some edges are stress singularities
+  of the MODEL: there the FE stress grows without bound as the mesh is refined, so its value is
+  the mesh's, not the part's. datum knows three kinds: a **fixture's edge** (an idealized all-DOF
+  clamp), an assembly's **joint edge** (where a contact / tied face, a screw's tied thread zone
+  or a head's bearing ends) and a **sharp re-entrant edge** (a concave edge whose faces turn by
+  more than 60°: an unfilleted step, a dovetail root — a meshed fillet never turns that much
+  between two elements, so a fillet is never one). The nodes within ONE base mesh size `h` of
+  such an edge form its **edge zone** — a re-entrant edge's zone `√2 ×` the print shell depth
+  (`perimeters × line_width`) wider when the part has a softer infill: the print model's stiff
+  shell follows both faces, so the shell / infill boundary has a re-entrant corner of its own one
+  shell depth inside both faces, a singularity of the MODEL (not of the print); the convergence check judges only the stresses outside
+  the zones, and each EDGE's zone is then judged on its own by the same rule — each fixture's
+  edge, each side of a joint face, each corner (edges closer than `h` count as one), matched
+  between the two meshes by where it lies — only when each mesh's zone is the other's closest
+  match and most of each lies within `h` of the other; a zone without such a match (found on
+  only one mesh, a neighbouring rim's, a further piece of an edge found in pieces) counts with
+  its own peak — does its peak GROW from `h` to `0.6 h` by more than the 10 % stress tolerance?
+  (So a singular clamp edge never hides a real stress next to another fixture or corner, and
+  another edge's zone never makes a settled stress look singular.)
+  - **No (it settles):** a finite stress next to the edge — a cantilever's root bending stress at
+    its clamp. It counts like any stress, flagged `governed at a fixture edge (its peak settled
+    under mesh refinement)`.
+  - **Yes (it grows): a singular peak.** It does NOT count in `safety_factor` (the usual
+    engineering practice of evaluating stresses away from singularities). In its place the zone
+    contributes its **hot-spot stress**: the stress field one to three zone widths away,
+    linearly extrapolated back to the edge (as in the IIW structural hot-spot method), so the
+    nominal stress gradient toward the edge still counts and only the singular rise is dropped
+    (flagged `governed at a … edge (hot-spot stress …)` when it governs). The peak never
+    vanishes: when the safety factor it implies is below the governing one it is reported as
+    warning **`W0816`** with the member, location, stress and the safety factor it would imply
+    — a warning only: it never changes a verdict or the exit code.
+
+  So a sharp re-entrant corner is no longer NOT CONVERGED: its singular peak is a `W0816`, the
+  part is judged by the stresses around it. Its real peak depends on the corner's actual
+  radius, which the model does not know — a sharp corner can read BETTER than the same corner
+  filleted (the fillet's finite concentration counts). Fillet a corner that carries load and
+  read `W0816` as "this edge has an unquantified peak". `load_case` regions far from edges, and
+  a fillet that the mesh resolves, are judged exactly as before.
 - **Names.** A load case is named by the first `let` that binds it (`let bend = load_case(…)` →
   `bend`; else `case-<n>`); a fixture / force by its region's binding (`fixture(root)` → `root`;
   else `fixture-<k>` / `force-<k>`). The names appear in every report.
@@ -1774,10 +2289,14 @@ fn main() {
   measured only by **`datum simulate`** and by `build` / `verify` / `export` **with `--fem`**. A
   plain `build` / `verify` of a design with FEM obligations reports each INDETERMINATE —
   `FEM obligations not run (datum simulate or --fem)` (`W0800`) — and exits **3**, never 0. A
-  FAIL whose value is a mesh-limited bound is INDETERMINATE (`W0805`: refine the mesh), a numerically
-  zero response under a nonzero load is INDETERMINATE (`W0804`, never a pass), and
-  a governing stress at a fixture's edge is flagged `governed at fixture edge (idealized clamp)`
-  (an all-DOF clamp concentrates stress at its rim; read it as a conservative value).
+  FAIL whose value is a mesh-limited bound is INDETERMINATE (`W0805`: refine the mesh), a
+  `max_deflection <=` obligation whose case only failed to converge in a STRESS is decided on the
+  deflection alone — the envelope of both mesh levels, which must itself have converged (it grows
+  ≤ 5 %, else `W0802`) — and says no safety factor is claimed, a numerically
+  zero response under a nonzero load is INDETERMINATE (`W0804`, never a pass), a governing
+  stress next to an edge says so (`; governed at a fixture edge (…)`), and singular edge peaks
+  that were not counted are `W0816` (`; 1 singular edge peak not counted (W0816), the lowest
+  implying 0.56` on the obligation, the full list as the warning).
 - **Joint-derived loads — `joint_tension(part, a, b, tension)`.** A chain link is loaded
   THROUGH its joints: the link behind holds it at one joint, the link ahead pulls it at the
   other. `a` and `b` are the PLACED joint features fused into `part` (`let rear =
@@ -1810,11 +2329,125 @@ fn main() {
   let tension = joint_tension(b1, b1r, b1f, 42N);     // held at b1r, pulled toward b1f
   obligation(safety_factor(b1, tension) >= 2, fdm);
   ```
-- **Tools.** gmsh and CalculiX `ccx` must be installed (`apt install gmsh calculix-ccx`; or pin
-  `DATUM_GMSH` / `DATUM_CCX`). A missing tool is INDETERMINATE `W0801` with the install hint, exit
-  3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables; capped at
-  `DATUM_FEM_CACHE_MAX_MB`, default 256 MiB, least recently used evicted), so an unchanged rerun is
-  instant and gives identical numbers; a result that cannot be cached is only a note.
+- **Assemblies — joints under load.** `load_case(assembly, fixtures, forces [, mesh_size]
+  [, joints])` analyses the members of an `assembly(...)` TOGETHER, each meshed on its own and
+  joined the way the real parts are — never fused, never clamped at the joint. Regions and
+  forces are in the ASSEMBLY's frame (its ground member's own frame: where `datum assembly`
+  places everything) and act on every member's surface inside them — each member's share of a
+  region is checked against its exact overlap like a whole region's (a share the mesh misses,
+  say a narrow strip of one member next to a large face of another, is `W0806` naming the
+  member, never a load or support silently dropped); every member needs its
+  material and process (`E0804` / `E0812` name the member; set them on the assembly to cover
+  all); `reference(…)` members are environment and are left out (fewer than two structural
+  members: `E0815`).
+
+  ```datum
+  let head = assembly(left, right, s1, s2);
+  head.material = petg;
+  let bend  = load_case(head, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm);            // contact()
+  let upper = load_case(head, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm, tied());
+  let whole = load_case(kopf, [fixture(base)], [force(tip, (0N, 0N, -50N))], 4mm);            // the one-piece part
+  obligation(max_deflection(head, bend) <= 1.2 * max_deflection(kopf, whole), fdm);           // stiffness
+  obligation(joint_gap(head, bend) <= 0.05mm, fdm);                                            // stays closed
+  obligation(safety_factor(head, bend) >= 2, fdm);                                             // every member
+  ```
+
+  *Which faces are joints* is found geometrically, whatever connector placed the parts: every
+  pair of member faces that face each other (normals opposed within ~45°) closer than the
+  CONTACT DISTANCE — 1.5 × the members' largest `running_clearance` (0.45 mm with the FDM
+  defaults; 0.05 mm without an FDM member) — is an interface. A dovetail's flanks, a split
+  plane, a screw head on its plate, a part resting on another are all just that. The initial
+  gap is the MODELLED gap (builders model the process's fit play in the geometry: a printed
+  thread, a dovetail).
+
+  *The joint model* (the last argument):
+  - `contact()` (the default) / `contact(friction)`: surface contact —
+    compression only, faces may open and slide; Coulomb friction 0.3 by default (printed PLA /
+    PETG on itself is 0.3–0.5: the lower value slips more, the compliant side), `contact(0)`
+    frictionless. Penalty stiffness `10 · E / h`.
+  - `tied()`: every interface bonded — the stiffness UPPER bound (the halves act as one
+    piece). A tied split part matches the one-piece part (the datum-fem test: 0.002 %).
+  - `glue(…)` / `panel_mount(…)` pairs are always tied; `attach(…)` references are not
+    analysed.
+
+  *Fasteners* — what geometry cannot show comes from the connector:
+  - `screw(hole, thread)` (a PRINTED screw, a member of its own): its thread zone (the
+    `printed_thread`'s engaged length, the hole's radius) is TIED to the hole's thread over the
+    engaged length; its head contacts the clamped member like any interface. Preload (contact
+    only): the free shank (between the head's bearing face and the hole entry) is pre-strained
+    thermally in a first step — a target of 15 % of the screw core's tensile capacity
+    (`min(S_xy, S_z) · π/4 · d3²`, hand-tight after creep, ≈ 0.15 · 30 MPa · 15 mm² ≈ 65 N for
+    a PETG M6); the force actually reached is MEASURED (the shank's axial stress integrated
+    over its volume / length) and reported.
+  - `bolt(a, b, cap_screw(…))` (bought, located, §9.1): not meshed — an axial spring of the
+    steel bolt's stiffness (`E · A_s / (grip + 0.4 d)`) between the mean of the clamped
+    member's face under the head and the mean of the base member's hole wall along the shank.
+    Preload (contact only): exactly the target in a first step (the bolt's length node is
+    loaded, then frozen) — 25 % of the clamped member's in-plane strength over the head's
+    bearing ring (the plastic under the head, not the steel, limits a bolt in a printed
+    part). The force under load is `preload + k · elongation`.
+  - A fastener the mesh cannot place (no thread surface in the zone, an un-located bolt, no
+    face under a bolt's head, a printed screw that touches no other member at or before its
+    hole entry — it floats and clamps nothing) is `E0817`, in every joint model. A preload the
+    mesh cannot apply makes the whole case INDETERMINATE (`W0809`) under `contact()` — never a
+    safety factor, deflection or gap of a joint analysed without its clamping: a printed screw
+    with no FLAT head face bearing on a member ahead of the hole entry (a conical /
+    countersunk head, a shoulder seated on the receiver AT the hole entry, a headless stud —
+    no free shank to pre-strain; analyse it with `tied()`), a free shank between head and hole
+    shorter than half an element on either mesh level (an M6 through a 2 mm plate at
+    `h >= 3.2 mm`: give `load_case` a mesh size of at most twice the free shank), or a
+    fastener force not measured. `tied()` applies no preload by design: such a screw is
+    analysed tied, its force unmeasured (a note).
+
+  *Results* (the `datum simulate` notes, the obligations): per member the safety factor,
+  max von Mises and deflection; per joint its area (and the part touching in the design), the
+  largest GAP opening, slip and contact pressure; per fastener the preload reached and the force
+  under load. The headline row is the assembly's: the GOVERNING member's safety factor, the
+  whole's max deflection — the deflection the LOAD causes (after the preload step: preloading
+  squeezes the parts but is no deflection). `safety_factor(assembly, case)` is the minimum over
+  the members, `max_deflection(assembly, case)` the whole's, `joint_gap(assembly, case)` the
+  largest opening (mm) over every CONTACT interface of faces that TOUCH in the design (modelled
+  play of at most 0.1 mm, or a third of the contact distance when less; a larger play is no
+  opening) — `joint_gap` only on an assembly `contact()` case (`E0816` on a single part, and on
+  a `tied()` case: a tied face never opens, so its gap is zero by the model, not a
+  measurement), and only `<=` / `<` (an upper bound). When no contact joint has faces that touch
+  in the design on both mesh levels (all play, nothing within the contact distance, every joint
+  glued) the gap measured nothing: `W0808` (INDETERMINATE), never `0 mm`. The joint rims (where an interface, a tied
+  thread zone or a head's bearing ends) and each member's sharp re-entrant edges are edge zones
+  like a fixture's rim (above): a singular peak there (the start of a thread's tie, a contact
+  pair's boundary, a dovetail root, a screw head's edge) does not count in the member's safety
+  factor and is a `W0816` naming the member.
+  Both mesh levels are solved; each member is gated like a part, the joint gap on its OWN
+  scale: its change between the levels relative to the larger gap (at least 0.05 mm, half the
+  touching play — or the assembly's own deflection when that is smaller) within the 5 %
+  deflection tolerance, else `W0802` — a gap doubling from 0.02 to 0.04 mm is no settled value
+  however compliant the assembly, and on a stiff one deflecting 0.02 mm a gap growing from
+  0.010 to 0.012 mm (a tenth of the deflection) is not either.
+
+  *Stiffness comparison:* a FEM obligation may compare two deflections —
+  `max_deflection(a, c) <= k * max_deflection(b, d)` (`k > 0`, a plain number; each part its own
+  case's; anything else `E0805`). The compared side is its envelope (upper bound), the
+  reference its SMALLER mesh level (a lower estimate), so a pass is never the mesh's doing.
+  Give both cases the same supports, loads and mesh size.
+
+  *Cost:* nonlinear contact uses Newton iterations at each load increment. Give a
+  large part an explicit mesh size (3–5 mm) and compare against `tied()` first.
+  `DATUM_FEM_TIMEOUT` sets the deadline for each mesh or solve in seconds (default 600).
+  Datum kills the Gmsh worker at its deadline. The native solver cancels at computation
+  checkpoints and waits for an active library call to return. Exceeding a deadline reports
+  `W0803`. A contact solve that cannot find equilibrium reports `W0807`. The cache key covers every
+  member's geometry and pose, material and print model, the joint model, the fasteners and the
+  contact distance.
+- **Tools.** Install the Gmsh shared library (`apt install libgmsh-dev`). Set `DATUM_GMSH_LIBRARY`
+  to select a library file or `DATUM_GMSH` to opt into a legacy executable. The structural solver
+  is built into datum.
+  `DATUM_FEM_SOLVER=cpu|auto|cuda` selects CPU execution, automatic selection (the default),
+  or explicit NVIDIA cuDSS. The GPU path solves eligible symmetric positive-definite systems
+  in double precision. `DATUM_CUDSS_LIBRARY` selects a cuDSS shared library and
+  `DATUM_CUDART_LIBRARY` selects its CUDA runtime. A missing mesher is INDETERMINATE `W0801`
+  with the install hint, exit 3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables;
+  capped at `DATUM_FEM_CACHE_MAX_MB`, default 256 MiB, least recently used evicted), so an unchanged
+  rerun is instant and gives identical numbers; a result that cannot be cached is only a note.
 
 ### 9.3 Retained joints — `ball_joint`, `hinge_joint`, `joint`
 
@@ -2068,6 +2701,154 @@ orientation):
 | free | rigid within its fit play (the slot and the grooves; the axial play to the ceilings); the hooks clear the hole's sides and each other over it | `E0733` |
 | lock | locked by its own geometry; the hooks click in with room under the ceilings, which stop an upward push before the hole's edge reaches the hooks' lead-ins; printable (seat `+z` up, tongue flat — else INDETERMINATE `W0721`) | `E0744` |
 | kernel | the features intact, nothing in the passage / the arms' flex room / above the mounting face (`E0739`), both attached, extraction blocked, the bodies free over the fit play; the order: the receiving part, then the tongue's | `E0736`–`E0741` / `E0734` / `E0737` |
+
+#### Dovetails — `dovetail_joint` (a split part joined again)
+
+A part too big for the printer is split in two and joined again RIGIDLY: TAILS on one half
+slide into SOCKETS of the other, onto a printable 45° stop, and a screw / bolt between the
+halves holds the one direction a dovetail leaves free. Several tails along one seam are the
+same builder placed several times.
+
+| Builder | Signature | Returns |
+|---|---|---|
+| `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | `(Length, Length, Length[, Angle[, Force[, Length]]])` | `Dovetail` |
+
+- `neck` — the tail's width at the seam; `depth` — how far it reaches across the seam;
+  `height` — the plate's thickness at the seam (the tail is that tall); `angle` — each flank's
+  angle from the seam normal, `[5°, 30°]`, default **14° ≈ 1:4** (an FDM tail 8–12 mm deep
+  undercuts by 2–3 mm per side, far beyond the printed tolerances, while the wedge force on the
+  flanks stays `hold / (2 sin 14°) ≈ 2.1 × hold`; the woodworker's 1:6–1:8 needs fits a printer
+  does not hold); `hold` — the pull-apart force ONE tail must carry (default `50N`, NOT derived
+  from any load: `W0787` says so); `fit` — the per-side sliding fit, default the design-level
+  size tolerance + 0.05 mm (`max(xy_tolerance, z_tolerance)`; 0.25 mm with the defaults). Bad
+  arguments, a plate lower than 3 × its stop ledge or a tail too short for a straight flank:
+  `E0793`. Positional only.
+- **The builder frame** (`d.tail` / `d.socket` are modelled in it; place both with the SAME
+  `move` / `rotate`): origin on the SEAM at the plate's BOTTOM, `+x` across the seam into the
+  socket half (the tail sticks out along `+x`), `y` along the seam, `+z` up through the plate.
+  The tail goes in along `−z` and comes out along `+z`. Put the two halves' seam faces on
+  `x = 0` and the plate's bottom on `z = 0`.
+- **`d.tail`** — fuse it into the tail half: the trapezoid (root fillets at the neck, reaching
+  1 mm back into the half), its bottom edge along both flanks and the tip chamfered 45° by the
+  ledge size (`d.ledge` = tolerance + 2 line widths, ≥ 1 mm).
+- **`d.socket`** — cut it from the other half, LAST: the tail grown by the fit (exact on the
+  fillets, mitred at the tip), through the plate, minus a 45° LEDGE along both flanks and the end
+  at the bottom — the STOP the chamfer lands on. Both 45° faces print without support with the
+  halves `+z` up (or down).
+- **Fields** (`E0793` otherwise): `tail`, `socket` (`Solid`); `neck`, `tip`, `depth`, `height`,
+  `fit`, `ledge`, `root_radius`, `root_width` (`Length`); `angle`.
+- **Joining**: `joint(socket, tail)` with the PLACED features (either order; `E0794` for two
+  tails, features of different dovetails, or a socket / tail that is not in two different
+  members of one emitted assembly). It records a located `dovetail` connector: the frames
+  coincide, the tail SEATED on the ledge.
+- **DOF**: a dovetail holds the pull apart across the seam (`x`), the slide along it (`y`), both
+  tilts and the spin, and the push further in — everything but the slide back OUT along `+z`.
+  A screw or bolt between the halves (`bolt(…)` / `screw(…)`, any axis) removes that one, so
+  the DOF check finds zero; without one the tail half is pending a lift-out proof like a nest's
+  (`E0366` "not held in its dovetail" when nothing else holds it). The insertion search slides
+  the tail half in along `−z`; the mounting instructions read "Slide the 2 dovetail tails of
+  `a` into their sockets in `b` until they sit on the stop ledges, moving down (−Z). Then bolt
+  `a` to `b`".
+
+```datum
+// examples/dovetail_split_block.datum (excerpt): two tails + one M3 screw across the seam.
+let d = dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N);
+let t1 = move(d.tail, 0mm, -15mm, 0mm);
+let s1 = move(d.socket, 0mm, -15mm, 0mm);
+let t2 = move(d.tail, 0mm, 15mm, 0mm);
+let s2 = move(d.socket, 0mm, 15mm, 0mm);
+let tail_half = fuse(cut(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm), pilot), t1, t2);
+let socket_half = cut(cut(cut(move(box(14mm, 60mm, 10mm), 0mm, -30mm, 0mm), clear), s1), s2);
+joint(s1, t1);
+joint(s2, t2);
+bolt(tail_half.screw_hole, socket_half.screw_hole, cap_screw(M3, 20));
+emit assembly(socket_half, tail_half);
+```
+
+**Dovetail proofs** (worst case, each half's resolved tolerance `tm` / `tr`, material and
+`print_up`; analytic in `datum check`, measured on the built halves in `datum assembly`):
+
+| proof | what is shown | code |
+|---|---|---|
+| retained | the tip (−`tm`) overlaps the socket's narrowest section (where the root relief ends, +`tr`, + the fit) by the retention margin (2 line widths) per side — it cannot be pulled out across the seam; MEASURED: the tail pulled apart past its worst-case play meets the socket half | `E0795` |
+| fit | tightest gap `fit − (tm + tr)/2 ≥ 0.05 mm` (not jammed); the fit at most the process' `running_clearance` (its own sliding fit — not loose beyond it); the chamfer overlaps the ledge by a line width (it cannot drop past its stop); reports the play before the screws (apart / along the seam / twist, one tail alone); MEASURED: seated it clears, lifted off the ledge it slides 0.8 × fit sideways freely, pushed half a ledge further it meets the ledge | `E0796` |
+| strength | the pull-apart `hold` at `1.25 ×`, 70 % of the tabulated strength (the joints' rule): the neck in tension with the root fillet's `K_t` (in the layer plane when the pull is, else across layers), the ears in interlayer shear, the flanks' bearing under the wedge force | `E0797` |
+| printable | in each half's `print_up` no face of the tail / socket overhangs beyond the process' `max_overhang` (45° FDM: the chamfer and the ledge are exactly at it); a flat face looking down only on the bed — MEASURED: at the part's lowest point along `print_up` | `E0798` |
+| intact | MEASURED: the tail is material of its half AND attached to it — the half is one piece and the tail shares a face with the rest of it over at least its neck section `neck × (height − ledge)` (a tail fused in across a gap is wholly material of the half, yet falls off); nothing of the socket half is left in the socket | `E0799` |
+
+The fixture's numbers (PLA, defaults): undercut 1.48 mm ≥ 0.9 mm; gap 0.05–0.45 mm; play
+before the screw 1.86 mm apart, ±0.46 mm along the seam, ±6.4° twist per tail; capacity 1224 N
+(the flanks' bearing; neck 1495 N with `K_t` 2.12) ≥ 1.25 × 80 N; measured: pulled 4.4 mm apart
+the tail overlaps the socket half by 70.9 mm³, pushed 0.55 mm further it meets the ledge.
+`datum assembly` prints a table of every dovetail; a measured FAIL is exit 1, an unmeasured
+proof (no kernel) `W0789` and exit 3. A dovetail built but never joined is `W0788`. The
+measured proofs run in `datum assembly` only (like a nest's retention), not in the pre-write
+gate of `build -o` / `export`.
+
+#### Stacked laps — `lap_dovetail` (opposed dovetails in two layers)
+
+The stronger split: along the seam the two halves OVERLAP. Half A keeps the UPPER layer of the
+plate there, half B the LOWER layer, and the layers lie on each other (the LAP) over the whole
+seam. Each layer carries dovetail tails that reach past the lap into the other half's
+full-thickness region — A's upper tails into sockets in B's upper half, B's lower tails the other
+way into sockets in A's lower half — and printed screws go vertically through BOTH layers (a
+clearance hole in A, the thread only in B). A is lowered onto B: its tails drop into B's sockets,
+its sockets over B's tails, until its layer rests on B's — the LAP FACE is the stop. No ledge, no
+chamfer, no fillet.
+
+| Builder | Signature | Returns |
+|---|---|---|
+| `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` | `(Length, Length, Length[, Angle[, Force[, Length]]][, supported])` | `Dovetail` |
+
+- The arguments are `dovetail_joint`'s; `height` is the LAYER's thickness (the tail is that tall).
+  `depth`, `height` ≥ 1 mm (`E0793`). The optional last bare word `supported` says the halves are
+  printed WITH SUPPORT under the features' faces that look down above the bed (below).
+- **The builder frame**: origin on the SOCKET half's seam face at the LAP PLANE, `+x` into the
+  socket half, `y` along the seam, `+z` up through the layer. `d.tail` is the plain trapezoid
+  `0 ≤ z ≤ height` (reaching 1 mm back into its layer, its neck corners SHARP); `d.socket` the tail
+  grown by the fit (mitred at the tip), a POCKET from `z = 0` (its floor = the lap plane, the stop)
+  up through `z = height + 1`. Fields as `dovetail_joint` (`ledge` and `root_radius` are 0).
+- **The two layers**: an UPPER dovetail (A's tail into B) is placed with `move(d.tail, x2, y, zl)`
+  (`x2` = B's step, the lap's end); a LOWER dovetail (B's tail into A) is the SAME features turned
+  180° about the seam's `y`, `move(rotate(d.tail, 0, 1, 0, 180deg), x1, y, zl)` (`x1` = A's step):
+  its tail points the other way and hangs below the lap plane, its socket opens downward. Use one
+  `lap_dovetail` per layer thickness. Keep the vertical faces between the halves a fit apart
+  (A's layer ends at `x2 − fit`, B's starts at `x1 + fit`), so only the lap face, the flanks and
+  the screws position them.
+- **Joining** and **DOF**: `joint(socket, tail)` per tail (a `dovetail` connector, as above).
+  Both opposed dovetails hold everything but the SAME motion — A lifting off B; the screws hold
+  it (their heads on A), so the DOF check finds zero, and without them A is loose (`E0366`). The
+  mounting instructions read "Lower `a` onto `b` (its 3 dovetail tails into their sockets in `b`
+  and its 3 dovetail sockets over the tails of `b`) until it rests on the lap, moving down (−Z)",
+  then the screws.
+- **Proofs** (per tail, as above): retained (the tip overlaps the socket's mouth by the margin —
+  no fillet relief), fit (the sliding fit; the stop is the floor, no ledge overlap; MEASURED:
+  lifted 0.1 mm off its floor it slides 0.8 × the fit sideways freely, pushed 0.5 mm into its
+  floor it meets it), strength (the neck with the stress concentration of a SHARP printed corner
+  — the notch formula's cap, `K_t` ≈ 6 — the ears, the flanks over the whole layer), printable
+  (walls vertical; a flat face looking down — an upper tail's lap face, a lower socket's lap face
+  — on the bed, else `E0798`, or with `supported` "printed ON SUPPORT"), intact.
+- **Printing a lap.** In an upright upper-layer half its layer, its upper tails and the ceilings
+  of its lower sockets look DOWN above the bed: a stacked lap needs support under the upper
+  layer unless that half prints upside down (a flat top). B, the lower-layer half, prints
+  without support.
+- **Insertion.** Nothing of B may lie ABOVE a socket in B's upper half (a tube or boss over the
+  socket traps A's tail: no insertion order).
+
+```datum
+// examples/lap_dovetail_block.datum (excerpt): one dovetail per layer, two printed M6 screws.
+let d = lap_dovetail(10mm, 6mm, 5mm, 14deg, 60N, supported);
+let tail_o = move(d.tail, 12mm, 0mm, 5mm);                          // upper: A into B
+let sock_o = move(d.socket, 12mm, 0mm, 5mm);
+let tail_u = move(rotate(d.tail, 0, 1, 0, 180deg), 0mm, 0mm, 5mm);  // lower: B into A
+let sock_u = move(rotate(d.socket, 0, 1, 0, 180deg), 0mm, 0mm, 5mm);
+…
+joint(sock_o, tail_o);
+joint(sock_u, tail_u);
+screw(loch1, s1.gewinde);
+screw(loch2, s2.gewinde);
+emit assembly(lower_half, upper_half, schraube_1, schraube_2);
+```
 
 ---
 
@@ -2327,7 +3108,7 @@ someone thought to write down). `datum assembly` then places every part, proves 
 the mechanism moves, proves it can be mounted and writes the mounting instructions; `datum export`
 writes one global STEP per emitted assembly and one print file per distinct part.
 
-**`screw(hole, thread)`** — a PRINTED screw in a printed thread. The operands are the PLACED
+**`screw(hole, thread [, turning(…)])`** — a PRINTED screw in a printed thread. The operands are the PLACED
 features: the `printed_thread_hole(d, p, depth)` cutter that was cut from the receiving part and
 the `printed_thread(d, p, length)` fused into the screwed part (move / rotate only, like `joint`).
 Their builder frames coincide (the thread's `z = 0` on the hole's entry, the same helix phase):
@@ -2341,7 +3122,19 @@ inside the thread zone (the screw's major diameter, one pitch outside the entry 
 shoulder too long for its cheek, a head sunk into the part or a thread running past a blind hole
 is a collision. A screwed part's final angle is not controlled: every check of it against OTHER
 parts uses its TURN ENVELOPE (traced from the IR — coaxial cylinders / cones exactly, a regular
-prism by its circumradius, anything else by the box of its corners; untraceable: `W0771`).
+prism by its circumradius, anything else by the box of its corners; a `printed_thread_hole` cut on
+the axis keeps its minor bore empty; untraceable: `W0771`).
+
+Which part TURNS is the thread's part unless the third argument says otherwise:
+`screw(hole, thread, turning(hole))` turns the hole's part (a NUT turned onto a fixed stud — the
+stud's part then stays at its modeled angle), `turning(hole, thread)` turns both (either may turn,
+or it does not matter which: both are checked at every angle), `turning(thread)` states the
+default. `turning(…)` names the screw's own operands (the same variables), each once (`E0770`).
+When the default turns a part that is HELD — the ground part (the assembly's first member), or fixed to it through connectors
+that each hold all six DOF (a panel mount, a bond, …; no screw) — while the hole's part is not,
+`check` prints the hint `W0772` (a nut on a stud?); `turning(thread)` silences it. So does
+`turning(hole)` on a HELD hole part while the thread's part is free (the part that really turns is
+then never swept); `turning(hole, thread)` silences that one.
 
 **`pivot(axle, hub [, lo, hi [, at]])`** — the hub's part turns about the axle frame's `+Z`. At
 angle 0 the two frames coincide (the MODELED pose). Without a range it turns freely; `lo, hi`
@@ -2354,7 +3147,11 @@ turning about the normal stay free unless other connectors hold them (reported a
 loose). The weight is assumed to keep the contact closed (forces are not analysed). The frames
 coinciding is not enough: `datum assembly` measures that the solved part TOUCHES its support —
 more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot be measured is
-`W0786` (exit 3).
+`W0786` (exit 3). A part whose contact is not proven holds nothing, nor does a part fixed to it
+(unless that body is fixed to ground): it is no stop
+for another part's retention (a claim only it would hold FAILs beside `E0786`, is INDETERMINATE
+beside `W0786` or when that claim could not be measured everywhere). A hub on a pin of such a part
+is still held on that pin.
 
 - **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
   travel, a rest's in-plane `x, y, turn`); 0 is the modeled pose. `at` fixes a coordinate — a
@@ -2401,7 +3198,8 @@ more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot
   returned values are used (`E0332`).
 - **Check geometry.** The assembly checks and a mechanism design's conservative obligations (a
   lower bound on a clearance, an upper bound on a pair's or a layout's interference) run on a
-  CHECK VIEW: printed threads as their envelope cylinders, screwed parts as their turn envelopes
+  CHECK VIEW: printed threads as their envelope cylinders, screwed parts (the part of each `screw`
+  that turns) as their turn envelopes
   (as members and inside every union that holds them, the emitted root included) — supersets,
   so every collision / clearance verdict is conservative; the retention proofs on the SUBSET
   view (threads thinner, holes wider, screwed parts their turn cores). A `screw`'s two parts
@@ -2436,15 +3234,433 @@ fn main() {
 }
 ```
 
+### 9.6 Springs
+
+`compression_spring` describes a right-hand, cold-coiled round-wire spring with closed and ground
+ends. Install it between two located interfaces on distinct members of an emitted assembly.
+Position and constrain those members with their own connectors. The spring contributes axial
+force. It supplies no rigid constraint and leaves every declared driver pose `at` exact.
+
+| Form | Argument types | Result |
+|---|---|---|
+| `compression_spring(d, D, L0, n, wire)` | `Length`, `Length`, `Length`, `Count`, `Material` | `Spring` from nominal wire diameter, mean coil diameter, free length, active turns and wire stock |
+| `spring(a, b, coil [, guide])` | `Face`, `Face`, `Spring`, optional `SpringGuide` | `SpringSite`, one physical application |
+| `spring_rod(face, max_play)` | `Face`, `Length` | `SpringGuide` inside the coil |
+| `spring_bore(face, max_play)` | `Face`, `Length` | `SpringGuide` outside the coil |
+| `wire_tensile_strength(wire, d)` | `Material`, `Length` | `Stress`, tabulated minimum tensile strength at the nominal diameter |
+| `spring_force(site)` | `SpringSite` | `Force`, axial load magnitude for use in an obligation |
+| `spring_stop(support, hit)` | two located `Face` values | `StopSite`, a unilateral frictionless contact |
+| `load(site, f [, m])` | located `Face`, `(Force, Force, Force)`, optional `(Torque, Torque, Torque)` | `Unit`, a dead force at the located origin and an optional couple about it, expressed in the ground axes |
+| `stop_reaction(site)` | `StopSite` | `Force`, compressive normal reaction for use in an obligation |
+| `drive_force(a, b)` | the two `Face` values of a rail or slide with an explicit `at` | `Force`, signed effort to hold the driver for use in an obligation |
+| `drive_torque(a, b)` | the two `Face` values of a pivot with an explicit `at` | `Torque`, signed effort to hold the driver for use in an obligation |
+
+`Spring` has read-only fields `free_length`, `solid_length`, `min_length`, `inner_d`, and
+`outer_d` (all `Length`), `rate` (`Stiffness`), and `active_coils` (`Count`). The two
+diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite` are opaque.
+
+- **Stock and working range.** Use `spring_wire_dh` or `spring_wire_14310`. Both expose
+  `density`, `youngs_modulus` and `shear_modulus`. Lengths must be finite and positive,
+  the wire diameter must be in the stock's table and at most 20 mm, `4 ≤ D/d ≤ 20`, and
+  `n ≥ 2` (fractional turns are accepted). The free length must exceed the working
+  minimum. The spring rate uses the EN 13906-1 round-wire law
+  `G d⁴ / (8 D³ n)`. At seat gap `L` the force is the spring rate times `L0 − L`.
+  The working gap must be at least `min_length` and at most `free_length − 0.025 mm`.
+  The strength screen uses corrected operating shear stress and a separate nominal-solid
+  limit. The buckling screen allows credit for a measured guide. See [wire tables and
+  material limits](docs/MATERIALS.md#round-spring-wire).
+- **Seats and guides.** Use `provide(face, signature, locator)` for each seat. Both +Z
+  axes point from A to B, out of A's material and into B's material. The gap is measured
+  along A's +Z, with at most 0.025 mm lateral offset and 0.1° axis tilt. Align each
+  locator origin to its finished bearing plane. The kernel measures one parallel bearing plane
+  within 0.025 mm of each locator and uses the finished gap. The ground end needs positive
+  planar contact area there. A guide's locator identifies a finished
+  cylindrical rod or bore on a rigid side of either seat. The guide proof checks alignment,
+  working span, radial running clearance, and the declared positive radial `max_play`.
+  For buckling credit, `max_play` must be at most half the nominal wire diameter.
+- **Scope and obligations.** A site applies to each emitted root containing both seats.
+  Every site must apply to at least one root, and a complete root must include the
+  declared guide. Compare one plain `spring_force(site)` call with a constant `Force`
+  expression using `>=`, `>`, `<=`, `<` or `==`. Both comparison orders are
+  supported. An obligation takes the worst result across applicable emitted poses
+  (D0001–D0003). The travel certificate reports the force range independently of the
+  author's pose threshold.
+- **Proofs and output.** `check` screens the specification, bindings and modeled
+  poses without the kernel, allowing for the unknown seat offsets. `assembly` and
+  `verify` measure finished bearings and any guide, check clearance and strength,
+  certify motion, and verify the preload mounting
+  sequence. A spring row gives the operating length, force, bearing, clearance and
+  strength verdicts. For a ranged driver it gives the force bounds and corresponding
+  driver coordinates or intervals. `simulate --motion` runs the operating proofs and
+  sweep without mounting. Keep the relaxed coil accessible and provide room to close
+  the second seat under load. A bounded installation can close under a completed bond
+  or fastened path, or hold a single ground-mounted axial rail carriage until a bonded
+  planar end stop accepts the load at the opening end of the range. General coupled travel and unsupported assembly paths can remain indeterminate.
+- **Writes.** `build -o`, `assembly -o`, `export` and Fusion export gate on the
+  spring and statics proofs and their obligations. A failure exits 1 before writing. An undecided
+  check exits 3 and writes only with `--allow-indeterminate`, still exiting 3.
+  `--no-check-obligations` on build and export skips these comparisons while keeping
+  the spring and statics proofs. Assembled STEP, build and drawing views include the operating coil.
+  Per-part export writes an assembled STEP and fabricated-member files. The coil is bought
+  stock, grouped by specification in `datum bom`. Fusion uses frozen exact geometry at
+  the exported pose (W0910/W0911, E0920 in strict mode for a fallback).
+
+This fixture installs a DH coil with a 32 mm working gap. The pose force is 39.794922 N.
+The [plunger travel example](examples/compression_spring_travel.datum) emits the ends of a
+4 mm rail stroke and certifies 39.794922–66.324870 N.
+
+```datum
+struct Seat { d: Length }
+
+fn spring_fixture(force_min: Force = 39N) -> Part {
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 36mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));
+    obligation(spring_force(bias) >= force_min, fdm);
+    return assembly(base, cap);
+}
+
+fn main() { process fdm; emit spring_fixture(); }
+```
+
+#### General spring kinds and seals
+
+The force elements share the same assembly scope and write gates. Extension and strip springs
+use `spring(a, b, s)`. A torsion spring uses an existing pivot. An O-ring occupies a measured
+gland and supplies geometry only. All five leave the rigid connector graph unchanged.
+
+| Form | Argument types in order | Result |
+|---|---|---|
+| `extension_spring(d, D, n_body, F0, bend_r, wire)` | `Length`, `Length`, `Count`, `Force`, `Length`, `Material` | `Spring` with a close-wound body and two full machine hooks |
+| `torsion_spring(d, D, n, leg_a, leg_b, wire)` | `Length`, `Length`, `Count`, `Length`, `Length`, `Material` | `Spring` with tangential legs |
+| `torsion_on(axle, hub, leg_a, leg_b, s, wind0 [, guide])` | four located `Face` values, `Spring`, `Angle`, optional `SpringGuide` | `SpringSite` on the existing pivot |
+| `spring_torque(site)` | `SpringSite` | `Torque` magnitude for use in an obligation |
+| `spring_strip(e, nu, proof)` | `Stress`, `Dimensionless`, `Stress` | opaque `SpringStrip` for formed strip stock |
+| `disc_spring(od, id, t, cone_h, stock)` | four `Length` values, `SpringStrip` | `Spring` from one constant-thickness conical disc |
+| `wave_spring(D, b, t, L0, waves, gap, stock)` | four `Length` values, `Count`, `Angle`, `SpringStrip` | `Spring` from one gapped turn of flat wire |
+| `o_ring(id, cord)` | two `Length` values | geometry-only `Spring` |
+| `o_ring_gland(floor, lid, s, inner_wall_d, width, swell)` | two located `Face` values, `Spring`, two `Length` values, `Dimensionless` | `SpringSite` in a rectangular axial face gland |
+
+| Kind | Read-only fields |
+|---|---|
+| Extension | `free_length`, `inner_d`, `outer_d` (Length), `rate` (Stiffness), `active_coils` (effective Count), `initial_tension` (Force) |
+| Torsion | `inner_d`, `outer_d` (Length), `active_coils` (Count), `angular_rate` (RotationalStiffness) |
+| Disc and wave | `free_length`, `solid_length`, `min_length`, `inner_d`, `outer_d` (Length), `rate` (Stiffness) |
+| O-ring | `inner_d`, `cord` (Length) |
+
+`RotationalStiffness` is torque per angle in N·mm/rad. Multiply it by an `Angle` to obtain
+`Torque`. The disc `rate` is its initial tangent stiffness. Field access on an inferred spring
+kind is checked with E0121. A function accepting a general `Spring` checks the field's concrete
+kind during evaluation (E0831). Use `spring_force` for extension, compression, disc and wave.
+Use `spring_torque` for torsion. A mismatched metric, including either metric on an O-ring, is E0846.
+
+- **Extension.** Use bearing-point locators with +Z along the pull axis and +Y along both pins.
+  Use a cylindrical marker with the pin diameter. The kernel measures the pin, its uninterrupted
+  span, the backed axial restraints and the hook opening. Provide parallel accessible pin ends
+  with a common removable keeper for the supported hook-on path. E0847 covers insufficient
+  capture and excessive initial tension.
+- **Torsion.** Pass the two interfaces of a `pivot` in axle-to-hub order. The spring winds by
+  `wind0 + q` using the signed pivot coordinate. Put a locator inside each finished slot at the
+  nominal tip position, with +X across the slot and +Y perpendicular to the axle. Use +Z along
+  the axle for a straight slot, or tilt the slot about +Y so its bearing wall follows the leg as
+  the coil grows. Keep +Z pointing toward the hub. Back both side walls and both axial walls, and keep the
+  loaded side wall within the contact tolerance along the travel. A cover rigidly attached to the
+  same side can complete a slot after installation. Operating wind must produce at least 0.025 mm
+  of tip arc on the shorter rated arm. The axle and any guide need a finished cylindrical span
+  matching its locator and the owning part's running clearance through the highest wind.
+  A direct pivot between two rigid sides can certify continuous torque, strength, capture and clearance. Unbounded motion reports W0830.
+  Provide an axial entry for the relaxed coil, then room for prewinding and axial hub closure or
+  for winding with the hub parked and turning it into position. An unresolved installation reports W0832.
+- **Strip springs.** Put seat A below the disc outer rim or wave troughs, and seat B above the
+  disc inner rim or wave crests. Both seat axes follow the same axial convention as compression.
+  The kernel measures backed line contacts and the finished gap. Use `e > 0`, `−1 < nu < 0.5`
+  and a positive minimum formed-stock proof stress. Disc travel is limited to 75% of cone height,
+  with positive tangent stiffness. The wave supports 2–10 whole waves and a gap in `(0°, 30°]`,
+  with travel at most 60% of the free rise, subject to seam, fold and stress screens.
+  The application supports a single disc or a single-turn wave. Both require at least 0.025 mm
+  of operating compression.
+- **O-ring.** Locate the floor and lid on the finished planes with both +Z axes toward the lid.
+  Provide both uninterrupted groove walls in the floor member. `swell` is maximum fractional
+  volume growth in service. The kernel measures stretch, squeeze, fill and radial room, and
+  checks the cavity for intrusions. Static checking rejects gland limits that fail throughout
+  the locator and dimensional tolerances. E0849 identifies a failed gland limit. Provide axial entry
+  to the open groove and room to squeeze the ring as the lid closes.
+
+The following snippets demonstrate the relaxed builders and typed fields. The linked assemblies
+show the corresponding installed applications.
+
+[Pull spring on two pins](examples/extension_spring.datum)
+
+```datum
+fn main() {
+    let pull = extension_spring(2mm, 16mm, 6, 10N, 4mm, spring_wire_dh);
+    require(pull.initial_tension >= 10N);
+    emit cylinder(pull.outer_d, 1mm, datum_z());
+}
+```
+
+[Torsion-sprung lid](examples/torsion_spring.datum)
+
+```datum
+fn main() {
+    let coil = torsion_spring(2mm, 16mm, 6, 5mm, 5mm, spring_wire_dh);
+    let rate: RotationalStiffness = coil.angular_rate;
+    require(rate * 30deg >= 280N * 1mm);
+    emit cylinder(coil.outer_d, 1mm, datum_z());
+}
+```
+
+[Single disc spring](examples/disc_spring.datum)
+
+```datum
+fn main() {
+    let stock = spring_strip(206000MPa, 0.30, 1600MPa);
+    let disc = disc_spring(25mm, 12.5mm, 1.25mm, 0.5mm, stock);
+    emit cut(cylinder(disc.outer_d, disc.free_length, datum_z()),
+             cylinder(disc.inner_d, disc.free_length, datum_z()));
+}
+```
+
+[Single-turn wave spring](examples/wave_spring.datum)
+
+```datum
+fn main() {
+    let stock = spring_strip(206000MPa, 0.30, 1600MPa);
+    let wave = wave_spring(20mm, 3mm, 0.6mm, 1.8mm, 3, 10deg, stock);
+    emit cylinder(wave.outer_d, wave.free_length, datum_z());
+}
+```
+
+[O-ring face seal](examples/spring_o_ring.datum)
+
+```datum
+fn main() {
+    let ring = o_ring(20mm, 2mm);
+    emit cylinder(ring.inner_d + 2 * ring.cord, ring.cord, datum_z());
+}
+```
+
+#### Settled poses, stops and loads
+
+Leave `at` off a passive joint to solve its coordinate from spring effort, applied loads,
+and stop reactions. Its range limits the admissible positions. A physical stop supplies
+a reaction at contact. Add dead loads explicitly, including any weight needed by the solve.
+A dead couple is supported for a coaxial rotation. Use a rail or pivot and `spring_stop`
+for a separating contact. Statics rejects an equilibrium that requires a `nest` to pull
+along its lift axis or a `rest` to carry a normal reaction or tipping moment (`E0841`).
+Connectors with unsupported free motions, such as a retained hinge or a bolt's spin,
+also produce `E0841` in a statics solve.
+
+Use located interfaces with both stop +Z axes pointing into the allowed half-space.
+The gap is the projection from the support plane to the hit plane along the support's
++Z. The two axes must agree within 0.1° at contact. Place the origins on the finished
+bearing planes. The kernel checks the planar patch and nonpenetration before certifying
+contact. An open stop has zero reaction. An active stop supports preload along its normal
+only when its support is independently rigidly anchored to ground, its hit member is
+fixed in all six DOF to the spring-loaded body, and the certified lower reaction bound
+stays strictly positive at the same finished pose with every `load(...)` removed.
+Reported reactions and `stop_reaction` obligations include the declared loads.
+Pin and rail slide-off and nest retention are checked independently.
+
+Each emit with both operands gets its own check. Use separate emits for separate loads,
+typically by passing a load parameter to the same assembly function. An explicit `at`
+holds a driver at its prescribed coordinate. The effort is positive in the joint's
+positive direction, including when the metric's face operands are reversed.
+Compare any one effort metric with a constant of the matching dimension. The worst
+applicable pose controls D0001–D0003. An open-stop zero can be compared with `== 0N`.
+If the equilibrium only determines a reaction interval, a comparison has to hold
+across the interval to pass.
+
+`assembly` reports each spring, stop and drive in declaration order within its kind.
+A prescribed ranged driver is swept with the passive coordinates settled at each sample.
+Continuous clearance and effort ranges require a conservative bound between samples.
+Unresolved interactions or branches report W0830. Unmeasured bearing reports W0831,
+and an obligation without a unique effort or decisive reaction bound reports W0833.
+
+The [settled plunger](examples/spring_plunger.datum) uses a captive rail, coil spring,
+and two stops. A 10 N closing load gives a 3.264974 N reaction at the upper stop.
+With 20 N and an obligation for zero reaction, the carriage settles inside the range
+at about 6.985 mm, with both stops open.
+
+#### Printed leaf and rectangular coil springs
+
+| Form | Argument types in order | Result |
+|---|---|---|
+| `printed_leaf(length, width, thickness, root_overlap, nose_r)` | five `Length` values | relaxed integral leaf `Solid` |
+| `leaf_between(placed_leaf, pad)` | `Solid` placed with `move` or `rotate`, located `Face` | `SpringSite` |
+| `printed_coil(D, b, t, L0, n, filament, print_up)` | four `Length` values, `Count`, `Material`, three-component direction | rectangular compression `Spring` |
+| `spring(a, b, coil, guide)` | two located `Face` values, `Spring`, `SpringGuide` | `SpringSite` with finished rod or bore capture |
+| `spring_fem(site)` | printed `SpringSite` | `Unit`, requests a linear FEM cross-check |
+
+The leaf's relaxed frame has +X along the beam, +Y along its width and +Z toward
+the pad. Embed the section from `−root_overlap` to `0` in the host with `fuse`.
+The host must back both broad faces of the overlap for its full length and width.
+The flexible span runs to `length`, with a spherical crown centered on its tip
+neutral axis. Use `length/thickness ≥ 10` and `thickness ≤ nose_r < length`.
+The pad's +Z must be parallel within 0.1°. At the crown the finished bearing
+plane needs 0.025 mm edge margin. It can slide tangentially while it covers that
+footprint. The deflection is the crown radius minus the measured pad height
+above the root. Keep it positive and at most 10% of the span across the operating
+range. Force follows the cantilever law and root strain is checked against the
+host filament's repeated limit in its resolved `print_up`.
+
+The rectangular wire has radial width `b`, axial thickness `t` and relaxed mean
+diameter `D`. Use `1 ≤ b/t ≤ 10`, `D/b ≥ 6`, `L0/D ≤ 2`,
+`(L0 − 2t)/(n π D) ≤ 0.1` and 2–32 active turns. There are two inactive turns.
+The printed coil requires a design-level FDM process and a supported filament.
+Its two ground ends share the axial seat convention used for round-wire coils.
+Provide a measured rod or bore with running clearance over the operating
+diameter range. Keep the operating length below `L0` and at least
+`(n + 2)t + n × max(layer_height, 0.1t)`. The `min_length` specification
+field always uses the DEFAULT FDM layer height: a field is read while `main`
+runs, before the design-level `process fdm { … }` settings are final (and
+`datum configure` never runs `main`). The application check uses the design's
+process settings, so with a custom `layer_height` above the default the
+enforced minimum can exceed `min_length` — compare against the formula with
+your layer height. Other fields are `free_length`, `solid_length`, `inner_d`, `outer_d`,
+`rate` and `active_coils`. The operating check uses rectangular-section torsion
+and screens repeated strain and interlayer normal and shear stresses.
+
+Use `spring_force(site)` for the force magnitude of either printed kind.
+Both sections must meet the FDM minimum wall. E0848 covers unsupported print
+practice, geometry or leaf travel. E0835 covers excessive strain or interlayer
+stress. E0736 covers a damaged or obstructed integral gauge. E0740 and E0741
+cover disconnected material and insufficient root attachment. The finished
+geometry also participates in the bearing, clearance, retention and mounting
+proofs. Direct rail sweeps can certify ranges. Unresolved intervals report W0830.
+
+`datum assembly -o`, drawing, clearance and assembled export use the finished
+working leaf fused to its host. The exported host STEP/STL for fabrication
+uses its relaxed fused shape. An integral leaf adds no BOM line. A separate
+printed coil has a relaxed STEP/STL pair and an FDM BOM line. Fusion freezes the
+measured operating bodies and guards their free parameters.
+
+Run a requested cross-check with `datum simulate` or `--fem` on
+`assembly`, `verify`, `build -o` or `export`. Missing or inconclusive evidence
+gives W0833 and an indeterminate verdict. For a leaf, two meshes corroborate
+the nominal root bending strain from displacement gauges in the straight span
+and compare the deflection with the cantilever law. Local corner strength,
+long-term creep and fatigue require separate models.
+
+For a coil, compression must stay within the smaller of 10% of free length and
+5% of mean diameter. The two mesh deflections must settle within 5% and each
+agree with the analytic value within 20%. The linked coil assembly compresses
+by 2 mm and has a 1 mm linear FEM limit.
+
+[Integral leaf and captive sliding pad](examples/printed_leaf_spring.datum) ·
+[Printed coil between a floor and a lid](examples/printed_coil_spring.datum)
+
+```datum
+fn main() {
+    process fdm;
+    let foot = box(8mm, 12mm, 4mm);
+    let cantilever = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), 8mm, 6mm, 2mm);
+    let part = fuse(foot, cantilever);
+    part.material = petg;
+    part.print_up = (0, 0, 1);
+    emit part;
+}
+```
+
+```datum
+fn main() {
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    require(coil.free_length > coil.min_length);
+    emit cylinder(coil.outer_d, 1mm, datum_z());
+}
+```
+
+#### Printed living hinges
+
+| Form | Argument types in order | Result |
+|---|---|---|
+| `living_hinge(length, width, thickness, filament)` | three `Length` values and `Material` | `Spring` with `free_length` and `angular_rate` |
+| `flexure_joint(a, b, web, lo, hi [, at])` | two located `Face` values, `Spring`, two or three `Angle` values | `SpringSite` and one ranged angular joint |
+
+The two root locators have +Z along the hinge axis, +X along the relaxed span
+and +Y through the thickness. Width runs along Z. Put A's material on the −X
+side of its root and B's on +X in its own root frame. At zero angle B is one
+web length along A's +X with parallel axes. At angle θ, B rotates by `Rz(θ)`
+and its origin follows `(sin(θ)/κ, (1−cos(θ))/κ, 0)` with `κ = θ/length`.
+Loop closure uses both the translation and the rotation. Omit `at` for a
+passive coordinate that can settle under `load`. Supplying `at` models an
+external hold that must carry the reported drive torque. A load on the moving
+side of a held hinge reports W0834. Use `spring_torque(site)` to compare the
+signed elastic moment at the solved pose with a `Torque`.
+
+Keep the span at least ten thicknesses long and each end of the range within
+±30° (E0848). Minimum web dimensions follow the relaxed print direction.
+A flat print needs two layers through the thickness and two extrusion widths
+across the width. Printing along the hinge axis reverses those requirements.
+For inclined directions, the two minimum dimensions are projected onto the
+thickness and width axes. Use the same filament, resolved
+settings and relaxed print direction on both members. Every emitted pose must
+include both halves together, and each half can belong to only one hinge print
+group in a deliverable (E0831). A conflicting loop closure is E0776.
+
+With `I = width × thickness³ / 12`, the elastic moment is `EIθ/length` and
+the pure-bending strain is `thickness × |θ| / (2 × length)`. The repeated
+strain screen classifies the +X fibres in the relaxed frame. A flat print
+builds through the thickness so the fibres run along the layers. A build
+direction with a component along +X crosses layers and uses the reduced
+allowance. `datum check` screens the solved angle and both range endpoints,
+including the combined strain whenever a planar reaction bound is available
+(E0835). Unbounded reactions or an unsupported FEM cross-check
+report W0833. Assembly verifies each complete root section and host backing
+on both broad faces of its overlap (E0740, E0741), plus operating clearance
+(E0839, W0830). A direct hinge
+can certify the continuous range when its two sides are rigid and its halves
+stay behind their respective root planes.
+
+`datum export` writes one relaxed fused STEP/STL pair per distinct hinge print.
+`datum bom` counts the same copies by file stem. Poses of one machine share
+its print counts. Different machines each contribute their hinge copies.
+In assembled STEP the two rigid
+members and bent web have distinct product names. Fusion exports the exact
+working web and fixes the connector at the solved pose.
+
+```datum
+struct WebEnd { w: Length }
+
+fn hinged_clip() -> Part {
+    let a = move(box(10mm, 10mm, 8mm), -10mm, -5mm, 0mm);
+    let b = move(box(10mm, 10mm, 8mm), 0mm, -5mm, 0mm);
+    a.material = petg;
+    b.material = petg;
+    let root = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 4mm);
+    let ra = provide(a.web, WebEnd { w: 8mm }, root);
+    let rb = provide(b.web, WebEnd { w: 8mm }, root);
+    let web = living_hinge(12mm, 8mm, 1mm, petg);
+    let hinge = flexure_joint(ra, rb, web, 0deg, 20deg, 10deg);
+    obligation(spring_torque(hinge) >= 14N * 1mm, fdm);
+    return assembly(a, b);
+}
+
+fn main() { process fdm; emit hinged_clip(); }
+```
+
+[Printed living-hinge clip](examples/printed_living_hinge.datum)
+
 ## 10. Standard (norm) parts
 
-Three builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
+Four builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
 like `608` / `20`) — **not** ordinary expressions. A dimensioned number, an expression, or a
 fractional/negative number is rejected (`E0344`/`E0345`). They return `StandardPart`.
 
 | Builder | Arity | Example | Norm |
 |---|---|---|---|
 | `cap_screw(size, length)` | 2 | `cap_screw(M8, 20)` → M8×20 | ISO 4762 socket-head cap screw |
+| `plain_washer(size)` | 1 | `plain_washer(M8)` | ISO 7089 normal-series plain washer |
 | `hex_nut(size)` | 1 | `hex_nut(M8)` | ISO 4032 hex nut |
 | `ball_bearing(designation)` | 1 | `ball_bearing(608)` | ISO 15 / DIN 625 deep-groove bearing |
 
@@ -2467,6 +3683,19 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   | 8 | 13.0 | 8 | 6.0 | 1.25 | 12,16,20,25,30,35,40,50,60,70,80 |
   | 10 | 16.0 | 10 | 8.0 | 1.5 | 16,20,25,30,35,40,50,60,70,80,100 |
   | 12 | 18.0 | 12 | 10.0 | 1.75 | 20,25,30,35,40,50,60,70,80,100,120 |
+
+- **Plain washers (ISO 7089)** cover the same nine screw sizes. The washer exposes
+  `nominal`, `bore`, `outer_diameter`, and `thickness` as lengths. For example,
+  `plain_washer(M8)` gives an 8.4 mm bore, 16 mm outer diameter, and 1.6 mm thickness.
+  In `bolt(base.hole, cover.hole, cap_screw(M8, 20), plain_washer(M8))` the washer sits
+  against the cover and raises the screw head one washer thickness along the bolt axis.
+  At a located bolt the washer seats on the highest cover material under its annular
+  footprint. A footprint with no bearing material fails assembled STEP export (`E0504`).
+  Both appear in the assembly export and BOM. The BOM counts each installed screw and washer
+  even if several bolts reuse a catalog binding. Assembly measures each washer's overlap with
+  every assembly member and with the screws and washers at other bolt stations, using the
+  usual collision allowance. A size or family mismatch is `E0351`.
+  [Westfield Fasteners ISO 7089 dimension table](https://www.nutbolt.org/Datasheets/Washer_ISO7089_M.pdf)
 
 - **Hex nuts (ISO 4032), M2–M12.** A nut must **not** carry a length.
 
@@ -2507,9 +3736,8 @@ requires a k6 shaft seat + H7 housing bore). These are joined with `bolt`/`conne
 
 ## 11. Processes
 
-Five built-in process idents (plain identifiers). Used in `process <id>;`,
-`part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Each carries fixed
-parameters (mm / radians) — and `fdm` also has tunable settings (§11.2):
+Six built-in process idents (plain identifiers). Used in `process <id>;`,
+`part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Fixed parameters use mm and radians. FDM and laser cutting also have tunable settings.
 
 | ident | kind | parameters |
 |---|---|---|
@@ -2518,9 +3746,53 @@ parameters (mm / radians) — and `fdm` also has tunable settings (§11.2):
 | `cnc_mill` | CNC_MILL | min_wall = 0.8mm, tool_radius = 1.0mm |
 | `turning` | TURNING | min_wall = 0.8mm, tool_radius = 0.4mm |
 | `casting` | CASTING | min_wall = 3.0mm, draft = 2deg |
+| `laser_cut` | LASER_CUT | sheet thickness from geometry, adjustable `kerf` |
 
 Any other ident in a `process` statement is rejected ("expected one of fdm, sla, cnc_mill,
-turning, casting").
+turning, casting, laser_cut").
+
+### Laser-cut sheet parts
+
+Declare `process laser_cut { kerf: 0.16mm };` in `fn main`, or assign
+`plate.process = laser_cut { kerf: 0.16mm };` to a part or assembly. Settings
+inherit through enclosing assemblies. Read the build default with `laser_cut.kerf`.
+Kerf is the **full measured width of the cut** for the material, sheet thickness
+and machine settings. It accepts a Length from 0 to 5 mm. The default of 0 mm
+exports nominal contours for compensation in the cutter software.
+
+Model each plate at its finished dimensions, with its sheet normal along local
++Z or the part's `print_up`. The stock thickness comes from the solid. `datum verify`
+builds each plate and compares it in both directions against an extrusion of
+its end face. For a flat `surface_patch` perpendicular to the sheet normal,
+`thicken(patch, 2mm)` and `thicken(patch, -2mm)` both yield 2 mm stock.
+A warped patch, blind pocket, taper, enclosed cavity or disconnected body
+fails the through-cut check with `E0512`.
+
+`datum export <design> -o parts` writes one SVG and one ASCII DXF per laser plate
+alongside its STEP and STL. For one emitted plate, `datum build <design> -o panel.svg`
+or `-o panel.dxf` writes just the chosen cutter file. Both use closed centerlines at
+1:1 scale in millimetres, with holes before the outer contour. Datum offsets into
+the waste by half the kerf, so additional CAM compensation should be zero when
+using an already compensated file. A round beam can leave material at a sharp
+inside corner. Verification allows up to one beam radius of corner rounding:
+the entire nominal boundary must lie within one full kerf of the cutter
+centerline. A detail shallower than this rounding allowance can disappear.
+A tapered slot that loses more than the allowance fails verification.
+Lines and circular arcs remain vector primitives.
+Other smooth curves use chords at 0.001 mm deflection before compensation. SVG
+carries physical dimensions and DXF uses closed R2000 lightweight polylines with
+arc bulges. Each file records the measured stock thickness and the applied kerf
+(SVG attributes `data-stock-mm` and `data-kerf-mm`, a DXF group 999 comment).
+The cutter operator chooses machine power, feed and sheet layout.
+
+Use the ordinary connectors to assemble sheet parts with one another or with
+parts made by other processes. `datum assembly <design> -o stack.step` gives the solved
+3D assembly. `datum export <design> --target fusion -o fusion` builds the parametric nominal parts
+and joints, and stamps each plate component with `datum` attributes `process`,
+`kerf_mm` and `sheet_normal` at the exported values. Re-export cutter files after
+changing dimensions. The [bonded window assembly](examples/laser_plate_stack.datum)
+uses stacked sheets. The [tab-and-slot stand](examples/laser_slot_stand.datum)
+seats an upright in a through slot and sizes the fit allowance independently of kerf.
 
 ### 11.1 Design-for-manufacture (DFM) checks
 
@@ -2530,10 +3802,11 @@ malformed one. DFM checks run in the `check` phase (so `datum check` and `datum 
 them); unlike an `obligation(...)` (which is *deferred* and measured against built geometry), a DFM
 violation is a **hard compile error** (exit `1`).
 
-A DFM rule fires **only** when the emitted deliverable names a built-in process that declares the
-relevant threshold, and only on the robust symbolic pattern it can measure unambiguously — so a
-process-less program (or a shape the rule cannot measure) is never falsely rejected. On success the
-CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` coverage line.
+DFM checks each assembly member against its resolved process, including any settings it inherits
+from an enclosing assembly. For example, an FDM ring in a laser-cut assembly must meet the FDM
+minimum wall. Laser-cut members have no process-wide minimum wall. Each rule requires a process
+that declares its threshold and a shape that the rule can measure. The CLI summarizes DFM
+coverage for emitted deliverables with a declared minimum-wall process.
 
 | code | rule (v1) |
 |---|---|
@@ -2541,8 +3814,7 @@ CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` cover
 
 ### 11.2 Process settings (FDM)
 
-`fdm` carries tunable print settings (the other processes have none — a settings block on
-them is `E0700`). They are declared once for the design (`process fdm { … };`, first statement
+`fdm` carries tunable print settings. They are declared once for the design (`process fdm { … };`, first statement
 of `fn main`) and overridden per part (`part.process = fdm { … };`); a part's resolved settings
 are the built-in defaults ← the declared block ← its enclosing assemblies' then its own
 `fdm { … }` fields. Joint auto-fits and the print-aware FEM read them; `fdm.<setting>` reads the
@@ -2632,7 +3904,10 @@ interface struct, e.g. `Bore { d: 8.0mm, fit: H7 }`.
 
 **Front-end.** `E0001` lex (illegal character, e.g. `!`, `@`); `E0004` lex (numeric literal out
 of range); `E0002` parse (generic syntax error, plus targeted messages like the one-name
-`let (a)`). `N0001` is an advisory note (obligations deferred — not an error).
+`let (a)`); `E0960` a parameter / field / context described twice by `///` doc comments (§1.1).
+`N0001` is an advisory note (obligations deferred — not an error). At export, `W0960` names an
+exported parameter without a description, `W0961` a description over 160 characters, `W0962`
+an exported parameter that changes no document of the export.
 
 **Type checker.** The generic catch-all is **`E0100`** (dimension mismatch, annotation mismatch,
 unknown name/type, struct/field errors, argument arity/type, illegal assignment target). The
@@ -2651,6 +3926,23 @@ collection / control-flow band carries precise codes:
 | `E0119` | bad spread (non-variadic target, non-list, or outside arg position) |
 | `E0120` | a struct named like a built-in type or process |
 | `E0121` | a struct field read names a field the struct does not declare (§3.2) |
+| `E0122` | a module context's name reused in its module (binding, item, second `context`) (§3.7) |
+| `E0123` | a module context set (`c: …`) inside a module that declares it (§3.7) |
+| `E0124` | a context set at a call whose function does not read it (§3.7) |
+| `E0125` | the same context name with another type across modules (§3.7) |
+| `E0126` | a context default reads a context of its own module (§3.7) |
+| `E0127` | `fn main` reads a context (§3.7) |
+| `E0128` | a context default of the wrong type (§3.7) |
+
+**Part names and the project file (`E0200`–`E0210`, `W0200`–`W0202`, §7.5)** — `E0200` a string
+literal anywhere but a part name (or a `.name` given no literal), `E0201` not a plain part name,
+`E0202` one distinct part with two names, `E0203` one name on two distinct parts (or two names
+that differ only in case), `E0204` / `E0205` the project file `datum.toml` is no TOML / breaks its
+schema (its `[tree]`: `E0950`, its `[partlist]`: `E0965`), `E0206` a name off the convention,
+`E0207` a broken registry, `E0208` a name in conflict with the registry, `E0209` a writing command
+refusing an unregistered name, `E0210` `datum names` refused; `W0200` a name not registered yet,
+`W0201` the Verfahren code vs the part's process, `W0202` the Rang code vs what is named;
+`datum names csv` warns `W0965` (a name off the convention) and `W0966` (an entry without a date).
 
 **Evaluator (`E03xx`)** — notable: `E0300` fuel exhausted, `E0301` arithmetic, `E0302` unbound
 name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` builder/accessor,
@@ -2724,6 +4016,16 @@ material, `E0727`–`E0729` not assembleable, `E0730`–`E0732` not retained / t
 free); the kernel proofs before any write (`E0734` collision in range, `E0735` the real geometry
 lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeterminate.
 
+**Dovetails (`E0793`–`E0799`, `W0787`–`W0789`, §9.3)** — `E0793` a bad `dovetail_joint` /
+`lap_dovetail` argument or field, `E0794` bad `joint(socket, tail)` operands / a dovetail that joins nothing; the proofs
+(analytic at check, measured in `datum assembly`): `E0795` the tail can be pulled out across the
+seam, `E0796` the fit jams / is too loose / cannot stop on its ledge, `E0797` the tail is too
+weak for its `hold`, `E0798` a half does not print in its `print_up` (a lap's face looking down
+above the bed without `supported`), `E0799` the built halves
+do not carry the features (tail not fused whole, a tail not attached to its half, material left
+in the socket). `W0787` proven
+on the default hold, `W0788` never joined, `W0789` a measured proof not decided.
+
 **Rides (`E0750`–`E0767`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
 typeck); at check: `E0751` a ride's members (track, links, idler) are not usable, `E0752`
 consecutive links not joined by exactly one retained joint, `E0753` a link's joint centres (pitch
@@ -2743,10 +4045,26 @@ part, `E0814` a `joint_tension` pulling a joint toward its opening (or a hinge a
 From `datum simulate` / `--fem`: `E0806` a
 region that selects no surface, `E0807` a region that is not a usable solid, `E0808` a force on a
 fixture, `E0809` an unconstrained piece, `E0810` the fixture exclusion covering the part, `E0811` a
-`simulate -o` output problem; INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`
+`simulate -o` output problem, `E0817` an assembly fastener that cannot be modelled (at check
+time `E0815` a bad joint model, `E0816` `joint_gap` on a single-part or `tied()` case);
+INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`
 tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline
-failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot
-resolve. Full entries: `docs/ERRORS.md` §4c.
+failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region (or an assembly member's
+share of it) the mesh cannot resolve, `W0807` an assembly's contact solve not converged,
+`W0808` a `joint_gap` that measured nothing (no faces touching in the design), `W0809` a
+fastener the mesh could not preload; a warning that changes no verdict and no exit code: `W0816`
+singular edge peaks not counted in the safety factor. Full entries: `docs/ERRORS.md` §4c.
+
+**Springs (E0830–E0850, W0830–W0834, §9.6)** — `E0830` stock or dimensions,
+`E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working
+length, `E0834` loss of preload, `E0835` strength, `E0836` buckling, `E0837` guide
+coverage or fit, `E0838` no bearing patch, `E0839` collision, `E0840` blocked mounting,
+`E0841` statics binding, `E0842` no admissible equilibrium, `E0843` ambiguous or unstable equilibrium,
+`E0844` missing restoring preload, `E0845` working geometry, `E0846` drive dimension,
+`E0848` printed-spring practice or domain.
+`W0830` unresolved travel, `W0831` unmeasured geometry, `W0832` unproven mounting,
+`W0833` unresolved effort or requested FEM, `W0834` external hold on a loaded
+living hinge. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).
 
 ---
 
@@ -2759,6 +4077,36 @@ Subcommands (each accepts a `.datum` file or a module directory):
   (An `.stl` of a single part is written in its print orientation, §7.4.)
 - `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
   ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part.
+- `datum export FILE --target fusion -o DIR [--fn <part>] [--set name=value]… [--param name]…
+  [--part <name>] [--strict]` — PARAMETRIC export to Autodesk Fusion: the part function (default
+  the first `emit`), pinned like `datum configure` (its defaults, `--set`; a struct argument or
+  module context through its constructor's fields, `--set c.tb=4mm`; `--param` exports only the
+  named parameters, every other one a constant; with `--documents` the free parameters live in
+  ONE parameters document every part document derives, and `--param-check name=value` writes a
+  check `datum fusion-push` runs: the parameter changed there, every part and occurrence against
+  datum's build and solve at that value — `docs/targets/FUSION.md` §13.6), as `<design>.fusion.ts` (a
+  script that rebuilds it with the parameters as Fusion user parameters) +
+  `<design>.fusion.params.ts`. An assembly becomes one component per distinct part, its copies
+  occurrences at the solved poses, each placed by a joint that follows the parameters
+  (`docs/targets/JOINTS.md`), nested `br/a` sub-assemblies, fasteners and
+  panel nuts as purchased parts. The joint proofs and the obligations run before anything is
+  written; `--strict` refuses any frozen / fixed / structural fallback (`E0920`). Codes
+  `W0901`, `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`, `W0950`, `W0960`–`W0962`,
+  `E0920`–`E0924`, `E0927` (`docs/ERRORS.md` §4e).
+- `datum fusion-push DESIGN.fusion.ts [--project NAME] …` — runs an export's scripts in cloud
+  Fusion over the Fusion MCP server and saves the result into a project; a `--documents` export
+  is pushed as an update of a folder (an existing one with `--folder` / `--into`, else a new one
+  in the project; with `--tree` a folder TREE by `datum.toml`'s `[tree]` rules, §7.5), and every
+  build script ends with the datum check against datum's own build. Codes `E0925`, `E0926`, `E0928`–`E0930`, `E0951`–`E0953`, `E0955`, `E0956`
+  (`docs/ERRORS.md` §4e); every flag: `AGENTS.md`; the whole flow: `docs/targets/FUSION.md` §14–§15.
+- `datum names list|register|rename|retire|rebind|csv|backfill PATH …` — the design's part names
+  and the project's name registry (§7.5): `list` (every named part, the identity of its part, its
+  registry status), `register` (record every unregistered name; the design must be accepted),
+  `rename PATH OLD NEW` (OLD stays retired, `renamed_to = NEW`), `retire PATH NAME [--note …]`,
+  `rebind PATH NAME` (the `.name` assignment moved), `csv PATH [--include-retired] [-o FILE]` (the
+  part list, `[partlist]`), `backfill PATH [--registered DATE] [--retired DATE] [NAME …]` (at least
+  one date; a known date where the registry has none). Exit `0`, `1` a rejected design, `2`
+  refused (`E0210`).
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
 - `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride
@@ -2771,11 +4119,11 @@ Subcommands (each accepts a `.datum` file or a module directory):
   before writing (§9.4).
 - `datum simulate FILE [-o DIR]` — run every FEM load case (§9.2): a deterministic table (part,
   case, material, max von Mises, max interlayer stress + its mode, safety factor + its check, max
-  deflection, mesh, status: settled / mesh-limited upper bound / `rim`), per-case notes, the FEM
+  deflection, mesh, status: settled / mesh-limited upper bound / `edge` or `hot spot` when the
+  safety factor governs next to an edge / `N edge peak(s) W0816`), per-case notes, the FEM
   obligations' PASS / FAIL / INDETERMINATE, one `<part>-<case>.vtu` per case into `DIR` (ParaView),
-  and LAST a `timings` block — the only non-deterministic lines (wall clock; whether the result
-  came from the cache). Exit `1` on a defective case / failed FEM obligation, `3` when something
-  could not be measured, else `0`.
+  and LAST a `timings` block with wall-clock times, cache status, and solver work. Exit `1` on a
+  defective case / failed FEM obligation, `3` when something could not be measured, else `0`.
 - `datum assembly FILE [-o out.step]` — solve the EMITTED assembly (with several `emit`s: each
   emitted assembly in turn, under an `== assembly <name> ==` header; never a shape that is
   built but not emitted; `-o` with several is a usage error, exit `2`): instructions, no-loose-parts (DOF +

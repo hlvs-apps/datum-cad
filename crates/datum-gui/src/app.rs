@@ -6,9 +6,9 @@ use crate::session::{build_render, placed_dims, PlacedDim, RenderData, PREVIEW_V
 use crate::view2d::paint_plan;
 use crate::view3d;
 use datum_core::ast::Program;
-use datum_core::draw::ViewDir;
 use datum_core::configure::{display_unit, render_wrapper, ArgModel, ArgRow};
 use datum_core::diag::{Diagnostic, Severity};
+use datum_core::draw::ViewDir;
 use datum_core::ir::Provenance;
 use datum_core::units::{Dimension, Quantity};
 use std::collections::{BTreeMap, BTreeSet};
@@ -299,9 +299,11 @@ impl eframe::App for ConfigureApp {
                                 // wrapper; OFF reverts a derived row to live (it
                                 // refreshes from `resolved_args` on the next rebuild).
                                 let mut pin = self.pinned[i];
-                                let pin_resp = ui.checkbox(&mut pin, "").on_hover_text(
-                                    if pin { "pinned" } else { "live — follows its default" },
-                                );
+                                let pin_resp = ui.checkbox(&mut pin, "").on_hover_text(if pin {
+                                    "pinned"
+                                } else {
+                                    "live — follows its default"
+                                });
                                 if pin_resp.changed() {
                                     self.pinned[i] = pin;
                                     self.edit_stamp[i] = self.generation;
@@ -407,8 +409,7 @@ impl eframe::App for ConfigureApp {
 
             // 3D viewport (orbit on drag, zoom on scroll), z-buffer-rasterized to a
             // texture so the surface is gap-free.
-            let (resp, painter) =
-                ui.allocate_painter(egui::vec2(full.x, h3d), egui::Sense::drag());
+            let (resp, painter) = ui.allocate_painter(egui::vec2(full.x, h3d), egui::Sense::drag());
             let drag = resp.drag_delta();
             if drag.x != 0.0 || drag.y != 0.0 {
                 self.cam.yaw += drag.x * 0.01;
@@ -494,9 +495,7 @@ impl eframe::App for ConfigureApp {
                         .rows
                         .iter()
                         .enumerate()
-                        .map(|(i, row)| {
-                            (row.name.clone(), from_display(self.display[i], row.dim))
-                        })
+                        .map(|(i, row)| (row.name.clone(), from_display(self.display[i], row.dim)))
                         .collect();
 
                     // The single selected plan fills the full remaining central area.
@@ -521,7 +520,10 @@ impl eframe::App for ConfigureApp {
                             on_plan,
                         });
                     }
-                    let cache = self.plan_cache.as_ref().expect("cache filled on miss above");
+                    let cache = self
+                        .plan_cache
+                        .as_ref()
+                        .expect("cache filled on miss above");
                     let (_id, r) = ui.allocate_space(egui::vec2(pw, ph));
                     if let Some(s) = paint_plan(ui, r, &rd.views[sel], &cache.placed, &live) {
                         plan_scrub = Some(s);
@@ -540,7 +542,8 @@ impl eframe::App for ConfigureApp {
                     // the scrub stores an ugly float (57.49978027343751mm) that both
                     // reads badly and, being ~30 chars, blows up the plan's fit box so
                     // the part shrinks to nothing. Mirrors egui DragValue's own rounding.
-                    self.display[i] = snap_display(self.display[i] + dx as f64 * unit_speed(dim), dim);
+                    self.display[i] =
+                        snap_display(self.display[i] + dx as f64 * unit_speed(dim), dim);
                     self.pinned[i] = true;
                     self.edit_stamp[i] = self.generation;
                     self.dirty = true;
@@ -671,6 +674,9 @@ mod tests {
                     default: Some(Quantity::mm(60.0)),
                     derived: false,
                     formula: None,
+                    description: None,
+                    group: None,
+                    declared_at: None,
                 },
                 ArgRow {
                     name: "cav_w".into(),
@@ -678,6 +684,9 @@ mod tests {
                     default: Some(Quantity::mm(25.5)),
                     derived: true,
                     formula: Some("bp_width + side_clear".into()),
+                    description: None,
+                    group: None,
+                    declared_at: None,
                 },
                 ArgRow {
                     name: "req".into(),
@@ -685,8 +694,12 @@ mod tests {
                     default: None,
                     derived: false,
                     formula: None,
+                    description: None,
+                    group: None,
+                    declared_at: None,
                 },
             ],
+            structs: Vec::new(),
         }
     }
 
