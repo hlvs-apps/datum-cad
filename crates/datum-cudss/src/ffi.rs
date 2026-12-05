@@ -266,21 +266,6 @@ impl KrylovApi {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cuda_13_uses_cusparse_12_abi() {
-        let expected = if cfg!(windows) {
-            ["cublas64_13.dll", "cusparse64_12.dll"]
-        } else {
-            ["libcublas.so.13", "libcusparse.so.12"]
-        };
-        assert_eq!(krylov_library_names(13), expected);
-    }
-}
-
 pub(super) struct Api {
     pub cuda: Runtime,
     pub dss: Solver,
@@ -384,5 +369,20 @@ impl Api {
             "cudss-{}.{}.{}-cuda{runtime}-driver{driver}-sm{major}{minor}x{sm}-device{device}-{krylov}",
             self.version[0], self.version[1], self.version[2]
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cuda_13_uses_cusparse_12_abi() {
+        let expected = if cfg!(windows) {
+            ["cublas64_13.dll", "cusparse64_12.dll"]
+        } else {
+            ["libcublas.so.13", "libcusparse.so.12"]
+        };
+        assert_eq!(krylov_library_names(13), expected);
     }
 }
