@@ -735,7 +735,8 @@ pub struct ParametricCompile {
     /// How the function was run (what [`check_against_build`] re-runs untracked).
     pub(crate) spec: Option<crate::eval::EntrySpec>,
     /// The flat program it ran (the reference build re-evaluates it).
-    pub(crate) program: Program,
+    pub(crate) program: std::sync::Arc<Program>,
+    frontend_diagnostics: Vec<Diagnostic>,
     /// The (combined) source the diagnostics' spans index into.
     pub source: String,
     /// The file table of [`Self::source`] (empty for a single-source compile).
@@ -863,10 +864,6 @@ pub fn compile_parametric_only(
     if out.has_errors() {
         return out;
     }
-    let usage = |out: &mut ParametricCompile, code: &str, msg: String| {
-        out.diagnostics
-            .push(Diagnostic::error(msg, Span::new(0, 0)).with_code(code));
-    };
     let resolved = match crate::configure::resolve_target(&program, &imports, target) {
         Ok(t) => t,
         Err(e) => {
@@ -881,6 +878,54 @@ pub fn compile_parametric_only(
             return out;
         }
     };
+    evaluate_resolved(out, program.into(), resolved, model, pinned, only)
+}
+
+impl ParametricCompile {
+    /// Evaluate new pins against the same loaded, type-checked source and target.
+    /// A failed front end has no target to rerun and retains its diagnostics.
+    pub fn at_pins(
+        &self,
+        pinned: &BTreeMap<String, Quantity>,
+        only: Option<&BTreeSet<String>>,
+    ) -> Self {
+        let mut out = Self {
+            source: self.source.clone(),
+            files: self.files.clone(),
+            ..Self::default()
+        };
+        let (Some(target), Some(model)) = (&self.target, &self.model) else {
+            out.diagnostics = self.diagnostics.clone();
+            return out;
+        };
+        out.diagnostics
+            .extend_from_slice(&self.frontend_diagnostics);
+        evaluate_resolved(
+            out,
+            self.program.clone(),
+            target.clone(),
+            model.clone(),
+            pinned,
+            only,
+        )
+    }
+}
+
+fn usage(out: &mut ParametricCompile, code: &str, msg: String) {
+    out.diagnostics
+        .push(Diagnostic::error(msg, Span::new(0, 0)).with_code(code));
+}
+
+fn evaluate_resolved(
+    mut out: ParametricCompile,
+    program: std::sync::Arc<Program>,
+    resolved: ConfigureTarget,
+    model: ArgModel,
+    pinned: &BTreeMap<String, Quantity>,
+    only: Option<&BTreeSet<String>>,
+) -> ParametricCompile {
+    out.frontend_diagnostics = out.diagnostics.clone();
+    out.program = program.clone();
     // The `datum configure` pin set: free rows' constant defaults, then the caller's.
     let mut pins = BTreeMap::new();
     for row in model.rows.iter().filter(|r| !r.derived) {
@@ -1008,7 +1053,6 @@ pub fn compile_parametric_only(
     if !out.has_errors() {
         out.design = Some(ev.design);
     }
-    out.program = program;
     out
 }
 

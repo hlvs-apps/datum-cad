@@ -42,19 +42,37 @@ fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     (n.is_finite() && n > 1e-12).then(|| v.map(|c| c / n))
 }
 
-/// The circular edge the frame `(origin, z)` sits on the axis of (see the module docs).
-pub fn circle(desc: &BrepDesc, origin: [f64; 3], z: [f64; 3]) -> Option<Anchor> {
-    let z = unit(z)?;
-    let mut best: Option<(f64, f64, usize, Anchor)> = None;
-    for (i, e) in desc.edges.iter().enumerate() {
-        let Some(BrepCurve::Circle { frame, radius }) = &e.curve else {
-            continue;
+type Point = [f64; 3];
+
+fn circles(desc: &BrepDesc) -> impl Iterator<Item = (Point, Point, f64)> + '_ {
+    desc.edges.iter().filter_map(|edge| {
+        let Some(BrepCurve::Circle { frame, radius }) = &edge.curve else {
+            return None;
         };
-        let Some(n) = unit(frame.z) else { continue };
-        if dot(n, z).abs() < PARALLEL {
+        Some((frame.origin, unit(frame.z)?, *radius))
+    })
+}
+
+fn planes(desc: &BrepDesc) -> impl Iterator<Item = (Point, Point, bool)> + '_ {
+    desc.faces.iter().filter_map(|face| {
+        let BrepSurface::Plane { frame } = &face.surface else {
+            return None;
+        };
+        Some((frame.origin, unit(frame.z)?, face.reversed))
+    })
+}
+
+fn circle_on(
+    candidates: impl Iterator<Item = (Point, Point, f64)>,
+    origin: Point,
+    z: Point,
+) -> Option<Anchor> {
+    let mut best: Option<(f64, f64, Anchor)> = None;
+    for (point, normal, radius) in candidates {
+        if dot(normal, z).abs() < PARALLEL {
             continue;
         }
-        let d = sub(origin, frame.origin);
+        let d = sub(origin, point);
         let along = dot(d, z);
         let off = sub(d, z.map(|c| c * along));
         if dot(off, off).sqrt() > ON_TOL {
@@ -63,56 +81,100 @@ pub fn circle(desc: &BrepDesc, origin: [f64; 3], z: [f64; 3]) -> Option<Anchor> 
         let key = (along.abs(), -radius);
         let better = match &best {
             None => true,
-            Some((a, r, _, _)) => {
+            Some((a, r, _)) => {
                 key.0 < *a - ON_TOL || ((key.0 - *a).abs() <= ON_TOL && key.1 < *r - ON_TOL)
             }
         };
         if better {
-            let a = Anchor {
+            let anchor = Anchor {
                 kind: AnchorKind::Circle {
-                    radius: *radius,
+                    radius,
                     along: if along.abs() <= ON_TOL { 0.0 } else { along },
                 },
-                point: frame.origin,
-                normal: n,
+                point,
+                normal,
             };
-            best = Some((key.0, key.1, i, a));
+            best = Some((key.0, key.1, anchor));
         }
     }
-    best.map(|(_, _, _, a)| a)
+    best.map(|(_, _, anchor)| anchor)
 }
 
-/// The planar face through the frame's origin whose normal is along `±z` (its outward normal
-/// kept; the first such face).
-pub fn plane(desc: &BrepDesc, origin: [f64; 3], z: [f64; 3]) -> Option<Anchor> {
-    let z = unit(z)?;
-    for f in &desc.faces {
-        let BrepSurface::Plane { frame } = &f.surface else {
-            continue;
-        };
-        let Some(n) = unit(frame.z) else { continue };
-        if dot(n, z).abs() < PARALLEL {
+fn plane_on(
+    candidates: impl Iterator<Item = (Point, Point, bool)>,
+    origin: Point,
+    z: Point,
+) -> Option<Anchor> {
+    for (point, normal, reversed) in candidates {
+        if dot(normal, z).abs() < PARALLEL {
             continue;
         }
-        if dot(sub(origin, frame.origin), n).abs() > ON_TOL {
+        if dot(sub(origin, point), normal).abs() > ON_TOL {
             continue;
         }
-        let out = if f.reversed { n.map(|c| -c) } else { n };
         return Some(Anchor {
             kind: AnchorKind::Plane,
             point: origin,
-            normal: out,
+            normal: if reversed { normal.map(|c| -c) } else { normal },
         });
     }
     None
 }
 
+/// The circular edge the frame `(origin, z)` sits on the axis of (see the module docs).
+pub fn circle(desc: &BrepDesc, origin: Point, z: Point) -> Option<Anchor> {
+    circle_on(circles(desc), origin, unit(z)?)
+}
+
+/// The planar face through the frame's origin whose normal is along `±z` (its outward normal
+/// kept; the first such face).
+pub fn plane(desc: &BrepDesc, origin: Point, z: Point) -> Option<Anchor> {
+    plane_on(planes(desc), origin, unit(z)?)
+}
+
 /// The anchor of a frame `(origin, z)` of a joint of `kind` on the part `desc` (module docs).
-pub fn pick(desc: &BrepDesc, kind: JointKind, origin: [f64; 3], z: [f64; 3]) -> Option<Anchor> {
+pub fn pick(desc: &BrepDesc, kind: JointKind, origin: Point, z: Point) -> Option<Anchor> {
+    pick_on(circles(desc), planes(desc), kind, origin, z)
+}
+
+fn pick_on(
+    circles: impl Iterator<Item = (Point, Point, f64)>,
+    planes: impl Iterator<Item = (Point, Point, bool)>,
+    kind: JointKind,
+    origin: Point,
+    z: Point,
+) -> Option<Anchor> {
+    let z = unit(z)?;
     if matches!(kind, JointKind::Planar { .. }) {
-        plane(desc, origin, z).or_else(|| circle(desc, origin, z))
+        plane_on(planes, origin, z).or_else(|| circle_on(circles, origin, z))
     } else {
-        circle(desc, origin, z).or_else(|| plane(desc, origin, z))
+        circle_on(circles, origin, z).or_else(|| plane_on(planes, origin, z))
+    }
+}
+
+/// Circular edges and planar faces in B-rep order with their normals computed once
+/// for all the joint frames anchored to a shape.
+pub(super) struct Candidates {
+    circles: Vec<(Point, Point, f64)>,
+    planes: Vec<(Point, Point, bool)>,
+}
+
+impl Candidates {
+    pub(super) fn new(desc: &BrepDesc) -> Self {
+        Self {
+            circles: circles(desc).collect(),
+            planes: planes(desc).collect(),
+        }
+    }
+
+    pub(super) fn pick(&self, kind: JointKind, origin: Point, z: Point) -> Option<Anchor> {
+        pick_on(
+            self.circles.iter().copied(),
+            self.planes.iter().copied(),
+            kind,
+            origin,
+            z,
+        )
     }
 }
 
@@ -179,15 +241,16 @@ mod tests {
 
     #[test]
     fn a_pivot_sits_on_the_rim_whose_centre_is_its_origin() {
-        let a = pick(
-            &plate(),
-            JointKind::Revolute {
-                axis: crate::model::Axis::Z,
-            },
-            [10.0, 10.0, 0.0],
-            [0.0, 0.0, 1.0],
-        )
-        .unwrap();
+        let candidates = Candidates::new(&plate());
+        let a = candidates
+            .pick(
+                JointKind::Revolute {
+                    axis: crate::model::Axis::Z,
+                },
+                [10.0, 10.0, 0.0],
+                [0.0, 0.0, 1.0],
+            )
+            .unwrap();
         assert_eq!(
             a.kind,
             AnchorKind::Circle {

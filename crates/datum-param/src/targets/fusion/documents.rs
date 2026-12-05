@@ -789,15 +789,14 @@ pub fn parameter_check_scripts(
     let rows = |m: &ParamModel| -> Result<Vec<(String, String)>, String> {
         let doc_of: std::collections::BTreeSet<usize> = parts.iter().map(|(c, _)| c.0).collect();
         let eval = m.evaluate(&BTreeMap::new());
+        let poses: BTreeMap<_, _> = eval.poses.iter().map(|p| (&p.path, p)).collect();
         let mut out = Vec::new();
         for (path, name, o) in walk_occurrences(m, MAX_OCCURRENCES) {
             if !doc_of.contains(&o.component.0) {
                 continue;
             }
-            let pose = eval
-                .poses
-                .iter()
-                .find(|p| p.path == path)
+            let pose = poses
+                .get(&path)
                 .ok_or_else(|| format!("no pose for `{name}`"))?;
             out.push((name, pose_nums(&pose.pose)));
         }
@@ -837,6 +836,10 @@ pub fn parameter_check_scripts(
     // never left out.
     let sites = joint_sites(model);
     let mut changed: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    let mut moved_components = BTreeMap::new();
+    for component in &moved.components {
+        moved_components.entry(&component.name).or_insert(component);
+    }
     for (c, name) in parts {
         let reads = component_reads(model, &sites, c.0, param);
         let ra = model
@@ -844,10 +847,8 @@ pub fn parameter_check_scripts(
             .get(c.0)
             .and_then(|c| c.expect.as_ref())
             .map(expect_row);
-        let rb = moved
-            .components
-            .iter()
-            .find(|m| &m.name == name)
+        let rb = moved_components
+            .get(name)
             .and_then(|m| m.expect.as_ref())
             .map(expect_row);
         if reads || ra != rb {

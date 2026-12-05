@@ -1032,13 +1032,12 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
     /// Every member of the union / fuse `id` must sit where it was built (no connector
     /// placement) — else the whole part is frozen exactly as datum places it.
     fn identity_members(&mut self, id: ShapeId, what: &str) -> R<()> {
-        let tfs = geom::member_transforms(self.cx.design(), self.root, id);
-        let identity = |t: &datum_core::assembly::Transform| {
+        let identity = |t: datum_core::assembly::Transform| {
             let i = datum_core::assembly::Transform::IDENTITY;
             t.trans.iter().all(|v| *v == 0.0)
                 && (0..3).all(|r| (0..3).all(|c| (t.rot[r][c] - i.rot[r][c]).abs() <= 1e-12))
         };
-        if tfs.iter().all(identity) {
+        if self.cx.member_transforms(self.root, id).all(identity) {
             Ok(())
         } else {
             Err(Fail::Part(format!(

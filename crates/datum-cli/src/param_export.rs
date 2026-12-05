@@ -49,12 +49,14 @@
 //! derived parameter or a decision no expression records, a component the target could not
 //! build, a condition Fusion cannot check, a file over the size of one call.
 
+#[cfg(feature = "occt")]
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
 #[cfg(feature = "occt")]
 use datum_core::diag::{render_all_mapped, SourceMap};
+#[cfg(feature = "occt")]
 use datum_core::units::Quantity;
 
 /// A parametric export target (`--target`).
@@ -168,26 +170,30 @@ fn explain_frozen(model: &datum_param::model::ParamModel) {
     }
 }
 
-/// The `--set` pins, parsed against the part function's tunable arguments (configure's
-/// syntax and codes: `E0473` / `E0475` / `E0477`, exit 2).
-fn pins(
-    file: &Path,
-    fn_name: Option<&str>,
-    sets: &[String],
-) -> Result<BTreeMap<String, Quantity>, ExitCode> {
-    let mut out = BTreeMap::new();
-    if sets.is_empty() {
-        return Ok(out);
+#[cfg(feature = "occt")]
+#[derive(Default)]
+struct Pins {
+    pinned: BTreeMap<String, Quantity>,
+    motions: Vec<(String, Quantity)>,
+    checks: Vec<(String, Quantity)>,
+}
+
+/// Parse every supplied value against one configure model. A motion or parameter check
+/// is a separate sample, so keep its order and repeated parameter names.
+#[cfg(feature = "occt")]
+fn pins(args: &TargetArgs<'_>) -> Result<Pins, ExitCode> {
+    if args.sets.is_empty() && args.motions.is_empty() && args.param_checks.is_empty() {
+        return Ok(Pins::default());
     }
-    let loaded = datum_core::module::load(file);
+    let loaded = datum_core::module::load(args.file);
     if loaded.has_errors() {
         // The compile reports the load errors with their carets.
-        return Ok(out);
+        return Ok(Pins::default());
     }
     let target = match datum_core::configure::resolve_target(
         &loaded.program,
         &loaded.entry_imports,
-        fn_name,
+        args.fn_name,
     ) {
         Ok(t) => t,
         Err(e) => {
@@ -202,18 +208,21 @@ fn pins(
             return Err(ExitCode::from(2));
         }
     };
-    for spec in sets {
-        match crate::parse_set(spec, &model) {
-            Ok((name, q)) => {
-                out.insert(name, q);
-            }
-            Err(msg) => {
-                eprintln!("error: [E0477] {msg}");
-                return Err(ExitCode::from(2));
-            }
-        }
-    }
-    Ok(out)
+    let parse = |spec: &String| {
+        crate::parse_set(spec, &model).map_err(|msg| {
+            eprintln!("error: [E0477] {msg}");
+            ExitCode::from(2)
+        })
+    };
+    Ok(Pins {
+        pinned: args.sets.iter().map(parse).collect::<Result<_, _>>()?,
+        motions: args.motions.iter().map(parse).collect::<Result<_, _>>()?,
+        checks: args
+            .param_checks
+            .iter()
+            .map(parse)
+            .collect::<Result<_, _>>()?,
+    })
 }
 
 /// `datum export <PATH> --target <t> -o <DIR>` (see the module docs). Exits `0` written,
@@ -248,14 +257,18 @@ fn run_inner(_args: &TargetArgs<'_>) -> ExitCode {
 
 #[cfg(feature = "occt")]
 fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
-    use datum_param::export::{emit, prepare_only, LowerOptions};
+    use crate::part_export::export_profile;
+    use datum_param::export::{prepare_only, ExportRun, LowerOptions};
     use datum_param::target::{EmitOptions, Scope};
+    use std::time::Instant;
 
     let (file, output) = (args.file, args.output);
     let filename = file.display().to_string();
     // The ordinary compile: the design must be accepted as `datum export` accepts it (and
     // its `fn main` names the build's default process).
+    let t0 = Instant::now();
     let result = crate::compile_input(file);
+    export_profile("compile (check)", t0);
     let source: SourceMap = result.source_map(&filename);
     if !result.accepted() {
         eprint!("{}", render_all_mapped(&result.diagnostics, &source));
@@ -273,25 +286,15 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     if let Err(code) = crate::names_gate(&result, &source) {
         return code;
     }
-    let pinned = match pins(file, args.fn_name, args.sets) {
+    let t0 = Instant::now();
+    let Pins {
+        pinned,
+        motions,
+        checks,
+    } = match pins(args) {
         Ok(p) => p,
         Err(code) => return code,
     };
-    // Each `--motion` on its own (the same parameter may be checked at several values).
-    let mut motions: Vec<(String, Quantity)> = Vec::new();
-    for m in args.motions {
-        match pins(file, args.fn_name, std::slice::from_ref(m)) {
-            Ok(p) => motions.extend(p),
-            Err(code) => return code,
-        }
-    }
-    let mut checks: Vec<(String, Quantity)> = Vec::new();
-    for m in args.param_checks {
-        match pins(file, args.fn_name, std::slice::from_ref(m)) {
-            Ok(p) => checks.extend(p),
-            Err(code) => return code,
-        }
-    }
     let input = datum_core::pipeline::CompileInput::Path(file);
     let only: Option<std::collections::BTreeSet<String>> =
         (!args.params.is_empty()).then(|| args.params.iter().cloned().collect());
@@ -303,6 +306,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             return exit_of(&diags);
         }
     };
+    export_profile("prepare parametric export", t0);
     let compile_warnings: Vec<datum_core::Diagnostic> = prepared
         .compile
         .diagnostics
@@ -363,6 +367,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     // `--part` FIRST (a bogus name is the usage error E0923, before any geometry is built),
     // resolved on the deliverable's plan — the names the lowered model carries; then only
     // the parts it covers are built below.
+    let t0 = Instant::now();
     let built: Vec<datum_core::ir::ShapeId> = match args.part {
         None => roots.clone(),
         Some(want) => {
@@ -410,7 +415,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         return code;
     }
     for &root in &built {
-        match datum_core::geom::lower_shape_to_with_warnings(design, &mut backend, root) {
+        match datum_core::geom::lower_shape_to_memoized(design, &mut backend, root) {
             Ok(built) => {
                 if !built.warnings.is_empty() {
                     eprint!("{}", render_all_mapped(&built.warnings, &source));
@@ -426,14 +431,27 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             }
         }
     }
+    export_profile("build export geometry", t0);
+    let t0 = Instant::now();
     if let Err(code) =
         crate::pre_write_gate(design, &roots, &source, args.check_obligations, args.fem)
     {
         eprintln!("error: the design was refused before writing — nothing was written");
         return code;
     }
+    export_profile("pre-write gate (joint proofs + insertion)", t0);
+    let t0 = Instant::now();
     if args.check_obligations {
-        let code = crate::discharge_remaining_obligations(design, &source, true, args.fem, &roots);
+        let code = crate::discharge_after_spring_gate(design, |design| {
+            crate::discharge_obligations_with_backend(
+                design,
+                &source,
+                true,
+                args.fem,
+                &roots,
+                Some(&mut backend),
+            )
+        });
         if code != ExitCode::SUCCESS {
             eprintln!(
                 "error: the design's obligations did not all pass (see above) — nothing was \
@@ -449,6 +467,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         );
     }
 
+    export_profile("discharge obligations", t0);
     let stem = datum_core::part_plan::sanitize(&name);
     let part = args.part;
     let scope_of =
@@ -487,10 +506,13 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         max_call_bytes: call_bytes(),
         minify: !args.readable,
     };
-    let (lowered, files) = match emit(
-        &prepared,
-        &mut backend,
-        &target,
+    let preflight = datum_param::targets::fusion::FusionDocumentsPreflight;
+    let writer: &dyn datum_param::target::ParamTarget =
+        if args.documents { &preflight } else { &target };
+    let t0 = Instant::now();
+    let mut export = ExportRun::new(&prepared, &mut backend, !checks.is_empty());
+    let (lowered, files) = match export.emit(
+        writer,
         &options,
         &scope_of,
         &LowerOptions {
@@ -506,6 +528,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             return exit_of(&diags);
         }
     };
+    export_profile("lower and validate Fusion export", t0);
     if !lowered.diagnostics.is_empty() {
         eprint!("{}", render_all_mapped(&lowered.diagnostics, &source));
     }
@@ -526,26 +549,18 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     // solve there), compared part by part and occurrence by occurrence in Fusion.
     let mut moved: Vec<(String, Quantity, datum_param::model::ParamModel)> = Vec::new();
     for (p, v) in &checks {
+        let t0 = Instant::now();
         let mut pins2 = pinned.clone();
         pins2.insert(p.clone(), *v);
-        let lowered2 = prepare_only(input, args.fn_name, &pins2, only.as_ref()).and_then(|p2| {
-            datum_param::export::lower(
-                &p2,
-                &mut backend,
-                &LowerOptions {
-                    drop_references: args.no_references,
-                    check_poses: false,
-                    ..LowerOptions::default()
-                },
-            )
-        });
+        let lowered2 = export.parameter_check(&pins2, args.no_references);
+        export_profile(&format!("lower parameter check `{p}`"), t0);
         match lowered2 {
-            Ok(l) => {
+            Ok(model) => {
                 eprintln!(
                     "note: parameter check {p} = {}: datum's build and solve there recorded",
                     datum_core::ir::format_quantity(v)
                 );
-                moved.push((p.clone(), *v, l.model));
+                moved.push((p.clone(), *v, model));
             }
             Err(diags) => {
                 eprint!("{}", render_all_mapped(&diags, &source));
@@ -557,6 +572,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             }
         }
     }
+    let t0 = Instant::now();
     let mut out: Vec<(String, String)> = if args.documents {
         // Each named part's identity: its naming site (LANGUAGE.md §7.5) — what a rename
         // keeps, so `fusion-push` renames its document instead of making another.
@@ -607,6 +623,8 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             }
         }
     }
+
+    export_profile("generate Fusion scripts", t0);
 
     // Every file's first line marks it as this export's, unchanged (see `marked`).
     for (_, contents) in &mut out {
@@ -817,8 +835,8 @@ fn documents_files(
          runner puts the folder in):\n",
     );
     let file_stem = format!("{stem}.{tag}");
-    let identity =
-        datum_param::targets::fusion::export_identity(model, &file_stem, &Scope::Assembly);
+    let writer = datum_param::targets::fusion::writer::DocumentWriter::new(model);
+    let identity = writer.identity(&file_stem, &Scope::Assembly);
     // The frozen data every part shares, stored ONCE per session in the library document.
     let budget = target.max_call_bytes.saturating_sub(1024).max(1024);
     let lib = datum_param::targets::fusion::documents::library_data(model, &parts);
@@ -856,26 +874,25 @@ fn documents_files(
     }
     for (k, (id, name)) in parts.iter().enumerate() {
         let part_stem = format!("{stem}.{}.{tag}", datum_core::part_plan::sanitize(name));
-        let files = datum_param::targets::fusion::emit_calls_with(
-            model,
-            &EmitOptions {
-                stem: part_stem.clone(),
-                scope: Scope::Component(*id),
-                report: true,
-                parameters: parameters.as_ref().map(|_| identity.clone()),
-            },
-            target.max_call_bytes,
-            library.then_some(identity.as_str()),
-            target.minify,
-        )
-        .map_err(|e| format!("part `{name}`: {e:?}"))?;
+        let datum_param::targets::fusion::writer::DocumentCalls {
+            files,
+            resume,
+            identity: part_identity,
+        } = writer
+            .part_calls(
+                &EmitOptions {
+                    stem: part_stem.clone(),
+                    scope: Scope::Component(*id),
+                    report: true,
+                    parameters: parameters.as_ref().map(|_| identity.clone()),
+                },
+                target.max_call_bytes,
+                library.then_some(identity.as_str()),
+                target.minify,
+            )
+            .map_err(|e| format!("part `{name}`: {e:?}"))?;
         index.push_str(&format!("//   PART {name}: {part_stem}.ts\n"));
         // Its identity and fingerprints, in its main script's header (FUSION.md §14).
-        let part_identity = datum_param::targets::fusion::export_identity(
-            model,
-            &part_stem,
-            &Scope::Component(*id),
-        );
         let volatile = [part_identity.as_str(), identity.as_str()];
         let texts: Vec<&str> = files.iter().map(|f| f.contents.as_str()).collect();
         let reads: Vec<String> = sync::part_reads(model, *id)
@@ -919,17 +936,6 @@ fn documents_files(
         // The readable build with its group marks: what a rebuild in place resumes from
         // (FUSION.md §14.3). Only with a library or without frozen data: a part whose frozen
         // bodies need data scripts is rebuilt whole.
-        let resume = datum_param::targets::fusion::resume_script(
-            model,
-            &EmitOptions {
-                stem: part_stem.clone(),
-                scope: Scope::Component(*id),
-                report: true,
-                parameters: parameters.as_ref().map(|_| identity.clone()),
-            },
-            library.then_some(identity.as_str()),
-        )
-        .map_err(|e| format!("part `{name}`: {e:?}"))?;
         let marks = datum_param::targets::fusion::stages::mark_hashes(&resume);
         if !has_data && !marks.is_empty() {
             let rs_name = format!("{part_stem}.resume.ts");

@@ -23,8 +23,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use datum_core::assembly::Transform;
 use datum_core::diag::Diagnostic;
-use datum_core::geom::{BrepDesc, GeometryBackend};
+use datum_core::geom::memo::GeomDigest;
+use datum_core::geom::{ArenaMark, BrepDesc, GeometryBackend, Handle, MemberTransforms};
 use datum_core::ir::{Design, PathId, Profile, ProfileId, ShapeId, ShapeKind};
 use datum_core::param::check::{DependencyReport, Frozen as FrozenNumber};
 use datum_core::param::slots::{ir_numbers, IrObject};
@@ -43,6 +45,13 @@ use crate::model::{
 /// The mesh deflection (mm) the surface turning of a part is measured at
 /// ([`crate::model::PartExpect::turning`]): fine enough for a printed thread's flanks.
 const TURNING_DEFLECTION_MM: f64 = 0.01;
+
+pub(crate) type PartMeasurements = BTreeMap<GeomDigest, PartExpect>;
+
+struct MeasurementAccess<'a> {
+    keys: Vec<Option<GeomDigest>>,
+    memo: &'a mut PartMeasurements,
+}
 
 /// The state of one lowering (see the module docs).
 pub struct LowerCx<'a, B: GeometryBackend> {
@@ -71,6 +80,18 @@ pub struct LowerCx<'a, B: GeometryBackend> {
     /// The slots of [`Self::slots`] in the order they were added (a rollback forgets
     /// the later ones).
     slot_log: Vec<Slot>,
+    /// Discover anchors only for models whose joints will be exported.
+    pub(crate) anchor_joints: bool,
+    /// Whether reference shapes need the measurements emitted in reference documents.
+    pub(crate) measure_references: bool,
+    /// Connector poses for the global graph, or an explicit union deliverable's graph.
+    member_transforms: BTreeMap<Option<ShapeId>, MemberTransforms>,
+    /// Built geometry in the modeling frame, shared by checks and B-rep descriptions.
+    built: BTreeMap<ShapeId, (Handle, ArenaMark)>,
+    /// Content keys and successful measurements shared within this export.
+    measurement_memo: Option<MeasurementAccess<'a>>,
+    /// Roots whose builds must validate imported geometry again.
+    external_geometry: Vec<bool>,
     /// Every subtree described for a frozen body so far (a subtree frozen at several
     /// places is built and described once).
     described: BTreeMap<ShapeId, Box<BrepDesc>>,
@@ -174,6 +195,12 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 .collect(),
             bindings: record.binding_map(),
             slot_log: Vec::new(),
+            anchor_joints: true,
+            measure_references: true,
+            member_transforms: BTreeMap::new(),
+            built: BTreeMap::new(),
+            measurement_memo: None,
+            external_geometry: import_dependent_shapes(design),
             described: BTreeMap::new(),
         };
         cx.params().map_err(|d| vec![d])?;
@@ -184,6 +211,24 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     /// The compiled design.
     pub fn design(&self) -> &'a Design {
         self.design
+    }
+
+    pub(crate) fn member_transforms(
+        &mut self,
+        root: ShapeId,
+        id: ShapeId,
+    ) -> impl Iterator<Item = Transform> + '_ {
+        let shape = &self.design.shapes[id.0];
+        let explicit_union = (matches!(shape.kind, ShapeKind::Union)
+            && matches!(self.design.shapes[root.0].kind, ShapeKind::Union))
+        .then_some(root);
+        let transforms = self
+            .member_transforms
+            .entry(explicit_union)
+            .or_insert_with(|| {
+                MemberTransforms::new(self.design, explicit_union, explicit_union.is_some())
+            });
+        shape.inputs.iter().map(|&input| transforms.get(input))
     }
 
     /// Its parametric record.
@@ -615,29 +660,84 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         root: ShapeId,
         span: Span,
     ) -> Result<Box<BrepDesc>, Vec<Diagnostic>> {
-        let design = self.design;
-        Ok(match self.described.get(&root) {
-            Some(d) => d.clone(),
-            None => {
-                let (handle, _) =
-                    datum_core::geom::lower_shape_to(design, &mut *self.backend, root)?;
-                let d = Box::new(
-                    self.backend
-                        .describe_brep(handle)
-                        .map_err(|e| vec![e.into_diagnostic(span)])?,
-                );
-                self.described.insert(root, d.clone());
-                d
+        if let Some(desc) = self.described.get(&root) {
+            return Ok(desc.clone());
+        }
+        let desc = Box::new(self.read_shape_description(root, span)?);
+        self.described.insert(root, desc.clone());
+        Ok(desc)
+    }
+
+    /// Anchor matching keeps only circles and planes. Other B-rep data can be
+    /// released immediately if it was not needed for a frozen feature.
+    pub(super) fn anchor_candidates(
+        &mut self,
+        root: ShapeId,
+        span: Span,
+    ) -> Result<super::anchor::Candidates, Vec<Diagnostic>> {
+        if let Some(desc) = self.described.get(&root) {
+            Ok(super::anchor::Candidates::new(desc))
+        } else {
+            Ok(super::anchor::Candidates::new(
+                &self.read_shape_description(root, span)?,
+            ))
+        }
+    }
+
+    fn read_shape_description(
+        &mut self,
+        root: ShapeId,
+        span: Span,
+    ) -> Result<BrepDesc, Vec<Diagnostic>> {
+        let handle = self.build_shape(root)?;
+        self.backend
+            .describe_brep(handle)
+            .map_err(|e| vec![e.into_diagnostic(span)])
+    }
+
+    pub(super) fn build_shape(&mut self, root: ShapeId) -> Result<Handle, Vec<Diagnostic>> {
+        if let Some(&(handle, mark)) = self.built.get(&root) {
+            if self.backend.arena_mark_live(mark) {
+                return Ok(handle);
             }
-        })
+        }
+        let (handle, _) = datum_core::geom::lower_shape_to(self.design, self.backend, root)?;
+        // Imported geometry keeps its per-build file validation.
+        if !self.external_geometry.get(root.0).copied().unwrap_or(false) {
+            self.built.insert(root, (handle, self.backend.arena_mark()));
+        }
+        Ok(handle)
+    }
+
+    pub(crate) fn reuse_measurements(&mut self, memo: &'a mut PartMeasurements) {
+        let digests = datum_core::geom::part_measurement_digests(self.design);
+        self.measurement_memo = Some(MeasurementAccess {
+            keys: digests,
+            memo,
+        });
     }
 
     /// datum's own build of shape `root` measured as a [`PartExpect`] (`None`: the backend
     /// cannot build or measure it — the stub backend).
     pub fn measure_shape(&mut self, root: ShapeId) -> Option<PartExpect> {
-        let (h, _) =
-            datum_core::geom::lower_shape_to(self.design, &mut *self.backend, root).ok()?;
-        self.measure_handle(h)
+        let digest = if self.external_geometry.get(root.0).copied().unwrap_or(false) {
+            None
+        } else {
+            self.measurement_memo
+                .as_ref()
+                .and_then(|access| access.keys.get(root.0).copied().flatten())
+        };
+        if let (Some(key), Some(access)) = (digest, &self.measurement_memo) {
+            if let Some(expect) = access.memo.get(&key) {
+                return Some(expect.clone());
+            }
+        }
+        let h = self.build_shape(root).ok()?;
+        let expect = self.measure_handle(h)?;
+        if let (Some(key), Some(access)) = (digest, &mut self.measurement_memo) {
+            access.memo.insert(key, expect.clone());
+        }
+        Some(expect)
     }
 
     /// A built shape measured as a [`PartExpect`] (`None`: the backend cannot measure it).
@@ -800,6 +900,38 @@ pub fn shape_kind_name(kind: &ShapeKind) -> String {
         }
     }
     out
+}
+
+fn import_dependent_shapes(design: &Design) -> Vec<bool> {
+    if design.imported_assets.is_empty() {
+        return Vec::new();
+    }
+    // Fit obligations can read imports outside the requested root, and check views
+    // may recompose its geometry from other views' placed members.
+    if design.check_view
+        || design.obligations.iter().any(|o| {
+            o.predicate.as_ref().is_some_and(|p| {
+                matches!(
+                    design.shapes.get(p.a.0).map(|s| &s.kind),
+                    Some(ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. })
+                )
+            })
+        })
+    {
+        return vec![true; design.shapes.len()];
+    }
+    let mut external = Vec::with_capacity(design.shapes.len());
+    for shape in &design.shapes {
+        let uses_asset = matches!(
+            shape.kind,
+            ShapeKind::ImportedSolid { .. } | ShapeKind::ImportedAssembly { .. }
+        ) || shape
+            .inputs
+            .iter()
+            .any(|id| external.get(id.0).copied().unwrap_or(true));
+        external.push(uses_asset);
+    }
+    external
 }
 
 /// Every IR object the subtree `root` is built from: its shapes (inputs, recursively),

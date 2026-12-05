@@ -5066,16 +5066,15 @@ pub fn lower_with_placements(
 /// memo ([`LoweringMemo::default`]) — never by the evaluator.
 pub const LOWERING_MEMO_ENV: &str = "DATUM_LOWERING_MEMO";
 
-/// A backend's memo of [`lower_with_placements`]: the designs lowered on it (compared by
-/// value — an identical design gives an identical lowering), each with the arena mark
-/// right after its lowering. A design is served from the memo only while that mark is
+/// A backend's memo of lowerings keyed by design value and deliverable root, each with
+/// the arena mark right after its lowering. An entry is served only while that mark is
 /// live ([`GeometryBackend::arena_mark_live`]), i.e. its shapes are all still there — so
 /// the checks of one `datum assembly` that share a backend lower their view once. At most
 /// [`CAPACITY`](Self::CAPACITY) designs are kept (the oldest stored goes first). Off when
 /// [`LOWERING_MEMO_ENV`] says so.
 pub struct LoweringMemo {
     enabled: bool,
-    entries: Vec<(Design, ArenaMark, Lowered)>,
+    entries: Vec<(Design, Option<ShapeId>, ArenaMark, Lowered)>,
 }
 
 impl Default for LoweringMemo {
@@ -5125,25 +5124,33 @@ impl LoweringMemo {
         self.entries.is_empty()
     }
 
-    fn find(&self, design: &Design) -> Option<(ArenaMark, Lowered)> {
+    fn find(&self, design: &Design, root: Option<ShapeId>) -> Option<(ArenaMark, Lowered)> {
         if !self.enabled {
             return None;
         }
         self.entries
             .iter()
-            .find(|(d, _, _)| d == design)
-            .map(|(_, m, l)| (*m, l.clone()))
+            .find(|(d, r, _, _)| *r == root && d == design)
+            .map(|(_, _, m, l)| (*m, l.clone()))
     }
 
-    fn store(&mut self, design: &Design, mark: ArenaMark, lowered: &Lowered) {
+    fn store(
+        &mut self,
+        design: &Design,
+        root: Option<ShapeId>,
+        mark: ArenaMark,
+        lowered: &Lowered,
+    ) {
         if !self.enabled {
             return;
         }
-        self.entries.retain(|(d, _, _)| d != design);
+        self.entries
+            .retain(|(d, r, _, _)| *r != root || d != design);
         if self.entries.len() >= Self::CAPACITY {
             self.entries.remove(0);
         }
-        self.entries.push((design.clone(), mark, lowered.clone()));
+        self.entries
+            .push((design.clone(), root, mark, lowered.clone()));
     }
 }
 
@@ -5181,6 +5188,9 @@ mod lowering_memo_tests {
         fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             self.boxes += 1;
             self.inner.box3(dx, dy, dz)
+        }
+        fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+            self.inner.import_step(path)
         }
         fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
             self.inner.cut(a, b)
@@ -5250,6 +5260,62 @@ mod lowering_memo_tests {
         lower_with_placements_with_warnings(d, b)
             .expect("the stub lowers a box")
             .handle
+    }
+
+    #[test]
+    fn explicit_root_placements_reuse_only_the_live_matching_deliverable() {
+        let compiled = crate::pipeline::compile(
+            "fn main() { emit box(10mm, 10mm, 10mm); emit box(20mm, 10mm, 10mm); }",
+        );
+        assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+        let design = compiled.design.unwrap();
+        let first = compiled.emits[0].shape.unwrap();
+        let second = compiled.emits[1].shape.unwrap();
+        let mut backend = MemoStub::new(LoweringMemo::new(true));
+        let before = backend.arena_mark();
+        let first_build = lower_shape_to_memoized(&design, &mut backend, first).unwrap();
+        let second_build = lower_shape_to_memoized(&design, &mut backend, second).unwrap();
+        assert_eq!(
+            measure_deliverable(&design, &mut backend, first).unwrap(),
+            first_build.placements
+        );
+        assert_eq!(
+            measure_deliverable(&design, &mut backend, second).unwrap(),
+            second_build.placements
+        );
+        assert_eq!(backend.boxes, 2);
+
+        backend.arena_truncate(before).unwrap();
+        let rebuilt = measure_deliverable(&design, &mut backend, first).unwrap();
+        assert_ne!(rebuilt, first_build.placements);
+        assert_eq!(backend.boxes, 3);
+    }
+
+    #[test]
+    fn imported_deliverable_is_built_again_for_placement_measurements() {
+        let span = Span::new(0, 0);
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(crate::ir::ImportedAsset {
+            path: concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../examples/vendor/cube.step"
+            )
+            .into(),
+            format: crate::ir::AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span,
+        });
+        let root = design.add_shape(
+            crate::ir::ShapeKind::ImportedSolid { asset },
+            span,
+            Vec::new(),
+        );
+        let mut backend = MemoStub::new(LoweringMemo::new(true));
+        let before = lower_shape_to_memoized(&design, &mut backend, root).unwrap();
+        let after = measure_deliverable(&design, &mut backend, root).unwrap();
+        assert_ne!(before.placements, after);
+        assert!(backend.memo.is_empty());
     }
 
     // Value: protects=an identical design lowered again on one backend is served from the
@@ -5373,57 +5439,78 @@ pub fn lower_with_placements_with_warnings(
     design: &Design,
     backend: &mut impl GeometryBackend,
 ) -> Result<Lowered, Vec<Diagnostic>> {
+    lower_with_memo(
+        design,
+        backend,
+        None,
+        |backend| match crate::history::assembly_root(design) {
+            Some(root) => match lowered_from_memo(design, backend, Some(root)) {
+                Some(lowered) => Ok(lowered),
+                None => lower_root(design, backend, root),
+            },
+            None => lower_purchased_deliverable(design, backend),
+        },
+    )
+}
+
+fn lowered_from_memo(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: Option<ShapeId>,
+) -> Option<Lowered> {
     // The same design lowered on this backend before, its shapes all still there: the
     // same lowering (deterministic), not built again.
-    if let Some((mark, lowered)) = backend.lowering_memo().and_then(|m| m.find(design)) {
-        if backend.arena_mark_live(mark) {
-            return Ok(lowered);
-        }
+    let (mark, lowered) = backend.lowering_memo()?.find(design, root)?;
+    backend.arena_mark_live(mark).then_some(lowered)
+}
+
+fn lower_with_memo<B: GeometryBackend>(
+    design: &Design,
+    backend: &mut B,
+    root: Option<ShapeId>,
+    fresh: impl FnOnce(&mut B) -> Result<Lowered, Vec<Diagnostic>>,
+) -> Result<Lowered, Vec<Diagnostic>> {
+    if let Some(lowered) = lowered_from_memo(design, backend, root) {
+        return Ok(lowered);
     }
-    let lowered = lower_with_placements_fresh(design, backend)?;
+    let lowered = fresh(backend)?;
     let mark = backend.arena_mark();
     if let Some(memo) = backend.lowering_memo() {
-        memo.store(design, mark, &lowered);
+        memo.store(design, root, mark, &lowered);
     }
     Ok(lowered)
 }
 
-/// [`lower_with_placements_with_warnings`] without the memo.
-fn lower_with_placements_fresh(
+/// The inferred deliverable for a design without a made-part root.
+fn lower_purchased_deliverable(
     design: &Design,
     backend: &mut impl GeometryBackend,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    let root = match crate::history::assembly_root(design) {
-        Some(r) => r,
-        None => {
-            // No made-part b-rep graph to build. If the design is a PURE purchased
-            // part (a standalone `cap_screw(...)` / `ball_bearing(...)` with no made
-            // solid), its simplified ENVELOPE is a real, lowerable, exportable solid
-            // — the collision geometry the envelope exists to provide. Fall back to
-            // lowering the LAST recorded standard part's envelope so `build -o` on a
-            // pure norm part exports that envelope rather than failing with a
-            // confusing "no geometry" error on a part the system can in fact lower.
-            // (A purchased part carries no shape-referencing obligations, so the
-            // empty placement map is correct: there is no made-part member to
-            // measure.)
-            if let Some(part) = design.standard_parts.last() {
-                return lower_standard_part(part, backend)
-                    .map(|handle| Lowered {
-                        handle,
-                        placements: Vec::new(),
-                        warnings: Vec::new(),
-                        untraced: Vec::new(),
-                    })
-                    .map_err(|e| vec![e.into_diagnostic(part.span)]);
-            }
-            return Err(vec![Diagnostic::error(
-                "no geometry to build: the design produced no solid shape",
-                Span::new(0, 0),
-            )
-            .with_code("E0400")]);
-        }
-    };
-    lower_root(design, backend, root)
+    // No made-part b-rep graph to build. If the design is a PURE purchased
+    // part (a standalone `cap_screw(...)` / `ball_bearing(...)` with no made
+    // solid), its simplified ENVELOPE is a real, lowerable, exportable solid
+    // — the collision geometry the envelope exists to provide. Fall back to
+    // lowering the LAST recorded standard part's envelope so `build -o` on a
+    // pure norm part exports that envelope rather than failing with a
+    // confusing "no geometry" error on a part the system can in fact lower.
+    // (A purchased part carries no shape-referencing obligations, so the
+    // empty placement map is correct: there is no made-part member to
+    // measure.)
+    if let Some(part) = design.standard_parts.last() {
+        return lower_standard_part(part, backend)
+            .map(|handle| Lowered {
+                handle,
+                placements: Vec::new(),
+                warnings: Vec::new(),
+                untraced: Vec::new(),
+            })
+            .map_err(|e| vec![e.into_diagnostic(part.span)]);
+    }
+    Err(vec![Diagnostic::error(
+        "no geometry to build: the design produced no solid shape",
+        Span::new(0, 0),
+    )
+    .with_code("E0400")])
 }
 
 /// Lower a SPECIFIC deliverable shape — the one an `emit <expr>;` declared — to a
@@ -5455,6 +5542,35 @@ pub fn lower_shape_to_with_warnings(
         .with_code("E0402")]);
     }
     lower_root(design, backend, root)
+}
+
+/// Lower an explicit deliverable and retain its placements for subsequent checks
+/// on the same backend. The caller must only use the resulting handles for reads.
+pub fn lower_shape_to_memoized(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<Lowered, Vec<Diagnostic>> {
+    // Imported geometry must re-read and verify its external files at each lowering.
+    if !design.imported_assets.is_empty() {
+        return lower_shape_to_with_warnings(design, backend, root);
+    }
+    lower_with_memo(design, backend, Some(root), |backend| {
+        lower_shape_to_with_warnings(design, backend, root)
+    })
+}
+
+/// Read an explicit deliverable's placements, reusing its memoized lowering if live.
+/// A miss builds the deliverable without adding a memo entry.
+pub fn measure_deliverable(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+) -> Result<Placements, Vec<Diagnostic>> {
+    if let Some(lowered) = lowered_from_memo(design, backend, Some(root)) {
+        return Ok(lowered.placements);
+    }
+    lower_shape_to(design, backend, root).map(|(_, placed)| placed)
 }
 
 /// Lower a given `root` shape (and its dependency graph) to a backend handle,
@@ -5769,6 +5885,36 @@ pub fn design_is_unplaced(design: &Design) -> bool {
         && design.fem_cases.is_empty()
 }
 
+/// Content keys for measurements of shapes lowered in their modeling frames.
+/// Fuses can share a key only when all their operands retain their original pose.
+/// Placed unions are excluded because they can pick a graph scoped to the root.
+pub fn part_measurement_digests(design: &Design) -> Vec<Option<memo::GeomDigest>> {
+    if design.check_view {
+        return Vec::new();
+    }
+    if design_is_unplaced(design) {
+        return memo::shape_digests(design);
+    }
+    let fuse_members: std::collections::BTreeSet<_> = crate::history::assembly_root(design)
+        .into_iter()
+        .flat_map(|root| crate::assembly::leaf_members(design, root))
+        .collect();
+    let fuse_poses = std::cell::OnceCell::new();
+    memo::content_digests(design, &|shape| {
+        if matches!(shape.kind, ShapeKind::Union) {
+            return false;
+        }
+        if !shape.inputs.iter().any(|id| fuse_members.contains(id)) {
+            return true;
+        }
+        let poses = fuse_poses.get_or_init(|| MemberTransforms::new(design, None, false));
+        shape
+            .inputs
+            .iter()
+            .all(|&id| poses.get(id) == crate::assembly::Transform::IDENTITY)
+    })
+}
+
 /// P4: whether a `fuse` / `union` may be served by the persistent geometry cache.
 /// Lowering one places each member by the design-wide connector solve and RECORDS its
 /// placement, which the discharge (obligation operands) and the assembly analyses read; a
@@ -5784,21 +5930,22 @@ fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
         })
 }
 
-/// The connector graph a `union` is placed by when the lowering builds the deliverable
-/// `root` (see `Lowerer::assembly_graph`).
+/// The connector graph a union is placed by. A separate emitted union uses its
+/// own graph, while a union lowered inside a single part uses the design's graph.
 fn union_assembly_graph(design: &Design, root: Option<ShapeId>) -> crate::assembly::AssemblyGraph {
-    match root {
-        Some(r)
-            if Some(r) != crate::history::assembly_root(design)
-                && matches!(
-                    design.shapes.get(r.0).map(|s| &s.kind),
-                    Some(crate::ir::ShapeKind::Union)
-                ) =>
-        {
-            crate::assembly::build_graph_for(design, r)
-        }
-        _ => crate::assembly::build_graph(design),
+    match scoped_union_root(design, root) {
+        Some(root) => crate::assembly::build_graph_for(design, root),
+        None => crate::assembly::build_graph(design),
     }
+}
+
+fn scoped_union_root(design: &Design, root: Option<ShapeId>) -> Option<ShapeId> {
+    root.filter(|&root| {
+        matches!(
+            design.shapes.get(root.0).map(|shape| &shape.kind),
+            Some(crate::ir::ShapeKind::Union)
+        ) && Some(root) != crate::history::assembly_root(design)
+    })
 }
 
 /// The SOLVED placement the lowering applies to each member (`inputs`, in order) of the
@@ -5814,24 +5961,50 @@ pub fn member_transforms(
     let Some(shape) = design.shapes.get(id.0) else {
         return Vec::new();
     };
-    let graph = match shape.kind {
-        ShapeKind::Union => union_assembly_graph(design, Some(root)),
-        ShapeKind::Fuse => crate::assembly::build_graph(design),
-        _ => return Vec::new(),
-    };
-    let solved = crate::assembly::solve(design, &graph);
-    shape
-        .inputs
-        .iter()
-        .map(|&input| {
-            graph
-                .parts
-                .iter()
-                .find(|p| p.shape == input)
-                .and_then(|m| solved.placement(m.index))
-                .unwrap_or(crate::assembly::Transform::IDENTITY)
-        })
-        .collect()
+    if !matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse) {
+        return Vec::new();
+    }
+    let transforms =
+        MemberTransforms::new(design, Some(root), matches!(shape.kind, ShapeKind::Union));
+    shape.inputs.iter().map(|&id| transforms.get(id)).collect()
+}
+
+/// Member placements for one assembly graph. A union can be scoped to its deliverable,
+/// while a fuse always uses the design's graph. Nested operations share these poses.
+pub struct MemberTransforms(std::collections::BTreeMap<ShapeId, crate::assembly::Transform>);
+
+impl MemberTransforms {
+    pub fn new(design: &Design, root: Option<ShapeId>, union: bool) -> Self {
+        let graph = if union {
+            union_assembly_graph(design, root)
+        } else {
+            crate::assembly::build_graph(design)
+        };
+        let solved = crate::assembly::solve(design, &graph);
+        Self::from_solve(&graph, &solved)
+    }
+
+    fn from_solve(
+        graph: &crate::assembly::AssemblyGraph,
+        solved: &crate::assembly::SolveResult,
+    ) -> Self {
+        let mut by_shape = std::collections::BTreeMap::new();
+        for part in &graph.parts {
+            by_shape.entry(part.shape).or_insert_with(|| {
+                solved
+                    .placement(part.index)
+                    .unwrap_or(crate::assembly::Transform::IDENTITY)
+            });
+        }
+        Self(by_shape)
+    }
+
+    pub fn get(&self, id: ShapeId) -> crate::assembly::Transform {
+        self.0
+            .get(&id)
+            .copied()
+            .unwrap_or(crate::assembly::Transform::IDENTITY)
+    }
 }
 
 /// The walker that lowers one shape (and, recursively, its inputs).
@@ -5851,11 +6024,20 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// P4: the content digest of every shape the backend's persistent geometry cache may
     /// serve ([`memo::content_digests`]) — `None` when the backend has no cache switched on.
     digests: Option<Vec<Option<memo::GeomDigest>>>,
+    /// Persistent result keys for booleans whose compound operands must still be walked.
+    boolean_digests: Option<Vec<Option<memo::GeomDigest>>>,
     /// The deliverable this lowering builds ([`lower_root`]'s `root`): its assembly is
-    /// PLACED by its own connector graph ([`Self::assembly_graph`]) — an emitted
+    /// PLACED by its own connector graph ([`union_assembly_graph`]) — an emitted
     /// deliverable that is not the design's last-built shape is still solved, never
     /// drawn / exported with its members unplaced (W7 bug 3).
     root: Option<ShapeId>,
+    union_poses: Option<MemberTransforms>,
+    union_uses_fuse_graph: bool,
+    fuse_poses: Option<MemberTransforms>,
+    /// Only assembly leaves can receive a transform when a fuse places its operands.
+    fuse_members: Option<std::collections::BTreeSet<ShapeId>>,
+    /// Roots whose geometry includes a compound with a connector-transformed member.
+    transformed_compounds: std::collections::BTreeSet<ShapeId>,
 }
 
 impl<'a, B: GeometryBackend> Lowerer<'a, B> {
@@ -5869,6 +6051,15 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
         let digests = backend
             .geom_cache_enabled()
             .then(|| memo::content_digests(design, &|c| cacheable_compound(design, c)));
+        let boolean_digests = digests
+            .as_ref()
+            .filter(|digests| {
+                design.shapes.iter().any(|s| {
+                    matches!(s.kind, ShapeKind::Fuse | ShapeKind::Union)
+                        && digests.get(s.id.0).is_some_and(Option::is_none)
+                })
+            })
+            .map(|_| memo::boolean_result_digests(design));
         Lowerer {
             design,
             backend,
@@ -5878,7 +6069,13 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             warnings: Vec::new(),
             memo,
             digests,
+            boolean_digests,
             root: None,
+            union_poses: None,
+            union_uses_fuse_graph: false,
+            fuse_poses: None,
+            fuse_members: None,
+            transformed_compounds: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -5926,6 +6123,14 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let side_effects = (self.warnings.len(), self.placements.len());
         let started = digest.map(|_| std::time::Instant::now());
         let built = self.build_shape(id)?;
+        if self
+            .design
+            .shapes
+            .get(id.0)
+            .is_some_and(|shape| self.contains_transformed_compound(shape))
+        {
+            self.transformed_compounds.insert(id);
+        }
         if let (Some(sid), Some(h)) = (sid, built) {
             // Belt and braces: an eligible kind's only product is its handle. A build that
             // recorded a warning or a placement could not be replayed by a copy, so it is
@@ -5946,6 +6151,64 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
         }
         Ok(built)
+    }
+
+    fn contains_transformed_compound(&self, shape: &crate::ir::Shape) -> bool {
+        !self.transformed_compounds.is_empty()
+            && shape
+                .inputs
+                .iter()
+                .any(|id| self.transformed_compounds.contains(id))
+    }
+
+    /// Reuse a boolean result only after its operands have been lowered, so every
+    /// recorded placement remains available to the proof and export paths.
+    fn memoized_boolean_result(
+        &mut self,
+        shape: &crate::ir::Shape,
+        build: impl FnOnce(&mut B) -> Result<Handle, Diagnostic>,
+    ) -> Result<Handle, Diagnostic> {
+        if self.transformed_compounds.contains(&shape.id)
+            || self.contains_transformed_compound(shape)
+        {
+            return build(self.backend);
+        }
+        let sid = self
+            .memo
+            .as_ref()
+            .and_then(|p| p.placed_result_of(shape.id));
+        if let Some(h) = sid.and_then(|sid| self.memo_instance(sid)) {
+            return Ok(h);
+        }
+        let digest = self
+            .boolean_digests
+            .as_ref()
+            .and_then(|d| d.get(shape.id.0).copied().flatten())
+            .filter(|_| {
+                self.digests
+                    .as_ref()
+                    .and_then(|d| d.get(shape.id.0).copied().flatten())
+                    .is_none()
+            });
+        if let Some(key) = digest {
+            if let Some(h) = self.backend.geom_cache_load(&key) {
+                if let Some(sid) = sid {
+                    self.memo_keep(sid, h);
+                }
+                return Ok(h);
+            }
+        }
+        let started = digest.map(|_| std::time::Instant::now());
+        let h = build(self.backend)?;
+        if let Some(sid) = sid {
+            self.memo_keep(sid, h);
+        }
+        if let (Some(key), Some(started)) = (digest, started) {
+            if started.elapsed() >= self.backend.geom_cache_min_build() {
+                self.backend.geom_cache_store(&key, h);
+            }
+        }
+        Ok(h)
     }
 
     /// P4: for a `union` served by the geometry cache as `h`, record the placements its
@@ -8783,35 +9046,55 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
 
         // Build + solve the assembly graph ONCE. The graph's members are the union
         // inputs in order, so member index == position in `shape.inputs`.
-        let graph = self.assembly_graph();
-        // A gear train the closed-form solver cannot place (3+ meshing gears — the
-        // IR carries no mesh bearing angle) is REJECTED here rather than built with
-        // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
-        let train_diags = crate::assembly::gear_train_diagnostics(self.design, &graph);
-        if let Some(first) = train_diags.into_iter().next() {
-            return Err(first);
-        }
-        let solved = crate::assembly::solve(self.design, &graph);
-        // A located mate that cannot be derived (E0364) or a redundant located
-        // connector whose frames do not line up (E0365) is rejected rather than built
-        // with a silently-wrong pose.
-        if let Some(first) = crate::assembly::frame_diagnostics(self.design, &graph, &solved)
-            .into_iter()
-            .next()
-        {
-            return Err(first);
-        }
+        if self.union_poses.is_none() {
+            let scoped_root = scoped_union_root(self.design, self.root);
+            let graph = match scoped_root {
+                Some(root) => crate::assembly::build_graph_for(self.design, root),
+                None => crate::assembly::build_graph(self.design),
+            };
+            // A gear train the closed-form solver cannot place (3+ meshing gears — the
+            // IR carries no mesh bearing angle) is REJECTED here rather than built with
+            // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
+            let train_diags = crate::assembly::gear_train_diagnostics(self.design, &graph);
+            if let Some(first) = train_diags.into_iter().next() {
+                return Err(first);
+            }
+            let solved = crate::assembly::solve(self.design, &graph);
+            // A located mate that cannot be derived (E0364) or a redundant located
+            // connector whose frames do not line up (E0365) is rejected rather than built
+            // with a silently-wrong pose.
+            if let Some(first) = crate::assembly::frame_diagnostics(self.design, &graph, &solved)
+                .into_iter()
+                .next()
+            {
+                return Err(first);
+            }
 
+            self.union_poses = Some(MemberTransforms::from_solve(&graph, &solved));
+            self.union_uses_fuse_graph = scoped_root.is_none();
+        }
+        let poses: Vec<_> = shape
+            .inputs
+            .iter()
+            .map(|&id| {
+                self.union_poses
+                    .as_ref()
+                    .map_or(crate::assembly::Transform::IDENTITY, |p| p.get(id))
+            })
+            .collect();
+        if poses
+            .iter()
+            .any(|tf| *tf != crate::assembly::Transform::IDENTITY)
+        {
+            self.transformed_compounds.insert(shape.id);
+        }
         let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
-        for &input in &shape.inputs {
+        for (&input, tf) in shape.inputs.iter().zip(poses) {
             let member = self.lower_shape(input)?.ok_or_else(|| {
                 Diagnostic::error("union member is a construction datum, not a solid", span)
                     .with_code("E0407")
             })?;
             // The solved transform for this member (identity if unsolved).
-            let tf = self
-                .member_transform(&graph, &solved, input)
-                .unwrap_or(crate::assembly::Transform::IDENTITY);
             let placed_member = self.apply_transform(member, &tf, span)?;
             placed.push(placed_member);
             // Record the member's PLACED handle against the IR shape it was built
@@ -8887,43 +9170,43 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0402")
         })?;
 
-        let result = self
-            .backend
-            .cut(base, tool)
-            .map_err(|e| e.into_diagnostic(span))?;
+        self.memoized_boolean_result(shape, |backend| {
+            let result = backend
+                .cut(base, tool)
+                .map_err(|e| e.into_diagnostic(span))?;
 
-        // No-silent-failures: measure the finished body. Only a real kernel reports
-        // a volume (the stub returns Err(E0412)), so guard with `if let Ok`.
-        if let Ok(vr) = self.backend.volume(result) {
-            if vr <= EMPTY_EPS {
-                // The tool fully contained the base: the cut removed all material,
-                // leaving a null/empty body. A hard error — never a silent empty
-                // solid (the no-silent-failures invariant).
-                return Err(Diagnostic::error(
-                    "cut removed all material: the tool fully contains the base (empty result)",
-                    span,
-                )
-                .with_code("E0467"));
-            }
-            // The tool missed the base: the cut removed nothing, so the result is
-            // (within tolerance) the base unchanged. A HARD error — this is the
-            // exact silent-wrong-geometry class the no-silent-failures invariant
-            // guards against. The dominant cause is an operand that OCCT's boolean
-            // engine silently no-ops on (a compound: a `union` of DISJOINT solids,
-            // or a pattern), so the message names it.
-            if let Ok(vb) = self.backend.volume(base) {
-                let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
-                if (vb - vr).abs() <= tol {
+            // No-silent-failures: measure the finished body. Only a real kernel reports
+            // a volume (the stub returns Err(E0412)), so guard with `if let Ok`.
+            if let Ok(vr) = backend.volume(result) {
+                if vr <= EMPTY_EPS {
+                    // The tool fully contained the base: the cut removed all material,
+                    // leaving a null/empty body. A hard error — never a silent empty
+                    // solid (the no-silent-failures invariant).
                     return Err(Diagnostic::error(
-                        "cut removed no material: an operand is a compound (a `union` of disjoint solids, \
-                         or a pattern) which OCCT cannot boolean, or the tool does not intersect the base. \
-                         Build the body so the pieces overlap into one solid, or cut one solid at a time.",
-                        span).with_code("E0468"));
+                        "cut removed all material: the tool fully contains the base (empty result)",
+                        span,
+                    )
+                    .with_code("E0467"));
+                }
+                // The tool missed the base: the cut removed nothing, so the result is
+                // (within tolerance) the base unchanged. A HARD error — this is the
+                // exact silent-wrong-geometry class the no-silent-failures invariant
+                // guards against. The dominant cause is an operand that OCCT's boolean
+                // engine silently no-ops on (a compound: a `union` of DISJOINT solids,
+                // or a pattern), so the message names it.
+                if let Ok(vb) = backend.volume(base) {
+                    let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
+                    if (vb - vr).abs() <= tol {
+                        return Err(Diagnostic::error(
+                            "cut removed no material: an operand is a compound (a `union` of disjoint solids, \
+                             or a pattern) which OCCT cannot boolean, or the tool does not intersect the base. \
+                             Build the body so the pieces overlap into one solid, or cut one solid at a time.",
+                            span).with_code("E0468"));
+                    }
                 }
             }
-        }
-
-        Ok(result)
+            Ok(result)
+        })
     }
 
     /// Lower a `cut_opt(base, tool)` ([`ShapeKind::CutOpt`]): the OPTIONAL cut. Exactly
@@ -9050,21 +9333,22 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0402")
         })?;
-        let result = self
-            .backend
-            .intersect(a, b)
-            .map_err(|e| e.into_diagnostic(span))?;
-        if let Ok(v) = self.backend.volume(result) {
-            if v <= EMPTY_EPS {
-                return Err(Diagnostic::error(
+        self.memoized_boolean_result(shape, |backend| {
+            let result = backend
+                .intersect(a, b)
+                .map_err(|e| e.into_diagnostic(span))?;
+            if let Ok(v) = backend.volume(result) {
+                if v <= EMPTY_EPS {
+                    return Err(Diagnostic::error(
                     "intersect is empty: the two solids do not overlap (they are disjoint or only \
                      touch), so no material is inside both. Move them so they overlap.",
                     span,
                 )
                 .with_code("E0490"));
+                }
             }
-        }
-        Ok(result)
+            Ok(result)
+        })
     }
 
     /// Lower a `fuse(a, b, ...)` to ONE welded solid: the boolean UNION of its input
@@ -9080,21 +9364,24 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ///  - fewer than two real solids to fuse => E0480 (a weld needs two bodies),
     ///  - a boolean result that measures empty (the fold collapsed to nothing) => E0480.
     fn lower_fuse(&mut self, shape: &crate::ir::Shape, span: Span) -> Result<Handle, Diagnostic> {
-        // Build + solve the assembly graph ONCE (member index == position in
-        // `shape.inputs`), exactly as `lower_union` does, so a fuse of connector-placed
-        // members seats each member before welding.
-        let graph = crate::assembly::build_graph(self.design);
-        let solved = crate::assembly::solve(self.design, &graph);
-
+        let transforms = self.fuse_transforms(&shape.inputs);
+        let poses: Vec<_> = shape
+            .inputs
+            .iter()
+            .map(|&id| transforms.map_or(crate::assembly::Transform::IDENTITY, |p| p.get(id)))
+            .collect();
+        if poses
+            .iter()
+            .any(|tf| *tf != crate::assembly::Transform::IDENTITY)
+        {
+            self.transformed_compounds.insert(shape.id);
+        }
         let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
-        for &input in &shape.inputs {
+        for (&input, tf) in shape.inputs.iter().zip(poses) {
             let member = self.lower_shape(input)?.ok_or_else(|| {
                 Diagnostic::error("fuse member is a construction datum, not a solid", span)
                     .with_code("E0407")
             })?;
-            let tf = self
-                .member_transform(&graph, &solved, input)
-                .unwrap_or(crate::assembly::Transform::IDENTITY);
             let placed_member = self.apply_transform(member, &tf, span)?;
             placed.push(placed_member);
             self.placements.push((input, placed_member));
@@ -9109,23 +9396,43 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0480"));
         }
         // One welded body: a single n-ary boolean union (the stub folds binary fuses).
-        let acc = self
-            .backend
-            .fuse_many(&placed)
-            .map_err(|e| e.into_diagnostic(span))?;
-        // A fuse that measures empty collapsed to nothing — a degenerate weld. On the
-        // OCCT-free stub `volume` is unmeasurable (`Err`), so the guard is skipped.
-        if let Ok(vol) = self.backend.volume(acc) {
-            if vol <= 0.0 {
-                return Err(Diagnostic::error(
-                    "fuse produced an empty solid — the boolean union collapsed to \
+        self.memoized_boolean_result(shape, |backend| {
+            let acc = backend
+                .fuse_many(&placed)
+                .map_err(|e| e.into_diagnostic(span))?;
+            // A fuse that measures empty collapsed to nothing — a degenerate weld. On the
+            // OCCT-free stub `volume` is unmeasurable (`Err`), so the guard is skipped.
+            if let Ok(vol) = backend.volume(acc) {
+                if vol <= 0.0 {
+                    return Err(Diagnostic::error(
+                        "fuse produced an empty solid — the boolean union collapsed to \
                      nothing. Check the operands are non-degenerate solids.",
-                    span,
-                )
-                .with_code("E0480"));
+                        span,
+                    )
+                    .with_code("E0480"));
+                }
             }
+            Ok(acc)
+        })
+    }
+
+    fn fuse_transforms(&mut self, inputs: &[ShapeId]) -> Option<&MemberTransforms> {
+        if self.union_uses_fuse_graph {
+            return self.union_poses.as_ref();
         }
-        Ok(acc)
+        let members = self.fuse_members.get_or_insert_with(|| {
+            crate::history::assembly_root(self.design)
+                .into_iter()
+                .flat_map(|root| crate::assembly::leaf_members(self.design, root))
+                .collect()
+        });
+        if !inputs.iter().any(|id| members.contains(id)) {
+            return None;
+        }
+        Some(
+            self.fuse_poses
+                .get_or_insert_with(|| MemberTransforms::new(self.design, None, false)),
+        )
     }
 
     /// Lower a `linear_pattern(solid, count, spacing, axis)` to a
@@ -9304,32 +9611,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend
             .compound(&placed)
             .map_err(|e| e.into_diagnostic(span))
-    }
-
-    /// The connector graph that places this lowering's assembly members: that of the
-    /// deliverable being lowered ([`crate::assembly::build_graph_for`]) when it is an
-    /// ASSEMBLY (a `union` root) that is not the design's inferred root — an emitted
-    /// deliverable built before another shape (W7 bug 3) — else
-    /// [`crate::assembly::build_graph`] (the design's graph, as always). A single PART
-    /// lowered on its own (`datum export`, one part at a time — B22) keeps the design's
-    /// graph: a `union` INSIDE a part (a fillet region, a cut tool) groups geometry and
-    /// is never solved as an assembly of its own (its one-member graph would fail the
-    /// design's ride checks, E0751).
-    fn assembly_graph(&self) -> crate::assembly::AssemblyGraph {
-        union_assembly_graph(self.design, self.root)
-    }
-
-    /// The solved transform for the union member built from `input`, by matching
-    /// it to its sub-part in the assembly graph. `None` if the member has no
-    /// sub-part / no solved position.
-    fn member_transform(
-        &self,
-        graph: &crate::assembly::AssemblyGraph,
-        solved: &crate::assembly::SolveResult,
-        input: ShapeId,
-    ) -> Option<crate::assembly::Transform> {
-        let member = graph.parts.iter().find(|p| p.shape == input)?;
-        solved.placement(member.index)
     }
 
     /// Apply a SOLVED [`crate::assembly::Transform`] to a placed handle. Every

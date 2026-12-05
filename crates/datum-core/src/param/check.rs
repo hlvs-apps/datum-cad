@@ -354,9 +354,17 @@ pub fn check_bindings_only(
     only: Option<&BTreeSet<String>>,
 ) -> DependencyReport {
     let base = super::compile_parametric_only(input, target, pinned, only);
+    check_compiled_bindings(&base, only)
+}
+
+/// Check a previously compiled design, evaluating perturbations in its checked program.
+pub fn check_compiled_bindings(
+    base: &super::ParametricCompile,
+    only: Option<&BTreeSet<String>>,
+) -> DependencyReport {
     let mut rep = DependencyReport::default();
     let (Some(design), Some(rec)) = (base.design.as_ref(), base.record()) else {
-        rep.diagnostics = base.diagnostics;
+        rep.diagnostics = base.diagnostics.clone();
         return rep;
     };
     rep.function = Some(rec.function.clone());
@@ -414,7 +422,7 @@ pub fn check_bindings_only(
             // the base run (the emitted call's argument, its default).
             let mut pins = base.set.clone();
             pins.insert(decl.name.clone(), moved);
-            let rerun = super::compile_parametric_only(input, target, &pins, only);
+            let rerun = base.at_pins(&pins, only);
             let (Some(d2), Some(rec2)) = (rerun.design.as_ref(), rerun.record()) else {
                 observed.insert(StructuralReason::EvaluationFailed);
                 check.rejected_steps += 1;

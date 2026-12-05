@@ -289,29 +289,21 @@ fn a_tool_shared_by_two_bodies_keeps_the_bodies_unshared() {
 }
 
 #[test]
-fn fuse_union_and_cut_opt_subtrees_are_never_reused() {
-    // `fuse` places its operands by the design-wide connector solve and `cut_opt` warns
-    // with the instance's own span: neither is ever served from the memo (their unshared
-    // operands may be).
-    for top in [
-        "fuse(box(30.0mm, 10.0mm, 4.0mm), move(box(10.0mm, 10.0mm, 8.0mm), 5.0mm, 0.0mm, 0.0mm))",
-        "cut_opt(box(30.0mm, 10.0mm, 4.0mm), move(box(2.0mm, 2.0mm, 2.0mm), 100.0mm, 0.0mm, 0.0mm))",
-    ] {
-        let src = twin_source(&format!(
-            "fn thing() -> Solid {{\n let body = {top};\n {PADS} return body;\n }}"
-        ));
-        let d = design_of(&src);
-        let mut b = StubBackend::with_geom_memo();
-        let l_on = lower(&d, &mut b);
-        let kinds = instanced_kinds(&b);
-        assert!(
-            !kinds.iter().any(|k| k == "Fuse" || k == "Cut"),
-            "{top}: {kinds:?}"
-        );
-        let mut off = StubBackend::new();
-        let l_off = lower(&d, &mut off);
-        assert_eq!(l_on.warnings, l_off.warnings, "{top}: the same warnings");
-    }
+fn cut_opt_subtrees_keep_their_own_warnings() {
+    let src = twin_source(&format!(
+        "fn thing() -> Solid {{\n
+            let body = cut_opt(box(30mm, 10mm, 4mm), move(box(2mm, 2mm, 2mm), 100mm, 0mm, 0mm));
+            {PADS} return body;
+        }}"
+    ));
+    let d = design_of(&src);
+    let mut b = StubBackend::with_geom_memo();
+    let l_on = lower(&d, &mut b);
+    let kinds = instanced_kinds(&b);
+    assert!(!kinds.iter().any(|k| k == "Cut"), "{kinds:?}");
+    let mut off = StubBackend::new();
+    let l_off = lower(&d, &mut off);
+    assert_eq!(l_on.warnings, l_off.warnings);
 }
 
 #[test]
@@ -338,5 +330,39 @@ fn every_memoizable_kind_is_a_pure_subtree_function() {
     assert_eq!(m.iter().collect::<BTreeSet<_>>().len(), 8);
     for id in &m {
         assert!(matches!(d.shapes[id.0].kind, ShapeKind::Cut));
+    }
+}
+
+// A moved operand invalidates the fuse's geometry key and a wrapper's key, while the
+// same operands can be memoized at their identity poses. A placed union is never keyed.
+#[test]
+fn part_measurement_keys_require_identity_compound_inputs() {
+    let source = r#"
+        struct Pad { d: Length }
+        fn main() {
+            let a = box(10mm, 9mm, 4mm);
+            let b = box(6mm, 8mm, 4mm);
+            let marker = box(1mm, 1mm, 1mm);
+            glue(provide(a.head, Pad { d: 1mm }, move(marker, OFFSET, 0mm, 0mm)),
+                 provide(b.tail, Pad { d: 1mm }, marker));
+            emit move(fuse(a, b), 1mm, 0mm, 0mm);
+            emit assembly(a, b);
+        }
+    "#;
+    for (offset, cacheable) in [("0mm", true), ("8mm", false)] {
+        let design = design_of(&source.replace("OFFSET", offset));
+        let keys = datum_core::geom::part_measurement_digests(&design);
+        for shape in &design.shapes {
+            match shape.kind {
+                ShapeKind::Fuse => assert_eq!(keys[shape.id.0].is_some(), cacheable),
+                ShapeKind::Union => assert!(keys[shape.id.0].is_none()),
+                ShapeKind::Translate { .. }
+                    if matches!(design.shapes[shape.inputs[0].0].kind, ShapeKind::Fuse) =>
+                {
+                    assert_eq!(keys[shape.id.0].is_some(), cacheable);
+                }
+                _ => {}
+            }
+        }
     }
 }
