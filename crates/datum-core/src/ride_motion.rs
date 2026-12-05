@@ -897,6 +897,7 @@ impl WheelMode {
 }
 
 impl Partition {
+    #[cfg(test)]
     fn build(
         ride: &Ride<'_>,
         setup: &RideSetup,
@@ -906,10 +907,20 @@ impl Partition {
         pitch: f64,
         mode: WheelMode,
     ) -> Result<Partition, RouteError> {
-        Self::build_upto(ride, setup, wheel_idler, start, end, pitch, mode, None)
+        Self::build_upto(
+            ride,
+            setup,
+            wheel_idler,
+            start,
+            end,
+            pitch,
+            mode,
+            None,
+            |_| true,
+        )
     }
 
-    /// [`Self::build`], but with `stop` it ENDS EARLY — at the first step boundary that
+    /// Build the partition. With `stop` it ENDS EARLY — at the first step boundary that
     /// has at least `stop` samples — instead of capping the refinement there: the
     /// partition then stops short of `end` (`complete` false) and the caller goes on from
     /// its last sample ([`for_chunks`]). Only a THREADING partition is chunked: its wheel
@@ -925,6 +936,7 @@ impl Partition {
         pitch: f64,
         mode: WheelMode,
         stop: Option<usize>,
+        within_step: impl Fn(&route::LinkMotion) -> bool,
     ) -> Result<Partition, RouteError> {
         let stop = stop.filter(|_| matches!(mode, WheelMode::Thread { .. }));
         // A chunk refines up to a whole cap of samples past its stop (one step never needs
@@ -958,21 +970,21 @@ impl Partition {
             let mut stack = vec![(prev, next, 0u32)];
             while let Some((a, b, depth)) = stack.pop() {
                 match ride.motion_between(&a, &b) {
-                    Some(m) => {
+                    Some(m) if within_step(&m) => {
                         samples.push(b);
                         motions.push(Some(m));
                     }
-                    None if depth < CLEARANCE_MAX_DEPTH && samples.len() < cap => {
+                    _ if depth < CLEARANCE_MAX_DEPTH && samples.len() < cap => {
                         let mid = 0.5 * (a.pose().phase + b.pose().phase);
                         let hint = 0.5 * (a.pose().tension + b.pose().tension);
                         let m = ride.sample_at(mid, Some(hint))?;
                         stack.push((m.clone(), b, depth + 1));
                         stack.push((a, m, depth + 1));
                     }
-                    None => {
+                    motion => {
                         capped = true;
                         samples.push(b);
-                        motions.push(None);
+                        motions.push(motion);
                     }
                 }
             }
@@ -1544,6 +1556,7 @@ fn for_chunks(
             pitch,
             mode.clone(),
             Some(chunk.max(2)),
+            |_| true,
         )?;
         total += part.samples.len().saturating_sub(1);
         capped |= part.capped;
@@ -1753,6 +1766,15 @@ fn refine<B: GeometryBackend>(
 const CONTACT_STEP_SLIDE: f64 = 0.05;
 const CONTACT_STEP_TURN: f64 = 0.5;
 
+fn contact_spacing(ca: Carrier, cb: Carrier) -> f64 {
+    let turning = matches!(ca, Carrier::Wheel(_)) || matches!(cb, Carrier::Wheel(_));
+    if turning {
+        CONTACT_STEP_TURN
+    } else {
+        CONTACT_STEP_SLIDE
+    }
+}
+
 /// The common volume (mm³) a DESIGNED contact may show at a sample: the kernel's round-off
 /// for two bodies that only touch (as [`ClearCtx::symmetric_under`]'s), nothing more. The
 /// check is on the NOMINAL geometry, and a sliding / turning contact touches at a face (a
@@ -1778,12 +1800,7 @@ fn contact_pair<B: GeometryBackend>(
     let last = part.samples.len() - 1;
     let (ca, cb) = (ctx.carriers[a], ctx.carriers[b]);
     let (ra, rb) = (ctx.radius[a], ctx.radius[b]);
-    let turning = matches!(ca, Carrier::Wheel(_)) || matches!(cb, Carrier::Wheel(_));
-    let step = if turning {
-        CONTACT_STEP_TURN
-    } else {
-        CONTACT_STEP_SLIDE
-    };
+    let step = contact_spacing(ca, cb);
     let mut worst = (0.0_f64, part.samples[0].pose().phase);
     let mut status = Status::Pass;
     let mut kept = 0usize;
@@ -1852,7 +1869,8 @@ fn contact_step(
     displacement: impl Fn(usize) -> f64,
 ) -> (usize, bool) {
     let mut next = i + 1;
-    if !displacement(next).is_finite() {
+    let first = displacement(next);
+    if !first.is_finite() || first > step {
         return (next, false);
     }
     while next < last {
@@ -2154,8 +2172,14 @@ fn clearance_sweep(
         Ok(f) => f,
         Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
     };
-    let part = match ride_obj.span_from(span, &first).and_then(|(end, _)| {
-        Partition::build(
+    // A closure enclosure may still move a large wheel farther than its bearing's
+    // sampling step. Refine both circulation partitions against the actual seat radii.
+    let seats: Vec<_> = contacts
+        .iter()
+        .map(|&(a, b)| (carriers[a], radius[a], carriers[b], radius[b]))
+        .collect();
+    let partition_at = |end| {
+        Partition::build_upto(
             ride_obj,
             setup,
             wheel_idler,
@@ -2163,8 +2187,20 @@ fn clearance_sweep(
             end,
             setup.chain.pitch,
             WheelMode::Circulation,
+            None,
+            |m| {
+                seats.iter().all(|&(a, ra, b, rb)| {
+                    let travel = displacement_from(setup, wheel_idler, a, ra, m)
+                        + displacement_from(setup, wheel_idler, b, rb, m);
+                    travel <= contact_spacing(a, b)
+                })
+            },
         )
-    }) {
+    };
+    let part = match ride_obj
+        .span_from(span, &first)
+        .and_then(|(end, _)| partition_at(end))
+    {
         Ok(p) => p,
         Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
     };
@@ -2314,15 +2350,7 @@ fn clearance_sweep(
             .any(|&(a, b)| unsymmetric(a) || unsymmetric(b))
     {
         let end = first.pose().phase + setup.route.length();
-        match Partition::build(
-            ride_obj,
-            setup,
-            wheel_idler,
-            &first,
-            end,
-            setup.chain.pitch,
-            WheelMode::Circulation,
-        ) {
+        match partition_at(end) {
             Ok(p) => Some(p),
             Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
         }
@@ -3408,6 +3436,7 @@ mod tests {
 
     #[test]
     fn contact_steps_keep_unenclosed_intervals_for_measurement() {
+        assert_eq!(contact_step(0, 1, 0.5, |_| 2.0), (1, false));
         let travel = [0.0, 0.1, f64::INFINITY, f64::INFINITY];
         let displacement = |i, j| travel[j] - travel[i];
         assert_eq!(contact_step(0, 3, 0.5, |j| displacement(0, j)), (1, true));

@@ -1445,11 +1445,8 @@ fn run_build(
                 let roots = emit_roots(&result);
                 let springs = spring_report::check_roots(design, &roots, &source, None);
                 let code = combine_exit(code, status_exit(springs));
-                if !design.spring_sites.is_empty() && design.rides.is_empty() {
-                    return code;
-                }
                 let reports = circulations(design, &roots, false, true);
-                return report_motion(code, &reports, &source);
+                return report_motion(code, design, &reports, &source);
             }
         }
         return code;
@@ -1521,7 +1518,7 @@ fn run_build(
             if reports.is_empty() {
                 reports = circulations(design, &roots, false, true);
             }
-            report_motion(code, &reports, &source)
+            report_motion(code, design, &reports, &source)
         } else {
             code
         };
@@ -1575,7 +1572,7 @@ fn run_build(
         } else {
             reports
         };
-        report_motion(code, &reports, &source)
+        report_motion(code, design, &reports, &source)
     } else {
         code
     }
@@ -2408,7 +2405,7 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
     };
     let code = combine_exit(code, threading);
     if motion {
-        report_motion(code, &reports, &source)
+        report_motion(code, design, &reports, &source)
     } else {
         code
     }
@@ -2494,10 +2491,12 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
         fem_code.unwrap_or(ExitCode::SUCCESS),
         status_exit(datum_core::joint::worst(springs, spring_fem)),
     );
-    if !design.spring_sites.is_empty() && design.rides.is_empty() {
-        return code;
-    }
-    report_motion(code, &circulations(design, &roots, false, false), &source)
+    report_motion(
+        code,
+        design,
+        &circulations(design, &roots, false, false),
+        &source,
+    )
 }
 
 /// The exit code of a motion verdict (`0` / `1` / `3`).
@@ -2623,9 +2622,16 @@ fn circulation(
     })
 }
 
-fn report_motion(mut code: ExitCode, reports: &[Circulation], source: &SourceMap) -> ExitCode {
+fn report_motion(
+    mut code: ExitCode,
+    design: &datum_core::ir::Design,
+    reports: &[Circulation],
+    source: &SourceMap,
+) -> ExitCode {
     if reports.is_empty() {
-        println!("OK: no rides to simulate (define one with `ride(...)`)");
+        if design.spring_sites.is_empty() {
+            println!("OK: no rides to simulate (define one with `ride(...)`)");
+        }
         return code;
     }
     for report in reports {
