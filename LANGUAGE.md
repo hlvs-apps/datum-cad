@@ -3525,9 +3525,9 @@ uses fixed-node Gauss–Legendre quadrature and bounded root finding. Below abou
 2% of the span it matches the linear law `3EI·δ/L³` and strain `1.5·t·δ/L²`. At
 larger travel the bare leaf stiffens: a 45 × 6 × 1.5 mm PLA span at 22.8% gives
 1.328 N, where the linear law gives 1.256 N. A 21 mm stem lowers that force to
-0.950 N. The builder also checks that each travel up to 35% of the span has one
-equilibrium with positive stiffness (E0851). Root strain is checked against the
-host filament's repeated limit in its resolved `print_up`.
+0.950 N. The builder samples the load–travel curve to screen for a unique branch
+with positive stiffness up to 35% of the span (E0851). Root strain is checked
+against the host filament's repeated limit in its resolved `print_up`.
 
 The rectangular wire has radial width `b`, axial thickness `t` and relaxed mean
 diameter `D`. Use `1 ≤ b/t ≤ 10`, `D/b ≥ 6`, `L0/D ≤ 2`,
@@ -4089,13 +4089,14 @@ share of it) the mesh cannot resolve, `W0807` an assembly's contact solve not co
 fastener the mesh could not preload; a warning that changes no verdict and no exit code: `W0816`
 singular edge peaks not counted in the safety factor. Full entries: `docs/ERRORS.md` §4c.
 
-**Springs (E0830–E0850, W0830–W0834, §9.6)** — `E0830` stock or dimensions,
+**Springs (E0830–E0851, W0830–W0834, §9.6)** — `E0830` stock or dimensions,
 `E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working
 length, `E0834` loss of preload, `E0835` strength, `E0836` buckling, `E0837` guide
 coverage or fit, `E0838` no bearing patch, `E0839` collision, `E0840` blocked mounting,
 `E0841` statics binding, `E0842` no admissible equilibrium, `E0843` ambiguous or unstable equilibrium,
 `E0844` missing restoring preload, `E0845` working geometry, `E0846` drive dimension,
-`E0848` printed-spring practice or domain.
+`E0848` printed-spring practice or domain, `E0851` printed-leaf equilibrium screen
+or nonconvergent operating solve.
 `W0830` unresolved travel, `W0831` unmeasured geometry, `W0832` unproven mounting,
 `W0833` unresolved effort or requested FEM, `W0834` external hold on a loaded
 living hinge. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).

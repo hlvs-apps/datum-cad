@@ -3057,7 +3057,9 @@ did not converge at an operating pad height. Under that condition a pad height
 could match several bent shapes, or none. The same message reports a working
 shape that cannot be solved at a pose.
 
-**Fix:** shorten the stem relative to the span, or reduce the operating travel.
+**Fix:** shorten the stem relative to the span if the builder rejects the
+equilibrium screen. Reduce the operating travel if the solver cannot converge
+at the installed pad height.
 
 #### W0830 — spring motion interval could not be certified
 

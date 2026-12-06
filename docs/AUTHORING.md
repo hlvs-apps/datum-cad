@@ -1371,9 +1371,9 @@ toward the pad.
 - Locate the second part's finished pad with +Z toward the pad material. Leave
   0.025 mm edge margin around the crown contact throughout travel.
 - Keep the leaf preloaded and the deflection at or below 30% of the span.
-  Force and strain follow the large-deflection elastica, so a long travel stays
-  exact. Check the repeated strain throughout travel. Printing with the beam axis
-  in the layer plane gives the along-layer allowance.
+  Force and strain follow the large-deflection elastica. Check the repeated strain
+  throughout travel. Printing with the beam axis in the layer plane gives the
+  along-layer allowance.
 - To push through a gap, give the leaf a rigid pin with the optional sixth
   argument: `printed_leaf(45mm, 6mm, 1.5mm, 10mm, 3mm, 21mm)` stands a Ø6 crown
   21 mm above the tip. The pin turns with the tip, so its crown slides outward on
