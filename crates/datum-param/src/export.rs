@@ -32,16 +32,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use datum_core::diag::{Diagnostic, Severity};
 use datum_core::geom::GeometryBackend;
 use datum_core::ir::{Design, ShapeId};
-use datum_core::param::check::{check_bindings_only, DependencyReport};
+use datum_core::param::check::{check_compiled_bindings, DependencyReport};
 use datum_core::param::{check_against_build, compile_parametric_only, ParametricCompile};
 use datum_core::pipeline::CompileInput;
 use datum_core::span::Span;
 use datum_core::units::Quantity;
 
 use crate::lower::assembly::{
-    lower_deliverable, plan_deliverable, AssemblyPlan, DeliverableOptions, LoweredDeliverable,
+    lower_deliverable, plan_deliverable, plan_poses, AssemblyPlan, DeliverableOptions,
+    LoweredDeliverable,
 };
-use crate::lower::cx::LowerCx;
+use crate::lower::cx::{LowerCx, PartMeasurements};
 use crate::lower::joints::MovedPlan;
 use crate::model::ParamModel;
 use crate::target::{EmitError, EmitOptions, OutputFile, ParamTarget};
@@ -93,6 +94,16 @@ pub fn prepare_only<'a>(
     only: Option<&BTreeSet<String>>,
 ) -> Result<Prepared<'a>, Vec<Diagnostic>> {
     let compile = compile_parametric_only(input, target, pinned, only);
+    prepare_compile(input, target, pinned, only, compile)
+}
+
+fn prepare_compile<'a>(
+    input: CompileInput<'a>,
+    target: Option<&str>,
+    pinned: &BTreeMap<String, Quantity>,
+    only: Option<&BTreeSet<String>>,
+    compile: ParametricCompile,
+) -> Result<Prepared<'a>, Vec<Diagnostic>> {
     if compile.has_errors() || compile.design.is_none() {
         let mut d = compile.diagnostics;
         if errors(&d).is_empty() {
@@ -135,7 +146,7 @@ pub fn prepare_only<'a>(
         d.append(&mut errors);
         return Err(d);
     }
-    let report = check_bindings_only(input, target, pinned, only);
+    let report = check_compiled_bindings(&compile, only);
     if report.has_internal_errors() || report.function.is_none() {
         return Err(report.diagnostics);
     }
@@ -149,7 +160,22 @@ pub fn prepare_only<'a>(
     })
 }
 
-impl Prepared<'_> {
+impl<'a> Prepared<'a> {
+    /// Repeat preparation at different pins on this export's source snapshot.
+    pub fn at_pins(
+        &self,
+        pins: &BTreeMap<String, Quantity>,
+    ) -> Result<Prepared<'a>, Vec<Diagnostic>> {
+        let only = self.only.as_ref();
+        prepare_compile(
+            self.input,
+            self.target.as_deref(),
+            pins,
+            only,
+            self.compile.at_pins(pins, only),
+        )
+    }
+
     /// The exported design (the parametric compile's).
     pub fn design(&self) -> &Design {
         self.compile
@@ -235,14 +261,9 @@ fn plan_at<B: GeometryBackend>(
 ) -> MovedPlan {
     let mut pins = prepared.compile.set.clone();
     pins.insert(param.to_string(), value);
-    let moved = compile_parametric_only(
-        prepared.input,
-        prepared.target.as_deref(),
-        &pins,
-        prepared.only.as_ref(),
-    );
+    let moved = prepared.compile.at_pins(&pins, prepared.only.as_ref());
     let plan = match (moved.design.as_ref(), moved.root) {
-        (Some(d), Some(root)) => plan_deliverable(d, None, root, name, backend).ok(),
+        (Some(d), Some(root)) => plan_poses(d, root, name, backend).ok(),
         _ => None,
     };
     MovedPlan {
@@ -280,34 +301,75 @@ fn moved_plans<B: GeometryBackend>(
         let Some(decl) = record.param(&check.name) else {
             continue;
         };
-        // The caller's pins and the moved parameter (the rest bind as in the base run).
-        let mut pins = prepared.compile.set.clone();
         let value = Quantity::new(decl.value.value + step, decl.value.dim);
-        pins.insert(check.name.clone(), value);
-        let moved = compile_parametric_only(
-            prepared.input,
-            prepared.target.as_deref(),
-            &pins,
-            prepared.only.as_ref(),
-        );
-        let plan = match (moved.design.as_ref(), moved.root) {
-            (Some(d), Some(root)) => plan_deliverable(d, None, root, name, backend).ok(),
-            _ => None,
-        };
-        out.push(MovedPlan {
-            param: check.name.clone(),
-            value,
-            plan: plan.unwrap_or_else(|| AssemblyPlan {
-                root: ShapeId(0),
-                members: Vec::new(),
-                single: false,
-                components: Vec::new(),
-                occurrences: Vec::new(),
-                connectors: Vec::new(),
-            }),
-        });
+        out.push(plan_at(prepared, name, backend, &check.name, value));
     }
     out
+}
+
+/// A Fusion export and all its sampled parameter checks on one backend.
+/// Successful content-keyed measurements live only for this run.
+pub struct ExportRun<'run, 'src, B: GeometryBackend> {
+    prepared: &'run Prepared<'src>,
+    backend: &'run mut B,
+    measurements: Option<PartMeasurements>,
+}
+
+impl<'run, 'src, B: GeometryBackend> ExportRun<'run, 'src, B> {
+    pub fn new(prepared: &'run Prepared<'src>, backend: &'run mut B, sample_checks: bool) -> Self {
+        let reuse = sample_checks && measurement_memo_enabled(backend);
+        Self {
+            prepared,
+            backend,
+            measurements: reuse.then(PartMeasurements::new),
+        }
+    }
+
+    pub fn emit(
+        &mut self,
+        target: &dyn ParamTarget,
+        options: &EmitOptions,
+        scope_of: &dyn Fn(&ParamModel) -> Result<crate::target::Scope, Vec<Diagnostic>>,
+        opts: &LowerOptions,
+    ) -> Result<(Lowered, Vec<OutputFile>), Vec<Diagnostic>> {
+        emit_impl(
+            self.prepared,
+            self.backend,
+            target,
+            options,
+            scope_of,
+            opts,
+            self.measurements.as_mut(),
+        )
+    }
+
+    pub fn parameter_check(
+        &mut self,
+        pins: &BTreeMap<String, Quantity>,
+        drop_references: bool,
+    ) -> Result<ParamModel, Vec<Diagnostic>> {
+        let prepared = self.prepared.at_pins(pins)?;
+        let arena = self.backend.arena_mark();
+        let result = lower_parameter_check_impl(
+            &prepared,
+            self.backend,
+            drop_references,
+            self.measurements.as_mut(),
+        );
+        // Sample models and their cached measurements own their data. Preserve
+        // the base export's handles and release only the sample's scratch shapes.
+        let _ = self.backend.arena_truncate(arena);
+        result
+    }
+}
+
+fn measurement_memo_enabled<B: GeometryBackend>(backend: &mut B) -> bool {
+    use datum_core::geom::{memo::GEOM_MEMO_ENV, LoweringMemo, LOWERING_MEMO_ENV};
+    [GEOM_MEMO_ENV, LOWERING_MEMO_ENV]
+        .into_iter()
+        .all(|env| LoweringMemo::from_env_value(std::env::var(env).ok().as_deref()).enabled())
+        && backend.geom_memo().is_none_or(|memo| memo.enabled())
+        && backend.lowering_memo().is_none_or(|memo| memo.enabled())
 }
 
 /// Step 2 (see the module docs): the prepared design as a [`ParamModel`], with every
@@ -316,6 +378,40 @@ pub fn lower<B: GeometryBackend>(
     prepared: &Prepared<'_>,
     backend: &mut B,
     opts: &LowerOptions,
+) -> Result<Lowered, Vec<Diagnostic>> {
+    lower_impl(prepared, backend, opts, true, None)
+}
+
+/// Lower a sampled value for a Fusion parameter check. The check compares default
+/// poses and part measurements, so there is no need to find joint anchor faces or edges.
+pub fn lower_for_parameter_check<B: GeometryBackend>(
+    prepared: &Prepared<'_>,
+    backend: &mut B,
+    drop_references: bool,
+) -> Result<ParamModel, Vec<Diagnostic>> {
+    lower_parameter_check_impl(prepared, backend, drop_references, None)
+}
+
+fn lower_parameter_check_impl<B: GeometryBackend>(
+    prepared: &Prepared<'_>,
+    backend: &mut B,
+    drop_references: bool,
+    measurements: Option<&mut PartMeasurements>,
+) -> Result<ParamModel, Vec<Diagnostic>> {
+    let opts = LowerOptions {
+        check_poses: false,
+        drop_references,
+        ..LowerOptions::default()
+    };
+    lower_impl(prepared, backend, &opts, false, measurements).map(|lowered| lowered.model)
+}
+
+fn lower_impl<B: GeometryBackend>(
+    prepared: &Prepared<'_>,
+    backend: &mut B,
+    opts: &LowerOptions,
+    anchor_joints: bool,
+    measurements: Option<&mut PartMeasurements>,
 ) -> Result<Lowered, Vec<Diagnostic>> {
     let name = prepared.model_name();
     let plan = plan_deliverable(
@@ -336,6 +432,11 @@ pub fn lower<B: GeometryBackend>(
         .map(|(p, v)| plan_at(prepared, &name, backend, p, *v))
         .collect();
     let mut cx = LowerCx::new(&prepared.compile, &prepared.report, backend, &name)?;
+    cx.anchor_joints = anchor_joints;
+    cx.measure_references = !opts.drop_references;
+    if let Some(measurements) = measurements {
+        cx.reuse_measurements(measurements);
+    }
     let deliverable = lower_deliverable(
         &mut cx,
         &plan,
@@ -398,10 +499,22 @@ pub fn emit<B: GeometryBackend>(
     scope_of: &dyn Fn(&ParamModel) -> Result<crate::target::Scope, Vec<Diagnostic>>,
     opts: &LowerOptions,
 ) -> Result<(Lowered, Vec<OutputFile>), Vec<Diagnostic>> {
+    emit_impl(prepared, backend, target, options, scope_of, opts, None)
+}
+
+fn emit_impl<B: GeometryBackend>(
+    prepared: &Prepared<'_>,
+    backend: &mut B,
+    target: &dyn ParamTarget,
+    options: &EmitOptions,
+    scope_of: &dyn Fn(&ParamModel) -> Result<crate::target::Scope, Vec<Diagnostic>>,
+    opts: &LowerOptions,
+    mut measurements: Option<&mut PartMeasurements>,
+) -> Result<(Lowered, Vec<OutputFile>), Vec<Diagnostic>> {
     let mut opts = opts.clone();
     let mut refrozen: Vec<Diagnostic> = Vec::new();
     loop {
-        let mut lowered = lower(prepared, backend, &opts)?;
+        let mut lowered = lower_impl(prepared, backend, &opts, true, measurements.as_deref_mut())?;
         let options = EmitOptions {
             scope: scope_of(&lowered.model)?,
             ..options.clone()

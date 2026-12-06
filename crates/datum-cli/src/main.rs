@@ -5508,14 +5508,31 @@ fn discharge_obligations(
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
 ) -> ExitCode {
-    use datum_occt::OcctBackend;
+    discharge_obligations_with_backend(design, source, print_build_warnings, fem, roots, None)
+}
 
+#[cfg(feature = "occt")]
+fn discharge_obligations_with_backend(
+    design: &datum_core::ir::Design,
+    source: &SourceMap,
+    print_build_warnings: bool,
+    fem: bool,
+    roots: &[datum_core::ir::ShapeId],
+    backend: Option<&mut datum_occt::OcctBackend>,
+) -> ExitCode {
     if design.obligations.is_empty() {
         println!("OK: no obligations to discharge");
         return ExitCode::SUCCESS;
     }
 
-    let mut backend = OcctBackend::new();
+    let mut owned_backend;
+    let backend = match backend {
+        Some(backend) => backend,
+        None => {
+            owned_backend = datum_occt::OcctBackend::new();
+            &mut owned_backend
+        }
+    };
     // FEM obligations run only with `--fem` (decision D5); otherwise each is
     // INDETERMINATE "FEM obligations not run (datum simulate or --fem)".
     let opts = datum_core::discharge::DischargeOptions {
@@ -5529,7 +5546,7 @@ fn discharge_obligations(
     // other obligation (volume / mass / weight, FEM, the opposite bounds) is measured on
     // the REAL parts, as `datum simulate` does. Thread engagement is the `screw`
     // connector's own proof. One report, in the obligations' order.
-    let report = datum_core::discharge::discharge_with_check_view(design, &mut backend, &opts);
+    let report = datum_core::discharge::discharge_with_check_view(design, backend, &opts);
     // A FEM result that could not be cached still stands (best effort).
     for note in &report.notes {
         eprintln!("note: {note}");
@@ -5625,9 +5642,18 @@ fn discharge_remaining_obligations(
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
 ) -> ExitCode {
+    discharge_after_spring_gate(design, |design| {
+        discharge_obligations(design, source, print_build_warnings, fem, roots)
+    })
+}
+
+fn discharge_after_spring_gate(
+    design: &datum_core::ir::Design,
+    discharge: impl FnOnce(&datum_core::ir::Design) -> ExitCode,
+) -> ExitCode {
     use datum_core::discharge::is_spring_metric;
     if !design.obligations.iter().any(is_spring_metric) {
-        return discharge_obligations(design, source, print_build_warnings, fem, roots);
+        return discharge(design);
     }
     let remaining: Vec<_> = design
         .obligations
@@ -5640,7 +5666,7 @@ fn discharge_remaining_obligations(
     }
     let mut design = design.clone();
     design.obligations = remaining;
-    discharge_obligations(&design, source, print_build_warnings, fem, roots)
+    discharge(&design)
 }
 
 /// Map a discharge report's per-obligation results to localized diagnostics so

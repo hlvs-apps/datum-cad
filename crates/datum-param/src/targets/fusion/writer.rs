@@ -259,6 +259,7 @@ impl Frame3 {
 
 /// The emitter's state for one script.
 struct Writer<'m> {
+    check_only: bool,
     model: &'m ParamModel,
     printer: Printer<'m>,
     out: String,
@@ -299,6 +300,9 @@ struct Writer<'m> {
 
 impl<'m> Writer<'m> {
     fn line(&mut self, s: &str) {
+        if self.check_only {
+            return;
+        }
         self.out.push_str("  ");
         self.out.push_str(s);
         self.out.push('\n');
@@ -1319,6 +1323,15 @@ impl<'m> Writer<'m> {
         while self.frozen_names.contains(&name) {
             name = format!("{stem}_{k}");
             k += 1;
+        }
+        if self.check_only {
+            if let Err(e) = super::brep::checked_data(desc, &name) {
+                self.unsupported(site, construct, &e.to_string());
+                return None;
+            }
+            self.frozen_names.push(name.clone());
+            self.frozen_at.take();
+            return Some(name);
         }
         let packed = match super::brep::packed_data(desc, &name) {
             Ok(p) => p,
@@ -2443,6 +2456,15 @@ impl std::fmt::Write for Fnv {
 /// another export, or another document — and a split build script refuses data scripts
 /// that do not carry it.
 pub fn export_identity(model: &ParamModel, stem: &str, scope: &Scope) -> String {
+    identity_from(model, stem, scope, format_args!("{model:?}"))
+}
+
+fn identity_from(
+    model: &ParamModel,
+    stem: &str,
+    scope: &Scope,
+    content: std::fmt::Arguments<'_>,
+) -> String {
     let what = match scope {
         Scope::Assembly => "assembly".to_string(),
         Scope::Component(id) => format!(
@@ -2452,7 +2474,7 @@ pub fn export_identity(model: &ParamModel, stem: &str, scope: &Scope) -> String 
         ),
     };
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    let _ = write!(h, "{what}\n{model:?}");
+    let _ = write!(h, "{what}\n{content}");
     format!("{stem} ({what}) {:016x}", h.0)
 }
 
@@ -2485,14 +2507,17 @@ fn header(model: &ParamModel, notes: &[String], assembly: bool) -> String {
         h.push_str(
             "// Connectors (the one that places a part is its joint; the others close loops):\n",
         );
+        let names: BTreeMap<_, _> = walk_occurrences(model, MAX_OCCURRENCES)
+            .into_iter()
+            .map(|(path, name, _)| (path, name))
+            .collect();
+        let name = |p: &OccPath| {
+            names
+                .get(p)
+                .cloned()
+                .unwrap_or_else(|| format!("{:?}", p.0))
+        };
         for (i, c) in model.connectors.iter().enumerate() {
-            let name = |p: &OccPath| {
-                walk_occurrences(model, MAX_OCCURRENCES)
-                    .into_iter()
-                    .find(|(q, _, _)| q == p)
-                    .map(|(_, n, _)| n)
-                    .unwrap_or_else(|| format!("{:?}", p.0))
-            };
             let free: Vec<&str> = c
                 .free
                 .iter()
@@ -2641,7 +2666,7 @@ fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
 }
 
 fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, EmitError> {
-    build_script_mode(model, options, None, None).map(|(s, _)| s)
+    build_script_mode(model, options, None, None, None, false).map(|(s, _)| s)
 }
 
 /// Every frozen body's name and data slices (split mode).
@@ -2655,11 +2680,14 @@ fn build_script_mode(
     options: &EmitOptions,
     data_mode: Option<usize>,
     library: Option<&str>,
+    identity: Option<&str>,
+    check_only: bool,
 ) -> Result<(String, FrozenData), EmitError> {
     model.validate().map_err(EmitError::Invalid)?;
     let flatten = root_component(model, &options.scope)?;
     let fusion = fusion_names(model.params.iter().map(|p| p.name.as_str()));
     let mut w = Writer {
+        check_only,
         model,
         printer: Printer::new(model),
         out: String::new(),
@@ -2687,16 +2715,21 @@ fn build_script_mode(
         w.line("// the ACTIVE document: the one the frozen-data scripts opened");
     }
     w.line("DESIGN = app.activeProduct as Design;");
-    let identity = js(&export_identity(model, &options.stem, &options.scope));
-    if data_mode.is_some() {
-        // Every data script of THIS export ran here, before anything is built or stamped.
-        w.line(&format!("checkData({identity}, {DATA_COUNT_MARK});"));
+    if !check_only {
+        let identity = match identity {
+            Some(identity) => js(identity),
+            None => js(&export_identity(model, &options.stem, &options.scope)),
+        };
+        if data_mode.is_some() {
+            // Every data script of THIS export ran here, before anything is built or stamped.
+            w.line(&format!("checkData({identity}, {DATA_COUNT_MARK});"));
+        }
+        w.line("DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;");
+        // The parameters script checks this stamp before changing a value.
+        w.line(&format!(
+            "DESIGN.attributes.add('datum', 'export', {identity});"
+        ));
     }
-    w.line("DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;");
-    // Which export this design is: the parameters script checks it before it changes one.
-    w.line(&format!(
-        "DESIGN.attributes.add('datum', 'export', {identity});"
-    ));
     w.line("const root = DESIGN.rootComponent;");
     if let Some(id) = &options.parameters {
         // The free parameters follow the shared PARAMETERS document (FUSION.md §13.6).
@@ -2791,6 +2824,9 @@ fn build_script_mode(
     if !w.unsupported.is_empty() {
         return Err(EmitError::Unsupported(w.unsupported));
     }
+    if check_only {
+        return Ok((String::new(), Vec::new()));
+    }
     let body = format!(
         "{}\n\nfunction run() {{\n{}}}\n\nrun();\n",
         members_ts(&members(model, flatten)),
@@ -2868,7 +2904,7 @@ pub fn resume_script(
     options: &EmitOptions,
     library: Option<&str>,
 ) -> Result<String, EmitError> {
-    Ok(build_script_mode(model, options, None, library)?.0)
+    Ok(build_script_mode(model, options, None, library, None, false)?.0)
 }
 
 pub fn emit_calls_with(
@@ -2878,13 +2914,99 @@ pub fn emit_calls_with(
     library: Option<&str>,
     minify: bool,
 ) -> Result<Vec<OutputFile>, EmitError> {
-    let files = split_calls(model, options, max_bytes, library, &|s: &str| {
-        if minify {
-            super::minify::minify(s).len()
-        } else {
-            s.len()
+    let identity = export_identity(model, &options.stem, &options.scope);
+    let single = build_script_mode(model, options, None, library, Some(&identity), false)?.0;
+    calls_from_script(
+        single, model, options, max_bytes, library, minify, &identity,
+    )
+}
+
+/// The readable grouped script is also used to put the exported part's timeline into
+/// an existing document during a resume. Keep it alongside the transport-sized calls.
+pub struct DocumentCalls {
+    pub files: Vec<OutputFile>,
+    pub resume: String,
+    pub identity: String,
+}
+
+/// Writer for a documents export. Each document's identity hashes the same model text
+/// with its own scope prefix, so format the model only once.
+pub struct DocumentWriter<'a> {
+    model: &'a ParamModel,
+    content: String,
+}
+
+impl<'a> DocumentWriter<'a> {
+    pub fn new(model: &'a ParamModel) -> Self {
+        Self {
+            model,
+            content: format!("{model:?}"),
         }
-    })?;
+    }
+
+    pub fn identity(&self, stem: &str, scope: &Scope) -> String {
+        identity_from(self.model, stem, scope, format_args!("{}", self.content))
+    }
+
+    pub fn part_calls(
+        &self,
+        options: &EmitOptions,
+        max_bytes: usize,
+        library: Option<&str>,
+        minify: bool,
+    ) -> Result<DocumentCalls, EmitError> {
+        let identity = self.identity(&options.stem, &options.scope);
+        let resume =
+            build_script_mode(self.model, options, None, library, Some(&identity), false)?.0;
+        let files = calls_from_script(
+            resume.clone(),
+            self.model,
+            options,
+            max_bytes,
+            library,
+            minify,
+            &identity,
+        )?;
+        Ok(DocumentCalls {
+            files,
+            resume,
+            identity,
+        })
+    }
+}
+
+fn calls_from_script(
+    single: String,
+    model: &ParamModel,
+    options: &EmitOptions,
+    max_bytes: usize,
+    library: Option<&str>,
+    minify: bool,
+    identity: &str,
+) -> Result<Vec<OutputFile>, EmitError> {
+    let compact = minify.then(|| super::minify::minify(&single));
+    if compact.as_ref().unwrap_or(&single).len() <= max_bytes {
+        return Ok(vec![OutputFile {
+            path: format!("{}.ts", options.stem),
+            contents: compact.unwrap_or(single),
+        }]);
+    }
+    drop(compact);
+    let files = split_calls(
+        single,
+        model,
+        options,
+        max_bytes,
+        library,
+        identity,
+        &|s: &str| {
+            if minify {
+                super::minify::minify(s).len()
+            } else {
+                s.len()
+            }
+        },
+    )?;
     Ok(if minify {
         files
             .into_iter()
@@ -2899,34 +3021,34 @@ pub fn emit_calls_with(
 }
 
 fn split_calls(
+    single: String,
     model: &ParamModel,
     options: &EmitOptions,
     max_bytes: usize,
     library: Option<&str>,
+    identity: &str,
     measure: &dyn Fn(&str) -> usize,
 ) -> Result<Vec<OutputFile>, EmitError> {
-    let single = build_script_mode(model, options, None, library)?.0;
     let one = |contents: String| OutputFile {
         path: format!("{}.ts", options.stem),
         contents,
     };
-    if measure(&single) <= max_bytes {
-        return Ok(vec![one(single)]);
-    }
     // Each data script's own lines (comments, `run()`) take well under 1 KB.
     let budget = max_bytes.saturating_sub(1024).max(1024);
-    let (main, data) = if library.is_some() {
-        (single.clone(), Vec::new())
+    let (main, data) = if library.is_none() {
+        build_script_mode(model, options, Some(budget), None, Some(identity), false)?
     } else {
-        build_script_mode(model, options, Some(budget), None)?
+        (String::new(), Vec::new())
     };
-    let identity = export_identity(model, &options.stem, &options.scope);
-    let (main, scripts) = if data.is_empty() {
-        (single, Vec::new())
+    let (main, scripts, over_budget) = if data.is_empty() {
+        // The original script was already measured before trying to split it.
+        (single, Vec::new(), true)
     } else {
+        let over_budget = measure(&main) > max_bytes;
         (
             main,
-            super::brep::frozen_data_scripts(&data, budget, &identity),
+            super::brep::frozen_data_scripts(&data, budget, identity),
+            over_budget,
         )
     };
     // A FIXED zero-pad width (`data-01` …), so the run order is the names' order and a
@@ -2942,7 +3064,7 @@ fn split_calls(
     let count = out.len().to_string();
     // Still too large: the build itself in STAGES (whole sections per call), when it splits.
     // (Room for the run-order lines and the `// datum export` mark a caller puts first.)
-    let staged = if measure(&main) > max_bytes {
+    let staged = if over_budget {
         super::stages::split_stages_measured(
             &main,
             max_bytes.saturating_sub(512),
@@ -3047,6 +3169,29 @@ impl ParamTarget for FusionCallsTarget {
         options: &EmitOptions,
     ) -> Result<Vec<OutputFile>, EmitError> {
         emit_calls_with(model, options, self.max_call_bytes, None, self.minify)
+    }
+}
+
+/// Run Fusion's writer checks for the component fallback loop. Documents exports
+/// write their own library, parts and assembly after the model passes these checks.
+pub struct FusionDocumentsPreflight;
+
+impl ParamTarget for FusionDocumentsPreflight {
+    fn name(&self) -> &'static str {
+        "fusion"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities()
+    }
+
+    fn emit(
+        &self,
+        model: &ParamModel,
+        options: &EmitOptions,
+    ) -> Result<Vec<OutputFile>, EmitError> {
+        build_script_mode(model, options, None, None, None, true)?;
+        Ok(Vec::new())
     }
 }
 

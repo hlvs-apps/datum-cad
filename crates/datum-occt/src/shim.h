@@ -605,7 +605,8 @@ void set_x_authorization(rust::Slice<const std::uint8_t> cookie);
 // crash or half/null shape.
 ImportResult import_step(OcctCtx& ctx, rust::Str path);
 // One product / sub-assembly of a STEP file, by name (`import_geometry x "f.stp#name";`).
-ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product);
+ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product,
+                                 rust::Slice<const std::uint8_t> snapshot, bool& reusable);
 ImportResult import_stl(OcctCtx& ctx, rust::Str path);
 
 // Resolve + measure a foreign part's dominant MATE feature (Pillar 5 Phase 3). A FREE

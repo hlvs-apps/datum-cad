@@ -22,6 +22,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Printed coils accept registered part names for the relaxed fabrication
   exports, assembly products and bill of materials.
 
+## [0.22.0.0] - 2026-12-05
+
+### Changed
+
+- Large assemblies export to Fusion faster. On a 228-part assembly with two motion checks and four parameter checks, a cold export fell from 34m 40s to 5m 14s. A repeat export took 1m 40s. Both runs produced the same 398 files as the baseline. The exporter reuses imported STEP products and unchanged part measurements across checks.
+- Set `DATUM_EXPORT_PROFILE=1` to see how long compilation, geometry validation, proof checks, each parameter check and Fusion script generation take.
+
 ## [0.21.0.0] - 2026-12-05
 
 ### Changed

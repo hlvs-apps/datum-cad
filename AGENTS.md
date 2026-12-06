@@ -331,7 +331,9 @@ is a miss; a failed store is a `note:`. Code: `crates/datum-cli/src/gate_cache.r
 Export knob (read by the CLI only): `DATUM_EXPORT_PROFILE=1` prints, on stderr, how long
 `datum export` spent compiling, lowering each part, in the pre-write gate (the joint proofs +
 insertion order — run ONCE per export, and the bulk of the time on a jointed design), and
-writing each STEP / STL. `datum export` lowers each structurally IDENTICAL construction once
+writing each STEP / STL. For a Fusion export it reports compilation, geometry validation,
+the gate, obligation discharge, model lowering, each parameter check and script generation.
+`datum export` lowers each structurally IDENTICAL construction once
 (`joint::Canon`) and writes every copy from that solid — the files are byte-identical to
 separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.)
 `DATUM_FUSION_CALL_BYTES=<n>` (read by the CLI only) is the size of one script call for
@@ -391,6 +393,18 @@ exact location transforms, analytic frames and pcurve end points the BRep reader
 re-derive (`brep_bytes`), and stores a shape only when its bytes read back to a shape that
 writes the same bytes — so outputs are byte-identical hit or miss
 (`datum-occt/tests/geom_cache.rs` compares off / cold / warm on every example).
+
+A named product imported from a self-contained STEP can also use this cache. On each
+lookup datum reads the file again and keys the product by its name and the file bytes.
+OCCT transfers that same snapshot on a miss. STEP files with external references use
+the path reader on every build. The snapshot optimization currently covers files up to
+64 MiB.
+
+Inside assemblies, the lowering can also reuse the result of a `fuse`, `cut` or
+`intersect` after building its operands and recording their placements. The disk
+cache supports operands containing nested fuses or unions whose members have identity
+transforms. A connector that moves one of those members excludes the affected result
+from reuse. This saves repeated kernel booleans during Fusion parameter checks.
 
 Kernel booleans: `fuse(a, b, c, …)` is ONE n-ary General Fuse (`GeometryBackend::fuse_many`),
 not a fold of binary fuses — folding re-intersected the growing body (every thread flank of

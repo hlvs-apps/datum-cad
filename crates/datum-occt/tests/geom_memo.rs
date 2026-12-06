@@ -15,7 +15,9 @@ use datum_core::assembly::{build_graph, solve};
 use datum_core::assembly_collision::check_collisions;
 use datum_core::channel::check_channels;
 use datum_core::discharge::discharge;
-use datum_core::geom::{lower_with_placements_with_warnings, GeometryBackend, Handle};
+use datum_core::geom::{
+    lower_shape_to, lower_with_placements_with_warnings, GeometryBackend, Handle,
+};
 use datum_core::ir::Design;
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
@@ -60,6 +62,148 @@ fn a_second_lowering_reaches_the_geometry_memo() {
         b.volume(second.handle).expect("live").to_bits(),
         b.volume(first.handle).expect("live").to_bits()
     );
+}
+
+#[test]
+fn repeated_booleans_keep_fuse_member_placements() {
+    let result = compile(
+        "
+        fn part() -> Solid {
+            let a = box(10mm, 9mm, 4mm);
+            let b = move(box(6mm, 8mm, 4mm), 7mm, 0mm, 0mm);
+            let joined = fuse(a, b);
+            let tool = move(cylinder(2mm, 4mm, datum_z()), 5mm, 5mm, 0mm);
+            return cut(joined, tool);
+        }
+        fn main() {
+            let a = part();
+            let b = move(part(), 20mm, 0mm, 0mm);
+            emit assembly(a, b);
+        }
+        ",
+    );
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let design = result.design.expect("evaluated");
+    let mut b = backend(true);
+    let lowered = lower_with_placements_with_warnings(&design, &mut b).expect("lowered");
+    assert_eq!(lowered.placements.len(), 7); // Four fuse operands, two members, one root.
+    let stats = b.geom_memo_stats();
+    assert!(
+        stats.hits >= 5,
+        "the second copy reuses both booleans: {stats:?}"
+    );
+    let dir = scratch("booleans");
+    let (off, _) = observe(&design, false, &dir.join("off"), false);
+    let (on, _) = observe(&design, true, &dir.join("on"), false);
+    assert_eq!(on, off);
+
+    let cache_path = dir.join("cache");
+    let mut cold = backend(false);
+    cold.set_geom_cache_dir(Some(cache_path.clone()));
+    cold.set_geom_cache_min_build(Duration::ZERO);
+    lower_with_placements_with_warnings(&design, &mut cold).expect("cold lowering");
+
+    let mut warm = backend(false);
+    warm.set_geom_cache_dir(Some(cache_path));
+    let lowered = lower_with_placements_with_warnings(&design, &mut warm).expect("warm lowering");
+    let mut measurements = format!("root {}\n", measure(&mut warm, lowered.handle));
+    for (id, h) in lowered.placements {
+        measurements += &format!("{id:?} {}\n", measure(&mut warm, h));
+    }
+    let stats = warm.geom_cache_stats();
+    assert!(
+        stats.hits >= 10,
+        "both copies read their cached booleans: {stats:?}"
+    );
+    assert_eq!(measurements, off.lowering);
+    std::fs::remove_dir_all(dir).expect("remove scratch");
+}
+
+#[test]
+fn connector_placements_do_not_reuse_unplaced_boolean_results() {
+    let source = "
+        struct Pad { d: Length }
+        fn main() {
+            let a = box(10mm, 9mm, 4mm);
+            let b = box(6mm, 8mm, 4mm);
+            let marker = box(1mm, 1mm, 1mm);
+            glue(provide(a.head, Pad { d: 1mm }, move(marker, OFFSET, 0mm, 0mm)),
+                 provide(b.tail, Pad { d: 1mm }, marker));
+            let cutter = move(cylinder(2mm, 4mm, datum_z()), 3mm, 3mm, 0mm);
+            emit cut(COMBINE(a, b), cutter);
+            emit assembly(a, b);
+        }
+    ";
+    let build = |b: &mut OcctBackend, combine: &str, offset: &str| {
+        let compiled = compile(&source.replace("COMBINE", combine).replace("OFFSET", offset));
+        assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+        let design = compiled.design.expect("evaluated");
+        let root = compiled.emits[0].shape.expect("made deliverable");
+        // The global graph is the second deliverable, so its glue places b in the fuse.
+        let (h, _) = lower_shape_to(&design, b, root).expect("lowered");
+        b.measure_bbox_tight(h).expect("bounds").max[0]
+    };
+    for combine in ["fuse", "union"] {
+        let dir = scratch(combine);
+        let mut cached = backend(true);
+        cached.set_geom_cache_dir(Some(dir.clone()));
+        cached.set_geom_cache_min_build(Duration::ZERO);
+        let identity = build(&mut cached, combine, "0mm");
+        let placed = build(&mut cached, combine, "8mm");
+        let expect = build(&mut backend(false), combine, "8mm");
+        std::fs::remove_dir_all(dir).expect("remove scratch");
+        assert!((identity - 10.0).abs() < 1e-6);
+        assert!((expect - 14.0).abs() < 1e-6);
+        assert_eq!(placed, expect);
+    }
+}
+
+#[test]
+fn cached_cut_keeps_each_nested_union_operand_placement() {
+    let compiled = compile(
+        "
+        fn drill(x: Length) -> Solid {
+            return move(cylinder(2mm, 6mm, datum_z()), x, 4mm, -1mm);
+        }
+        fn main() {
+            let a = drill(3mm);
+            let b = drill(7mm);
+            let c = drill(12mm);
+            let inner = union(b, c);
+            let tool = union(a, inner);
+            let part = cut(box(16mm, 8mm, 4mm), tool);
+            let other = move(box(5mm, 5mm, 5mm), 20mm, 0mm, 0mm);
+            emit assembly(part, other);
+        }
+        ",
+    );
+    assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+    let design = compiled.design.expect("evaluated");
+    let dir = scratch("nested_union");
+    let build = |cached: bool| {
+        let mut b = backend(false);
+        if cached {
+            b.set_geom_cache_dir(Some(dir.clone()));
+            b.set_geom_cache_min_build(Duration::ZERO);
+        }
+        let lowered = lower_with_placements_with_warnings(&design, &mut b).expect("lowered");
+        let mut geometry = vec![measure(&mut b, lowered.handle)];
+        geometry.extend(
+            lowered
+                .placements
+                .iter()
+                .map(|(id, h)| format!("{id:?} {}", measure(&mut b, *h))),
+        );
+        (geometry, b.geom_cache_stats())
+    };
+    let (fresh, _) = build(false);
+    assert_eq!(fresh.len(), 8); // Result, four nested members, two assembly members, root.
+    let (cold, _) = build(true);
+    let (warm, stats) = build(true);
+    std::fs::remove_dir_all(dir).expect("remove scratch");
+    assert_eq!(cold, fresh);
+    assert_eq!(warm, fresh);
+    assert_eq!(stats.hits, 6, "five ordinary hits and the cached cut");
 }
 
 /// A process-unique scratch directory (never asserted on, removed at the end).
