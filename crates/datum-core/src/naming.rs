@@ -2022,6 +2022,7 @@ enum Ident {
     Print(Box<crate::part_plan::PrintKey>),
     /// A part without a digest: only itself (and its rigid copies).
     Shape(ShapeId),
+    Coil(crate::spring::printed::Coil),
     /// An assembly: its leaf members' identities, as a multiset.
     Assembly(Vec<Ident>),
 }
@@ -2054,8 +2055,9 @@ struct Named<'d> {
     name: &'d str,
     ident: Ident,
     assembly: bool,
-    shapes: Vec<ShapeId>,
-    /// The first site (smallest literal span) over all its shapes.
+    shape: Option<ShapeId>,
+    copies: usize,
+    /// The first site (smallest literal span) over all copies.
     first: &'d crate::ir::NameSite,
 }
 
@@ -2069,8 +2071,10 @@ pub struct NamedPart {
     pub assembly: bool,
     pub copies: usize,
     pub literal: Span,
-    /// The first named shape (the representative copy).
-    pub shape: ShapeId,
+    /// The first named shape, if the part is a solid or assembly.
+    pub shape: Option<ShapeId>,
+    /// The binding named at this site.
+    pub binding: String,
 }
 
 fn enclosing_fn(program: &Program, span: Span) -> Option<String> {
@@ -2106,7 +2110,7 @@ fn group<'d>(design: &'d Design) -> Vec<Named<'d>> {
         }
     };
     let mut out: Vec<Named<'d>> = Vec::new();
-    for (&shape, pn) in &design.part_names {
+    let shapes = design.part_names.iter().map(|(&shape, pn)| {
         let assembly = design.manufacturing.assemblies.contains(&shape);
         let ident = if assembly {
             // Environment geometry (`reference(…)`, imports) is no part of the product: the
@@ -2122,6 +2126,15 @@ fn group<'d>(design: &'d Design) -> Vec<Named<'d>> {
         } else {
             ident_of(shape)
         };
+        (Some(shape), pn, assembly, ident)
+    });
+    let coils = design.coil_names.iter().filter_map(|(id, pn)| {
+        let crate::spring::SpringKind::PrintedCoil(coil) = design.springs.get(id.0)?.kind else {
+            return None;
+        };
+        Some((None, pn, false, Ident::Coil(coil)))
+    });
+    for (shape, pn, assembly, ident) in shapes.chain(coils) {
         let first = pn
             .sites
             .iter()
@@ -2132,7 +2145,7 @@ fn group<'d>(design: &'d Design) -> Vec<Named<'d>> {
             .find(|n| n.name == pn.name && n.assembly == assembly && same_ident(&n.ident, &ident))
         {
             Some(n) => {
-                n.shapes.push(shape);
+                n.copies += 1;
                 if (first.literal.start, first.literal.end)
                     < (n.first.literal.start, n.first.literal.end)
                 {
@@ -2143,7 +2156,8 @@ fn group<'d>(design: &'d Design) -> Vec<Named<'d>> {
                 name: pn.name.as_str(),
                 ident,
                 assembly,
-                shapes: vec![shape],
+                shape,
+                copies: 1,
                 first,
             }),
         }
@@ -2163,9 +2177,10 @@ pub fn named_parts(
             name: n.name.to_string(),
             site: site_identity(program, project, n.first),
             assembly: n.assembly,
-            copies: n.shapes.len(),
+            copies: n.copies,
             literal: n.first.literal,
-            shape: n.shapes[0],
+            shape: n.shape,
+            binding: n.first.binding.clone(),
         })
         .collect();
     out.sort_by(|a, b| {
@@ -2227,6 +2242,22 @@ pub fn parts_list(design: &Design, roots: &[ShapeId]) -> Vec<PartsLine> {
         for m in members {
             if seen.insert(m) || m == root {
                 add(m, false, &mut out);
+            }
+        }
+    }
+    if !design.coil_names.is_empty() {
+        let emits: Vec<_> = roots.iter().map(|&root| ("assembly", Some(root))).collect();
+        for part in crate::part_plan::plan_named_parts(design, &emits).parts {
+            if let (Some(_), Some(member)) = (part.coil, part.member) {
+                out.insert(
+                    part.name.clone(),
+                    PartsLine {
+                        qty: part.count,
+                        name: part.name,
+                        assembly: false,
+                        member: Some(member),
+                    },
+                );
             }
         }
     }
@@ -2335,7 +2366,7 @@ pub fn check_design(
     project: Option<&LoadedProject>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    if design.part_names.is_empty() {
+    if design.part_names.is_empty() && design.coil_names.is_empty() {
         return diags;
     }
     let groups = group(design);
@@ -2432,7 +2463,7 @@ pub fn check_design(
             Ok(m) => {
                 matched_ok.push(true);
                 // The cross-checks (warnings), on the representative copy.
-                let shape = n.shapes[0];
+                let shape = n.shape;
                 for (i, f) in conv.fields.iter().enumerate() {
                     let Some(c) = conv.choice(n.name, &m, i) else {
                         continue;
@@ -2467,14 +2498,14 @@ pub fn check_design(
                         }
                     }
                     if let (Some(ps), false) = (&c.processes, n.assembly) {
-                        let made = if design.is_reference(shape) {
-                            "reference".to_string()
-                        } else {
-                            resolver
+                        let made = match shape {
+                            Some(shape) if design.is_reference(shape) => "reference".to_string(),
+                            Some(shape) => resolver
                                 .part(shape)
                                 .process
                                 .map(|p| p.ident().to_string())
-                                .unwrap_or_else(|| "none".to_string())
+                                .unwrap_or_else(|| "none".to_string()),
+                            None => "fdm".to_string(),
                         };
                         if !ps.contains(&made) {
                             diags.push(

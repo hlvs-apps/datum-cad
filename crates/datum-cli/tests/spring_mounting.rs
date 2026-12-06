@@ -32,6 +32,7 @@ fn assemble(src: &str, expected: i32) -> (String, String) {
     std::fs::write(&path, src).unwrap();
     let run = |cmd| {
         let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .env("DATUM_GATE_CACHE", "off")
             .arg(cmd)
             .arg(&path)
             .output()
@@ -130,4 +131,271 @@ fn brace_that_would_cross_the_installed_coil_goes_in_first() {
     let brace = out.find("Bond `brace` to `base` with adhesive").unwrap();
     let seat = out.find("Seat the relaxed spring #0").unwrap();
     assert!(brace < seat, "{out}");
+}
+
+#[test]
+fn spring_mounting_tracks_members_beyond_a_machine_word() {
+    // Put the closer after member 64 so its seat and withdrawal still have to
+    // be represented in the same search state as the rest of the assembly.
+    let src = CAPTURED.replace(
+        "emit assembly(base, cap);",
+        r#"
+    let tabs = [move(box(2mm, 2mm, 2mm), 52mm + i * 4mm, 0mm, 0mm) for i in 0..68];
+    for i in 0..68 {
+        let locator = move(marker, 52mm + i * 4mm, 0mm, 0mm);
+        glue(provide(base.tab, Seat { d: 1mm }, locator),
+             provide(tabs[i].mount, Seat { d: 1mm }, locator));
+    }
+    emit assembly(base, ..tabs, cap);
+"#,
+    );
+    let (out, _) = assemble(&src, 0);
+    assert!(
+        out.contains("Release the preload hold on spring #0"),
+        "{out}"
+    );
+}
+
+#[test]
+fn spring_preload_and_printed_screw_dovetail_mount_in_one_assembly() {
+    let lap = include_str!("../../../examples/lap_dovetail_block.datum");
+    let extras = lap
+        .split_once("fn main() {\n    process fdm;")
+        .unwrap()
+        .1
+        .split_once("    emit assembly")
+        .unwrap()
+        .0;
+    let src = CAPTURED.replace(
+        "    emit assembly(base, cap);",
+        &format!(
+            "{extras}\n
+    let floor_side = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 0mm, 12mm, 1mm);
+    let lap_side = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 42mm, 12mm, 1mm);
+    glue(provide(base.mount, Seat {{ d: 1mm }}, floor_side),
+         provide(lower_half.mount, Seat {{ d: 1mm }}, lap_side));
+    emit assembly(base, cap, lower_half, upper_half, schraube_1, schraube_2);"
+        ),
+    );
+    let helper = lap
+        .split_once("struct Schraube")
+        .unwrap()
+        .1
+        .split_once("fn main()")
+        .unwrap()
+        .0;
+    let src = format!("struct Schraube{helper}{src}");
+    let (out, _) = assemble(&src, 0);
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists"),
+        "{out}"
+    );
+    let mounting = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    let preload = mounting.find("Compress the spring").unwrap();
+    let closure = mounting.find("Bond `cap`").unwrap();
+    let release = mounting.find("Release the preload hold").unwrap();
+    let tail = mounting.find("dovetail tail").unwrap();
+    let screw = mounting.find("Screw `schraube_1`").unwrap();
+    assert!(
+        preload < closure && closure < release && tail < screw,
+        "{mounting}"
+    );
+}
+
+#[test]
+fn mounting_sweeps_an_attached_reference_with_its_owner() {
+    // The carried claim can only enter along X from the left: the post
+    // blocks the other side. The seated claim clears the installed spring,
+    // but that spring crosses the claim's approach.
+    let src = CAPTURED.replace(
+        "emit assembly(base, cap);",
+        r#"
+    let tab = move(box(2mm, 1mm, 4mm), 24mm, 22.5mm, 14mm);
+    let envelope = reference(move(box(2mm, 1mm, 4mm), 24mm, 19.5mm, 14mm));
+    let side = move(rotate(marker, 0, 1, 0, 90deg), 24mm, 23mm, 15mm);
+    glue(provide(base.side, Seat { d: 1mm }, side),
+         provide(tab.side, Seat { d: 1mm }, side));
+    attach(provide(tab.claim, Seat { d: 1mm }, side),
+           provide(envelope.mount, Seat { d: 1mm }, side));
+    emit assembly(base, tab, cap, envelope);
+"#,
+    );
+    let (out, _) = assemble(&src, 0);
+    let mounting = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    let tab = mounting.find("Bond `tab`").unwrap();
+    let seat = mounting.find("Seat the relaxed spring").unwrap();
+    assert!(tab < seat, "{mounting}");
+    assert!(!mounting.contains("`envelope`"), "{mounting}");
+
+    // The same claim stays at its solved pose when attached to the ground.
+    // The tab then approaches without it and may go in after the spring.
+    let stationary = src.replace("provide(tab.claim", "provide(base.claim");
+    let (out, _) = assemble(&stationary, 0);
+    let mounting = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    let tab = mounting.find("Bond `tab`").unwrap();
+    let seat = mounting.find("Seat the relaxed spring").unwrap();
+    assert!(seat < tab, "{mounting}");
+    assert!(!mounting.contains("`envelope`"), "{mounting}");
+}
+
+#[test]
+fn spring_mounting_uses_a_diagonal_after_a_screw_is_disengaged() {
+    // The bolt backs out of the side wall before it can turn the corner.
+    // The floor, roof and three pillars stop every straight withdrawal.
+    let src = CAPTURED.replace(
+        "emit assembly(base, cap);",
+        r#"
+    let tapped = rotate(printed_thread_hole(6mm, 1mm, 8mm), 0, 1, 0, 90deg);
+    let wall = cut(move(box(10mm, 20mm, 24mm), 0mm, -10mm, -12mm), tapped);
+    let floor = move(box(90mm, 140mm, 4mm), -70mm, -70mm, -12mm);
+    let roof = move(box(40mm, 60mm, 4mm), -30mm, -30mm, 8mm);
+    let p_x = move(box(5mm, 20mm, 24mm), -55mm, -10mm, -12mm);
+    let p_y = move(box(30mm, 5mm, 24mm), -25mm, 45mm, -12mm);
+    let p_my = move(box(30mm, 5mm, 24mm), -25mm, -50mm, -12mm);
+    let frame = fuse(floor, wall, roof, p_x, p_y, p_my);
+    let thread = printed_thread(6mm, 1mm, 6mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -4mm), thread);
+    screw(tapped, thread);
+    let base_side = move(marker, 0mm, 24mm, 2mm);
+    let frame_side = move(marker, 0mm, -70mm, -10mm);
+    glue(provide(base.frame, Seat { d: 1mm }, base_side),
+         provide(frame.base, Seat { d: 1mm }, frame_side));
+    emit assembly(base, cap, frame, bolt);
+"#,
+    );
+    let (out, _) = assemble(&src, 0);
+    let details = out
+        .lines()
+        .find(|line| line.contains("Screw `bolt` into `frame`"))
+        .unwrap();
+    assert!(
+        details.contains("moving diagonally") && details.contains("then 12 mm toward +X"),
+        "{out}"
+    );
+}
+
+#[test]
+fn spring_mounting_releases_toward_the_lower_limit_of_a_reversed_guide() {
+    let source = include_str!("../../../examples/printed_leaf_stem.datum")
+        .replace(
+            "move(cylinder(5mm, 42mm, datum_z()), 80mm, 12mm, 0mm)",
+            "move(rotate(cylinder(5mm, 42mm, datum_z()), 1, 0, 0, 180deg), 80mm, 12mm, 42mm)",
+        )
+        .replace(
+            "move(cylinder(5.5mm, 3mm, datum_z()), 80mm, 12mm, 0mm)",
+            "move(rotate(cylinder(5.5mm, 3mm, datum_z()), 1, 0, 0, 180deg), 80mm, 12mm, 3mm)",
+        )
+        .replace("25.72mm, 35mm, 35mm", "4mm, 13.28mm, 13.28mm");
+    let (out, _) = assemble(&source, 0);
+    assert!(
+        out.contains("verified stop (9.28 mm opening travel)"),
+        "{out}"
+    );
+
+    // A separate bonded tab goes on the carriage after the main pad. Its
+    // mate is absent during pad insertion, and it clears the seated stop.
+    let later_mate = source
+        .replace("4mm, 13.28mm, 13.28mm", "4mm, 13.28mm, 4mm")
+        .replace(
+            "emit assembly(base, pad, keeper);",
+            r#"
+    let tab = move(box(2mm, 3mm, 2mm), 92mm, 10mm, 0mm);
+    let edge = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 92mm, 11mm, 1mm);
+    glue(provide(pad.tab, Seat { d: 1mm }, edge), provide(tab.pad, Seat { d: 1mm }, edge));
+    emit assembly(base, pad, keeper, tab);
+"#,
+        );
+    let (out, _) = assemble(&later_mate, 0);
+    assert!(out.contains("verified stop (0 mm opening travel)"), "{out}");
+}
+
+#[test]
+fn spring_mounting_can_withdraw_a_headless_screw_through_its_hole() {
+    // Material below the seated screw blocks backing it out. Its usual
+    // thread-zone proof also covers turning it through the open far end.
+    let src = CAPTURED.replace(
+        "emit assembly(base, cap);",
+        r#"
+    let tapped = move(printed_thread_hole(6mm, 1mm, 8mm), 12mm, 31mm, 0mm);
+    let collar = cut(move(box(12mm, 14mm, 8mm), 6mm, 24mm, 0mm), tapped);
+    let stop = move(box(12mm, 14mm, 4mm), 6mm, 24mm, -6mm);
+    let web = move(box(2mm, 14mm, 8mm), 6mm, 24mm, -4mm);
+    let frame = fuse(collar, stop, web);
+    let stud = printed_thread(6mm, 1mm, 6mm);
+    screw(tapped, stud);
+    let side = move(rotate(marker, 1, 0, 0, 90deg), 12mm, 24mm, 2mm);
+    glue(provide(base.frame, Seat { d: 1mm }, side),
+         provide(frame.base, Seat { d: 1mm }, side));
+    emit assembly(base, cap, frame, stud);
+"#,
+    );
+    let (out, _) = assemble(&src, 0);
+    let line = out
+        .lines()
+        .find(|line| line.contains("Screw `stud` into `frame`"))
+        .unwrap();
+    assert!(line.contains("moving down (−Z)"), "{out}");
+
+    // Closing the far end traps the same screw in both directions. The
+    // deepest stall should report this measured obstruction, rather than
+    // the frame's expected refusal to move while its screw is engaged.
+    let trapped = src.replace(
+        "let frame = fuse(collar, stop, web);",
+        "let lid = move(box(12mm, 14mm, 4mm), 6mm, 24mm, 8mm);
+    let frame = fuse(collar, stop, web, lid);",
+    );
+    let (out, _) = assemble(&trapped, 3);
+    assert!(
+        out.contains("1 of 3 withdrawals verified before the deepest stall")
+            && out.contains(
+                "thread clearance for `stud` (member #3) in `frame` (member #2) is traced"
+            )
+            && out.contains("its withdrawal collides with `frame` (member #2)"),
+        "{out}",
+    );
+}
+
+#[test]
+fn continuous_second_leg_distinguishes_a_box_overlap_from_a_spring_hit() {
+    use datum_core::discharge::Status;
+    use datum_core::geom::GeometryBackend;
+    use datum_core::insertion::continuous_translation_status;
+
+    let mut backend = datum_occt::OcctBackend::new();
+    let screw = backend.cylinder(2.0, 3.0).unwrap();
+    // Geometry starts at the bend. The box of the whole diagonal leg would
+    // include both springs, but only the thin in-path spring is hit.
+    let screw = backend.translate(screw, -10.0, -10.0, 0.0).unwrap();
+    let screw_box = backend.measure_bbox_tight(screw).unwrap();
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let axis = [h, h, 0.0];
+    let length = 20.0 / h;
+    for (x, y, d, expected) in [
+        (-5.0, 5.0, 2.0, Status::Pass),
+        (-3.125, -3.125, 0.04, Status::Fail),
+    ] {
+        let spring = backend.cylinder(d, 1.0).unwrap();
+        let spring = backend.translate(spring, x, y, 1.0).unwrap();
+        let spring_box = backend.measure_bbox_tight(spring).unwrap();
+        assert_eq!(
+            continuous_translation_status(
+                &mut backend,
+                screw,
+                spring,
+                (screw_box, spring_box),
+                axis,
+                length,
+            ),
+            expected,
+        );
+    }
 }

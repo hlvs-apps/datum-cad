@@ -1370,9 +1370,16 @@ toward the pad.
 - Back both broad faces of the root overlap with host material over its full length and width.
 - Locate the second part's finished pad with +Z toward the pad material. Leave
   0.025 mm edge margin around the crown contact throughout travel.
-- Keep the leaf preloaded and the deflection at or below 10% of the span.
-  Check the repeated strain throughout travel. Printing with the beam axis in
-  the layer plane gives the along-layer allowance.
+- Keep the leaf preloaded and the deflection at or below 30% of the span.
+  Force and strain follow the large-deflection elastica, so a long travel stays
+  exact. Check the repeated strain throughout travel. Printing with the beam axis
+  in the layer plane gives the along-layer allowance.
+- To push through a gap, give the leaf a rigid pin with the optional sixth
+  argument: `printed_leaf(45mm, 6mm, 1.5mm, 10mm, 3mm, 21mm)` stands a Ø6 crown
+  21 mm above the tip. The pin turns with the tip, so its crown slides outward on
+  the pad (5.6 mm at 10.28 mm travel here). Size the pad for that slide. The
+  pin's tilt also takes up part of the travel, so the leaf bends less.
+  [Stemmed leaf example](../examples/printed_leaf_stem.datum).
 - Keep the beam gauge and crown intact and leave space for the full bend.
   Provide a straight pad approach and retain the pad mechanically.
 
@@ -1380,7 +1387,8 @@ The [complete sliding-pad example](../examples/printed_leaf_spring.datum)
 mounts the pad on a rail with a keeper. Run `datum check` and `datum assembly`
 to verify the root, force and mounting order. `datum export` writes the relaxed
 host for printing and the deflected host in the assembled STEP. Add
-`spring_fem(site)` and run `datum assembly --fem` to request the linear cross-check.
+`spring_fem(site)` and run `datum assembly --fem` to request the linear cross-check
+(bare leaf, travel at most 5% of the span).
 
 #### A box with a printed living hinge
 
@@ -1577,6 +1585,9 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   of parts, wherever the code holds that ONE distinct part: inside a builder that makes exactly
   one part (every call names its copy alike), or where the part is bound. Without a project file
   any 1–96 characters of `[A-Za-z0-9_-]` (`E0201`; umlauts as `ae`/`oe`/`ue`/`ss`).
+- Name a separately fabricated coil with `coil.name = "3-BS-A-2001_Feder";` on its
+  `printed_coil(...)` specification. A printed leaf fused into a host is integral to that host,
+  so name the host. Export writes the relaxed geometry for fabrication.
 - One name = one distinct part (same geometry, made and printed the same way): two different
   parts with one name `E0203`, copies named differently `E0202`. A builder that makes SEVERAL
   distinct parts (its parameters change the geometry) cannot name them with one literal — name
@@ -1819,7 +1830,7 @@ the safety factor (a warning, exit unchanged).
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
       does not.
 - [ ] Emit the whole spring application in one assembly with both seats, any guide and both torsion leg slots.
-- [ ] Fuse each printed leaf by its full root and keep its span and layer strain within the limits above.
+- [ ] Fuse each printed leaf by its full root and keep its span, travel (≤ 30% of the span) and layer strain within the limits above.
 - [ ] Use `spring_force` for axial springs and leaves and `spring_torque` for torsion. Use geometry checks for O-rings.
 - [ ] Keep hook-on, winding or groove entry accessible before installing the last keeper or lid.
 - [ ] Put stop locators on finished bearing planes and use a support rigidly anchored to ground.

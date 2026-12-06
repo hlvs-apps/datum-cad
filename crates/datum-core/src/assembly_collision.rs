@@ -445,9 +445,23 @@ fn check_spring_collisions_in_view(
     if actual.spring_sites.is_empty() || !design.check_view || std::ptr::eq(design, actual) {
         return check_spring_collisions(actual, graph, placements, backend);
     }
-    let finished = lower_with_placements_with_warnings(actual, backend)
+    measure_spring_collisions(actual, graph, backend)
+}
+
+/// Measure the build-pose spring pairs on the finished design. Spring-only
+/// reports need these same bearing and clearance checks independently of the
+/// rigid member-pair collision table.
+pub fn measure_spring_collisions(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+) -> SpringCollisionReport {
+    if design.spring_sites.is_empty() || graph.parts.len() < 2 {
+        return SpringCollisionReport::default();
+    }
+    let finished = lower_with_placements_with_warnings(design, backend)
         .map_or_else(|_| Vec::new(), |l| l.placements);
-    check_spring_collisions(actual, graph, &finished, backend)
+    check_spring_collisions(design, graph, &finished, backend)
 }
 
 /// Other body in a spring clearance check.

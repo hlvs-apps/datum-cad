@@ -83,7 +83,7 @@ impl LeafPose {
     }
 
     pub(crate) fn effort(self, height: f64) -> Effort {
-        Effort::Force(self.leaf.rate(self.material) * (self.leaf.nose - height).max(0.0))
+        Effort::Force(self.leaf.force(self.material, height))
     }
 
     pub(crate) fn pad_offset(
@@ -98,7 +98,9 @@ impl LeafPose {
         // A backed disk establishes the finished plane and the edge margin
         // around the zero-area crown contact.
         let mut frame = p.frames[1];
-        frame.trans = p.frame.apply([self.leaf.length, 0.0, p.length]);
+        frame.trans = p
+            .frame
+            .apply([self.leaf.state(p.length).crown[0], 0.0, p.length]);
         let disk = backend.cylinder(2.0 * tol, 2.0 * tol).map_err(unmeasured)?;
         let disk = place(
             backend,
@@ -641,10 +643,44 @@ pub(crate) fn apply_working_members(
     Ok(())
 }
 
+/// Sub-intervals of a leaf clearance interval. Correlated obstacle travel
+/// against the leaf is bounded per sub-interval.
+const LEAF_CLEAR_STEPS: usize = 32;
+
+/// Arc-length strips of the leaf in a clearance proof.
+const LEAF_CLEAR_STRIPS: usize = 16;
+
+/// Range of `v(λ) + o(λ)` over one sub-interval. `v` is monotone and `o` is
+/// affine. Equal-direction parts reach their extremes together at the ends. Otherwise
+/// the parts are bounded separately (a Minkowski sum).
+fn correlated(v: [f64; 2], o: [f64; 2]) -> [f64; 2] {
+    if (v[1] - v[0]) * (o[1] - o[0]) >= 0.0 {
+        let ends = [v[0] + o[0], v[1] + o[1]];
+        [ends[0].min(ends[1]), ends[0].max(ends[1])]
+    } else {
+        [
+            v[0].min(v[1]) + o[0].min(o[1]),
+            v[0].max(v[1]) + o[0].max(o[1]),
+        ]
+    }
+}
+
+fn hull(into: &mut [[f64; 2]; 3], add: [[f64; 2]; 3]) {
+    for (r, a) in into.iter_mut().zip(add) {
+        r[0] = r[0].min(a[0]);
+        r[1] = r[1].max(a[1]);
+    }
+}
+
 /// Clearance of a direct affine interval. All relative frames have the same
-/// rotation. Each box covers a section strip over the full deflection range,
-/// including its axial shift and the fitted-sweep allowance. The pad is tested
-/// separately under its verified planar footprint.
+/// rotation. Between the two ends, pad height and obstacle offset move together
+/// along one parameter λ ∈ [0, 1]. Each elastica station moves monotonically
+/// with crown travel (x inward, z away from the pad) and along the span (x
+/// outward, z away from the pad). So a box over the corner states of each
+/// sub-interval covers a section strip over the whole range. It includes the
+/// section's half-thickness turned by the largest tip angle, and the fitted-sweep
+/// allowance. The pad is tested separately under its verified planar footprint,
+/// which covers the crown's whole sliding range.
 pub(crate) fn leaf_clear(
     backend: &mut impl GeometryBackend,
     leaf: Leaf,
@@ -658,62 +694,128 @@ pub(crate) fn leaf_clear(
         return Ok(false);
     }
     let travel = relative.trans;
-    let [h0, h1] = heights;
-    let delta = heights.map(|h| leaf.nose - h);
-    let maximum = delta[0].max(delta[1]);
     let obstacle = place(backend, obstacle, &frames[0].inverse())?;
     let bounds = backend.measure_bbox(obstacle)?;
+    // Most members of a large assembly are nowhere near this leaf.
+    // Enclose the entire beam and tip at both ends of the translation
+    // before constructing its much tighter elastica strip envelopes.
+    let local = leaf.flexible_bounds();
+    if (0..3).any(|i| {
+        local.max[i] + travel[i].max(0.0) < bounds.min[i]
+            || local.min[i] + travel[i].min(0.0) > bounds.max[i]
+    }) {
+        return Ok(!pad);
+    }
+    let [h0, h1] = heights;
+    let steps = if h0 == h1 { 1 } else { LEAF_CLEAR_STEPS };
+    let mut states = Vec::with_capacity(steps + 1);
+    for k in 0..=steps {
+        let lambda = k as f64 / steps as f64;
+        // An unsolvable state cannot be certified clear.
+        let Some(bend) = leaf.bend(h0 + lambda * (h1 - h0)) else {
+            return Ok(false);
+        };
+        let line = bend.centerline(leaf, LEAF_CLEAR_STRIPS);
+        states.push((lambda, bend, line));
+    }
+    let max_angle = states
+        .iter()
+        .map(|(_, b, _)| b.tip_angle)
+        .fold(0.0_f64, f64::max);
     let eps = (0.001 * leaf.length).max(0.005);
-    let mut occupied = |mut min: [f64; 3], mut max: [f64; 3]| {
-        for (i, t) in travel.into_iter().enumerate().take(2) {
-            min[i] += t.min(0.0);
-            max[i] += t.max(0.0);
+    let section_dx = 0.5 * leaf.thickness * max_angle.sin() + eps;
+    let section_dz = 0.5 * leaf.thickness + eps;
+    let empty = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+    let mut strips = [empty; LEAF_CLEAR_STRIPS];
+    let mut crown = empty;
+    let mut stem = empty;
+    let mut crown_x = [f64::INFINITY, f64::NEG_INFINITY];
+    for pair in states.windows(2) {
+        let [(l0, b0, c0), (l1, b1, c1)] = pair else {
+            continue;
+        };
+        let o: [[f64; 2]; 3] = std::array::from_fn(|i| [l0 * travel[i], l1 * travel[i]]);
+        let y = |half: f64| [-half + o[1][0].min(o[1][1]), half + o[1][0].max(o[1][1])];
+        for (i, strip) in strips.iter_mut().enumerate() {
+            let [xa, za] = correlated_station(c0[i], c1[i], &o);
+            let [xb, zb] = correlated_station(c0[i + 1], c1[i + 1], &o);
+            hull(
+                strip,
+                [
+                    // The root plane bounds the flexible span (the overlap is host).
+                    [
+                        (xa[0].min(xb[0]) - section_dx).max(o[0][0].min(o[0][1])),
+                        xa[1].max(xb[1]) + section_dx,
+                    ],
+                    y(0.5 * leaf.width + eps),
+                    [za[0].min(zb[0]) - section_dz, za[1].max(zb[1]) + section_dz],
+                ],
+            );
         }
-        if (0..3).any(|i| max[i] <= bounds.min[i] || min[i] >= bounds.max[i]) {
+        // Tip x moves monotonically. The crown adds stem·sin ψ, which rises with
+        // travel. The crown height `stem − travel` is affine, so its offset sum is exact.
+        let (s0, s1) = (b0.tip_angle.sin(), b1.tip_angle.sin());
+        let tip_x = correlated([b0.tip[0], b1.tip[0]], o[0]);
+        let lo_x = b0.tip[0].min(b1.tip[0]) + leaf.stem * s0.min(s1);
+        let hi_x = b0.tip[0].max(b1.tip[0]) + leaf.stem * s0.max(s1);
+        crown_x = [crown_x[0].min(lo_x), crown_x[1].max(hi_x)];
+        let crown_x_off = [lo_x + o[0][0].min(o[0][1]), hi_x + o[0][0].max(o[0][1])];
+        let crown_z = [b0.crown[1] + o[2][0], b1.crown[1] + o[2][1]];
+        let crown_z = [crown_z[0].min(crown_z[1]), crown_z[0].max(crown_z[1])];
+        // The tip sits stem·cos ψ below the crown.
+        let (k0, k1) = (b0.tip_angle.cos(), b1.tip_angle.cos());
+        let tip_z = [
+            crown_z[0] - leaf.stem * k0.max(k1),
+            crown_z[1] - leaf.stem * k0.min(k1),
+        ];
+        // The crown sphere, then the stem cylinder between tip and crown. A
+        // cylinder of radius r along n = (sin ψ, 0, cos ψ) reaches r·cos ψ in x,
+        // r in y and r·sin ψ in z beyond its axis segment.
+        let r = leaf.nose;
+        hull(
+            &mut crown,
+            [
+                [crown_x_off[0] - r, crown_x_off[1] + r],
+                y(r),
+                [crown_z[0] - r, crown_z[1] + r],
+            ],
+        );
+        let reach_x = r * k0.max(k1);
+        let reach_z = r * s0.max(s1);
+        hull(
+            &mut stem,
+            [
+                [
+                    tip_x[0].min(crown_x_off[0]) - reach_x,
+                    tip_x[1].max(crown_x_off[1]) + reach_x,
+                ],
+                y(r),
+                [tip_z[0] - reach_z, crown_z[1] + reach_z],
+            ],
+        );
+    }
+    let mut occupied = |r: [[f64; 2]; 3]| {
+        if (0..3).any(|i| r[i][1] <= bounds.min[i] || r[i][0] >= bounds.max[i]) {
             return Ok(false);
         }
-        let [x, y, z] = std::array::from_fn(|i| max[i] - min[i]);
+        let [x, y, z] = std::array::from_fn(|i| r[i][1] - r[i][0]);
         let h = backend.box3(x, y, z)?;
         let h = place(
             backend,
             h,
             &Transform {
-                trans: min,
+                trans: std::array::from_fn(|i| r[i][0]),
                 ..Transform::IDENTITY
             },
         )?;
         Ok::<_, GeometryError>(backend.common_volume(obstacle, h)? > 1e-6)
     };
-    // Displacement is affine in height. Preserve that correlation with
-    // obstacle travel when taking the z extrema at the interval ends.
-    let section_dx = leaf.thickness * 0.75 * maximum / leaf.length + eps;
-    let half_width = leaf.width / 2.0 + eps;
-    for i in 0..16 {
-        let x = f64::from(i) * leaf.length / 16.0;
-        let end = f64::from(i + 1) * leaf.length / 16.0;
-        let z = |x: f64| {
-            [
-                leaf.displacement(x, delta[0]),
-                leaf.displacement(x, delta[1]) + travel[2],
-            ]
-        };
-        let [z0, z1] = z(end);
-        let low = z0.min(z1) - leaf.thickness / 2.0 - eps;
-        let [z0, z1] = z(x);
-        let high = z0.max(z1) + leaf.thickness / 2.0 + eps;
-        if occupied(
-            [(x - section_dx).max(0.0), -half_width, low],
-            [end + section_dx, half_width, high],
-        )? {
+    for strip in strips {
+        if occupied(strip)? {
             return Ok(false);
         }
     }
-    let top = h0.max(h1 + travel[2]);
-    let bottom = h0.min(h1 + travel[2]) - 2.0 * leaf.nose;
-    if occupied(
-        [leaf.length - leaf.nose, -leaf.nose, bottom],
-        [leaf.length + leaf.nose, leaf.nose, top],
-    )? {
+    if occupied(crown)? || (leaf.stem > 0.0 && occupied(stem)?) {
         return Ok(false);
     }
     if !pad {
@@ -723,16 +825,28 @@ pub(crate) fn leaf_clear(
         return Ok(false);
     }
     let tol = SEAT_LINEAR_TOLERANCE;
-    let [dx, dy] = [2.0 * tol + travel[0].abs(), 2.0 * tol + travel[1].abs()];
+    let [dx, dy] = [
+        crown_x[1] - crown_x[0] + 2.0 * tol + travel[0].abs(),
+        2.0 * tol + travel[1].abs(),
+    ];
     let backing = backend.box3(dx, dy, tol)?;
     let backing = place(
         backend,
         backing,
         &Transform::translation(
-            leaf.length - tol + travel[0].min(0.0),
+            crown_x[0] - tol + travel[0].min(0.0),
             -tol + travel[1].min(0.0),
             h0,
         ),
     )?;
     Ok(backend.common_volume(obstacle, backing)? >= dx * dy * tol * (1.0 - 1e-6))
+}
+
+/// The `(x, z)` ranges of one centerline station over a sub-interval, with the
+/// obstacle offsets `o` (per axis, at both ends).
+fn correlated_station(a: [f64; 2], b: [f64; 2], o: &[[f64; 2]; 3]) -> [[f64; 2]; 2] {
+    [
+        correlated([a[0], b[0]], o[0]),
+        correlated([a[1], b[1]], o[2]),
+    ]
 }

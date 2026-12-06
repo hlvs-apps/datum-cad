@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use datum_core::assembly;
-use datum_core::assembly_collision::SpringCollisionReport;
+use datum_core::assembly_collision::{measure_spring_collisions, SpringCollisionReport};
 use datum_core::diag::{render_all_mapped, SourceMap};
 use datum_core::discharge::{self, Status};
 use datum_core::insertion::InsertionOrder;
@@ -84,10 +84,16 @@ pub(crate) fn check_roots(
             continue;
         }
         let check = datum_core::mechanism::check_view(&scoped);
-        let collisions = crate::collision_report(&check, &scoped, &graph);
+        #[cfg(feature = "occt")]
+        let springs = crate::with_check_backend(|backend| {
+            measure_spring_collisions(&scoped, &graph, backend)
+        });
+        #[cfg(not(feature = "occt"))]
+        let springs =
+            measure_spring_collisions(&scoped, &graph, &mut datum_core::geom::StubBackend::new());
         let motion = crate::motion_report(&check, &scoped, &graph);
-        if collisions.springs.poses.is_empty()
-            && collisions.springs.diagnostics.is_empty()
+        if springs.poses.is_empty()
+            && springs.diagnostics.is_empty()
             && !motion.statics.applies()
             && (!settled || motion.error.is_none())
         {
@@ -148,13 +154,7 @@ pub(crate) fn check_roots(
         }
         status = joint::worst(
             status,
-            render(
-                &scoped,
-                source,
-                &collisions.springs,
-                &motion,
-                order.as_ref(),
-            ),
+            render(&scoped, source, &springs, &motion, order.as_ref()),
         );
     }
     status
@@ -256,7 +256,7 @@ pub(crate) fn render(
                 Effort::GeometryOnly => ("geometry only".into(), "mm"),
             };
             let (deformation, suffix) = match kind {
-                Some(SpringKind::Leaf(leaf)) => (leaf.nose - pose.length, " deflection"),
+                Some(SpringKind::Leaf(leaf)) => (leaf.travel(pose.length), " deflection"),
                 _ => (pose.length, ""),
             };
             print!(

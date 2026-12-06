@@ -1157,9 +1157,9 @@ fn main() {
   `E0200`. Without a project file a name is 1–96 characters of `[A-Za-z0-9_-]`, not starting
   with `-`, not a Windows device name (`E0201`): it is used UNCHANGED as a file name, a STEP
   product and a Fusion document name. Write umlauts as `ae` / `oe` / `ue` / `ss`.
-- **The base** is a named part (`Solid` / `Part`), an `assembly(...)`, or a LIST of them (each
-  element is named). The name belongs to the part's geometry, like the material: a rigid copy
-  (`move` / `rotate`) carries it; a mirror is another part.
+- **The base** is a named part (`Solid` / `Part`), an `assembly(...)`, a `printed_coil(...)`, or
+  a LIST of them (each element is named). A solid's name belongs to its geometry, like the
+  material: a rigid copy (`move` / `rotate`) carries it; a mirror is another part.
 - **One name = one distinct part.** Distinct is `datum export`'s DISTINCT-PRINT rule: the same
   geometry (content digest), made and printed the same way (resolved process + settings, material,
   `print_up`). An assembly is one distinct assembly when its leaf members — environment geometry
@@ -3458,8 +3458,10 @@ a reaction at contact. Add dead loads explicitly, including any weight needed by
 A dead couple is supported for a coaxial rotation. Use a rail or pivot and `spring_stop`
 for a separating contact. Statics rejects an equilibrium that requires a `nest` to pull
 along its lift axis or a `rest` to carry a normal reaction or tipping moment (`E0841`).
-Connectors with unsupported free motions, such as a retained hinge or a bolt's spin,
-also produce `E0841` in a statics solve.
+A dovetail may slide along its insertion axis and a single bolt may spin.
+Statics checks whether the other connectors can balance the load while leaving
+those directions free. An equilibrium that needs an unsupported reaction
+produces `E0841`.
 
 Use located interfaces with both stop +Z axes pointing into the allowed half-space.
 The gap is the projection from the support plane to the hit plane along the support's
@@ -3496,7 +3498,7 @@ at about 6.985 mm, with both stops open.
 
 | Form | Argument types in order | Result |
 |---|---|---|
-| `printed_leaf(length, width, thickness, root_overlap, nose_r)` | five `Length` values | relaxed integral leaf `Solid` |
+| `printed_leaf(length, width, thickness, root_overlap, nose_r [, stem])` | five or six `Length` values | relaxed integral leaf `Solid` |
 | `leaf_between(placed_leaf, pad)` | `Solid` placed with `move` or `rotate`, located `Face` | `SpringSite` |
 | `printed_coil(D, b, t, L0, n, filament, print_up)` | four `Length` values, `Count`, `Material`, three-component direction | rectangular compression `Spring` |
 | `spring(a, b, coil, guide)` | two located `Face` values, `Spring`, `SpringGuide` | `SpringSite` with finished rod or bore capture |
@@ -3505,13 +3507,26 @@ at about 6.985 mm, with both stops open.
 The leaf's relaxed frame has +X along the beam, +Y along its width and +Z toward
 the pad. Embed the section from `−root_overlap` to `0` in the host with `fuse`.
 The host must back both broad faces of the overlap for its full length and width.
-The flexible span runs to `length`, with a spherical crown centered on its tip
-neutral axis. Use `length/thickness ≥ 10` and `thickness ≤ nose_r < length`.
-The pad's +Z must be parallel within 0.1°. At the crown the finished bearing
-plane needs 0.025 mm edge margin. It can slide tangentially while it covers that
-footprint. The deflection is the crown radius minus the measured pad height
-above the root. Keep it positive and at most 10% of the span across the operating
-range. Force follows the cantilever law and root strain is checked against the
+The flexible span runs to `length`. Its spherical crown of radius `nose_r` is centered
+on the tip neutral axis, or on the end of the optional rigid `stem`. The stem is a
+`2·nose_r` cylinder from the tip neutral axis along +Z and turns with the tip. Use
+`length/thickness ≥ 10`, `thickness ≤ nose_r < length` and either no stem or
+`thickness ≤ stem ≤ length`. The pad's +Z must be parallel within 0.1°. At the
+crown the finished bearing plane needs 0.025 mm edge margin. The crown can slide
+tangentially while the pad covers its whole sliding footprint. The deflection is
+the crown travel, `stem + nose_r` minus the measured pad height above the root. Keep
+it positive and at most 30% of the span across the operating range.
+
+Force, root strain and the working shape come from the large-deflection elastica
+of an inextensible clamped beam. The pad force is frictionless and acts along −Z
+through the crown center. With a stem, its lever grows as the tip turns, and its
+tilt also lowers the crown by `stem·(1 − cos ψ)`. The solve is deterministic and
+uses fixed-node Gauss–Legendre quadrature and bounded root finding. Below about
+2% of the span it matches the linear law `3EI·δ/L³` and strain `1.5·t·δ/L²`. At
+larger travel the bare leaf stiffens: a 45 × 6 × 1.5 mm PLA span at 22.8% gives
+1.328 N, where the linear law gives 1.256 N. A 21 mm stem lowers that force to
+0.950 N. The builder also checks that each travel up to 35% of the span has one
+equilibrium with positive stiffness (E0851). Root strain is checked against the
 host filament's repeated limit in its resolved `print_up`.
 
 The rectangular wire has radial width `b`, axial thickness `t` and relaxed mean
@@ -3533,24 +3548,42 @@ and screens repeated strain and interlayer normal and shear stresses.
 
 Use `spring_force(site)` for the force magnitude of either printed kind.
 Both sections must meet the FDM minimum wall. E0848 covers unsupported print
-practice, geometry or leaf travel. E0835 covers excessive strain or interlayer
+practice, geometry or leaf travel. E0851 covers a leaf without a unique converged
+large-deflection equilibrium. E0835 covers excessive strain or interlayer
 stress. E0736 covers a damaged or obstructed integral gauge. E0740 and E0741
 cover disconnected material and insufficient root attachment. The finished
 geometry also participates in the bearing, clearance, retention and mounting
-proofs. Direct rail sweeps can certify ranges. Unresolved intervals report W0830.
+proofs. For a pad on two parallel round slides, their axis spacing constrains its roll.
+Datum checks every printed spring over the resulting translation, including its
+clearance from the other moving springs. A screw-retained dovetail can move with
+its host once its retention has been proven. An interval whose clearance or
+motion cannot be bounded reports W0830.
 
 `datum assembly -o`, drawing, clearance and assembled export use the finished
 working leaf fused to its host. The exported host STEP/STL for fabrication
-uses its relaxed fused shape. An integral leaf adds no BOM line. A separate
-printed coil has a relaxed STEP/STL pair and an FDM BOM line. Fusion freezes the
-measured operating bodies and guards their free parameters.
+uses its relaxed fused shape. To fabricate a leaf as a separate replacement part,
+give it its own root block, fuse the leaf into that block, assign the resulting
+member its material, print orientation and registered `.name`, and connect the
+member to the assembly. Pass the original placed leaf to `leaf_between`. The
+named member then exports as one relaxed print and appears in the assembly in
+its working shape. An integral leaf adds no separate BOM line. A separate
+printed coil has a relaxed STEP/STL pair and an FDM BOM line. Use
+`coil.name = "3-BS-A-2001_Feder";` on its specification to register and name it
+like an ordinary fabricated part ([§7.5](#75-part-names-the-project-file-and-the-name-registry)).
+Each distinct named coil installed in the emitted assemblies gets one relaxed
+STEP/STL pair under its name. Repeated views of the same installation count once.
+The assembled STEP product and Fusion component carry the name of the installed
+coil at its working length. Fusion freezes these operating bodies and guards
+their free parameters.
 
 Run a requested cross-check with `datum simulate` or `--fem` on
 `assembly`, `verify`, `build -o` or `export`. Missing or inconclusive evidence
 gives W0833 and an indeterminate verdict. For a leaf, two meshes corroborate
 the nominal root bending strain from displacement gauges in the straight span
 and compare the deflection with the cantilever law. Local corner strength,
-long-term creep and fatigue require separate models.
+long-term creep and fatigue require separate models. The linear leaf cross-check
+supports only travel up to 5% of the span without a stem. A stemmed leaf, or a
+larger travel, reports W0833.
 
 For a coil, compression must stay within the smaller of 10% of free length and
 5% of mean diameter. The two mesh deflections must settle within 5% and each
@@ -3558,6 +3591,7 @@ agree with the analytic value within 20%. The linked coil assembly compresses
 by 2 mm and has a 1 mm linear FEM limit.
 
 [Integral leaf and captive sliding pad](examples/printed_leaf_spring.datum) ·
+[Stemmed leaf over a 22.8% travel range](examples/printed_leaf_stem.datum) ·
 [Printed coil between a floor and a lid](examples/printed_coil_spring.datum)
 
 ```datum

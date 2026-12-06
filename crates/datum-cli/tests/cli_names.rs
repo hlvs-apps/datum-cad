@@ -671,3 +671,127 @@ fn the_part_list_csv_and_the_registry_dates() {
         "{err}"
     );
 }
+
+#[test]
+fn registered_printed_coils_share_one_relaxed_export_across_assembly_views() {
+    let source = include_str!("../../../examples/printed_coil_spring.datum")
+        .replace("fn main() {\n    process fdm;", "fn rig(gap: Length) -> Part {")
+        .replace("30mm, 12mm), 29mm", "30mm, gap), 29mm")
+        .replace("31mm, 15mm, 15mm);", "31mm, 15mm, 3mm + gap);")
+        .replace(
+            "    let bias = spring",
+            "    coil.name = \"3-BS-A-2001_Feder\";\n    let bias = spring",
+        )
+        .replace(
+            "    emit assembly(base, lid);\n}",
+            "    return assembly(base, lid);\n}\nfn main() {\n    process fdm;\n    let closed = rig(12mm);\n    let open = rig(12.1mm);\n    let repeated = closed;\n    emit closed;\n    emit open;\n    emit repeated;\n}",
+        );
+    let folder = project_with(&source);
+    let name = "3-BS-A-2001_Feder";
+    let (code, _, stderr) = run(&folder, &["export", "main.datum", "-o", "prints"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("E0209"), "{stderr}");
+    assert!(!folder.join("prints").exists());
+
+    let (code, _, stderr) = run(&folder, &["names", "register", "main.datum"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stdout, stderr) = run(&folder, &["names", "list", "main.datum"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stdout.contains(&format!(
+            "{name}  part ×2  main.datum:rig:coil  [registered]"
+        )),
+        "{stdout}"
+    );
+    let (code, stdout, stderr) = run(&folder, &["export", "main.datum", "-o", "prints"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains(&format!("part `{name}` (member `coil`) × 2")),
+        "{stdout}"
+    );
+    let prints = folder.join("prints");
+    assert!(prints.join(format!("{name}.step")).is_file());
+    assert!(prints.join(format!("{name}.stl")).is_file());
+    assert!(!prints.join("printed-coil-1.stl").exists());
+    let relaxed = format!("prints/{name}.step");
+    let (code, stdout, stderr) = run(&folder, &["inspect", &relaxed]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("z 0.0000..14.0000"), "{stdout}");
+    for view in ["closed", "open"] {
+        let assembly = std::fs::read_to_string(prints.join(format!("{view}.step"))).unwrap();
+        assert!(assembly.contains(&format!("PRODUCT('{name}'")), "{view}");
+    }
+    let (code, stdout, stderr) = run(&folder, &["bom", "main.datum"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(&format!("{name} — pla")), "{stdout}");
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.trim_start().starts_with('2') && line.contains(name)),
+        "{stdout}"
+    );
+    let (code, stdout, stderr) = run(
+        &folder,
+        &[
+            "export",
+            "main.datum",
+            "--target",
+            "fusion",
+            "--fn",
+            "rig",
+            "--set",
+            "gap=12mm",
+            "--part",
+            name,
+            "-o",
+            "fusion",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains(&format!(
+            "component `{name}` (spring at its operating pose)"
+        )),
+        "{stdout}"
+    );
+    assert!(folder
+        .join(format!("fusion/rig.{name}.fusion.ts"))
+        .is_file());
+}
+
+#[test]
+fn coil_names_conflict_with_other_parts_and_distinct_coils() {
+    let source = include_str!("../../../examples/printed_coil_spring.datum");
+    let name = "3-BS-A-2001_Feder";
+    let insertion = format!(
+        "    coil.name = \"{name}\";\n    let other = printed_coil(20mm, 3mm, 1.2mm, 15mm, 5, pla, (0, 0, 1));\n    other.name = \"{name}\";\n    let bias"
+    );
+    let folder = project_with(&source.replace("    let bias", &insertion));
+    let (code, _, stderr) = run(&folder, &["check", "main.datum"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("E0203"), "{stderr}");
+
+    let identical_with_other_name = insertion.replace("15mm, 5, pla", "14mm, 5, pla").replace(
+        &format!("other.name = \"{name}\""),
+        "other.name = \"3-BS-A-2002_Andere\"",
+    );
+    std::fs::write(
+        folder.join("main.datum"),
+        source.replace("    let bias", &identical_with_other_name),
+    )
+    .unwrap();
+    let (code, _, stderr) = run(&folder, &["check", "main.datum"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("E0202"), "{stderr}");
+
+    let insertion =
+        format!("    coil.name = \"{name}\";\n    base.name = \"{name}\";\n    let bias");
+    std::fs::write(
+        folder.join("main.datum"),
+        source.replace("    let bias", &insertion),
+    )
+    .unwrap();
+    let (code, _, stderr) = run(&folder, &["check", "main.datum"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("E0203"), "{stderr}");
+}

@@ -379,6 +379,7 @@ pub fn instructions(
         .enumerate()
         .map(|(i, (p, t))| (p, 1, Some(i), t))
         .collect();
+    let mut leaf_closures = std::collections::BTreeSet::new();
     for spring in &order.spring_steps {
         let Some(at) = position.get(spring.closer).copied().flatten() else {
             continue;
@@ -393,14 +394,43 @@ pub fn instructions(
         let general = match spring.action {
             MountAction::CompressCoil => None,
             MountAction::FlexLeaf => {
-                let hold = if spring.release_at_stop.is_some() {
+                if !leaf_closures.insert(spring.closer) {
+                    continue;
+                }
+                let hold = if let Some(travel) = spring.release_at_stop {
+                    indexed.push((order.order.len(), 2, None, format!(
+                        "After the keeper is secured, release the preload on `{closer}` onto the verified stop ({} mm opening travel).",
+                        fmt(travel)
+                    )));
                     "Hold until the rail keeper is secured."
                 } else {
+                    indexed.push((at, 2, None, format!(
+                        "Release the preload on `{closer}` after it is secured and any adhesive carrying preload has cured."
+                    )));
                     "Hold until the pad is secured."
                 };
-                Some(format!("Bring `{closer}` in {direction} to preload the integral leaf #{site} on `{seat}` by {stroke} mm with {force} N. {hold}"))
+                let preloads = order
+                    .spring_steps
+                    .iter()
+                    .filter(|s| s.closer == spring.closer && s.action == MountAction::FlexLeaf)
+                    .map(|s| {
+                        format!(
+                            "the integral leaf #{} on `{}` by {} mm with {} N",
+                            s.site,
+                            name(s.seat),
+                            fmt(s.stroke),
+                            fmt(s.peak_force),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                Some(format!(
+                    "Bring `{closer}` in {direction} to preload {preloads}. {hold}"
+                ))
             }
-            MountAction::CompressPrintedCoil | MountAction::CompressDisc | MountAction::CompressWave => Some(format!(
+            MountAction::CompressPrintedCoil
+            | MountAction::CompressDisc
+            | MountAction::CompressWave => Some(format!(
                 "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
             )),
             MountAction::SqueezeRing => Some(format!(
@@ -410,17 +440,25 @@ pub fn instructions(
                 "Stretch spring #{site} by {stroke} mm with up to {force} N. Slide both hooks onto the pins, moving {direction}, and fit keeper `{closer}` before releasing the hold."
             )),
             MountAction::WindLegs => {
-                let entry = format!("Slide relaxed spring #{site} onto the axle, moving {direction}, and hold leg A in its slot in `{seat}`.");
+                let entry = format!(
+                    "Slide relaxed spring #{site} onto the axle, moving {direction}, and hold leg A in its slot in `{seat}`."
+                );
                 let winding = if let Some(angle) = spring.hub_entry_angle {
                     let entry_angle = fmt(angle.to_degrees());
                     let take_up = fmt((spring.stroke + angle).to_degrees());
                     let close = fmt(-angle.to_degrees());
-                    format!("Slide `{closer}` on at {entry_angle}° from its final angle. Wind leg B by {take_up}° into its slot and turn the hub by {close}° to its final position. Use about {force} N·mm at peak wind.")
+                    format!(
+                        "Slide `{closer}` on at {entry_angle}° from its final angle. Wind leg B by {take_up}° into its slot and turn the hub by {close}° to its final position. Use about {force} N·mm at peak wind."
+                    )
                 } else {
                     let degrees = fmt(spring.stroke.to_degrees());
-                    format!("Wind leg B by {degrees}° with about {force} N·mm. Slide `{closer}` axially onto leg B.")
+                    format!(
+                        "Wind leg B by {degrees}° with about {force} N·mm. Slide `{closer}` axially onto leg B."
+                    )
                 };
-                Some(format!("{entry} {winding} Maintain the hold until the retainers are in place."))
+                Some(format!(
+                    "{entry} {winding} Maintain the hold until the retainers are in place."
+                ))
             }
         };
         if let Some(text) = general {

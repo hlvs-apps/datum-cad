@@ -906,7 +906,16 @@ impl Checker {
         match target {
             Expr::Field { base, field, .. } if field.node == "name" => {
                 let base_ty = self.infer_expr(base, scope);
-                let ok = |t: &Type| matches!(t, Type::Solid | Type::Part | Type::Error);
+                let ok = |t: &Type| {
+                    matches!(
+                        t,
+                        Type::Solid
+                            | Type::Part
+                            | Type::Spring
+                            | Type::KnownSpring(crate::spring::SpringFamily::PrintedCoil)
+                            | Type::Error
+                    )
+                };
                 let fine = match &base_ty {
                     Type::List(e) => ok(e),
                     t => ok(t),
@@ -914,7 +923,7 @@ impl Checker {
                 if !fine {
                     self.error_code(
                         format!(
-                            "`.name` may only be assigned on a part, an assembly or a list of \
+                            "`.name` may only be assigned on a part, an assembly, a printed coil or a list of \
                              them, found `{}`",
                             base_ty.display()
                         ),
@@ -3818,7 +3827,10 @@ fn builtin(name: &str) -> Option<Builtin> {
                 Type::SpringSite,
             )
         },
-        "printed_leaf" => b(vec![length(); 5], Type::Solid),
+        "printed_leaf" => Builtin {
+            required: Some(5),
+            ..b(vec![length(); 6], Type::Solid)
+        },
         "printed_coil" => b(
             vec![
                 length(),

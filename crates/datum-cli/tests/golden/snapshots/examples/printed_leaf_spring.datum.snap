@@ -556,7 +556,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: -0.0,
+                    value: 0.0,
                     dim: Length,
                 },
             },
@@ -1625,6 +1625,7 @@ design: Design {
                     thickness: 1.2,
                     overlap: 4.0,
                     nose: 1.5,
+                    stem: 0.0,
                 },
             ),
             span: 1456..1514,
@@ -1658,6 +1659,7 @@ design: Design {
             thickness: 1.2,
             overlap: 4.0,
             nose: 1.5,
+            stem: 0.0,
         },
     },
     mech_joints: [

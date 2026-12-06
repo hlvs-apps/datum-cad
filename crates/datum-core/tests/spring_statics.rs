@@ -121,6 +121,48 @@ fn spring_statics_range_ends_supply_no_reaction() {
 }
 
 #[test]
+fn settled_range_errors_keep_the_closed_geometric_pose_for_diagnostics() {
+    let source = PLUNGER
+        .replace("rail(g, c, 0mm, 8mm)", "rail(g, c, 0mm, 2mm)")
+        .replace(
+            "rail(g, c, 0mm, 2mm);",
+            "rail(g, c, 0mm, 2mm);
+             let extra_g = provide(base.extra_way, Seat { d: 6mm }, key_span);
+             let extra_c = provide(moving.extra_way, Seat { d: 7mm }, way_span);
+             rail(extra_g, extra_c, 0mm, 8mm, 4mm);",
+        )
+        .replace("plunger(10N)", "plunger(20N)");
+    let report = compile(&source);
+    assert!(
+        report.diagnostics.iter().any(|d| {
+            d.code.as_deref() == Some("E0842") && d.message.contains("outside its range")
+        }),
+        "{:?}",
+        report.diagnostics
+    );
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|d| d.code.as_deref() == Some("E0777")));
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|d| matches!(d.code.as_deref(), Some("E0776" | "E0365"))));
+
+    // At the solver boundary, an unbalanced seed outside the range can
+    // still settle inside it. The source checker independently requires a
+    // passive rail's modeled coordinate to be within its declared range.
+    let passive = compile(&PLUNGER.replace("plunger(10N)", "plunger(20N)"));
+    let mut design = passive.design.unwrap();
+    design.mech_joints[0].range = Some((1.0, 8.0));
+    let graph = build_graph_for(&design, passive.emits[0].shape.unwrap());
+    let settled = spring_statics::solve(&design, &graph, &[])
+        .unwrap()
+        .unwrap();
+    near(settled.pose.coords[0][0], 6.984540);
+}
+
+#[test]
 fn spring_statics_invalid_metric_and_disconnected_site() {
     rejects(
         &PLUNGER
@@ -249,6 +291,92 @@ fn spring_statics_cut_driver_and_redundant_holding_effort() {
 }
 
 #[test]
+fn prescribed_statics_settles_a_large_graph_with_redundant_guides() {
+    let mut connections = String::new();
+    let mut members = String::new();
+    for i in 0..66 {
+        use std::fmt::Write as _;
+        writeln!(
+            connections,
+            "let body_{i} = box(8mm, 8mm, 2mm);
+             let guide_{i} = move(rail_origin, {i}mm * 12, 0mm, 8mm);
+             let a_{i} = provide(base.guide_{i}, Seat {{ d: 6mm }}, guide_{i});
+             let b_{i} = provide(body_{i}.carriage, Seat {{ d: 7mm }}, carriage_origin);
+             rail(a_{i}, b_{i}, 0mm, 8mm, 4mm);
+             let c_{i} = provide(base.second_guide_{i}, Seat {{ d: 6mm }}, guide_{i});
+             let d_{i} = provide(body_{i}.second_carriage, Seat {{ d: 7mm }}, carriage_origin);
+             rail(c_{i}, d_{i}, 0mm, 8mm);"
+        )
+        .unwrap();
+        write!(members, ", body_{i}").unwrap();
+    }
+    let source = PLUNGER
+        .replace("rail(g, c, 0mm, 8mm)", "rail(g, c, 0mm, 8mm, 4mm)")
+        .replace("plunger(10N)", "plunger(20N)")
+        .replace("stop_reaction(stop) >= 3N", "drive_force(g, c) < -19N")
+        .replace(
+            "return assembly(base, moving, cap);",
+            &format!("{connections} return assembly(base, moving, cap{members});"),
+        );
+    let result = accepted(&source);
+    assert_eq!(result.drivers.len(), 67);
+    let drive = result
+        .drivers
+        .iter()
+        .find(|effort| effort.joint == 0)
+        .unwrap();
+    near(drive.effort.value().unwrap(), -19.794922);
+}
+
+#[test]
+fn parallel_round_guides_can_carry_a_torque_without_spin_reaction() {
+    let source = PLUNGER
+        .replace("rail(g, c, 0mm, 8mm)", "slide(g, c, 0mm, 8mm, 4mm)")
+        .replace(
+            "load(c, (0N, 0N, -press));",
+            "let arm = move(carriage_origin, 5mm, 0mm, 0mm);
+             load(provide(moving.arm, Seat { d: 1mm }, arm), (0N, 10N, -press));",
+        )
+        .replace("plunger(10N)", "plunger(20N)")
+        .replace("stop_reaction(stop) >= 3N", "drive_force(g, c) < -19N");
+    rejects(&source, "E0841");
+    let braced = source.replace(
+        "slide(g, c, 0mm, 8mm, 4mm);",
+        "slide(g, c, 0mm, 8mm, 4mm);
+         let second_guide = move(key_span, 5mm, 0mm, 0mm);
+         let second_way = move(way_span, 5mm, 0mm, 0mm);
+         let other_g = provide(base.second_way, Seat { d: 6mm }, second_guide);
+         let other_c = provide(moving.second_way, Seat { d: 7mm }, second_way);
+         slide(other_g, other_c, 0mm, 8mm);",
+    );
+    let equilibrium = accepted(&braced);
+    assert_eq!(equilibrium.stability, Stability::StrictMinimum);
+    near(equilibrium.drivers[0].effort.value().unwrap(), -19.794922);
+}
+
+#[test]
+fn a_dovetail_can_share_a_load_path_without_carrying_axial_reaction() {
+    let source = include_str!("../../../examples/dovetail_split_block.datum").replace(
+        "emit assembly(socket_half, tail_half);",
+        "let handle = provide(tail_half.handle, Hole { d: 3mm }, seam_marker(5mm));
+         load(handle, (0N, 0N, 5N));
+         emit assembly(socket_half, tail_half);",
+    );
+    accepted(&source);
+    let unblocked = compile(&source.replace(
+        "bolt(tail_half.screw_hole, socket_half.screw_hole, cap_screw(M3, 20));",
+        "",
+    ));
+    assert!(
+        unblocked.diagnostics.iter().any(|d| {
+            d.code.as_deref() == Some("E0841") && d.message.contains("free withdrawal direction")
+        }),
+        "{:?}",
+        unblocked.diagnostics
+    );
+}
+
+#[test]
 fn spring_statics_dead_force_at_an_offset_delivers_a_holding_torque() {
     let source = PIVOT_SPRING
         .replace("ROTATION", "tip")
@@ -344,13 +472,16 @@ fn statics_rejects_torque_about_an_unmodeled_hinge_or_bolt_axis() {
             emit assembly(base, block);
         }
     "#;
-    for (source, kind) in [(hinge, "hinge"), (bolt, "bolted")] {
+    for (source, message) in [
+        (hinge, "free motion of a hinge"),
+        (bolt, "a bolted joint would need to resist free motion"),
+    ] {
         let report = compile(source);
         assert!(
-            report.diagnostics.iter().any(|d| {
-                d.code.as_deref() == Some("E0841")
-                    && d.message.contains(&format!("free motion of a {kind}"))
-            }),
+            report
+                .diagnostics
+                .iter()
+                .any(|d| { d.code.as_deref() == Some("E0841") && d.message.contains(message) }),
             "{:?}",
             report.diagnostics
         );

@@ -30,9 +30,9 @@ const MAX_CONTINUATION: usize = 32;
 const MAX_NEWTON: usize = 64;
 const MAX_BACKTRACKS: i32 = 8;
 // Bound dense workspace and the number of differentiation passes before solving.
-const MAX_COORDINATES: usize = 64;
-const MAX_CONSTRAINTS: usize = 512;
-const MAX_SAMPLE_WORK: usize = 20_000_000;
+const MAX_COORDINATES: usize = 256;
+const MAX_CONSTRAINTS: usize = 2048;
+const MAX_SAMPLE_WORK: usize = 80_000_000;
 
 /// Stable index into [`Design::spring_stops`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -467,7 +467,8 @@ struct Load {
 struct Elastic {
     sites: [Site; 2],
     kind: SpringKind,
-    leaf_rate: Option<f64>,
+    leaf_material: Option<&'static crate::material::Material>,
+    last_leaf_force: Cell<Option<(f64, f64)>>,
     pivot: Option<(usize, f64)>,
 }
 
@@ -496,7 +497,20 @@ impl Elastic {
             SpringKind::Ring(_) => 0.0,
             SpringKind::PrintedCoil(s) => s.force(deformation).max(0.0),
             SpringKind::Leaf(s) => {
-                self.leaf_rate.unwrap_or_default() * (s.nose - deformation).max(0.0)
+                // Perturbing coordinates elsewhere in a large loop frequently
+                // leaves this gap identical. Reuse the exact elastica solution.
+                if let Some((_, force)) = self
+                    .last_leaf_force
+                    .get()
+                    .filter(|(gap, _)| *gap == deformation)
+                {
+                    return force;
+                }
+                let force = self
+                    .leaf_material
+                    .map_or(0.0, |material| s.force(material, deformation));
+                self.last_leaf_force.set(Some((deformation, force)));
+                force
             }
         }
     }
@@ -674,7 +688,7 @@ fn solve_root(
         let [a, b] = finished
             .and_then(|m| m.spring_offsets(crate::spring::SpringSiteId(i)))
             .unwrap_or_default();
-        let leaf_rate = if let SpringKind::Leaf(leaf) = spec.kind {
+        let leaf_material = if let SpringKind::Leaf(_) = spec.kind {
             let Some(material) = bindings
                 .member_shape(m.a)
                 .and_then(|host| design.part_manufacturing(host).material)
@@ -685,14 +699,15 @@ fn solve_root(
                     "E0848",
                 ));
             };
-            Some(leaf.rate(material))
+            Some(material)
         } else {
             None
         };
         springs.push(Elastic {
+            last_leaf_force: Cell::new(None),
             sites: [fa.offset(a), fb.offset(b)],
             kind: spec.kind,
-            leaf_rate,
+            leaf_material,
             pivot,
         });
     }
@@ -854,31 +869,38 @@ impl Model<'_> {
             for ((&p, &m), row) in plus.gaps.iter().zip(&minus.gaps).zip(&mut out.stops) {
                 *row.get_mut(j)? = derivative(p, m);
             }
-            let mut work = 0.0;
-            let mut largest = 0.0_f64;
-            for ((p, m), &f) in plus.lengths.iter().zip(&minus.lengths).zip(&force) {
-                let term = -f * derivative(p.length, m.length);
-                work += term;
-                largest = largest.max(term.abs());
-            }
-            for (((p, m), load), angular) in plus
-                .loads
-                .iter()
-                .zip(&minus.loads)
-                .zip(&self.loads)
-                .zip(&mut out.angular)
-            {
-                let translation = sub(p.trans, m.trans).map(|v| v / (2.0 * FD));
-                let turn = angular_derivative(*p, *m);
-                let term = -dot(&translation, &load.spec.force) - dot(&turn, &load.spec.couple);
-                work += term;
-                largest = largest.max(term.abs());
-                *angular.get_mut(j)? = turn;
+            let (work, largest) = self.directional_work(&force, &plus, &minus);
+            for ((p, m), angular) in plus.loads.iter().zip(&minus.loads).zip(&mut out.angular) {
+                *angular.get_mut(j)? = angular_derivative(*p, *m);
             }
             *out.gradient.get_mut(j)? = work;
             out.force_scale = out.force_scale.max(largest);
         }
         out.is_finite().then_some(out)
+    }
+
+    fn directional_work(&self, force: &[f64], plus: &Sample, minus: &Sample) -> (f64, f64) {
+        let spring_work = plus
+            .lengths
+            .iter()
+            .zip(&minus.lengths)
+            .zip(force)
+            .map(|((p, m), f)| -f * (p.length - m.length) / (2.0 * FD));
+        let load_work =
+            plus.loads
+                .iter()
+                .zip(&minus.loads)
+                .zip(&self.loads)
+                .map(|((p, m), load)| {
+                    let translation = sub(p.trans, m.trans).map(|v| v / (2.0 * FD));
+                    -dot(&translation, &load.spec.force)
+                        - dot(&angular_derivative(*p, *m), &load.spec.couple)
+                });
+        spring_work
+            .chain(load_work)
+            .fold((0.0, 0.0_f64), |(sum, max), work| {
+                (sum + work, max.max(work.abs()))
+            })
     }
 }
 
@@ -1037,7 +1059,6 @@ impl Model<'_> {
             .collect();
         seed.resize(coordinate_count, 0.0);
         let mut x = seed.clone();
-        self.clamp_ranges(&mut x, false);
         for &(j, _, at) in &self.walk.drivers {
             if self
                 .design
@@ -1069,10 +1090,32 @@ impl Model<'_> {
         // Start from the closed modeled pose, then transfer its numerical
         // anchoring energy to the physical loads. Retry a failed increment at
         // half size, always from the last successful continuation point.
-        let mut fraction = 0.0_f64;
+        // If the seed already balances the physical loads without activating
+        // a stop, its pose stays constant throughout the load ramp. The
+        // anchor gradient there is zero, and its stiffness adds a positive
+        // term to the full-load stiffness checked by finish().
+        let seed_in_range = self
+            .outside_range(&assembly::walk_with(self.design, self.graph, &base).0)
+            .is_none();
+        let seed_balanced = sample.gaps.iter().all(|gap| *gap >= -1e-8)
+            && System::new(&sample, &seed_diff, &active, &seed_diff.gradient, true).is_some_and(
+                |system| {
+                    // A closed equilibrium outside the allowed travel gets a
+                    // range diagnostic at its actual pose. Clamping before
+                    // testing balance would break closure and hide that cause.
+                    system.converged(if seed_in_range { 1e-8 } else { GAP_TOL })
+                },
+            );
+        if !seed_balanced {
+            self.clamp_ranges(&mut x, false);
+        }
+        let mut fraction: f64 = if seed_balanced { 1.0 } else { 0.0 };
         let mut step = 0.25_f64;
         let mut range_blocker = None;
         for _ in 0..MAX_CONTINUATION {
+            if fraction == 1.0 {
+                break;
+            }
             let next = (fraction + step).min(1.0);
             let ramp = Ramp {
                 base: &base,
@@ -1127,10 +1170,9 @@ impl Model<'_> {
                 .ok_or_else(|| fail("the continuation force balance could not be evaluated"))?;
             let tangent = critical_tangent(&diff, &system);
             if !tangent.is_empty() {
-                let hessian = self
-                    .hessian(&ramp, &x, &system)
+                let reduced = self
+                    .reduced_hessian(&ramp, &x, &system, &tangent)
                     .ok_or_else(|| fail("the continuation stiffness could not be evaluated"))?;
-                let reduced = numeric::reduced(&hessian, &tangent);
                 if numeric::semidefinite_null(&reduced).is_none_or(|modes| !modes.is_empty()) {
                     return Err(self.error(
                         "the continuation encounters an unstable or bifurcating branch",
@@ -1306,13 +1348,13 @@ impl Model<'_> {
                 .basis
                 .correction(&system.rows, &system.constraints, x.len())?;
             if !free.is_empty() {
-                let hessian = self.hessian(ramp, x, &system)?;
-                let mut reduced = numeric::reduced(&hessian, &free);
+                let mut reduced = self.reduced_hessian(ramp, x, &system, &free)?;
                 let scale = reduced.iter().map(|r| inf_norm(r)).fold(1.0_f64, f64::max);
-                let shifted_gradient = numeric::apply(&hessian, &step);
+                let shifted_gradient = self.hessian_product(ramp, x, &system, &free, &step)?;
                 let rhs: Vec<_> = free
                     .iter()
-                    .map(|axis| -dot(axis, &system.balance) - dot(axis, &shifted_gradient))
+                    .zip(shifted_gradient)
+                    .map(|(axis, shift)| -dot(axis, &system.balance) - shift)
                     .collect();
                 for (i, row) in reduced.iter_mut().enumerate() {
                     *row.get_mut(i)? += damping * scale;
@@ -1372,40 +1414,97 @@ impl Model<'_> {
         None
     }
 
-    fn hessian(&self, ramp: &Ramp<'_>, x: &[f64], system: &System<'_>) -> Option<Vec<Vec<f64>>> {
-        let n = x.len();
-        let mut out = vec![vec![0.0; n]; n];
-        let lagrangian_gradient = |q: &[f64]| -> Option<Vec<f64>> {
+    /// Differentiate the Lagrangian gradient along one direction. Closed
+    /// loops can leave only a few free modes among many coordinates.
+    fn hessian_product(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        system: &System<'_>,
+        axes: &[Vec<f64>],
+        direction: &[f64],
+    ) -> Option<Vec<f64>> {
+        let length = dot(direction, direction).sqrt();
+        if length == 0.0 {
+            return Some(vec![0.0; axes.len()]);
+        }
+        let projected_gradient = |q: &[f64]| -> Option<Vec<f64>> {
             let sample = self.sample(ramp.base, q)?;
-            let diff = self.difference(ramp.base, q, &sample)?;
-            let mut grad = ramp.gradient(&diff, q);
-            let stop_rows = system.inequality.iter().filter_map(|&i| diff.stops.get(i));
-            for (row, &multiplier) in diff
-                .equality
+            let force: Vec<_> = self
+                .springs
                 .iter()
-                .chain(stop_rows)
-                .zip(&system.multipliers)
-            {
-                add_scaled(&mut grad, row, -multiplier);
-            }
-            Some(grad)
+                .zip(&sample.lengths)
+                .map(|(s, g)| s.effort(g.length))
+                .collect();
+            let displacement: Vec<_> = q
+                .iter()
+                .zip(ramp.seed)
+                .map(|(value, seed)| value - seed)
+                .collect();
+            axes.iter()
+                .map(|axis| {
+                    let mut probe = q.to_vec();
+                    add_scaled(&mut probe, axis, FD);
+                    let plus = self.sample(ramp.base, &probe)?;
+                    probe.copy_from_slice(q);
+                    add_scaled(&mut probe, axis, -FD);
+                    let minus = self.sample(ramp.base, &probe)?;
+                    let equality = plus
+                        .constraints
+                        .iter()
+                        .zip(&minus.constraints)
+                        .map(|(p, m)| p.1 - m.1);
+                    let stops = system
+                        .inequality
+                        .iter()
+                        .map(|&i| plus.gaps[i] - minus.gaps[i]);
+                    let reaction = equality
+                        .chain(stops)
+                        .zip(&system.multipliers)
+                        .map(|(d, multiplier)| d * multiplier / (2.0 * FD))
+                        .sum::<f64>();
+                    let (work, _) = self.directional_work(&force, &plus, &minus);
+                    Some(
+                        ramp.fraction * work + (1.0 - ramp.fraction) * dot(&displacement, axis)
+                            - reaction,
+                    )
+                })
+                .collect()
         };
         let mut trial = x.to_vec();
-        for (i, &v) in x.iter().enumerate() {
-            *trial.get_mut(i)? = v + HESSIAN_FD;
-            let plus = lagrangian_gradient(&trial)?;
-            *trial.get_mut(i)? = v - HESSIAN_FD;
-            let minus = lagrangian_gradient(&trial)?;
-            *trial.get_mut(i)? = v;
-            for ((p, m), row) in plus.into_iter().zip(minus).zip(&mut out) {
-                *row.get_mut(i)? = (p - m) / (2.0 * HESSIAN_FD);
-            }
-        }
+        let step = HESSIAN_FD / length;
+        add_scaled(&mut trial, direction, step);
+        let plus = projected_gradient(&trial)?;
+        trial.copy_from_slice(x);
+        add_scaled(&mut trial, direction, -step);
+        let minus = projected_gradient(&trial)?;
+        Some(
+            plus.into_iter()
+                .zip(minus)
+                .map(|(p, m)| (p - m) / (2.0 * step))
+                .collect(),
+        )
+    }
+
+    fn reduced_hessian(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        system: &System<'_>,
+        axes: &[Vec<f64>],
+    ) -> Option<Vec<Vec<f64>>> {
+        let mut out = axes
+            .iter()
+            .map(|axis| self.hessian_product(ramp, x, system, axes, axis))
+            .collect::<Option<Vec<Vec<f64>>>>()?;
         numeric::symmetrize(&mut out);
         out.iter().flatten().all(|v| v.is_finite()).then_some(out)
     }
 
     fn check_couples(&self, diff: &Linearization, sample: &Sample) -> Result<(), Diagnostic> {
+        if self.loads.iter().all(|load| load.spec.couple == [0.0; 3]) {
+            return Ok(());
+        }
         // Release drivers for this test: even a prescribed rotation can have a
         // holding torque. Geometric closure may limit a spatial tree to one axis.
         let rows: Vec<_> = sample
@@ -1672,7 +1771,9 @@ impl Model<'_> {
                     .iter()
                     .zip(&system.multipliers)
                     .find_map(|((kind, _), l)| match kind {
-                        StaticsConstraint::UnmodeledReaction { connector } if l.abs() > 0.0 => {
+                        StaticsConstraint::UnmodeledReaction { connector }
+                            if l.abs() > tolerance =>
+                        {
                             self.design.connectors.get(*connector)
                         }
                         _ => None,
@@ -1684,6 +1785,10 @@ impl Model<'_> {
                     "a form-fit nest would need to resist spin through unverified contact",
                 Some(ConnectorKind::Slide { .. }) =>
                     "a round slide would need to resist spin about its guide",
+                Some(ConnectorKind::Dovetail { .. }) =>
+                    "a dovetail would need to carry load along its free withdrawal direction",
+                Some(ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. }) =>
+                    "a bolted joint would need to resist free motion about its axis",
                 _ => "the seated equilibrium needs an unsupported connector reaction",
             };
             return Err(
@@ -1731,10 +1836,11 @@ impl Model<'_> {
             return Ok(Stability::StrictMinimum);
         }
         self.check_branch_rank(ramp, x, &tangent, system)?;
-        let hessian = self.hessian(ramp, x, system).ok_or_else(|| {
-            ambiguous("could not determine the second variation at the settled pose")
-        })?;
-        let reduced = numeric::reduced(&hessian, &tangent);
+        let reduced = self
+            .reduced_hessian(ramp, x, system, &tangent)
+            .ok_or_else(|| {
+                ambiguous("could not determine the second variation at the settled pose")
+            })?;
         let null = numeric::semidefinite_null(&reduced).ok_or_else(|| {
             ambiguous(
                 "the settled pose has negative second variation in its critical tangent space",

@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Spring statics accounts for dovetail withdrawal and bolt spin across closed
+  connector loops. Spring mounting can search assemblies with printed screws
+  and more than 32 members. Parallel slide guides can certify the travel and
+  release of a shared spring-loaded pad. The mounting search checks two-leg
+  withdrawals past loaded springs and reports the deepest verified state if
+  the search stalls.
+- Printed leaves support a rigid tip stem and travel up to 30% of the span.
+  Force, strain, bearing and the assembled shape follow the large-deflection
+  beam model. [Stemmed leaf example](examples/printed_leaf_stem.datum)
+- Geometry construction reuses assembly placements across local booleans. A
+  leaf-force obligation measures the finished spring roots and pads directly.
+- Printed coils accept registered part names for the relaxed fabrication
+  exports, assembly products and bill of materials.
+
 ## [0.21.0.0] - 2026-12-05
 
 ### Changed

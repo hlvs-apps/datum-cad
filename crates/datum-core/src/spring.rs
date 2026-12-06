@@ -17,6 +17,7 @@ use crate::material::{WireMaterialId, WireStock};
 use crate::span::Span;
 use crate::units::{Dimension, Quantity};
 
+pub mod elastica;
 pub mod flexure;
 pub mod printed;
 pub mod seal;

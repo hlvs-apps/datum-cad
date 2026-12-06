@@ -270,7 +270,10 @@ fn list(file: &Path) -> ExitCode {
                 Registered::Conflict(..) => "CONFLICT (E0208)".to_string(),
             },
         };
-        let members = member_names(design, n.shape);
+        let members = n.shape.map_or_else(
+            || format!("`{}`", n.binding),
+            |shape| member_names(design, shape),
+        );
         println!(
             "{}  {} ×{}  {}  [{}]{}",
             n.name,

@@ -5784,20 +5784,73 @@ fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
         })
 }
 
-/// The connector graph a `union` is placed by when the lowering builds the deliverable
-/// `root` (see `Lowerer::assembly_graph`).
-fn union_assembly_graph(design: &Design, root: Option<ShapeId>) -> crate::assembly::AssemblyGraph {
-    match root {
-        Some(r)
-            if Some(r) != crate::history::assembly_root(design)
-                && matches!(
-                    design.shapes.get(r.0).map(|s| &s.kind),
-                    Some(crate::ir::ShapeKind::Union)
-                ) =>
-        {
-            crate::assembly::build_graph_for(design, r)
+/// An explicitly lowered union deliverable uses its own assembly graph.
+fn union_scope(design: &Design, root: Option<ShapeId>) -> Option<ShapeId> {
+    root.filter(|r| {
+        matches!(
+            design.shapes.get(r.0).map(|s| &s.kind),
+            Some(ShapeKind::Union)
+        ) && Some(*r) != crate::history::assembly_root(design)
+    })
+}
+
+/// A lowering has an immutable connector graph. Solve it lazily: the inputs
+/// of most local booleans are features of a part, with no assembly placement.
+struct MemberFrames {
+    graph: crate::assembly::AssemblyGraph,
+    solved: std::cell::OnceCell<crate::assembly::SolveResult>,
+    checked: std::cell::OnceCell<Result<(), Diagnostic>>,
+}
+
+impl MemberFrames {
+    fn new(design: &Design, scope: Option<ShapeId>) -> Self {
+        Self {
+            graph: match scope {
+                Some(r) => crate::assembly::build_graph_for(design, r),
+                None => crate::assembly::build_graph(design),
+            },
+            solved: Default::default(),
+            checked: Default::default(),
         }
-        _ => crate::assembly::build_graph(design),
+    }
+
+    fn solved(&self, design: &Design) -> &crate::assembly::SolveResult {
+        self.solved
+            .get_or_init(|| crate::assembly::solve(design, &self.graph))
+    }
+
+    fn validate_union(&self, design: &Design) -> Result<(), Diagnostic> {
+        self.checked
+            .get_or_init(|| {
+                if let Some(first) = crate::assembly::gear_train_diagnostics(design, &self.graph)
+                    .into_iter()
+                    .next()
+                {
+                    return Err(first);
+                }
+                match crate::assembly::frame_diagnostics(design, &self.graph, self.solved(design))
+                    .into_iter()
+                    .next()
+                {
+                    Some(d) => Err(d),
+                    None => Ok(()),
+                }
+            })
+            .clone()
+    }
+
+    fn transforms(&self, design: &Design, inputs: &[ShapeId]) -> Vec<crate::assembly::Transform> {
+        inputs
+            .iter()
+            .map(|&input| {
+                self.graph
+                    .parts
+                    .iter()
+                    .find(|p| p.shape == input)
+                    .and_then(|p| self.solved(design).placement(p.index))
+                    .unwrap_or(crate::assembly::Transform::IDENTITY)
+            })
+            .collect()
     }
 }
 
@@ -5814,24 +5867,12 @@ pub fn member_transforms(
     let Some(shape) = design.shapes.get(id.0) else {
         return Vec::new();
     };
-    let graph = match shape.kind {
-        ShapeKind::Union => union_assembly_graph(design, Some(root)),
-        ShapeKind::Fuse => crate::assembly::build_graph(design),
+    let scope = match shape.kind {
+        ShapeKind::Union => union_scope(design, Some(root)),
+        ShapeKind::Fuse => None,
         _ => return Vec::new(),
     };
-    let solved = crate::assembly::solve(design, &graph);
-    shape
-        .inputs
-        .iter()
-        .map(|&input| {
-            graph
-                .parts
-                .iter()
-                .find(|p| p.shape == input)
-                .and_then(|m| solved.placement(m.index))
-                .unwrap_or(crate::assembly::Transform::IDENTITY)
-        })
-        .collect()
+    MemberFrames::new(design, scope).transforms(design, &shape.inputs)
 }
 
 /// The walker that lowers one shape (and, recursively, its inputs).
@@ -5856,6 +5897,8 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// deliverable that is not the design's last-built shape is still solved, never
     /// drawn / exported with its members unplaced (W7 bug 3).
     root: Option<ShapeId>,
+    design_frames: std::cell::OnceCell<MemberFrames>,
+    deliverable_frames: std::cell::OnceCell<MemberFrames>,
 }
 
 impl<'a, B: GeometryBackend> Lowerer<'a, B> {
@@ -5879,6 +5922,8 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             memo,
             digests,
             root: None,
+            design_frames: Default::default(),
+            deliverable_frames: Default::default(),
         }
     }
 }
@@ -8781,37 +8826,15 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             );
         }
 
-        // Build + solve the assembly graph ONCE. The graph's members are the union
-        // inputs in order, so member index == position in `shape.inputs`.
-        let graph = self.assembly_graph();
-        // A gear train the closed-form solver cannot place (3+ meshing gears — the
-        // IR carries no mesh bearing angle) is REJECTED here rather than built with
-        // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
-        let train_diags = crate::assembly::gear_train_diagnostics(self.design, &graph);
-        if let Some(first) = train_diags.into_iter().next() {
-            return Err(first);
-        }
-        let solved = crate::assembly::solve(self.design, &graph);
-        // A located mate that cannot be derived (E0364) or a redundant located
-        // connector whose frames do not line up (E0365) is rejected rather than built
-        // with a silently-wrong pose.
-        if let Some(first) = crate::assembly::frame_diagnostics(self.design, &graph, &solved)
-            .into_iter()
-            .next()
-        {
-            return Err(first);
-        }
-
+        let frames = self.member_frames(union_scope(self.design, self.root));
+        frames.validate_union(self.design)?;
+        let transforms = frames.transforms(self.design, &shape.inputs);
         let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
-        for &input in &shape.inputs {
+        for (&input, tf) in shape.inputs.iter().zip(transforms) {
             let member = self.lower_shape(input)?.ok_or_else(|| {
                 Diagnostic::error("union member is a construction datum, not a solid", span)
                     .with_code("E0407")
             })?;
-            // The solved transform for this member (identity if unsolved).
-            let tf = self
-                .member_transform(&graph, &solved, input)
-                .unwrap_or(crate::assembly::Transform::IDENTITY);
             let placed_member = self.apply_transform(member, &tf, span)?;
             placed.push(placed_member);
             // Record the member's PLACED handle against the IR shape it was built
@@ -9080,21 +9103,15 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ///  - fewer than two real solids to fuse => E0480 (a weld needs two bodies),
     ///  - a boolean result that measures empty (the fold collapsed to nothing) => E0480.
     fn lower_fuse(&mut self, shape: &crate::ir::Shape, span: Span) -> Result<Handle, Diagnostic> {
-        // Build + solve the assembly graph ONCE (member index == position in
-        // `shape.inputs`), exactly as `lower_union` does, so a fuse of connector-placed
-        // members seats each member before welding.
-        let graph = crate::assembly::build_graph(self.design);
-        let solved = crate::assembly::solve(self.design, &graph);
-
+        let transforms = self
+            .member_frames(None)
+            .transforms(self.design, &shape.inputs);
         let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
-        for &input in &shape.inputs {
+        for (&input, tf) in shape.inputs.iter().zip(transforms) {
             let member = self.lower_shape(input)?.ok_or_else(|| {
                 Diagnostic::error("fuse member is a construction datum, not a solid", span)
                     .with_code("E0407")
             })?;
-            let tf = self
-                .member_transform(&graph, &solved, input)
-                .unwrap_or(crate::assembly::Transform::IDENTITY);
             let placed_member = self.apply_transform(member, &tf, span)?;
             placed.push(placed_member);
             self.placements.push((input, placed_member));
@@ -9306,30 +9323,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .map_err(|e| e.into_diagnostic(span))
     }
 
-    /// The connector graph that places this lowering's assembly members: that of the
-    /// deliverable being lowered ([`crate::assembly::build_graph_for`]) when it is an
-    /// ASSEMBLY (a `union` root) that is not the design's inferred root — an emitted
-    /// deliverable built before another shape (W7 bug 3) — else
-    /// [`crate::assembly::build_graph`] (the design's graph, as always). A single PART
-    /// lowered on its own (`datum export`, one part at a time — B22) keeps the design's
-    /// graph: a `union` INSIDE a part (a fillet region, a cut tool) groups geometry and
-    /// is never solved as an assembly of its own (its one-member graph would fail the
-    /// design's ride checks, E0751).
-    fn assembly_graph(&self) -> crate::assembly::AssemblyGraph {
-        union_assembly_graph(self.design, self.root)
-    }
-
-    /// The solved transform for the union member built from `input`, by matching
-    /// it to its sub-part in the assembly graph. `None` if the member has no
-    /// sub-part / no solved position.
-    fn member_transform(
-        &self,
-        graph: &crate::assembly::AssemblyGraph,
-        solved: &crate::assembly::SolveResult,
-        input: ShapeId,
-    ) -> Option<crate::assembly::Transform> {
-        let member = graph.parts.iter().find(|p| p.shape == input)?;
-        solved.placement(member.index)
+    fn member_frames(&self, scope: Option<ShapeId>) -> &MemberFrames {
+        let cache = if scope.is_some() {
+            &self.deliverable_frames
+        } else {
+            &self.design_frames
+        };
+        cache.get_or_init(|| MemberFrames::new(self.design, scope))
     }
 
     /// Apply a SOLVED [`crate::assembly::Transform`] to a placed handle. Every
@@ -9427,6 +9427,33 @@ mod tests {
             result.diagnostics
         );
         result.design
+    }
+
+    #[test]
+    fn local_boolean_features_do_not_trigger_an_assembly_solve() {
+        let design = design_of(include_str!("../../../examples/printed_leaf_stem.datum"));
+        let frames = MemberFrames::new(&design, None);
+        let local = design
+            .shapes
+            .iter()
+            .find(|s| {
+                s.kind == ShapeKind::Fuse
+                    && s.inputs
+                        .iter()
+                        .all(|id| frames.graph.parts.iter().all(|p| p.shape != *id))
+            })
+            .unwrap();
+        let transforms = frames.transforms(&design, &local.inputs);
+        assert!(transforms
+            .iter()
+            .all(|t| *t == crate::assembly::Transform::IDENTITY));
+        assert!(frames.solved.get().is_none());
+        let members: Vec<_> = frames.graph.parts.iter().map(|p| p.shape).collect();
+        let placed = frames.transforms(&design, &members);
+        assert!(placed
+            .iter()
+            .any(|t| *t != crate::assembly::Transform::IDENTITY));
+        assert!(frames.solved.get().is_some());
     }
 
     const GEAR_PAIR: &str = r#"

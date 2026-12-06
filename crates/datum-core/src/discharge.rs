@@ -688,6 +688,53 @@ fn bounded_reaction(
 #[derive(Default)]
 struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<(usize, Option<f64>)>>);
 
+/// A leaf's point force needs its finished root and bearing pad. Lower those
+/// actual members at the assembly's solved poses, sharing a pad used by several
+/// leaves. Other spring types and stop contacts use the full assembly view.
+fn force_members(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+    bindings: &crate::spring::SpringBindings<'_>,
+    sites: &[SpringSiteId],
+    backend: &mut impl GeometryBackend,
+) -> Option<Vec<Option<Handle>>> {
+    if !design.check_view
+        && design.spring_stops.is_empty()
+        && sites.iter().all(|id| {
+            design
+                .spring_sites
+                .get(id.0)
+                .is_some_and(|s| s.mount == crate::spring::SpringMount::Leaf)
+        })
+    {
+        let mut members = vec![None; graph.parts.len()];
+        for id in sites {
+            let owners = bindings.resolve(design.spring_sites.get(id.0)?).ok()??;
+            for m in [owners.a, owners.b] {
+                let member = members.get_mut(m)?;
+                if member.is_none() {
+                    let local =
+                        crate::geom::lower_shape_to(design, backend, graph.parts.get(m)?.shape)
+                            .ok()?
+                            .0;
+                    *member =
+                        Some(crate::mechanism::place(backend, local, &solved.placement(m)?).ok()?);
+                }
+            }
+        }
+        return Some(members);
+    }
+    let (_, placements) = lower_with_placements(design, backend).ok()?;
+    Some(
+        graph
+            .parts
+            .iter()
+            .map(|p| placement_of(&placements, p.shape))
+            .collect(),
+    )
+}
+
 impl SpringForces {
     fn collect(
         design: &Design,
@@ -727,12 +774,9 @@ impl SpringForces {
             let solved = crate::assembly::solve(&scoped, &graph);
             let mut values = std::collections::BTreeMap::new();
             let mark = backend.arena_mark();
-            if let Ok((_, placements)) = lower_with_placements(&scoped, backend) {
-                let members: Vec<_> = graph
-                    .parts
-                    .iter()
-                    .map(|p| placement_of(&placements, p.shape))
-                    .collect();
+            if let Some(members) =
+                force_members(&scoped, &graph, &solved, &bindings, &sites, backend)
+            {
                 let statics_verified = !crate::spring_statics::requested(&scoped)
                     || crate::spring_statics::FinishedStatics::measure(
                         &scoped, &graph, &solved, &members, backend,
