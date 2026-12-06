@@ -26,8 +26,9 @@
 //! - **Panel nuts** — a `panel_mount(hole, part, nut)`'s nut is its own named solid
 //!   (`ISO 4032 M8`, or `<part> nut` for a custom nut solid), coaxial with the hole,
 //!   its top on the panel's far side ([`place_panel_nut`]).
-//! - **Springs** — each mounted site contributes one `spring-<n>` product in seat
-//!   A's frame at the operating length of this emit.
+//! - **Springs** — each mounted spring body has a `spring-<n>` instance in seat A's
+//!   frame at the operating length of this emit. A named printed coil's product uses its
+//!   part name.
 //!
 //! Refusals are localized diagnostics, never a silently partial file: a member with
 //! no derived pose (`E0503`), a fastener envelope that cannot be placed (`E0504`), a
@@ -89,7 +90,10 @@ impl ExportPlan {
 /// One stand-alone spring product in an assembled export.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedSpring {
+    /// The distinct instance name in the assembly.
     pub name: String,
+    /// The registered part name when assigned to a printed coil.
+    pub product: Option<String>,
     pub pose: SpringBody,
 }
 
@@ -267,6 +271,15 @@ pub fn plan_springs<'a>(
         )
         .collect();
     bodies.sort_by_key(SpringBody::site);
+    let named_product = |pose: &SpringBody| {
+        let site = design.spring_sites.get(pose.site().0)?;
+        design.coil_names.get(&site.spring).map(|name| &name.name)
+    };
+    for name in bodies.iter().filter_map(named_product) {
+        if !used.contains(name) {
+            used.push(name.clone());
+        }
+    }
     Ok(bodies
         .into_iter()
         .map(|pose| {
@@ -281,6 +294,7 @@ pub fn plan_springs<'a>(
             };
             NamedSpring {
                 name: unique_name(&mut used, format!("{label}-{}", pose.site().0 + 1)),
+                product: named_product(&pose).cloned(),
                 pose,
             }
         })
@@ -559,7 +573,10 @@ fn plan_assembly_with_warnings(
             .map_err(|e| vec![spring.pose.diagnostic(design, e.message, "E0845")])?;
         items.push(AssemblyStepItem {
             handle,
-            name: spring.name,
+            name: match spring.product {
+                Some(product) => format!("{product}\t{}", spring.name),
+                None => spring.name,
+            },
             rgb: FASTENER_RGB,
         });
     }

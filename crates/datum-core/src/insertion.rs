@@ -902,12 +902,6 @@ fn solve_order_located_on(
     let with_springs = !spring_poses.elements.is_empty()
         || !spring_poses.general.is_empty()
         || !spring_poses.diagnostics.is_empty();
-    if with_springs
-        && (n > MAX_SPRING_MEMBERS
-            || spring_poses.elements.len() + spring_poses.general.len() > MAX_MOUNT_SITES)
-    {
-        return indeterminate("spring mounting exceeds the member or site cap".into());
-    }
     let placements = match lower_with_placements_with_warnings(design, backend) {
         Ok(l) => {
             *untraced = l.untraced;
@@ -919,7 +913,7 @@ fn solve_order_located_on(
                     .first()
                     .map(|d| format!("geometry could not be built: {}", d.message))
                     .unwrap_or_else(|| "geometry could not be built".to_string()),
-            )
+            );
         }
     };
     let t_order = std::time::Instant::now();
@@ -1183,6 +1177,7 @@ fn solve_order_located_on(
             None => None,
         };
         screw_cuts.push(ScrewCut {
+            connector: e.connector,
             hole: e.a,
             screw: e.b,
             axis,
@@ -1196,7 +1191,7 @@ fn solve_order_located_on(
     // their straight candidates only.
     let mut cands = cands;
     let mut diag_from: Vec<usize> = cands.iter().map(Vec::len).collect();
-    if !with_springs && crate::mounting::applies(design) {
+    if crate::mounting::applies(design) {
         const WORLD: [[f64; 3]; 6] = [
             [0.0, 0.0, 1.0],
             [0.0, 0.0, -1.0],
@@ -1217,8 +1212,15 @@ fn solve_order_located_on(
                 .fold(f64::NEG_INFINITY, f64::max);
             (far - lo).max(0.0) + RETRACTION_MARGIN_MM
         };
+        let spring_seats: std::collections::BTreeSet<_> = spring_poses
+            .elements
+            .iter()
+            .map(|s| s.members)
+            .chain(spring_poses.general.iter().map(|s| s.members))
+            .flat_map(|m| [m.a, m.b])
+            .collect();
         for m in 1..n {
-            if !both_ways[m] {
+            if !both_ways[m] || spring_seats.contains(&m) {
                 continue;
             }
             // The world axes as straight withdrawals too (a part whose connectors are all
@@ -1620,19 +1622,17 @@ fn solve_order_located_on(
     }
 }
 
-const MAX_SPRING_MEMBERS: usize = 32;
-const MAX_MOUNT_SITES: usize = 16;
-
-/// Backtrack over straight located withdrawals. Branches with a certified
-/// spring path can still dead-end later. A failed subset is reusable because
-/// every remaining member and installed coil is in its original seated pose.
+/// Backtrack over located withdrawals, keeping a straight approach for
+/// spring closure. Branches with a certified path can still dead-end later.
+/// A failed subset is reusable because each remaining member and installed
+/// spring is in its original seated pose.
 fn solve_spring_order(
     geom: &mut LocatedGeom<'_>,
     solved: &SolveResult,
     poses: crate::spring_pose::PoseSet,
     backend: &mut impl GeometryBackend,
 ) -> InsertionOrder {
-    const MAX_CANDIDATES: usize = 256;
+    const BACKTRACK_STATES: usize = 256;
     let n = geom.graph.parts.len();
     let failure = |diagnostic: crate::diag::Diagnostic| InsertionOrder {
         outcome: if diagnostic.severity == crate::diag::Severity::Error {
@@ -1657,30 +1657,29 @@ fn solve_spring_order(
         return InsertionOrder::default();
     };
     let span = first.span;
-    // Only THIS assembly's connectors matter: a scoped design keeps the design-wide
-    // ride and screw tables, so a printed screw in another deliverable must not
-    // block this spring assembly.
-    let ride_or_screw = geom.graph.edges.iter().any(|e| {
+    // The usual printed-screw check view supplies the all-angle envelopes.
+    // Spring mounting still needs an axial withdrawal through each engaged thread.
+    let has_unbounded_motion = geom.graph.edges.iter().any(|e| {
         geom.design.connectors.get(e.connector).is_some_and(|c| {
-            matches!(
-                c.kind,
-                crate::ir::ConnectorKind::Ride { .. } | crate::ir::ConnectorKind::Screw { .. }
-            )
+            matches!(c.kind, ConnectorKind::Ride { .. })
+                || (matches!(c.kind, ConnectorKind::Screw { .. }) && !geom.design.check_view)
         })
     });
-    if ride_or_screw {
+    if has_unbounded_motion {
         return failure(first.diagnostic(
             geom.design,
             "spring mounting cannot bound a ride or printed screw transition",
             "W0832",
         ));
     }
+    let traced_screws = geom.screw_cuts.iter().map(|cut| cut.connector).collect();
     let scene = match crate::spring_mount::Scene::new(
         geom.design,
         geom.graph,
         solved,
         poses,
         &geom.handles,
+        traced_screws,
         backend,
     ) {
         Ok(scene) => scene,
@@ -1699,61 +1698,189 @@ fn solve_spring_order(
             }
         }
     }
-    let mut fixed = 1u64;
-    let mut present = 1u64;
-    for (m, part) in geom.graph.parts.iter().enumerate().skip(1) {
-        if environment(geom.design, part.shape) {
-            fixed |= 1 << m;
-        } else {
-            present |= 1 << m;
-        }
-    }
-    if let Some(d) = scene.fixed_seats(fixed) {
+    let fixed: Vec<bool> = geom
+        .graph
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(m, part)| m == 0 || environment(geom.design, part.shape))
+        .collect();
+    if let Some(d) = scene.fixed_seats(&fixed) {
         return failure(d);
     }
-    if geom.graph.edges.iter().any(|e| {
-        let pair = (1 << e.a) | (1 << e.b);
-        pair & fixed & !1 != 0
-            && pair & !fixed != 0
-            && geom
-                .design
-                .connectors
-                .get(e.connector)
-                .is_some_and(|c| c.kind == ConnectorKind::Attach)
-    }) {
-        if let Some(d) = scene
-            .unresolved("the path of reference geometry attached to a moving member is unbounded")
+    let mut attached = vec![vec![]; n];
+    let mut attach_neighbors = vec![vec![]; n];
+    let mut joint_neighbors = vec![vec![]; n];
+    for e in &geom.graph.edges {
+        let neighbors = if geom.design.connectors[e.connector].kind == ConnectorKind::Attach {
+            &mut attach_neighbors
+        } else {
+            &mut joint_neighbors
+        };
+        neighbors[e.a].push(e.b);
+        neighbors[e.b].push(e.a);
+    }
+    let mut visited = vec![false; n];
+    for start in 0..n {
+        if visited[start] || attach_neighbors[start].is_empty() {
+            continue;
+        }
+        let mut group = vec![start];
+        visited[start] = true;
+        let mut i = 0;
+        while let Some(&next) = group.get(i) {
+            for &neighbor in &attach_neighbors[next] {
+                if !visited[neighbor] {
+                    visited[neighbor] = true;
+                    group.push(neighbor);
+                }
+            }
+            i += 1;
+        }
+        let mut owners = group.iter().copied().filter(|&m| !fixed[m] || m == 0);
+        let Some(owner) = owners.next() else {
+            continue;
+        };
+        if owners.next().is_some() {
+            return failure(first.diagnostic(
+                geom.design,
+                "attached reference geometry has multiple mounting owners",
+                "W0832",
+            ));
+        }
+        if owner == 0 {
+            continue;
+        }
+        group.retain(|&m| m != owner);
+        for candidate in &mut geom.cands[owner] {
+            // Withdraw far enough for the entire cluster to clear the assembly.
+            let min = |b: &BBox| -> f64 {
+                candidate
+                    .axis
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &d)| d * if d < 0.0 { b.max[k] } else { b.min[k] })
+                    .sum()
+            };
+            let own_min = min(&geom.boxes[owner]);
+            let cluster_min = group
+                .iter()
+                .map(|&m| min(&geom.boxes[m]))
+                .fold(own_min, f64::min);
+            candidate.retraction += own_min - cluster_min;
+        }
+        attached[owner] = group;
+    }
+    let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(0);
+    let mut screws = vec![Vec::new(); n];
+    for e in &geom.graph.edges {
+        if let Some(spec) = geom
+            .design
+            .connectors
+            .get(e.connector)
+            .and_then(|c| c.kind.screw())
+            .and_then(|k| geom.design.screws.get(k))
         {
-            return failure(d);
+            let connector = &geom.design.connectors[e.connector];
+            let disengagement = (|| {
+                let hole = geom.design.threads.get(spec.hole)?;
+                let thread = geom.design.threads.get(spec.thread)?;
+                let a = crate::assembly::world_interface_frame(
+                    geom.design,
+                    geom.graph,
+                    solved,
+                    connector.a,
+                    e.a,
+                )?;
+                let b = crate::assembly::world_interface_frame(
+                    geom.design,
+                    geom.graph,
+                    solved,
+                    connector.b,
+                    e.b,
+                )?;
+                let relative = a.inverse().compose(&b);
+                let [x, y, z] = relative.z_axis();
+                (x.abs() <= 1e-9 && y.abs() <= 1e-9 && z >= 1.0 - 1e-9).then(|| {
+                    [
+                        (relative.trans[2] + thread.length + hole.pitch).max(0.0),
+                        (hole.length - relative.trans[2]).max(0.0),
+                    ]
+                })
+            })();
+            let screw = SpringScrew {
+                hole: e.a,
+                thread: e.b,
+                turns: spec.turns().hole(),
+                disengagement,
+            };
+            screws[e.a].push(screw);
+            screws[e.b].push(SpringScrew {
+                turns: spec.turns().thread(),
+                ..screw
+            });
         }
     }
     let mut search = SpringSearch {
         geom,
+        rigid_pairs: (0..slots).map(|_| PairMemo::new(n)).collect(),
+        movers: vec![None; n],
+        names: crate::assembly::member_display_names(geom.design, geom.graph),
+        screws,
+        attached,
+        joint_neighbors,
         scene,
         span,
         fixed,
         parents: crate::assembly::parent_edges(geom.graph),
-        attempts: MAX_CANDIDATES,
+        // The greedy path can visit one state per member. The extra states
+        // bound backtracking regardless of how many candidates each state tries.
+        states_left: n.saturating_add(BACKTRACK_STATES),
+        exhausted: false,
         failed: BTreeMap::new(),
+        deepest_stall: None,
         steps: Vec::new(),
     };
-    match search.withdraw(backend, present) {
-        Err(d) => failure(d),
+    match search.withdraw(backend, vec![true; n]) {
+        Err(d) => {
+            let Some(stall) = search.deepest_stall.take() else {
+                return failure(d);
+            };
+            let diagnostic = if d.severity == crate::diag::Severity::Warning || search.exhausted {
+                search.warning(&stall.diagnostic.message)
+            } else {
+                stall.diagnostic
+            };
+            let mut result = failure(diagnostic);
+            let total = search.fixed.iter().filter(|&&fixed| !fixed).count();
+            result.detail = format!(
+                "{} of {total} withdrawals verified before the deepest stall: {}",
+                stall.depth, result.detail,
+            );
+            if search.exhausted {
+                result
+                    .detail
+                    .push_str(" (mounting search state budget exhausted)");
+            }
+            result.blocked = stall.remaining;
+            result
+        }
         Ok(()) => {
             let mut withdrawals = vec![None; n];
+            let mut withdrawal_pre = vec![None; n];
             let mut order = vec![0];
             let mut spring_steps = Vec::new();
-            for (m, axis, step) in search.steps.into_iter().rev() {
+            for (m, candidate, step) in search.steps.into_iter().rev() {
                 order.push(m);
-                if let Some(w) = withdrawals.get_mut(m) {
-                    *w = Some(axis);
-                }
+                withdrawals[m] = Some(candidate.axis);
+                withdrawal_pre[m] = candidate.pre;
                 spring_steps.extend(step);
             }
             InsertionOrder {
                 detail: order_detail(&order_excluding_ground(&order)),
                 order,
                 withdrawals,
+                withdrawal_pre,
                 spring_steps,
                 ..Default::default()
             }
@@ -1761,49 +1888,113 @@ fn solve_spring_order(
     }
 }
 
+#[derive(Clone, Copy)]
+struct SpringScrew {
+    hole: usize,
+    thread: usize,
+    turns: bool,
+    disengagement: Option<[f64; 2]>,
+}
+
+struct SpringStall {
+    depth: usize,
+    remaining: Vec<usize>,
+    diagnostic: crate::diag::Diagnostic,
+}
+
 struct SpringSearch<'a> {
     geom: &'a LocatedGeom<'a>,
+    rigid_pairs: Vec<PairMemo>,
+    movers: Vec<Option<Mover>>,
+    names: Vec<String>,
+    screws: Vec<Vec<SpringScrew>>,
+    attached: Vec<Vec<usize>>,
+    joint_neighbors: Vec<Vec<usize>>,
     scene: crate::spring_mount::Scene<'a>,
     span: crate::span::Span,
-    fixed: u64,
+    fixed: Vec<bool>,
     parents: Vec<Option<usize>>,
-    attempts: usize,
-    failed: BTreeMap<u64, crate::diag::Diagnostic>,
-    steps: Vec<(usize, [f64; 3], Vec<crate::spring_mount::SpringStep>)>,
+    states_left: usize,
+    exhausted: bool,
+    failed: BTreeMap<Vec<bool>, crate::diag::Diagnostic>,
+    deepest_stall: Option<SpringStall>,
+    steps: Vec<(usize, Candidate, Vec<crate::spring_mount::SpringStep>)>,
 }
 
 impl SpringSearch<'_> {
     fn withdraw(
         &mut self,
         backend: &mut impl GeometryBackend,
-        present: u64,
+        present: Vec<bool>,
     ) -> Result<(), crate::diag::Diagnostic> {
-        if present == 1 {
-            return Ok(());
-        }
         if let Some(d) = self.failed.get(&present) {
             return Err(d.clone());
         }
-        let here: Vec<_> = (0..self.parents.len())
-            .map(|m| present & (1 << m) != 0)
-            .collect();
         let mut members: Vec<_> = (1..self.parents.len())
-            .filter(|&m| here.get(m) == Some(&true))
+            .filter(|&m| present[m] && !self.fixed[m])
             .collect();
-        members.sort_by_key(|&m| has_dependents(self.geom.graph, &self.parents, &here, m));
+        if members.is_empty() {
+            return Ok(());
+        }
+        let Some(next) = self.states_left.checked_sub(1) else {
+            self.exhausted = true;
+            return Err(self.warning("the bounded mounting search exhausted its state budget"));
+        };
+        self.states_left = next;
+        let mut has_dependents = vec![false; present.len()];
+        for &child in &members {
+            for member in parent_touch(self.geom.graph, &self.parents, child)
+                .into_iter()
+                .flatten()
+            {
+                has_dependents[member] = true;
+            }
+        }
+        members.sort_by_key(|&m| has_dependents[m]);
         let mut blocked = None;
         let mut unresolved = None;
-        for m in members {
+        let mut traced_collision = None;
+        let mut collision = None;
+        let mut screw_wait = None;
+        let mut descended = false;
+        let mut tried_removal = vec![false; present.len()];
+        // An obstructed screw can have dozens of bent exits. Try every
+        // member's straight withdrawal before paying for those two-leg sweeps.
+        let trials = [false, true]
+            .into_iter()
+            .flat_map(|bent| members.iter().map(move |&m| (m, bent)));
+        for (m, bent) in trials {
+            if tried_removal[m] {
+                continue;
+            }
             let Some(candidates) = self.geom.cands.get(m) else {
                 continue;
             };
+            let references = self.attached[m].clone();
+            let mut statics = present.clone();
+            for &r in &references {
+                statics[r] = false;
+            }
+            if references.iter().any(|&r| {
+                self.joint_neighbors[r]
+                    .iter()
+                    .any(|&o| o != m && statics[o])
+            }) {
+                unresolved.get_or_insert_with(|| {
+                    self.warning("an attached reference is still mated to another part")
+                });
+                continue;
+            }
             for (k, candidate) in candidates.iter().enumerate() {
-                let Some(next) = self.attempts.checked_sub(1) else {
-                    return Err(
-                        self.warning("the bounded mounting search exhausted its candidate budget")
-                    );
-                };
-                self.attempts = next;
+                if candidate.pre.is_some() != bent {
+                    continue;
+                }
+                let (entry_axis, entry_travel) = candidate
+                    .pre
+                    .unwrap_or((candidate.axis, candidate.retraction));
+                if candidate.pre.is_some() && self.scene.is_spring_seat(m) {
+                    continue;
+                }
                 if !matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
                     || self.geom.extra.get(m).is_some_and(|extra| {
                         extra.unbuilt
@@ -1818,33 +2009,234 @@ impl SpringSearch<'_> {
                     });
                     continue;
                 }
-                let rigid = self.geom.status_exhaustive_along(backend, m, k, &here);
-                if rigid != Status::Pass && !self.scene.torsion_hub(present | self.fixed, m) {
+                let mut screw_part = None;
+                let mut screws = self.screws[m]
+                    .iter()
+                    .filter(|s| present[s.hole] && present[s.thread]);
+                if let Some(&SpringScrew {
+                    hole,
+                    thread,
+                    turns,
+                    disengagement,
+                }) = screws.next()
+                {
+                    let along = self
+                        .geom
+                        .screw_cuts
+                        .iter()
+                        .find(|c| c.hole == hole && c.screw == thread);
+                    let relative = entry_axis.map(|d| if m == thread { d } else { -d });
+                    let other = if m == thread { hole } else { thread };
+                    if !turns {
+                        screw_wait.get_or_insert_with(|| {
+                            self.warning(&format!(
+                                "{} cannot withdraw until its printed screw mate {} turns free",
+                                self.member(m),
+                                self.member(other),
+                            ))
+                        });
+                        continue;
+                    }
+                    let trace = if !references.is_empty() {
+                        Some("has attached reference geometry that would turn with it")
+                    } else if screws.next().is_some() {
+                        Some("is still engaged with multiple printed screw mates")
+                    } else if self.scene.is_spring_seat(m) {
+                        Some("would turn a spring seat")
+                    } else if along.is_none() {
+                        Some("has no measured thread-zone allowance")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = trace {
+                        unresolved.get_or_insert_with(|| {
+                            self.warning(&format!(
+                                "printed screw connection between {} and {}: {} {reason}",
+                                self.member(hole),
+                                self.member(thread),
+                                self.member(m),
+                            ))
+                        });
+                        continue;
+                    }
+                    let Some(cut) = along else {
+                        continue;
+                    };
+                    let axial = cut
+                        .axis
+                        .into_iter()
+                        .zip(relative)
+                        .map(|(a, b)| a * b)
+                        .sum::<f64>();
+                    let direction = if axial < -1.0 + 1e-9 {
+                        0
+                    } else if axial > 1.0 - 1e-9 && cut.deeper.is_some() {
+                        1
+                    } else {
+                        screw_wait.get_or_insert_with(|| {
+                            self.warning(&format!(
+                                "{} must withdraw axially from its printed screw mate {}",
+                                self.member(m),
+                                self.member(other),
+                            ))
+                        });
+                        continue;
+                    };
+                    if candidate.pre.is_some()
+                        && !disengagement.is_some_and(|d| entry_travel >= d[direction] + 1e-6)
+                    {
+                        screw_wait.get_or_insert_with(|| {
+                            self.warning(&format!(
+                                "{} cannot clear its printed thread in {} before the bend",
+                                self.member(m),
+                                self.member(other),
+                            ))
+                        });
+                        continue;
+                    }
+                    screw_part = Some(if m == thread { hole } else { thread });
+                }
+                let mv = *self.movers[m].get_or_insert_with(|| self.geom.mover(backend, m));
+                let seed = if mv.taint {
+                    Status::Indeterminate
+                } else {
+                    Status::Pass
+                };
+                let mark = backend.arena_mark();
+                let memo = &mut self.rigid_pairs[k];
+                let mut rigid = member_from_pairs(memo, m, &statics, seed, |o| {
+                    let rigid = self.geom.pair_pruned(backend, &mv, m, k, o);
+                    match candidate.pre {
+                        Some(first) if rigid != Status::Fail && screw_part == Some(o) => worst(
+                            rigid,
+                            self.geom
+                                .uncarved_departure(backend, m, o, first, candidate),
+                        ),
+                        _ => rigid,
+                    }
+                });
+                statics[m] = false;
+                for &r in &references {
+                    if rigid == Status::Fail {
+                        break;
+                    }
+                    rigid = worst(
+                        rigid,
+                        member_from_pairs(memo, r, &statics, Status::Pass, |o| {
+                            self.geom.reference_sweep(backend, r, o, candidate)
+                        }),
+                    );
+                }
+                statics[m] = true;
+                if let Err(e) = backend.arena_truncate(mark) {
+                    return Err(self.warning(&e.message));
+                }
+                if rigid != Status::Pass
+                    && (candidate.pre.is_some()
+                        || !references.is_empty()
+                        || !self.scene.torsion_hub(&present, m))
+                {
+                    let obstacle = (0..statics.len())
+                        .find(|&o| statics[o] && o != m && memo.get(m, o) == Some(rigid));
                     if rigid == Status::Indeterminate {
                         unresolved.get_or_insert_with(|| {
-                            self.warning("a rigid member approach could not be measured")
+                            let mut message =
+                                format!("the approach of {} could not be measured", self.member(m));
+                            if let Some(o) = obstacle {
+                                message.push_str(&format!(" against {}", self.member(o)));
+                            }
+                            self.warning(&message)
+                        });
+                    } else if let Some(other) = screw_part {
+                        traced_collision.get_or_insert_with(|| {
+                            let mut message = format!(
+                                "thread clearance for {} in {} is traced, but its withdrawal collides",
+                                self.member(m), self.member(other),
+                            );
+                            if let Some(o) = obstacle {
+                                message.push_str(&format!(" with {}", self.member(o)));
+                            }
+                            self.warning(&message)
+                        });
+                    } else if let Some(o) = obstacle {
+                        collision.get_or_insert_with(|| {
+                            self.warning(&format!(
+                                "the withdrawal of {} collides with {}",
+                                self.member(m),
+                                self.member(o)
+                            ))
                         });
                     }
                     continue;
                 }
                 let mark = backend.arena_mark();
-                let result = self.scene.transition(
-                    backend,
-                    present | self.fixed,
-                    m,
-                    candidate.axis,
-                    candidate.retraction,
-                    rigid == Status::Pass,
-                );
+                let result = (|| {
+                    let step = self.scene.transition(
+                        backend,
+                        &statics,
+                        m,
+                        entry_axis,
+                        entry_travel,
+                        rigid == Status::Pass,
+                    )?;
+                    if (!references.is_empty() || candidate.pre.is_some()) && !step.is_empty() {
+                        return Err(self.warning(
+                            "a spring closure needs a straight approach by the closing member",
+                        ));
+                    }
+                    if let Some(pre) = candidate.pre {
+                        self.scene.check_departure(
+                            backend,
+                            &statics,
+                            m,
+                            pre,
+                            candidate.axis,
+                            candidate.retraction,
+                        )?;
+                    }
+                    for &r in &references {
+                        let step = self.scene.transition(
+                            backend,
+                            &present,
+                            r,
+                            entry_axis,
+                            entry_travel,
+                            true,
+                        )?;
+                        if !step.is_empty() {
+                            return Err(self.warning(
+                                "an attached reference changes the spring's mounting state",
+                            ));
+                        }
+                        if let Some(pre) = candidate.pre {
+                            self.scene.check_departure(
+                                backend,
+                                &present,
+                                r,
+                                pre,
+                                candidate.axis,
+                                candidate.retraction,
+                            )?;
+                        }
+                    }
+                    Ok(step)
+                })();
                 if let Err(e) = backend.arena_truncate(mark) {
                     return Err(self.warning(&e.message));
                 }
                 let result = match result {
                     Ok(step) => {
-                        self.steps.push((m, candidate.axis, step));
-                        let result = self.withdraw(backend, present & !(1 << m));
-                        if result.is_ok() {
-                            return Ok(());
+                        descended = true;
+                        tried_removal[m] = true;
+                        self.steps.push((m, *candidate, step));
+                        let mut remaining = present.clone();
+                        remaining[m] = false;
+                        for &r in &references {
+                            remaining[r] = false;
+                        }
+                        let result = self.withdraw(backend, remaining);
+                        if result.is_ok() || self.exhausted {
+                            return result;
                         }
                         self.steps.pop();
                         result
@@ -1858,15 +2250,39 @@ impl SpringSearch<'_> {
                         unresolved.get_or_insert(d);
                     }
                 }
+                // A certified withdrawal leaves the same seated remainder
+                // for this member regardless of which path took it there.
+                if tried_removal[m] {
+                    break;
+                }
             }
         }
-        let d = if let Some(d) = unresolved.or(blocked) {
-            d
-        } else {
-            self.warning("no straight rigid withdrawal was available for the spring installation")
-        };
+        let d = unresolved
+            .or(blocked)
+            .or(traced_collision)
+            .or(collision)
+            .or(screw_wait)
+            .unwrap_or_else(|| {
+                self.warning("no rigid withdrawal was available for the spring installation")
+            });
+        if !descended
+            && self
+                .deepest_stall
+                .as_ref()
+                .is_none_or(|best| self.steps.len() > best.depth)
+        {
+            self.deepest_stall = Some(SpringStall {
+                depth: self.steps.len(),
+                remaining: members,
+                diagnostic: d.clone(),
+            });
+        }
         self.failed.insert(present, d.clone());
         Err(d)
+    }
+
+    fn member(&self, m: usize) -> String {
+        format!("`{}` (member #{m})", self.names[m])
     }
 
     fn warning(&self, why: &str) -> crate::diag::Diagnostic {
@@ -2556,6 +2972,86 @@ pub fn conservative_separation_status(
     )
 }
 
+/// Certify a straight translation against a stationary solid. During an
+/// interval the gap can shrink by at most the translation from its midpoint.
+/// Supply conservative enclosing boxes for the two handles at the start.
+pub fn continuous_translation_status(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    stationary: Handle,
+    (moving_box, stationary_box): (BBox, BBox),
+    axis: [f64; 3],
+    travel: f64,
+) -> Status {
+    const CLEARANCE_MARGIN: f64 = 1e-6;
+    if !travel.is_finite() || travel < 0.0 || axis.iter().any(|d| !d.is_finite()) {
+        return Status::Indeterminate;
+    }
+    if trusted_box(&moving_box).is_none() || trusted_box(&stationary_box).is_none() {
+        return Status::Indeterminate;
+    }
+    let speed = axis[0].hypot(axis[1]).hypot(axis[2]);
+    let mut lo = 0.0_f64;
+    let mut hi = travel;
+    for (i, d) in axis.into_iter().enumerate() {
+        let start = stationary_box.min[i] - moving_box.max[i] - CLEARANCE_MARGIN;
+        let end = stationary_box.max[i] - moving_box.min[i] + CLEARANCE_MARGIN;
+        if d == 0.0 {
+            if start > 0.0 || end < 0.0 {
+                return Status::Pass;
+            }
+        } else {
+            let (a, b) = (start / d, end / d);
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
+        }
+    }
+    if lo > hi {
+        return Status::Pass;
+    }
+
+    let mut intervals = vec![(lo, hi)];
+    let mut unresolved = false;
+    for _ in 0..256 {
+        let Some((lo, hi)) = intervals.pop() else {
+            return if unresolved {
+                Status::Indeterminate
+            } else {
+                Status::Pass
+            };
+        };
+        let half = 0.5 * (hi - lo);
+        let mid = lo + half;
+        let mark = backend.arena_mark();
+        let sample = (|| {
+            let at = translate_sample(backend, moving, axis, mid).ok()?;
+            let gap = backend.separation(at, stationary).ok()?;
+            if gap.is_finite() && gap > half * speed + CLEARANCE_MARGIN {
+                return Some(Status::Pass);
+            }
+            if gap == 0.0 {
+                let v = backend.common_volume(at, stationary).ok()?;
+                if v.is_finite() && v > CLEARANCE_MARGIN {
+                    return Some(Status::Fail);
+                }
+            }
+            Some(Status::Indeterminate)
+        })();
+        if backend.arena_truncate(mark).is_err() {
+            return Status::Indeterminate;
+        }
+        match sample {
+            Some(Status::Pass) => continue,
+            Some(Status::Fail) => return Status::Fail,
+            Some(Status::Indeterminate) if half * speed > CLEARANCE_MARGIN => {
+                intervals.extend([(mid, hi), (lo, mid)]);
+            }
+            _ => unresolved = true,
+        }
+    }
+    Status::Indeterminate
+}
+
 /// Rotate `handle` about the mating-axis LINE — the axis DIRECTION `axis_dir` passing through
 /// the point `axis_loc` (mm) — by `angle` radians. This is the general-axis twist the
 /// assembly-motion **M3** search applies to a trapped part.
@@ -2679,7 +3175,11 @@ pub fn conservative_twist_clearance(
                             if dbg {
                                 eprintln!(
                                     "[twist_clr] JAM total={:.1}deg samples={} at phi={:.1}deg v={:.4}mm3 allow={:.3}",
-                                    total_angle.to_degrees(), samples, phi.to_degrees(), v, MOTION_CLEARANCE_ALLOWANCE
+                                    total_angle.to_degrees(),
+                                    samples,
+                                    phi.to_degrees(),
+                                    v,
+                                    MOTION_CLEARANCE_ALLOWANCE
                                 );
                             }
                             return Status::Fail; // a confident jam mid-twist
@@ -3232,6 +3732,7 @@ struct LocatedGeom<'a> {
 /// ([`crate::mechanism::thread_exemption`]), for each way the screw can leave along its axis.
 #[derive(Clone, Copy, Debug)]
 struct ScrewCut {
+    connector: usize,
     hole: usize,
     screw: usize,
     /// The hole frame's `+Z` (into the hole, world).
@@ -4530,6 +5031,95 @@ impl LocatedGeom<'_> {
         mv
     }
 
+    // After an unscrewed part turns the corner, judge against both full
+    // bodies. The axial thread allowance ends at the bend.
+    fn uncarved_departure(
+        &self,
+        backend: &mut impl GeometryBackend,
+        moving: usize,
+        other: usize,
+        (axis, length): ([f64; 3], f64),
+        candidate: &Candidate,
+    ) -> Status {
+        let Ok(corner) = translate_sample(backend, self.handles[moving], axis, length) else {
+            return Status::Indeterminate;
+        };
+        let bounds = self.sboxes[moving].map(|b| shifted_box(&b, axis, length));
+        sweep_pair(
+            backend,
+            corner,
+            bounds.as_ref(),
+            candidate.axis,
+            candidate.retraction,
+            sample_count(candidate.retraction),
+            self.handles[other],
+            self.sboxes[other].as_ref(),
+            false,
+            PRESS_FIT_ALLOWANCE,
+        )
+    }
+
+    // A reference uses its owner's translation and allows no intentional
+    // overlap with the bodies outside the moving cluster.
+    fn reference_sweep(
+        &self,
+        backend: &mut impl GeometryBackend,
+        reference: usize,
+        other: usize,
+        candidate: &Candidate,
+    ) -> Status {
+        let leg = |backend: &mut _, moving, bounds: Option<&BBox>, axis, travel| {
+            let sweep = |backend: &mut _, travel, samples| {
+                sweep_pair(
+                    backend,
+                    moving,
+                    bounds,
+                    axis,
+                    travel,
+                    samples,
+                    self.handles[other],
+                    self.sboxes[other].as_ref(),
+                    false,
+                    NEAR_BOUNDARY_EPSILON,
+                )
+            };
+            let status = sweep(backend, travel, sample_count(travel));
+            if status == Status::Fail {
+                return status;
+            }
+            let (travel, samples) = near_seat(travel);
+            worst(status, sweep(backend, travel, samples))
+        };
+        let moving = self.handles[reference];
+        let bounds = self.sboxes[reference];
+        let (prefix, moving, bounds) = if let Some((axis, length)) = candidate.pre {
+            let prefix = leg(backend, moving, bounds.as_ref(), axis, length);
+            if prefix == Status::Fail {
+                return prefix;
+            }
+            let Ok(corner) = translate_sample(backend, moving, axis, length) else {
+                return Status::Indeterminate;
+            };
+            (
+                prefix,
+                corner,
+                bounds.map(|b| shifted_box(&b, axis, length)),
+            )
+        } else {
+            (Status::Pass, moving, bounds)
+        };
+        worst(
+            prefix,
+            leg(
+                backend,
+                moving,
+                bounds.as_ref(),
+                candidate.axis,
+                candidate.retraction,
+            ),
+        )
+    }
+
     /// One `(m, o)` pair's verdict: `m`'s keyed turn against `o` (if keyed), then `m`'s
     /// straight withdrawal sweep against `o`, both box-gated.
     fn pair_pruned(
@@ -5780,7 +6370,7 @@ fn twist_pair(
                         1.0,
                     ) {
                         crate::collide::Verdict::Apart(_) | crate::collide::Verdict::Touch => {
-                            continue
+                            continue;
                         }
                         crate::collide::Verdict::Collide => return Status::Fail,
                         // Measured by the kernel after the turn, unless a proven collision

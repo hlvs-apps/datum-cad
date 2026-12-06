@@ -397,15 +397,25 @@ fn plan_deliverable_impl<B: GeometryBackend>(
         c
     };
     let mut leaf_hosts = BTreeSet::new();
-    if !design.printed_leaves.is_empty() {
+    let mut spring_products = BTreeSet::new();
+    if !design.printed_leaves.is_empty() || !design.coil_names.is_empty() {
         let bindings = datum_core::spring::SpringBindings::new(design, &graph);
         for site in &design.spring_sites {
-            if site.mount == datum_core::spring::SpringMount::Leaf {
+            let leaf = site.mount == datum_core::spring::SpringMount::Leaf;
+            let name = design.coil_names.get(&site.spring);
+            if leaf || name.is_some() {
                 if let Some(host) = bindings.resolve(site).map_err(|d| vec![d])? {
-                    leaf_hosts.insert(host.a);
+                    if leaf {
+                        leaf_hosts.insert(host.a);
+                    }
+                    if let Some(name) = name {
+                        spring_products.insert(name.name.clone());
+                    }
                 }
             }
         }
+        // Reserve explicitly named documents before assigning member-derived names.
+        taken.extend(spring_products.iter().cloned());
     }
     let mut member_occ: Vec<usize> = Vec::with_capacity(members.len());
     for (i, (shape, name)) in members.iter().zip(&names).enumerate() {
@@ -543,8 +553,13 @@ fn plan_deliverable_impl<B: GeometryBackend>(
         let component = plan.components.len();
         let pose = spring.pose.frame();
         let site = spring.pose.site();
+        let name = match spring.product {
+            Some(product) if spring_products.remove(&product) => product,
+            Some(product) => unique(&mut taken, &product),
+            None => unique(&mut taken, &spring.name),
+        };
         plan.components.push(PlannedComponent {
-            name: unique(&mut taken, &spring.name),
+            name,
             source: Source::DeformedElement(Box::new(spring.pose)),
         });
         plan.occurrences.push(PlannedOccurrence {

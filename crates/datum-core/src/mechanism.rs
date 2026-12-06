@@ -613,7 +613,14 @@ impl StaticsWalk {
             let Some(conn) = design.connectors.get(edge.connector) else {
                 continue;
             };
-            let modeled = conn.kind.mech_joint().is_some() || conn.kind == ConnectorKind::Nested;
+            let modeled = conn.kind.mech_joint().is_some()
+                || matches!(
+                    conn.kind,
+                    ConnectorKind::Nested
+                        | ConnectorKind::Dovetail { .. }
+                        | ConnectorKind::Bolted { .. }
+                        | ConnectorKind::BoltedWithWasher { .. }
+                );
             let fixed = conn.removed_dof() == DofSet::ALL
                 && conn.intended_free == DofSet::EMPTY
                 && conn.kind.ride().is_none();
@@ -652,7 +659,10 @@ impl StaticsWalk {
                 let axes: &[_] = match conn.kind {
                     ConnectorKind::Nested => &[NestLift, Spin],
                     ConnectorKind::Rest { .. } => &[Lift, TiltX, TiltY],
-                    ConnectorKind::Slide { .. } => &[Spin],
+                    ConnectorKind::Dovetail { .. } => &[Lift],
+                    ConnectorKind::Slide { .. }
+                    | ConnectorKind::Bolted { .. }
+                    | ConnectorKind::BoltedWithWasher { .. } => &[Spin],
                     _ => &[],
                 };
                 if !axes.is_empty() {
@@ -767,7 +777,19 @@ impl StaticsWalk {
                         },
                         1.0,
                     ),
-                    (ConnectorKind::Nested, _, 5) | (ConnectorKind::Rest { .. }, _, _) => (
+                    (ConnectorKind::Dovetail { .. }, _, 2) => (
+                        StaticsConstraint::UnmodeledReaction {
+                            connector: c.connector,
+                        },
+                        1.0,
+                    ),
+                    (ConnectorKind::Nested, _, 5)
+                    | (
+                        ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. },
+                        _,
+                        5,
+                    )
+                    | (ConnectorKind::Rest { .. }, _, _) => (
                         StaticsConstraint::UnmodeledReaction {
                             connector: c.connector,
                         },
@@ -1043,11 +1065,12 @@ pub fn solve_pose(
             Ok(Some(result)) => return result.pose,
             Ok(None) => {}
             Err(diagnostic) => {
-                return PoseSolution {
-                    coords: full_coords(design, &[]),
-                    statics_diagnostic: Some(diagnostic),
-                    ..PoseSolution::default()
-                };
+                // Keep the actual geometric closure for diagnostics when
+                // the physical equilibrium cannot be placed.
+                let mut pose = solve_geometric_pose(design, graph, overrides);
+                pose.converged = false;
+                pose.statics_diagnostic = Some(diagnostic);
+                return pose;
             }
         }
     }

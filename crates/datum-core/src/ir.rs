@@ -2731,6 +2731,8 @@ pub struct Design {
     /// part (another call of its builder, a rigid move of it) are looked up through
     /// [`Design::part_name`]. Rendered only when non-empty.
     pub part_names: BTreeMap<ShapeId, PartName>,
+    /// Names of separately fabricated printed coil specifications.
+    pub coil_names: BTreeMap<crate::spring::SpringId, PartName>,
 }
 
 /// One named shape's NAME and every place in the source that wrote it (LANGUAGE.md §7.5).
@@ -2892,6 +2894,7 @@ impl std::fmt::Debug for Design {
             spread_names: _,
             param,
             part_names,
+            coil_names,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2981,6 +2984,9 @@ impl std::fmt::Debug for Design {
         // Only a design that names a part renders it (LANGUAGE.md §7.5).
         if !part_names.is_empty() {
             d.field("part_names", part_names);
+        }
+        if !coil_names.is_empty() {
+            d.field("coil_names", coil_names);
         }
         d.finish()
     }

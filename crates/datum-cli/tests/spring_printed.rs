@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 const LEAF: &str = include_str!("../../../examples/printed_leaf_spring.datum");
+const STEM: &str = include_str!("../../../examples/printed_leaf_stem.datum");
 const COIL: &str = include_str!("../../../examples/printed_coil_spring.datum");
 const EXPOSED_ROOT: &str = include_str!("fixtures/spring-review-p3e/leaf_exposedroot_fem.datum");
 const COIL_FEM: &str = include_str!("fixtures/spring-review-p3e/coil_fem.datum");
@@ -33,7 +34,7 @@ fn printed_examples_check_assemble_and_count_only_the_separate_coil() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("spring.datum");
     for (source, kind, effort) in [
-        (LEAF, "printed leaf", "0.192000 N"),
+        (LEAF, "printed leaf", "0.192220 N"),
         (COIL, "printed coil", "0.066466 N"),
     ] {
         fs::write(&path, source).unwrap();
@@ -128,7 +129,8 @@ fn spring_design_doc_leaf_example_assembles() {
     fs::write(&path, source).unwrap();
     run(&path, "check", &[], 0);
     let (report, _) = run(&path, "assembly", &[], 0);
-    assert!(report.contains("0.192000 N"), "{report}");
+    // The elastica: 0.11% above the linear 0.192000 N at 3.3% of the span.
+    assert!(report.contains("0.192220 N"), "{report}");
 }
 
 #[test]
@@ -162,7 +164,9 @@ fn working_clearance_and_step_change_with_the_pose_but_the_print_does_not() {
     );
     let mut measurements = Vec::new();
     let mut working = Vec::new();
-    for (at, crown) in [("4.5mm", "1.5000..4.5000"), ("4mm", "1.0000..4.0000")] {
+    // The bent tip draws the crown 0.020 / 0.045 mm toward the root, so the
+    // vertical ray at the relaxed crown centre cuts a slightly shorter chord.
+    for (at, crown) in [("4.5mm", "1.5001..4.4999"), ("4mm", "1.0007..3.9993")] {
         fs::write(
             &source,
             fixture.replace("4mm, 4.5mm, 4.5mm", &format!("4mm, 4.5mm, {at}")),
@@ -396,5 +400,128 @@ fn an_error_found_before_spring_fem_keeps_its_code_and_fails() {
     assert!(
         diagnostics.contains("host backs 0.000000 mm² and requires 32.000000 mm²"),
         "{diagnostics}"
+    );
+}
+
+/// The Hochhaus-Verschalung leaf (PLA, 45 mm span, 6 × 1.5 mm, Ø6 crown on a 21 mm
+/// stem) over its 1.0 … 10.28 mm travel: the elastica force and strain, the
+/// certified rail range, and the bent leaf with its tilted stem in the assembled STEP.
+#[test]
+fn a_stemmed_leaf_certifies_its_large_deflection_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stem.datum");
+    fs::write(&path, STEM).unwrap();
+    run(&path, "check", &[], 0);
+    let (report, _) = run(&path, "assembly", &[], 0);
+    let row = report
+        .lines()
+        .find(|line| line.starts_with("spring #0 ("))
+        .unwrap();
+    for expected in [
+        "printed leaf): 0.118122 N at 1.000000 mm deflection",
+        "bearing PASS, clearance PASS, strength PASS (0.001090/0.012180 strain)",
+        "certified force range for rail #0: 0.118122 N at 35.000000 mm to 0.950219 N at 25.720000 mm",
+    ] {
+        assert!(row.contains(expected), "{row}");
+    }
+
+    // At full travel the crown has slid 5.6 mm out along the pad and still
+    // touches its underside. The leaf has bent down under the stem.
+    let pressed = STEM.replace("25.72mm, 35mm, 35mm", "25.72mm, 35mm, 25.72mm");
+    fs::write(&path, pressed).unwrap();
+    let step = dir.path().join("pressed.step");
+    let (report, _) = run(&path, "assembly", &["-o", step.to_str().unwrap()], 0);
+    assert!(
+        report.contains("0.950219 N at 10.280000 mm deflection"),
+        "{report}"
+    );
+    assert!(report.contains("(0.009714/0.012180 strain)"), "{report}");
+    let (ray, _) = run(&step, "inspect", &["--ray", "62.6037,12,40:0,0,-1"], 0);
+    let base = ray.split("body 2:").next().unwrap();
+    assert!(base.contains("at (62.6037, 12.0000, 25.7200)"), "{base}");
+}
+
+#[test]
+fn leaf_stem_and_travel_limits_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("limits.datum");
+    // A stem shorter than the leaf thickness is outside the builder domain.
+    fs::write(&path, STEM.replace("3mm, 21mm), 12mm", "3mm, 1mm), 12mm")).unwrap();
+    let (_, diagnostics) = run(&path, "check", &[], 1);
+    assert!(
+        diagnostics.contains("E0848") && diagnostics.contains("stem of 0 or t ≤ stem ≤ len"),
+        "{diagnostics}"
+    );
+    // A pad pressed 14 mm (31% of the 45 mm span) is beyond the travel limit.
+    fs::write(
+        &path,
+        STEM.replace("25.72mm, 35mm, 35mm", "22mm, 35mm, 22mm")
+            .replace("cylinder(9mm, 25.72mm", "cylinder(9mm, 22mm"),
+    )
+    .unwrap();
+    let (_, diagnostics) = run(&path, "assembly", &[], 1);
+    assert!(
+        diagnostics.contains("E0848") && diagnostics.contains("exceeds 0.3 times its span"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn parallel_slides_and_a_clamped_dovetail_carry_two_loaded_leaves() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spring_parallel_slides.datum");
+    let (report, _) = run(&source, "assembly", &[], 0);
+    assert!(report.contains("PASS: drive_force"), "{report}");
+    assert!(
+        report.contains("certified -1.900439..-0.236245 N over driver #0"),
+        "{report}"
+    );
+    assert!(
+        report.contains("Mounting instructions (verified order)"),
+        "{report}"
+    );
+    for site in [0, 1] {
+        let row = report
+            .lines()
+            .find(|row| row.starts_with(&format!("spring #{site} (")))
+            .unwrap();
+        assert!(
+            row.contains("| certified force range for slide #0:"),
+            "{row}"
+        );
+        assert!(row.contains("0.950219 N at 25.720000 mm"), "{row}");
+    }
+}
+
+#[test]
+fn an_unloaded_pivot_must_clear_the_leaf_over_its_entire_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("pivot.datum");
+    let model = STEM.replace("box(92mm, 24mm, 2mm)", "box(112mm, 24mm, 2mm)")
+        .replace("let base = fuse(foot,", "let axle = move(cylinder(4mm, 16mm, datum_z()), 105mm, 12mm, 0mm);\n    let base = fuse(axle, foot,")
+        .replace("emit assembly(base, pad, keeper);", r#"
+    let bore3 = move(cylinder(4.6mm, 16mm, datum_z()), 105mm, 12mm, 0mm);
+    let boom = cut(move(box(10mm, 8mm, 2mm), 101mm, 8mm, 11mm), bore3);
+    pivot(provide(base.pin3, Seat { d: 4mm }, axle),
+          provide(boom.axle, Seat { d: 4.6mm }, bore3));
+    emit assembly(base, pad, keeper, boom);"#);
+    fs::write(&source, &model).unwrap();
+    let (report, _) = run(&source, "simulate", &["--motion"], 0);
+    assert!(
+        report.contains("certified -0.950219..-0.118122 N over driver #0"),
+        "{report}"
+    );
+
+    // The longer arm still points away from the beam at every sampled rail
+    // pose, but its free rotation can now carry it into the spring.
+    fs::write(
+        &source,
+        model.replace("box(10mm, 8mm, 2mm)", "box(80mm, 8mm, 2mm)"),
+    )
+    .unwrap();
+    let (report, diagnostics) = run(&source, "simulate", &["--motion"], 3);
+    assert!(
+        diagnostics.contains("W0830") && report.contains("uncertified force range"),
+        "{report}\n{diagnostics}"
     );
 }

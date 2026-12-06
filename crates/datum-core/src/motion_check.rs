@@ -448,23 +448,6 @@ pub fn check_motion_in_view(
     // Each settled sample has its own dense solve budget. Bound the total
     // number of driver slices as well when a design exposes many drivers.
     const MAX_SETTLED_SWEEPS: usize = 8;
-    let sweep_cap = if finished.is_some() {
-        MAX_SETTLED_SWEEPS
-    } else {
-        ranged.len()
-    };
-    if let Some(j) = ranged
-        .get(sweep_cap)
-        .and_then(|&j| design.mech_joints.get(j))
-    {
-        report.spring_diagnostics.push(
-            crate::diag::Diagnostic::warning(
-                format!("settled motion exceeds the {MAX_SETTLED_SWEEPS}-driver sweep budget"),
-                j.span,
-            )
-            .with_code("W0830"),
-        );
-    }
     let mut covered: Vec<usize> = Vec::new();
     // The free pivots some sweep turns (their angle differs from the build pose's at a
     // sample): moved with a swept joint, so their turn is checked with it.
@@ -473,10 +456,29 @@ pub fn check_motion_in_view(
         let d = (a - b).rem_euclid(std::f64::consts::TAU);
         d.min(std::f64::consts::TAU - d) > 1e-6
     };
-    for &j in ranged.iter().take(sweep_cap) {
+    for &j in &ranged {
         if covered.contains(&j) {
             continue;
         }
+        // A parallel guide swept through the same coordinate by the loop
+        // solver is already covered. Charge only independent settled sweeps.
+        if finished.is_some() && report.sweeps.len() >= MAX_SETTLED_SWEEPS {
+            report.spring_diagnostics.push(
+                crate::diag::Diagnostic::warning(
+                    format!("settled motion exceeds the {MAX_SETTLED_SWEEPS}-driver sweep budget"),
+                    design.mech_joints[j].span,
+                )
+                .with_code("W0830"),
+            );
+            break;
+        }
+        let spring_motion = spring_scene
+            .as_ref()
+            .and_then(|scene| scene.bounded_motion(j));
+        let affine_translation = finished.is_some()
+            && spring_motion.as_ref().is_some_and(|motion| {
+                motion.translates_loads(design.mech_joints[j].kind, actual, graph)
+            });
         let (lo, hi) = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
         // Which ranged joints move with this one: probe it at the sweep's 17 starting samples
         // with the others free — a joint that comes back to where it was at the far end (a
@@ -492,11 +494,11 @@ pub fn check_motion_in_view(
             }
             placements_at(design, graph, overrides)
         };
-        let probes: Vec<Vec<Option<Vec<f64>>>> = (0..=16)
-            .map(|i| {
-                let v = lo + (hi - lo) * i as f64 / 16.0;
-                crate::mechanism::joint_values(design, graph, &poses_at(&[(j, 0, v)]).1)
-            })
+        let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
+        let initial_poses: Vec<_> = qs.iter().map(|&v| poses_at(&[(j, 0, v)])).collect();
+        let probes: Vec<_> = initial_poses
+            .iter()
+            .map(|(_, solved)| crate::mechanism::joint_values(design, graph, solved))
             .collect();
         let moved_with: Vec<usize> = ranged
             .iter()
@@ -544,9 +546,11 @@ pub fn check_motion_in_view(
             poses_at(&o)
         };
         // Samples: 17 even, refined until no part moves more than the step (widest first).
-        let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
-        let mut poses: Vec<(Option<Vec<Option<Transform>>>, crate::assembly::SolveResult)> =
-            qs.iter().map(|&q| at(q)).collect();
+        let mut poses = if fixed.is_empty() {
+            initial_poses
+        } else {
+            qs.iter().map(|&q| at(q)).collect()
+        };
         let travel =
             |a: &Option<Vec<Option<Transform>>>, b: &Option<Vec<Option<Transform>>>| -> f64 {
                 let (Some(a), Some(b)) = (a, b) else {
@@ -663,6 +667,7 @@ pub fn check_motion_in_view(
                     base: &base_solved,
                     members: &spring_handles,
                     drivers: &ranged,
+                    affine_translation,
                 };
                 if actual.obligations.iter().any(|o| {
                     o.predicate.as_ref().is_some_and(|p| {
@@ -731,8 +736,14 @@ pub fn check_motion_in_view(
             );
         }
         if let Some(scene) = &spring_scene {
-            (sweep.springs, sweep.spring_diagnostics) =
-                scene.check_sweep(j, &qs, &poses, &mut pose_at, backend);
+            (sweep.springs, sweep.spring_diagnostics) = scene.check_sweep(
+                j,
+                spring_motion.as_ref(),
+                &qs,
+                &poses,
+                &mut pose_at,
+                backend,
+            );
         }
         if let Some(model) = &finished {
             let context = statics::SweepContext {
@@ -742,17 +753,39 @@ pub fn check_motion_in_view(
                 base: &base_solved,
                 members: &spring_handles,
                 drivers: &ranged,
+                affine_translation,
             };
-            if !context.branch_bounded(j, lo, hi) {
+            if lo != hi && !context.affine_rail(j) {
                 for pair in &mut sweep.pairs {
-                    if pair.status == Status::Pass {
+                    if pair.status == Status::Pass
+                        && !spring_motion.as_ref().is_some_and(|motion| {
+                            motion.translates_pair(design.mech_joints[j].kind, pair.a, pair.b)
+                        })
+                    {
                         pair.status = Status::Indeterminate;
                         pair.certified = false;
                         pair.detail = "settled relative travel has no certified bound".into();
                     }
                 }
+                // Printed intervals bound both seats kinematically and enclose
+                // the full travel of every other body, including passive ones.
+                // Their clearance and force proof is independent of whether
+                // the reactions in the rest of the mechanism have a bound.
                 for range in &mut sweep.springs {
-                    range.certified = false;
+                    let printed = actual
+                        .spring_sites
+                        .get(range.site.0)
+                        .and_then(|site| actual.springs.get(site.spring.0))
+                        .is_some_and(|s| {
+                            matches!(
+                                s.kind,
+                                crate::spring::SpringKind::Leaf(_)
+                                    | crate::spring::SpringKind::PrintedCoil(_)
+                            )
+                        });
+                    if !printed && !affine_translation {
+                        range.certified = false;
+                    }
                 }
             }
             let (bounds, diagnostics) =

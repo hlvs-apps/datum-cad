@@ -999,19 +999,6 @@ const BORE_RING_MM: f64 = 0.3;
 /// Rays per ring of [`rod_engagement`].
 const RING_RAYS: usize = 8;
 
-/// Finished engagement in the positive direction of a rail, for preload release.
-pub(crate) fn rail_opening_engagement(
-    design: &Design,
-    graph: &AssemblyGraph,
-    solved: &SolveResult,
-    backend: &mut impl GeometryBackend,
-    (handles, bounds): (&[Option<Handle>], &[Option<BBox>]),
-    connector: usize,
-) -> Option<f64> {
-    finished_guide_engagement(design, graph, solved, backend, (handles, bounds), connector)
-        .map(|(_, along)| along)
-}
-
 /// Finished slide or rail engagement in both directions, for axial mounting.
 pub(crate) fn finished_guide_engagement(
     design: &Design,

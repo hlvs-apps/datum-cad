@@ -1,0 +1,36 @@
+// A printed PLA leaf with a rigid stem: 45 mm span, 6 x 1.5 mm section, and a
+// Ø6 crown on a 21 mm stem. A rail-guided pad pushes the crown down by
+// 1.0 ... 10.28 mm (2.2 ... 22.8% of the span), so the large-deflection
+// (elastica) law applies. Run: datum assembly examples/printed_leaf_stem.datum
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let foot = box(12mm, 24mm, 16mm);
+    let floor = move(box(92mm, 24mm, 2mm), 0mm, 0mm, -2mm);
+    let pin = move(cylinder(5mm, 42mm, datum_z()), 80mm, 12mm, 0mm);
+    let shoulder = move(cylinder(9mm, 25.72mm, datum_z()), 80mm, 12mm, 0mm);
+    let key = move(box(4mm, 4mm, 42mm), 86mm, 10mm, 0mm);
+    let leaf = move(printed_leaf(45mm, 6mm, 1.5mm, 10mm, 3mm, 21mm), 12mm, 12mm, 12mm);
+    let base = fuse(foot, floor, pin, shoulder, key, leaf);
+    base.material = pla;
+    base.print_up = (0, 0, 1);
+
+    let bore = move(cylinder(5.5mm, 3mm, datum_z()), 80mm, 12mm, 0mm);
+    let slot = move(box(4.5mm, 4.5mm, 3mm), 85.75mm, 9.75mm, 0mm);
+    let pad = cut(cut(move(box(42mm, 20mm, 3mm), 50mm, 2mm, 0mm), bore), slot);
+    let slide_a = provide(base.slide, Seat { d: 5mm }, pin);
+    let slide_b = provide(pad.slide, Seat { d: 5.5mm }, bore);
+    rail(slide_a, slide_b, 25.72mm, 35mm, 35mm);
+
+    let keeper_bore = move(cylinder(5.1mm, 3mm, datum_z()), 80mm, 12mm, 0mm);
+    let keeper = cut(move(cylinder(9mm, 3mm, datum_z()), 80mm, 12mm, 0mm), keeper_bore);
+    let keeper_seat = move(cylinder(1mm, 1mm, datum_z()), 80mm, 12mm, 38mm);
+    glue(provide(base.keeper_seat, Seat { d: 5mm }, keeper_seat),
+         provide(keeper.mount, Seat { d: 5mm }, keeper_bore));
+
+    let tip = move(cylinder(1mm, 1mm, datum_z()), 57mm, 12mm, 0mm);
+    let bias = leaf_between(leaf, provide(pad.tip, Seat { d: 6mm }, tip));
+    obligation(spring_force(bias) >= 0.1N, fdm);
+    emit assembly(base, pad, keeper);
+}

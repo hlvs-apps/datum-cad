@@ -142,19 +142,6 @@ impl Basis {
     }
 }
 
-pub(super) fn apply(matrix: &[Vec<f64>], x: &[f64]) -> Vec<f64> {
-    matrix.iter().map(|row| dot(row, x)).collect()
-}
-
-pub(super) fn reduced(matrix: &[Vec<f64>], axes: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    axes.iter()
-        .map(|axis| {
-            let applied = apply(matrix, axis);
-            axes.iter().map(|other| dot(other, &applied)).collect()
-        })
-        .collect()
-}
-
 pub(super) fn symmetrize(matrix: &mut [Vec<f64>]) {
     let original = matrix.to_vec();
     for (i, row) in matrix.iter_mut().enumerate() {

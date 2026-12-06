@@ -71,9 +71,16 @@ impl GeneralPose {
             .map(|site| site.span)
             .unwrap_or(Span::new(0, 0));
         match self.body {
-            Body::Leaf(p) => Ok(p
-                .leaf
-                .working_span(scratch, p.leaf.nose - self.length, span)),
+            Body::Leaf(p) => {
+                let bend = p.leaf.bend(self.length).ok_or_else(|| {
+                    self.diagnostic(
+                        design,
+                        "printed leaf has no converged large-deflection equilibrium at this pose",
+                        "E0851",
+                    )
+                })?;
+                Ok(p.leaf.working_span(scratch, &bend, span))
+            }
             Body::Flexure { hinge, .. } => Ok(hinge.geometry(scratch, self.length, span)),
             Body::PrintedCoil(p) => Ok(p.coil.geometry(scratch, self.length, span)),
             Body::Extension(pose) => pose
@@ -567,13 +574,15 @@ fn wrenches([a, b]: [Transform; 2], body: &Body, length: f64, effort: Effort) ->
     match effort {
         Effort::Force(force) => {
             if let Body::Leaf(p) = body {
-                let point = a.apply([p.leaf.length, 0.0, length]);
+                // The frictionless pad force acts through the crown centre.
+                let lever = p.leaf.state(length).crown[0];
+                let point = a.apply([lever, 0.0, length]);
                 let arm = b.inverse().apply(point);
                 let on_pad = b.inverse().apply_dir(a.z_axis().map(|z| force * z));
                 return [
                     LocalWrench {
                         force: [0.0, 0.0, -force],
-                        moment: [0.0, force * p.leaf.length, 0.0],
+                        moment: [0.0, force * lever, 0.0],
                     },
                     LocalWrench {
                         force: on_pad,
@@ -1590,9 +1599,9 @@ pub(crate) fn static_limits(
         }
         SpringKind::Leaf(_) => {
             if let Body::Leaf(leaf) = p.body {
-                if lo >= leaf.leaf.nose {
+                if lo >= leaf.leaf.free_height() {
                     leaf.check(lo).map_err(|(code, why)| failure(why, code))?;
-                } else if hi < leaf.leaf.nose {
+                } else if hi < leaf.leaf.free_height() {
                     leaf.check(hi).map_err(|(code, why)| failure(why, code))?;
                 }
             }

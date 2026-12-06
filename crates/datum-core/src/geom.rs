@@ -9710,6 +9710,32 @@ mod tests {
         result.design
     }
 
+    #[test]
+    fn local_boolean_features_do_not_trigger_an_assembly_solve() {
+        let design = design_of(include_str!("../../../examples/printed_leaf_stem.datum"));
+        let graph = crate::assembly::build_graph(&design);
+        let local = design
+            .shapes
+            .iter()
+            .find(|s| {
+                s.kind == ShapeKind::Fuse
+                    && s.inputs
+                        .iter()
+                        .all(|id| graph.parts.iter().all(|p| p.shape != *id))
+            })
+            .unwrap();
+        let mut backend = StubBackend::new();
+        let mut lowerer = Lowerer::new(&design, &mut backend);
+        assert!(lowerer.fuse_transforms(&local.inputs).is_none());
+        assert!(lowerer.fuse_poses.is_none());
+
+        let members: Vec<_> = graph.parts.iter().map(|p| p.shape).collect();
+        let placed = lowerer.fuse_transforms(&members).unwrap();
+        assert!(members
+            .iter()
+            .any(|&id| placed.get(id) != crate::assembly::Transform::IDENTITY));
+    }
+
     const GEAR_PAIR: &str = r#"
         struct Bore     { d: Length, fit: FitClass }
         struct GearMesh { module: Length, pa: Angle, teeth: Count }

@@ -855,7 +855,7 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | E0372 | assignment target is not `part.process` / `part.material` / `part.print_up` *(typeck → `E0100`)* | the only assignable places are `part.process`, `part.material` and `part.print_up` |
 | E0373 | `part.process = …` / `part.material = …` LHS base isn't a bare name | name the part on the left |
 | E0374 | RHS of `part.process = …` isn't a process (`fdm`) or process settings (`fdm { … }`) | assign a built-in process ident, optionally with settings |
-| E0375 | `.process` / `.material` assigned on a non-part (e.g. a standard part) | assign them only on a made part |
+| E0375 | `.process` / `.material` assigned on a non-part, or `.name` assigned on a value that cannot be named | assign manufacturing fields on made parts, and `.name` on parts, assemblies, printed coils or lists of those |
 | E0377 | reading `.process` of a non-shape/part | only parts have `.process` |
 | E0378 | a named arg passed to a positional callee *(typeck → `E0100`)* | builtins/contracts are positional only |
 
@@ -2951,8 +2951,10 @@ A load or stop needs unambiguous located, placed operands in an emitted assembly
 A drive metric must select one joint with an explicit `at`. Active stop normals
 must agree within 0.1°. A dead couple needs a coaxial rotation. A seated
 `nest` must balance without tension along its lift axis, and a `rest` cannot
-carry a normal reaction or tipping moment. Statics also rejects connectors
-whose free motion it cannot represent.
+carry a normal reaction or tipping moment. A round slide or bolt cannot supply
+a spin reaction, and a dovetail cannot supply a withdrawal-axis reaction.
+Other constraints can carry these reactions through a closed load path.
+Statics also rejects connectors whose free motion it cannot represent.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent
 load path or model separating contact with a rail or pivot and a separate
@@ -3012,7 +3014,8 @@ end can engage and stay captured through travel.
 
 The leaf or rectangular coil has dimensions outside its documented ratios,
 the selected material or process lacks the FDM filament settings, the section
-is below the FDM minimum wall, or a leaf bends more than 10% of its span.
+is below the FDM minimum wall, or a leaf's crown travel exceeds 30% of its span.
+A leaf stem must be zero or between the leaf thickness and its span.
 A living hinge requires a span of at least ten thicknesses, travel within
 ±30°, and web dimensions large enough for the two-extrusion-width and
 two-layer minima projected into the relaxed print orientation.
@@ -3046,6 +3049,18 @@ The dimensions or deformation are outside the model of the spring kind:
 **Fix:** use positive stock properties and bring the specified dimensions,
 travel or service swell into the supported range of the kind.
 
+#### E0851 — printed leaf has no unique large-deflection equilibrium
+
+The elastica of a `printed_leaf` (with or without a stem) has no unique
+equilibrium with positive stiffness up to 35% of its span, or the bounded solve
+did not converge at an operating pad height. Under that condition a pad height
+could match several bent shapes, or none. The same message reports a working
+shape that cannot be solved at a pose.
+
+**Fix:** shorten the stem relative to the span if the builder rejects the
+equilibrium screen. Reduce the operating travel if the solver cannot converge
+at the installed pad height.
+
 #### W0830 — spring motion interval could not be certified
 
 A passive loop, unswept or combined driver, or an unresolved bearing/guide/obstacle
@@ -3073,6 +3088,9 @@ indeterminate. Align the bearing locators to the finished planes in that case.
 
 The bounded mounting search could not establish clearance or a supported
 transition, prove that the closure can hold preload, or finish within its cap.
+For a stalled search, the diagnostic gives the number of verified withdrawals
+at the deepest state it reached and describes the candidate it could not use.
+Other mounting orders can remain open for verification.
 
 **Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
 and secure the closing member before releasing the preload hold. For a supported axial

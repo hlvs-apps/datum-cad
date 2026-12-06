@@ -111,11 +111,14 @@ impl Bom {
                 has_hinge = true;
                 continue;
             }
-            if let Some(key) = design
+            if let Some(mut key) = design
                 .springs
                 .get(site.spring.0)
                 .and_then(|spec| spring_line_key(spec.kind))
             {
+                if let Some(name) = design.coil_names.get(&site.spring) {
+                    key.designation = format!("{} — {}", name.name, key.designation);
+                }
                 *groups.entry(key).or_insert(0) += 1;
             }
         }

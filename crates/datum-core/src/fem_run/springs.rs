@@ -277,7 +277,12 @@ fn run_case(
         .unwrap_or(crate::span::Span::new(0, 0));
     let (part, fixture, load, force, expected, limit, mfg, leaf_gauge) = match p.body {
         Body::Leaf(leaf) => {
-            let delta = leaf.leaf.nose - length;
+            let delta = leaf.leaf.travel(length);
+            if leaf.leaf.stem > 0.0 {
+                return Err(unresolved(
+                    "a leaf with a stem is outside the linear FEM cross-check".into(),
+                ));
+            }
             if delta > 0.05 * leaf.leaf.length {
                 return Err(unresolved("leaf motion is outside the linear FEM cross-check (deflection > 5% of the span)".into()));
             }

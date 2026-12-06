@@ -55,7 +55,9 @@ impl GeneralInstalled {
                     .get(pose.site.0)
                     .map(|s| s.span)
                     .unwrap_or(crate::span::Span::new(0, 0));
-                let shape = p.leaf.working_span(&mut scratch, 0.0, span);
+                let shape = p
+                    .leaf
+                    .working_span(&mut scratch, &p.leaf.relaxed_bend(), span);
                 let (relaxed, _) =
                     crate::geom::lower_shape_to(&scratch, backend, shape).map_err(|d| {
                         fail(d.first().map_or_else(
@@ -73,7 +75,7 @@ impl GeneralInstalled {
             Body::Flexure { .. } => {
                 return Err(fail(
                     "living hinges must arrive as one pre-joined print".into(),
-                ))
+                ));
             }
             Body::Strip(_, spec) => Mount::Strip(spec),
             Body::Ring {
@@ -105,7 +107,7 @@ impl GeneralInstalled {
         Ok(Self { pose, body, mount })
     }
 
-    pub(super) fn installed(&self, present: u64) -> bool {
+    pub(super) fn installed(&self, present: &[bool]) -> bool {
         let ends = [self.pose.members.a, self.pose.members.b];
         if !ends.into_iter().all(|m| Scene::present(present, m)) {
             return false;
@@ -120,7 +122,7 @@ impl GeneralInstalled {
         }
     }
 
-    pub(super) fn is_torsion_hub(&self, present: u64, moving: usize) -> bool {
+    pub(super) fn is_torsion_hub(&self, present: &[bool], moving: usize) -> bool {
         matches!(self.mount, Mount::Torsion)
             && self.pose.members.b == moving
             && self.installed(present)
@@ -157,7 +159,7 @@ impl GeneralInstalled {
     fn leaf_path(
         &self,
         scene: &Scene<'_>,
-        transition: Transition,
+        transition: Transition<'_>,
         leaf: LeafPose,
         backend: &mut impl GeometryBackend,
     ) -> Result<SpringStep, Diagnostic> {
@@ -170,7 +172,7 @@ impl GeneralInstalled {
         } = transition;
         let p = &self.pose;
         let up = p.frame.z_axis();
-        let delta = leaf.leaf.nose - p.length;
+        let delta = leaf.leaf.travel(p.length);
         let fail = |why, witnessed| self.diag(scene, why, witnessed);
         if moving != p.members.b || norm(sub(up, axis)) * travel > 1e-6 {
             return Err(fail(
@@ -195,7 +197,7 @@ impl GeneralInstalled {
                         backend,
                         p.members,
                         p.frame,
-                        [p.length, leaf.leaf.nose - SEAT_LINEAR_TOLERANCE],
+                        [p.length, leaf.leaf.free_height() - SEAT_LINEAR_TOLERANCE],
                         present,
                         up,
                     )
@@ -210,7 +212,7 @@ impl GeneralInstalled {
         let measure = |e: GeometryError| fail(e.message, false);
         let fixed = [p.frame; 2];
         let sliding = [p.frame, shift(p.frame, scale(up, -delta))];
-        let heights = [p.length, leaf.leaf.nose];
+        let heights = [p.length, leaf.leaf.free_height()];
         let clear = |backend: &mut _, body, frames, pad| {
             crate::spring_pose::printed::leaf_clear(backend, leaf.leaf, heights, frames, body, pad)
                 .map_err(measure)
@@ -235,7 +237,7 @@ impl GeneralInstalled {
                 && !crate::spring_pose::printed::leaf_clear(
                     backend,
                     leaf.leaf,
-                    [leaf.leaf.nose; 2],
+                    [leaf.leaf.free_height(); 2],
                     [sliding[1], shift(p.frame, scale(up, -travel))],
                     member.handle,
                     false,
@@ -246,6 +248,30 @@ impl GeneralInstalled {
                     "pad approach reaches the relaxed leaf outside its crown".into(),
                     false,
                 ));
+            }
+        }
+        if let Some(travel) = release.filter(|&travel| travel > 0.0) {
+            for (i, member) in scene
+                .members
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !present[*i])
+            {
+                if !crate::spring_pose::printed::leaf_clear(
+                    backend,
+                    leaf.leaf,
+                    [p.length, p.length + travel],
+                    fixed,
+                    member.handle,
+                    false,
+                )
+                .map_err(measure)?
+                {
+                    return Err(fail(
+                        format!("release of the leaf reaches later member #{i}"),
+                        false,
+                    ));
+                }
             }
         }
         for h in scene
@@ -268,7 +294,35 @@ impl GeneralInstalled {
             .iter()
             .filter(|s| s.pose.site != p.site && s.installed(present))
         {
-            if !clear(backend, other.body.handle, fixed, false)? {
+            // If one pad closes several leaves, they flex concurrently. The
+            // other leaf's final shape alone cannot bound that interaction.
+            let obstacle = match other.mount {
+                Mount::Leaf(other_leaf, _) if other.pose.members.b == moving => {
+                    let leaf = other_leaf.leaf;
+                    let travel = leaf.travel(other.pose.length);
+                    let margin = leaf.thickness.max(0.005);
+                    let r = (0.5 * leaf.width).max(leaf.nose) + margin;
+                    let min = [-leaf.nose - margin, -r, -travel - leaf.nose - margin];
+                    let max = [
+                        leaf.length + leaf.stem + leaf.nose + margin,
+                        r,
+                        leaf.free_height() + margin,
+                    ];
+                    let [x, y, z] = sub(max, min);
+                    let envelope = backend.box3(x, y, z).map_err(measure)?;
+                    place(
+                        backend,
+                        envelope,
+                        &other
+                            .pose
+                            .frame
+                            .compose(&Transform::translation(min[0], min[1], min[2])),
+                    )
+                    .map_err(measure)?
+                }
+                _ => other.body.handle,
+            };
+            if !clear(backend, obstacle, fixed, false)? {
                 return Err(fail(
                     format!(
                         "leaf mounting envelope reaches spring #{}",
@@ -283,7 +337,7 @@ impl GeneralInstalled {
             moving,
             scale(axis, -1.0),
             delta,
-            leaf.leaf.rate(leaf.material) * delta,
+            leaf.leaf.force(leaf.material, p.length),
         );
         step.release_at_stop = release;
         Ok(step)
@@ -292,7 +346,7 @@ impl GeneralInstalled {
     fn axial_path(
         &self,
         scene: &Scene<'_>,
-        transition: Transition,
+        transition: Transition<'_>,
         backend: &mut impl GeometryBackend,
     ) -> Result<SpringStep, Diagnostic> {
         let Transition {
@@ -327,7 +381,11 @@ impl GeneralInstalled {
         let (action, stroke, peak, mut tube) = match self.mount {
             Mount::PrintedCoil(c) => {
                 if c.guide.member != p.members.a
-                    && !scene.secured(present & !(1 << moving), c.guide.member, p.members.a)
+                    && !scene.secured(
+                        &Scene::without(present, moving),
+                        c.guide.member,
+                        p.members.a,
+                    )
                 {
                     return Err(fail(
                         "printed coil guide must be fixed to the first seat during installation"
@@ -396,7 +454,7 @@ impl GeneralInstalled {
                 p.frame,
                 entry,
                 &scene.members,
-                present & !(1 << moving),
+                &Scene::without(present, moving),
             )?;
             let entry = Envelope {
                 length: entry.length + above,
@@ -461,7 +519,7 @@ impl GeneralInstalled {
         scene: &Scene<'_>,
         pins: &[Pin; 2],
         keepers: [Keeper; 2],
-        transition: Transition,
+        transition: Transition<'_>,
         backend: &mut impl GeometryBackend,
     ) -> Result<SpringStep, Diagnostic> {
         let Transition {
@@ -513,7 +571,7 @@ impl GeneralInstalled {
         if travel <= 0.0 {
             return Err(fail("hook keeper travel is unmeasured".to_owned(), false));
         }
-        let absent = present & !(1 << moving);
+        let absent = &Scene::without(present, moving);
         let measured = (|| {
             let free = entry_travel(
                 backend,
@@ -621,7 +679,7 @@ impl GeneralInstalled {
     fn leg_path(
         &self,
         scene: &Scene<'_>,
-        transition: Transition,
+        transition: Transition<'_>,
         backend: &mut impl GeometryBackend,
     ) -> Result<SpringStep, Diagnostic> {
         use crate::spring::wire_ends::TorsionSpan;
@@ -647,7 +705,7 @@ impl GeneralInstalled {
                 "leg capture needs a straight axial hub approach in this winding protocol".into(),
             ));
         }
-        let installed = present & !(1 << moving);
+        let installed = &Scene::without(present, moving);
         let reach = entry_travel(
             backend,
             coil_axis,
@@ -774,7 +832,7 @@ impl GeneralInstalled {
         scene: &Scene<'_>,
         backend: &mut impl GeometryBackend,
         axis: Transform,
-        transition: Transition,
+        transition: Transition<'_>,
         obstacles: &[Handle],
         hub: Handle,
         pose: crate::spring::wire_ends::TorsionPose,
@@ -942,8 +1000,8 @@ impl GeneralInstalled {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Transition {
-    pub(super) present: u64,
+pub(super) struct Transition<'a> {
+    pub(super) present: &'a [bool],
     pub(super) moving: usize,
     pub(super) axis: [f64; 3],
     pub(super) travel: f64,
@@ -951,10 +1009,96 @@ pub(super) struct Transition {
 }
 
 impl Scene<'_> {
+    /// The second leg of a non-closing withdrawal starts at its first
+    /// bend. Every active spring stays in its seated pose during this leg.
+    pub(crate) fn check_departure(
+        &self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        moving: usize,
+        (first, length): ([f64; 3], f64),
+        second: [f64; 3],
+        travel: f64,
+    ) -> Result<(), Diagnostic> {
+        use crate::discharge::Status;
+
+        let start = scale(first, length);
+        let member = self.members[moving];
+        let corner_box = BBox {
+            min: std::array::from_fn(|k| member.bounds.min[k] + start[k]),
+            max: std::array::from_fn(|k| member.bounds.max[k] + start[k]),
+        };
+        let swept = swept_bounds(corner_box, scale(second, travel));
+        let clear_box = |bounds| {
+            crate::assembly_collision::box_separation(&swept, &bounds).is_some_and(|gap| gap > 0.0)
+        };
+        let mut corner = None;
+        let mut test = |backend: &mut _, obstacle: Solid| {
+            let moving = match corner {
+                Some(h) => h,
+                None => {
+                    let h = place(backend, member.handle, &shift(Transform::IDENTITY, start))?;
+                    corner = Some(h);
+                    h
+                }
+            };
+            Ok::<_, GeometryError>(crate::insertion::continuous_translation_status(
+                backend,
+                moving,
+                obstacle.handle,
+                (corner_box, obstacle.bounds),
+                second,
+                travel,
+            ))
+        };
+        for s in self.springs.iter().filter(|s| Self::installed(s, present)) {
+            let frame = &s.pose.mount_frames[0];
+            let bounds = s.envelope.bounds(frame);
+            if clear_box(bounds) {
+                continue;
+            }
+            let clearance = s
+                .envelope
+                .build(backend, frame)
+                .and_then(|handle| test(backend, Solid { handle, bounds }));
+            if !matches!(clearance, Ok(Status::Pass)) {
+                return Err(self.diagnostic(
+                    &s.pose,
+                    "member withdrawal",
+                    format!("the second leg of member #{moving} could not clear the compression spring's bow allowance"),
+                    false,
+                ));
+            }
+        }
+        for s in &self.general {
+            let obstacle = if s.installed(present) {
+                Some(s.body)
+            } else {
+                match s.mount {
+                    Mount::Leaf(_, leaf) if present[s.pose.members.a] => Some(leaf),
+                    _ => None,
+                }
+            };
+            let Some(obstacle) = obstacle.filter(|s| !clear_box(s.bounds)) else {
+                continue;
+            };
+            match test(backend, obstacle) {
+                Ok(Status::Pass) => {}
+                Ok(Status::Fail) => return Err(s.diag(
+                    self, format!("the second leg of member #{moving} collides with the spring"), true,
+                )),
+                Ok(Status::Indeterminate) | Err(_) => return Err(s.diag(
+                    self, format!("spring clearance along the second leg of member #{moving} could not be certified"), false,
+                )),
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn general_transition(
         &self,
         backend: &mut impl GeometryBackend,
-        transition: Transition,
+        transition: Transition<'_>,
         steps: &mut Vec<SpringStep>,
     ) -> Result<(), Diagnostic> {
         let Transition {
@@ -964,7 +1108,7 @@ impl Scene<'_> {
             travel,
             ..
         } = transition;
-        let after = present & !(1 << moving);
+        let after = &Scene::without(present, moving);
         for s in &self.general {
             let Mount::Leaf(_, leaf) = s.mount else {
                 continue;
@@ -992,6 +1136,14 @@ impl Scene<'_> {
                 self.hardware_clear(backend, present, &[sweep])
                     .map_err(fail)?;
             } else if let Some(member) = self.members.get(moving) {
+                if crate::assembly_collision::box_separation(
+                    &swept_bounds(member.bounds, delta),
+                    &leaf.bounds,
+                )
+                .is_some_and(|gap| gap > 0.0)
+                {
+                    continue;
+                }
                 let sweep = swept_box(backend, member.bounds, delta).map_err(fail)?;
                 if overlap(backend, sweep, leaf.handle).map_err(fail)? {
                     return Err(s.diag(
@@ -1010,6 +1162,14 @@ impl Scene<'_> {
                     continue;
                 };
                 let delta = scale(axis, travel);
+                if crate::assembly_collision::box_separation(
+                    &swept_bounds(member.bounds, delta),
+                    &s.body.bounds,
+                )
+                .is_some_and(|gap| gap > 0.0)
+                {
+                    continue;
+                }
                 let result = swept_box(backend, member.bounds, delta)
                     .and_then(|h| overlap(backend, h, s.body.handle))
                     .and_then(|hit| {
@@ -1038,7 +1198,7 @@ impl Scene<'_> {
                             self,
                             format!("later approach of member #{moving} meets the spring envelope"),
                             false,
-                        ))
+                        ));
                     }
                     Err(e) => return Err(s.diag(self, e.message, false)),
                 }
@@ -1062,7 +1222,7 @@ impl Scene<'_> {
     fn general_hardware_entry(
         &self,
         backend: &mut impl GeometryBackend,
-        present: u64,
+        present: &[bool],
         moving: usize,
         spring: &GeneralInstalled,
     ) -> GeometryResult<()> {
@@ -1110,7 +1270,7 @@ impl Scene<'_> {
     fn hardware_clear(
         &self,
         backend: &mut impl GeometryBackend,
-        present: u64,
+        present: &[bool],
         swept: &[Handle],
     ) -> GeometryResult<()> {
         for h in &self.hardware {
@@ -1181,15 +1341,20 @@ fn overlap(backend: &mut impl GeometryBackend, a: Handle, b: Handle) -> Geometry
     }
 }
 
-fn swept_box(
-    backend: &mut impl GeometryBackend,
-    mut b: BBox,
-    delta: [f64; 3],
-) -> GeometryResult<Handle> {
-    for ((lo, hi), d) in b.min.iter_mut().zip(&mut b.max).zip(delta) {
+fn swept_bounds(mut bounds: BBox, delta: [f64; 3]) -> BBox {
+    for ((lo, hi), d) in bounds.min.iter_mut().zip(&mut bounds.max).zip(delta) {
         *lo += d.min(0.0);
         *hi += d.max(0.0);
     }
+    bounds
+}
+
+fn swept_box(
+    backend: &mut impl GeometryBackend,
+    bounds: BBox,
+    delta: [f64; 3],
+) -> GeometryResult<Handle> {
+    let b = swept_bounds(bounds, delta);
     let [x, y, z] = sub(b.max, b.min);
     let box_solid = backend.box3(x, y, z)?;
     let [x, y, z] = b.min;
@@ -1201,7 +1366,7 @@ fn entry_travel(
     frame: Transform,
     entry: Envelope,
     members: &[Solid],
-    present: u64,
+    present: &[bool],
 ) -> GeometryResult<f64> {
     let mut above = entry.length;
     for (_, member) in members

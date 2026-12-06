@@ -1,0 +1,103 @@
+// Two separated round slides prevent pad roll. Two springs share its travel.
+// The ground is bonded to a lap dovetail retained by two printed screws.
+struct Schraube { teil: Solid, gewinde: Solid }
+fn schraube() -> Schraube {
+    let kopf = cut(cylinder(10mm, 4mm, datum_z()),
+                   move(extrude(regular_profile(6, 5mm), 3.01mm, datum_z()), 0mm, 0mm, -0.01mm));
+    let schaft = move(cylinder(5mm, 5.02mm, datum_z()), 0mm, 0mm, 3.99mm);
+    let gewinde = move(printed_thread(6mm, 1mm, 5mm), 0mm, 0mm, 9mm);
+    return Schraube { teil: fuse(kopf, schaft, gewinde), gewinde: gewinde };
+}
+
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let foot = box(12mm, 24mm, 16mm);
+    let floor = move(box(92mm, 24mm, 2mm), 0mm, 0mm, -2mm);
+    let pin = move(cylinder(5mm, 42mm, datum_z()), 80mm, 12mm, 0mm);
+    let shoulder = move(cylinder(9mm, 25.72mm, datum_z()), 80mm, 12mm, 0mm);
+    let key = move(box(4mm, 4mm, 42mm), 86mm, 10mm, 0mm);
+    let leaf = move(printed_leaf(45mm, 6mm, 1.5mm, 10mm, 3mm, 21mm), 12mm, 6mm, 12mm);
+    let leaf2 = move(printed_leaf(45mm, 6mm, 1.5mm, 10mm, 3mm, 21mm), 12mm, 18mm, 12mm);
+    let pin2 = move(cylinder(4mm, 42mm, datum_z()), 71mm, 12mm, 0mm);
+    let base = fuse(foot, floor, pin, pin2, shoulder, key, leaf, leaf2);
+    base.material = pla;
+    base.print_up = (0, 0, 1);
+
+    let bore = move(cylinder(5.5mm, 3mm, datum_z()), 80mm, 12mm, 0mm);
+    let slot = move(box(4.5mm, 4.5mm, 3mm), 85.75mm, 9.75mm, 0mm);
+    let bore2 = move(cylinder(4.5mm, 3mm, datum_z()), 71mm, 12mm, 0mm);
+    let pad = cut(cut(cut(move(box(42mm, 20mm, 3mm), 50mm, 2mm, 0mm), bore), slot), bore2);
+    let slide_a = provide(base.slide, Seat { d: 5mm }, pin);
+    let slide_b = provide(pad.slide, Seat { d: 5.5mm }, bore);
+    slide(slide_a, slide_b, 25.72mm, 35mm, 35mm);
+
+    slide(provide(base.pin2, Seat { d: 4mm }, pin2), provide(pad.bore2, Seat { d: 4.5mm }, bore2), 0mm, 35mm);
+    let keeper_bore = move(cylinder(5.1mm, 3mm, datum_z()), 80mm, 12mm, 0mm);
+    let keeper = cut(move(cylinder(9mm, 3mm, datum_z()), 80mm, 12mm, 0mm), keeper_bore);
+    let keeper_seat = move(cylinder(1mm, 1mm, datum_z()), 80mm, 12mm, 38mm);
+    glue(provide(base.keeper_seat, Seat { d: 5mm }, keeper_seat),
+         provide(keeper.mount, Seat { d: 5mm }, keeper_bore));
+
+    let tip = move(cylinder(1mm, 1mm, datum_z()), 57mm, 6mm, 0mm);
+    let tip2 = move(cylinder(1mm, 1mm, datum_z()), 57mm, 18mm, 0mm);
+    leaf_between(leaf2, provide(pad.tip2, Seat { d: 6mm }, tip2));
+    let bias = leaf_between(leaf, provide(pad.tip, Seat { d: 6mm }, tip));
+    obligation(spring_force(bias) >= 0.1N, fdm);
+    // One lap dovetail per layer: 10 mm neck, 6 mm deep, the 5 mm layer tall, 14°, 60 N each.
+    // The upper-layer half prints with support under its layer (`supported`).
+    let d = lap_dovetail(10mm, 6mm, 5mm, 14deg, 60N, supported);
+    // Upper layer: the builder frame on lower_half's step face (x = 12) at the lap plane (z = 5).
+    let tail_o = move(d.tail, 12mm, 0mm, 5mm);
+    let sock_o = move(d.socket, 12mm, 0mm, 5mm);
+    // Lower layer: the same features turned 180° about the seam's y, on upper_half's step face
+    // (x = 0): the tail points into upper_half and hangs below the lap plane.
+    let tail_u = move(rotate(d.tail, 0, 1, 0, 180deg), 0mm, 0mm, 5mm);
+    let sock_u = move(rotate(d.socket, 0, 1, 0, 180deg), 0mm, 0mm, 5mm);
+
+    // The two screws in the lap (x = 6, y = ±14): thread holes in lower_half's layer, clearance
+    // holes through upper_half's layer.
+    let loch1 = move(rotate(printed_thread_hole(6mm, 1mm, 6mm), 1, 0, 0, 180deg), 6mm, -14mm, 5mm);
+    let loch2 = move(rotate(printed_thread_hole(6mm, 1mm, 6mm), 1, 0, 0, 180deg), 6mm, 14mm, 5mm);
+    let frei = fuse(move(cylinder(6.6mm, 7mm, datum_z()), 6mm, -14mm, 4mm),
+                    move(cylinder(6.6mm, 7mm, datum_z()), 6mm, 14mm, 4mm));
+
+    // The halves: each its full region and its layer of the lap, the butt faces 0.25 mm (the fit)
+    // apart; tails fused in, sockets cut LAST.
+    let oben = fuse(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm),
+                    move(box(11.75mm, 60mm, 5mm), 0mm, -30mm, 5mm));
+    let upper_half = cut(fuse(cut(oben, frei), tail_o), sock_u);
+    upper_half.material = pla;
+    let unten = fuse(move(box(30mm, 60mm, 10mm), 12mm, -30mm, 0mm),
+                     move(box(11.75mm, 60mm, 5mm), 0.25mm, -30mm, 0mm));
+    let lower_half = cut(cut(cut(fuse(unten, tail_u), loch1), loch2), sock_o);
+    lower_half.material = pla;
+
+    let s1 = schraube();
+    let s2 = schraube();
+    let schraube_1 = s1.teil;
+    let schraube_2 = s2.teil;
+    schraube_1.material = pla;
+    schraube_2.material = pla;
+
+    joint(sock_o, tail_o);
+    joint(sock_u, tail_u);
+    screw(loch1, s1.gewinde);
+    screw(loch2, s2.gewinde);
+
+    let floor_side = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 0mm, 12mm, 1mm);
+    let lap_side = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 42mm, 12mm, 1mm);
+    glue(provide(base.mount, Seat { d: 1mm }, floor_side),
+         provide(lower_half.mount, Seat { d: 1mm }, lap_side));
+    obligation(drive_force(slide_a, slide_b) >= -2N, fdm);
+    // Individual tabs bond to the top of the floor. Put the spring-loaded
+    // pad last so the mounting search has to track more than 32 members.
+    let tabs = [move(box(1mm, 1mm, 1mm), 14mm + i * 2mm, 0.5mm, 0mm) for i in 0..36];
+    for i in 0..36 {
+        let seat = move(cylinder(0.5mm, 1mm, datum_z()), 14.5mm + i * 2mm, 1mm, 0mm);
+        glue(provide(base.tab, Seat { d: 0.5mm }, seat),
+             provide(tabs[i].mount, Seat { d: 0.5mm }, seat));
+    }
+    emit assembly(base, lower_half, upper_half, schraube_1, schraube_2, ..tabs, keeper, pad);
+}

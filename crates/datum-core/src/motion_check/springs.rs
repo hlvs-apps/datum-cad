@@ -91,6 +91,7 @@ pub(super) struct Scene<'a> {
     hardware: Vec<SpringHardware>,
     hardware_boxes: Vec<Option<BBox>>,
     retention: RetentionReport,
+    rigid_clusters: Vec<usize>,
 }
 
 type Sample = (Option<Vec<Option<Transform>>>, SolveResult);
@@ -127,11 +128,20 @@ impl<'a> Scene<'a> {
             .collect();
         let retention = if graph.edges.iter().any(|e| {
             design.connectors.get(e.connector).is_some_and(|c| {
-                matches!(c.kind, ConnectorKind::Nested | ConnectorKind::Rest { .. })
+                matches!(
+                    c.kind,
+                    ConnectorKind::Nested
+                        | ConnectorKind::Rest { .. }
+                        | ConnectorKind::Dovetail { .. }
+                )
             })
         }) {
+            // Only material present at every screw angle can retain a rigid
+            // side throughout the spring stroke, as in the assembly proof.
+            let subset =
+                (!design.threads.is_empty()).then(|| crate::mechanism::retention_view(design));
             retention::prove_retention(
-                design,
+                subset.as_ref().unwrap_or(design),
                 graph,
                 base,
                 &assembly::loose_parts(design, graph, base),
@@ -152,6 +162,7 @@ impl<'a> Scene<'a> {
             hardware,
             hardware_boxes,
             retention,
+            rigid_clusters: retention::bilateral_clusters(design, graph),
         })
     }
 
@@ -209,6 +220,7 @@ impl<'a> Scene<'a> {
     pub(super) fn check_sweep(
         &self,
         driver: usize,
+        motion: Option<&BoundedMotion>,
         qs: &[f64],
         samples: &[Sample],
         pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
@@ -220,7 +232,6 @@ impl<'a> Scene<'a> {
         let Some(joint) = self.design.mech_joints.get(driver) else {
             return Default::default();
         };
-        let motion = self.bounded_motion(driver, joint.kind);
         let mut probe = SweepProbe {
             scene: self,
             driver,
@@ -293,15 +304,20 @@ impl<'a> Scene<'a> {
                     return probe.finish(proven);
                 }
             }
-            if self.base_poses.elements.is_empty() && joint.kind == MechKind::Rail {
+            if self.base_poses.elements.is_empty()
+                && matches!(joint.kind, MechKind::Rail | MechKind::Slide)
+                && pts.iter().all(|p| p.rel.is_some())
+            {
                 if let [Some(a), Some(m), Some(b)] =
                     [pts.first(), pts.get(pts.len() / 2), pts.last()]
                 {
-                    if let Some(range) = probe
-                        .printed_interval([a, m, b])
-                        .or_else(|| probe.disc_interval([a, m, b]))
+                    if let Some(ranges) = probe
+                        .printed_intervals([a, m, b])
+                        .or_else(|| probe.disc_interval([a, m, b]).map(|r| vec![r]))
                     {
-                        probe.add_range(range);
+                        for range in ranges {
+                            probe.add_range(range);
+                        }
                         return probe.finish(true);
                     }
                 }
@@ -381,13 +397,71 @@ fn point(q: f64, known: bool) -> Pt {
     }
 }
 
-struct BoundedMotion {
+pub(super) struct BoundedMotion {
     sides: Vec<Option<bool>>,
     anchors: [usize; 2],
     free_spin: Option<Transform>,
 }
 
 impl BoundedMotion {
+    /// An effort bound on a translating driver requires every body to belong
+    /// to a rigid group and the guide to constrain roll.
+    pub(super) fn translates_all(&self, kind: MechKind) -> bool {
+        matches!(kind, MechKind::Rail | MechKind::Slide)
+            && self.free_spin.is_none()
+            && self.sides.iter().all(Option::is_some)
+    }
+
+    pub(super) fn translates_pair(&self, kind: MechKind, a: usize, b: usize) -> bool {
+        matches!(kind, MechKind::Rail | MechKind::Slide)
+            && self.free_spin.is_none()
+            && [a, b]
+                .iter()
+                .all(|&m| self.sides.get(m).is_some_and(Option::is_some))
+    }
+
+    /// An unloaded passive branch attached to just one translating side may
+    /// retain its relative configuration throughout the sweep. Its constraints
+    /// do no work on the driver. A linkage bridging both sides needs its own
+    /// branch proof.
+    pub(super) fn translates_loads(
+        &self,
+        kind: MechKind,
+        design: &Design,
+        graph: &AssemblyGraph,
+    ) -> bool {
+        if self.translates_all(kind) {
+            return true;
+        }
+        if !self.translates_pair(kind, self.anchors[0], self.anchors[1])
+            || !design.applied_loads.is_empty()
+        {
+            return false;
+        }
+        let mut adj = vec![Vec::new(); self.sides.len()];
+        for e in &graph.edges {
+            if self.sides[e.a].is_none() || self.sides[e.b].is_none() {
+                adj[e.a].push(e.b);
+                adj[e.b].push(e.a);
+            }
+        }
+        let mut attached = self.sides.clone();
+        let mut queue: Vec<_> = (0..attached.len())
+            .filter(|&m| attached[m].is_some())
+            .collect();
+        while let Some(m) = queue.pop() {
+            for &next in &adj[m] {
+                if attached[next].is_none() {
+                    attached[next] = attached[m];
+                    queue.push(next);
+                } else if attached[next] != attached[m] {
+                    return false;
+                }
+            }
+        }
+        attached.iter().all(Option::is_some)
+    }
+
     fn crosses(&self, a: usize, b: usize) -> bool {
         self.sides.get(a) != self.sides.get(b)
     }
@@ -579,7 +653,8 @@ impl Scene<'_> {
             .any(|r| r.connector == connector && r.status == Status::Pass)
     }
 
-    fn bounded_motion(&self, driver: usize, kind: MechKind) -> Option<BoundedMotion> {
+    pub(super) fn bounded_motion(&self, driver: usize) -> Option<BoundedMotion> {
+        let kind = self.design.mech_joints.get(driver)?.kind;
         let mut edges = self.graph.edges.iter().filter(|e| {
             self.design
                 .connectors
@@ -591,7 +666,19 @@ impl Scene<'_> {
             return None;
         }
         let sides = self.rigid_sides(Some(edge));
-        if sides.iter().any(Option::is_none) {
+        // Printed bodies can also prove clearance from independently moving
+        // obstacles by enclosing the obstacle's entire joint travel.
+        let printed_only = self.base_poses.elements.is_empty()
+            && self.base_poses.general.iter().all(|p| {
+                matches!(
+                    p.body,
+                    spring_pose::general::Body::Leaf(_)
+                        | spring_pose::general::Body::PrintedCoil(_)
+                ) && [p.members.a, p.members.b]
+                    .iter()
+                    .all(|&m| sides.get(m).is_some_and(Option::is_some))
+            });
+        if sides.first()?.is_none() || (!printed_only && sides.iter().any(Option::is_none)) {
             return None;
         }
         let axis = self.mate_frame(edge)?;
@@ -601,7 +688,11 @@ impl Scene<'_> {
             free_spin: (kind == MechKind::Slide).then_some(axis),
         };
         for &e in &self.graph.edges {
-            if e == edge || !motion.crosses(e.a, e.b) {
+            if e == edge
+                || motion.sides.get(e.a)?.is_none()
+                || motion.sides.get(e.b)?.is_none()
+                || !motion.crosses(e.a, e.b)
+            {
                 continue;
             }
             // Only admit cross-side constraints that preserve the entire
@@ -615,6 +706,78 @@ impl Scene<'_> {
             }
         }
         Some(motion)
+    }
+
+    /// Bound a moving obstacle in the frame of a known rigid side. Any one
+    /// constraining edge suffices: the other edges of a loop can only restrict
+    /// that motion further. Spin uses the full circle about the real joint axis.
+    fn passive_clear(
+        &self,
+        motion: &BoundedMotion,
+        member: usize,
+        bounds: &BBox,
+        deltas: &[[Transform; 3]],
+        spring: &BBox,
+        frames: &[Transform; 3],
+    ) -> bool {
+        self.graph.edges.iter().any(|e| {
+            let (anchor, moving) = if motion.sides.get(e.a).is_some_and(Option::is_some) {
+                (e.a, e.b)
+            } else {
+                (e.b, e.a)
+            };
+            if motion.sides.get(anchor).is_none_or(Option::is_none)
+                || self.rigid_clusters.get(moving) != self.rigid_clusters.get(member)
+            {
+                return false;
+            }
+            let Some(j) = self
+                .design
+                .connectors
+                .get(e.connector)
+                .and_then(|c| c.kind.mech_joint())
+                .and_then(|j| self.design.mech_joints.get(j))
+            else {
+                return false;
+            };
+            let Some(axis) = self.mate_frame(*e) else {
+                return false;
+            };
+            let inv = axis.inverse();
+            let mut swept = super::moved_box(bounds, &inv);
+            if matches!(j.kind, MechKind::Pivot | MechKind::Slide) {
+                let r = swept.min[0]
+                    .abs()
+                    .max(swept.max[0].abs())
+                    .hypot(swept.min[1].abs().max(swept.max[1].abs()));
+                swept.min[0..2].fill(-r);
+                swept.max[0..2].fill(r);
+            }
+            match j.kind {
+                MechKind::Rail | MechKind::Slide => {
+                    // A declared range is itself a travel obligation. Bound
+                    // clearance even if this passive guide travels beyond it.
+                    swept.min[2] = f64::NEG_INFINITY;
+                    swept.max[2] = f64::INFINITY;
+                }
+                MechKind::Pivot => {}
+                MechKind::Rest if self.rest_proven(e.connector) => {
+                    // Translation in the contact plane and spin about its normal
+                    // preserve the obstacle's height in the support frame.
+                    swept.min[..2].fill(f64::NEG_INFINITY);
+                    swept.max[..2].fill(f64::INFINITY);
+                }
+                _ => return false,
+            }
+            let spring_box = |k: usize| {
+                super::moved_box(spring, &inv.compose(&deltas[anchor][k]).compose(&frames[k]))
+            };
+            super::boxes_apart(
+                &swept,
+                &super::union_box(&spring_box(0), &spring_box(2)),
+                SEAT_LINEAR_TOLERANCE,
+            )
+        })
     }
 
     fn mate_frame(&self, edge: AssemblyEdge) -> Option<Transform> {
@@ -662,11 +825,34 @@ fn other_end(edge: AssemblyEdge, member: usize) -> Option<usize> {
     }
 }
 
+/// A deformable body inside a constant local enclosure, translating over
+/// the interval. Work in each spring's frame so two parallel tilted beams
+/// with a lateral gap remain separable even when their world boxes overlap.
+struct TranslatedSpring {
+    local: BBox,
+    frames: [Transform; 2],
+}
+
+impl TranslatedSpring {
+    fn clear_of(&self, other: &Self) -> bool {
+        [(self, other), (other, self)].into_iter().any(|(a, b)| {
+            let [start, end] = std::array::from_fn(|i| {
+                super::moved_box(&b.local, &a.frames[i].inverse().compose(&b.frames[i]))
+            });
+            super::boxes_apart(
+                &a.local,
+                &super::union_box(&start, &end),
+                SEAT_LINEAR_TOLERANCE,
+            )
+        })
+    }
+}
+
 struct SweepProbe<'s, 'd, B> {
     scene: &'s Scene<'d>,
     driver: usize,
     kind: MechKind,
-    motion: Option<BoundedMotion>,
+    motion: Option<&'s BoundedMotion>,
     backend: &'s mut B,
     pose_at: &'s mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
     samples: BTreeMap<u64, (Vec<Option<Transform>>, PoseSet)>,
@@ -843,13 +1029,60 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         }
     }
 
-    /// A direct rail translates two rigid groups. Bound the coil with its
+    /// All sites share the same driver interval. Test the moving springs against
+    /// one another as well as against rigid parts and hardware. For pure
+    /// translations, the union of endpoint boxes encloses the swept local box.
+    fn printed_intervals(&mut self, points: [&Pt; 3]) -> Option<Vec<SpringRange>> {
+        let mark = self.backend.arena_mark();
+        let ranges = (|| {
+            let sites = &self.scene.base_poses.general;
+            let views = if sites.iter().any(spring_pose::printed::is_leaf) {
+                let base = spring_pose::resolve_finished_poses(
+                    self.scene.design,
+                    self.scene.graph,
+                    self.scene.base,
+                    self.scene.members,
+                    self.backend,
+                );
+                spring_pose::printed::leaf_views(
+                    self.scene.design,
+                    &self.scene.base.placements,
+                    &base.general,
+                    self.scene.members,
+                    self.backend,
+                )
+                .ok()?
+            } else {
+                Vec::new()
+            };
+            let mut sweeps = Vec::with_capacity(sites.len());
+            let mut ranges = Vec::with_capacity(sites.len());
+            for index in 0..sites.len() {
+                let (range, sweep) = self.printed_interval(points, index, &views)?;
+                if sweeps.iter().any(|other| !sweep.clear_of(other)) {
+                    return None;
+                }
+                ranges.push(range);
+                sweeps.push(sweep);
+            }
+            Some(ranges)
+        })();
+        self.backend.arena_truncate(mark).ok()?;
+        ranges
+    }
+
+    /// An anti-rotation guide translates the spring seats. Bound the coil with its
     /// annular envelope, or the leaf by its swept rectangular sections and
     /// crown in each obstacle's frame.
-    fn printed_interval(&mut self, points: [&Pt; 3]) -> Option<SpringRange> {
+    fn printed_interval(
+        &mut self,
+        points: [&Pt; 3],
+        index: usize,
+        views: &[spring_pose::printed::LeafView],
+    ) -> Option<(SpringRange, TranslatedSpring)> {
         use spring_pose::general::Body;
         let [first, middle, last] = points;
-        let motion = self.motion.as_ref()?;
+        let motion = self.motion?;
         if motion.free_spin.is_some() {
             return None;
         }
@@ -858,12 +1091,23 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             return None;
         };
         let samples = [a, m, b];
-        let [[a], [m], [b]] = samples.map(|s| s.1.general.as_slice()) else {
+        let [a, m, b] = samples.map(|s| s.1.general.get(index));
+        let (a, m, b) = (a?, m?, b?);
+        if a.site != m.site || a.site != b.site {
             return None;
-        };
+        }
         let deltas = self.scene.member_deltas(samples.map(|s| s.0.as_slice()))?;
-        if !motion.follows_sides(&deltas) {
-            return None;
+        for (i, side) in motion.sides.iter().enumerate() {
+            if let Some(side) = side {
+                let anchor = motion.anchors[usize::from(*side)];
+                if !deltas[i]
+                    .iter()
+                    .zip(&deltas[anchor])
+                    .all(|(a, b)| same_frame(a, b))
+                {
+                    return None;
+                }
+            }
         }
         let [lo_offset, hi_offset] = *self.scene.finished_seats.offsets.get(&a.site)?;
         let lengths = [a, m, b].map(|p| p.length + hi_offset - lo_offset);
@@ -872,27 +1116,43 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             p.frame
                 .compose(&Transform::translation(0.0, 0.0, lo_offset))
         });
+        let local = match a.body {
+            Body::Leaf(p) => p.leaf.flexible_bounds(),
+            Body::PrintedCoil(p) => {
+                let r = p.envelope(hi).outer_radius;
+                BBox {
+                    min: [-r, -r, 0.0],
+                    max: [r, r, hi],
+                }
+            }
+            _ => return None,
+        };
+        let swept = TranslatedSpring {
+            local,
+            frames: [frames[0], frames[2]],
+        };
+        // A guide must follow one of the rigid groups for its running
+        // clearance to be certified by the translated coil interval.
+        if let Body::PrintedCoil(c) = a.body {
+            motion.sides.get(c.guide.member)?.as_ref()?;
+        }
+        let clear_passive = |member: usize, bounds: Option<BBox>| -> Option<bool> {
+            if motion.sides.get(member)?.is_some() {
+                return Some(false);
+            }
+            self.scene
+                .passive_clear(motion, member, &bounds?, &deltas, &local, &frames)
+                .then_some(true)
+        };
         let mark = self.backend.arena_mark();
         let result = (|| {
             let measures = match a.body {
                 Body::Leaf(leaf) => {
                     let [s_hi, s_lo] = [leaf.check(lo).ok()?.0, leaf.check(hi).ok()?.0];
-                    let base = spring_pose::resolve_finished_poses(
-                        self.scene.design,
-                        self.scene.graph,
-                        self.scene.base,
-                        self.scene.members,
-                        self.backend,
-                    );
-                    let views = spring_pose::printed::leaf_views(
-                        self.scene.design,
-                        &self.scene.base.placements,
-                        &base.general,
-                        self.scene.members,
-                        self.backend,
-                    )
-                    .ok()?;
                     for (i, &h) in self.scene.members.iter().enumerate() {
+                        if clear_passive(i, self.scene.boxes[i])? {
+                            continue;
+                        }
                         let body = views
                             .iter()
                             .find(|v| v.member == i)
@@ -914,7 +1174,10 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             return None;
                         }
                     }
-                    for hw in &self.scene.hardware {
+                    for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
+                        if clear_passive(hw.owner?, *bounds)? {
+                            continue;
+                        }
                         let d = deltas.get(hw.owner?)?;
                         let relative = [0, 2].map(|k| d[k].compose(&frames[k]));
                         if !spring_pose::printed::leaf_clear(
@@ -932,11 +1195,13 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     }
                     (
                         [
-                            leaf.leaf.rate(leaf.material) * (leaf.leaf.nose - hi),
-                            leaf.leaf.rate(leaf.material) * (leaf.leaf.nose - lo),
+                            leaf.leaf.force(leaf.material, hi),
+                            leaf.leaf.force(leaf.material, lo),
                         ],
                         [s_lo, s_hi],
-                        (0.1 * leaf.leaf.length - (leaf.leaf.nose - lo)).min(leaf.leaf.nose - hi),
+                        (crate::spring::printed::LEAF_TRAVEL_LIMIT * leaf.leaf.length
+                            - leaf.leaf.travel(lo))
+                        .min(leaf.leaf.travel(hi)),
                     )
                 }
                 Body::PrintedCoil(coil) => {
@@ -949,6 +1214,9 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     ];
                     let envelope = coil.envelope(hi);
                     for (i, &h) in self.scene.members.iter().enumerate() {
+                        if clear_passive(i, self.scene.boxes[i])? {
+                            continue;
+                        }
                         let d = deltas.get(i)?;
                         let relative = std::array::from_fn(|k| d[k].compose(&frames[k]));
                         if !disc_clear(self.backend, envelope, lengths, relative, h?) {
@@ -964,7 +1232,10 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             }
                         }
                     }
-                    for hw in &self.scene.hardware {
+                    for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
+                        if clear_passive(hw.owner?, *bounds)? {
+                            continue;
+                        }
                         let d = deltas.get(hw.owner?)?;
                         let relative = std::array::from_fn(|k| d[k].compose(&frames[k]));
                         if !disc_clear(
@@ -1002,7 +1273,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             })
         })();
         self.backend.arena_truncate(mark).ok()?;
-        result
+        result.map(|range| (range, swept))
     }
 
     fn torsion_sweep(&mut self, pts: &[Pt]) -> Option<bool> {
@@ -1017,7 +1288,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         if !self.scene.base_poses.elements.is_empty() {
             return None;
         }
-        let motion = self.motion.as_ref()?;
+        let motion = self.motion?;
         let site = self.scene.design.spring_sites.get(base.site.0)?;
         if SpringBindings::new(self.scene.design, self.scene.graph)
             .pivot(site)
@@ -1155,7 +1426,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         use crate::spring::strip::{LengthUse, StripSpring};
         use spring_pose::general::Body;
         let [first, _, last] = points;
-        let motion = self.motion.as_ref()?;
+        let motion = self.motion?;
         let [a, m, b] = points.map(|p| self.samples.get(&p.q.to_bits()));
         let samples = [a?, m?, b?];
         let [[a], [m], [b]] = samples.map(|s| s.1.general.as_slice()) else {
@@ -1253,7 +1524,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
 
     fn interval(&mut self, points: [&Pt; 3]) -> Option<bool> {
         let [a, m, b] = points;
-        let motion = self.motion.as_ref()?;
+        let motion = self.motion?;
         if self.kind == MechKind::Pivot && b.q - a.q > std::f64::consts::PI {
             return Some(false);
         }
@@ -1808,4 +2079,33 @@ fn same_frame(a: &Transform, b: &Transform) -> bool {
             .flatten()
             .zip(Transform::IDENTITY.rot.into_iter().flatten())
             .all(|(a, b)| (a - b).abs() <= RIGID_EPS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swept_spring_boxes_follow_a_tilted_pair_and_detect_crossing_paths() {
+        let local = BBox {
+            min: [0.0, -1.0, -1.0],
+            max: [45.0, 1.0, 1.0],
+        };
+        let rotation = Transform::rotation(0.0, 0.0, 1.0, std::f64::consts::FRAC_PI_4).unwrap();
+        let at = |y, z| rotation.compose(&Transform::translation(0.0, y, z));
+        let leaf = TranslatedSpring {
+            local,
+            frames: [at(0.0, 0.0), at(0.0, 10.0)],
+        };
+        let parallel = TranslatedSpring {
+            local,
+            frames: [at(6.0, 0.0), at(6.0, 10.0)],
+        };
+        let crossing = TranslatedSpring {
+            local,
+            frames: [at(6.0, 0.0), at(-6.0, 10.0)],
+        };
+        assert!(leaf.clear_of(&parallel));
+        assert!(!leaf.clear_of(&crossing));
+    }
 }

@@ -3006,49 +3006,46 @@ impl<'a> Evaluator<'a> {
             self.fatal(format!("unbound name `{}`", binding), base.span(), "E0302");
             return Err(Abort);
         };
-        let not_a_part = |v: &Value| {
-            format!(
-                "`.name` may only be assigned on a part, an assembly or a list of them, found {}",
-                v.kind_name()
-            )
+        let values = match current {
+            Value::List(items) => items,
+            item => vec![item],
         };
-        let mut shapes: Vec<ShapeId> = Vec::new();
-        match &current {
-            Value::Shape(shape) | Value::Part { shape, .. } => shapes.push(*shape),
-            Value::List(xs) => {
-                for x in xs {
-                    self.spend(name.span)?;
-                    match x {
-                        Value::Shape(shape) | Value::Part { shape, .. } => shapes.push(*shape),
-                        other => {
-                            let msg = not_a_part(other);
-                            self.fatal(msg, base.span(), "E0375");
-                            return Err(Abort);
-                        }
-                    }
-                }
-            }
-            other => {
-                let msg = not_a_part(other);
-                self.fatal(msg, base.span(), "E0375");
-                return Err(Abort);
-            }
-        }
         let site = crate::ir::NameSite {
             literal: name.span,
             stmt: span,
             binding: binding.clone(),
         };
-        for shape in shapes {
+        let new_name = || crate::ir::PartName {
+            name: name.node.clone(),
+            sites: Vec::new(),
+        };
+        for item in values {
             self.spend(name.span)?;
-            let entry =
-                self.design
-                    .part_names
-                    .entry(shape)
-                    .or_insert_with(|| crate::ir::PartName {
-                        name: name.node.clone(),
-                        sites: Vec::new(),
-                    });
+            let entry = match item {
+                Value::Shape(shape) | Value::Part { shape, .. } => {
+                    self.design.part_names.entry(shape).or_insert_with(new_name)
+                }
+                Value::Spring(id, _)
+                    if self
+                        .design
+                        .springs
+                        .get(id.0)
+                        .is_some_and(|spec| matches!(spec.kind, SpringKind::PrintedCoil(_))) =>
+                {
+                    self.design.coil_names.entry(id).or_insert_with(new_name)
+                }
+                other => {
+                    self.fatal(
+                        format!(
+                            "`.name` may only be assigned on a part, an assembly, a printed coil or a list of them, found {}",
+                            other.kind_name()
+                        ),
+                        base.span(),
+                        "E0375",
+                    );
+                    return Err(Abort);
+                }
+            };
             if entry.name != name.node {
                 let first = entry.sites.first().map(|s| s.literal);
                 let msg = format!(
@@ -7036,16 +7033,35 @@ impl<'a> Evaluator<'a> {
         match (name, argv) {
             (
                 "printed_leaf",
-                [(Value::Number(l, _), _), (Value::Number(b, _), _), (Value::Number(t, _), _), (Value::Number(root, _), _), (Value::Number(r, _), _)],
-            ) => {
-                let Some(leaf) = Leaf::new([l.value, b.value, t.value, root.value, r.value]) else {
+                [(Value::Number(l, _), _), (Value::Number(b, _), _), (Value::Number(t, _), _), (Value::Number(root, _), _), (Value::Number(r, _), _), stem @ ..],
+            ) if stem.len() <= 1 => {
+                let stem = match stem.first() {
+                    None => 0.0,
+                    Some((Value::Number(p, _), _)) => p.value,
+                    Some((_, at)) => {
+                        self.fatal("printed leaf stem must be a Length", *at, "E0848");
+                        return Err(Abort);
+                    }
+                };
+                let Some(leaf) = Leaf::new([l.value, b.value, t.value, root.value, r.value], stem)
+                else {
                     self.fatal(
-                        "printed leaf needs len/t ≥ 10, width ≥ t and t ≤ nose radius < len",
+                        "printed leaf needs len/t ≥ 10, width ≥ t, t ≤ nose radius < len and a stem of 0 or t ≤ stem ≤ len",
                         span,
                         "E0848",
                     );
                     return Err(Abort);
                 };
+                // The uniqueness screen solves a fixed grid of equilibria.
+                self.spend_n(64, span)?;
+                if !leaf.has_unique_equilibrium() {
+                    self.fatal(
+                        "printed leaf has no unique large-deflection equilibrium over its supported travel",
+                        span,
+                        "E0851",
+                    );
+                    return Err(Abort);
+                }
                 self.spend_n(9, span)?;
                 let mark = self.ir_mark();
                 let shape = leaf.relaxed(&mut self.design, span);

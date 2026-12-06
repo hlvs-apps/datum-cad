@@ -472,7 +472,14 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         named = merged;
         counts = merged_counts;
     }
-    let mut coils = Vec::<(crate::spring::printed::Coil, String, ShapeId, usize)>::new();
+    struct CoilPrint<'a> {
+        coil: crate::spring::printed::Coil,
+        deliverable: String,
+        root: ShapeId,
+        count: usize,
+        name: Option<&'a crate::ir::PartName>,
+    }
+    let mut coils = Vec::<CoilPrint<'_>>::new();
     let mut sites = BTreeSet::new();
     if design
         .springs
@@ -494,16 +501,31 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 if !matches!(bindings.resolve(site), Ok(Some(_))) || !sites.insert(i) {
                     continue;
                 }
-                if let Some((_, _, _, count)) = coils.iter_mut().find(|p| p.0 == coil) {
-                    *count += 1;
+                let name = design.coil_names.get(&site.spring);
+                if let Some(print) = coils
+                    .iter_mut()
+                    .find(|p| p.coil == coil && p.name.map(|n| &n.name) == name.map(|n| &n.name))
+                {
+                    print.count += 1;
                 } else {
-                    coils.push((coil, deliverable.to_owned(), root, 1));
+                    coils.push(CoilPrint {
+                        coil,
+                        deliverable: deliverable.to_owned(),
+                        root,
+                        count: 1,
+                        name,
+                    });
                 }
             }
         }
     }
     let mut names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
-    names.extend((1..=coils.len()).map(|i| format!("printed-coil-{i}")));
+    names.extend(coils.iter().enumerate().map(|(i, print)| {
+        print.name.map_or_else(
+            || format!("printed-coil-{}", i + 1),
+            |name| name.name.clone(),
+        )
+    }));
     names.extend(hinges.iter().map(|(_, name, ..)| name.clone()));
     // A mechanism assembly also gets its GLOBAL STEP, named by its `emit` — `<emit>_assembly`
     // when that is already a part's name. ONE `file_stems` call over the parts' and the
@@ -523,8 +545,22 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
     // Named parts first (their stems are exactly their names), then the rest in order.
     let order: Vec<usize> = (0..named.len())
         .filter(|&k| members[k].is_some())
+        .chain(
+            coils
+                .iter()
+                .enumerate()
+                .filter(|(_, print)| print.name.is_some())
+                .map(|(i, _)| named.len() + i),
+        )
         .chain((0..named.len()).filter(|&k| members[k].is_none()))
-        .chain(named.len()..names.len())
+        .chain(
+            coils
+                .iter()
+                .enumerate()
+                .filter(|(_, print)| print.name.is_none())
+                .map(|(i, _)| named.len() + i),
+        )
+        .chain(named.len() + coils.len()..names.len())
         .collect();
     let reordered: Vec<String> = order.iter().map(|&k| names[k].clone()).collect();
     let mut stems = vec![String::new(); names.len()];
@@ -557,18 +593,22 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             member: members.get(k).cloned().flatten(),
         });
     }
-    for ((coil, deliverable, shape, count), stem) in coils.into_iter().zip(coil_stems) {
+    for (print, stem) in coils.into_iter().zip(coil_stems) {
+        let member = print
+            .name
+            .and_then(|name| name.sites.first())
+            .map(|site| site.binding.clone());
         plan.parts.push(PlannedPart {
             name: stem.clone(),
-            deliverable,
-            shape,
-            coil: Some(coil),
+            deliverable: print.deliverable,
+            shape: print.root,
+            coil: Some(print.coil),
             hinge: None,
             stem,
-            print_up: coil.print_up,
+            print_up: print.coil.print_up,
             laser_kerf_mm: None,
-            count,
-            member: None,
+            count: print.count,
+            member,
         });
     }
     for ((hinge, _, deliverable, count), stem) in hinges.into_iter().zip(hinge_stems) {

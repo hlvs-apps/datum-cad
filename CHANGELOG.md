@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.23.0.0] - 2026-12-06
+
+### Added
+
+- Give printed coils registered part names for fabrication exports, assembly
+  products and the bill of materials.
+- Add a rigid tip stem to a printed leaf and check travel up to 30% of its
+  span. The large-deflection beam model determines force, strain and the
+  working shape. [Stemmed leaf example](examples/printed_leaf_stem.datum)
+
+### Changed
+
+- Check spring statics through screw-retained dovetails and closed connector
+  loops. Parallel guides can certify the travel and release of a shared
+  spring-loaded pad.
+- Search mounting orders in assemblies with more than 32 members. Check
+  two-leg withdrawals past loaded springs and report the deepest verified
+  state if the search stalls.
+- Reuse solved assembly placements during geometry construction. Leaf-force
+  obligations measure the finished roots and pads directly.
+
 ## [0.22.0.0] - 2026-12-05
 
 ### Changed

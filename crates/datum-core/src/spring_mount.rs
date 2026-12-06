@@ -137,6 +137,7 @@ struct Hardware {
 pub(crate) struct Scene<'a> {
     design: &'a Design,
     graph: &'a AssemblyGraph,
+    traced_screws: std::collections::BTreeSet<usize>,
     solved: &'a SolveResult,
     handles: Vec<Option<Handle>>,
     members: Vec<Solid>,
@@ -237,11 +238,13 @@ impl<'a> Scene<'a> {
         solved: &'a SolveResult,
         poses: PoseSet,
         handles: &[Handle],
+        traced_screws: std::collections::BTreeSet<usize>,
         backend: &mut impl GeometryBackend,
     ) -> Result<Self, Diagnostic> {
         let mut scene = Self {
             design,
             graph,
+            traced_screws,
             solved,
             handles: handles.iter().copied().map(Some).collect(),
             members: Vec::new(),
@@ -422,7 +425,7 @@ impl<'a> Scene<'a> {
             })
     }
 
-    pub(crate) fn fixed_seats(&self, fixed: u64) -> Option<Diagnostic> {
+    pub(crate) fn fixed_seats(&self, fixed: &[bool]) -> Option<Diagnostic> {
         self.springs
             .iter()
             .find(|s| Self::installed(s, fixed))
@@ -445,11 +448,11 @@ impl<'a> Scene<'a> {
             })
     }
 
-    fn present(present: u64, m: usize) -> bool {
-        present & (1 << m) != 0
+    fn present(present: &[bool], m: usize) -> bool {
+        present.get(m).copied().unwrap_or(false)
     }
 
-    fn installed(s: &Installed, present: u64) -> bool {
+    fn installed(s: &Installed, present: &[bool]) -> bool {
         [s.pose.members.a, s.pose.members.b]
             .into_iter()
             .all(|m| Self::present(present, m))
@@ -457,14 +460,15 @@ impl<'a> Scene<'a> {
 
     // Only completed bonds and installed fasteners can secure the hold in
     // this protocol. The path must exist in the assembly at this step.
-    fn secured(&self, present: u64, from: usize, to: usize) -> bool {
-        let mut reached = 1 << from;
-        for _ in 0..self.members.len() {
-            let before = reached;
+    fn secured(&self, present: &[bool], from: usize, to: usize) -> bool {
+        let mut reached = vec![false; present.len()];
+        reached[from] = true;
+        loop {
+            let mut changed = false;
             for e in &self.graph.edges {
-                let pair = (1 << e.a) | (1 << e.b);
-                if pair & present == pair
-                    && pair & reached != 0
+                if present[e.a]
+                    && present[e.b]
+                    && reached[e.a] != reached[e.b]
                     && self.design.connectors.get(e.connector).is_some_and(|c| {
                         matches!(
                             c.kind,
@@ -472,23 +476,38 @@ impl<'a> Scene<'a> {
                                 | ConnectorKind::Bolted { .. }
                                 | ConnectorKind::BoltedWithWasher { .. }
                                 | ConnectorKind::PanelMount
-                        )
+                        ) || (c.kind.screw().is_some() && self.traced_screws.contains(&e.connector))
                     })
                 {
-                    reached |= pair;
+                    reached[e.a] = true;
+                    reached[e.b] = true;
+                    changed = true;
                 }
             }
-            if Self::present(reached, to) {
+            if reached[to] {
                 return true;
             }
-            if before == reached {
+            if !changed {
                 return false;
             }
         }
-        false
     }
 
-    pub(crate) fn torsion_hub(&self, present: u64, moving: usize) -> bool {
+    fn without(present: &[bool], member: usize) -> Vec<bool> {
+        let mut remaining = present.to_vec();
+        remaining[member] = false;
+        remaining
+    }
+
+    pub(crate) fn is_spring_seat(&self, member: usize) -> bool {
+        self.springs
+            .iter()
+            .map(|s| s.pose.members)
+            .chain(self.general.iter().map(|s| s.pose.members))
+            .any(|ends| [ends.a, ends.b].contains(&member))
+    }
+
+    pub(crate) fn torsion_hub(&self, present: &[bool], moving: usize) -> bool {
         matches!(self.general.as_slice(), [spring]
             if self.springs.is_empty() && spring.is_torsion_hub(present, moving))
     }
@@ -497,13 +516,13 @@ impl<'a> Scene<'a> {
     pub(crate) fn transition(
         &self,
         backend: &mut impl GeometryBackend,
-        present: u64,
+        present: &[bool],
         moving: usize,
         axis: [f64; 3],
         travel: f64,
         rigid_clear: bool,
     ) -> Result<Vec<SpringStep>, Diagnostic> {
-        let after = present & !(1 << moving);
+        let after = &Self::without(present, moving);
         let mut closing = None;
         for spring in self.springs.iter().filter(|s| Self::installed(s, present)) {
             let p = &spring.pose;
@@ -561,7 +580,7 @@ impl<'a> Scene<'a> {
         p: &ElementPose,
         band: Envelope,
         moving: usize,
-        present: u64,
+        present: &[bool],
     ) -> Result<(), Diagnostic> {
         for h in self.hardware.iter().filter(|h| {
             h.members.contains(&moving) && h.members.into_iter().all(|m| Self::present(present, m))
@@ -625,7 +644,7 @@ impl<'a> Scene<'a> {
         &self,
         backend: &mut impl GeometryBackend,
         s: &Installed,
-        [present, after]: [u64; 2],
+        [present, after]: [&[bool]; 2],
         closer: usize,
         axis: [f64; 3],
         travel: f64,
@@ -739,7 +758,7 @@ impl<'a> Scene<'a> {
                     "relaxed seating",
                     "the first seat has no bearing under the relaxed coil",
                     true,
-                ))
+                ));
             }
             Err(e) => return Err(self.diagnostic(p, "relaxed seating", e.message, false)),
         }
@@ -975,7 +994,7 @@ impl<'a> Scene<'a> {
         &self,
         backend: &mut impl GeometryBackend,
         closer: usize,
-        present: u64,
+        present: &[bool],
         withdrawal: [f64; 3],
     ) -> Option<Vec<(usize, f64)>> {
         let bounds: Vec<_> = self.members.iter().map(|s| Some(s.bounds)).collect();
@@ -1030,7 +1049,7 @@ impl<'a> Scene<'a> {
         &self,
         backend: &mut impl GeometryBackend,
         pose: &ElementPose,
-        present: u64,
+        present: &[bool],
         axis: [f64; 3],
     ) -> Option<f64> {
         if self.springs.len() != 1 {
@@ -1052,99 +1071,204 @@ impl<'a> Scene<'a> {
         members: crate::spring::SpringMembers,
         frame: Transform,
         [length, max_length]: [f64; 2],
-        present: u64,
+        present: &[bool],
         axis: [f64; 3],
     ) -> Option<f64> {
         let (seat, carriage) = (members.a, members.b);
-        if !Self::present(present, carriage) || seat != 0 {
+        let supports = Self::without(present, carriage);
+        if !Self::present(present, carriage)
+            || !Self::present(present, seat)
+            || !self.secured(&supports, 0, seat)
+        {
             return None;
         }
-        let mut rails = self.graph.edges.iter().filter(|e| {
-            self.design
-                .connectors
-                .get(e.connector)
-                .is_some_and(|c| c.kind != ConnectorKind::Glued)
-        });
-        let rail = rails.next()?;
-        if rails.next().is_some() || rail.a != seat || rail.b != carriage {
-            return None;
-        }
-        let conn = self.design.connectors.get(rail.connector)?;
-        let ConnectorKind::Rail { joint } = conn.kind else {
-            return None;
-        };
-        let spec = self.design.mech_joints.get(joint)?;
-        let (_, end) = spec.range?;
-        let at = if let Some(at) = spec.at {
-            at
-        } else if crate::spring_statics::requested(self.design) {
-            *crate::mechanism::joint_values(self.design, self.graph, self.solved)
-                .get(joint)?
-                .as_ref()?
-                .first()?
-        } else {
-            return None;
-        };
-        let travel = end - at;
-        let rail_frame = world_interface_frame(self.design, self.graph, self.solved, conn.a, seat)?;
         let same_axis = |a: [f64; 3], b: [f64; 3]| {
             a.into_iter()
                 .zip(b)
                 .all(|(a, b)| (a - b).abs() <= AXIAL_EPS)
         };
-        if !same_axis(axis, rail_frame.z_axis())
-            || !same_axis(axis, frame.z_axis())
-            || travel < 0.0
-            || length + travel > max_length
-        {
+        if !same_axis(axis, frame.z_axis()) {
             return None;
         }
         let component = axis.iter().position(|v| (v.abs() - 1.0).abs() <= 1e-12)?;
         let direction = *axis.get(component)?;
         let bounds: Vec<_> = self.members.iter().map(|m| Some(m.bounds)).collect();
-        let engagement = crate::retention::rail_opening_engagement(
-            self.design,
-            self.graph,
-            self.solved,
-            backend,
-            (&self.handles, &bounds),
-            rail.connector,
-        )?;
-        if travel + AXIAL_EPS >= engagement {
+        let values = crate::mechanism::joint_values(self.design, self.graph, self.solved);
+        let limits = |backend: &mut _, edge: &crate::assembly::AssemblyEdge, joint: usize| {
+            let conn = self.design.connectors.get(edge.connector)?;
+            let frame =
+                world_interface_frame(self.design, self.graph, self.solved, conn.a, edge.a)?;
+            let coordinate_axis = frame
+                .z_axis()
+                .map(|x| if edge.b == carriage { x } else { -x });
+            let toward_upper = same_axis(axis, coordinate_axis);
+            if !toward_upper && !same_axis(axis, coordinate_axis.map(|x| -x)) {
+                return None;
+            }
+            let (start, end) = self.design.mech_joints.get(joint)?.range?;
+            let at = *values.get(joint)?.as_ref()?.first()?;
+            let (against, along) = crate::retention::finished_guide_engagement(
+                self.design,
+                self.graph,
+                self.solved,
+                backend,
+                (&self.handles, &bounds),
+                edge.connector,
+            )?;
+            Some(if toward_upper {
+                (end - at, along)
+            } else {
+                (at - start, against)
+            })
+        };
+        let mut travel = f64::INFINITY;
+        let mut engagement = f64::INFINITY;
+        let mut present_other_mate = false;
+        for guide in self
+            .graph
+            .edges
+            .iter()
+            .filter(|e| e.a == carriage || e.b == carriage)
+        {
+            let other = if guide.b == carriage {
+                guide.a
+            } else {
+                guide.b
+            };
+            // A mate whose member has not been installed cannot guide or
+            // constrain this motion. Its finished solid is checked below.
+            if !Self::present(present, other) {
+                continue;
+            }
+            let conn = self.design.connectors.get(guide.connector)?;
+            let joint = match conn.kind {
+                ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint } => joint,
+                _ => {
+                    present_other_mate = true;
+                    continue;
+                }
+            };
+            if !self.secured(&supports, seat, other) {
+                return None;
+            }
+            let (limit, overlap) = limits(backend, guide, joint)?;
+            travel = travel.min(limit);
+            engagement = engagement.min(overlap);
+        }
+        if !travel.is_finite()
+            || travel < -AXIAL_EPS
+            || length + travel > max_length
+            || travel + AXIAL_EPS >= engagement
+            || (travel > AXIAL_EPS && present_other_mate)
+        {
             return None;
+        }
+        let travel = if travel.abs() <= AXIAL_EPS {
+            0.0
+        } else {
+            travel
+        };
+
+        let mut final_supports = vec![true; self.members.len()];
+        final_supports[carriage] = false;
+        if travel > 0.0 {
+            for e in self
+                .graph
+                .edges
+                .iter()
+                .filter(|e| e.a == carriage || e.b == carriage)
+            {
+                let other = if e.b == carriage { e.a } else { e.b };
+                if present[other] {
+                    continue;
+                }
+                // A mate fitted later must still permit release after it has
+                // been installed. Its member also has to stay fixed.
+                if !self.secured(&final_supports, seat, other) {
+                    return None;
+                }
+                let conn = self.design.connectors.get(e.connector)?;
+                let normal =
+                    world_interface_frame(self.design, self.graph, self.solved, conn.a, e.a)?
+                        .z_axis();
+                if matches!(conn.kind, ConnectorKind::Rest { .. })
+                    && axis
+                        .into_iter()
+                        .zip(normal)
+                        .map(|(a, b)| a * b)
+                        .sum::<f64>()
+                        .abs()
+                        <= AXIAL_EPS
+                {
+                    continue;
+                }
+                let joint = match conn.kind {
+                    ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint } => joint,
+                    _ => return None,
+                };
+                let (limit, overlap) = limits(backend, e, joint)?;
+                if limit < travel - AXIAL_EPS || overlap <= travel + AXIAL_EPS {
+                    return None;
+                }
+            }
         }
 
         let body = self.members.get(carriage)?.handle;
         let bbox = backend.measure_bbox_tight(body).ok()?;
-        let (_, face) = axial_bounds(&bbox, component, direction)?;
+        let (pad_start, face) = axial_bounds(&bbox, component, direction)?;
         let plane = face + travel;
         let terminal = frame.apply([0.0, 0.0, length + travel]);
         if direction * terminal.get(component)? > plane + AXIAL_EPS {
             return None;
         }
-        let body = crate::mechanism::place(
-            backend,
-            body,
-            &shift(Transform::IDENTITY, axis.map(|v| v * travel)),
-        )
-        .ok()?;
+        let delta = axis.map(|v| v * travel);
+        let end_body =
+            crate::mechanism::place(backend, body, &shift(Transform::IDENTITY, delta)).ok()?;
         let mut point = terminal;
         *point.get_mut(component)? = direction * plane;
         let mut stopped = false;
-        for (i, fixed) in self
-            .members
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !Self::present(present, *i))
-        {
-            let bbox = backend.measure_bbox_tight(fixed.handle).ok()?;
-            let (start, _) = axial_bounds(&bbox, component, direction)?;
-            if start < plane - AXIAL_EPS {
-                return None;
+        // The pad's certified withdrawal already covers release past every
+        // part present during preload. Only parts installed after the pad
+        // need a new test over that subpath.
+        let mut swept = None;
+        for (i, fixed) in self.members.iter().enumerate() {
+            if i == carriage || (travel > 0.0 && present[i]) {
+                continue;
             }
-            if (start - plane).abs() <= AXIAL_EPS
-                && self.secured((1 << self.members.len()) - 1, seat, i)
-                && spring_pose::seated_bearing(backend, body, fixed.handle, point, axis, axis)
+            let bounds = fixed.bounds;
+            if (0..3).filter(|&k| k != component).any(|k| {
+                bounds.min[k] >= bbox.max[k] + AXIAL_EPS || bounds.max[k] <= bbox.min[k] - AXIAL_EPS
+            }) {
+                continue;
+            }
+            let fixed_box = backend.measure_bbox_tight(fixed.handle).ok()?;
+            let (start, end) = axial_bounds(&fixed_box, component, direction)?;
+            if end <= pad_start || start > plane + AXIAL_EPS {
+                continue;
+            }
+            if !present[i] && start < plane - AXIAL_EPS {
+                // A later member can overlap the swept box without blocking
+                // the carriage (for example, a shank passes through a bore).
+                // Require a measurement on the actual swept solid in that case.
+                let path = match swept {
+                    Some(h) => h,
+                    None if travel == 0.0 => body,
+                    None => {
+                        let h = backend
+                            .prism_solid(body, delta[0], delta[1], delta[2])
+                            .ok()?;
+                        swept = Some(h);
+                        h
+                    }
+                };
+                let overlap = backend.common_volume(path, fixed.handle).ok()?;
+                if !overlap.is_finite() || !(0.0..=SPRING_OVERLAP_EPS).contains(&overlap) {
+                    return None;
+                }
+            }
+            if end >= plane - AXIAL_EPS
+                && self.secured(&final_supports, seat, i)
+                && spring_pose::seated_bearing(backend, end_body, fixed.handle, point, axis, axis)
                     .is_ok_and(|area| area.is_some())
             {
                 stopped = true;

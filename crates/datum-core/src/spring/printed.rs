@@ -9,6 +9,16 @@ use crate::process::{BuiltinProcess, FdmSettings};
 use crate::span::Span;
 use crate::units::Quantity;
 
+use super::elastica;
+
+/// Largest crown travel of a printed leaf, as a fraction of its span.
+pub const LEAF_TRAVEL_LIMIT: f64 = 0.3;
+
+/// An integral printed cantilever in its relaxed frame: +X along the span, +Y
+/// across the width, +Z toward the pad. The section is centred on the X axis.
+/// An optional rigid stem of `stem` stands on the tip along +Z. The spherical
+/// crown of radius `nose` is centred on the stem's end (on the tip's neutral
+/// axis without a stem).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Leaf {
     pub length: f64,
@@ -16,58 +26,189 @@ pub struct Leaf {
     pub thickness: f64,
     pub overlap: f64,
     pub nose: f64,
+    pub stem: f64,
+}
+
+/// One solved operating state of a [`Leaf`], in its relaxed frame (mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bend {
+    /// Crown travel away from the pad, from the relaxed crown.
+    pub travel: f64,
+    /// Nondimensional load `F·L²/(E·I)`.
+    pub load: f64,
+    /// Tip (and stem) rotation in radians.
+    pub tip_angle: f64,
+    /// Tip of the neutral axis, `(x, z)`.
+    pub tip: [f64; 2],
+    /// Crown centre, `(x, z)`. The pad force acts through it along −Z.
+    pub crown: [f64; 2],
+    /// Pure-bending strain at the root, the most strained section.
+    pub root_strain: f64,
+    shape: elastica::Elastica,
+}
+
+impl Bend {
+    /// Pad force magnitude (N) for the leaf's filament.
+    pub fn force(&self, leaf: Leaf, material: &Material) -> f64 {
+        self.load * leaf.rigidity(material) / (leaf.length * leaf.length)
+    }
+
+    /// The bent neutral axis at `segments + 1` equally spaced arc-length
+    /// stations, as `(x, z)` in mm.
+    pub fn centerline(&self, leaf: Leaf, segments: usize) -> Vec<[f64; 2]> {
+        self.shape
+            .centerline(segments)
+            .into_iter()
+            .map(|[x, w]| [x * leaf.length, -w * leaf.length])
+            .collect()
+    }
 }
 
 impl Leaf {
-    pub fn new([length, width, thickness, overlap, nose]: [f64; 5]) -> Option<Self> {
+    /// Builder screen for `printed_leaf(length, width, thickness, root_overlap,
+    /// nose_r [, stem])`. A zero stem is the crown on the tip's neutral axis.
+    pub fn new([length, width, thickness, overlap, nose]: [f64; 5], stem: f64) -> Option<Self> {
         (dimensions([length, width, thickness, overlap, nose])
             && length / thickness >= 10.0
             && width >= thickness
             && nose >= thickness
-            && nose < length)
+            && nose < length
+            && (stem == 0.0 || (stem >= thickness && stem <= length)))
             .then_some(Self {
                 length,
                 width,
                 thickness,
                 overlap,
                 nose,
+                stem,
             })
     }
 
-    pub fn rate(self, material: &Material) -> f64 {
-        material.mechanical.youngs_modulus.value
-            * self.width
-            * (self.thickness / self.length).powi(3)
-            / 4.0
+    /// Whether the large-deflection equilibrium is unique over the supported
+    /// travel. Load and crown travel must both rise with the tip angle.
+    pub fn has_unique_equilibrium(self) -> bool {
+        elastica::unique_up_to_screen(self.stem / self.length)
     }
 
+    /// Relaxed crown height above the root axis along +Z: the pad height at
+    /// first contact.
+    pub fn free_height(self) -> f64 {
+        self.stem + self.nose
+    }
+
+    /// Crown travel at pad height `height`. It is positive when preloaded.
+    pub fn travel(self, height: f64) -> f64 {
+        self.free_height() - height
+    }
+
+    /// Flexural rigidity `E·I` (N·mm²).
+    pub fn rigidity(self, material: &Material) -> f64 {
+        material.mechanical.youngs_modulus.value * self.width * self.thickness.powi(3) / 12.0
+    }
+
+    /// Initial (small-deflection) rate `3EI/L³` of a leaf without a stem.
+    pub fn rate(self, material: &Material) -> f64 {
+        3.0 * self.rigidity(material) / self.length.powi(3)
+    }
+
+    /// Linear-theory root strain at tip deflection `deflection`. The linear FEM
+    /// cross-check uses it as its reference.
     pub fn strain(self, deflection: f64) -> f64 {
         1.5 * (self.thickness / self.length) * (deflection / self.length)
     }
 
-    pub fn displacement(self, x: f64, deflection: f64) -> f64 {
-        let u = x / self.length;
-        -0.5 * deflection * u * u * (3.0 - u)
+    fn scaled(self, shape: elastica::Elastica) -> Bend {
+        let l = self.length;
+        Bend {
+            travel: shape.travel * l,
+            load: shape.load,
+            tip_angle: shape.tip_angle,
+            tip: [shape.tip[0] * l, -shape.tip[1] * l],
+            crown: [shape.crown[0] * l, -shape.crown[1] * l],
+            root_strain: shape.root_curvature * self.thickness / (2.0 * l),
+            shape,
+        }
+    }
+
+    /// The relaxed, unloaded leaf.
+    pub fn relaxed_bend(self) -> Bend {
+        self.scaled(elastica::Elastica::relaxed(self.stem / self.length))
+    }
+
+    /// The large-deflection equilibrium at pad height `height`. A pad at or
+    /// above the free height leaves the leaf relaxed. It returns `None` if the
+    /// travel is unreachable or the solve does not converge.
+    pub fn bend(self, height: f64) -> Option<Bend> {
+        elastica::at_travel(self.travel(height) / self.length, self.stem / self.length)
+            .map(|shape| self.scaled(shape))
+    }
+
+    /// The largest solvable state, at [`elastica::MAX_TIP_ANGLE`].
+    fn limit_bend(self) -> Option<Bend> {
+        elastica::at_angle(elastica::MAX_TIP_ANGLE, self.stem / self.length)
+            .map(|shape| self.scaled(shape))
+    }
+
+    /// Total state for force bookkeeping. Beyond the solvable range it is the
+    /// largest solvable state. [`Self::limits`] reports that range as an error.
+    pub fn state(self, height: f64) -> Bend {
+        self.bend(height)
+            .or_else(|| self.limit_bend())
+            .unwrap_or_else(|| self.relaxed_bend())
+    }
+
+    /// Pad force (N) at pad height `height`: zero without preload, the elastica
+    /// force in range, and continued at the initial rate beyond the solvable
+    /// range so trial states in a statics solve stay monotone.
+    pub fn force(self, material: &Material, height: f64) -> f64 {
+        let travel = self.travel(height);
+        if travel.is_nan() || travel <= 0.0 {
+            return 0.0;
+        }
+        if let Some(bend) = self.bend(height) {
+            return bend.force(self, material);
+        }
+        match self.limit_bend() {
+            Some(top) => {
+                top.force(self, material) + self.rate(material) * (travel - top.travel).max(0.0)
+            }
+            None => self.rate(material) * travel,
+        }
+    }
+
+    /// A conservative local box for the flexible body at any operating height.
+    /// The beam is inextensible; the terminal stem and crown rotate in XZ.
+    pub(crate) fn flexible_bounds(self) -> crate::geom::BBox {
+        let margin = self.nose.max(self.thickness);
+        let half_width = (self.width / 2.0).max(self.nose);
+        crate::geom::BBox {
+            min: [-margin, -half_width, -self.length - margin],
+            max: [
+                self.length + self.stem + margin,
+                half_width,
+                self.stem + margin,
+            ],
+        }
     }
 
     /// The fixed overlap is the first child, so the relaxed builder can be
     /// substituted by its root when reconstructing the rigid member.
     pub fn relaxed(self, design: &mut Design, span: Span) -> ShapeId {
         let root = self.beam(design, -self.overlap, self.overlap, span);
-        let work = self.working_span(design, 0.0, span);
+        let work = self.working_span(design, &self.relaxed_bend(), span);
         design.add_shape(ShapeKind::Fuse, span, vec![root, work])
     }
 
-    pub fn working_span(self, design: &mut Design, delta: f64, span: Span) -> ShapeId {
-        let beam = if delta == 0.0 {
+    /// The flexible span, stem and crown in the state `bend`.
+    pub fn working_span(self, design: &mut Design, bend: &Bend, span: Span) -> ShapeId {
+        let beam = if bend.load == 0.0 {
             self.beam(design, 0.0, self.length, span)
         } else {
             let start = (self.length / 32.0).min(self.overlap / 2.0);
-            let points = std::iter::once([-start, 0.0, self.displacement(-start, delta)]).chain(
-                (0..=32).map(|i| {
-                    let x = self.length * f64::from(i) / 32.0;
-                    [x, 0.0, self.displacement(x, delta)]
-                }),
+            let points = std::iter::once([-start, 0.0, 0.0]).chain(
+                bend.centerline(self, 32)
+                    .into_iter()
+                    .map(|[x, z]| [x, 0.0, z]),
             );
             let bent = sweep(
                 design,
@@ -77,7 +218,7 @@ impl Leaf {
                 PointPathUp::Fixed(dir([0.0, 1.0, 0.0])),
                 span,
             );
-            let depth = delta + 2.0 * self.thickness;
+            let depth = bend.travel + 2.0 * self.thickness;
             let clip = box_at(
                 design,
                 [2.0 * start + self.thickness, 2.0 * self.width, 2.0 * depth],
@@ -93,8 +234,35 @@ impl Leaf {
             span,
             vec![],
         );
-        let crown = translate(design, crown, [self.length, 0.0, -delta], span);
-        design.add_shape(ShapeKind::Fuse, span, vec![beam, crown])
+        let crown = translate(design, crown, [bend.crown[0], 0.0, bend.crown[1]], span);
+        let mut parts = vec![beam, crown];
+        if self.stem > 0.0 {
+            let axis = crate::geom_stub::datum_z(design, span);
+            let stem = crate::geom_stub::cylinder(
+                design,
+                Quantity::mm(2.0 * self.nose),
+                Quantity::mm(self.stem),
+                axis,
+                span,
+            );
+            let stem = design.add_shape(
+                ShapeKind::Rotate {
+                    ax: Quantity::ratio(0.0),
+                    ay: Quantity::ratio(1.0),
+                    az: Quantity::ratio(0.0),
+                    angle: Quantity::new(bend.tip_angle, crate::units::Dimension::Angle),
+                },
+                span,
+                vec![stem],
+            );
+            parts.push(translate(
+                design,
+                stem,
+                [bend.tip[0], 0.0, bend.tip[1]],
+                span,
+            ));
+        }
+        design.add_shape(ShapeKind::Fuse, span, parts)
     }
 
     fn beam(self, design: &mut Design, start: f64, length: f64, span: Span) -> ShapeId {
@@ -106,20 +274,40 @@ impl Leaf {
         )
     }
 
+    /// Operating screen at pad height `height`: positive preload, travel within
+    /// [`LEAF_TRAVEL_LIMIT`], a converged equilibrium, and root strain within the
+    /// filament's repeated limit for the resolved layer direction.
+    /// It returns the strain and its allowance.
     pub fn limits(
         self,
         material: &Material,
         up: [f64; 3],
         height: f64,
     ) -> Result<(f64, f64), (&'static str, String)> {
-        let delta = self.nose - height;
+        let delta = self.travel(height);
         if delta <= 0.0 {
             return Err((
                 "E0834",
                 format!("printed leaf has no preload at pad height {height:.6} mm"),
             ));
         }
-        let strain = self.strain(delta);
+        if delta > LEAF_TRAVEL_LIMIT * self.length {
+            return Err((
+                "E0848",
+                format!(
+                    "printed leaf deflection {delta:.6} mm exceeds {LEAF_TRAVEL_LIMIT} times its span"
+                ),
+            ));
+        }
+        let Some(bend) = self.bend(height) else {
+            return Err((
+                "E0851",
+                format!(
+                    "printed leaf has no converged large-deflection equilibrium at {delta:.6} mm travel"
+                ),
+            ));
+        };
+        let strain = bend.root_strain;
         let across = up[0].abs() > 1e-6;
         let layers = if across { "across" } else { "along" };
         let Some(allow) = material.snap_strain(true, across).map(|q| q.value) else {
@@ -133,12 +321,6 @@ impl Leaf {
         };
         if !(strain.is_finite() && strain <= allow) {
             return Err(("E0835", format!("printed leaf root strain {strain:.6} exceeds the repeated limit {allow:.6} {layers} layers")));
-        }
-        if delta > 0.1 * self.length {
-            return Err((
-                "E0848",
-                format!("printed leaf deflection {delta:.6} mm exceeds 0.1 times its span"),
-            ));
         }
         Ok((strain, allow))
     }
@@ -502,11 +684,18 @@ mod tests {
     #[test]
     fn cantilever_and_rectangular_torsion_goldens() {
         let petg = material_by_ident("petg").unwrap();
-        let leaf = Leaf::new([30.0, 8.0, 1.0, 4.0, 1.5]).unwrap();
+        let leaf = Leaf::new([30.0, 8.0, 1.0, 4.0, 1.5], 0.0).unwrap();
         close(leaf.rate(petg), 0.111_111);
-        close(leaf.rate(petg) * (leaf.nose - 0.5), 0.111_111);
         close(leaf.strain(1.0), 0.001_666_67);
-        close(leaf.displacement(15.0, 1.0), -0.3125);
+        // 1.7% of span: the elastica stays within 0.03% of the linear law.
+        let force = leaf.force(petg, leaf.nose - 0.5);
+        assert!(
+            force > 0.055_555_5 && force < 0.055_555_6 * 1.0003,
+            "{force}"
+        );
+        let bend = leaf.bend(leaf.nose - 0.5).unwrap();
+        assert!((bend.root_strain / leaf.strain(0.5) - 1.0).abs() < 3e-4);
+        assert_eq!(leaf.force(petg, leaf.nose + 0.1), 0.0);
 
         let pla = material_by_ident("pla").unwrap();
         let coil = Coil::new([20.0, 3.0, 1.0, 14.0, 5.0], pla, [0.0, 0.0, 1.0]).unwrap();
@@ -520,7 +709,7 @@ mod tests {
     #[test]
     fn a_material_without_a_strain_limit_says_so_instead_of_limit_zero() {
         let alu = material_by_ident("aluminium_6061").unwrap();
-        let leaf = Leaf::new([30.0, 8.0, 1.0, 4.0, 1.5]).unwrap();
+        let leaf = Leaf::new([30.0, 8.0, 1.0, 4.0, 1.5], 0.0).unwrap();
         let Err((code, message)) = leaf.limits(alu, [0.0, 0.0, 1.0], leaf.nose - 0.5) else {
             panic!("a material without a repeated strain limit is rejected");
         };
@@ -531,5 +720,93 @@ mod tests {
                 && !message.contains("0.000000"),
             "{message}"
         );
+    }
+
+    /// The Hochhaus-Verschalung leaf: PLA, 45 mm span, 6 × 1.5 mm section,
+    /// Ø6 crown on a 21 mm stem, 1.0 … 10.28 mm crown travel. The reference
+    /// values come from an independent Python solve of the same elastica, which
+    /// integrates over `q = √(sin ψ_L − sin ψ)` with 128 panels. Linear theory
+    /// gives 0.122222 … 1.256444 N and root strain 1.11e-3 … 1.142e-2.
+    #[test]
+    fn verschalung_leaf_with_and_without_its_stem() {
+        let pla = material_by_ident("pla").unwrap();
+        let near = |a: f64, b: f64| {
+            assert!((a - b).abs() <= 1e-8 * b.abs(), "{a} != {b}");
+        };
+        let bare = Leaf::new([45.0, 6.0, 1.5, 10.0, 3.0], 0.0).unwrap();
+        let pin = Leaf::new([45.0, 6.0, 1.5, 10.0, 3.0], 21.0).unwrap();
+        assert!(bare.has_unique_equilibrium() && pin.has_unique_equilibrium());
+        close(bare.rate(pla) * 10.28, 1.256_444);
+        for (leaf, travel, force, strain, angle_deg, crown_x) in [
+            (
+                bare,
+                1.0,
+                0.122_284_339,
+                1.111_346_368e-3,
+                1.910_051,
+                44.986_664,
+            ),
+            (
+                bare,
+                10.28,
+                1.328_256_176,
+                1.168_995_922e-2,
+                19.847_286,
+                43.564_863,
+            ),
+            (
+                pin,
+                1.0,
+                0.118_122_268,
+                1.090_161_762e-3,
+                1.902_240,
+                45.684_026,
+            ),
+            (
+                pin,
+                10.28,
+                0.950_219_406,
+                9.714_067_257e-3,
+                18.775_761,
+                50.603_716,
+            ),
+        ] {
+            let height = leaf.free_height() - travel;
+            let bend = leaf.bend(height).unwrap();
+            near(bend.force(leaf, pla), force);
+            near(bend.root_strain, strain);
+            assert!((bend.tip_angle.to_degrees() - angle_deg).abs() < 1e-6);
+            assert!((bend.crown[0] - crown_x).abs() < 1e-6);
+            close(bend.crown[1], leaf.stem - travel);
+            let (strain_ok, allow) = leaf.limits(pla, [0.0, 0.0, 1.0], height).unwrap();
+            close(strain_ok, bend.root_strain);
+            close(allow, 0.6 * 0.7 * 0.029);
+        }
+        // 13.6 mm is 30.2% of the span: outside the supported travel.
+        let (code, _) = pin
+            .limits(pla, [0.0, 0.0, 1.0], pin.free_height() - 13.6)
+            .unwrap_err();
+        assert_eq!(code, "E0848");
+        // The bare leaf at 13.5 mm (30% of span) is within the travel limit but
+        // exceeds PLA's repeated strain (about 1.56% > 1.218%).
+        let (code, _) = bare
+            .limits(pla, [0.0, 0.0, 1.0], bare.free_height() - 13.5)
+            .unwrap_err();
+        assert_eq!(code, "E0835");
+    }
+
+    #[test]
+    fn the_stem_and_travel_domain_is_screened() {
+        assert!(Leaf::new([45.0, 6.0, 1.5, 10.0, 3.0], 1.0).is_none());
+        assert!(Leaf::new([45.0, 6.0, 1.5, 10.0, 3.0], 45.1).is_none());
+        assert!(Leaf::new([45.0, 6.0, 1.5, 10.0, 3.0], f64::NAN).is_none());
+        assert!(Leaf::new([45.0, 6.0, 1.5, 10.0, 3.0], 45.0).is_some());
+        let pla = material_by_ident("pla").unwrap();
+        let leaf = Leaf::new([45.0, 6.0, 1.5, 10.0, 3.0], 21.0).unwrap();
+        // A statics trial point beyond the solvable range stays finite and monotone.
+        let far = leaf.force(pla, leaf.free_height() - 60.0);
+        let farther = leaf.force(pla, leaf.free_height() - 70.0);
+        assert!(far.is_finite() && farther > far);
+        assert!(leaf.bend(leaf.free_height() - 60.0).is_none());
     }
 }

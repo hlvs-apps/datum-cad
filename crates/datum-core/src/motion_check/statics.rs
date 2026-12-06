@@ -5,7 +5,8 @@ use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::diag::{Diagnostic, Label};
 use crate::discharge::Status;
 use crate::geom::{GeometryBackend, Handle};
-use crate::ir::{Design, MechKind};
+use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::spring::SpringKind;
 use crate::spring_statics::{DriverEffort, Equilibrium, FinishedStatics, StopSiteId};
 
 /// Certified effort extrema over one driver interval.
@@ -30,6 +31,7 @@ pub(super) struct SweepContext<'a> {
     pub base: &'a SolveResult,
     pub members: &'a [Option<Handle>],
     pub drivers: &'a [usize],
+    pub affine_translation: bool,
 }
 
 impl SweepContext<'_> {
@@ -64,11 +66,13 @@ impl SweepContext<'_> {
             (a != b).then_some((a + b) * 0.5)
         });
         let all_samples = samples.iter().copied().chain(midpoints);
-        let sample_points: Vec<_> = if bounded {
+        let mut sample_points: Vec<_> = if bounded {
             [lo, hi].into_iter().chain(unsolved).collect()
         } else {
             all_samples.collect()
         };
+        sample_points.sort_by(f64::total_cmp);
+        sample_points.dedup();
         for q in sample_points {
             match self.model.settle(design, graph, &[(driver, 0, q)]) {
                 Ok(Some(equilibrium)) => {
@@ -81,9 +85,15 @@ impl SweepContext<'_> {
                         backend,
                     );
                     if verified.status() != Status::Pass {
-                        diagnostics
-                            .extend(verified.diagnostics.into_iter().map(|d| annotate(d, q)));
-                        return (Vec::new(), diagnostics);
+                        let status = verified.status();
+                        let at_sample = verified.diagnostics.into_iter().map(|d| annotate(d, q));
+                        if status == Status::Fail {
+                            return (Vec::new(), at_sample.collect());
+                        }
+                        if diagnostics.is_empty() {
+                            diagnostics.extend(at_sample);
+                        }
+                        continue;
                     }
                     if q == lo || q == hi {
                         if let Some(eq) = verified.equilibrium {
@@ -97,6 +107,9 @@ impl SweepContext<'_> {
                 Ok(None) => {}
                 Err(d) => return (Vec::new(), vec![annotate(d, q)]),
             }
+        }
+        if !diagnostics.is_empty() {
+            return (Vec::new(), diagnostics);
         }
         if !bounded {
             return (Vec::new(), vec![
@@ -115,14 +128,61 @@ impl SweepContext<'_> {
                 ],
             );
         };
-        (range(a, b), diagnostics)
+        let mut bounds = range(a, b);
+        if lo != hi && !self.affine_rail(driver) {
+            // Pinned joints within a rigid side may also report efforts. Their
+            // reactions are not the derivative along the swept translation.
+            bounds.retain(|bound| {
+                matches!(bound, StaticsRange::Drive { effort, .. } if effort.joint == driver)
+            });
+        }
+        (bounds, diagnostics)
     }
 
     pub(super) fn branch_bounded(&self, driver: usize, lo: f64, hi: f64) -> bool {
-        lo == hi || self.affine_rail(driver)
+        lo == hi || self.affine_rail(driver) || self.affine_drive()
     }
 
-    fn affine_rail(&self, driver: usize) -> bool {
+    fn affine_drive(&self) -> bool {
+        // The driver is the only relative motion of the two rigid groups.
+        // Gaps are affine and the elastic slopes are nonnegative in
+        // compression, so the derivative of stored energy along the driver
+        // is monotone. Dead-load work has constant slope. This certificate
+        // excludes unilateral support changes and independently applied
+        // reactions; the extrema of this one effort occur at the endpoints.
+        if !self.affine_translation
+            || self.graph.edges.iter().any(|edge| {
+                self.design.connectors.get(edge.connector).is_none_or(|c| {
+                    matches!(c.kind, ConnectorKind::Nested | ConnectorKind::Rest { .. })
+                })
+            })
+        {
+            return false;
+        }
+        let bindings = crate::spring::SpringBindings::new(self.design, self.graph);
+        self.design.spring_stops.iter().all(|stop| {
+            [stop.support, stop.hit]
+                .iter()
+                .any(|&end| bindings.owner(end) == crate::spring::Owner::Missing)
+        }) && self.design.spring_sites.iter().all(|site| {
+            matches!(bindings.resolve(site), Ok(None))
+                || self
+                    .design
+                    .springs
+                    .get(site.spring.0)
+                    .is_some_and(|spring| {
+                        matches!(
+                            spring.kind,
+                            SpringKind::Compression(_)
+                                | SpringKind::PrintedCoil(_)
+                                | SpringKind::Leaf(_)
+                                | SpringKind::Ring(_)
+                        )
+                    })
+        })
+    }
+
+    pub(super) fn affine_rail(&self, driver: usize) -> bool {
         if self.drivers != [driver] {
             return false;
         }
