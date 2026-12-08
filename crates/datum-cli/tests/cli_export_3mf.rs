@@ -297,3 +297,40 @@ fn main() {
     assert!(all.contains("not one closed surface"), "{all}");
     assert!(out.join("pair.3mf").is_file(), "{all}");
 }
+
+// Value: protects=a re-export replaces only a 3MF datum wrote: a slicer project saved into
+// `<deliverable>.3mf` (supports, plates) is never overwritten — the export is refused with
+// E0510 and the project kept byte for byte, nothing else written; fails_when=any file at the
+// 3MF's path is replaced (the user's project lost) or datum's own 3MF is refused on re-export;
+// why_new=outside review: slicers save projects into the 3MF they opened; seam=none (the CLI);
+// no_claim=which slicers write their own Application metadata.
+#[test]
+fn a_reexport_replaces_its_own_3mf_but_never_a_slicer_project() {
+    let dir = scratch("owner");
+    let src = dir.join("knob.datum");
+    std::fs::write(
+        &src,
+        "fn main() { process fdm; let knob = sphere(8mm); emit knob; }\n",
+    )
+    .expect("write source");
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(&src, &out);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let first = std::fs::read(out.join("knob.3mf")).expect("knob.3mf");
+    // Datum's own 3MF is replaced (the same bytes again: deterministic).
+    let (code, stdout, stderr) = export(&src, &out);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert_eq!(std::fs::read(out.join("knob.3mf")).unwrap(), first);
+    // A slicer saved its project into the file: the next export refuses to replace it.
+    std::fs::write(out.join("knob.3mf"), b"PK slicer project").expect("project");
+    std::fs::write(out.join("knob.stl"), b"OLD-STL").expect("old stl");
+    let (code, stdout, stderr) = export(&src, &out);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("[E0510]"), "{stderr}");
+    assert!(stderr.contains("not written by datum"), "{stderr}");
+    assert_eq!(
+        std::fs::read(out.join("knob.3mf")).unwrap(),
+        b"PK slicer project"
+    );
+    assert_eq!(std::fs::read(out.join("knob.stl")).unwrap(), b"OLD-STL");
+}

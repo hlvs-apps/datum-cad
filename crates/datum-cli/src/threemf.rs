@@ -10,7 +10,8 @@
 //!   at the same `--deflection`, already turned so its `print_up` points `+Z` — moved so it
 //!   rests on `z = 0`, centred on the object's origin.
 //! - **A valid 3MF mesh.** The kernel meshes every face on its own, so a vertex on a shared
-//!   edge appears once per face: vertices closer than [`WELD_MM`] are WELDED into one and
+//!   edge appears once per face: vertices that round to the same [`WELD_MM`] grid point
+//!   (the kernel repeats a shared node exactly) are WELDED into one and
 //!   triangles that collapse are dropped (3MF requires shared vertices). Every edge must
 //!   then be used once in each direction (a closed, consistently oriented surface);
 //!   [`PrintMesh::defects`] counts the edges that are not.
@@ -20,12 +21,15 @@
 //! - **Determinism.** Coordinates are written as whole multiples of [`WELD_MM`] (exact
 //!   decimals), the archive has fixed entry order and timestamps — the file is
 //!   byte-deterministic for a given source and deflection.
+//! - **Ownership.** A slicer saves its project (supports, modifiers, plates) INTO the 3MF it
+//!   opened, so an existing `<stem>.3mf` is replaced only when [`written_by_datum`] says datum
+//!   wrote it — its model names `datum` as the `Application`.
 
 use datum_core::geom::TriMesh;
 use std::fmt::Write as _;
 
-/// Vertices closer than this (mm) are one vertex; also the resolution of the written
-/// coordinates (each is a whole multiple of it).
+/// The weld grid (mm): vertices that round to the same multiple of it are one vertex; also
+/// the resolution of the written coordinates (each is a whole multiple of it).
 pub const WELD_MM: f64 = 1.0e-6;
 
 /// The free space (mm) between two laid-out copies.
@@ -239,7 +243,8 @@ fn model_xml(title: &str, objects: &[PrintObject<'_>]) -> String {
         " <metadata name=\"Title\">{}</metadata>",
         xml_escape(title)
     );
-    x.push_str(" <metadata name=\"Application\">datum</metadata>\n <resources>\n");
+    let _ = writeln!(x, " {APPLICATION}");
+    x.push_str(" <resources>\n");
     for (i, o) in objects.iter().enumerate() {
         let _ = writeln!(
             x,
@@ -280,6 +285,13 @@ fn model_xml(title: &str, objects: &[PrintObject<'_>]) -> String {
     x
 }
 
+/// The model's `Application` metadata element: how [`written_by_datum`] recognizes a 3MF
+/// datum wrote (a slicer that saves its project into the file writes its own).
+const APPLICATION: &str = "<metadata name=\"Application\">datum</metadata>";
+
+/// The model part's ZIP entry name.
+const MODEL_ENTRY: &str = "3D/3dmodel.model";
+
 const CONTENT_TYPES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types \
 xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n <Default \
 Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n \
@@ -298,7 +310,7 @@ pub fn package(title: &str, objects: &[PrintObject<'_>]) -> Result<Vec<u8>, Stri
     zip(&[
         ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
         ("_rels/.rels", RELS.as_bytes()),
-        ("3D/3dmodel.model", model.as_bytes()),
+        (MODEL_ENTRY, model.as_bytes()),
     ])
 }
 
@@ -309,7 +321,13 @@ fn zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
     use std::io::Write as _;
     const DOS_DATE: u16 = (1 << 5) | 1; // 1980-01-01
     let too_big = || "the 3MF would exceed 4 GiB (ZIP64 is not written)".to_string();
-    let u32_of = |n: usize| u32::try_from(n).map_err(|_| too_big());
+    // 0xFFFF_FFFF itself means "see the ZIP64 record" to a reader, so it is too big as well.
+    let u32_of = |n: usize| {
+        u32::try_from(n)
+            .ok()
+            .filter(|&v| v != u32::MAX)
+            .ok_or_else(too_big)
+    };
     let mut out: Vec<u8> = Vec::new();
     let mut central: Vec<u8> = Vec::new();
     for (name, data) in entries {
@@ -364,6 +382,67 @@ fn zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
     out.extend_from_slice(&cd_offset.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes()); // comment length
     Ok(out)
+}
+
+/// Whether `bytes` is a 3MF datum wrote: a ZIP whose model part (`3D/3dmodel.model`,
+/// stored or DEFLATE) names `datum` as its `Application` near its start. Anything else — a
+/// slicer's project saved into the file, another program's 3MF, not a ZIP at all — is not,
+/// and the export does not replace it. Reads only through the central directory, at most
+/// the model's first 64 KiB, never panics on a malformed archive.
+pub fn written_by_datum(bytes: &[u8]) -> bool {
+    use std::io::Read as _;
+    let u16_at = |o: usize| -> Option<usize> {
+        Some(u16::from_le_bytes(bytes.get(o..o + 2)?.try_into().ok()?) as usize)
+    };
+    let u32_at = |o: usize| -> Option<usize> {
+        Some(u32::from_le_bytes(bytes.get(o..o + 4)?.try_into().ok()?) as usize)
+    };
+    let model = || -> Option<Vec<u8>> {
+        // The end of central directory record: the last signature within the 64 KiB comment
+        // limit of the end.
+        let lowest = bytes.len().saturating_sub(22 + 0xFFFF);
+        let end = (lowest..=bytes.len().checked_sub(22)?)
+            .rev()
+            .find(|&o| u32_at(o) == Some(0x0605_4b50))?;
+        let (count, mut cd) = (u16_at(end + 10)?, u32_at(end + 16)?);
+        for _ in 0..count {
+            if u32_at(cd)? != 0x0201_4b50 {
+                return None;
+            }
+            let (method, csize) = (u16_at(cd + 10)?, u32_at(cd + 20)?);
+            let (name_len, extra_len, comment_len) =
+                (u16_at(cd + 28)?, u16_at(cd + 30)?, u16_at(cd + 32)?);
+            let local = u32_at(cd + 42)?;
+            let name = bytes.get(cd + 46..cd + 46 + name_len)?;
+            if name == MODEL_ENTRY.as_bytes() {
+                if u32_at(local)? != 0x0403_4b50 {
+                    return None;
+                }
+                let data = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
+                let packed = bytes.get(data..data.checked_add(csize)?)?;
+                let mut head = Vec::new();
+                match method {
+                    0 => head.extend_from_slice(&packed[..packed.len().min(1 << 16)]),
+                    8 => {
+                        flate2::read::DeflateDecoder::new(packed)
+                            .take(1 << 16)
+                            .read_to_end(&mut head)
+                            .ok()?;
+                    }
+                    _ => return None,
+                }
+                return Some(head);
+            }
+            cd += 46 + name_len + extra_len + comment_len;
+        }
+        None
+    };
+    model().is_some_and(|head| {
+        String::from_utf8_lossy(&head)
+            .lines()
+            .take_while(|l| !l.contains("<resources"))
+            .any(|l| l.trim() == APPLICATION)
+    })
 }
 
 #[cfg(test)]
@@ -571,5 +650,44 @@ mod tests {
         assert_eq!(model.matches("<triangle ").count(), 24);
         assert_eq!(model.matches("<item objectid=\"1\"").count(), 3);
         assert_eq!(model.matches("<item objectid=\"2\"").count(), 1);
+    }
+
+    // Value: protects=an existing 3MF is recognized as datum's only by its own Application
+    // metadata, so a slicer project saved into the file is never mistaken for it;
+    // fails_when=any ZIP / any 3MF counts as datum's (a project is overwritten), datum's own
+    // file is not recognized (every re-export refused), or a malformed archive panics;
+    // why_new=the export's 3MF ownership check is new; seam=written_by_datum.
+    #[test]
+    fn only_a_3mf_datum_wrote_counts_as_datums() {
+        let pin = PrintMesh::new(&box_mesh([0.0; 3], [4.0, 4.0, 20.0])).unwrap();
+        let objects = [PrintObject {
+            name: "pin",
+            mesh: &pin,
+            count: 1,
+        }];
+        let ours = package("rig", &objects).unwrap();
+        assert!(written_by_datum(&ours));
+        // The same package re-saved by a slicer: its model names the slicer.
+        let theirs = model_xml("rig", &objects).replace(
+            APPLICATION,
+            "<metadata name=\"Application\">BambuStudio-02.01</metadata>",
+        );
+        let project = zip(&[
+            ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+            ("_rels/.rels", RELS.as_bytes()),
+            (MODEL_ENTRY, theirs.as_bytes()),
+        ])
+        .unwrap();
+        assert!(!written_by_datum(&project));
+        // Without its Application line it is not datum's, even with the marker's text (escaped)
+        // in its title.
+        let bare = model_xml(APPLICATION, &objects).replace(&format!(" {APPLICATION}\n"), "");
+        let bare = zip(&[(MODEL_ENTRY, bare.as_bytes())]).unwrap();
+        assert!(!written_by_datum(&bare));
+        // Not a ZIP, truncated, empty: not datum's, and no panic.
+        assert!(!written_by_datum(b"solid stl"));
+        assert!(!written_by_datum(&ours[..ours.len() / 2]));
+        assert!(!written_by_datum(&ours[ours.len() - 30..]));
+        assert!(!written_by_datum(&[]));
     }
 }

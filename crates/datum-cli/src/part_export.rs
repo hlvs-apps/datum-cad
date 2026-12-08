@@ -419,6 +419,28 @@ fn stage_and_commit(
     dir: &Path,
     deflection: f64,
 ) -> Result<Written, StageError> {
+    // A 3MF in the way that datum did not write — a slicer saves its project (supports,
+    // modifiers, plates) into the 3MF it opened — is never replaced: refused before anything
+    // is meshed or staged.
+    for set in print_sets {
+        let path = dir.join(format!("{}.3mf", set.stem));
+        if !path.is_file() {
+            continue; // absent, or a directory the commit's own preflight refuses
+        }
+        let ours = std::fs::read(&path)
+            .map(|bytes| crate::threemf::written_by_datum(&bytes))
+            .map_err(|e| format!("could not read `{}`: {e}", path.display()))?;
+        if !ours {
+            return Err(format!(
+                "`{}` was not written by datum (a slicer project saved into it?) — move or \
+                 rename it to export `{}`'s 3MF; nothing was written to `{}`",
+                path.display(),
+                set.name,
+                dir.display()
+            )
+            .into());
+        }
+    }
     let staging = Staging::new(dir)?;
     let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());

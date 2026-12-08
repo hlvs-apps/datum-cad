@@ -618,9 +618,17 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         .zip(assembly_stems)
         .map(|((name, _, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
+    // The leaves of a `reference(…)` compound: environment geometry although the leaf itself
+    // carries no mark (`reference(union(a, b))` marks the union, the export flattens it).
+    let mut in_reference = BTreeSet::new();
+    for &(_, root) in emits {
+        if let Some(root) = root {
+            reference_leaves(design, root, false, &mut BTreeSet::new(), &mut in_reference);
+        }
+    }
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
         let manufacturing = resolver.part(shape);
-        let reference = design.is_reference(shape);
+        let reference = design.is_reference(shape) || in_reference.contains(&shape);
         let laser_kerf_mm = manufacturing
             .laser_kerf
             .filter(|_| !reference)
@@ -676,6 +684,33 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
     }
     plan.print_sets = print_sets(design, emits, &plan.parts);
     plan
+}
+
+/// Collect into `out` the leaf members (as [`crate::assembly::leaf_members`] flattens a
+/// `union`) of `shape` that lie inside a `reference(…)` compound — `under` once an enclosing
+/// union is one. `seen` guards a cyclic IR.
+fn reference_leaves(
+    design: &Design,
+    shape: ShapeId,
+    under: bool,
+    seen: &mut BTreeSet<ShapeId>,
+    out: &mut BTreeSet<ShapeId>,
+) {
+    if !seen.insert(shape) {
+        return;
+    }
+    let under = under || design.is_reference(shape);
+    match design.shapes.get(shape.0) {
+        Some(s) if matches!(s.kind, crate::ir::ShapeKind::Union) => {
+            for &input in &s.inputs {
+                reference_leaves(design, input, under, seen, out);
+            }
+        }
+        _ if under => {
+            out.insert(shape);
+        }
+        _ => {}
+    }
 }
 
 /// The 3MF print sets of `parts` ([`PlannedPrintSet`]): per `emit` (in emit order) its printed
@@ -1143,5 +1178,40 @@ mod tests {
                 "the hinge is in the 3MF set"
             );
         }
+    }
+
+    // Value: protects=the leaves of a `reference(…)` compound are environment geometry, so they
+    // never land in a 3MF print set — emitted on their own or nested in an assembly;
+    // fails_when=only the union root's mark is checked and its flattened leaves are printed;
+    // why_new=outside review found `reference(union(a, b))` printed; seam=none;
+    // no_claim=their STEP / STL files (still exported, as before).
+    #[test]
+    fn the_leaves_of_a_reference_compound_are_not_printed() {
+        let r = crate::pipeline::compile(
+            r#"
+            fn main() {
+                process fdm;
+                let a = box(10mm, 10mm, 10mm);
+                let b = move(box(10mm, 10mm, 10mm), 30mm, 0mm, 0mm);
+                let room = reference(union(a, b));
+                emit room;
+                let c = box(10mm, 10mm, 10mm);
+                let d = move(box(10mm, 10mm, 10mm), 30mm, 0mm, 0mm);
+                let table = move(box(50mm, 50mm, 5mm), 0mm, 60mm, 0mm);
+                emit union(table, reference(union(c, d)));
+            }
+        "#,
+        );
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("ir");
+        let plan = plan_parts(&design, &r.emits);
+        let printed: Vec<&str> = plan
+            .parts
+            .iter()
+            .filter(|p| p.printed)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(printed, ["table"], "{:?}", plan.parts);
+        assert_eq!(plan.print_sets.len(), 1, "{:?}", plan.print_sets);
     }
 }

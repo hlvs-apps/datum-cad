@@ -4119,9 +4119,13 @@ Subcommands (each accepts a `.datum` file or a module directory):
   deliverable's `part.name`, else its `emit`. A print the plan shares between deliverables (a
   living hinge two machines share, the same machine emitted in another pose) is in the 3MF of
   the FIRST deliverable that plans it, with all its copies — like its STL — so the 3MFs together
-  are exactly the print list (a later deliverable's 3MF lacks it). Every mesh (STL, 3MF; also `build -o x.stl`) lies
-  within `--deflection` of the exact surface — default 0.01 mm, measured on every triangle and
-  refined until it holds.
+  are exactly the print list (a later deliverable's 3MF lacks it); deliverables of the same
+  name share one 3MF. A slicer saves its project (supports, plates) into the 3MF it opened, so
+  an existing `<deliverable>.3mf` that datum did not write is never replaced: the export stops
+  with `E0510` and writes nothing — move or rename the project. Every mesh (STL, 3MF; also
+  `build -o x.stl`) lies within `--deflection` of the exact surface — default 0.01 mm, measured
+  on every triangle (its centre and edge midpoints against the surface) and refined until it
+  holds.
 - `datum export FILE --target fusion -o DIR [--fn <part>] [--set name=value]… [--param name]…
   [--part <name>] [--strict]` — PARAMETRIC export to Autodesk Fusion: the part function (default
   the first `emit`), pinned like `datum configure` (its defaults, `--set`; a struct argument or

@@ -1580,7 +1580,9 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   emitted part and each member of an emitted assembly — as `<part>.step` + `<part>.stl`,
   plus one `<deliverable>.3mf` with all printed parts of each deliverable (copies included)
   for the slicer — a print shared between deliverables (a living hinge two machines share)
-  only in the first one's, with all its copies, so the 3MFs together are the print list.
+  only in the first one's, with all its copies, so the 3MFs together are the print list. A
+  `<deliverable>.3mf` datum did not write (a slicer project saved into it) is never replaced:
+  the export stops with `E0510`.
 
 ### Part names (LANGUAGE.md §7.5)
 

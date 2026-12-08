@@ -521,6 +521,27 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   shape._  
   _Source: 3MF export /ship pre-landing review, red-team + testing specialists (2026-12-08)._
 
+- **[P3] 3MF writer: stream the model, keep the other files when one 3MF cannot be written**  
+  **Priority:** P3  
+  `threemf::package` builds each deliverable's whole model XML in memory, compresses it into a
+  second buffer and refuses past 4 GiB (no ZIP64); every printed part's welded mesh is kept for
+  the whole export. One oversized print set then fails the WHOLE export (E0510: no STEP / STL
+  either), and memory peaks before the size check.  
+  _Fix: write the XML straight into the `DeflateEncoder` (CRC as it goes), add ZIP64 or turn an
+  oversized 3MF into a warning that commits the other files._  
+  _Source: 3MF export /ship pre-landing review, Claude adversarial + Codex (2026-12-08)._
+
+- **[P3] 3MF mesh checks: non-manifold vertices, grid-straddling welds, coil prints**  
+  **Priority:** P3  
+  `PrintMesh::defects` counts edges only: two solids `fuse`d at one corner weld into a
+  non-manifold VERTEX with zero edge defects (no W0516). The weld rounds to a 1e-6 mm grid, so
+  two copies of a node 1e-14 mm apart that straddle a rounding boundary stay separate (a
+  hairline crack, a spurious W0516). No test puts a printed coil into a 3MF. A mesh failure or
+  a package failure reaches E0510 as text without the part's span.  
+  _Fix: count vertex fans per welded vertex; merge neighbouring grid cells; add a coil row to the
+  print-set tests; carry the part's span into the E0510 diagnostic._  
+  _Source: 3MF export /ship pre-landing review, Codex + specialists (2026-12-08)._
+
 ## Completed
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
 - **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.
