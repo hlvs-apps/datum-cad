@@ -1123,40 +1123,50 @@ end; omit it to print as modelled (`+Z` up).
 ### Printer calibration (LANGUAGE.md §11.4)
 
 #### E0711 — the printer calibration file is broken
-The printer calibration (the measured thread fit of one printer: per size, piece and print
-orientation the clearance against datum's tested thread) is TOML read with byte spans; every error
-has a caret into the file. Messages: `` the printer calibration is not valid TOML: … `` /
+The printer calibration `datum-printer.toml` (the measured thread fit of each printer: per size,
+piece and print orientation the clearance against datum's tested thread) is TOML read with byte
+spans; every error has a caret into the file. Messages: `` the printer calibration is not valid
+TOML: … `` / `` printer calibration: unknown key `thread` in the printer calibration (known:
+printer) — every measured size belongs to a printer: `[[printer.<id>.thread]]` under
+`[printer.<id>]` `` / `` printer calibration: `neuer drucker` is not a printer id … `` /
 `` printer calibration: unknown key `flat` in `hole` (known: standing, lying) `` /
-`` printer calibration: a [[thread]] entry needs `size` (e.g. `size = "M6 x 1"`) `` /
+`` printer calibration: a thread entry needs `size` (e.g. `size = "M6 x 1"`) `` /
 `` printer calibration: `M6 x 1mm` is not a thread size … `` / `` … the M6 x 1 screw clearance
 "0.05mm" cannot be built: `printed_thread`: a printed M6 x 1 screw (clearance 0.05 mm) in its
-printed hole does not engage … `` / `` … the size M6 x 1 is listed twice `` / `` … the M6 x 1 entry
-measures nothing: give `screw` and / or `hole` `` / `` … `measured_on` must be a date
-`YYYY-MM-DD` … ``. A clearance is a STRING with its unit (`"-0.1mm"`), and every value must be one
-the thread builders accept (at most a quarter pitch, a printed screw from M6, a hole from M5, and
-engaging the tested partner — the `E0499` rules), so a calibration never makes every thread call of
-a design fail.
+printed hole does not engage … `` / `` … the size M6 x 1 is listed twice for printer `neu` `` /
+`` … the M6 x 1 entry measures nothing: give `screw` and / or `hole` `` / `` … `measured_on` must
+be a date `YYYY-MM-DD` … `` / `` cannot read the printer calibration `…` ``. A printer id is a datum
+identifier (`neu`, `prusa_mk4`); a clearance is a STRING with its unit (`"-0.1mm"`), and every
+value must be one the thread builders accept (at most a quarter pitch, a printed screw from M6, a
+hole from M5, and engaging the tested partner — the `E0499` rules), so a calibration never makes
+every thread call of a design fail. A broken file rejects every design below it (as a broken
+`datum.toml` does).
 ```toml
-[[thread]]
+[printer.neu]
+[[printer.neu.thread]]
 size = "M6 x 1"
 screw = { standing = "0.05mm" }   # [E0711] a printed M6 screw looser than +0.008 mm does not engage
 ```
-**Fix:** write the entry as the file's header describes (`size = "M6 x 1"`, `screw = { standing =
-"-0.1mm" }`, `hole = { standing = "-0.1mm", lying = "-0.1mm" }`); for a value the builders refuse,
-re-run the coupon: the best pair on a datum coupon is always buildable.
+**Fix:** write the entry as the file's header describes (`[printer.neu]`, then per size
+`[[printer.neu.thread]]` with `size = "M6 x 1"`, `screw = { standing = "-0.1mm" }`, `hole = {
+standing = "-0.1mm", lying = "-0.1mm" }`), or let `datum calibrate record` write it; for a value the
+builders refuse, re-run the coupon: the best pair on a datum coupon is always buildable.
 
-#### E0712 — a calibrated printed thread has no single print orientation (eval)
+#### E0712 — a calibrated printed thread has no single clearance (eval)
 With a printer calibration, a `printed_thread` / `printed_thread_hole` call WITHOUT a clearance
-argument takes the calibrated clearance of the orientation it PRINTS in — its axis in the part
-against the part's `print_up`: standing within 45°, else lying. It is judged after `main`, in every
-deliverable part that holds the thread. Two cases have no answer: (1) ONE thread solid (one call's
-value) ends up standing in one part and lying in another, and the calibration gives the two
-orientations different clearances — `` this printed M8 x 1.25 hole prints standing in one part and
-lying in another, and the printer calibration … gives the two orientations different clearances: it
-is one solid, so build it once per part (call `printed_thread_hole` for each), or give its clearance
-as the 4th argument `` (labels: each part); (2) built for the orientation it was found in, the design
-changed so that the thread prints in yet another one — `` the print orientation of this printed thread
-did not settle … ``.
+argument takes the calibrated clearance of the printer that prints its part and of the orientation it
+PRINTS in — its axis in the part against the part's `print_up`: standing within 45°, else lying. It
+is judged after `main`, in every deliverable part that holds the thread. Three cases have no answer:
+(1) ONE thread solid (one call's value) ends up standing in one part and lying in another, and the
+printer gives the two orientations different clearances — `` this printed M8 x 1.25 hole prints
+standing in one part and lying in another, and the calibration of printer `neu` … gives the two
+orientations different clearances: it is one solid, so build it once per part (call
+`printed_thread_hole` for each), or give its clearance as the 4th argument `` (labels: each part);
+(2) it is in parts printed by two printers whose values differ — `` this printed M8 x 1.25 hole is
+printed by printer `neu` and printer `alt` in different parts, whose calibrations give it different
+clearances … `` (labels: each part, its printer and value); (3) built for the printer and orientation
+it was found with, the design changed so that the thread is printed with yet another one — `` the
+printer or print orientation of this printed thread did not settle … ``.
 ```
 let h = printed_thread_hole(8mm, 1.25mm, 18mm);
 let up = cut(box(16mm, 16mm, 16mm), move(h, 8mm, 8mm, -1mm));
@@ -1164,13 +1174,40 @@ let flat = move(cut(box(16mm, 16mm, 16mm), move(h, 8mm, 8mm, -1mm)), 20mm, 0mm, 
 flat.print_up = (1, 0, 0);              // [E0712] when M8 holes differ standing / lying
 ```
 **Fix:** call the builder once per part (each call is its own thread, built for its own
-orientation), or write the clearance as the 4th argument.
+orientation and printer), or write the clearance as the 4th argument.
+
+#### E0713 — a printer that the printer calibration does not hold (eval / project)
+A printer is named by its id: in source (`fdm { printer: neu }`, LANGUAGE.md §11.2), or as the
+project's default (`[printer] default = "neu"` in `datum.toml`). The name must be a printer of the
+nearest `datum-printer.toml` walking up from the design (to the repository root). Messages:
+`` `printer: prusa`: `datum-printer.toml` has no printer `prusa` (it has `alt`, `neu`) `` (caret
+on the id) / `` `printer: neu` names a printer, but no printer calibration (`datum-printer.toml`)
+governs this design … `` / `` `[printer] default`: `datum-printer.toml` has no printer `alt` (it has
+`neu`) — name one of them `` (caret into datum.toml) / `` `datum.toml` names the default printer
+`neu`, but no printer calibration `datum-printer.toml` was found … ``. (`--printer <id>` naming no
+printer is a usage error, exit `2`.)
+```
+let b = cut(box(16mm, 16mm, 16mm), move(printed_thread_hole(8mm, 1.25mm, 18mm), 8mm, 8mm, -1mm));
+b.process = fdm { printer: prusa };   // [E0713] when datum-printer.toml has only `neu`, `alt`
+```
+**Fix:** name one of the file's printers, record the printer first (`datum calibrate record
+--printer prusa …`), or put `datum-printer.toml` next to the design or above it.
+
+#### E0714 — which printer prints this part is not said (eval)
+`datum-printer.toml` holds several printers and none is the DEFAULT (no `--printer`, no `[printer]
+default` in datum.toml), and a printed thread WITHOUT a clearance argument is in a part whose
+source names no printer either (its own `fdm { printer: … }`, an enclosing assembly's, the design's
+`process fdm { printer: … };`). Message: `` which printer prints this printed M8 x 1.25 hole? Its
+part names none, and `datum-printer.toml` holds several (`alt`, `neu`) with no default: … `` (label:
+the part). **Fix:** name the printer in the part or the design, pass `--printer <id>`, or set
+`[printer] default = "<id>"` in datum.toml.
 
 #### W0711 — a printed thread size is not in the printer calibration (warning)
 A printed thread call without a clearance argument whose size (diameter AND pitch) or piece (screw /
-hole) the calibration never measured is datum's tested thread (clearance 0, as without a
-calibration) — nothing is interpolated between sizes. Once per size and piece: `` this printed M10 x
-1.5 hole is not in the printer calibration `…` (its holes: M6 x 1, M8 x 1.25): it is datum's tested
+hole) the printer that prints its part never measured is datum's tested thread (clearance 0, as
+without a calibration) — nothing is interpolated between sizes. Once per printer, size and piece:
+`` this printed M10 x 1.5 hole is not in the calibration of printer `neu` (`datum-printer.toml`)
+(its holes: M6 x 1, M8 x 1.25): it is datum's tested
 thread — measure the size on a coupon (`datum calibrate coupon --size M10x1.5`) to print it with this
 printer's fit ``. Exit code unaffected. **Fix:** print a coupon of that size and record it, or give
 the clearance as the 4th argument.
@@ -1178,8 +1215,9 @@ the clearance as the 4th argument.
 #### W0712 — a calibrated printed thread prints in an orientation that was not measured (warning)
 The calibration measured this piece of this size in ONE orientation only (screws are usually
 measured standing only), and the thread prints in the other one: it takes the measured value. Once
-per call and orientation, labelled with the part: `` this printed M6 x 1 screw prints lying, but the
-printer calibration … measured M6 x 1 screws standing only: it takes that clearance (-0.1 mm) —
+per call, orientation and printer, labelled with the part: `` this printed M6 x 1 screw prints
+lying, but the calibration of printer `neu` … measured M6 x 1 screws standing only: it takes that
+clearance (-0.1 mm) —
 measure lying screws on a coupon to be sure ``. Exit code unaffected. **Fix:** print that piece in
 the measured orientation, or measure the other one and record it.
 

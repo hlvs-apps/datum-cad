@@ -634,6 +634,12 @@ Notes:
   `infill_stiffness_exponent`. Read one with `fdm.running_clearance`. Errors: unknown
   `E0700`, wrong type `E0701`, out of range `E0702`, repeated `E0703`, block not first in
   `main` `E0704`.
+- **Which printer** (printed threads only, LANGUAGE.md §11.4): `fdm { printer: neu }` — a bare
+  printer id of the project's `datum-printer.toml` — on a part, an assembly or the design's
+  `process fdm { … }` block picks the printer whose measured thread fit its printed threads use;
+  write it only when a part MUST be printed on that printer. Otherwise leave it out: the default
+  printer (`--printer`, else `[printer] default` of datum.toml, else the file's only printer)
+  prints it. Unknown printer `E0713`; several printers and none chosen `E0714`.
 - **Materials** (`pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`): `part.material =
   petg;`. Properties read as typed values: `petg.youngs_modulus` (Stress),
   `petg.tensile_strength_z`, `petg.snap_strain_single` (ratio), `pla.density` (Density) —

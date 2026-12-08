@@ -343,6 +343,9 @@ pub struct ProjectSpec {
     pub tree: Option<TreeSpec>,
     /// `[partlist]`: the columns of the part-list CSV (`datum names csv`).
     pub partlist: Option<crate::partlist::PartList>,
+    /// `[printer] default`: the project's DEFAULT printer of `datum-printer.toml`
+    /// (LANGUAGE.md §11.4) and the span of its value.
+    pub printer_default: Option<(String, Span)>,
 }
 
 /// Parse a project file's text placed at `base` in the combined source. Errors are
@@ -359,10 +362,32 @@ pub fn parse_project(text: &str, base: usize) -> (Option<ProjectSpec>, Vec<Diagn
     };
     r.only(
         &root,
-        &["project", "naming", "field", "tree", "partlist"],
+        &["project", "naming", "field", "tree", "partlist", "printer"],
         "the project file",
     );
     let mut spec = ProjectSpec::default();
+    if let Some((_, _, v, vs)) = get(&root, "printer") {
+        match v {
+            Tv::Table(t) => {
+                r.only(t, &["default"], "[printer]");
+                if let Some((_, _, v, vs)) = get(t, "default") {
+                    if let Some(id) = r.str_of(v, *vs, "[printer] default") {
+                        match crate::calibration::check_id(&id) {
+                            Ok(()) => spec.printer_default = Some((id, *vs)),
+                            Err(msg) => r.err(format!("[printer] default: {msg}"), *vs),
+                        }
+                    }
+                }
+            }
+            other => r.err(
+                format!(
+                    "[printer] must be a table (`default = \"<printer id>\"`), found {}",
+                    other.kind()
+                ),
+                *vs,
+            ),
+        }
+    }
     if let Some((_, _, v, vs)) = get(&root, "project") {
         match v {
             Tv::Table(t) => {
@@ -1789,6 +1814,13 @@ pub fn write_registry(entries: &[Entry]) -> String {
 /// nearest `datum.toml` walking up from its directory, stopping after the first directory
 /// that holds `.git` (the repository root) or at the file system root.
 pub fn find_project(entry: &Path) -> Option<PathBuf> {
+    find_up(entry, PROJECT_FILE)
+}
+
+/// The nearest file `name` walking up from `entry`'s directory (a `.datum` file's parent, or
+/// a module directory itself), stopping after the first directory that holds `.git` (the
+/// repository root) or at the file system root. Canonical.
+pub fn find_up(entry: &Path, name: &str) -> Option<PathBuf> {
     let start = if entry.is_dir() {
         entry.to_path_buf()
     } else {
@@ -1801,7 +1833,7 @@ pub fn find_project(entry: &Path) -> Option<PathBuf> {
     };
     let mut dir = std::fs::canonicalize(&start).ok()?;
     for _ in 0..256 {
-        let candidate = dir.join(PROJECT_FILE);
+        let candidate = dir.join(name);
         if candidate.is_file() {
             return Some(candidate);
         }

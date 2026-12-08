@@ -16,14 +16,16 @@
 //!   in only one orientation uses that value in the other one too (the evaluator warns,
 //!   `W0712`): the owner of the first calibration never prints screws lying, so screws are
 //!   measured standing only.
-//! - **The file** ([`parse`] / [`write`]): TOML, read with byte spans, every error `E0711` with
-//!   a caret into the file; written sorted by size, byte-deterministic:
+//! - **The file** ([`parse`] / [`write`]): `datum-printer.toml`, TOML read with byte spans,
+//!   every error `E0711` with a caret into the file; written sorted by printer and size,
+//!   byte-deterministic. It holds one or more named PRINTERS ([`Printers`]), each with its
+//!   measured fits:
 //!
 //!   ```toml
-//!   [printer]
+//!   [printer.neu]                                # the printer's id: `fdm { printer: neu }`
 //!   name = "Neuer Drucker"                       # optional, shown in messages
 //!
-//!   [[thread]]
+//!   [[printer.neu.thread]]
 //!   size = "M6 x 1"                              # `M<d> x <pitch>`; `M6` = the ISO coarse pitch
 //!   screw = { standing = "-0.1mm" }              # the clearance of each piece and orientation
 //!   hole = { standing = "-0.1mm", lying = "-0.1mm" }
@@ -34,13 +36,19 @@
 //!   Every value must be one the builders accept ([`printed_thread::validate_with`]): at most
 //!   a quarter pitch, a printed screw from M6, a hole from M5, and engaging the tested partner
 //!   — so a calibration never turns a design's every thread call into an `E0499`.
+//! - **Which printer** prints a part (LANGUAGE.md §11.4), the first of: the `printer:` of its
+//!   resolved `fdm` settings (its own `part.process = fdm { printer: neu }`, else an enclosing
+//!   assembly's, else the design's `process fdm { printer: neu };`); else the DEFAULT printer
+//!   ([`Printers::default`]): `--printer` on the command line, else `[printer] default` of the
+//!   project's `datum.toml`, else the file's only printer. The file is found by [`discover`]
+//!   (the nearest `datum-printer.toml` walking up from the design, to the repository root).
 //! - **The coupon** ([`coupon`]): the marked test plate that measures it, as datum source.
 //! - **Recording** a coupon's result ([`ThreadCalibration::record`]): the measured values
 //!   replace those of the same size, piece and orientation; every other value stays.
 //!
-//! Nothing here reads a file or a clock: the caller hands the text in (and a date when it
-//! records one). Everything is deterministic: entries are sorted by size, every collection
-//! is a `Vec`.
+//! Nothing here reads a file or a clock ([`discover`] is the only I/O): the caller hands the
+//! text in (and a date when it records one). Everything is deterministic: printers are sorted
+//! by id, entries by size, every collection is a `Vec`.
 
 use crate::diag::{Diagnostic, Label};
 use crate::naming::{get, parse_toml, toml_str, Reader, Tv};
@@ -48,6 +56,7 @@ use crate::printed_thread::{self, Kind};
 use crate::span::Span;
 
 pub mod coupon;
+pub mod discover;
 
 /// How a printed thread lies on the bed: its axis against the build direction (the part's
 /// `print_up`, LANGUAGE.md §7.4).
@@ -206,21 +215,173 @@ pub enum Fit {
     },
 }
 
-/// The calibration an evaluation builds its printed threads with: `None` = datum's tested
-/// threads (every design without a calibration compiles exactly as before). Shared, so every
-/// evaluation of one compile (a re-run, the reference build of a parametric export) reads the
-/// same one.
-pub type Calibration = Option<std::sync::Arc<ThreadCalibration>>;
+/// The printer calibration an evaluation builds its printed threads with: `None` = no
+/// `datum-printer.toml` (every design compiles exactly as before: datum's tested threads).
+/// Shared, so every evaluation of one compile (a re-run, the reference build of a parametric
+/// export) reads the same one.
+pub type Calibration = Option<std::sync::Arc<Printers>>;
 
-/// A printer's measured thread fits (see the module docs).
+/// One printer's measured thread fits: a PRINTER of `datum-printer.toml` (see the module
+/// docs).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThreadCalibration {
-    /// `[printer] name`, shown in messages.
-    pub printer: Option<String>,
-    /// Where it was read from, as shown in messages (empty when built in memory).
+    /// Its id — its key in the file (`[printer.neu]`), the name `fdm { printer: neu }`,
+    /// `--printer neu` and `[printer] default = "neu"` use.
+    pub id: String,
+    /// Its `name`, shown in messages.
+    pub name: Option<String>,
+    /// The file it was read from, as shown in messages (empty when built in memory).
     pub source: String,
     /// One fit per size, sorted by (diameter, pitch).
     pub fits: Vec<ThreadFit>,
+}
+
+/// Where the DEFAULT printer ([`Printers::default`]) was chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultFrom {
+    /// `--printer <id>` on the command line.
+    Flag,
+    /// `[printer] default = "<id>"` of the project's `datum.toml`.
+    Project,
+    /// The file holds this one printer only.
+    Only,
+}
+
+impl DefaultFrom {
+    /// How messages say where it was chosen.
+    pub fn describe(self) -> &'static str {
+        match self {
+            DefaultFrom::Flag => "`--printer`",
+            DefaultFrom::Project => "`[printer] default` of datum.toml",
+            DefaultFrom::Only => "the only printer of the file",
+        }
+    }
+}
+
+/// Every printer of a calibration file, and the DEFAULT one: the printer of every part whose
+/// source names none (`fdm { printer: … }`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Printers {
+    /// The file, as shown in messages (empty when built in memory).
+    pub source: String,
+    /// Every printer, sorted by id.
+    pub profiles: Vec<ThreadCalibration>,
+    /// The default printer (an index into [`Self::profiles`]) and where it was chosen;
+    /// `None`: no default — a part that names no printer gets datum's tested threads when
+    /// the file holds no printer, and is `E0714` when it holds several.
+    pub default: Option<(usize, DefaultFrom)>,
+}
+
+impl Printers {
+    /// One printer, the default (an in-memory calibration).
+    pub fn single(cal: ThreadCalibration) -> Printers {
+        Printers {
+            source: cal.source.clone(),
+            profiles: vec![cal],
+            default: Some((0, DefaultFrom::Only)),
+        }
+    }
+
+    /// The index of the printer `id`.
+    pub fn index(&self, id: &str) -> Option<usize> {
+        self.profiles.iter().position(|p| p.id == id)
+    }
+
+    /// The printer at `i`.
+    pub fn get(&self, i: usize) -> Option<&ThreadCalibration> {
+        self.profiles.get(i)
+    }
+
+    /// The default printer's index.
+    pub fn default_index(&self) -> Option<usize> {
+        self.default.map(|(i, _)| i)
+    }
+
+    /// The printers' ids for messages: `` `alt`, `neu` `` (`no printer`).
+    pub fn ids(&self) -> String {
+        if self.profiles.is_empty() {
+            return "no printer".to_string();
+        }
+        self.profiles
+            .iter()
+            .map(|p| format!("`{}`", p.id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// How messages name the file: `` `datum-printer.toml` `` (`the printer calibration` in
+    /// memory).
+    pub fn describe_file(&self) -> String {
+        if self.source.is_empty() {
+            "the printer calibration".to_string()
+        } else {
+            format!("`{}`", self.source)
+        }
+    }
+
+    /// Choose the DEFAULT printer by its precedence: `flag` (`--printer`), else `project`
+    /// (`[printer] default` of datum.toml), else the file's only printer. `Err` names the one
+    /// of the two that is not a printer of the file, and what the file holds.
+    pub fn choose_default(
+        &mut self,
+        flag: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<(), (DefaultFrom, String)> {
+        let pick = |id: &str, from: DefaultFrom| {
+            self.index(id).map(|i| (i, from)).ok_or_else(|| {
+                (
+                    from,
+                    format!(
+                        "{} has no printer `{id}` (it has {})",
+                        self.describe_file(),
+                        self.ids()
+                    ),
+                )
+            })
+        };
+        self.default = match (flag, project) {
+            (Some(id), _) => Some(pick(id, DefaultFrom::Flag)?),
+            (None, Some(id)) => Some(pick(id, DefaultFrom::Project)?),
+            (None, None) if self.profiles.len() == 1 => Some((0, DefaultFrom::Only)),
+            (None, None) => None,
+        };
+        Ok(())
+    }
+
+    /// The printer `id`, added (sorted in) when the file does not hold it yet — what recording
+    /// a coupon into a printer writes to.
+    pub fn profile_mut(&mut self, id: &str) -> &mut ThreadCalibration {
+        let i = match self.index(id) {
+            Some(i) => i,
+            None => {
+                self.profiles.push(ThreadCalibration {
+                    id: id.to_string(),
+                    source: self.source.clone(),
+                    ..ThreadCalibration::default()
+                });
+                self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+                self.index(id).unwrap_or(0)
+            }
+        };
+        &mut self.profiles[i]
+    }
+}
+
+/// Whether `id` is a printer id: a datum identifier (`neu`, `prusa_mk4`) — letters, digits and
+/// `_`, not starting with a digit, no keyword — at most 64 bytes. The reason when not.
+pub fn check_id(id: &str) -> Result<(), String> {
+    let lexed = crate::lexer::lex(id);
+    let ident = lexed.errors.is_empty()
+        && matches!(lexed.tokens.as_slice(),
+            [t] if matches!(&t.node, crate::token::Token::Ident(n) if n == id));
+    if !ident || id.len() > 64 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return Err(format!(
+            "`{id}` is not a printer id: use letters, digits and `_`, not starting with a digit \
+             and not a keyword (e.g. `neu`, `prusa_mk4`), at most 64 characters — the design \
+             names it as `fdm {{ printer: <id> }}`"
+        ));
+    }
+    Ok(())
 }
 
 /// One value [`ThreadCalibration::record`] changed.
@@ -267,14 +428,18 @@ impl ThreadCalibration {
         }
     }
 
-    /// How messages name it: ``the printer calibration `datum-printer.toml` (printer «Neu»)``.
+    /// How messages name it: ``the calibration of printer `neu` («Neuer Drucker»,
+    /// `datum-printer.toml`)``.
     pub fn describe(&self) -> String {
-        let mut s = "the printer calibration".to_string();
-        if !self.source.is_empty() {
-            s.push_str(&format!(" `{}`", self.source));
-        }
-        if let Some(p) = &self.printer {
-            s.push_str(&format!(" (printer «{p}»)"));
+        let mut s = format!("the calibration of printer `{}`", self.id);
+        let extra: Vec<String> = self
+            .name
+            .iter()
+            .map(|n| format!("«{n}»"))
+            .chain((!self.source.is_empty()).then(|| format!("`{}`", self.source)))
+            .collect();
+        if !extra.is_empty() {
+            s.push_str(&format!(" ({})", extra.join(", ")));
         }
         s
     }
@@ -444,14 +609,11 @@ pub fn piece_word(kind: Kind) -> &'static str {
     }
 }
 
-/// Parse a printer calibration's text placed at `base` in the combined source; `source` is
-/// how messages name the file. Errors are `E0711` (syntax and schema, a caret into the file);
-/// the calibration is returned only when there are none.
-pub fn parse(
-    text: &str,
-    base: usize,
-    source: &str,
-) -> (Option<ThreadCalibration>, Vec<Diagnostic>) {
+/// Parse a printer calibration file's text placed at `base` in the combined source; `source`
+/// is how messages name the file. Errors are `E0711` (syntax and schema, a caret into the
+/// file); the printers are returned only when there are none. No default is chosen here
+/// ([`Printers::choose_default`]).
+pub fn parse(text: &str, base: usize, source: &str) -> (Option<Printers>, Vec<Diagnostic>) {
     let root = match parse_toml(text, base, "the printer calibration", "E0711") {
         Ok(t) => t,
         Err(d) => return (None, vec![d]),
@@ -461,51 +623,109 @@ pub fn parse(
         what: "printer calibration",
         diags: Vec::new(),
     };
-    r.only(&root, &["printer", "thread"], "the printer calibration");
-    let mut cal = ThreadCalibration {
+    let mut printers = Printers {
         source: source.to_string(),
-        ..ThreadCalibration::default()
+        ..Printers::default()
     };
+    for (k, ks, ..) in &root {
+        if k != "printer" {
+            let hint = if k == "thread" {
+                " — every measured size belongs to a printer: `[[printer.<id>.thread]]` under \
+                 `[printer.<id>]`"
+            } else {
+                ""
+            };
+            r.err(
+                format!("unknown key `{k}` in the printer calibration (known: printer){hint}"),
+                *ks,
+            );
+        }
+    }
     if let Some((_, _, v, vs)) = get(&root, "printer") {
         match v {
             Tv::Table(t) => {
-                r.only(t, &["name"], "[printer]");
-                if let Some((_, _, v, vs)) = get(t, "name") {
-                    cal.printer = r.str_of(v, *vs, "[printer] name");
+                for (id, ks, pv, ps) in t {
+                    if let Err(msg) = check_id(id) {
+                        r.err(msg, *ks);
+                        continue;
+                    }
+                    match pv {
+                        Tv::Table(pt) => {
+                            if let Some(p) = parse_printer(&mut r, id, pt, source) {
+                                printers.profiles.push(p);
+                            }
+                        }
+                        other => r.err(
+                            format!(
+                                "[printer.{id}] must be a table (its `name` and \
+                                 `[[printer.{id}.thread]]` entries), found {}",
+                                other.kind()
+                            ),
+                            *ps,
+                        ),
+                    }
                 }
             }
             other => r.err(
-                format!("[printer] must be a table, found {}", other.kind()),
+                format!(
+                    "`printer` must be a table of printers (`[printer.neu]`), found {}",
+                    other.kind()
+                ),
                 *vs,
             ),
         }
     }
+    if !r.diags.is_empty() {
+        return (None, r.diags);
+    }
+    printers.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+    (Some(printers), r.diags)
+}
+
+/// One printer `[printer.<id>]` (its errors pushed to `r`).
+fn parse_printer(
+    r: &mut Reader,
+    id: &str,
+    t: &[(String, Span, Tv, Span)],
+    source: &str,
+) -> Option<ThreadCalibration> {
+    let before = r.diags.len();
+    r.only(t, &["name", "thread"], &format!("[printer.{id}]"));
+    let mut cal = ThreadCalibration {
+        id: id.to_string(),
+        source: source.to_string(),
+        ..ThreadCalibration::default()
+    };
+    if let Some((_, _, v, vs)) = get(t, "name") {
+        cal.name = r.str_of(v, *vs, &format!("[printer.{id}] name"));
+    }
     let mut fits: Vec<(ThreadFit, Span)> = Vec::new();
-    if let Some((_, _, v, vs)) = get(&root, "thread") {
+    if let Some((_, _, v, vs)) = get(t, "thread") {
         let Tv::Arr(xs) = v else {
             r.err(
                 format!(
-                    "`thread` must be an array of tables (`[[thread]]`), found {}",
+                    "`thread` must be an array of tables (`[[printer.{id}.thread]]`), found {}",
                     v.kind()
                 ),
                 *vs,
             );
-            return (None, r.diags);
+            return None;
         };
         for (x, s) in xs {
             let Tv::Table(t) = x else {
                 r.err(
-                    format!("a [[thread]] entry must be a table, found {}", x.kind()),
+                    format!("a thread entry must be a table, found {}", x.kind()),
                     *s,
                 );
                 continue;
             };
-            if let Some(fit) = parse_fit(&mut r, t, *s) {
+            if let Some(fit) = parse_fit(r, t, *s) {
                 if let Some((_, first)) = fits.iter().find(|(f, _)| f.is_size(fit.d, fit.pitch)) {
                     r.diags.push(
                         Diagnostic::error(
                             format!(
-                                "printer calibration: the size {} is listed twice",
+                                "printer calibration: the size {} is listed twice for printer \
+                                 `{id}`",
                                 format_size(fit.d, fit.pitch)
                             ),
                             *s,
@@ -519,27 +739,24 @@ pub fn parse(
             }
         }
     }
-    if !r.diags.is_empty() {
-        return (None, r.diags);
+    if r.diags.len() > before {
+        return None;
     }
     let mut fits: Vec<ThreadFit> = fits.into_iter().map(|(f, _)| f).collect();
     fits.sort_by(|a, b| a.d.total_cmp(&b.d).then(a.pitch.total_cmp(&b.pitch)));
     cal.fits = fits;
-    (Some(cal), r.diags)
+    Some(cal)
 }
 
-/// One `[[thread]]` entry (its errors pushed to `r`).
+/// One thread entry (its errors pushed to `r`).
 fn parse_fit(r: &mut Reader, t: &[(String, Span, Tv, Span)], s: Span) -> Option<ThreadFit> {
     r.only(
         t,
         &["size", "screw", "hole", "measured_on", "note"],
-        "a [[thread]] entry",
+        "a thread entry",
     );
     let Some((_, _, sv, ss)) = get(t, "size") else {
-        r.err(
-            "a [[thread]] entry needs `size` (e.g. `size = \"M6 x 1\"`)",
-            s,
-        );
+        r.err("a thread entry needs `size` (e.g. `size = \"M6 x 1\"`)", s);
         return None;
     };
     let text = r.str_of(sv, *ss, "`size`")?;
@@ -624,24 +841,36 @@ fn parse_fit(r: &mut Reader, t: &[(String, Span, Tv, Span)], s: Span) -> Option<
     Some(fit)
 }
 
-/// The calibration file's text: a fixed header, the printer, then every size sorted —
-/// byte-deterministic for a given calibration.
-pub fn write(cal: &ThreadCalibration) -> String {
+/// The calibration file's text: a fixed header, then every printer sorted by id with every
+/// size sorted — byte-deterministic for a given calibration (the default is not part of it).
+pub fn write(printers: &Printers) -> String {
     let mut s = String::from(
-        "# datum printer calibration (LANGUAGE.md §11.4): the measured thread fit of one printer.\n\
-         # Per size, piece (screw / hole) and print orientation (standing / lying): the clearance —\n\
-         # the change of the flank gap against datum's tested thread (the 4th argument of\n\
-         # `printed_thread` / `printed_thread_hole`; positive looser). Every printed thread\n\
-         # without that argument uses it. Written by `datum calibrate`; comments are not kept.\n",
+        "# datum printer calibration (LANGUAGE.md §11.4): the measured thread fit of each printer.\n\
+         # Per printer (`[printer.<id>]`, chosen by `fdm { printer: <id> }`, `--printer <id>` or\n\
+         # `[printer] default` of datum.toml), size, piece (screw / hole) and print orientation\n\
+         # (standing / lying): the clearance — the change of the flank gap against datum's tested\n\
+         # thread (the 4th argument of `printed_thread` / `printed_thread_hole`; positive looser).\n\
+         # Every printed thread without that argument uses it. Written by `datum calibrate record`;\n\
+         # comments are not kept.\n",
     );
-    if let Some(name) = &cal.printer {
-        s.push_str("\n[printer]\n");
+    let mut profiles: Vec<&ThreadCalibration> = printers.profiles.iter().collect();
+    profiles.sort_by(|a, b| a.id.cmp(&b.id));
+    for p in profiles {
+        write_printer(&mut s, p);
+    }
+    s
+}
+
+/// One printer's section of the file.
+fn write_printer(s: &mut String, cal: &ThreadCalibration) {
+    s.push_str(&format!("\n[printer.{}]\n", cal.id));
+    if let Some(name) = &cal.name {
         s.push_str(&format!("name = {}\n", toml_str(name)));
     }
     let mut fits: Vec<&ThreadFit> = cal.fits.iter().collect();
     fits.sort_by(|a, b| a.d.total_cmp(&b.d).then(a.pitch.total_cmp(&b.pitch)));
     for f in fits {
-        s.push_str("\n[[thread]]\n");
+        s.push_str(&format!("\n[[printer.{}.thread]]\n", cal.id));
         s.push_str(&format!(
             "size = {}\n",
             toml_str(&format_size(f.d, f.pitch))
@@ -671,21 +900,33 @@ pub fn write(cal: &ThreadCalibration) -> String {
             s.push_str(&format!("note = {}\n", toml_str(n)));
         }
     }
-    s
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const OWNER_M6: &str = "[printer]\nname = \"Neu\"\n\n[[thread]]\nsize = \"M6 x 1\"\n\
-        screw = { standing = \"-0.1mm\" }\nhole = { standing = \"-0.1mm\", lying = \"-0.1mm\" }\n\
+    const OWNER_M6: &str = "[printer.neu]\nname = \"Neu\"\n\n[[printer.neu.thread]]\n\
+        size = \"M6 x 1\"\nscrew = { standing = \"-0.1mm\" }\n\
+        hole = { standing = \"-0.1mm\", lying = \"-0.1mm\" }\n\
         measured_on = \"2026-12-08\"\nnote = \"no play\"\n";
 
-    fn parsed(text: &str) -> ThreadCalibration {
+    fn file(text: &str) -> Printers {
         let (cal, diags) = parse(text, 0, "datum-printer.toml");
         assert!(diags.is_empty(), "{diags:?}");
         cal.expect("parsed")
+    }
+
+    /// The file's only printer.
+    fn parsed(text: &str) -> ThreadCalibration {
+        let mut p = file(text);
+        assert_eq!(p.profiles.len(), 1);
+        p.profiles.remove(0)
+    }
+
+    /// The errors of one thread entry `entry` of printer `p`.
+    fn entry_errors(entry: &str) -> Vec<String> {
+        errors(&format!("[[printer.p.thread]]\n{entry}"))
     }
 
     fn errors(text: &str) -> Vec<String> {
@@ -706,7 +947,7 @@ mod tests {
     #[test]
     fn the_file_round_trips_byte_for_byte() {
         let cal = parsed(OWNER_M6);
-        assert_eq!(cal.printer.as_deref(), Some("Neu"));
+        assert_eq!((cal.id.as_str(), cal.name.as_deref()), ("neu", Some("Neu")));
         let fit = cal.fit(6.0, 1.0).expect("M6");
         assert_eq!(
             fit.screw,
@@ -722,14 +963,65 @@ mod tests {
                 lying: Some(-0.1)
             }
         );
-        let text = write(&cal);
+        let mut printers = file(OWNER_M6);
+        // a second printer, added out of order: written sorted by id
+        let mut fit = ThreadFit::new(8.0, 1.25);
+        fit.hole.set(Orientation::Lying, 0.05);
+        printers.profile_mut("alt").record(&fit);
+        let text = write(&printers);
         assert!(
-            text.contains("size = \"M6 x 1\"\nscrew = { standing = \"-0.1mm\" }\n"),
+            text.contains(
+                "[printer.neu]\nname = \"Neu\"\n\n[[printer.neu.thread]]\nsize = \"M6 x 1\"\n\
+                 screw = { standing = \"-0.1mm\" }\n"
+            ),
             "{text}"
         );
-        let again = parsed(&text);
-        assert_eq!(again, cal);
+        assert!(
+            text.find("[printer.alt]") < text.find("[printer.neu]"),
+            "{text}"
+        );
+        let again = file(&text);
+        assert_eq!(again.profiles[1], cal);
+        assert_eq!(again.profiles[0].id, "alt");
         assert_eq!(write(&again), text);
+    }
+
+    // Value: protects=the DEFAULT printer's precedence — `--printer` over datum.toml's
+    // `[printer] default` over the file's only printer, none with several and nothing chosen —
+    // and a name that is no printer of the file is refused, saying which and what the file
+    // has; fails_when=the project default overrides the flag, an unknown name silently falls
+    // back, or several printers pick one by order; why_new=the owner's A+B+C decision;
+    // seam=none; no_claim=a part's own `printer:` (eval, above all of these).
+    #[test]
+    fn the_default_printer_follows_its_precedence() {
+        let mut two = file(&format!("{OWNER_M6}[printer.alt]\nname = \"Alt\"\n"));
+        let pick = |p: &mut Printers, flag: Option<&str>, project: Option<&str>| {
+            p.choose_default(flag, project)
+                .map(|()| p.default.map(|(i, from)| (p.profiles[i].id.clone(), from)))
+        };
+        use DefaultFrom::{Flag, Only, Project};
+        assert_eq!(
+            pick(&mut two, Some("alt"), Some("neu")),
+            Ok(Some(("alt".into(), Flag)))
+        );
+        assert_eq!(
+            pick(&mut two, None, Some("neu")),
+            Ok(Some(("neu".into(), Project)))
+        );
+        assert_eq!(pick(&mut two, None, None), Ok(None), "several, none chosen");
+        let mut one = file(OWNER_M6);
+        assert_eq!(pick(&mut one, None, None), Ok(Some(("neu".into(), Only))));
+        let e = pick(&mut two, None, Some("prusa")).unwrap_err();
+        assert_eq!(e.0, Project);
+        assert!(
+            e.1.contains("`datum-printer.toml` has no printer `prusa` (it has `alt`, `neu`)"),
+            "{}",
+            e.1
+        );
+        assert_eq!(pick(&mut two, Some("x"), None).unwrap_err().0, Flag);
+        // an empty file: no printer, no default
+        let mut none = file("");
+        assert_eq!(pick(&mut none, None, None), Ok(None));
     }
 
     // Value: protects=the lookup gives each piece its own measured value, the other
@@ -855,35 +1147,50 @@ mod tests {
     // why_new=new; seam=none; no_claim=the rendering of the caret (diag.rs).
     #[test]
     fn a_broken_file_is_e0711_at_the_value() {
-        let e = errors("[[thread]]\nsize = \"M6\"\nscrew = { standing = \"0.05mm\" }\n");
+        let e = entry_errors("size = \"M6\"\nscrew = { standing = \"0.05mm\" }\n");
         assert!(e[0].contains("does not engage"), "{e:?}");
-        let e = errors("[[thread]]\nsize = \"M5\"\nscrew = { standing = \"0mm\" }\n");
+        let e = entry_errors("size = \"M5\"\nscrew = { standing = \"0mm\" }\n");
         assert!(e[0].contains("too small to print"), "{e:?}");
-        let e = errors("[[thread]]\nsize = \"M6\"\nhole = { standing = \"0.3mm\" }\n");
+        let e = entry_errors("size = \"M6\"\nhole = { standing = \"0.3mm\" }\n");
         assert!(e[0].contains("quarter"), "{e:?}");
-        let e = errors("[[thread]]\nsize = \"M6\"\nhole = { flat = \"0mm\" }\n");
+        let e = entry_errors("size = \"M6\"\nhole = { flat = \"0mm\" }\n");
         assert!(e.iter().any(|m| m.contains("unknown key `flat`")), "{e:?}");
-        let e = errors("[[thread]]\nsize = \"M6\"\n");
+        let e = entry_errors("size = \"M6\"\n");
         assert!(e[0].contains("measures nothing"), "{e:?}");
-        let e = errors("[[thread]]\nsize = \"M6\"\nhole = { standing = -0.1 }\n");
+        let e = entry_errors("size = \"M6\"\nhole = { standing = -0.1 }\n");
         assert!(e[0].contains("must be a string"), "{e:?}");
-        let e = errors("[[thread]]\nscrew = { standing = \"0mm\" }\n");
+        let e = entry_errors("screw = { standing = \"0mm\" }\n");
         assert!(e[0].contains("needs `size`"), "{e:?}");
-        let e = errors(
-            "[[thread]]\nsize = \"M6\"\nhole = { lying = \"0mm\" }\n\
-             [[thread]]\nsize = \"M6 x 1\"\nhole = { standing = \"0mm\" }\n",
+        let e = entry_errors(
+            "size = \"M6\"\nhole = { lying = \"0mm\" }\n\
+             [[printer.p.thread]]\nsize = \"M6 x 1\"\nhole = { standing = \"0mm\" }\n",
         );
-        assert!(e[0].contains("listed twice"), "{e:?}");
-        let e = errors(
-            "[[thread]]\nsize = \"M6\"\nhole = { lying = \"0mm\" }\nmeasured_on = \"8.12.2026\"\n",
+        assert!(e[0].contains("listed twice for printer `p`"), "{e:?}");
+        let e = entry_errors(
+            "size = \"M6\"\nhole = { lying = \"0mm\" }\nmeasured_on = \"8.12.2026\"\n",
         );
         assert!(e[0].contains("YYYY-MM-DD"), "{e:?}");
-        let e = errors("[thread]\nsize = 1\n");
+        let e = errors("[printer.p.thread]\nsize = 1\n");
         assert!(e[0].contains("array of tables"), "{e:?}");
-        let e = errors("[[thread]\n");
+        let e = errors("[[printer.p.thread]\n");
         assert!(e[0].contains("not valid TOML"), "{e:?}");
+        // the single-printer form of a first draft says where a size belongs
+        let e = errors("[[thread]]\nsize = \"M6\"\nhole = { lying = \"0mm\" }\n");
+        assert!(e[0].contains("[[printer.<id>.thread]]"), "{e:?}");
+        // a printer id is a datum identifier; a printer is a table of known keys
+        let e = errors("[printer.\"neuer drucker\"]\nname = \"x\"\n");
+        assert!(e[0].contains("is not a printer id"), "{e:?}");
+        let e = errors("[printer.fn]\n");
+        assert!(e[0].contains("is not a printer id"), "{e:?}");
+        let e = errors("[printer]\nneu = \"x\"\n");
+        assert!(e[0].contains("[printer.neu] must be a table"), "{e:?}");
+        let e = errors("[printer.neu]\nnmae = \"x\"\n");
+        assert!(
+            e[0].contains("unknown key `nmae` in [printer.neu]"),
+            "{e:?}"
+        );
         // the caret sits on the value
-        let text = "[[thread]]\nsize = \"M6\"\nhole = { standing = \"9mm\" }\n";
+        let text = "[[printer.p.thread]]\nsize = \"M6\"\nhole = { standing = \"9mm\" }\n";
         let (_, d) = parse(text, 100, "x.toml");
         let at = text.find("\"9mm\"").unwrap() + 100;
         assert_eq!(d[0].span, Span::new(at, at + 5));

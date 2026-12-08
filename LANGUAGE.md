@@ -1342,6 +1342,16 @@ path = "Systeme"
   grows to two or shrinks to one, and removes a folder it made that ends empty. `false`: every rule
   folder as written (still made only when a document goes there).
 
+**The default printer `[printer]`.** `default = "<id>"` names the printer of the project's
+`datum-printer.toml` that prints every part whose source names none (precedence and the file:
+[§11.4](#114-printer-calibration-printed-threads)). A name the file does not hold, or a default
+without a printer calibration above the design, is `E0713`.
+
+```toml
+[printer]
+default = "neu"
+```
+
 ---
 
 ## 8. Builders and accessors
@@ -3926,6 +3936,7 @@ design-level value in source (e.g. `bore = pin + 2 * fdm.running_clearance`).
 | `bottom_layers` | Count | `4` | whole `>= 0` | solid bottom layers |
 | `infill` | ratio | `0.2` | `(0, 1]` | infill density as a FRACTION (`1` = solid; not a percentage) |
 | `infill_stiffness_exponent` | ratio | `2.0` | `[1, 4]` | `k` in the infill stiffness `E · infill^k` |
+| `printer` | printer id | the default printer | a printer of `datum-printer.toml` (else `E0713`) | the PRINTER whose calibration its printed threads use ([§11.4](#114-printer-calibration-printed-threads)) — written bare, `printer: neu`; not readable as `fdm.printer` |
 
 The `5mm` bounds catch a unit slip (`5` meaning `0.5`), not a printer limit. `layer_height <=
 line_width` (a layer thicker than the line is wide does not bond) is checked where it is
@@ -3973,40 +3984,73 @@ datum's printed-thread clearances ([§8.1](#81-geometry-builders), `printed_thre
 tighter or looser, and only a printed coupon tells by how much. A PRINTER CALIBRATION records what a
 coupon measured, so every printed thread of a design uses it without a 4th argument on each call.
 
-- **What it holds.** Per thread SIZE (nominal diameter AND pitch: `M6 x 1`), per PIECE (the screw
+- **Where it lives.** `datum-printer.toml`, checked in with the designs: a design uses the NEAREST
+  one found walking up from its file (or module directory), stopping at the repository root (the
+  first directory holding `.git`). It holds one or more named PRINTERS (`[printer.<id>]`).
+- **Which printer prints a part** — the first of (most specific first):
+  1. the `printer:` of the part's resolved `fdm` settings
+     ([§11.2](#112-process-settings-fdm)): its own `part.process = fdm { printer: neu };`, else
+     the nearest enclosing assembly's, else the design's `process fdm { printer: neu };`;
+  2. `--printer <id>` on the command line (every command that compiles a design);
+  3. `[printer] default = "<id>"` in the project's `datum.toml`
+     ([§7.5](#75-part-names-the-project-file-and-the-name-registry));
+  4. the file's only printer, when it holds exactly one.
+
+  Steps 2–4 choose the DEFAULT printer: the source's choice always wins, so a part that must be
+  printed on one machine says so and `--printer` re-targets everything else. A printer id is a
+  datum identifier (`neu`, `prusa_mk4`) and is written bare: `printer: neu`. A name the file does
+  not hold — in source, in `datum.toml` — or a printer named while no `datum-printer.toml` is found
+  is `E0713` (a bad `--printer` is a usage error, exit `2`). With several printers and no default,
+  a printed thread (without the 4th argument) in a part that names none is `E0714`. A file with no
+  printer at all calibrates nothing.
+- **What it holds.** Per printer, per thread SIZE (nominal diameter AND pitch: `M6 x 1`), per PIECE (the screw
   `printed_thread`, the hole `printed_thread_hole`) and per PRINT ORIENTATION (STANDING: the thread
   axis within 45° of the build direction — every layer cuts the thread across; LYING: further from
   it), the CLEARANCE: the change of the flank gap against datum's tested thread — exactly the 4th
   argument (positive looser). A piece may be measured in one orientation only (screws are usually
   printed standing only).
 - **How a thread gets its clearance.** A call WITH the 4th argument keeps it (a coupon, a deliberate
-  fit). A call without it takes the calibration's value for its size and piece, in the orientation
-  it PRINTS in: after `main`, each deliverable part holding the thread is followed down to it
-  (`move`, `rotate`, `mirror`, `circular_pattern` copies) and its axis compared with the part's
-  resolved `print_up` (§7.4 — the same one the exported STL is turned by). Because the builder runs
-  before the thread is placed and before `print_up` is assigned, a thread found in another
-  orientation than it was first built for (standing) is built again: the whole evaluation runs a
-  second time with the orientations found (deterministic — the same calls in the same order). A size
-  or piece never measured is datum's tested thread (`W0711`, once per size; nothing is interpolated
-  between sizes); a piece measured in the other orientation only takes that value (`W0712`); one
-  thread solid printed standing in one part and lying in another with different clearances is
-  `E0712` (call the builder once per part); a placement that cannot be traced keeps the standing
-  value (`W0713`). The pair check of `screw(hole, thread)` (§9.5) judges a calibrated pair after
-  `main`, with the clearances of the orientations the two pieces print in, and says so in its
-  `E0499`.
-- **Without a calibration** every printed thread is datum's tested thread, exactly as before.
-- **The file** (TOML, every error `E0711` with a caret into it; written by datum, sorted by size):
+  fit). A call without it takes the value of the printer that prints its part, for its size and
+  piece, in the orientation it PRINTS in: after `main`, each deliverable part holding the thread is
+  followed down to it (`move`, `rotate`, `mirror`, `circular_pattern` copies) and its axis compared
+  with the part's resolved `print_up` (§7.4 — the same one the exported STL is turned by). Because
+  the builder runs before the thread is placed and before `print_up` / `process` are assigned, a
+  thread found printed by another printer or in another orientation than it was first built for
+  (the default printer, standing) is built again: the whole evaluation runs a second time with
+  what was found (deterministic — the same calls in the same order). A size or piece the printer
+  never measured is datum's tested thread (`W0711`, once per printer and size; nothing is
+  interpolated between sizes); a piece measured in the other orientation only takes that value
+  (`W0712`); one thread solid printed in two parts with different clearances (standing in one and
+  lying in the other, or by two printers) is `E0712` (call the builder once per part); a placement
+  that cannot be traced keeps the standing value (`W0713`). The pair check of `screw(hole, thread)`
+  (§9.5) judges a calibrated pair after `main`, with the clearances the two pieces are printed
+  with, and says so in its `E0499`.
+- **Without a calibration** (no `datum-printer.toml` above the design) every printed thread is
+  datum's tested thread, exactly as before.
+- **The file** (TOML, every error `E0711` with a caret into it; written by datum, sorted by printer
+  and size):
 
 ```toml
-[printer]
+[printer.neu]                                # the printer's id: `fdm { printer: neu }`
 name = "Neuer Drucker"                       # optional, shown in messages
 
-[[thread]]
+[[printer.neu.thread]]
 size = "M6 x 1"                              # `M6` alone = the ISO coarse pitch
 screw = { standing = "-0.1mm" }              # clearances are strings with their unit
 hole = { standing = "-0.1mm", lying = "-0.1mm" }
 measured_on = "2026-12-08"                   # optional
 note = "best pair: screw 1 groove, nut 1 groove, no play"   # optional
+
+[printer.alt]                                # a second printer
+[[printer.alt.thread]]
+size = "M8 x 1.25"
+hole = { standing = "0.05mm" }
+```
+
+```toml
+# datum.toml (the project file): the printer of every part whose source names none
+[printer]
+default = "neu"
 ```
 
   Every value must be one the builders accept (`|c|` at most a quarter pitch, a printed screw from
@@ -4031,9 +4075,9 @@ note = "best pair: screw 1 groove, nut 1 groove, no play"   # optional
   (no play, no force). A best piece at the END of the ladder means the right value may lie beyond
   it: print a coupon centred there (`--center -0.1mm`).
 
-> **Status.** The compiler builds with a calibration it is handed (`pipeline::compile_calibrated`,
-> `param::compile_parametric_calibrated`); where a project keeps its calibration and how the
-> commands find it is not decided yet, so `datum build` / `export` do not read one today.
+> **Status.** The compiler builds with the calibration `calibration::discover::load` finds
+> (`pipeline::compile_path_up_to_calibrated`, `param::compile_parametric_calibrated`); the
+> commands do not load it yet.
 
 ---
 

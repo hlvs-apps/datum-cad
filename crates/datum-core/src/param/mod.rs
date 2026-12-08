@@ -1027,7 +1027,7 @@ fn evaluate_resolved(
         call: emitted.as_ref().map(|(span, _)| *span),
         set,
         build_process: if emitted.is_none() {
-            crate::eval::main_build_process(&program)
+            crate::eval::main_build_process(&program, &out.calibration)
         } else {
             None
         },

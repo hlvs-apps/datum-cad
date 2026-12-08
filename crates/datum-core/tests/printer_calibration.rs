@@ -4,14 +4,30 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use datum_core::calibration::{parse, Calibration, ThreadCalibration};
+use datum_core::calibration::{parse, Calibration, Printers, ThreadCalibration};
 use datum_core::pipeline::{compile, compile_calibrated, CompileResult};
 
-/// A calibration read from its file text (as the owner's file would be).
-fn calibration(text: &str) -> Calibration {
+/// A calibration file's text: printer `neu` measured the `[[thread]]` entries of `entries`.
+fn neu(entries: &str) -> String {
+    format!(
+        "[printer.neu]\n{}",
+        entries.replace("[[thread]]", "[[printer.neu.thread]]")
+    )
+}
+
+/// A calibration read from its file text (as the owner's file would be), its default printer
+/// chosen as the commands choose it without `--printer` or a project default.
+fn calibration_file(text: &str) -> Calibration {
     let (cal, diags) = parse(text, 0, "datum-printer.toml");
     assert!(diags.is_empty(), "{diags:?}");
-    Some(Arc::new(cal.expect("a calibration")))
+    let mut cal = cal.expect("a calibration");
+    cal.choose_default(None, None).expect("a default");
+    Some(Arc::new(cal))
+}
+
+/// The calibration of the one printer `neu` measuring `entries`.
+fn calibration(entries: &str) -> Calibration {
+    calibration_file(&neu(entries))
 }
 
 /// The owner's M6 result (2026-12-08): screw -0.10 standing, nut -0.10 both ways.
@@ -135,8 +151,9 @@ fn an_uncalibrated_size_is_the_tested_thread_with_a_warning() {
     assert_eq!(clearances(&r), [0.0, 0.0, 0.0]);
     let m10 = &r.diagnostics[0].message;
     assert!(
-        m10.contains("M10 x 1.5 hole is not in the printer calibration `datum-printer.toml`")
-            && m10.contains("its holes: M6 x 1, M8 x 1.25")
+        m10.contains(
+            "M10 x 1.5 hole is not in the calibration of printer `neu` (`datum-printer.toml`)"
+        ) && m10.contains("its holes: M6 x 1, M8 x 1.25")
             && m10.contains("datum calibrate coupon --size M10x1.5"),
         "{m10}"
     );
@@ -293,7 +310,7 @@ fn a_calibrated_pair_is_judged_in_the_orientation_it_prints() {
         e.message.starts_with("`screw`:")
             && e.message.contains("clearance 0.1 mm")
             && e.message
-                .contains("the printed clearances come from the printer calibration"),
+                .contains("the printed clearances come from the calibration of printer `neu`"),
         "{}",
         e.message
     );
@@ -327,7 +344,7 @@ fn a_calibrated_pair_that_does_not_engage_names_the_calibration() {
     assert!(
         e.message.contains("does not engage")
             && e.message
-                .contains("the printed clearances come from the printer calibration"),
+                .contains("the printed clearances come from the calibration of printer `neu`"),
         "{}",
         e.message
     );
@@ -372,7 +389,10 @@ fn a_parametric_export_builds_the_calibrated_threads() {
 #[test]
 fn the_calibration_type_is_shared_data() {
     // An in-memory calibration (no file) works the same: nothing reads a file here.
-    let mut cal = ThreadCalibration::default();
+    let mut cal = ThreadCalibration {
+        id: "neu".into(),
+        ..ThreadCalibration::default()
+    };
     let mut fit = datum_core::calibration::ThreadFit::new(6.0, 1.0);
     fit.hole.standing = Some(-0.1);
     cal.record(&fit);
@@ -381,7 +401,7 @@ fn the_calibration_type_is_shared_data() {
             "printed_thread(6mm, 1mm, 10mm, -0.1mm)",
             "printed_thread_hole(6mm, 1mm, 10mm)",
         ),
-        &Some(Arc::new(cal)),
+        &Some(Arc::new(Printers::single(cal))),
     );
     assert!(r.accepted(), "{:?}", r.diagnostics);
     // the hole is calibrated standing only — and prints standing: no warning
@@ -441,4 +461,190 @@ fn the_coupon_compiles_and_no_calibration_moves_it() {
     assert!(r.accepted(), "{:?}", r.diagnostics);
     assert_eq!(format!("{:#?}", r.design), format!("{:#?}", plain.design));
     assert_eq!(r.diagnostics, plain.diagnostics);
+}
+
+/// Two printers: `neu` prints M8 holes 0.05 mm tighter, `alt` 0.05 mm looser (both ways).
+const TWO_PRINTERS: &str = "[printer.alt]\nname = \"Alter Drucker\"\n\n[[printer.alt.thread]]\n\
+    size = \"M8 x 1.25\"\nhole = { standing = \"0.05mm\", lying = \"0.05mm\" }\n\n\
+    [printer.neu]\n\n[[printer.neu.thread]]\nsize = \"M8 x 1.25\"\n\
+    hole = { standing = \"-0.05mm\", lying = \"-0.05mm\" }\n";
+
+/// [`TWO_PRINTERS`] with the default printer chosen as `datum.toml` / `--printer` would
+/// (`None`: none chosen).
+fn two_printers(default: Option<&str>) -> Calibration {
+    let (cal, diags) = parse(TWO_PRINTERS, 0, "datum-printer.toml");
+    assert!(diags.is_empty(), "{diags:?}");
+    let mut cal = cal.expect("a calibration");
+    cal.choose_default(None, default).expect("a default");
+    Some(Arc::new(cal))
+}
+
+/// Three M8 nut blocks `a`, `b`, `c` side by side; `extra` assigns their processes.
+fn three_nuts(design_block: &str, extra: &str) -> String {
+    let nut = "cut(box(16mm, 16mm, 16mm), move(printed_thread_hole(8mm, 1.25mm, 18mm), 8mm, \
+               8mm, -1mm))";
+    format!(
+        "fn main() {{\n    process fdm{design_block};\n    let a = {nut};\n    let b = \
+         move({nut}, 20mm, 0mm, 0mm);\n    let c = move({nut}, 40mm, 0mm, 0mm);\n{extra}    \
+         emit assembly(a, b, c);\n}}\n"
+    )
+}
+
+// Value: protects=the owner's precedence of WHICH printer prints a part — a part's own
+// `fdm { printer: … }` over an enclosing assembly's over the design's `process fdm { printer:
+// … }` over the default printer (`--printer` / datum.toml / the only one) — each part's
+// threads built with its printer's values (a re-run when it is not the default one);
+// fails_when=a part's printer is ignored, the design block overrides the part, or the
+// default wins over the source; why_new=the owner's A+B+C decision (2026-12-09);
+// seam=eval::eval_printer_setting → ir::resolve_context → settle_thread_orientations;
+// no_claim=where the file is found (calibration::discover).
+#[test]
+fn each_part_is_built_with_the_printer_its_source_names() {
+    let cal = two_printers(Some("neu"));
+    // nothing named: the default printer
+    let r = compile_calibrated(&three_nuts("", ""), &cal);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    assert_eq!(clearances(&r), [-0.05, -0.05, -0.05]);
+    // a part names another printer: only its thread follows
+    let r = compile_calibrated(
+        &three_nuts("", "    b.process = fdm { printer: alt };\n"),
+        &cal,
+    );
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    assert!(codes(&r).is_empty(), "{:?}", r.diagnostics);
+    assert_eq!(clearances(&r), [-0.05, 0.05, -0.05]);
+    // the design names a printer: it beats the default, a part's own beats it
+    let r = compile_calibrated(
+        &three_nuts(
+            " { printer: alt }",
+            "    c.process = fdm { printer: neu };\n",
+        ),
+        &cal,
+    );
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    assert_eq!(clearances(&r), [0.05, 0.05, -0.05]);
+    // an enclosing assembly passes its printer on to its members
+    let src = "fn main() {\n    process fdm;\n    let n = cut(box(16mm, 16mm, 16mm), \
+               move(printed_thread_hole(8mm, 1.25mm, 18mm), 8mm, 8mm, -1mm));\n    let s = \
+               assembly(n, move(box(4mm, 4mm, 4mm), 20mm, 0mm, 0mm));\n    s.process = fdm { \
+               printer: alt, infill: 0.5 };\n    emit s;\n}\n";
+    let r = compile_calibrated(src, &cal);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    assert_eq!(clearances(&r), [0.05]);
+    // what the explicit clearances build, exactly
+    let explicit = compile(
+        &three_nuts("", "    b.process = fdm { infill: 0.2 };\n").replace(
+            "printed_thread_hole(8mm, 1.25mm, 18mm)",
+            "printed_thread_hole(8mm, 1.25mm, 18mm, -0.05mm)",
+        ),
+    );
+    let named = compile_calibrated(
+        &three_nuts("", "    b.process = fdm { printer: neu };\n"),
+        &cal,
+    );
+    assert_eq!(shapes_of(&named), shapes_of(&explicit));
+}
+
+// Value: protects=a printer the source names must be one of the calibration file (E0713 at
+// the name, listing the file's printers) and a design that names one without any file is
+// refused, not silently built with the tested thread; `printer` takes an id, not an
+// expression (E0701), and cannot be read (E0700); fails_when=an unknown printer falls back
+// to the default, or a typo'd id compiles; why_new=new; seam=typeck::check_settings,
+// eval::eval_printer_setting; no_claim=datum.toml's default (calibration::discover).
+#[test]
+fn a_printer_the_file_does_not_have_is_e0713() {
+    let src = three_nuts("", "    b.process = fdm { printer: prusa };\n");
+    let r = compile_calibrated(&src, &two_printers(Some("neu")));
+    assert_eq!(codes(&r), ["E0713"], "{:?}", r.diagnostics);
+    assert!(
+        r.diagnostics[0]
+            .message
+            .contains("`datum-printer.toml` has no printer `prusa` (it has `alt`, `neu`)"),
+        "{}",
+        r.diagnostics[0].message
+    );
+    let at = src.find("prusa").unwrap();
+    assert_eq!(r.diagnostics[0].span.start, at);
+    let r = compile(&src);
+    assert_eq!(codes(&r), ["E0713"], "{:?}", r.diagnostics);
+    assert!(
+        r.diagnostics[0]
+            .message
+            .contains("no printer calibration (`datum-printer.toml`) governs this design"),
+        "{}",
+        r.diagnostics[0].message
+    );
+    let r = compile(&three_nuts(" { printer: 3mm }", ""));
+    assert_eq!(codes(&r), ["E0701"], "{:?}", r.diagnostics);
+    let r = compile(
+        "fn main() {\n    process fdm;\n    let w = fdm.printer;\n    emit box(w, w, w);\n}\n",
+    );
+    assert_eq!(codes(&r), ["E0700"], "{:?}", r.diagnostics);
+    assert!(
+        r.diagnostics[0].message.contains("cannot be read"),
+        "{}",
+        r.diagnostics[0].message
+    );
+    let r = compile(&three_nuts(
+        "",
+        "    b.process = laser_cut { printer: neu };\n",
+    ));
+    assert!(codes(&r).contains(&"E0700"), "{:?}", r.diagnostics);
+}
+
+// Value: protects=with several printers and no default, a printed thread in a part whose
+// source names none is E0714 (which printer is not said anywhere) — and naming one anywhere
+// in its chain settles it; a file with no printer at all builds the tested thread;
+// fails_when=the first printer of the file is taken silently; why_new=new;
+// seam=eval::settle_thread_orientations; no_claim=—.
+#[test]
+fn several_printers_without_a_default_need_a_choice() {
+    let cal = two_printers(None);
+    let r = compile_calibrated(&three_nuts("", ""), &cal);
+    assert!(!r.accepted());
+    assert!(
+        codes(&r).iter().all(|c| *c == "E0714"),
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(
+        r.diagnostics[0]
+            .message
+            .contains("holds several (`alt`, `neu`) with no default"),
+        "{}",
+        r.diagnostics[0].message
+    );
+    let r = compile_calibrated(&three_nuts(" { printer: neu }", ""), &cal);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    assert_eq!(clearances(&r), [-0.05, -0.05, -0.05]);
+    // an empty file: no printer, the tested thread, nothing to choose
+    let r = compile_calibrated(&three_nuts("", ""), &calibration_file(""));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    assert_eq!(clearances(&r), [0.0, 0.0, 0.0]);
+}
+
+// Value: protects=ONE thread solid in two parts printed by two printers whose values differ is
+// E0712 naming both printers (it cannot have two clearances); fails_when=one printer silently
+// wins; why_new=new; seam=eval::settle_thread_orientations; no_claim=—.
+#[test]
+fn one_thread_on_two_printers_is_e0712() {
+    let src = "fn main() {\n    process fdm;\n    let h = printed_thread_hole(8mm, 1.25mm, \
+               18mm);\n    let a = cut(box(16mm, 16mm, 16mm), move(h, 8mm, 8mm, -1mm));\n    \
+               let b = move(cut(box(16mm, 16mm, 16mm), move(h, 8mm, 8mm, -1mm)), 20mm, 0mm, \
+               0mm);\n    b.process = fdm { printer: alt };\n    emit assembly(a, b);\n}\n";
+    let r = compile_calibrated(src, &two_printers(Some("neu")));
+    assert_eq!(codes(&r), ["E0712"], "{:?}", r.diagnostics);
+    let e = &r.diagnostics[0];
+    assert!(
+        e.message
+            .contains("is printed by printer `neu` and printer `alt` in different parts"),
+        "{}",
+        e.message
+    );
+    assert_eq!(e.labels.len(), 2);
+    assert!(
+        e.labels[1].message.contains("on printer `alt`"),
+        "{:?}",
+        e.labels
+    );
 }

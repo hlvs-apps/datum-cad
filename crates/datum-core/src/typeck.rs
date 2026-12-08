@@ -520,6 +520,25 @@ impl Checker {
         let builtin = BuiltinProcess::from_ident(process);
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         for fi in fields {
+            // `printer: neu` names a printer of the calibration (LANGUAGE.md §11.4): an id,
+            // not an expression — never inferred (the evaluator checks it exists, E0713).
+            if fi.name.node == crate::ir::PRINTER_SETTING && builtin == Some(BuiltinProcess::Fdm) {
+                if !seen.insert(fi.name.node.as_str()) {
+                    self.error_code(
+                        format!("setting `{}` is given more than once", fi.name.node),
+                        fi.name.span,
+                        "E0703",
+                    );
+                } else if !matches!(fi.value, Expr::Ident { .. }) {
+                    self.error_code(
+                        "setting `printer` of `fdm` expects a printer id of `datum-printer.toml` \
+                         (e.g. `printer: neu`), found an expression",
+                        fi.value.span(),
+                        "E0701",
+                    );
+                }
+                continue;
+            }
             let t = self.infer_expr(&fi.value, scope);
             if !seen.insert(fi.name.node.as_str()) {
                 self.error_code(
@@ -4407,7 +4426,15 @@ fn resolve_overload(name: &str, args: &[(Type, Span)], table: Builtin) -> Builti
 
 /// The `E0700` message for a field that is not a setting of `process`.
 fn unknown_setting_message(process: BuiltinProcess, field: &str) -> String {
-    let names: Vec<&str> = process.settings().iter().map(|s| s.name).collect();
+    if process == BuiltinProcess::Fdm && field == crate::ir::PRINTER_SETTING {
+        return "the `printer` of `fdm` chooses a printer calibration (`fdm { printer: neu }`); \
+                it is not a value and cannot be read"
+            .to_string();
+    }
+    let mut names: Vec<&str> = process.settings().iter().map(|s| s.name).collect();
+    if process == BuiltinProcess::Fdm {
+        names.push(crate::ir::PRINTER_SETTING);
+    }
     if names.is_empty() {
         format!(
             "process `{}` takes no settings, \
