@@ -125,5 +125,29 @@ fn the_coupon_is_written_checked_and_built() {
         assert!(err.starts_with("error: "), "{args:?}: {err}");
     }
     assert!(!dir.join("c.datum").exists());
+    // a ladder centred on a tighter clearance (a negative value is a value, not a flag)
+    let (code, out, err) = run(
+        &dir,
+        &[
+            "calibrate",
+            "coupon",
+            "-o",
+            "tight.datum",
+            "--size",
+            "M6",
+            "--center",
+            "-0.1mm",
+        ],
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "{out}
+{err}"
+    );
+    assert!(
+        out.contains("screw standing     -0.2mm  -0.15mm   -0.1mm  -0.05mm      0mm"),
+        "{out}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -26,8 +26,9 @@ pub enum CalibrateAction {
         /// A thread size: `M8` (ISO coarse pitch) or `M8x1` (repeatable, at least one).
         #[arg(long = "size", required = true)]
         sizes: Vec<String>,
-        /// The clearance of the middle step (default `0mm`, datum's tested thread).
-        #[arg(long)]
+        /// The clearance of the middle step (default `0mm`, datum's tested thread; a negative
+        /// one is tighter: `--center -0.1mm`).
+        #[arg(long, allow_hyphen_values = true)]
         center: Option<String>,
         /// The clearance step between neighbouring pieces (default `0.05mm`).
         #[arg(long)]

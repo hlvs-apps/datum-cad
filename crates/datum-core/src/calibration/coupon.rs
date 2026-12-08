@@ -20,8 +20,9 @@
 //!
 //! The source's header holds the legend for the owner and, one line per size, piece and
 //! orientation, the machine-readable LADDER (`// datum-coupon M8x1.25 hole lying 1=-0.1mm …`,
-//! [`read_ladders`]): recording a result by its marks reads the clearances from the coupon
-//! itself. Everything is a pure function of the spec: byte-deterministic.
+//! [`read_ladders`]): a best pair read off the pieces' marks ([`BestPair`]) becomes the
+//! measured fit from the coupon itself ([`fit_from_marks`]), whatever ladder it was printed
+//! with. Everything is a pure function of the spec: byte-deterministic.
 
 use crate::calibration::{
     check_value, fmt_mm, format_clearance, format_size, piece_word, size_arg, Orientation,
@@ -490,9 +491,154 @@ pub fn read_ladders(source: &str) -> Result<Vec<LadderLine>, String> {
     Ok(out)
 }
 
+/// The marks of the best pair of one size, as read off the printed pieces: the number of
+/// grooves of the best screw (printed standing) and of the best nut printed standing and lying.
+/// A piece not given is not recorded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BestPair {
+    pub screw: Option<usize>,
+    pub hole_standing: Option<usize>,
+    pub hole_lying: Option<usize>,
+}
+
+/// The measured fit of the size `d` x `pitch` from a coupon's ladder lines ([`read_ladders`])
+/// and the marks of its best pair — what `ThreadCalibration::record` takes — and notes for
+/// the owner: a best piece at an END of its ladder may mean the right clearance lies beyond
+/// it. `Err` names a size, piece or number of grooves the coupon does not have.
+pub fn fit_from_marks(
+    ladders: &[LadderLine],
+    d: f64,
+    pitch: f64,
+    best: &BestPair,
+) -> Result<(crate::calibration::ThreadFit, Vec<String>), String> {
+    let size = format_size(d, pitch);
+    let same = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    if !ladders.iter().any(|l| same(l.d, d) && same(l.pitch, pitch)) {
+        let on: Vec<String> = ladders.iter().fold(Vec::new(), |mut acc, l| {
+            let s = format_size(l.d, l.pitch);
+            if !acc.contains(&s) {
+                acc.push(s);
+            }
+            acc
+        });
+        return Err(format!(
+            "this coupon has no {size} pieces (it has {})",
+            if on.is_empty() {
+                "none".to_string()
+            } else {
+                on.join(", ")
+            }
+        ));
+    }
+    if best == &BestPair::default() {
+        return Err(format!(
+            "give the grooves of the best {size} screw and / or nuts (standing, lying)"
+        ));
+    }
+    let mut fit = crate::calibration::ThreadFit::new(d, pitch);
+    let mut notes = Vec::new();
+    for (kind, o, k) in [
+        (Kind::Screw, Orientation::Standing, best.screw),
+        (Kind::Hole, Orientation::Standing, best.hole_standing),
+        (Kind::Hole, Orientation::Lying, best.hole_lying),
+    ] {
+        let Some(k) = k else { continue };
+        let what = match kind {
+            Kind::Screw => format!("{size} screws"),
+            Kind::Hole => format!("{size} nuts printed {}", o.word()),
+        };
+        let line = ladders
+            .iter()
+            .find(|l| same(l.d, d) && same(l.pitch, pitch) && l.kind == kind && l.orientation == o)
+            .ok_or_else(|| format!("this coupon has no {what}"))?;
+        let Some(&(_, c)) = line.steps.iter().find(|(g, _)| *g == k) else {
+            let ks: Vec<String> = line.steps.iter().map(|(g, _)| g.to_string()).collect();
+            return Err(format!(
+                "the {what} on this coupon have {} grooves, not {k}",
+                ks.join(", ")
+            ));
+        };
+        fit.piece_mut(kind).set(o, c);
+        let first = line.steps.first().map(|s| s.0);
+        let last = line.steps.last().map(|s| s.0);
+        if line.steps.len() > 1 && (Some(k) == first || Some(k) == last) {
+            let end = if Some(k) == first {
+                "tightest"
+            } else {
+                "loosest"
+            };
+            notes.push(format!(
+                "the best of the {what} is the {end} on the coupon ({}): the right clearance may \
+                 lie beyond it — print a coupon centred there (`datum calibrate coupon --size {} \
+                 --center {}`)",
+                format_clearance(c),
+                size_arg(d, pitch),
+                format_clearance(c)
+            ));
+        }
+    }
+    Ok((fit, notes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Value: protects=a best pair read off the pieces' marks becomes exactly the clearances of
+    // those pieces, read from the coupon's OWN ladder lines (a coupon centred elsewhere is read
+    // right), and a best piece at a ladder's end says the value may lie beyond it (the owner's
+    // M6 result, 1 groove = the tightest step, is such a case); fails_when=marks map through the
+    // default ladder instead of the coupon's, a groove count the coupon lacks is accepted, or the
+    // end-of-ladder hint is missing; why_new=new; seam=none; no_claim=where the result is
+    // recorded (the owner's decision).
+    #[test]
+    fn a_best_pair_is_read_by_its_marks() {
+        let all = |k| BestPair {
+            screw: Some(k),
+            hole_standing: Some(k),
+            hole_lying: Some(k),
+        };
+        // the owner's own M6 coupon (the default ladder): 1 groove each
+        let owner =
+            read_ladders(&generate(&[(6.0, 1.0)], &DEFAULT_LADDER).unwrap().source).unwrap();
+        let (fit, notes) = fit_from_marks(&owner, 6.0, 1.0, &all(1)).unwrap();
+        assert_eq!(fit.screw.standing, Some(-0.1));
+        assert_eq!(fit.hole.standing, Some(-0.1));
+        assert_eq!(fit.hole.lying, Some(-0.1));
+        assert_eq!(fit.screw.lying, None, "screws are printed standing only");
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(
+            notes[0].contains("is the tightest on the coupon (-0.1mm)")
+                && notes[0].contains("--size M6x1 --center -0.1mm"),
+            "{notes:?}"
+        );
+        // a follow-up coupon centred there: the middle piece is -0.1, nothing at an end
+        let tight = Ladder {
+            center: -0.1,
+            ..DEFAULT_LADDER
+        };
+        let l = read_ladders(&generate(&[(6.0, 1.0)], &tight).unwrap().source).unwrap();
+        let (fit, notes) = fit_from_marks(&l, 6.0, 1.0, &all(3)).unwrap();
+        assert_eq!(fit.hole.lying, Some(-0.1));
+        assert!(notes.is_empty(), "{notes:?}");
+        // only what was given is recorded
+        let only = BestPair {
+            hole_lying: Some(2),
+            ..BestPair::default()
+        };
+        let (fit, _) = fit_from_marks(&l, 6.0, 1.0, &only).unwrap();
+        assert_eq!((fit.hole.lying, fit.hole.standing), (Some(-0.15), None));
+        assert!(fit.screw.is_empty());
+        // what the coupon does not have
+        let e = fit_from_marks(&owner, 8.0, 1.25, &all(1)).unwrap_err();
+        assert!(e.contains("no M8 x 1.25 pieces (it has M6 x 1)"), "{e}");
+        let e = fit_from_marks(&owner, 6.0, 1.0, &all(4)).unwrap_err();
+        assert!(
+            e.contains("the M6 x 1 screws on this coupon have 1, 2, 3 grooves, not 4"),
+            "{e}"
+        );
+        assert!(fit_from_marks(&owner, 6.0, 1.0, &BestPair::default()).is_err());
+    }
 
     #[test]
     fn the_default_ladder_is_the_owners_m6_ladder() {
