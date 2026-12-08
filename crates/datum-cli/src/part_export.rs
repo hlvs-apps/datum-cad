@@ -48,6 +48,14 @@
 //! An assembly with a spring also gets a global STEP. The purchased spring appears
 //! there at its installed length and contributes to the BOM.
 //!
+//! **3MF print files** ([`datum_core::part_plan::PlannedPrintSet`], [`crate::threemf`]): every
+//! deliverable with a 3-D printed part ([`PlannedPart::printed`]: not laser-cut, not milled /
+//! turned / cast, not environment geometry) also gets ONE `<stem>.3mf` holding all of them —
+//! each print file one object (its STL's mesh, in print orientation, resting on the bed) with
+//! one build item per copy, laid out apart — so a slicer loads the whole print set at once
+//! and arranges it on its beds. A print mesh that is not one closed surface is written as it
+//! is, with a `W0516` warning naming the part.
+//!
 //! **Nothing half-written, nothing lost.** Every part is lowered BEFORE anything touches
 //! the disk (a build failure writes nothing); every file — the assemblies' STEPs included —
 //! is then written by [`write_part_files`], the one writer, which first passes the shared
@@ -63,7 +71,7 @@ use datum_core::ir::{Design, ShapeId};
 pub use datum_core::part_plan::plan_parts;
 use datum_core::part_plan::PartPlan;
 #[cfg(feature = "occt")]
-use datum_core::part_plan::{PlannedAssembly, PlannedPart};
+use datum_core::part_plan::{PlannedAssembly, PlannedPart, PlannedPrintSet};
 use std::path::{Path, PathBuf};
 
 /// The paths of one part's two files in `dir`.
@@ -121,6 +129,19 @@ pub struct WrittenAssembly {
     pub members: usize,
 }
 
+/// One written 3MF print file.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+pub struct WrittenPrintSet {
+    /// The deliverable's name ([`datum_core::part_plan::PlannedPrintSet::name`]).
+    pub name: String,
+    /// The 3MF file.
+    pub path: PathBuf,
+    /// How many objects (distinct print files) it holds.
+    pub objects: usize,
+    /// How many copies (build items) in all.
+    pub copies: usize,
+}
+
 /// A successful export: the written parts and the lowering's non-fatal warnings.
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
 pub struct Exported {
@@ -128,7 +149,9 @@ pub struct Exported {
     pub parts: Vec<WrittenPart>,
     /// Every written mechanism assembly STEP, in plan order.
     pub assemblies: Vec<WrittenAssembly>,
-    /// Non-fatal lowering warnings (`W0491`), rendered by the caller.
+    /// Every written 3MF print file, in plan order.
+    pub prints: Vec<WrittenPrintSet>,
+    /// Non-fatal warnings (`W0491` lowering, `W0516` print meshes), rendered by the caller.
     pub warnings: Vec<datum_core::Diagnostic>,
 }
 
@@ -226,18 +249,20 @@ pub fn export_parts(
             }
         }
     }
-    let (parts, assemblies) = write_part_files(
+    let written = write_part_files(
         &mut backend,
         design,
         roots,
         source,
-        (&lowered, &plan.assemblies, checks),
+        (&lowered, &plan.assemblies, &plan.print_sets, checks),
         dir,
         deflection,
     )?;
+    warnings.extend(written.warnings);
     Ok(Exported {
-        parts,
-        assemblies,
+        parts: written.parts,
+        assemblies: written.assemblies,
+        prints: written.prints,
         warnings,
     })
 }
@@ -273,6 +298,10 @@ pub fn export_parts(
     })
 }
 
+/// A planned part and its lowered solid (its modeling frame).
+#[cfg(feature = "occt")]
+type LoweredPart<'a> = (&'a PlannedPart, datum_core::geom::Handle);
+
 /// THE writer of the per-part export: every file `datum export` produces is written
 /// here and nowhere else.
 ///
@@ -280,7 +309,8 @@ pub fn export_parts(
 ///    joint proofs will refuse a design — runs before anything touches the disk.
 /// 2. `dir` is created if missing (`E0508` if it cannot be).
 /// 3. Every part's STEP, then STL, then every mechanism assembly's global STEP
-///    ([`PlannedAssembly`]) is written into a fresh, uniquely named staging directory
+///    ([`PlannedAssembly`]), then every deliverable's 3MF print file ([`PlannedPrintSet`])
+///    is written into a fresh, uniquely named staging directory
 ///    inside `dir` (`tempfile`; same file system), under its FINAL file name — so the STEP
 ///    header / product name is exactly what `build -o <stem>.step` writes.
 /// 4. [`commit_staged`] moves them ALL into place in one transaction: every target is
@@ -297,14 +327,15 @@ fn write_part_files(
     design: &Design,
     roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
-    (lowered, assemblies, checks): (
-        &[(&PlannedPart, datum_core::geom::Handle)],
+    (lowered, assemblies, print_sets, checks): (
+        &[LoweredPart<'_>],
         &[PlannedAssembly],
+        &[PlannedPrintSet],
         ExportChecks,
     ),
     dir: &Path,
     deflection: f64,
-) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), ExportError> {
+) -> Result<Written, ExportError> {
     // D13 — nothing may be written before the gate admits the design.
     let t0 = std::time::Instant::now();
     let gate = crate::pre_write_gate(design, roots, source, checks.obligations, checks.fem, None);
@@ -331,8 +362,14 @@ fn write_part_files(
         message: format!("[{}] Error: {}", e.code, e.why),
         code: std::process::ExitCode::FAILURE,
     };
-    let result = stage_and_commit(backend, design, (lowered, assemblies), dir, deflection)
-        .map_err(stage_error);
+    let result = stage_and_commit(
+        backend,
+        design,
+        (lowered, assemblies, print_sets),
+        dir,
+        deflection,
+    )
+    .map_err(stage_error);
     if result.is_err() && created {
         // Only succeeds when the directory is empty again — never removes user files.
         let _ = std::fs::remove_dir(dir);
@@ -360,21 +397,28 @@ impl From<String> for StageError {
     }
 }
 
-/// Stage every file — each part's STEP + STL, then each mechanism assembly's global STEP —
-/// in a fresh staging directory, then [`commit_staged`] them all at once. `Err` carries the
-/// E0510 reason. The staging directory is removed on return (the `TempDir` drop), unless a
-/// rollback could not put a user's file back — then it is kept and named.
+/// Everything one export wrote, plus the warnings of its print meshes (`W0516`).
+#[cfg(feature = "occt")]
+struct Written {
+    parts: Vec<WrittenPart>,
+    assemblies: Vec<WrittenAssembly>,
+    prints: Vec<WrittenPrintSet>,
+    warnings: Vec<datum_core::Diagnostic>,
+}
+
+/// Stage every file — each part's STEP + STL, then each mechanism assembly's global STEP,
+/// then each deliverable's 3MF — in a fresh staging directory, then [`commit_staged`] them all
+/// at once. `Err` carries the E0510 reason. The staging directory is removed on return (the
+/// `TempDir` drop), unless a rollback could not put a user's file back — then it is kept and
+/// named.
 #[cfg(feature = "occt")]
 fn stage_and_commit(
     backend: &mut impl datum_core::geom::GeometryBackend,
     design: &Design,
-    (lowered, assemblies): (
-        &[(&PlannedPart, datum_core::geom::Handle)],
-        &[PlannedAssembly],
-    ),
+    (lowered, assemblies, print_sets): (&[LoweredPart<'_>], &[PlannedAssembly], &[PlannedPrintSet]),
     dir: &Path,
     deflection: f64,
-) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), StageError> {
+) -> Result<Written, StageError> {
     let staging = Staging::new(dir)?;
     let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
@@ -405,6 +449,9 @@ fn stage_and_commit(
         })?;
     }
     let mut parts = Vec::with_capacity(lowered.len());
+    // The 3MF mesh of each printed part (index-aligned with `lowered`).
+    let mut print_meshes: Vec<Option<crate::threemf::PrintMesh>> =
+        Vec::with_capacity(lowered.len());
     for (part, handle) in lowered {
         let (_, stl) = part_paths(&new_dir, &part.stem);
         // The STL is the PRINT file: turned into the part's print orientation.
@@ -451,6 +498,26 @@ fn stage_and_commit(
                 untouched()
             )
         })?;
+        // The 3MF mesh: the STL's own triangulation (the same deflection, the shape is
+        // already meshed), welded.
+        print_meshes.push(if part.printed {
+            let t0 = std::time::Instant::now();
+            let mesh = backend
+                .triangulate(mesh, deflection)
+                .map_err(|e| e.message)
+                .and_then(|m| crate::threemf::PrintMesh::new(&m))
+                .map_err(|why| {
+                    format!(
+                        "could not mesh part `{}` for its 3MF: {why} — {}",
+                        part.name,
+                        untouched()
+                    )
+                })?;
+            export_profile(&format!("3MF mesh `{}`", part.name), t0);
+            Some(mesh)
+        } else {
+            None
+        });
         let (step, stl) = part_paths(dir, &part.stem);
         parts.push(WrittenPart {
             name: part.name.clone(),
@@ -489,6 +556,76 @@ fn stage_and_commit(
             members,
         });
     }
+    // Each deliverable's 3MF: its printed parts' meshes, one object per print file.
+    let mut warnings = Vec::new();
+    for (k, (part, _)) in lowered.iter().enumerate() {
+        let Some(mesh) = &print_meshes[k] else {
+            continue;
+        };
+        if mesh.defects() > 0 {
+            warnings.push(
+                datum_core::Diagnostic::warning(
+                    format!(
+                        "the 3MF mesh of part `{}` is not one closed surface: {} edge{} not \
+                         shared by exactly two triangles, once each way — written as it is \
+                         (the slicer may repair it); make the part one valid solid (`fuse` \
+                         touching bodies instead of `union`)",
+                        part.name,
+                        mesh.defects(),
+                        if mesh.defects() == 1 { " is" } else { "s are" }
+                    ),
+                    design
+                        .shapes
+                        .get(part.shape.0)
+                        .map_or(datum_core::span::Span::new(0, 0), |s| s.span),
+                )
+                .with_code("W0516"),
+            );
+        }
+    }
+    let mut prints = Vec::with_capacity(print_sets.len());
+    for set in print_sets {
+        let objects: Vec<crate::threemf::PrintObject<'_>> = set
+            .parts
+            .iter()
+            .filter_map(|&k| {
+                let mesh = print_meshes.get(k)?.as_ref()?;
+                let (part, _) = lowered.get(k)?;
+                // Named like its files (`brett-2`): two print files can share a part name.
+                Some(crate::threemf::PrintObject {
+                    name: &part.stem,
+                    mesh,
+                    count: part.count,
+                })
+            })
+            .collect();
+        if objects.len() != set.parts.len() {
+            return Err(format!(
+                "internal: the 3MF of `{}` is missing a planned part's mesh — {}",
+                set.name,
+                untouched()
+            )
+            .into());
+        }
+        let t0 = std::time::Instant::now();
+        let bytes = crate::threemf::package(&set.name, &objects).map_err(|why| {
+            format!(
+                "could not write the 3MF of `{}`: {why} — {}",
+                set.name,
+                untouched()
+            )
+        })?;
+        let file = format!("{}.3mf", set.stem);
+        std::fs::write(new_dir.join(&file), bytes)
+            .map_err(|e| format!("could not stage `{file}`: {e} — {}", untouched()))?;
+        export_profile(&format!("3MF `{}`", set.name), t0);
+        prints.push(WrittenPrintSet {
+            name: set.name.clone(),
+            path: dir.join(file),
+            objects: objects.len(),
+            copies: objects.iter().map(|o| o.count).sum(),
+        });
+    }
     let targets: Vec<PathBuf> = parts
         .iter()
         .flat_map(|p| [p.step.clone(), p.stl.clone()])
@@ -499,9 +636,15 @@ fn stage_and_commit(
                 .flat_map(|(svg, dxf, _)| [svg.clone(), dxf.clone()]),
         )
         .chain(written_assemblies.iter().map(|a| a.step.clone()))
+        .chain(prints.iter().map(|p| p.path.clone()))
         .collect();
     staging.commit(&targets)?;
-    Ok((parts, written_assemblies))
+    Ok(Written {
+        parts,
+        assemblies: written_assemblies,
+        prints,
+        warnings,
+    })
 }
 
 /// A fresh, uniquely named staging directory inside an export directory (same file system):

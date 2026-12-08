@@ -77,8 +77,10 @@ fn export_writes_the_same_128_parts_with_and_without_the_memo() {
         let _ = std::fs::remove_dir_all(&dir);
     }
     let (off, on) = (&outputs[0], &outputs[1]);
-    // OV7: 128 links are 128 parts (one STEP + one STL each), under the existing names.
-    assert_eq!(on.0.len(), 256);
+    // OV7: 128 links are 128 parts (one STEP + one STL each), under the existing names, plus
+    // the deliverable's one 3MF of its printed parts (byte-compared below as well).
+    assert_eq!(on.0.len(), 257);
+    assert_eq!(on.0.iter().filter(|(n, _)| n.ends_with(".3mf")).count(), 1);
     for k in 0..128 {
         for ext in ["step", "stl"] {
             let name = format!("part-{k}.{ext}");

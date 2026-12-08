@@ -155,6 +155,7 @@
 #include <Geom2d_TrimmedCurve.hxx>
 #include <gp_Lin2d.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <IMeshTools_Parameters.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -10660,6 +10661,100 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
   }
 }
 
+// How far (mm) the triangulation of `shape`'s faces lies from their exact surfaces, MEASURED:
+// on every triangle, the surface at its parametric centre and at its three edge midpoints
+// against the triangle's plane (the samples datum's collision meshes are judged by). A face
+// without a triangulation, parameters or surface contributes nothing (0 for a bare shape).
+static double export_mesh_deviation(const TopoDS_Shape& shape) {
+  double deviation = 0.0;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face face = TopoDS::Face(ex.Current());
+    TopLoc_Location loc;
+    Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+    TopLoc_Location sloc;
+    Handle(Geom_Surface) surf = BRep_Tool::Surface(face, sloc);
+    if (tri.IsNull() || !tri->HasUVNodes() || surf.IsNull()) {
+      continue;
+    }
+    const gp_Trsf& trsf = loc.Transformation();
+    const gp_Trsf& strsf = sloc.Transformation();
+    for (int i = 1; i <= tri->NbTriangles(); ++i) {
+      int n1 = 0, n2 = 0, n3 = 0;
+      tri->Triangle(i).Get(n1, n2, n3);
+      const gp_Pnt a = tri->Node(n1).Transformed(trsf);
+      const gp_Pnt b = tri->Node(n2).Transformed(trsf);
+      const gp_Pnt c = tri->Node(n3).Transformed(trsf);
+      const gp_Vec nrm = gp_Vec(a, b).Crossed(gp_Vec(a, c));
+      const double len = nrm.Magnitude();
+      if (!(len > 1e-300)) {
+        continue;  // a degenerate triangle has no plane (and no area to stray)
+      }
+      const gp_Pnt2d u1 = tri->UVNode(n1), u2 = tri->UVNode(n2), u3 = tri->UVNode(n3);
+      const double uv[4][2] = {
+          {(u1.X() + u2.X() + u3.X()) / 3.0, (u1.Y() + u2.Y() + u3.Y()) / 3.0},
+          {0.5 * (u1.X() + u2.X()), 0.5 * (u1.Y() + u2.Y())},
+          {0.5 * (u2.X() + u3.X()), 0.5 * (u2.Y() + u3.Y())},
+          {0.5 * (u3.X() + u1.X()), 0.5 * (u3.Y() + u1.Y())},
+      };
+      for (const auto& q : uv) {
+        const gp_Pnt sp = surf->Value(q[0], q[1]).Transformed(strsf);
+        const double d = std::fabs(gp_Vec(a, sp).Dot(nrm) / len);
+        if (!std::isfinite(d)) {
+          throw std::runtime_error("mesh: non-finite surface sample");
+        }
+        deviation = std::max(deviation, d);
+      }
+    }
+  }
+  return deviation;
+}
+
+// Mesh `shape` IN PLACE for an exported mesh (STL, 3MF): every face's triangulation within
+// `deflection` mm of its exact surface — the bound a CAD export tolerance promises (Rhino's
+// "maximum distance, edge to surface"), MEASURED by `export_mesh_deviation`, not assumed.
+// BRepMesh's linear deflection alone bounds the boundary edges' chords, but on a sphere or a
+// torus its interior grid strays about twice as far (its surface control is off for analytic
+// surfaces by default), so the control is switched on for every surface kind; a face still
+// over the bound has every face interior meshed finer (then the boundary edges too) and the
+// whole shape meshed again, a fixed number of times — deterministic. Returns the measured
+// deviation; a bound it cannot reach is an error, never a coarser mesh.
+static double mesh_for_export(const TopoDS_Shape& shape, double deflection) {
+  if (!std::isfinite(deflection) || deflection <= 0.0) {
+    throw std::runtime_error("mesh: linear deflection must be positive and finite");
+  }
+  IMeshTools_Parameters params;
+  params.Deflection = deflection;
+  params.Angle = 0.5;
+  params.DeflectionInterior = deflection;
+  params.AngleInterior = 0.5;
+  params.Relative = Standard_False;
+  params.InParallel = Standard_False;
+  params.ControlSurfaceDeflection = Standard_True;
+  params.EnableControlSurfaceDeflectionAllSurfaces = Standard_True;
+  double deviation = 0.0;
+  for (int round = 0; round < 8; ++round) {
+    BRepMesh_IncrementalMesh mesher(shape, params);
+    deviation = export_mesh_deviation(shape);
+    if (deviation <= deflection) {
+      return deviation;
+    }
+    // Finer by the measured overshoot (with a margin; at least a tenth, at most a quarter
+    // of the step at once), from scratch: the old triangulation would be kept as it is.
+    const double f = std::clamp(0.9 * deflection / deviation, 0.25, 0.9);
+    params.DeflectionInterior *= f;
+    if (round >= 2) {
+      params.Deflection *= f;  // the interiors alone did not reach it: the boundary edges too
+    }
+    BRepTools::Clean(shape);
+  }
+  char msg[160];
+  std::snprintf(msg, sizeof msg,
+                "mesh: the triangulation stays %.4f mm from the surface, over the deflection "
+                "%.4f mm, after 8 refinements",
+                deviation, deflection);
+  throw std::runtime_error(msg);
+}
+
 std::size_t OcctCtx::write_stl(std::size_t h, rust::Str path, double deflection) {
   try {
     // Require finiteness (a bare `> 0` lets +Infinity through, which makes the
@@ -10668,9 +10763,9 @@ std::size_t OcctCtx::write_stl(std::size_t h, rust::Str path, double deflection)
       throw std::runtime_error("STL: linear deflection must be positive and finite");
     }
     const TopoDS_Shape& shape = at(h);
-    // Mesh the shape in place (adds triangulations to its faces).
-    BRepMesh_IncrementalMesh mesher(shape, deflection);
-    mesher.Perform();
+    // Mesh the shape in place (adds triangulations to its faces), every face within
+    // `deflection` of its surface.
+    mesh_for_export(shape, deflection);
     StlAPI_Writer writer; // ASCII mode by default
     if (!writer.Write(shape, to_std(path).c_str())) {
       throw std::runtime_error("STL write failed");
@@ -10711,10 +10806,8 @@ void OcctCtx::triangulate(std::size_t h, double deflection,
       throw std::runtime_error("triangulate: base shape is null");
     }
     // Mesh the shape in place (adds triangulations to its faces) — exactly the
-    // BRepMesh_IncrementalMesh(deflection) pass write_stl runs, so the preview mesh
-    // matches the STL export.
-    BRepMesh_IncrementalMesh mesher(shape, deflection);
-    mesher.Perform();
+    // `mesh_for_export` pass write_stl runs, so this mesh matches the STL export.
+    mesh_for_export(shape, deflection);
 
     // Walk every face's triangulation IN KERNEL INDEX ORDER (TopExp over faces;
     // node/triangle 1-based index order within each face). This is deterministic for

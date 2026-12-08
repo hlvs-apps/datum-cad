@@ -1577,7 +1577,10 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **`emit` controls export.** Only emitted parts are exported by `datum build -o`. A
   single `emit` is exported to one `-o` file; multiple `emit`s with one `-o` is a
   usage error (split them). `datum export <path> -o <dir>` writes EVERY part — each
-  emitted part and each member of an emitted assembly — as `<part>.step` + `<part>.stl`.
+  emitted part and each member of an emitted assembly — as `<part>.step` + `<part>.stl`,
+  plus one `<deliverable>.3mf` with all printed parts of each deliverable (copies included)
+  for the slicer — a print shared between deliverables (a living hinge two machines share)
+  only in the first one's, with all its copies, so the 3MFs together are the print list.
 
 ### Part names (LANGUAGE.md §7.5)
 

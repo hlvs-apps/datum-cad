@@ -504,6 +504,23 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Fix: stamp `datum/work = 0` on creation and treat such a copy as datum's leftover, or close the copy before retrying the create._  
   _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
 
+## Deferred from the 3MF export ship review (2026-12-08)
+
+- **[P2] Export meshing: a tolerance-aware deviation bound and a refinement cap**  
+  **Priority:** P2  
+  `mesh_for_export` (shim.cpp) measures each triangle's parametric centre and edge midpoints
+  against the exact surface and refines up to 8 rounds (down to 0.25^8 of the step) before it
+  throws. A face whose edge tolerance exceeds `--deflection` (default now 0.01 mm; a loosely
+  toleranced imported STEP) may never reach the bound: the whole shape is re-meshed ever finer
+  (memory, time), then the build fails. `triangulate` shares the path, so the GUI preview and
+  `datum-param` turning (`cx.rs`, where `.ok()?` then silently drops the Fusion-vs-datum geometry
+  expectation) inherit it. No current example reaches it (fillets, booleans, imports mesh in ~1 s).  
+  _Fix: subtract the face / edge tolerance from boundary samples (or sample interiors only),
+  refine only the faces over the bound, cap the triangle count with a localized E-code, and
+  report a `triangulate` failure in `cx.rs` as a diagnostic. Add an OCCT test on a high-tolerance
+  shape._  
+  _Source: 3MF export /ship pre-landing review, red-team + testing specialists (2026-12-08)._
+
 ## Completed
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
 - **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.

@@ -4111,7 +4111,17 @@ Subcommands (each accepts a `.datum` file or a module directory):
 - `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.
   (An `.stl` of a single part is written in its print orientation, §7.4.)
 - `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
-  ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part.
+  ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part, plus ONE
+  `<deliverable>.3mf` per deliverable with 3-D printed parts: every printed part of it (not a
+  laser-cut plate, a `cnc_mill` / `turning` / `casting` part or `reference(…)` geometry; no
+  process named counts as printed) as one object in print orientation, resting on the bed, with
+  one build item per copy — load it in the slicer and let it arrange the beds. Named by the
+  deliverable's `part.name`, else its `emit`. A print the plan shares between deliverables (a
+  living hinge two machines share, the same machine emitted in another pose) is in the 3MF of
+  the FIRST deliverable that plans it, with all its copies — like its STL — so the 3MFs together
+  are exactly the print list (a later deliverable's 3MF lacks it). Every mesh (STL, 3MF; also `build -o x.stl`) lies
+  within `--deflection` of the exact surface — default 0.01 mm, measured on every triangle and
+  refined until it holds.
 - `datum export FILE --target fusion -o DIR [--fn <part>] [--set name=value]… [--param name]…
   [--part <name>] [--strict]` — PARAMETRIC export to Autodesk Fusion: the part function (default
   the first `emit`), pinned like `datum configure` (its defaults, `--set`; a struct argument or

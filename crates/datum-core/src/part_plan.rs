@@ -12,6 +12,8 @@
 //! - **Print names** ([`base_name`]): the one file (or component) all copies share is named
 //!   by the first copy's member name without its group path and copy number (`hebel/hebel
 //!   12` → `hebel`).
+//! - **Print sets** ([`PlannedPrintSet`]): the 3-D PRINTED parts ([`PlannedPart::printed`])
+//!   of one `emit` deliverable, together — the export's `<stem>.3mf` for the slicer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -209,6 +211,45 @@ pub struct PlannedPart {
     /// For a NAMED part (LANGUAGE.md §7.5, then [`Self::name`] is its name): the member
     /// (or deliverable) name of its first copy, shown beside it.
     pub member: Option<String>,
+    /// Whether the part is 3-D PRINTED, so it belongs in its deliverable's 3MF
+    /// ([`PlannedPrintSet`]): a printed coil or living hinge always; any other part unless it
+    /// is environment geometry (`reference(…)`, an import), a laser-cut plate, or its
+    /// resolved process is not an additive one (CNC milling, turning, casting). A part whose
+    /// design names no process is printed — its STL is already the print file.
+    pub printed: bool,
+}
+
+/// Whether a part made by `process` is 3-D printed (no process named counts as printed).
+fn printed_by(process: Option<crate::process::BuiltinProcess>) -> bool {
+    use crate::process::BuiltinProcess;
+    match process {
+        None | Some(BuiltinProcess::Fdm) | Some(BuiltinProcess::Sla) => true,
+        Some(
+            BuiltinProcess::CncMill
+            | BuiltinProcess::Turning
+            | BuiltinProcess::Casting
+            | BuiltinProcess::LaserCut,
+        ) => false,
+    }
+}
+
+/// One 3MF print file: every 3-D printed part ([`PlannedPart::printed`]) of one `emit`
+/// deliverable, each with its copy count — what the slicer loads to fill its beds. A print the
+/// plan shares between deliverables (a living hinge of two machines, the same machine in
+/// another pose) belongs to the deliverable that plans it first, with all its copies, so the
+/// sets together are exactly the print list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedPrintSet {
+    /// The deliverable's name: its part name (`part.name`, LANGUAGE.md §7.5), else its
+    /// `emit`'s.
+    pub name: String,
+    /// The `emit` deliverable it holds the prints of.
+    pub deliverable: String,
+    /// Its file stem (`<stem>.3mf`), collision-free among the print sets (no other export
+    /// file ends in `.3mf`).
+    pub stem: String,
+    /// Indices into [`PartPlan::parts`] of its printed parts, in plan order.
+    pub parts: Vec<usize>,
 }
 
 /// One mechanism deliverable's counted rigid and hinge prints, including how
@@ -256,6 +297,8 @@ pub struct PartPlan {
     pub parts: Vec<PlannedPart>,
     /// The mechanism and spring assemblies' global STEPs, in emit order.
     pub assemblies: Vec<PlannedAssembly>,
+    /// The 3MF print sets: one per deliverable with a printed part, in emit order.
+    pub print_sets: Vec<PlannedPrintSet>,
     /// The names of PURCHASED deliverables (bare standard parts) — not fabricated, so not
     /// exported.
     pub purchased: Vec<String>,
@@ -577,6 +620,11 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         .collect();
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
         let manufacturing = resolver.part(shape);
+        let reference = design.is_reference(shape);
+        let laser_kerf_mm = manufacturing
+            .laser_kerf
+            .filter(|_| !reference)
+            .map(|kerf| kerf.value);
         plan.parts.push(PlannedPart {
             name,
             deliverable,
@@ -585,12 +633,10 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             hinge: None,
             stem,
             print_up: manufacturing.print_up,
-            laser_kerf_mm: manufacturing
-                .laser_kerf
-                .filter(|_| !design.is_reference(shape))
-                .map(|kerf| kerf.value),
+            laser_kerf_mm,
             count: counts.get(k).copied().unwrap_or(1),
             member: members.get(k).cloned().flatten(),
+            printed: !reference && laser_kerf_mm.is_none() && printed_by(manufacturing.process),
         });
     }
     for (print, stem) in coils.into_iter().zip(coil_stems) {
@@ -609,6 +655,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             laser_kerf_mm: None,
             count: print.count,
             member,
+            printed: true,
         });
     }
     for ((hinge, _, deliverable, count), stem) in hinges.into_iter().zip(hinge_stems) {
@@ -624,9 +671,50 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             laser_kerf_mm: None,
             count,
             member: None,
+            printed: true,
         });
     }
+    plan.print_sets = print_sets(design, emits, &plan.parts);
     plan
+}
+
+/// The 3MF print sets of `parts` ([`PlannedPrintSet`]): per `emit` (in emit order) its printed
+/// parts, named by the deliverable's part name, else its emit's; a deliverable without a
+/// printed part has none.
+fn print_sets(
+    design: &Design,
+    emits: &[(&str, Option<ShapeId>)],
+    parts: &[PlannedPart],
+) -> Vec<PlannedPrintSet> {
+    let mut sets: Vec<PlannedPrintSet> = Vec::new();
+    for &(deliverable, root) in emits {
+        if sets.iter().any(|s| s.deliverable == deliverable) {
+            continue;
+        }
+        let members: Vec<usize> = parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.printed && p.deliverable == deliverable)
+            .map(|(k, _)| k)
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let name = root
+            .and_then(|root| design.part_name(root))
+            .map_or_else(|| deliverable.to_owned(), str::to_owned);
+        sets.push(PlannedPrintSet {
+            name,
+            deliverable: deliverable.to_owned(),
+            stem: String::new(),
+            parts: members,
+        });
+    }
+    let names: Vec<String> = sets.iter().map(|s| s.name.clone()).collect();
+    for (set, stem) in sets.iter_mut().zip(file_stems(&names)) {
+        set.stem = stem;
+    }
+    sets
 }
 
 /// The emits that get a global STEP (`name`, file name, `root`), in emit order. Metal
@@ -895,5 +983,165 @@ mod tests {
         assert_eq!(k[0], k[1], "identical geometry made the same way");
         assert_ne!(k[0], k[2], "other geometry");
         assert_ne!(k[0], k[3], "made another way");
+    }
+
+    // Value: protects=which parts go into a deliverable's 3MF and what the print sets are
+    // named — no process / fdm / sla parts are printed, turned / cast / milled / laser-cut /
+    // reference parts are not; a deliverable with no printed part gets NO set; one set per
+    // deliverable, named by its emit; fails_when=`printed_by` maps a
+    // subtractive process to printed (or sla to not), a reference or laser plate enters the
+    // slicer file, or an all-milled deliverable gets an empty 3MF;
+    // why_new=the CLI test covers fdm/cnc_mill/laser/reference only, never sla/turning/casting
+    // nor an all-subtractive deliverable; seam=none (plan_parts is the export's own planner);
+    // no_claim=the 3MF bytes (cli_export_3mf) or part-name-based set names.
+    #[test]
+    fn print_sets_hold_only_additive_parts_and_skip_deliverables_without_any() {
+        let r = crate::pipeline::compile(
+            r#"
+            fn rig() -> Part {
+                let a = box(10mm, 10mm, 4mm);
+                let s = box(11mm, 10mm, 4mm);
+                s.process = sla;
+                let t = box(12mm, 10mm, 4mm);
+                t.process = turning;
+                let c = box(13mm, 10mm, 4mm);
+                c.process = casting;
+                let m = box(14mm, 10mm, 4mm);
+                m.process = cnc_mill;
+                let l = box(15mm, 10mm, 2mm);
+                l.process = laser_cut { kerf: 0.2mm };
+                let e = reference(box(16mm, 10mm, 4mm));
+                return assembly(a, s, t, c, m, l, e);
+            }
+            fn milled() -> Part {
+                let b = box(20mm, 10mm, 4mm);
+                b.process = cnc_mill;
+                return b;
+            }
+            fn main() { process fdm; emit rig(); emit milled(); }
+        "#,
+        );
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("ir");
+        let plan = plan_parts(&design, &r.emits);
+        let printed: Vec<(&str, bool)> = plan
+            .parts
+            .iter()
+            .filter(|p| p.deliverable == "rig")
+            .map(|p| (p.name.as_str(), p.printed))
+            .collect();
+        assert_eq!(
+            printed.iter().filter(|(_, p)| *p).count(),
+            2,
+            "only the fdm and sla boxes are printed: {printed:?}"
+        );
+        assert!(
+            plan.parts
+                .iter()
+                .all(|p| p.deliverable != "milled" || !p.printed),
+            "a milled part is not printed"
+        );
+        let sets: Vec<(&str, &str, usize)> = plan
+            .print_sets
+            .iter()
+            .map(|s| (s.name.as_str(), s.stem.as_str(), s.parts.len()))
+            .collect();
+        // `milled` has no printed part, so no set.
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        assert_eq!(sets[0].0, "rig");
+        assert_eq!(sets[0].2, 2);
+        for &k in &plan.print_sets[0].parts {
+            assert!(plan.parts[k].printed && plan.parts[k].deliverable == "rig");
+        }
+    }
+
+    // Value: protects=a print set is named by its deliverable's PART name (`x.name`,
+    // LANGUAGE.md §7.5), else its emit's, and print sets whose names collide (a part name
+    // equal to another, unnamed emit's) get distinct stems so no `.3mf` overwrites another;
+    // fails_when=`print_sets` names a set by its emit although the root is named, or stems
+    // are not run through `file_stems` (two sets share `c.3mf`);
+    // why_new=the other print-set test only covers unnamed emits with one set; seam=none;
+    // no_claim=the 3MF bytes or stems of non-3MF exports.
+    #[test]
+    fn print_sets_take_the_part_name_and_get_distinct_stems() {
+        let r = crate::pipeline::compile(
+            r#"
+            fn one(w: Length) -> Part { return box(w, 10mm, 4mm); }
+            fn main() {
+                process fdm;
+                let a = one(10mm);
+                a.name = "Frame";
+                let b = one(11mm);
+                b.name = "c";
+                let c = one(12mm);
+                emit a;
+                emit b;
+                emit c;
+            }
+        "#,
+        );
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("ir");
+        let plan = plan_parts(&design, &r.emits);
+        let sets: Vec<(&str, &str)> = plan
+            .print_sets
+            .iter()
+            .map(|s| (s.name.as_str(), s.stem.as_str()))
+            .collect();
+        assert_eq!(sets.len(), 3, "{sets:?}");
+        assert_eq!(sets[0].0, "Frame", "named by the part name: {sets:?}");
+        assert_eq!(sets[1].0, "c", "named by the part name: {sets:?}");
+        assert_eq!(
+            sets[2].0, "c",
+            "an unnamed root is named by its emit: {sets:?}"
+        );
+        let lower: BTreeSet<String> = sets.iter().map(|s| s.1.to_ascii_lowercase()).collect();
+        assert_eq!(lower.len(), 3, "stems collide: {sets:?}");
+    }
+
+    // Value: protects=a printed living hinge (a `flexure_joint` web) lands in its
+    // deliverable's print set beside the rigid prints; fails_when=hinge parts are planned with
+    // `printed: false` or skipped by `print_sets`, so the slicer file lacks the hinge;
+    // why_new=spring_flexure tests check hinge STEPs, nothing checks the 3MF print set;
+    // seam=none; no_claim=the hinge mesh itself or coil prints.
+    #[test]
+    fn a_printed_living_hinge_is_in_its_deliverables_print_set() {
+        let r = crate::pipeline::compile(
+            r#"
+            struct WebEnd { w: Length }
+            fn main() {
+                process fdm;
+                let base = move(box(24mm, 7mm, 8mm), -24mm, -3.5mm, 0mm);
+                let lid = move(box(22mm, 7mm, 8mm), 0mm, -3.5mm, 0mm);
+                base.material = petg;
+                lid.material = petg;
+                let root = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 4mm);
+                let a = provide(base.web, WebEnd { w: 8mm }, root);
+                let b = provide(lid.web, WebEnd { w: 8mm }, root);
+                let web = living_hinge(12mm, 8mm, 1mm, petg);
+                let hinge = flexure_joint(a, b, web, 0deg, 20deg, 10deg);
+                emit assembly(base, lid);
+            }
+        "#,
+        );
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("ir");
+        let plan = plan_parts(&design, &r.emits);
+        let hinges: Vec<usize> = (0..plan.parts.len())
+            .filter(|&k| plan.parts[k].hinge.is_some())
+            .collect();
+        assert!(
+            !hinges.is_empty(),
+            "a hinge print is planned: {:?}",
+            plan.parts
+        );
+        assert_eq!(plan.print_sets.len(), 1);
+        for k in hinges {
+            assert!(plan.parts[k].printed, "a hinge is printed");
+            assert!(
+                plan.print_sets[0].parts.contains(&k),
+                "the hinge is in the 3MF set"
+            );
+        }
     }
 }

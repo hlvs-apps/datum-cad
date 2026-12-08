@@ -3849,22 +3849,24 @@ exit code reports the checks.
 ### The per-part export band (`datum export <path> -o <dir>`)
 
 `datum export` writes every fabricated part — each single-part deliverable, each leaf member of an
-assembly deliverable — as its own `<part>.step` + `<part>.stl` in the `-o` directory. Each laser-cut plate also gets a cutter SVG and DXF. Every part is
+assembly deliverable — as its own `<part>.step` + `<part>.stl` in the `-o` directory. Each laser-cut plate also gets a cutter SVG and DXF, and each deliverable with 3-D printed parts one `<deliverable>.3mf` holding them all for the slicer. Every part is
 built BEFORE anything is written (a part that does not build prints its own `E04xx` diagnostics and
 "geometry build failed for part … — nothing was written", exit **1**), so a refused export never leaves
 a partial directory.
 
 | code | meaning | exit |
 |---|---|---|
-| E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`); or the directory cannot be created | 2 |
+| E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg`, `.dxf` or `.3mf` (that is `datum build -o`); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
-| E0510 | writing a part's STEP, STL, SVG or DXF into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| W0516 | a printed part's 3MF mesh is not ONE closed, consistently wound surface after its per-face kernel mesh is welded (vertices within 1e-6 mm): the message counts the edges not shared by exactly two triangles, one each way (a hole, a non-manifold edge where two bodies of a union only touch, an inward face). The 3MF is still written, the mesh as it is; slicers usually repair it | 0 |
 | E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf collapses a cut feature. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
 
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
 **Fix (E0510):** make the directory writable / remove what blocks the named output file, then
-re-run. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
+re-run. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
+`union`, close open shells; a finer `--deflection` does not repair an invalid solid. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.
 

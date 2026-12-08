@@ -19,7 +19,8 @@
 //! - `datum export <FILE> -o <DIR>` — PER-PART export: every fabricated part (each
 //!   single-part deliverable, each leaf member of an assembly deliverable, each custom
 //!   panel-mount nut solid) as its own
-//!   `<part>.step` + `<part>.stl` in `<DIR>` (see [`part_export`]), then the same
+//!   `<part>.step` + `<part>.stl` in `<DIR>`, plus one `<deliverable>.3mf` of each
+//!   deliverable's 3-D printed parts (see [`part_export`], [`threemf`]), then the same
 //!   obligation discharge as `build`.
 //! - `datum bom <FILE>` — emit a deterministic BILL OF MATERIALS of the design's
 //!   purchasable standard parts (grouped, counted, sorted). Exit 0 on success (an
@@ -59,6 +60,7 @@ mod param_export;
 mod part_export;
 mod simulate;
 mod spring_report;
+mod threemf;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design
@@ -107,8 +109,9 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
 
-        /// STL meshing linear deflection in mm (smaller = finer). Ignored for STEP.
-        #[arg(long, default_value_t = 0.1)]
+        /// STL meshing deflection in mm: the largest distance between the mesh and the exact
+        /// surface (smaller = finer). Ignored for STEP.
+        #[arg(long, default_value_t = MESH_DEFLECTION_MM)]
         deflection: f64,
 
         /// Process target to compile against (e.g. `fdm`).
@@ -150,7 +153,10 @@ enum Command {
     /// custom `panel_mount` nut solid (`<part> nut`), lowered in its OWN modeling frame —
     /// not its assembled pose (that is `datum assembly -o`). Names are file-system safe and de-duplicated
     /// deterministically (`-2`, `-3`, … case-insensitively). A purchased (standard-part)
-    /// deliverable is skipped with a note. Every part is built before anything is
+    /// deliverable is skipped with a note. Each deliverable with 3-D printed parts also gets
+    /// ONE `<deliverable>.3mf` holding all of them (one object per print file, in print
+    /// orientation, one build item per copy) for a slicer to arrange on its beds. Every part
+    /// is built before anything is
     /// written; files are staged and moved into place only when all are written, and a
     /// failure keeps nothing from the export and never loses a previous file. Files are
     /// byte-deterministic (a part's STEP equals `datum build -o <part>.step`). Like
@@ -160,12 +166,14 @@ enum Command {
         file: PathBuf,
 
         /// Output DIRECTORY (REQUIRED; created if missing). Receives `<part>.step` +
-        /// `<part>.stl` per part, plus SVG and DXF cut paths for laser plates. An existing non-directory is refused (E0508).
+        /// `<part>.stl` per part, plus SVG and DXF cut paths for laser plates and one
+        /// `<deliverable>.3mf` of its printed parts per deliverable. An existing non-directory is refused (E0508).
         #[arg(short, long)]
         output: PathBuf,
 
-        /// STL meshing linear deflection in mm (smaller = finer; positive). Ignored for STEP.
-        #[arg(long, default_value_t = 0.1, value_parser = parse_deflection)]
+        /// STL and 3MF meshing deflection in mm: the largest distance between the mesh and the
+        /// exact surface (smaller = finer; positive). Ignored for STEP.
+        #[arg(long, default_value_t = MESH_DEFLECTION_MM, value_parser = parse_deflection)]
         deflection: f64,
 
         /// Skip post-export obligation discharge (export only), as for `build`.
@@ -2048,6 +2056,11 @@ fn joint_gate(
     }
 }
 
+/// The default `--deflection` of the exported meshes (STL, 3MF), mm: the largest distance
+/// between a mesh and the exact surface — the usual CAD export tolerance (Rhino's "maximum
+/// distance, edge to surface" 0.01 mm), fine enough that a print shows no facets.
+const MESH_DEFLECTION_MM: f64 = 0.01;
+
 /// `--deflection` for `export`: a positive, finite mesh deflection in mm (a usage error
 /// otherwise — the STL mesher would refuse it only after the STEP files were written).
 fn parse_deflection(s: &str) -> Result<f64, String> {
@@ -2095,11 +2108,17 @@ fn run_export(
         );
         return ExitCode::from(2);
     }
-    if !output.is_dir() && matches!(ext.as_str(), "stl" | "step" | "stp" | "svg" | "dxf") {
+    if !output.is_dir() && matches!(ext.as_str(), "stl" | "step" | "stp" | "svg" | "dxf" | "3mf") {
+        // `build -o` writes one file of every kind but a 3MF, which only the export writes
+        // (one per deliverable, inside its directory).
+        let hint = if ext == "3mf" {
+            "the export writes each deliverable's `.3mf` inside it"
+        } else {
+            "or use `datum build -o` for one file"
+        };
         eprintln!(
             "[E0508] Error: `datum export -o` writes a DIRECTORY of per-part files; `{}` \
-             names a single `.{ext}` file — pass a directory (or use `datum build -o` for \
-             one file)",
+             names a single `.{ext}` file — pass a directory ({hint})",
             output.display()
         );
         return ExitCode::from(2);
@@ -2225,13 +2244,29 @@ fn run_export(
                     file_size(&a.step)
                 );
             }
+            // Each deliverable's printed parts in one 3MF, for the slicer to arrange.
+            for p in &exported.prints {
+                println!(
+                    "3MF `{}`: {} ({} print{}, {} cop{}, {})",
+                    p.name,
+                    p.path.display(),
+                    p.objects,
+                    if p.objects == 1 { "" } else { "s" },
+                    p.copies,
+                    if p.copies == 1 { "y" } else { "ies" },
+                    file_size(&p.path)
+                );
+            }
             let n = exported.parts.len();
             let plates = exported.parts.iter().filter(|p| p.cut.is_some()).count();
-            let cuts = if plates > 0 {
+            let mut cuts = if plates > 0 {
                 format!(" + {plates} SVG + {plates} DXF")
             } else {
                 String::new()
             };
+            if !exported.prints.is_empty() {
+                cuts.push_str(&format!(" + {} 3MF", exported.prints.len()));
+            }
             println!(
                 "OK: wrote {n} part{} to {} ({n} STEP + {n} STL{cuts})",
                 if n == 1 { "" } else { "s" },
