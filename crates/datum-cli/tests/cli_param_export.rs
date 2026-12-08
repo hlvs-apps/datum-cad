@@ -670,10 +670,13 @@ fn usage_errors() {
     assert_eq!(code, Some(2));
     let (code, _, stderr) = run(&["export", &src, "--target", "nope", "-o", &o], &[]);
     assert_eq!(code, Some(2), "{stderr}");
-    // Without --target: the per-part export, as before.
+    // Without --target: the per-part export, as before (with its 3MF print file).
     let (code, stdout, stderr) = run(&["export", &src, "-o", &o], &[]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
-    assert_eq!(files(Path::new(&o)), ["plate.step", "plate.stl"]);
+    assert_eq!(
+        files(Path::new(&o)),
+        ["plate.3mf", "plate.step", "plate.stl"]
+    );
 }
 
 // Value: protects=the exact Fusion script of two lowered joint assemblies — bolted plates with

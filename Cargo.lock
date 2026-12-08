@@ -748,6 +748,7 @@ dependencies = [
  "datum-gui",
  "datum-occt",
  "datum-param",
+ "flate2",
  "insta",
  "serde",
  "serde_json",

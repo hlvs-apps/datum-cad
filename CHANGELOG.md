@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.24.0.0] - 2026-12-08
+
+### Added
+
+- Load a whole print set into the slicer at once: `datum export` now also
+  writes one `<deliverable>.3mf` with every 3-D printed part of the
+  deliverable. Each print is one object in print orientation, resting on the
+  bed, with one copy per part to print. Laser-cut plates, milled, turned and
+  cast parts, reference geometry and imported assemblies stay out.
+- Warn with `W0516` when a printed part's mesh is not one closed surface (for
+  example two bodies that only touch along an edge). The 3MF is still written.
+
+### Changed
+
+- Exported meshes (STL and 3MF, also `datum build -o x.stl`) now stay within
+  `--deflection` of the exact surface, checked on every triangle and refined
+  until they do. The default deflection is now 0.01 mm (was 0.1 mm), so
+  curved parts print without visible facets; their STL files are larger.
+- A re-export never replaces a `<deliverable>.3mf` that datum did not write,
+  such as a slicer project saved into it. The export stops with `E0510`
+  and writes nothing until the file is moved or renamed.
+- `datum export -o x.3mf` is refused with `E0508` (the export writes a
+  directory).
+
 ## [0.23.0.0] - 2026-12-06
 
 ### Added

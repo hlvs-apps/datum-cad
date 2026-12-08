@@ -52,6 +52,14 @@ fn files_in(dir: &Path) -> Vec<String> {
     v
 }
 
+/// `files` plus each print set's `<set>.3mf` (a deliverable's printed parts for the slicer),
+/// sorted like [`files_in`].
+fn with_3mf(mut files: Vec<String>, sets: &[&str]) -> Vec<String> {
+    files.extend(sets.iter().map(|s| format!("{s}.3mf")));
+    files.sort();
+    files
+}
+
 /// `<stem>.step` + `<stem>.stl` for every stem, sorted like [`files_in`].
 fn pairs_of(stems: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = stems
@@ -79,7 +87,10 @@ fn export_writes_one_step_and_one_stl_per_assembly_member() {
     assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert_eq!(
         files_in(&out),
-        pairs_of(&["base", "disc", "board", "cover", "pad"])
+        with_3mf(
+            pairs_of(&["base", "disc", "board", "cover", "pad"]),
+            &["glued_assembly"]
+        )
     );
     for stem in ["base", "disc", "board", "cover", "pad"] {
         let step = std::fs::read_to_string(out.join(format!("{stem}.step"))).expect("step");
@@ -104,9 +115,13 @@ fn export_writes_every_deliverable_of_a_multi_emit_design() {
     let out = unique_tmp("per_part");
     let (code, stdout, stderr) = export(&example("per_part_process.datum"), &out);
     assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    // Only the printed cover is a print set: the housing is milled.
     assert_eq!(
         files_in(&out),
-        pairs_of(&["machined_housing", "printed_cover"])
+        with_3mf(
+            pairs_of(&["machined_housing", "printed_cover"]),
+            &["printed_cover"]
+        )
     );
     let _ = std::fs::remove_dir_all(&out);
 }
@@ -128,7 +143,13 @@ fn export_writes_a_custom_panel_nut_like_the_assembled_step() {
     let out = unique_tmp("panel_nut");
     let (code, stdout, stderr) = export(&example("panel_mount_nut.datum"), &out);
     assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
-    assert_eq!(files_in(&out), pairs_of(&["block", "socket", "socket_nut"]));
+    assert_eq!(
+        files_in(&out),
+        with_3mf(
+            pairs_of(&["block", "socket", "socket_nut"]),
+            &["socket_block"]
+        )
+    );
     assert!(stdout.contains("part `socket nut`"), "{stdout}");
     let _ = std::fs::remove_dir_all(&out);
 }
@@ -152,7 +173,10 @@ fn export_is_byte_deterministic_and_a_part_step_equals_build() {
     // (and its STL what `build -o <stem>.stl` writes).
     let out = unique_tmp("bushing");
     assert_eq!(export(&example("bushing.datum"), &out).0, Some(0));
-    assert_eq!(files_in(&out), pairs_of(&["bushing"]));
+    assert_eq!(
+        files_in(&out),
+        with_3mf(pairs_of(&["bushing"]), &["bushing"])
+    );
     let built = unique_tmp("bushing_build");
     std::fs::create_dir_all(&built).expect("mk");
     for ext in ["step", "stl"] {
@@ -205,7 +229,7 @@ fn main() { emit rig(); }
         "br_a", "br_b", "br_a-2", "Link", "link-2", "plate", "plate-2",
     ];
     let files = files_in(&out);
-    assert_eq!(files, pairs_of(&expected));
+    assert_eq!(files, with_3mf(pairs_of(&expected), &["rig"]));
     // Collision-free even on a case-insensitive file system.
     let folded: BTreeSet<String> = files.iter().map(|f| f.to_ascii_lowercase()).collect();
     assert_eq!(folded.len(), files.len());
@@ -326,17 +350,38 @@ fn a_failed_write_removes_the_files_this_export_wrote() {
 
 #[test]
 fn a_failed_export_never_loses_the_users_previous_files() {
-    // Review repro: `base.step` and `disc.stl` from an earlier run, plus a DIRECTORY named
-    // `pad.stl` in the way. The export fails (E0510) — and the earlier files are still
-    // there, byte for byte; nothing new and no staging directory is left behind.
+    // Review repro: `base.step`, `disc.stl` and the deliverable's 3MF from an earlier run,
+    // plus a DIRECTORY named `pad.stl` in the way. The export fails (E0510) — and the
+    // earlier files are still there, byte for byte; nothing new and no staging directory is
+    // left behind.
+    // The earlier 3MF is one datum wrote (a foreign one would stop the export before it
+    // reaches the blocker) with OTHER contents than this export's, so a replacement shows:
+    // another design's 3MF, exported into a side directory.
+    let earlier = unique_tmp("keep_old_3mf");
+    let (code, _, stderr) = export(&example("fillet_box.datum"), &earlier);
+    assert_eq!(code, Some(0), "{stderr}");
+    let old_3mf = std::fs::read(earlier.join("rounded_block.3mf")).expect("earlier 3mf");
+    let _ = std::fs::remove_dir_all(&earlier);
     let out = unique_tmp("keep_old");
     std::fs::create_dir_all(out.join("pad.stl")).expect("mk blocker");
     std::fs::write(out.join("base.step"), b"OLD-STEP").expect("old step");
     std::fs::write(out.join("disc.stl"), b"OLD-STL").expect("old stl");
+    std::fs::write(out.join("glued_assembly.3mf"), &old_3mf).expect("old 3mf");
     let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out);
     assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stderr.contains("[E0510]"), "{stderr}");
-    assert_eq!(files_in(&out), ["base.step", "disc.stl", "pad.stl"]);
+    assert!(
+        stderr.contains("pad.stl"),
+        "the blocker, not the 3MF: {stderr}"
+    );
+    assert_eq!(
+        files_in(&out),
+        ["base.step", "disc.stl", "glued_assembly.3mf", "pad.stl"]
+    );
+    assert_eq!(
+        std::fs::read(out.join("glued_assembly.3mf")).expect("kept"),
+        old_3mf
+    );
     assert_eq!(
         std::fs::read(out.join("base.step")).expect("kept"),
         b"OLD-STEP"
@@ -360,7 +405,10 @@ fn a_successful_export_replaces_its_own_files_and_leaves_others_alone() {
     std::fs::write(out.join("base.step"), b"OLD").expect("w");
     let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out);
     assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
-    let mut expected = pairs_of(&["base", "disc", "board", "cover", "pad"]);
+    let mut expected = with_3mf(
+        pairs_of(&["base", "disc", "board", "cover", "pad"]),
+        &["glued_assembly"],
+    );
     expected.push(".datum-export-staging-1".into());
     expected.push("notes.txt".into());
     expected.sort();
@@ -385,12 +433,11 @@ fn a_failing_obligation_flips_the_exit_code_but_keeps_the_export_like_build() {
     let (code, stdout, stderr) = export(&example("interference_demo.datum"), &out);
     assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("FAIL"), "{stdout}");
-    assert_eq!(
-        files_in(&out).len(),
-        4,
-        "two parts written: {:?}",
-        files_in(&out)
-    );
+    let parts: Vec<String> = files_in(&out)
+        .into_iter()
+        .filter(|f| !f.ends_with(".3mf"))
+        .collect();
+    assert_eq!(parts.len(), 4, "two parts written: {parts:?}");
     let _ = std::fs::remove_dir_all(&out);
 }
 
@@ -532,7 +579,10 @@ fn identical_parts_are_built_once_and_written_under_their_own_names() {
         String::from_utf8_lossy(&res.stderr),
     );
     assert_eq!(res.status.code(), Some(0), "{stdout}\n{stderr}");
-    assert_eq!(files_in(&out), pairs_of(&["a", "b", "c", "d"]));
+    assert_eq!(
+        files_in(&out),
+        with_3mf(pairs_of(&["a", "b", "c", "d"]), &["assembly"])
+    );
     // Lowered once per construction: `a` (shared by b and c) and `d`.
     let lowered: Vec<&str> = stderr
         .lines()

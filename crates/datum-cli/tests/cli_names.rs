@@ -406,7 +406,8 @@ fn a_named_mechanism_part_is_one_file_with_its_copy_count() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
-    assert_eq!(files, ["platte.step", "platte.stl"]);
+    // One print file for both copies, and the deliverable's 3MF of its printed parts.
+    assert_eq!(files, ["assembly.3mf", "platte.step", "platte.stl"]);
 }
 
 /// The folder TREE (`[tree]` of datum.toml, docs/targets/FUSION.md §15): the documents export
