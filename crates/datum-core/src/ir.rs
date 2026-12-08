@@ -1899,7 +1899,7 @@ pub enum ThreadKind {
 /// `z = 0` (the screw's thread start / the hole's entry face) to `length` (the screw's
 /// thread length / the hole's depth). Placed with `move` / `rotate`, the builder frame is
 /// carried with it; `screw(hole, thread)` makes the two placed frames coincide.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ThreadFeature {
     pub kind: ThreadKind,
     /// Nominal (ISO) diameter, mm.
@@ -1908,10 +1908,30 @@ pub struct ThreadFeature {
     pub pitch: f64,
     /// Thread length (screw) or hole depth (hole), mm.
     pub length: f64,
+    /// The flank-gap change against the tested thread, mm (the optional 4th argument; 0 =
+    /// the tested thread, positive looser): `printed_thread::radii_with`. Rendered by
+    /// `Debug` only when non-zero (the golden IR dumps are unchanged).
+    pub clearance: f64,
     /// The builder's result (the unplaced feature).
     pub shape: ShapeId,
     /// The call site.
     pub span: Span,
+}
+
+impl std::fmt::Debug for ThreadFeature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("ThreadFeature");
+        d.field("kind", &self.kind)
+            .field("d", &self.d)
+            .field("pitch", &self.pitch)
+            .field("length", &self.length);
+        if self.clearance != 0.0 {
+            d.field("clearance", &self.clearance);
+        }
+        d.field("shape", &self.shape)
+            .field("span", &self.span)
+            .finish()
+    }
 }
 
 /// Which part of a `screw` TURNS (its final angle is not controlled, so the assembly views

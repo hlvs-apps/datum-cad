@@ -1691,11 +1691,7 @@ fn view(design: &Design, subset: bool) -> Design {
     d.check_view = true;
     d.view_subset = subset;
     for t in &design.threads {
-        let kind = match t.kind {
-            crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
-            crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
-        };
-        let r = crate::printed_thread::radii(kind, t.d, t.pitch);
+        let r = crate::printed_thread::feature_radii(t);
         let q = crate::units::Quantity::mm;
         match t.kind {
             crate::ir::ThreadKind::Screw => {
@@ -1906,8 +1902,7 @@ fn thread_hole_bore(
             if t.kind != crate::ir::ThreadKind::Hole {
                 return None;
             }
-            let r = crate::printed_thread::radii(crate::printed_thread::Kind::Hole, t.d, t.pitch)
-                .bottom;
+            let r = crate::printed_thread::feature_radii(t).bottom;
             let g = to_axis.compose(&local);
             let (z0, z1) = coaxial_span(&g, 0.0, t.length)?;
             // `coaxial_span` admits a tiny tilt / offset: shrink the bore by the cutter
@@ -2017,11 +2012,7 @@ fn trace_envelope(
         // cutter: its major cylinder from one pitch outside the entry to the depth, and above
         // the entry its 45° countersink (radius up to major + pitch).
         if let Some(t) = design.threads.iter().find(|t| t.shape == id) {
-            let kind = match t.kind {
-                crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
-                crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
-            };
-            let r = crate::printed_thread::radii(kind, t.d, t.pitch).major;
+            let r = crate::printed_thread::feature_radii(t).major;
             if t.kind == crate::ir::ThreadKind::Hole {
                 let (a, b, rr) = disc_band(&g, r + t.pitch, -t.pitch, 0.0);
                 push_band(a, b, rr);
@@ -2213,9 +2204,7 @@ pub fn turn_core_bands(
         };
         if let Some(t) = design.threads.iter().find(|t| t.shape == id) {
             if t.kind == crate::ir::ThreadKind::Screw {
-                let r =
-                    crate::printed_thread::radii(crate::printed_thread::Kind::Screw, t.d, t.pitch)
-                        .bottom;
+                let r = crate::printed_thread::feature_radii(t).bottom;
                 keep_disc(r, 0.0, screw_core_length(t));
             }
             continue;
@@ -2867,10 +2856,7 @@ pub fn thread_exemption(
     // The zone spans `-pitch .. depth`; every tool reaches 1 mm past it at the entry.
     let start = -hole.pitch - 1.0;
     let r_in =
-        (crate::printed_thread::radii(crate::printed_thread::Kind::Hole, hole.d, hole.pitch)
-            .bottom
-            - THREAD_CORE_MARGIN_MM)
-            .max(1e-3);
+        (crate::printed_thread::feature_radii(hole).bottom - THREAD_CORE_MARGIN_MM).max(1e-3);
     let core = backend
         .cylinder(2.0 * r_in, hole.length + hole.pitch + 2.0)
         .ok()?;
@@ -2971,12 +2957,9 @@ fn thread_zone_radius(design: &Design, ci: usize) -> Option<f64> {
         design.threads.get(spec.thread)?,
     );
     Some(
-        crate::printed_thread::radii(crate::printed_thread::Kind::Screw, thread.d, thread.pitch)
+        crate::printed_thread::feature_radii(thread)
             .major
-            .max(
-                crate::printed_thread::radii(crate::printed_thread::Kind::Hole, hole.d, hole.pitch)
-                    .bottom,
-            )
+            .max(crate::printed_thread::feature_radii(hole).bottom)
             + 0.05,
     )
 }

@@ -4111,13 +4111,21 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::count(), Type::angle(), Type::length()],
             Type::Solid,
         ),
-        // Printed metric threads (diameter, pitch, length / depth) -> a Solid: the screw
-        // and the solid that cuts its threaded hole. Bad dimensions are the evaluator's
-        // E0499.
-        "printed_thread" | "printed_thread_hole" => b(
-            vec![Type::length(), Type::length(), Type::length()],
-            Type::Solid,
-        ),
+        // Printed metric threads (diameter, pitch, length / depth [, clearance]) -> a Solid:
+        // the screw and the solid that cuts its threaded hole; the optional clearance changes
+        // the flank gap against the tested thread. Bad dimensions are the evaluator's E0499.
+        "printed_thread" | "printed_thread_hole" => Builtin {
+            required: Some(3),
+            ..b(
+                vec![
+                    Type::length(),
+                    Type::length(),
+                    Type::length(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
         // `reference(solid)` -> the same Solid, marked as ENVIRONMENT geometry (a field,
         // a fixture, a workpiece): assembled and checked, never printed or listed.
         "reference" => b(vec![Type::Solid], Type::Solid),

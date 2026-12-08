@@ -692,9 +692,9 @@ fn assemble_assembly_case(
                                 detail: "its hole's frame cannot be derived".to_string(),
                             })
                         })?;
-                use crate::printed_thread::{radii, Kind};
-                let screw_r = radii(Kind::Screw, thread.d, thread.pitch);
-                let hole_r = radii(Kind::Hole, hole.d, hole.pitch);
+                use crate::printed_thread::feature_radii;
+                let screw_r = feature_radii(thread);
+                let hole_r = feature_radii(hole);
                 let pm = resolver.part(graph.parts[e.b].shape);
                 let core = std::f64::consts::PI * screw_r.bottom * screw_r.bottom;
                 let preload = fem_material(&pm).map_or(0.0, |m| {

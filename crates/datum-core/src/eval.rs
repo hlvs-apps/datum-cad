@@ -519,11 +519,7 @@ fn material_along_axis(
             spans.push((z0 - grow, z1 + grow));
         };
         if let Some(t) = threads.get(&id).and_then(|&i| design.threads.get(i)) {
-            let kind = match t.kind {
-                crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
-                crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
-            };
-            let r = crate::printed_thread::radii(kind, t.d, t.pitch).major;
+            let r = crate::printed_thread::feature_radii(t).major;
             let z0 = if t.kind == crate::ir::ThreadKind::Hole {
                 -t.pitch
             } else {
@@ -5511,8 +5507,16 @@ impl<'a> Evaluator<'a> {
                 let d = self.arg_number(name, argv, 0, span)?;
                 let p = self.arg_number(name, argv, 1, span)?;
                 let len = self.arg_number(name, argv, 2, span)?;
-                if let Err(msg) = crate::printed_thread::validate(kind, d.value, p.value, len.value)
-                {
+                // The optional CLEARANCE: the flank-gap change against the tested thread
+                // (absent = 0 mm, the tested thread itself).
+                let clearance = if argv.len() > 3 {
+                    self.arg_number(name, argv, 3, span)?.value
+                } else {
+                    0.0
+                };
+                if let Err(msg) = crate::printed_thread::validate_with(
+                    kind, d.value, p.value, len.value, clearance,
+                ) {
                     self.fatal(msg, span, "E0499");
                     return Err(Abort);
                 }
@@ -5523,11 +5527,12 @@ impl<'a> Evaluator<'a> {
                     d.value,
                     p.value,
                     len.value,
+                    clearance,
                     span,
                 );
-                // Every number of the thread's construction is derived from (d, p, len):
-                // constant when all three are, otherwise untracked.
-                let all_const = arg_nums(argv, &[0, 1, 2])
+                // Every number of the thread's construction is derived from (d, p, len and
+                // the clearance): constant when all are, otherwise untracked.
+                let all_const = arg_nums(argv, &[0, 1, 2, 3])
                     .iter()
                     .all(|a| matches!(a, Some((_, Sym::Const))));
                 let sym = if all_const {
@@ -5545,6 +5550,7 @@ impl<'a> Evaluator<'a> {
                     d: d.value,
                     pitch: p.value,
                     length: len.value,
+                    clearance,
                     shape: id,
                     span,
                 });
@@ -10526,12 +10532,15 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         // A lone hole is judged with a bought ISO screw's crest; a PRINTED screw in it must
-        // engage with its own (thinner below M8) crest. A DEFENSIVE re-check only — it cannot
-        // fire today: every screw feature already passed `printed_thread::validate(Screw, …)`,
-        // the same printed-crest engagement check on the same `d` and pitch, and `E0771`
-        // above makes the hole's equal. Kept so the pair stays judged if a screw feature is
-        // ever recorded another way.
-        if let Err(msg) = crate::printed_thread::validate_pair(t.d, t.pitch) {
+        // engage with its own (thinner below M8) crest. With the tested clearances this is a
+        // DEFENSIVE re-check: every screw feature already passed `printed_thread::validate(Screw,
+        // …)`, the same printed-crest engagement check on the same `d` and pitch, and `E0771`
+        // above makes the hole's equal. With clearances (the optional 4th argument) each
+        // feature was judged against the TESTED partner only, so a looser hole can leave the
+        // printed screw without engagement: judged here with both.
+        if let Err(msg) =
+            crate::printed_thread::validate_pair_with(t.d, t.pitch, t.clearance, h.clearance)
+        {
             self.diagnostics.push(
                 Diagnostic::error(msg, span)
                     .with_code("E0499")

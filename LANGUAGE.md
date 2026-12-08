@@ -1407,8 +1407,8 @@ All take **positional arguments only**.
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
-| `printed_thread(diameter, pitch, length)` | `(Length, Length, Length)` | `Solid` |
-| `printed_thread_hole(diameter, pitch, depth)` | `(Length, Length, Length)` | `Solid` |
+| `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
+| `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
@@ -1902,6 +1902,23 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   ISO pitch (coarse: M3 0.5, M4 0.7, M5 0.8, M6 1, M8 1.25, M10 1.5, M12 1.75). Impossible
   dimensions are `E0499`. Example: `cut(block, move(printed_thread_hole(6mm, 1mm, 6mm), 0mm, 0mm,
   -1mm))` and `fuse(head, move(printed_thread(6mm, 1mm, 10mm), 0mm, 0mm, 4mm))`.
+  **Clearance (optional 4th argument, a `Length`, default `0mm`).** The tested clearances come from
+  one printer; `printed_thread(d, pitch, length, c)` / `printed_thread_hole(d, pitch, depth, c)`
+  changes the FLANK GAP against the tested thread for another printer (or print orientation):
+  this piece's flanks move `c` along their normal away from the partner — positive looser, negative
+  tighter; a screw with `a` and a hole with `b` have a flank gap about `a + b` wider than the tested
+  pair (measured with `datum inspect --thread`, M6 × 1: the tested printed pair 0.243 mm; the screw
+  at −0.05 mm 0.193 mm; the hole at −0.05 / +0.05 mm 0.186 / 0.300 mm). The whole profile is
+  shifted RADIALLY (the screw inward, the hole outward, by `c / sin α` with α the flank's angle to
+  the radial — `2c` for the plain ISO flank; the diameters change by about `4c`), like an ISO 965
+  tolerance position; the groove's shape, the helix phase and the chamfers stay. So a looser piece
+  also ENGAGES less, and the engagement rule above judges the shifted radii: a piece alone against
+  the tested partner (the printed M6 screw engages the tested hole by only 0.115 mm, so it cannot
+  be looser than +0.008 mm; an M6 hole alone, judged with a bought screw, up to +0.148 mm), and
+  `screw(hole, thread)` the pair with both clearances (`E0499` names the largest clearance that
+  still engages). `|c|` is at most a quarter of the pitch (`E0499`). `0mm` (or no 4th argument) is
+  the tested thread, bit for bit. Example: a hole 0.05 mm tighter for a print where the tested one
+  came out loose: `printed_thread_hole(6mm, 1mm, 6mm, -0.05mm)`.
 - **`union` combines** solids into one anonymous `Solid` as a **compound** of separable members
   (they stay distinct — many bodies, many colors); **`fuse` welds** solids into ONE connected body
   (one solid, one color). **`assembly` composes** members into a hierarchical `Part` whose member
