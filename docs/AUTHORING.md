@@ -1765,7 +1765,9 @@ mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
-`E0510` a write failed (the export's files are removed), `E0512` invalid laser stock or cut path. Parametric export (`datum export
+`E0510` a write failed (the export's files are removed) or a `<deliverable>.3mf` datum did not
+write (a slicer project) is in the way, `E0512` invalid laser stock or cut path, `W0516` a printed
+part's 3MF mesh is not one closed surface (written anyway). Parametric export (`datum export
 --target fusion -o <dir>`, §4e of ERRORS.md): `W0901` a value that moves with a parameter but no
 expression records (exported frozen), `W0910` a subtree exported as a frozen body, `W0911` a
 derived parameter no expression records, `W0912` a decision no expression records, `W0913` a

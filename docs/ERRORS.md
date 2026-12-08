@@ -4038,11 +4038,13 @@ measured failure — not a false alarm.
     pass, **1** any hard fail (D0001), **3** any indeterminate (D0002). Without the `occt` feature, a
     design **with** obligations cannot be measured → **3**; with none → **0**.
 - **`datum export FILE -o DIR`** — compile + lower every fabricated part + write `<part>.step` +
-  `<part>.stl` per part into `DIR`, plus `<part>.svg` and `<part>.dxf` for each laser-cut plate, then discharge (as `build`).
+  `<part>.stl` per part into `DIR`, plus `<part>.svg` and `<part>.dxf` for each laser-cut plate, plus one `<deliverable>.3mf` per deliverable with 3-D printed parts, then discharge (as `build`).
   - Missing entry → **2**. `-o` an existing non-directory → **2** (`E0508`, checked before
     compiling). Bad `--deflection` → **2** (clap). Rejected program → **1** (nothing written).
   - Only purchased deliverables → **2** (`E0509`). A part that does not build → **1**, nothing
     written. A failed write / move → **1** (`E0510`; nothing from the export is kept, previous files are untouched or restored).
+    A `<deliverable>.3mf` in `DIR` that datum did not write (e.g. a slicer project saved into it) → **1**
+    (`E0510`, nothing written).
   - After a successful export: **0** all obligations pass (or none), **1** a hard fail (D0001; files
     kept), **3** indeterminate (D0002).
 - **`datum export FILE --target fusion -o DIR`** — the PARAMETRIC export (§4e): the joint proofs
