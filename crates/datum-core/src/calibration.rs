@@ -203,6 +203,12 @@ pub enum Fit {
     },
 }
 
+/// The calibration an evaluation builds its printed threads with: `None` = datum's tested
+/// threads (every design without a calibration compiles exactly as before). Shared, so every
+/// evaluation of one compile (a re-run, the reference build of a parametric export) reads the
+/// same one.
+pub type Calibration = Option<std::sync::Arc<ThreadCalibration>>;
+
 /// A printer's measured thread fits (see the module docs).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThreadCalibration {
@@ -337,6 +343,11 @@ pub fn fmt_mm(v: f64) -> String {
 /// A thread size as written: `M6 x 1`, `M8 x 1.25`.
 pub fn format_size(d: f64, pitch: f64) -> String {
     format!("M{} x {}", fmt_mm(d), fmt_mm(pitch))
+}
+
+/// A thread size as given on the command line (no blanks): `M6x1`, `M8x1.25`.
+pub fn size_arg(d: f64, pitch: f64) -> String {
+    format!("M{}x{}", fmt_mm(d), fmt_mm(pitch))
 }
 
 /// A clearance as written in the file: `-0.1mm`, `0.05mm`, `0mm`.

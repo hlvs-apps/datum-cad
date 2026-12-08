@@ -745,6 +745,9 @@ pub struct ParametricCompile {
     /// list / struct, depth-first in order) with their tracking — the test seam for
     /// expression correctness before Phase 2 binds IR numbers.
     pub(crate) returned: Vec<(Quantity, Sym<ExprId>)>,
+    /// The printer calibration it was built with (LANGUAGE.md §11.4; [`Self::at_pins`] and
+    /// the reference build use it again).
+    pub calibration: crate::calibration::Calibration,
 }
 
 /// The emitted call a parametric compile exports ([`ParametricCompile::entry`]).
@@ -840,7 +843,23 @@ pub fn compile_parametric_only(
     pinned: &BTreeMap<String, Quantity>,
     only: Option<&BTreeSet<String>>,
 ) -> ParametricCompile {
-    let mut out = ParametricCompile::default();
+    compile_parametric_calibrated(input, target, pinned, only, &None)
+}
+
+/// [`compile_parametric_only`] built with the printer calibration `calibration`
+/// (LANGUAGE.md §11.4) — as the calibrated compile builds the design, so the export and its
+/// reference build ([`check_against_build`]) both print the calibrated threads.
+pub fn compile_parametric_calibrated(
+    input: CompileInput<'_>,
+    target: Option<&str>,
+    pinned: &BTreeMap<String, Quantity>,
+    only: Option<&BTreeSet<String>>,
+    calibration: &crate::calibration::Calibration,
+) -> ParametricCompile {
+    let mut out = ParametricCompile {
+        calibration: calibration.clone(),
+        ..ParametricCompile::default()
+    };
     let (program, imports): (Program, Vec<crate::module::EntryImport>) = match input {
         CompileInput::Source(src) => {
             let parsed = crate::pipeline::compile_up_to(src, crate::pipeline::Phase::Parse);
@@ -892,6 +911,7 @@ impl ParametricCompile {
         let mut out = Self {
             source: self.source.clone(),
             files: self.files.clone(),
+            calibration: self.calibration.clone(),
             ..Self::default()
         };
         let (Some(target), Some(model)) = (&self.target, &self.model) else {
@@ -1019,6 +1039,7 @@ fn evaluate_resolved(
             .collect(),
         pinned: pins,
         only: only.cloned(),
+        calibration: out.calibration.clone(),
     };
     let mut ev = crate::eval::evaluate_entry_point(&program, &spec, true);
     out.diagnostics.extend(ev.diagnostics);
@@ -1093,9 +1114,9 @@ pub fn reference_build(
         };
     };
     let r = if compile.set.is_empty() {
-        crate::eval::evaluate_entry_with_overrides(program, &BTreeMap::new())
+        crate::eval::evaluate_entry_calibrated(program, &BTreeMap::new(), &spec.calibration)
     } else {
-        crate::eval::evaluate_call_overrides(program, &compile.set, call)
+        crate::eval::evaluate_call_overrides(program, &compile.set, call, &spec.calibration)
     };
     let e = errors(r.diagnostics);
     if !e.is_empty() {

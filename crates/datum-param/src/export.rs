@@ -33,7 +33,9 @@ use datum_core::diag::{Diagnostic, Severity};
 use datum_core::geom::GeometryBackend;
 use datum_core::ir::{Design, ShapeId};
 use datum_core::param::check::{check_compiled_bindings, DependencyReport};
-use datum_core::param::{check_against_build, compile_parametric_only, ParametricCompile};
+use datum_core::param::{
+    check_against_build, compile_parametric_calibrated, compile_parametric_only, ParametricCompile,
+};
 use datum_core::pipeline::CompileInput;
 use datum_core::span::Span;
 use datum_core::units::Quantity;
@@ -94,6 +96,20 @@ pub fn prepare_only<'a>(
     only: Option<&BTreeSet<String>>,
 ) -> Result<Prepared<'a>, Vec<Diagnostic>> {
     let compile = compile_parametric_only(input, target, pinned, only);
+    prepare_compile(input, target, pinned, only, compile)
+}
+
+/// [`prepare_only`] built with the printer calibration `calibration` (LANGUAGE.md §11.4):
+/// the exported design, its reference build and every re-compile at moved parameters print
+/// the calibrated threads.
+pub fn prepare_calibrated<'a>(
+    input: CompileInput<'a>,
+    target: Option<&str>,
+    pinned: &BTreeMap<String, Quantity>,
+    only: Option<&BTreeSet<String>>,
+    calibration: &datum_core::calibration::Calibration,
+) -> Result<Prepared<'a>, Vec<Diagnostic>> {
+    let compile = compile_parametric_calibrated(input, target, pinned, only, calibration);
     prepare_compile(input, target, pinned, only, compile)
 }
 

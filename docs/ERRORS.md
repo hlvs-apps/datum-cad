@@ -1145,6 +1145,53 @@ screw = { standing = "0.05mm" }   # [E0711] a printed M6 screw looser than +0.00
 "-0.1mm" }`, `hole = { standing = "-0.1mm", lying = "-0.1mm" }`); for a value the builders refuse,
 re-run the coupon: the best pair on a datum coupon is always buildable.
 
+#### E0712 — a calibrated printed thread has no single print orientation (eval)
+With a printer calibration, a `printed_thread` / `printed_thread_hole` call WITHOUT a clearance
+argument takes the calibrated clearance of the orientation it PRINTS in — its axis in the part
+against the part's `print_up`: standing within 45°, else lying. It is judged after `main`, in every
+deliverable part that holds the thread. Two cases have no answer: (1) ONE thread solid (one call's
+value) ends up standing in one part and lying in another, and the calibration gives the two
+orientations different clearances — `` this printed M8 x 1.25 hole prints standing in one part and
+lying in another, and the printer calibration … gives the two orientations different clearances: it
+is one solid, so build it once per part (call `printed_thread_hole` for each), or give its clearance
+as the 4th argument `` (labels: each part); (2) built for the orientation it was found in, the design
+changed so that the thread prints in yet another one — `` the print orientation of this printed thread
+did not settle … ``.
+```
+let h = printed_thread_hole(8mm, 1.25mm, 18mm);
+let up = cut(box(16mm, 16mm, 16mm), move(h, 8mm, 8mm, -1mm));
+let flat = move(cut(box(16mm, 16mm, 16mm), move(h, 8mm, 8mm, -1mm)), 20mm, 0mm, 0mm);
+flat.print_up = (1, 0, 0);              // [E0712] when M8 holes differ standing / lying
+```
+**Fix:** call the builder once per part (each call is its own thread, built for its own
+orientation), or write the clearance as the 4th argument.
+
+#### W0711 — a printed thread size is not in the printer calibration (warning)
+A printed thread call without a clearance argument whose size (diameter AND pitch) or piece (screw /
+hole) the calibration never measured is datum's tested thread (clearance 0, as without a
+calibration) — nothing is interpolated between sizes. Once per size and piece: `` this printed M10 x
+1.5 hole is not in the printer calibration `…` (its holes: M6 x 1, M8 x 1.25): it is datum's tested
+thread — measure the size on a coupon (`datum calibrate coupon --size M10x1.5`) to print it with this
+printer's fit ``. Exit code unaffected. **Fix:** print a coupon of that size and record it, or give
+the clearance as the 4th argument.
+
+#### W0712 — a calibrated printed thread prints in an orientation that was not measured (warning)
+The calibration measured this piece of this size in ONE orientation only (screws are usually
+measured standing only), and the thread prints in the other one: it takes the measured value. Once
+per call and orientation, labelled with the part: `` this printed M6 x 1 screw prints lying, but the
+printer calibration … measured M6 x 1 screws standing only: it takes that clearance (-0.1 mm) —
+measure lying screws on a coupon to be sure ``. Exit code unaffected. **Fix:** print that piece in
+the measured orientation, or measure the other one and record it.
+
+#### W0713 — the print orientation of a calibrated printed thread cannot be traced (warning)
+The calibration gives this piece different clearances standing and lying, but the thread's placement
+in its part cannot be followed (a `rotate` about a zero axis, a `mirror` with a zero normal, or a
+construction so large that the orientation walk's budget of 1 000 000 steps ran out): it keeps the
+clearance it was built with (standing). `` cannot tell how this printed M8 x 1.25 hole lies on the
+bed (its placement in the part cannot be traced): it takes the standing clearance (-0.05 mm) of …, the
+lying one is +0.05 mm — give the clearance as the 4th argument to choose ``. Exit code unaffected.
+**Fix:** give the clearance as the 4th argument.
+
 ## 4c. Retained joints — the `E072x`/`E073x` band (W5)
 
 `ball_joint(d, tilt, twist, style [, material [, hold]])` /

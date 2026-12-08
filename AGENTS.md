@@ -232,6 +232,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     step_names.rs            the named product tree of a union deliverable (its STEP, `interference(x)` reports)
     inspect.rs               `datum inspect` analysis: body survey, section-curve fits, ray reports, thread fit (axis, pitch, ISO 68-1 match) + screw/hole pairs
     printed_thread.rs        `printed_thread` / `printed_thread_hole`: FDM thread clearances from tested sets
+    calibration.rs           printer calibration (LANGUAGE.md §11.4): a printer's measured thread fit per size / piece / print orientation, its TOML file (E0711), recording a coupon's result; the evaluator applies it to thread calls without a clearance (eval.rs `settle_thread_orientations`: E0712, W0711–W0713)
     mechanism.rs             pivot / slide / rail / rest joint coordinates, the loop solver (LM), closure residuals, the check / retention views, turn envelopes / cores, thread zones
     motion_check.rs          the motion sweep: every ranged coordinate swept, moving pairs certified
     motion_check/            springs.rs: spring certificates on the sweep's samples and subdivision frontier; statics.rs: where the settled statics is certified continuously

@@ -1919,6 +1919,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   still engages). `|c|` is at most a quarter of the pitch (`E0499`). `0mm` (or no 4th argument) is
   the tested thread, bit for bit. Example: a hole 0.05 mm tighter for a print where the tested one
   came out loose: `printed_thread_hole(6mm, 1mm, 6mm, -0.05mm)`.
+  **Printer calibration.** A design built with a printer calibration ([§11.4](#114-printer-calibration-printed-threads))
+  gives every call WITHOUT the 4th argument the clearance measured for its size, piece and print
+  orientation; a written 4th argument (also `0mm`) always wins.
 - **`union` combines** solids into one anonymous `Solid` as a **compound** of separable members
   (they stay distinct — many bodies, many colors); **`fuse` welds** solids into ONE connected body
   (one solid, one color). **`assembly` composes** members into a hierarchical `Part` whose member
@@ -3962,6 +3965,56 @@ A snap finger whose bending strain runs ACROSS layers is sized against
 `elongation_at_break_z` (the repeated value keeps its 60 %).
 
 The values and their sources: [`docs/MATERIALS.md`](docs/MATERIALS.md).
+
+### 11.4 Printer calibration (printed threads)
+
+datum's printed-thread clearances ([§8.1](#81-geometry-builders), `printed_thread` /
+`printed_thread_hole`) come from thread sets tested on ONE printer. Another printer prints them
+tighter or looser, and only a printed coupon tells by how much. A PRINTER CALIBRATION records what a
+coupon measured, so every printed thread of a design uses it without a 4th argument on each call.
+
+- **What it holds.** Per thread SIZE (nominal diameter AND pitch: `M6 x 1`), per PIECE (the screw
+  `printed_thread`, the hole `printed_thread_hole`) and per PRINT ORIENTATION (STANDING: the thread
+  axis within 45° of the build direction — every layer cuts the thread across; LYING: further from
+  it), the CLEARANCE: the change of the flank gap against datum's tested thread — exactly the 4th
+  argument (positive looser). A piece may be measured in one orientation only (screws are usually
+  printed standing only).
+- **How a thread gets its clearance.** A call WITH the 4th argument keeps it (a coupon, a deliberate
+  fit). A call without it takes the calibration's value for its size and piece, in the orientation
+  it PRINTS in: after `main`, each deliverable part holding the thread is followed down to it
+  (`move`, `rotate`, `mirror`, `circular_pattern` copies) and its axis compared with the part's
+  resolved `print_up` (§7.4 — the same one the exported STL is turned by). Because the builder runs
+  before the thread is placed and before `print_up` is assigned, a thread found in another
+  orientation than it was first built for (standing) is built again: the whole evaluation runs a
+  second time with the orientations found (deterministic — the same calls in the same order). A size
+  or piece never measured is datum's tested thread (`W0711`, once per size; nothing is interpolated
+  between sizes); a piece measured in the other orientation only takes that value (`W0712`); one
+  thread solid printed standing in one part and lying in another with different clearances is
+  `E0712` (call the builder once per part); a placement that cannot be traced keeps the standing
+  value (`W0713`). The pair check of `screw(hole, thread)` (§9.5) judges the calibrated pair and says
+  so in its `E0499`.
+- **Without a calibration** every printed thread is datum's tested thread, exactly as before.
+- **The file** (TOML, every error `E0711` with a caret into it; written by datum, sorted by size):
+
+```toml
+[printer]
+name = "Neuer Drucker"                       # optional, shown in messages
+
+[[thread]]
+size = "M6 x 1"                              # `M6` alone = the ISO coarse pitch
+screw = { standing = "-0.1mm" }              # clearances are strings with their unit
+hole = { standing = "-0.1mm", lying = "-0.1mm" }
+measured_on = "2026-12-08"                   # optional
+note = "best pair: screw 1 groove, nut 1 groove, no play"   # optional
+```
+
+  Every value must be one the builders accept (`|c|` at most a quarter pitch, a printed screw from
+  M6, a hole from M5, engaging the tested partner — the `E0499` rules), so a calibration never makes
+  every thread call of a design fail.
+
+> **Status.** The compiler builds with a calibration it is handed (`pipeline::compile_calibrated`,
+> `param::compile_parametric_calibrated`); where a project keeps its calibration and how the
+> commands find it is not decided yet, so `datum build` / `export` do not read one today.
 
 ---
 
