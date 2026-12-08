@@ -1426,6 +1426,10 @@ impl<'a> Evaluator<'a> {
         if self.aborted || self.thread_rerun.is_some() {
             return;
         }
+        self.check_calibrated_pairs();
+        if self.aborted {
+            return;
+        }
         self.check_screw_engagement();
         if self.aborted {
             return;
@@ -2431,7 +2435,54 @@ impl<'a> Evaluator<'a> {
         if self.aborted || self.thread_rerun.is_some() {
             return;
         }
+        self.check_calibrated_pairs();
+        if self.aborted {
+            return;
+        }
         self.check_screw_engagement();
+    }
+
+    /// After the orientation pass ([`Self::settle_thread_orientations`]): the pair check of
+    /// every `screw(hole, thread)` whose screw or hole took its clearance from the printer
+    /// calibration — deferred from the call, where the clearance of the orientation the thread
+    /// ends up in was not known yet. The `E0499` names the calibration.
+    fn check_calibrated_pairs(&mut self) {
+        let name = self.calibration_name();
+        let mut out = Vec::new();
+        for s in &self.design.screws {
+            let calibrated = [s.thread, s.hole]
+                .iter()
+                .any(|&i| matches!(self.thread_uses.get(i), Some(ThreadUse::Calibrated { .. })));
+            let (Some(t), Some(h)) = (
+                self.design.threads.get(s.thread),
+                self.design.threads.get(s.hole),
+            ) else {
+                continue;
+            };
+            if !calibrated {
+                continue;
+            }
+            if let Err(msg) =
+                crate::printed_thread::validate_pair_with(t.d, t.pitch, t.clearance, h.clearance)
+            {
+                out.push(
+                    Diagnostic::error(
+                        format!(
+                            "{msg} (the printed clearances come from {name}: re-measure this size \
+                             on a coupon, or give one piece its clearance as the 4th argument)"
+                        ),
+                        s.span,
+                    )
+                    .with_code("E0499")
+                    .with_label(crate::diag::Label::new(t.span, "the printed screw"))
+                    .with_label(crate::diag::Label::new(h.span, "the printed hole")),
+                );
+            }
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
+        }
     }
 
     /// The clearance of a printed thread call WITHOUT a clearance argument (LANGUAGE.md
@@ -11055,31 +11106,27 @@ impl<'a> Evaluator<'a> {
         // …)`, the same printed-crest engagement check on the same `d` and pitch, and `E0771`
         // above makes the hole's equal. With clearances (the optional 4th argument) each
         // feature was judged against the TESTED partner only, so a looser hole can leave the
-        // printed screw without engagement: judged here with both.
-        if let Err(msg) =
-            crate::printed_thread::validate_pair_with(t.d, t.pitch, t.clearance, h.clearance)
-        {
-            // A clearance the printer calibration gave is named as such (LANGUAGE.md §11.4).
-            let calibrated = [thread.1, hole.1]
-                .iter()
-                .any(|&i| matches!(self.thread_uses.get(i), Some(ThreadUse::Calibrated { .. })));
-            let msg = if calibrated {
-                format!(
-                    "{msg} (the printed clearances come from {}: re-measure this size on a \
-                     coupon, or give one piece its clearance as the 4th argument)",
-                    self.calibration_name()
-                )
-            } else {
-                msg
-            };
-            self.diagnostics.push(
-                Diagnostic::error(msg, span)
-                    .with_code("E0499")
-                    .with_label(crate::diag::Label::new(t.span, "the printed screw"))
-                    .with_label(crate::diag::Label::new(h.span, "the printed hole")),
-            );
-            self.aborted = true;
-            return Err(Abort);
+        // printed screw without engagement: judged here with both. A pair with a CALIBRATED
+        // clearance (LANGUAGE.md §11.4) is judged after `main` instead, once every thread's
+        // print orientation — and so its clearance — is settled ([`Self::check_calibrated_pairs`]):
+        // judged now, with the clearance of the orientation the thread is built for on a first
+        // run, it could fail for a hole that prints in the other one.
+        let calibrated = [thread.1, hole.1]
+            .iter()
+            .any(|&i| matches!(self.thread_uses.get(i), Some(ThreadUse::Calibrated { .. })));
+        if !calibrated {
+            if let Err(msg) =
+                crate::printed_thread::validate_pair_with(t.d, t.pitch, t.clearance, h.clearance)
+            {
+                self.diagnostics.push(
+                    Diagnostic::error(msg, span)
+                        .with_code("E0499")
+                        .with_label(crate::diag::Label::new(t.span, "the printed screw"))
+                        .with_label(crate::diag::Label::new(h.span, "the printed hole")),
+                );
+                self.aborted = true;
+                return Err(Abort);
+            }
         }
         let engaged = t.length.min(h.length);
         if engaged < 3.0 * t.pitch - 1e-9 {

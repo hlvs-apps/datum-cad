@@ -248,6 +248,58 @@ fn one_thread_in_two_orientations_is_e0712() {
     assert_eq!(clearances(&r), [0.05]);
 }
 
+/// A printed M6 x 1 bolt screwed into a block; `hole_place` places the hole cutter.
+fn bolted_block(hole_place: &str) -> String {
+    format!(
+        "fn main() {{\n    process fdm;\n    let hole = {hole_place};\n    let block = \
+         cut(box(20mm, 20mm, 12mm), hole);\n    let thread = printed_thread(6mm, 1mm, 5mm, \
+         0mm);\n    let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);\n    \
+         let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, \
+         -8.2mm), shoulder, thread);\n    screw(hole, thread);\n    let demo = assembly(block, \
+         bolt);\n    emit demo;\n}}\n"
+    )
+}
+
+// Value: protects=the pair check of a `screw(hole, thread)` with a calibrated clearance is
+// judged with the clearance of the orientation the hole PRINTS in (after the orientation
+// pass, not at the call where the first run builds it standing) and names the calibration;
+// fails_when=a lying hole whose STANDING value would not engage is refused (the first run's
+// provisional clearance), or a standing one that does not engage passes; why_new=the pair
+// check moved after the orientation pass; seam=eval::check_calibrated_pairs;
+// no_claim=the mechanism proofs.
+#[test]
+fn a_calibrated_pair_is_judged_in_the_orientation_it_prints() {
+    // M6 holes: 0.1 mm looser standing (a printed M6 screw does not engage it), tighter lying
+    let cal = calibration(
+        "[[thread]]\nsize = \"M6 x 1\"\nhole = { standing = \"0.1mm\", lying = \"-0.05mm\" }\n",
+    );
+    let lying = bolted_block(
+        "move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, -90deg), 10mm, 0mm, 6mm)",
+    );
+    let r = compile_calibrated(&lying, &cal);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    assert_eq!(clearances(&r), [-0.05, 0.0]);
+    let standing = bolted_block(
+        "move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm)",
+    );
+    let r = compile_calibrated(&standing, &cal);
+    assert!(!r.accepted());
+    let e = r
+        .diagnostics
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0499"))
+        .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
+    assert!(
+        e.message.starts_with("`screw`:")
+            && e.message.contains("clearance 0.1 mm")
+            && e.message
+                .contains("the printed clearances come from the printer calibration"),
+        "{}",
+        e.message
+    );
+    assert_eq!(e.labels.len(), 2);
+}
+
 // Value: protects=the pair check of `screw(hole, thread)` judges the CALIBRATED pair and says
 // the clearances came from the calibration; fails_when=the pair is judged with the tested
 // clearances, or the message hides where they came from; why_new=new; seam=eval's screw

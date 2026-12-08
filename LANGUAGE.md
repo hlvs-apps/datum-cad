@@ -3991,8 +3991,9 @@ coupon measured, so every printed thread of a design uses it without a 4th argum
   between sizes); a piece measured in the other orientation only takes that value (`W0712`); one
   thread solid printed standing in one part and lying in another with different clearances is
   `E0712` (call the builder once per part); a placement that cannot be traced keeps the standing
-  value (`W0713`). The pair check of `screw(hole, thread)` (§9.5) judges the calibrated pair and says
-  so in its `E0499`.
+  value (`W0713`). The pair check of `screw(hole, thread)` (§9.5) judges a calibrated pair after
+  `main`, with the clearances of the orientations the two pieces print in, and says so in its
+  `E0499`.
 - **Without a calibration** every printed thread is datum's tested thread, exactly as before.
 - **The file** (TOML, every error `E0711` with a caret into it; written by datum, sorted by size):
 

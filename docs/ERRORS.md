@@ -3683,8 +3683,11 @@ disambiguation.
   the radially shifted profile — a looser piece engages less, so a printed M6 screw looser than
   +0.008 mm (alone, in the tested hole), an M6 hole looser than +0.148 mm (alone, with a bought screw) or
   a `screw(hole, thread)` pair whose clearances together leave less than 0.1 mm is E0499; the message
-  names the engagement at the tested clearances and the largest clearance that still engages. Raised in
-  the evaluator, so `datum check` reports it.
+  names the engagement at the tested clearances and the largest clearance that still engages. With a
+  PRINTER CALIBRATION (LANGUAGE.md §11.4) a pair whose screw or hole took its clearance from it is
+  judged after `main`, with the clearances of the orientations the pieces print in, and the message
+  adds `(the printed clearances come from the printer calibration …)`. Raised in the evaluator, so
+  `datum check` reports it.
   **Fix:** make the part that holds the thread by `fdm` (`process fdm;`, or `part.process = fdm;`); for
   M5 and smaller put a bought screw into a
   `printed_thread_hole` (from M5); pass the nominal diameter and the ISO coarse pitch
