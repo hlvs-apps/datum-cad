@@ -180,7 +180,7 @@ fn tv_item(item: &toml_edit::Item, base: usize, fallback: Span) -> (Tv, Span) {
 
 /// Parse `text` (placed at `base` in the combined source) into its root table, or the
 /// syntax error (`code`) at its span.
-fn parse_toml(
+pub(crate) fn parse_toml(
     text: &str,
     base: usize,
     what: &str,
@@ -1728,7 +1728,7 @@ pub fn parse_registry(text: &str, base: usize) -> (Option<Vec<Entry>>, Vec<Diagn
 }
 
 /// A string as a TOML basic string.
-fn toml_str(s: &str) -> String {
+pub(crate) fn toml_str(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {

@@ -141,6 +141,9 @@ pub mod gear;
 pub mod inspect;
 /// Printed (FDM) metric threads with tested clearances (`printed_thread`, `printed_thread_hole`).
 pub mod printed_thread;
+/// Printer calibration: a printer's measured thread fit (per size, piece and print
+/// orientation), its file and the test coupon that measures it.
+pub mod calibration;
 
 // Milestone 2: the obligation discharge engine (detail checkers). Kernel-agnostic
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.

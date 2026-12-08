@@ -1120,6 +1120,31 @@ b.print_up = (0mm, 0mm, -1mm);   // [E0710] lengths, not a direction
 **Fix:** `b.print_up = (0, 0, -1);` to print it upside down, `(1, 0, 0)` standing on its `x = 0`
 end; omit it to print as modelled (`+Z` up).
 
+### Printer calibration (LANGUAGE.md §11.4)
+
+#### E0711 — the printer calibration file is broken
+The printer calibration (the measured thread fit of one printer: per size, piece and print
+orientation the clearance against datum's tested thread) is TOML read with byte spans; every error
+has a caret into the file. Messages: `` the printer calibration is not valid TOML: … `` /
+`` printer calibration: unknown key `flat` in `hole` (known: standing, lying) `` /
+`` printer calibration: a [[thread]] entry needs `size` (e.g. `size = "M6 x 1"`) `` /
+`` printer calibration: `M6 x 1mm` is not a thread size … `` / `` … the M6 x 1 screw clearance
+"0.05mm" cannot be built: `printed_thread`: a printed M6 x 1 screw (clearance 0.05 mm) in its
+printed hole does not engage … `` / `` … the size M6 x 1 is listed twice `` / `` … the M6 x 1 entry
+measures nothing: give `screw` and / or `hole` `` / `` … `measured_on` must be a date
+`YYYY-MM-DD` … ``. A clearance is a STRING with its unit (`"-0.1mm"`), and every value must be one
+the thread builders accept (at most a quarter pitch, a printed screw from M6, a hole from M5, and
+engaging the tested partner — the `E0499` rules), so a calibration never makes every thread call of
+a design fail.
+```toml
+[[thread]]
+size = "M6 x 1"
+screw = { standing = "0.05mm" }   # [E0711] a printed M6 screw looser than +0.008 mm does not engage
+```
+**Fix:** write the entry as the file's header describes (`size = "M6 x 1"`, `screw = { standing =
+"-0.1mm" }`, `hole = { standing = "-0.1mm", lying = "-0.1mm" }`); for a value the builders refuse,
+re-run the coupon: the best pair on a datum coupon is always buildable.
+
 ## 4c. Retained joints — the `E072x`/`E073x` band (W5)
 
 `ball_joint(d, tilt, twist, style [, material [, hold]])` /
