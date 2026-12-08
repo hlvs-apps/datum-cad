@@ -13,8 +13,9 @@
 //! ## The judge and its tolerance
 //!
 //! Every mesh lies within its measured DEVIATION of the real surface (the backend meshes
-//! at [`MESH_DEFLECTION_MM`] and measures the result; a mesh off by more than
-//! [`MAX_MESH_DEVIATION_MM`] is not used at all — the sample goes to the kernel). A flat
+//! at [`MESH_DEFLECTION_MM`] and measures the result, a mesh off by more than
+//! [`MAX_MESH_DEVIATION_MM`] once more at a quarter of it; one still off is not used at all
+//! — the sample goes to the kernel). A flat
 //! face meshes exactly. So the mesh and the real geometry can only disagree for two
 //! surfaces within about twice the deviation of each other — a fit no printed part
 //! achieves (the process clearances are tenths of a millimetre). Each sample is judged:

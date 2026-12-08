@@ -206,6 +206,31 @@ fn spring_preload_and_printed_screw_dovetail_mount_in_one_assembly() {
 }
 
 #[test]
+fn environment_over_the_closing_member_is_no_obstacle_to_mounting() {
+    // A reference drawn right over the cap (as a machine's string is drawn at one pose) is
+    // environment: not mounted, so — as in the rigid order search — it is no obstacle either.
+    // The cap still closes the spring straight down, and the order is found.
+    let src = CAPTURED.replace(
+        "emit assembly(base, cap);",
+        r#"
+    let string = reference(move(box(60mm, 30mm, 2mm), -6mm, -3mm, 41mm));
+    let knot = move(marker, 44mm, 12mm, 41mm);
+    attach(provide(base.string, Seat { d: 1mm }, knot),
+           provide(string.knot, Seat { d: 1mm }, knot));
+    emit assembly(base, cap, string);
+"#,
+    );
+    let (out, err) = assemble(&src, 0);
+    assert!(!err.contains("W0832"), "{out}\n{err}");
+    let mounting = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    assert!(mounting.contains("Release the preload hold on spring #0"), "{mounting}");
+    assert!(!mounting.contains("`string`"), "{mounting}");
+}
+
+#[test]
 fn mounting_sweeps_an_attached_reference_with_its_owner() {
     // The carried claim can only enter along X from the left: the post
     // blocks the other side. The seated claim clears the installed spring,

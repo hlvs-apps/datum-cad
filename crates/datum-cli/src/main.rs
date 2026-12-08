@@ -3010,8 +3010,10 @@ fn assemble_deliverable(
 
     // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every
     // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
+    let t_phase = std::time::Instant::now();
     let settled_motion = datum_core::spring_statics::requested(design)
         .then(|| motion_report(&check, design, &graph));
+    datum_core::ride_assembly::note("assembly: settled motion", t_phase);
     let mut loose = if let Some(motion) = &settled_motion {
         datum_core::assembly::loose_parts_with_preload(
             design,

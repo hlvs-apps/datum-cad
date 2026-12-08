@@ -316,6 +316,19 @@ pub fn check_collisions_in_view(
     // Printed screws: a screw and its hole part may overlap only inside the thread zone, by
     // the screw's thread.
     let zones = screw_zones(design, graph, backend);
+    // The pairs the boxes leave to the exact path are judged on the collision MESHES first,
+    // all at once and in parallel (pure queries): an apart pair, or a contact whose common
+    // volume the meshes bound within the allowance, needs no kernel boolean
+    // ([`measure_pair`]). The meshes come from the backend, in pair order.
+    let judged = judge_on_meshes(
+        graph,
+        &placements,
+        &boxes,
+        &zones,
+        &coax,
+        filter == PairFilter::BoundingBox,
+        backend,
+    );
     let mut pairs = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
@@ -366,6 +379,7 @@ pub fn check_collisions_in_view(
                 j,
                 seated,
                 prove_apart,
+                judged.get(&(i, j)).copied(),
                 backend,
             ));
             if t_pair.elapsed().as_secs_f64() > 1.0 {
@@ -1734,9 +1748,72 @@ fn measure_screw_pair(
     }
 }
 
+/// The mesh verdicts of [`measure_pair`] for every pair that will take the exact path (not a
+/// screw's thread zone; a coaxially seated pair always, any other when the boxes do not
+/// prove it apart), keyed `(i, j)`: judged in parallel. Empty without meshes or without the
+/// prefilter.
+#[allow(clippy::too_many_arguments)]
+fn judge_on_meshes(
+    graph: &AssemblyGraph,
+    placements: &crate::geom::Placements,
+    boxes: &[Option<BBox>],
+    zones: &[(usize, usize, Option<crate::mechanism::ThreadExemption>)],
+    coax: &CoaxialPairs,
+    prove_apart: bool,
+    backend: &mut impl GeometryBackend,
+) -> std::collections::BTreeMap<(usize, usize), (crate::collide::Verdict, f64)> {
+    use rayon::prelude::*;
+    let mut out = std::collections::BTreeMap::new();
+    if !prove_apart || !crate::collide::enabled() {
+        return out;
+    }
+    let n = graph.parts.len();
+    let mut meshes: Vec<Option<Option<crate::collide::MeshInstance>>> = vec![None; n];
+    let mut tasks = Vec::new();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if zones
+                .iter()
+                .any(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
+                || (!coax.contains(i, j) && box_gap(&boxes[i], &boxes[j]).is_some())
+            {
+                continue;
+            }
+            for m in [i, j] {
+                if meshes[m].is_none() {
+                    meshes[m] = Some(
+                        placement_of(placements, graph.parts[m].shape)
+                            .and_then(|h| backend.collision_mesh(h)),
+                    );
+                }
+            }
+            tasks.push((i, j));
+        }
+    }
+    let verdicts: Vec<Option<(crate::collide::Verdict, f64)>> = tasks
+        .par_iter()
+        .map(|&(i, j)| {
+            let (Some(Some(mi)), Some(Some(mj))) = (&meshes[i], &meshes[j]) else {
+                return None;
+            };
+            match crate::collide::judge_quick(mi, mj, PRESS_FIT_ALLOWANCE, 1.0) {
+                crate::collide::Quick::Done(v) => Some((v, 0.0)),
+                crate::collide::Quick::Deep(_) => Some((crate::collide::Verdict::Unsure, 0.0)),
+            }
+        })
+        .collect();
+    for (pair, verdict) in tasks.into_iter().zip(verdicts) {
+        if let Some(v) = verdict {
+            out.insert(pair, v);
+        }
+    }
+    out
+}
+
 /// Measure and decide one pair `(i, j)`. `seated` is `true` when the two members are
 /// directly coaxially mated (an intended shaft-in-bore seat) so an overlap is the
-/// intended fit, not a collision.
+/// intended fit, not a collision. `judged`: its verdict on the collision meshes, when
+/// [`judge_on_meshes`] judged it.
 #[allow(clippy::too_many_arguments)]
 fn measure_pair(
     graph: &AssemblyGraph,
@@ -1745,6 +1822,7 @@ fn measure_pair(
     j: usize,
     seated: bool,
     prove_apart: bool,
+    judged: Option<(crate::collide::Verdict, f64)>,
     backend: &mut impl GeometryBackend,
 ) -> PairCollision {
     let shape_i = graph.parts[i].shape;
@@ -1767,28 +1845,53 @@ fn measure_pair(
     // AND nested solids; the boundary distance is not: a pin wholly inside a block reads as
     // apart) — so the boolean is not needed: the exact counterpart of the box prefilter for
     // solids whose boxes overlap (a link riding in a big track segment's channel). Same row
-    // as the boolean's `0`. A seated pair always takes the boolean (its verdict is the
-    // seat's); an unmeasurable separation falls back to it.
+    // as the boolean's `0`. A seated pair's verdict is the seat's whatever it shares: the
+    // meshes proving the seat apart give its row's `0` (the boolean's), else it takes the
+    // boolean; an unmeasurable separation falls back to it. (Only an APART verdict stands in
+    // for the boolean: the rows are the kernel's, with or without the meshes.)
+    if prove_apart && seated {
+        if let Some((crate::collide::Verdict::Apart(d), _)) = judged {
+            if d > APART_EPS {
+                return PairCollision {
+                    a: i,
+                    b: j,
+                    measured: Some(0.0),
+                    status: Status::Pass,
+                    detail: seat_detail(0.0),
+                };
+            }
+        }
+    }
     if prove_apart && !seated {
         // The collision MESHES first ([`crate::collide`]): a gap wider than both meshes'
         // deviations proves the real solids apart too — the same row, without the kernel.
         // (An `Apart` distance is already the real solids' bound: the deviations are
-        // subtracted by the judge.)
-        if crate::collide::enabled() {
-            if let (Some(mi), Some(mj)) = (backend.collision_mesh(hi), backend.collision_mesh(hj)) {
-                if let crate::collide::Quick::Done(crate::collide::Verdict::Apart(d)) =
-                    crate::collide::judge_quick(&mi, &mj, PRESS_FIT_ALLOWANCE, 1.0)
-                {
-                    if d > APART_EPS {
-                        return PairCollision {
-                            a: i,
-                            b: j,
-                            measured: Some(0.0),
-                            status: Status::Pass,
-                            detail: detail_line(Status::Pass, 0.0),
-                        };
+        // subtracted by the judge.) The pair was judged on the meshes up front
+        // ([`judge_on_meshes`]); a pair not judged there is judged here.
+        let verdict = match judged {
+            Some((v, _)) => Some(v),
+            None if crate::collide::enabled() => {
+                match (backend.collision_mesh(hi), backend.collision_mesh(hj)) {
+                    (Some(mi), Some(mj)) => {
+                        match crate::collide::judge_quick(&mi, &mj, PRESS_FIT_ALLOWANCE, 1.0) {
+                            crate::collide::Quick::Done(v) => Some(v),
+                            crate::collide::Quick::Deep(_) => None,
+                        }
                     }
+                    _ => None,
                 }
+            }
+            None => None,
+        };
+        if let Some(crate::collide::Verdict::Apart(d)) = verdict {
+            if d > APART_EPS {
+                return PairCollision {
+                    a: i,
+                    b: j,
+                    measured: Some(0.0),
+                    status: Status::Pass,
+                    detail: detail_line(Status::Pass, 0.0),
+                };
             }
         }
         if let Ok(d) = backend.separation(hi, hj) {
@@ -1814,11 +1917,7 @@ fn measure_pair(
                     b: j,
                     measured: Some(v),
                     status: Status::Pass,
-                    detail: format!(
-                        "common volume {}mm³ is the intended coaxial seat (shaft-in-bore); \
-                         not a collision",
-                        crate::ir::format_value(round6(v))
-                    ),
+                    detail: seat_detail(v),
                 };
             }
             let status = decide(v);
@@ -1842,6 +1941,14 @@ fn measure_pair(
             ),
         },
     }
+}
+
+/// The row of a coaxially seated pair sharing `v` mm³: the intended seat.
+fn seat_detail(v: f64) -> String {
+    format!(
+        "common volume {}mm³ is the intended coaxial seat (shaft-in-bore); not a collision",
+        crate::ir::format_value(round6(v))
+    )
 }
 
 /// A kernel separation above this (mm) proves two solids apart ([`measure_pair`]).

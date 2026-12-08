@@ -48,10 +48,23 @@ impl Linearization {
     }
 }
 
+/// Orthonormal axes of the rows added so far, by modified Gram–Schmidt.
+///
+/// Constraint Jacobians of large assemblies are sparse (a loop's rows touch only the
+/// coordinates on its path), so each axis also keeps the indices of its nonzero entries,
+/// and a projection runs over those alone. That is the dense computation exactly: a term
+/// `x·0` adds a zero, which leaves every nonzero partial sum unchanged (only the sign of
+/// an exact zero result may differ, and no decision reads that sign).
 #[derive(Default)]
 pub(super) struct Basis {
     axes: Vec<Vec<f64>>,
+    support: Vec<Vec<usize>>,
     selected: Vec<usize>,
+}
+
+/// `Σ x[i]·axis[i]` over the axis's nonzero entries, in index order.
+fn sparse_dot(x: &[f64], axis: &[f64], support: &[usize]) -> f64 {
+    support.iter().map(|&i| x[i] * axis[i]).sum()
 }
 
 impl Basis {
@@ -72,8 +85,10 @@ impl Basis {
         if length <= RANK_TOL * norm(row).max(1.0) {
             return false;
         }
-        self.axes
-            .push(free.into_iter().map(|x| x / length).collect());
+        let axis: Vec<f64> = free.into_iter().map(|x| x / length).collect();
+        self.support
+            .push((0..axis.len()).filter(|&i| axis[i] != 0.0).collect());
+        self.axes.push(axis);
         true
     }
 
@@ -84,8 +99,11 @@ impl Basis {
     pub fn project(&self, x: &mut [f64]) {
         // Reorthogonalize to avoid artificially independent redundant rows.
         for _ in 0..2 {
-            for axis in &self.axes {
-                add_scaled(x, axis, -dot(x, axis));
+            for (axis, support) in self.axes.iter().zip(&self.support) {
+                let scale = -sparse_dot(x, axis, support);
+                for &i in support {
+                    x[i] += scale * axis[i];
+                }
             }
         }
     }
@@ -93,6 +111,7 @@ impl Basis {
     pub fn null(&self, n: usize) -> Vec<Vec<f64>> {
         let mut basis = Self {
             axes: self.axes.clone(),
+            support: self.support.clone(),
             selected: Vec::new(),
         };
         for i in 0..n {

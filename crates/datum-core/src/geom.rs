@@ -1442,12 +1442,12 @@ pub trait GeometryBackend {
     }
 
     /// The COLLISION MESH of solid `h` at its pose ([`crate::collide`]): meshed once at
-    /// [`crate::collide::MESH_DEFLECTION_MM`] with its MEASURED deviation, cached per
-    /// handle; a handle made by moving a meshed one (`translate`, `rotate`, `locate`)
-    /// reuses that mesh at the moved pose. `None` when the backend has no meshes, the
-    /// shape cannot be meshed, or its measured deviation exceeds
-    /// [`crate::collide::MAX_MESH_DEVIATION_MM`] — the caller then measures with the
-    /// exact kernel. Never changes the shape itself (a later export meshes as before).
+    /// [`crate::collide::MESH_DEFLECTION_MM`] with its MEASURED deviation (once more at a
+    /// quarter of it when that deviation is too large), cached per handle; a handle made by
+    /// moving a meshed one (`translate`, `rotate`, `locate`) reuses that mesh at the moved
+    /// pose. `None` when the backend has no meshes, the shape cannot be meshed, or its
+    /// measured deviation exceeds [`crate::collide::MAX_MESH_DEVIATION_MM`] — the caller
+    /// then measures with the exact kernel. Never changes the shape itself (a later export meshes as before).
     fn collision_mesh(&mut self, _h: Handle) -> Option<crate::collide::MeshInstance> {
         None
     }

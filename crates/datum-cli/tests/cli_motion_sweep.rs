@@ -210,6 +210,27 @@ fn a_stop_between_two_samples_of_a_flush_carriage_is_found() {
     }
 }
 
+// Value: protects=a carriage riding flush on TWO planes of its guide (a key on its tunnel's floor that also meets the tunnel's wall) is certified by splitting the contact again on the side that still touches; fails_when=the split stops after one plane, so the side holding the second wall reads "they touch on a side of its plane too" and the ride is INDETERMINATE; why_new=no test had a carriage touching its guide on two planes at once; seam=collide::contact_plane finds each plane on the clipped body's mesh; no_claim=does not pin which plane is split first
+#[test]
+fn a_carriage_flush_on_two_planes_is_certified_by_splitting_twice() {
+    let dir = scratch("flush_two_planes");
+    let two = FLUSH_RAIL.replace("LEDGE_Y", "12mm").replace(
+        "let base = fuse(rod, top, wall, ledge);",
+        "let floor = move(box(23mm, 10mm, 100mm), -35mm, -15mm, 0mm);\n    let base = fuse(rod, top, wall, floor, ledge);",
+    );
+    let f = write(&dir, "two.datum", &two);
+    let (code, out) = run(&["assembly", &f]);
+    assert!(
+        !out.contains("they touch on a side of its plane too"),
+        "{out}"
+    );
+    assert!(
+        out.contains("PASS: motion of rail #0 from 0.000mm to 40.000mm"),
+        "{out}"
+    );
+    assert_eq!(code, Some(0), "{out}");
+}
+
 /// A stud `panel_mount`ed through the base's plate with an M8 hex nut under it, and a sleeve
 /// on a rod under the plate, keyed over 0..130 mm (built at 10 mm, stopped by a post and a
 /// glued cap). A finger on the sleeve passes 1.5 mm beside the stud's shank but through the

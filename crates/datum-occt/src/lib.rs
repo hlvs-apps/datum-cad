@@ -594,7 +594,21 @@ impl OcctBackend {
     }
 
     /// Mesh handle `h` for collision queries (see `GeometryBackend::collision_mesh`).
+    /// The collision mesh of `h` at [`datum_core::collide::MESH_DEFLECTION_MM`]; when its
+    /// measured deviation comes out above [`datum_core::collide::MAX_MESH_DEVIATION_MM`] (a
+    /// cone or a curved patch the mesher leaves coarser than asked), meshed once more at a
+    /// quarter of that deflection before the part is left to the kernel.
     fn build_collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
+        let coarse = datum_core::collide::MESH_DEFLECTION_MM;
+        self.build_collision_mesh_at(h, coarse)
+            .or_else(|| self.build_collision_mesh_at(h, 0.25 * coarse))
+    }
+
+    fn build_collision_mesh_at(
+        &mut self,
+        h: Handle,
+        deflection: f64,
+    ) -> Option<datum_core::collide::MeshInstance> {
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut pose: Vec<f64> = Vec::new();
@@ -602,7 +616,7 @@ impl OcctBackend {
         let t0 = std::time::Instant::now();
         let deviation = match self.ctx.pin_mut().collision_mesh(
             h.0,
-            datum_core::collide::MESH_DEFLECTION_MM,
+            deflection,
             &mut positions,
             &mut indices,
             &mut pose,
@@ -617,7 +631,7 @@ impl OcctBackend {
         };
         if debug {
             eprintln!(
-                "[mesh-debug] handle {}: {} triangles, deviation {:.5} mm, {:.3} s",
+                "[mesh-debug] handle {} at {deflection} mm: {} triangles, deviation {:.5} mm, {:.3} s",
                 h.0,
                 indices.len() / 3,
                 deviation,

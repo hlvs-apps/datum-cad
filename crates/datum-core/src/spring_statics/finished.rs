@@ -55,7 +55,14 @@ impl StaticsProof {
 pub struct FinishedStatics {
     springs: FinishedSeats,
     stops: BTreeMap<StopSiteId, [f64; 2]>,
+    /// Every settle so far, by its design, graph and driver overrides (bit patterns): a
+    /// settle is a pure function of them, and the motion sweep, its statics bounds and
+    /// the spring checks ask for the same driver values again.
+    settled: std::sync::Mutex<BTreeMap<SettleKey, SettleResult>>,
 }
+
+type SettleKey = (usize, usize, Vec<(usize, usize, u64)>);
+type SettleResult = Result<Option<Equilibrium>, Diagnostic>;
 
 impl FinishedStatics {
     pub(super) fn spring_offsets(&self, site: SpringSiteId) -> Option<[f64; 2]> {
@@ -123,6 +130,7 @@ impl FinishedStatics {
         let mut finished = Self {
             springs,
             stops: BTreeMap::new(),
+            settled: Default::default(),
         };
         for state in &nominal.stops {
             let Some(spec) = design.spring_stops.get(state.site.0) else {
@@ -190,14 +198,33 @@ impl FinishedStatics {
         graph: &AssemblyGraph,
         overrides: &[CoordOverride],
     ) -> Result<Option<Equilibrium>, Diagnostic> {
-        solve_root(
+        let key: SettleKey = (
+            design as *const Design as usize,
+            graph as *const AssemblyGraph as usize,
+            overrides
+                .iter()
+                .map(|&(j, c, v)| (j, c, v.to_bits()))
+                .collect(),
+        );
+        if let Some(done) = self.cached(&key) {
+            return done;
+        }
+        let result = solve_root(
             design,
             graph,
             &SpringBindings::new(design, graph),
             overrides,
             Some(self),
             true,
-        )
+        );
+        if let Ok(mut settled) = self.settled.lock() {
+            settled.entry(key).or_insert_with(|| result.clone());
+        }
+        result
+    }
+
+    fn cached(&self, key: &SettleKey) -> Option<SettleResult> {
+        self.settled.lock().ok()?.get(key).cloned()
     }
 
     fn credit_preload(&self, design: &Design, graph: &AssemblyGraph, proof: &mut StaticsProof) {

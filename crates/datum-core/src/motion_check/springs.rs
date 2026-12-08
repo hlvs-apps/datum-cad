@@ -221,8 +221,8 @@ impl<'a> Scene<'a> {
         &self,
         driver: usize,
         motion: Option<&BoundedMotion>,
-        qs: &[f64],
-        samples: &[Sample],
+        (qs, samples): (&[f64], &[Sample]),
+        determined: Option<&[bool]>,
         pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
         backend: &mut impl GeometryBackend,
     ) -> (Vec<SpringRange>, Vec<Diagnostic>) {
@@ -237,6 +237,7 @@ impl<'a> Scene<'a> {
             driver,
             kind: joint.kind,
             motion,
+            determined,
             backend,
             pose_at,
             samples: BTreeMap::new(),
@@ -853,6 +854,9 @@ struct SweepProbe<'s, 'd, B> {
     driver: usize,
     kind: MechKind,
     motion: Option<&'s BoundedMotion>,
+    /// Which members the sweep's loops and driver place ([`super::statics`]'s kinematic
+    /// branch), when certified: only theirs is a pose the samples bound.
+    determined: Option<&'s [bool]>,
     backend: &'s mut B,
     pose_at: &'s mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
     samples: BTreeMap<u64, (Vec<Option<Transform>>, PoseSet)>,
@@ -862,6 +866,85 @@ struct SweepProbe<'s, 'd, B> {
 }
 
 impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
+    /// Where each PASSIVE member (on neither rigid side of `motion`: a linkage the driver
+    /// moves) goes over the whole sweep, in world coordinates: its box at every sample,
+    /// grown by how far any of its points travels across the interval to the next sample —
+    /// bounded from the interval's measured midpoint ([`interval_travel`], the bound the
+    /// moving pairs are certified with). Only for a member the sweep's loops and driver are
+    /// certified to place ([`Self::determined`]); `None` for any other, a member on a side,
+    /// or one whose motion the samples do not resolve (an unplaced sample, an unresolved
+    /// interval).
+    fn passive_enclosures(&mut self, motion: &BoundedMotion) -> Vec<Option<BBox>> {
+        let n = self.scene.graph.parts.len();
+        let Some(determined) = self.determined else {
+            return vec![None; n];
+        };
+        let local: Vec<Option<BBox>> = (0..n)
+            .map(|m| {
+                if !motion.sides.get(m).is_some_and(Option::is_none)
+                    || !determined.get(m).copied().unwrap_or(false)
+                {
+                    return None;
+                }
+                let base = self.scene.base.placement(m)?;
+                let world = self.scene.boxes.get(m).copied().flatten()?;
+                Some(super::moved_box(&world, &base.inverse()))
+            })
+            .collect();
+        let mut out: Vec<Option<BBox>> = vec![None; n];
+        let mut known: Vec<bool> = local.iter().map(Option::is_some).collect();
+        let mut qs: Vec<f64> = self.samples.keys().map(|&q| f64::from_bits(q)).collect();
+        qs.sort_by(f64::total_cmp);
+        if qs.len() < 2 {
+            return out;
+        }
+        for w in qs.windows(2) {
+            let (qa, qb) = (w[0], w[1]);
+            let mid = (self.pose_at)(0.5 * (qa + qb));
+            let (Some((pa, _)), Some((pb, _))) =
+                (self.samples.get(&qa.to_bits()), self.samples.get(&qb.to_bits()))
+            else {
+                return vec![None; n];
+            };
+            for m in 0..n {
+                let (Some(lb), true) = (local[m], known[m]) else {
+                    continue;
+                };
+                let poses = (
+                    pa.get(m).copied().flatten(),
+                    mid.as_ref().and_then(|p| p.get(m).copied().flatten()),
+                    pb.get(m).copied().flatten(),
+                );
+                let (Some(a), Some(mm), Some(b)) = poses else {
+                    known[m] = false;
+                    continue;
+                };
+                let Some(travel) = interval_travel(&lb, &a, &mm, &b) else {
+                    known[m] = false;
+                    continue;
+                };
+                let grown = |x: BBox| BBox {
+                    min: x.min.map(|v| v - travel),
+                    max: x.max.map(|v| v + travel),
+                };
+                let here = super::union_box(
+                    &grown(super::moved_box(&lb, &a)),
+                    &grown(super::moved_box(&lb, &b)),
+                );
+                out[m] = Some(match out[m] {
+                    Some(o) => super::union_box(&o, &here),
+                    None => here,
+                });
+            }
+        }
+        for m in 0..n {
+            if !known[m] {
+                out[m] = None;
+            }
+        }
+        out
+    }
+
     fn at_driver(&self, mut diagnostic: Diagnostic, a: f64, b: f64) -> Diagnostic {
         let unit = if self.kind == MechKind::Pivot {
             "rad"
@@ -1086,6 +1169,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         if motion.free_spin.is_some() {
             return None;
         }
+        let travelled = self.passive_enclosures(motion);
         let samples = [first, middle, last].map(|p| self.samples.get(&p.q.to_bits()));
         let [Some(a), Some(m), Some(b)] = samples else {
             return None;
@@ -1136,13 +1220,25 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         if let Body::PrintedCoil(c) = a.body {
             motion.sides.get(c.guide.member)?.as_ref()?;
         }
+        // The spring's whole swept region (world): it translates between its end poses.
+        let reach = [0, 1, 2]
+            .map(|k| super::moved_box(&local, &frames[k]))
+            .into_iter()
+            .reduce(|a, b| super::union_box(&a, &b))?;
         let clear_passive = |member: usize, bounds: Option<BBox>| -> Option<bool> {
             if motion.sides.get(member)?.is_some() {
                 return Some(false);
             }
-            self.scene
+            if self
+                .scene
                 .passive_clear(motion, member, &bounds?, &deltas, &local, &frames)
-                .then_some(true)
+            {
+                return Some(true);
+            }
+            // Else where the member really went: its sampled poses, each interval grown by
+            // the certified travel between its ends ([`Self::passive_enclosures`]).
+            let went = travelled.get(member).copied().flatten()?;
+            super::boxes_apart(&went, &reach, SEAT_LINEAR_TOLERANCE).then_some(true)
         };
         let mark = self.backend.arena_mark();
         let result = (|| {
@@ -1219,7 +1315,13 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                         }
                         let d = deltas.get(i)?;
                         let relative = std::array::from_fn(|k| d[k].compose(&frames[k]));
-                        if !disc_clear(self.backend, envelope, lengths, relative, h?) {
+                        if !disc_clear(
+                            self.backend,
+                            envelope,
+                            lengths,
+                            relative,
+                            (h?, self.scene.boxes[i]),
+                        ) {
                             return None;
                         }
                         if i == a.members.a || i == a.members.b {
@@ -1243,7 +1345,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             envelope,
                             lengths,
                             relative,
-                            *hw.handle.as_ref().ok()?,
+                            (*hw.handle.as_ref().ok()?, *bounds),
                         ) {
                             return None;
                         }
@@ -1454,7 +1556,13 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                 let body = h?;
                 let delta = deltas.get(i)?;
                 let relative = std::array::from_fn(|k| delta[k].compose(&frames[k]));
-                if !disc_clear(self.backend, envelope, lengths, relative, body) {
+                if !disc_clear(
+                    self.backend,
+                    envelope,
+                    lengths,
+                    relative,
+                    (body, self.scene.boxes[i]),
+                ) {
                     return None;
                 }
                 let radius = if i == a.members.a {
@@ -1489,7 +1597,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     return None;
                 }
             }
-            for hw in &self.scene.hardware {
+            for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
                 let delta = deltas.get(hw.owner?)?;
                 let relative = std::array::from_fn(|k| delta[k].compose(&frames[k]));
                 if !disc_clear(
@@ -1497,7 +1605,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     envelope,
                     lengths,
                     relative,
-                    *hw.handle.as_ref().ok()?,
+                    (*hw.handle.as_ref().ok()?, *bounds),
                 ) {
                     return None;
                 }
@@ -1637,12 +1745,14 @@ impl<B: GeometryBackend> Sampler for SweepProbe<'_, '_, B> {
     }
 }
 
+/// `obstacle_box`: the obstacle's box, when known — a tube whose own box is apart from it
+/// shares no volume with it, so the kernel would measure `0`: clear without the boolean.
 fn disc_clear(
     backend: &mut impl GeometryBackend,
     mut tube: Envelope,
     lengths: [f64; 3],
     frames: [Transform; 3],
-    obstacle: Handle,
+    (obstacle, obstacle_box): (Handle, Option<BBox>),
 ) -> bool {
     if !coaxial(&frames) {
         return false;
@@ -1656,10 +1766,14 @@ fn disc_clear(
         .map(|(z, l)| z + l)
         .fold(f64::NEG_INFINITY, f64::max);
     tube.length = high - low;
-    let Ok(bound) = tube.build(
-        backend,
-        &base.compose(&Transform::translation(0.0, 0.0, low)),
-    ) else {
+    let frame = base.compose(&Transform::translation(0.0, 0.0, low));
+    if let Some(b) = obstacle_box {
+        let reach = tube.bounds(&frame);
+        if tube.length.is_finite() && super::boxes_apart(&reach, &b, SEAT_LINEAR_TOLERANCE) {
+            return true;
+        }
+    }
+    let Ok(bound) = tube.build(backend, &frame) else {
         return false;
     };
     backend

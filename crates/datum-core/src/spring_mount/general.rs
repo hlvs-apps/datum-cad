@@ -1154,7 +1154,7 @@ impl Scene<'_> {
                 }
             }
         }
-        for s in self.general.iter().filter(|s| s.installed(present)) {
+        for (index, s) in self.general.iter().enumerate().filter(|(_, s)| s.installed(present)) {
             self.general_hardware_entry(backend, present, moving, s)
                 .map_err(|e| s.diag(self, e.message, false))?;
             let step = if s.installed(after) {
@@ -1170,27 +1170,18 @@ impl Scene<'_> {
                 {
                     continue;
                 }
-                let result = swept_box(backend, member.bounds, delta)
-                    .and_then(|h| overlap(backend, h, s.body.handle))
-                    .and_then(|hit| {
-                        if let (true, Body::Torsion { legs, .. }) = (hit, &s.pose.body) {
-                            for &slot in legs {
-                                let inverse = slot.inverse();
-                                let local = place(backend, member.handle, &inverse)?;
-                                let bounds = backend.measure_bbox_tight(local)?;
-                                let sweep = swept_box(backend, bounds, inverse.apply_dir(delta))?;
-                                let spring = place(backend, s.body.handle, &inverse)?;
-                                if !overlap(backend, sweep, spring)? {
-                                    return Ok(false);
-                                }
-                            }
-                            let [dx, dy, dz] = delta;
-                            let sweep = backend.prism_solid(member.handle, dx, dy, dz)?;
-                            overlap(backend, sweep, s.body.handle)
-                        } else {
-                            Ok(hit)
-                        }
-                    });
+                let key = (index, moving, delta.map(f64::to_bits));
+                let known = self.approach.borrow().get(&key).cloned();
+                let result = match known {
+                    Some(r) => r.map_err(GeometryError::new),
+                    None => {
+                        let r = self.approach_meets(backend, s, member, delta);
+                        self.approach
+                            .borrow_mut()
+                            .insert(key, r.as_ref().copied().map_err(|e| e.message.clone()));
+                        r
+                    }
+                };
                 match result {
                     Ok(false) => continue,
                     Ok(true) => {
@@ -1217,6 +1208,61 @@ impl Scene<'_> {
             steps.push(step);
         }
         Ok(())
+    }
+
+    /// Whether `member`'s withdrawal (its box swept by `delta`) meets the installed general
+    /// spring `s`. Where the box meets it, the member's certified straight sweep decides (a rod
+    /// withdrawn through the coil around it: its box's corners reach into the coil, the rod
+    /// does not); a sweep that cannot be certified clear leaves the box's verdict. For a torsion
+    /// spring the box swept in each leg's slot frame must meet it first.
+    fn approach_meets(
+        &self,
+        backend: &mut impl GeometryBackend,
+        s: &GeneralInstalled,
+        member: &super::Solid,
+        delta: [f64; 3],
+    ) -> GeometryResult<bool> {
+        let hit = swept_box(backend, member.bounds, delta)
+            .and_then(|h| overlap(backend, h, s.body.handle))?;
+        if !hit {
+            return Ok(false);
+        }
+        let Body::Torsion { legs, .. } = &s.pose.body else {
+            // The member's sampled straight sweep against the spring body — how every rigid
+            // withdrawal pair is certified ([`crate::insertion::sweep_pair`]); unmeasured keeps
+            // the box's verdict.
+            let travel = norm(delta);
+            if !(travel.is_finite() && travel > 0.0) {
+                return Ok(true);
+            }
+            let axis = delta.map(|d| d / travel);
+            let status = crate::insertion::sweep_pair(
+                backend,
+                member.handle,
+                Some(&member.bounds),
+                axis,
+                travel,
+                crate::insertion::sample_count(travel),
+                s.body.handle,
+                Some(&s.body.bounds),
+                false,
+                VOL_EPS,
+            );
+            return Ok(status != crate::discharge::Status::Pass);
+        };
+        for &slot in legs {
+            let inverse = slot.inverse();
+            let local = place(backend, member.handle, &inverse)?;
+            let bounds = backend.measure_bbox_tight(local)?;
+            let sweep = swept_box(backend, bounds, inverse.apply_dir(delta))?;
+            let spring = place(backend, s.body.handle, &inverse)?;
+            if !overlap(backend, sweep, spring)? {
+                return Ok(false);
+            }
+        }
+        let [dx, dy, dz] = delta;
+        let sweep = backend.prism_solid(member.handle, dx, dy, dz)?;
+        overlap(backend, sweep, s.body.handle)
     }
 
     fn general_hardware_entry(

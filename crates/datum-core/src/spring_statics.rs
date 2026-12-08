@@ -34,6 +34,30 @@ const MAX_COORDINATES: usize = 256;
 const MAX_CONSTRAINTS: usize = 2048;
 const MAX_SAMPLE_WORK: usize = 80_000_000;
 
+/// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1` prints them): settles, their samples and
+/// time. Counters only — never read by a decision.
+pub mod stats {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub static SETTLES: AtomicU64 = AtomicU64::new(0);
+    pub static SETTLE_MICROS: AtomicU64 = AtomicU64::new(0);
+    pub static SAMPLES: AtomicU64 = AtomicU64::new(0);
+    pub static COORDS: AtomicU64 = AtomicU64::new(0);
+    pub static VIRTUALS: AtomicU64 = AtomicU64::new(0);
+    pub static CONSTRAINTS: AtomicU64 = AtomicU64::new(0);
+    /// One line: the counters so far.
+    pub fn summary() -> String {
+        format!(
+            "{} settles ({:.1} s), {} samples; last model {} coords + {} virtual, {} constraints",
+            SETTLES.load(Relaxed),
+            SETTLE_MICROS.load(Relaxed) as f64 * 1e-6,
+            SAMPLES.load(Relaxed),
+            COORDS.load(Relaxed),
+            VIRTUALS.load(Relaxed),
+            CONSTRAINTS.load(Relaxed),
+        )
+    }
+}
+
 /// Stable index into [`Design::spring_stops`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StopSiteId(pub usize);
@@ -139,11 +163,29 @@ pub struct Equilibrium {
     pub stops: Vec<StopState>,
     pub drivers: Vec<DriverEffort>,
     pub stability: Stability,
+    /// The dimension of the critical tangent space at the settled pose: the directions the
+    /// closures, drivers and loaded stops leave free. Equal to the neutral modes'
+    /// count (`0` for a strict minimum with none) when no free direction is resolved by
+    /// the springs: the pose is then fixed by its loops and drivers alone.
+    pub critical: usize,
+    /// The members a neutral mode moves (ascending): where they stand is the modeled
+    /// coordinate kept, not a consequence of the loops, drivers or springs.
+    pub neutral_members: Vec<usize>,
     pub residuals: Residuals,
     loaded_flexure_drives: Vec<usize>,
 }
 
 impl Equilibrium {
+    /// Whether every direction the constraints leave free is a decoupled neutral mode (kept
+    /// at its modeled coordinate): no spring, stop or load decides where any part is — the
+    /// settled pose is the kinematic pose of the loops and drivers.
+    pub fn kinematic(&self) -> bool {
+        match self.stability {
+            Stability::StrictMinimum => self.critical == 0,
+            Stability::DecoupledNeutral { modes } => self.critical == modes,
+        }
+    }
+
     /// The contacting stop IDs. An active stop can carry zero or unknown reaction.
     pub fn active_set(&self) -> impl Iterator<Item = StopSiteId> + '_ {
         self.stops.iter().filter(|s| s.active).map(|s| s.site)
@@ -453,17 +495,20 @@ impl Site {
     }
 }
 
+#[derive(Clone)]
 struct Stop {
     id: StopSiteId,
     spec: SpringStop,
     sites: [Site; 2],
 }
 
+#[derive(Clone)]
 struct Load {
     spec: AppliedLoad,
     site: Site,
 }
 
+#[derive(Clone)]
 struct Elastic {
     sites: [Site; 2],
     kind: SpringKind,
@@ -718,7 +763,7 @@ fn solve_root(
     let model = Model {
         design,
         graph,
-        walk,
+        walk: &walk,
         springs,
         stops,
         loads,
@@ -726,17 +771,28 @@ fn solve_root(
         frames,
         sample_budget: Cell::new(MAX_SAMPLE_WORK),
     };
+    let t0 = std::time::Instant::now();
     let result = model.settle(overrides);
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        stats::SETTLES.fetch_add(1, Relaxed);
+        stats::SETTLE_MICROS.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
+        stats::COORDS.store(model.walk.coordinates.len() as u64, Relaxed);
+        stats::VIRTUALS.store(model.walk.virtual_count as u64, Relaxed);
+    }
     if result.is_err() && model.sample_budget.get() == 0 {
         return Err(model.error("statics exhausted its bounded sampling budget", "E0842"));
     }
     result.map(Some)
 }
 
+/// One statics problem. Cheap to copy (the walk is shared): a parallel step runs each of
+/// its independent probes on its own copy ([`Model::parallel`]).
+#[derive(Clone)]
 struct Model<'a> {
     design: &'a Design,
     graph: &'a AssemblyGraph,
-    walk: StaticsWalk,
+    walk: &'a StaticsWalk,
     springs: Vec<Elastic>,
     stops: Vec<Stop>,
     loads: Vec<Load>,
@@ -751,6 +807,10 @@ struct Sample {
     stops: Vec<[Transform; 2]>,
     gaps: Vec<f64>,
     loads: Vec<Transform>,
+    /// The member placements it was measured at, and where its constraint rows are: what
+    /// a one-coordinate move from it ([`Model::sample_moved`]) starts from.
+    placements: Vec<Option<Transform>>,
+    layout: mechanism::ConstraintLayout,
 }
 
 fn frame_pair(sites: [Site; 2], placements: &[Option<Transform>]) -> Option<[Transform; 2]> {
@@ -763,13 +823,85 @@ impl Model<'_> {
         at_frames(self.design, self.span, &self.frames, message, code)
     }
 
+    /// The steps `f(item)` of a loop that stops at its first `failed` result, run in
+    /// parallel, each on its own copy of the model holding the whole remaining sampling
+    /// budget. Returned and charged is exactly what the loop run one step after another
+    /// would have produced: the results up to and including the first failed one, their
+    /// samples charged in order. A step the remaining budget could not have paid for ends
+    /// the list before it with the budget exhausted (sequentially it would have run out
+    /// there): fewer results than items means that step failed. Deterministic, whatever
+    /// the scheduling.
+    fn parallel<T: Send, R: Send>(
+        &self,
+        items: Vec<T>,
+        f: impl Fn(&Model<'_>, T) -> R + Sync,
+        failed: impl Fn(&R) -> bool,
+    ) -> Vec<R> {
+        use rayon::prelude::*;
+        let left = self.sample_budget.get();
+        let tasks: Vec<(Model<'_>, T)> = items.into_iter().map(|t| (self.clone(), t)).collect();
+        let done: Vec<(R, usize)> = tasks
+            .into_par_iter()
+            .map(|(model, item)| {
+                let r = f(&model, item);
+                (r, left - model.sample_budget.get())
+            })
+            .collect();
+        let mut out = Vec::with_capacity(done.len());
+        let mut rest = left;
+        for (r, used) in done {
+            let Some(after) = rest.checked_sub(used) else {
+                self.sample_budget.set(0);
+                return out;
+            };
+            rest = after;
+            let stop = failed(&r);
+            out.push(r);
+            if stop {
+                break;
+            }
+        }
+        self.sample_budget.set(rest);
+        out
+    }
+
     fn sample(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Sample> {
+        self.charge(base.len())?;
+        let q = self.expand(base, x);
+        let virtual_q = x.get(self.walk.coordinates.len()..).unwrap_or_default();
+        let placements = self.walk.placements(self.design, &q, virtual_q);
+        let (constraints, layout) = self
+            .walk
+            .constraints_with_layout(&q, &placements, virtual_q);
+        self.measure(&q, constraints, placements, layout)
+    }
+
+    /// The sample at `x`, which differs from `from`'s coordinates in entry `index` alone
+    /// (`q` / `x` the moved coordinates, expanded and not): only what that coordinate can
+    /// move is computed again ([`mechanism::StaticsWalk::delta`]) — the same numbers as
+    /// [`Self::sample`] at `x`, at the same charge to the sampling budget.
+    fn sample_moved(&self, from: &Sample, q: &[Vec<f64>], x: &[f64], index: usize) -> Option<Sample> {
+        self.charge(q.len())?;
+        let virtual_q = x.get(self.walk.coordinates.len()..).unwrap_or_default();
+        let (placements, constraints) = self.walk.delta(
+            self.design,
+            q,
+            virtual_q,
+            index,
+            (&from.placements, &from.constraints, &from.layout),
+        );
+        self.measure(q, constraints, placements, from.layout.clone())
+    }
+
+    /// Charge one sample over `joints` joint rows to the bounded sampling budget (`None`:
+    /// exhausted).
+    fn charge(&self, joints: usize) -> Option<()> {
         let cost = self
             .graph
             .parts
             .len()
             .saturating_add(self.graph.edges.len())
-            .saturating_add(base.len())
+            .saturating_add(joints)
             .saturating_add(self.stops.len())
             .saturating_add(self.springs.len())
             .saturating_add(self.loads.len())
@@ -779,14 +911,23 @@ impl Model<'_> {
             return None;
         };
         self.sample_budget.set(remaining);
-        let q = self.expand(base, x);
-        let virtual_q = x.get(self.walk.coordinates.len()..).unwrap_or_default();
-        let placements = self.walk.placements(self.design, &q, virtual_q);
-        let constraints = self.walk.constraints(&q, &placements, virtual_q);
+        stats::SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(())
+    }
+
+    /// The springs, stops and loads at `placements` (all of them: there are few), and the
+    /// whole sample when every value is finite.
+    fn measure(
+        &self,
+        q: &[Vec<f64>],
+        constraints: Vec<(StaticsConstraint, f64)>,
+        placements: Vec<Option<Transform>>,
+        layout: mechanism::ConstraintLayout,
+    ) -> Option<Sample> {
         let lengths = self
             .springs
             .iter()
-            .map(|s| s.deformation(&placements, &q))
+            .map(|s| s.deformation(&placements, q))
             .collect::<Option<Vec<_>>>()?;
         let stops = self
             .stops
@@ -818,6 +959,8 @@ impl Model<'_> {
             stops,
             gaps,
             loads,
+            placements,
+            layout,
         })
     }
 
@@ -847,16 +990,55 @@ impl Model<'_> {
             .map(|(s, g)| s.effort(g.length))
             .collect::<Vec<_>>();
         let mut perturbed = x.to_vec();
+        let mut q = self.expand(base, x);
         for (j, &v) in x.iter().enumerate() {
             if v + FD == v || v - FD == v {
                 return None;
             }
-            let slot = perturbed.get_mut(j)?;
-            *slot = v + FD;
-            let plus = self.sample(base, &perturbed)?;
-            *perturbed.get_mut(j)? = v - FD;
-            let minus = self.sample(base, &perturbed)?;
-            *perturbed.get_mut(j)? = v;
+            // Each column moves one coordinate from `sample` (taken at `x`).
+            // (`expand` skips a coordinate without a slot; so does this.)
+            let mut moved = |value: f64| {
+                *perturbed.get_mut(j)? = value;
+                let slot = |q: &mut Vec<Vec<f64>>, value| {
+                    if let Some(&(joint, c)) = self.walk.coordinates.get(j) {
+                        if let Some(slot) = q.get_mut(joint).and_then(|row| row.get_mut(c)) {
+                            *slot = value;
+                        }
+                    }
+                };
+                slot(&mut q, value);
+                let out = self.sample_moved(sample, &q, &perturbed, j);
+                // Debug builds check every incremental column against a full sample.
+                #[cfg(debug_assertions)]
+                {
+                    let budget = self.sample_budget.get();
+                    let full = self.sample(base, &perturbed);
+                    self.sample_budget.set(budget);
+                    let same = match (&out, &full) {
+                        (Some(a), Some(b)) => {
+                            a.constraints.len() == b.constraints.len()
+                                && a.constraints.iter().zip(&b.constraints).all(|(x, y)| {
+                                    x.0 == y.0 && x.1.to_bits() == y.1.to_bits()
+                                })
+                                && a.placements == b.placements
+                                && a.gaps.iter().zip(&b.gaps).all(|(x, y)| x.to_bits() == y.to_bits())
+                                && a.lengths.iter().zip(&b.lengths).all(|(x, y)| {
+                                    x.length.to_bits() == y.length.to_bits()
+                                })
+                                && a.loads == b.loads
+                                && a.stops == b.stops
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    debug_assert!(same, "incremental statics sample differs at coordinate {j}");
+                }
+                *perturbed.get_mut(j)? = v;
+                slot(&mut q, v);
+                out
+            };
+            let plus = moved(v + FD)?;
+            let minus = moved(v - FD)?;
             let derivative = |a, b| (a - b) / (2.0 * FD);
             for ((p, m), row) in plus
                 .constraints
@@ -1031,6 +1213,10 @@ impl Model<'_> {
                 "E0841",
             )
         })?;
+        stats::CONSTRAINTS.store(
+            initial.constraints.len() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if initial.constraints.len() + self.walk.virtual_count + self.stops.len() > MAX_CONSTRAINTS
         {
             return Err(fail("statics exceeds the bounded dense constraint budget"));
@@ -1260,6 +1446,8 @@ impl Model<'_> {
             stops: report.stops,
             drivers: report.drivers,
             stability: report.stability,
+            critical: report.critical,
+            neutral_members: report.neutral_members,
             residuals: report.residuals,
             loaded_flexure_drives: report.loaded_flexure_drives,
         })
@@ -1493,10 +1681,15 @@ impl Model<'_> {
         system: &System<'_>,
         axes: &[Vec<f64>],
     ) -> Option<Vec<Vec<f64>>> {
-        let mut out = axes
-            .iter()
-            .map(|axis| self.hessian_product(ramp, x, system, axes, axis))
-            .collect::<Option<Vec<Vec<f64>>>>()?;
+        let columns = self.parallel(
+            axes.iter().collect(),
+            |model, axis| model.hessian_product(ramp, x, system, axes, axis),
+            Option::is_none,
+        );
+        if columns.len() < axes.len() {
+            return None;
+        }
+        let mut out = columns.into_iter().collect::<Option<Vec<Vec<f64>>>>()?;
         numeric::symmetrize(&mut out);
         out.iter().flatten().all(|v| v.is_finite()).then_some(out)
     }
@@ -1576,6 +1769,8 @@ struct Report {
     stops: Vec<StopState>,
     drivers: Vec<DriverEffort>,
     stability: Stability,
+    critical: usize,
+    neutral_members: Vec<usize>,
     residuals: Residuals,
     loaded_flexure_drives: Vec<usize>,
 }
@@ -1638,7 +1833,8 @@ impl Model<'_> {
 
         self.check_seated_reactions(&sample, &diff, &working, &system)?;
 
-        let stability = self.stability(ramp, x, &sample, &diff, &system)?;
+        let (stability, critical, neutral_members) =
+            self.stability(ramp, x, &sample, &diff, &system)?;
         let mut stops = Vec::new();
         for (i, (((s, &frames), &gap), &active)) in self
             .stops
@@ -1735,6 +1931,8 @@ impl Model<'_> {
             stops,
             drivers,
             stability,
+            critical,
+            neutral_members,
             residuals,
             loaded_flexure_drives,
         })
@@ -1826,14 +2024,14 @@ impl Model<'_> {
         base_sample: &Sample,
         diff: &Linearization,
         system: &System<'_>,
-    ) -> Result<Stability, Diagnostic> {
+    ) -> Result<(Stability, usize, Vec<usize>), Diagnostic> {
         let ambiguous = |why| self.error(why, "E0843");
         // Positive reaction gives positive first variation for a separating
         // direction. The remaining critical space needs positive curvature.
         // Include weak contacts only for the unilateral feasibility tests.
         let tangent = critical_tangent(diff, system);
         if tangent.is_empty() {
-            return Ok(Stability::StrictMinimum);
+            return Ok((Stability::StrictMinimum, 0, Vec::new()));
         }
         self.check_branch_rank(ramp, x, &tangent, system)?;
         let reduced = self
@@ -1860,25 +2058,63 @@ impl Model<'_> {
         // ambiguous. We keep neutral coordinates only in directions whose
         // local spring, stop, and load observations are invariant.
         let displacement: Vec<_> = x.iter().zip(ramp.seed).map(|(x, seed)| x - seed).collect();
+        // The checks in order (each mode's drift, the mode, then its sums and differences
+        // with every later mode), run in parallel and judged up to the first failure.
+        enum Neutral<'m> {
+            Drift(&'m [f64]),
+            Mode(std::borrow::Cow<'m, [f64]>),
+        }
+        let mut checks = Vec::new();
         for (i, mode) in modes.iter().enumerate() {
-            if dot(&displacement, mode).abs() > GAP_TOL {
-                return Err(ambiguous(
-                    "a neutral mode drifted from its modeled coordinate",
-                ));
-            }
-            self.check_neutral(ramp, x, base_sample, mode)?;
+            checks.push(Neutral::Drift(mode));
+            checks.push(Neutral::Mode(std::borrow::Cow::Borrowed(mode)));
             for other in modes.iter().skip(i + 1) {
                 let mut combination = mode.clone();
                 add_scaled(&mut combination, other, 1.0);
-                self.check_neutral(ramp, x, base_sample, &combination)?;
+                checks.push(Neutral::Mode(std::borrow::Cow::Owned(combination.clone())));
                 add_scaled(&mut combination, other, -2.0);
-                self.check_neutral(ramp, x, base_sample, &combination)?;
+                checks.push(Neutral::Mode(std::borrow::Cow::Owned(combination)));
             }
         }
+        let count = checks.len();
+        let results = self.parallel(
+            checks,
+            |model, check| match check {
+                Neutral::Drift(mode) => (dot(&displacement, mode).abs() > GAP_TOL)
+                    .then(|| {
+                        model.error("a neutral mode drifted from its modeled coordinate", "E0843")
+                    })
+                    .map_or(Ok(()), Err),
+                Neutral::Mode(direction) => model.check_neutral(ramp, x, base_sample, &direction),
+            },
+            Result::is_err,
+        );
+        if let Some(Err(d)) = results.iter().find(|r| r.is_err()) {
+            return Err(d.clone());
+        }
+        if results.len() < count {
+            // The budget ran out in a neutral check: it cannot be shown invariant.
+            return Err(self.error("a neutral direction changes a spring, stop, load, or closure; prescribe the driver or add a restoring load path", "E0843"));
+        }
         if modes.is_empty() {
-            Ok(Stability::StrictMinimum)
+            Ok((Stability::StrictMinimum, tangent.len(), Vec::new()))
         } else {
-            Ok(Stability::DecoupledNeutral { modes: modes.len() })
+            let mut moved: Vec<usize> = modes
+                .iter()
+                .flat_map(|mode| {
+                    mode.iter()
+                        .enumerate()
+                        .filter(|(_, v)| v.abs() > RANK_TOL)
+                        .flat_map(|(i, _)| self.walk.moved_by(i))
+                })
+                .collect();
+            moved.sort_unstable();
+            moved.dedup();
+            Ok((
+                Stability::DecoupledNeutral { modes: modes.len() },
+                tangent.len(),
+                moved,
+            ))
         }
     }
 
@@ -1895,12 +2131,12 @@ impl Model<'_> {
                 "E0843",
             )
         };
-        let probe_rank = |trial: &mut [f64]| -> Option<usize> {
+        let probe_rank = |model: &Model<'_>, trial: &mut [f64]| -> Option<usize> {
             // Differentiate only the equilibrium's current equality rows and
             // positively loaded contacts. A stop transition is not a loop rank change.
             for _ in 0..4 {
-                let s = self.sample(ramp.base, trial)?;
-                let d = self.difference(ramp.base, trial, &s)?;
+                let s = model.sample(ramp.base, trial)?;
+                let d = model.difference(ramp.base, trial, &s)?;
                 let rows = d
                     .equality
                     .iter()
@@ -1933,14 +2169,22 @@ impl Model<'_> {
             None
         };
         let expected = x.len() - tangent.len();
-        for axis in tangent {
-            for step in [-0.01, 0.01] {
+        let probes: Vec<(&Vec<f64>, f64)> = tangent
+            .iter()
+            .flat_map(|axis| [(axis, -0.01), (axis, 0.01)])
+            .collect();
+        let count = probes.len();
+        let ranks = self.parallel(
+            probes,
+            |model, (axis, step)| {
                 let mut trial = x.to_vec();
                 add_scaled(&mut trial, axis, step);
-                if probe_rank(&mut trial) != Some(expected) {
-                    return Err(rank_error());
-                }
-            }
+                probe_rank(model, &mut trial)
+            },
+            |rank| *rank != Some(expected),
+        );
+        if ranks.len() < count || ranks.iter().any(|r| *r != Some(expected)) {
+            return Err(rank_error());
         }
         Ok(())
     }

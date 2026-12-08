@@ -67,6 +67,17 @@
 //!   build pose (the stub backend boxes nothing): its pairs are never dropped, each moving
 //!   one reads INDETERMINATE, naming the member. Never a pass on the samples alone.
 //!
+//! ## Settled motion
+//!
+//! With spring statics every sample is a settled equilibrium (the model caches each settle:
+//! the samples, their midpoints, the spring and statics checks ask for the same driver values).
+//! A settled branch has no certified travel bound in general — a stop can engage, a free
+//! coordinate the springs decide can run off between samples — and its moving pairs are
+//! left INDETERMINATE. Unless it is the KINEMATIC branch at every sample and midpoint: no
+//! `spring_stop`, and every direction its constraints leave free a decoupled neutral mode
+//! ([`crate::spring_statics::Equilibrium::kinematic`]). Every other coordinate is then fixed
+//! by the loops and the driver, and the sweep certifies it as it certifies any loop.
+//!
 //! Generic over [`GeometryBackend`]; deterministic (`Vec`s, fixed orders).
 
 use crate::assembly::{AssemblyGraph, Transform};
@@ -256,6 +267,7 @@ pub fn check_motion_in_view(
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
 ) -> MotionReport {
+    let t_fn = std::time::Instant::now();
     let mut report = MotionReport::default();
     let wants_statics = crate::spring_statics::requested(actual);
     if graph.parts.is_empty()
@@ -299,6 +311,12 @@ pub fn check_motion_in_view(
     let base_sol = crate::mechanism::solve_pose(design, graph, &[]);
     let (base_solved, _) = crate::assembly::walk_with(design, graph, &base_sol.coords);
     let base_values = crate::mechanism::joint_values(design, graph, &base_solved);
+    if crate::ride_assembly::profiling() {
+        eprintln!(
+            "[assembly-profile]   motion: the build pose: {:.3} s",
+            t_fn.elapsed().as_secs_f64()
+        );
+    }
     // A screwed part the view could not turn (W0771) stands at its modeled angle: none of
     // its moving pairs passes on it (folded in at the end).
     let (lowered, untraced) = match lower_with_placements_with_warnings(design, backend) {
@@ -317,6 +335,12 @@ pub fn check_motion_in_view(
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
+    if crate::ride_assembly::profiling() {
+        eprintln!(
+            "[assembly-profile]   motion: the check view lowered: {:.3} s",
+            t_fn.elapsed().as_secs_f64()
+        );
+    }
     let spring_handles = if actual.spring_sites.is_empty() && !wants_statics {
         Vec::new()
     } else if design.check_view && !std::ptr::eq(design, actual) {
@@ -333,6 +357,17 @@ pub fn check_motion_in_view(
     } else {
         handles.clone()
     };
+    let note = |label: &str, t0: std::time::Instant| {
+        if crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]   motion: {label}: {:.3} s; statics {}",
+                t0.elapsed().as_secs_f64(),
+                crate::spring_statics::stats::summary()
+            );
+        }
+    };
+    note("the geometry", t_fn);
+    let t_sub = std::time::Instant::now();
     let finished = if wants_statics {
         let (finished, proof) = crate::spring_statics::FinishedStatics::measure(
             actual,
@@ -432,6 +467,8 @@ pub fn check_motion_in_view(
         .iter()
         .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
         .collect();
+    note("finished statics + boxes", t_sub);
+    let t_sub = std::time::Instant::now();
     let base_pl: Vec<Option<Transform>> = base_solved.placements.clone();
     let spring_scene = springs::Scene::new(actual, graph, &base_solved, &spring_handles, backend);
     if finished.is_none() {
@@ -439,6 +476,7 @@ pub fn check_motion_in_view(
             report.spring_diagnostics = scene.unswept(&ranged);
         }
     }
+    note("the spring scene", t_sub);
     let local_boxes: Vec<Option<BBox>> = (0..n)
         .map(|m| match (world_boxes[m], base_pl[m]) {
             (Some(b), Some(p)) => Some(moved_box(&b, &p.inverse())),
@@ -494,8 +532,12 @@ pub fn check_motion_in_view(
             }
             placements_at(design, graph, overrides)
         };
+        let t_sub = std::time::Instant::now();
         let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
-        let initial_poses: Vec<_> = qs.iter().map(|&v| poses_at(&[(j, 0, v)])).collect();
+        let initial_poses: Vec<_> = {
+            use rayon::prelude::*;
+            qs.par_iter().map(|&v| poses_at(&[(j, 0, v)])).collect()
+        };
         let probes: Vec<_> = initial_poses
             .iter()
             .map(|(_, solved)| crate::mechanism::joint_values(design, graph, solved))
@@ -549,7 +591,8 @@ pub fn check_motion_in_view(
         let mut poses = if fixed.is_empty() {
             initial_poses
         } else {
-            qs.iter().map(|&q| at(q)).collect()
+            use rayon::prelude::*;
+            qs.par_iter().map(|&q| at(q)).collect()
         };
         let travel =
             |a: &Option<Vec<Option<Transform>>>, b: &Option<Vec<Option<Transform>>>| -> f64 {
@@ -567,9 +610,11 @@ pub fn check_motion_in_view(
                 }
                 d
             };
-        refine(&mut qs, &mut poses, &mut |q| at(q), &|a, b| {
+        refine(&mut qs, &mut poses, &at, &|a, b| {
             travel(&a.0, &b.0)
         });
+        note(&format!("joint {j}: samples ({} poses)", qs.len()), t_sub);
+        let t_sub = std::time::Instant::now();
         let mut sweep = Sweep {
             joint: j,
             lo,
@@ -678,7 +723,7 @@ pub fn check_motion_in_view(
                     })
                 }) {
                     let (bounds, diagnostics) =
-                        context.check(j, &qs, sweep.unsolved.first().copied(), backend);
+                        context.check(j, &qs, sweep.unsolved.first().copied(), false, backend);
                     sweep.statics = bounds;
                     sweep.spring_diagnostics.extend(diagnostics);
                 }
@@ -719,6 +764,8 @@ pub fn check_motion_in_view(
                 .or_insert_with(|| at(q).0)
                 .clone()
         };
+        note(&format!("joint {j}: midpoints"), t_sub);
+        let t_sub = std::time::Instant::now();
         if pls.len() >= 2 {
             sweep.pairs = check_pairs(
                 backend,
@@ -735,16 +782,38 @@ pub fn check_motion_in_view(
                 &mut pose_at,
             );
         }
+        note(&format!("joint {j}: pairs"), t_sub);
+        let t_sub = std::time::Instant::now();
+        // A settled branch that is the kinematic one at every sample and midpoint (no
+        // spring, stop or load decides where any part is) moves like a loop the solver
+        // closes: the samples' travel bounds hold for it as they do for any loop — for every
+        // member a neutral mode does not move (`determined`).
+        let determined: Option<Vec<bool>> = finished.as_ref().and_then(|model| {
+            let context = statics::SweepContext {
+                design: actual,
+                graph,
+                model,
+                base: &base_solved,
+                members: &spring_handles,
+                drivers: &ranged,
+                affine_translation,
+            };
+            (lo != hi)
+                .then(|| context.kinematic_branch(j, &qs))
+                .flatten()
+        });
         if let Some(scene) = &spring_scene {
             (sweep.springs, sweep.spring_diagnostics) = scene.check_sweep(
                 j,
                 spring_motion.as_ref(),
-                &qs,
-                &poses,
+                (&qs, &poses),
+                determined.as_deref(),
                 &mut pose_at,
                 backend,
             );
         }
+        note(&format!("joint {j}: springs"), t_sub);
+        let t_sub = std::time::Instant::now();
         if let Some(model) = &finished {
             let context = statics::SweepContext {
                 design: actual,
@@ -755,7 +824,8 @@ pub fn check_motion_in_view(
                 drivers: &ranged,
                 affine_translation,
             };
-            if lo != hi && !context.affine_rail(j) {
+            let kinematic = determined.is_some();
+            if lo != hi && !context.affine_rail(j) && !kinematic {
                 for pair in &mut sweep.pairs {
                     if pair.status == Status::Pass
                         && !spring_motion.as_ref().is_some_and(|motion| {
@@ -789,10 +859,11 @@ pub fn check_motion_in_view(
                 }
             }
             let (bounds, diagnostics) =
-                context.check(j, &qs, sweep.unsolved.first().copied(), backend);
+                context.check(j, &qs, sweep.unsolved.first().copied(), kinematic, backend);
             sweep.statics = bounds;
             sweep.spring_diagnostics.extend(diagnostics);
         }
+        note(&format!("joint {j}: statics bounds"), t_sub);
         report.sweeps.push(sweep);
     }
     // Only the free pivots no sweep turned stay unchecked.
@@ -834,12 +905,18 @@ static KERNEL_PROBE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// sweep that reaches the cap spends its samples where the parts move furthest, never
 /// from the start of the range on. Below the cap the order changes nothing (each interval
 /// is halved until it is fine).
-fn refine<P>(
+///
+/// The poses are solved ahead in parallel: every interval still above the step will be
+/// halved (or the cap reached), so each round solves all their midpoints at once and the
+/// loop above takes them in its own order — the samples are exactly the sequential ones.
+fn refine<P: Send>(
     qs: &mut Vec<f64>,
     poses: &mut Vec<P>,
-    pose_at: &mut dyn FnMut(f64) -> P,
+    pose_at: &(dyn Fn(f64) -> P + Sync),
     travel: &dyn Fn(&P, &P) -> f64,
 ) {
+    use rayon::prelude::*;
+    let mut ahead: std::collections::BTreeMap<u64, P> = std::collections::BTreeMap::new();
     let mut travels: Vec<f64> = poses.windows(2).map(|w| travel(&w[0], &w[1])).collect();
     while qs.len() < MAX_SAMPLES {
         let widest = travels.iter().copied().fold(0.0, f64::max);
@@ -850,7 +927,24 @@ fn refine<P>(
             break;
         };
         let mid = 0.5 * (qs[k] + qs[k + 1]);
-        let p = pose_at(mid);
+        if !ahead.contains_key(&mid.to_bits()) {
+            // This one first, then the others, at most as many as the cap still admits.
+            let others = travels
+                .iter()
+                .enumerate()
+                .filter(|&(i, &t)| i != k && t > MOTION_STEP_MM)
+                .map(|(i, _)| 0.5 * (qs[i] + qs[i + 1]))
+                .filter(|m| !ahead.contains_key(&m.to_bits()));
+            let wanted: Vec<f64> = std::iter::once(mid)
+                .chain(others)
+                .take(MAX_SAMPLES - qs.len())
+                .collect();
+            let solved: Vec<(f64, P)> = wanted.into_par_iter().map(|m| (m, pose_at(m))).collect();
+            ahead.extend(solved.into_iter().map(|(m, p)| (m.to_bits(), p)));
+        }
+        let Some(p) = ahead.remove(&mid.to_bits()) else {
+            break;
+        };
         let (a, b) = (travel(&poses[k], &p), travel(&p, &poses[k + 1]));
         qs.insert(k + 1, mid);
         poses.insert(k + 1, p);
@@ -1198,7 +1292,23 @@ fn check_pairs(
     let mut resolved: Vec<Option<PairMotion>> = Vec::with_capacity(tasks.len());
     let mut touching: Vec<(usize, PairMotion, Vec<[Pt; 3]>)> = Vec::new();
     for (k, ((t, j), m)) in tasks.iter().zip(judged).zip(&meshes).enumerate() {
-        match resolve_pair(backend, t, m.as_ref(), j, &ctx, pose_at) {
+        let t_pair = std::time::Instant::now();
+        let r = resolve_pair(backend, t, m.as_ref(), j, &ctx, pose_at);
+        if t_pair.elapsed().as_secs_f64() > 1.0 {
+            crate::ride_assembly::note(
+                &format!(
+                    "    motion pair #{} / #{} ({})",
+                    t.i,
+                    t.j,
+                    match &r {
+                        Resolved::Done(p) => format!("{:?}", p.status),
+                        Resolved::Contacts(..) => "contacts".into(),
+                    }
+                ),
+                t_pair,
+            );
+        }
+        match r {
             Resolved::Done(p) => resolved.push(Some(p)),
             Resolved::Contacts(p, contacts) => {
                 resolved.push(None);
@@ -1212,6 +1322,7 @@ fn check_pairs(
         let mark = backend.arena_mark();
         let mut clips = ClipCache::new();
         for (k, p, contacts) in touching {
+            let t_pair = std::time::Instant::now();
             let split = split_contacts(
                 backend,
                 &tasks[k],
@@ -1222,6 +1333,15 @@ fn check_pairs(
                 pose_at,
                 &mut clips,
             );
+            if t_pair.elapsed().as_secs_f64() > 1.0 {
+                crate::ride_assembly::note(
+                    &format!(
+                        "    motion contact split #{} / #{} ({:?})",
+                        tasks[k].i, tasks[k].j, split.status
+                    ),
+                    t_pair,
+                );
+            }
             resolved[k] = Some(split);
         }
         let _ = backend.arena_truncate(mark);
@@ -2175,13 +2295,17 @@ struct SplitSampler<'a, B: GeometryBackend> {
     pose_at: &'a mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
     moving: (Handle, Option<crate::collide::MeshInstance>),
     still: (Handle, Option<crate::collide::MeshInstance>),
-    drift: Option<([f64; 3], Transform, f64)>,
+    drift: &'a [([f64; 3], Transform, f64)],
 }
 
 impl<B: GeometryBackend> SplitSampler<'_, B> {
     fn keep(&self, mut p: Pt) -> Pt {
-        if let (Some((n, r0, lim)), Some(r)) = (self.drift, p.rel) {
-            if plane_drift(&self.t.mbox, n, &r0, &r) > lim {
+        if let Some(r) = p.rel {
+            if self
+                .drift
+                .iter()
+                .any(|(n, r0, lim)| plane_drift(&self.t.mbox, *n, r0, &r) > *lim)
+            {
                 p.rel = None;
             }
         }
@@ -2236,9 +2360,12 @@ impl<B: GeometryBackend> Sampler for SplitSampler<'_, B> {
 /// plane stays put for it within `ε/4` (checked at every sample used). So the pair is clear
 /// between two touching samples when the moving body is certified clear of `S⁺`, and `M⁻` of
 /// the still body ([`certify`], within half the allowance left each) — the contact itself is
-/// in neither: a narrow stop on the guide is in `S⁺` and is found. Anything else is
-/// INDETERMINATE (never a pass); a collision of either part is the pair's. The still bodies'
-/// clips are shared (`clips`).
+/// in neither: a narrow stop on the guide is in `S⁺` and is found. A side whose two parts
+/// still touch (a key on its tunnel's floor that also meets the tunnel's wall) is split the
+/// same way again, at its own flush plane and within its share of the allowance, every plane
+/// the moving part was clipped at staying put — at most [`SPLIT_DEPTH`] planes deep. Anything
+/// else is INDETERMINATE (never a pass); a collision of either part is the pair's. The still
+/// bodies' clips are shared (`clips`).
 #[allow(clippy::too_many_arguments)]
 fn split_contacts<B: GeometryBackend>(
     backend: &mut B,
@@ -2290,150 +2417,307 @@ fn split_contacts<B: GeometryBackend>(
         return result;
     };
     let judged = mesh.is_some();
-    // The plane in the moving body's frame at `r0`: `nm · p = cm`.
-    let rt = r0.rot;
-    let nm: [f64; 3] = std::array::from_fn(|k| rt[0][k] * n[0] + rt[1][k] * n[1] + rt[2][k] * n[2]);
-    let cm = c - (n[0] * r0.trans[0] + n[1] * r0.trans[1] + n[2] * r0.trans[2]);
-    let size: [f64; 3] = std::array::from_fn(|k| (t.mbox.max[k] - t.mbox.min[k]).max(0.0));
-    let area = 1.1
-        * (nm[0].abs() * size[1] * size[2]
-            + nm[1].abs() * size[0] * size[2]
-            + nm[2].abs() * size[0] * size[1]);
-    let eps = (MOTION_ALLOWANCE_MM3 / (15.0 * area.max(1e-9))).min(1e-3);
-    if eps < SPLIT_EPS_MIN_MM {
-        fail(&mut result, a0, b0, "the moving body is too wide for the slab at the contact's plane to stay within the allowance");
-        return result;
-    }
-    let slab = 2.5 * eps * area;
-    let part_allowance = 0.5 * (MOTION_ALLOWANCE_MM3 - slab);
-    let key = (
-        t.s.0,
-        [n[0], n[1], n[2], c + eps].map(|v| (v * 1e9).round() as i64),
+    let bodies = (
+        SplitBody {
+            handle: t.m,
+            mesh: Some(mi),
+            whole: true,
+        },
+        SplitBody {
+            handle: t.s,
+            mesh: Some(si),
+            whole: true,
+        },
     );
-    let upper = clips
-        .entry(key)
-        .or_insert_with(|| clip_body(backend, t.s, &t.sbox, n, c + eps))
-        .clone();
-    let upper = match upper {
-        Ok(u) => u,
-        Err(why) => {
-            fail(
-                &mut result,
-                a0,
-                b0,
-                &format!("the still body could not be cut at the plane: {why}"),
-            );
-            return result;
-        }
+    let mut split = Split {
+        backend,
+        t,
+        ctx,
+        pose_at,
+        clips,
+        judged,
     };
-    let lower = match clip_body(backend, t.m, &t.mbox, nm.map(|v| -v), -(cm - eps)) {
-        Ok(l) => l,
-        Err(why) => {
-            fail(
-                &mut result,
-                a0,
-                b0,
-                &format!("the moving body could not be cut at the plane: {why}"),
-            );
-            return result;
+    match split.runs(bodies, &[], contacts, (r0, n, c), MOTION_ALLOWANCE_MM3, 0) {
+        Ok(()) => {
+            result.detail = certified_detail(result.min_separation, true);
+            result
         }
-    };
-    let lb = [
-        ctx.local_boxes.get(t.i).copied().flatten(),
-        ctx.local_boxes.get(t.j).copied().flatten(),
-    ];
-    // The touching intervals in runs of consecutive ones (each sample of a run measured once
-    // a side).
-    let mut runs: Vec<Vec<Pt>> = Vec::new();
-    for [a, _, b] in contacts {
-        match runs.last_mut() {
-            Some(run) if run.last().is_some_and(|p| p.q == a.q) => run.push(*b),
-            _ => runs.push(vec![*a, *b]),
+        Err(SplitEnd::Collided(q, v)) => collided(result, t, ctx, q, v),
+        Err(SplitEnd::Open(a, b, why)) => {
+            fail(&mut result, a, b, &why);
+            result
         }
     }
-    for run in &runs {
-        // The moving body vs the still one above the plane; the moving one below it vs the
-        // still one.
-        for (side, part) in [(0, upper.clone()), (1, lower.clone())] {
-            let Some(part) = part else { continue };
-            let (moving, still, drift) = if side == 0 {
-                (
-                    (t.m, judged.then(|| mi.clone())),
-                    (part.handle, part.mesh),
-                    None,
-                )
-            } else {
-                (
-                    (part.handle, part.mesh),
-                    (t.s, judged.then(|| si.clone())),
-                    Some((n, r0, 0.25 * eps)),
-                )
-            };
-            let mut sampler = SplitSampler {
-                backend: &mut *backend,
-                t,
-                ctx,
-                pose_at: &mut *pose_at,
-                moving,
-                still,
-                drift,
-            };
-            let mut pts: Vec<Pt> = run
-                .iter()
-                .map(|p| {
-                    sampler.keep(Pt {
-                        probe: Probe::Unmeasured,
-                        ..*p
-                    })
-                })
-                .collect();
-            sampler.measure(&mut pts);
-            if let Some(p) = pts.iter().find(|p| matches!(p.probe, Probe::Collide(_))) {
-                let Probe::Collide(v) = p.probe else {
-                    unreachable!()
-                };
-                return collided(result, t, ctx, p.q, v);
+}
+
+/// How many times a contact split ([`split_contacts`]) may split a side that still touches
+/// again, at that side's own contact (a key on its tunnel's floor that also meets the
+/// tunnel's wall: two planes).
+const SPLIT_DEPTH: usize = 3;
+
+/// One body of a contact split: its handle (the pair's body or a clip of it, in that body's
+/// own frame), the mesh its contact planes are found on, and whether it is the pair's whole
+/// body (whose mesh judges its samples only when the pair is judged on meshes at all).
+#[derive(Clone)]
+struct SplitBody {
+    handle: Handle,
+    mesh: Option<crate::collide::MeshInstance>,
+    whole: bool,
+}
+
+/// How a contact split ended when it did not certify: a collision `(driver, mm³)`, or the
+/// stretch `(a, b)` left open and why.
+enum SplitEnd {
+    Collided(f64, f64),
+    Open(f64, f64, String),
+}
+
+/// The state of one pair's contact split.
+struct Split<'s, 'c, B: GeometryBackend> {
+    backend: &'s mut B,
+    t: &'s PairTask,
+    ctx: &'s PairContext<'c>,
+    pose_at: &'s mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
+    clips: &'s mut ClipCache,
+    judged: bool,
+}
+
+impl<B: GeometryBackend> Split<'_, '_, B> {
+    /// The slab of a contact split for a moving body too wide for its box bound: the
+    /// thickest `ε` (from `10⁻⁴` mm down to [`SPLIT_EPS_MIN_MM`]) whose slab — the body's
+    /// material within `1.25·ε` of its plane `nm · p = cm`, measured by the kernel — holds at
+    /// most a sixth of `allowance`, with that volume; `None` when none does or it cannot be
+    /// measured.
+    fn measured_slab(&mut self, body: Handle, nm: [f64; 3], cm: f64, allowance: f64) -> Option<(f64, f64)> {
+        let around = self.t.mbox;
+        let mut eps = 1e-4_f64;
+        while eps >= SPLIT_EPS_MIN_MM {
+            let w = 1.25 * eps;
+            let b = &mut *self.backend;
+            let above = half_space(b, nm, cm - w, &around).ok()?;
+            let below = half_space(b, nm.map(|v| -v), -(cm + w), &around).ok()?;
+            let part = b.intersect(body, above).ok()?;
+            let part = b.intersect(part, below).ok()?;
+            let v = b.volume(part).ok()?;
+            if !v.is_finite() {
+                return None;
             }
-            let cert = certify(
-                &pts,
-                &t.mbox,
-                lb,
-                SUBDIVISION_BUDGET,
-                part_allowance,
-                &mut sampler,
+            if v <= allowance / 6.0 {
+                return Some((eps, v.max(0.0)));
+            }
+            eps *= 0.1;
+        }
+        None
+    }
+
+    /// Certify the touching intervals `contacts` of `moving` against `still` by splitting them
+    /// at their flush plane `n · x = c` (found at relative pose `r0`) within `allowance` mm³,
+    /// every plane the moving part was clipped at so far staying put (`drift`). A side that
+    /// still touches is split again at its own plane, [`SPLIT_DEPTH`] levels deep.
+    #[allow(clippy::too_many_arguments)]
+    fn runs(
+        &mut self,
+        (moving, still): (SplitBody, SplitBody),
+        drift: &[([f64; 3], Transform, f64)],
+        contacts: &[[Pt; 3]],
+        (r0, n, c): (Transform, [f64; 3], f64),
+        allowance: f64,
+        depth: usize,
+    ) -> Result<(), SplitEnd> {
+        let t = self.t;
+        let a0 = contacts
+            .iter()
+            .map(|c| c[0].q)
+            .fold(f64::INFINITY, f64::min);
+        let b0 = contacts
+            .iter()
+            .map(|c| c[2].q)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let open = |a: f64, b: f64, why: &str| Err(SplitEnd::Open(a, b, why.to_string()));
+        // The plane in the moving body's frame at `r0`: `nm · p = cm`.
+        let rt = r0.rot;
+        let nm: [f64; 3] =
+            std::array::from_fn(|k| rt[0][k] * n[0] + rt[1][k] * n[1] + rt[2][k] * n[2]);
+        let cm = c - (n[0] * r0.trans[0] + n[1] * r0.trans[1] + n[2] * r0.trans[2]);
+        let size: [f64; 3] = std::array::from_fn(|k| (t.mbox.max[k] - t.mbox.min[k]).max(0.0));
+        let area = 1.1
+            * (nm[0].abs() * size[1] * size[2]
+                + nm[1].abs() * size[0] * size[2]
+                + nm[2].abs() * size[0] * size[1]);
+        // The slab's share: `2.5·ε·A` by the moving body's box, `ε` a sixth of the allowance.
+        // A body too wide for that has its slab MEASURED instead: its material within
+        // `1.25·ε` of the plane (in its own frame — the plane stays put within `ε/4` for it).
+        let analytic = (allowance / (15.0 * area.max(1e-9))).min(1e-3);
+        let (eps, slab) = if analytic >= SPLIT_EPS_MIN_MM {
+            (analytic, 2.5 * analytic * area)
+        } else {
+            match self.measured_slab(moving.handle, nm, cm, allowance) {
+                Some(found) => found,
+                None => {
+                    return open(a0, b0, "the moving body is too wide for the slab at the contact's plane to stay within the allowance");
+                }
+            }
+        };
+        let part_allowance = 0.5 * (allowance - slab);
+        if crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]       split #{} / #{} depth {depth}: plane n {:?} c {c:.4} (driver {a0:.4}..{b0:.4}), ε {eps:.1e}, slab {slab:.2e} of {allowance:.2e} mm³",
+                t.i,
+                t.j,
+                n.map(|v| (v * 1e4).round() / 1e4)
             );
-            if let Some((q, v)) = cert.collision {
-                return collided(result, t, ctx, q, v);
+        }
+        let key = (
+            still.handle.0,
+            [n[0], n[1], n[2], c + eps].map(|v| (v * 1e9).round() as i64),
+        );
+        let upper = match self.clips.get(&key) {
+            Some(u) => u.clone(),
+            None => {
+                let u = clip_body(self.backend, still.handle, &t.sbox, n, c + eps);
+                self.clips.insert(key, u.clone());
+                u
             }
-            let why = if let Some(q) = pts
-                .iter()
-                .find(|p| p.probe == Probe::Unmeasured)
-                .map(|p| p.q)
-                .or(cert.unmeasured)
-            {
-                Some(format!(
-                    "a side of its plane could not be measured at driver {q:.4}, or the plane does not stay put there"
-                ))
-            } else if let Some((qa, qb, _)) = cert.uncertified {
-                Some(format!(
-                    "a side of its plane is not certified clear between driver {qa:.4} and {qb:.4}"
-                ))
-            } else if let Some([qa, _, qb]) = cert.contacts.first() {
-                Some(format!(
-                    "they touch on a side of its plane too, between driver {:.4} and {:.4}",
-                    qa.q, qb.q
-                ))
-            } else {
+        };
+        let upper = match upper {
+            Ok(u) => u,
+            Err(why) => {
+                return open(a0, b0, &format!("the still body could not be cut at the plane: {why}"));
+            }
+        };
+        let lower = match clip_body(self.backend, moving.handle, &t.mbox, nm.map(|v| -v), -(cm - eps)) {
+            Ok(l) => l,
+            Err(why) => {
+                return open(a0, b0, &format!("the moving body could not be cut at the plane: {why}"));
+            }
+        };
+        let lb = [
+            self.ctx.local_boxes.get(t.i).copied().flatten(),
+            self.ctx.local_boxes.get(t.j).copied().flatten(),
+        ];
+        // The touching intervals in runs of consecutive ones (each sample of a run measured
+        // once a side).
+        let mut runs: Vec<Vec<Pt>> = Vec::new();
+        for [a, _, b] in contacts {
+            match runs.last_mut() {
+                Some(run) if run.last().is_some_and(|p| p.q == a.q) => run.push(*b),
+                _ => runs.push(vec![*a, *b]),
+            }
+        }
+        let judged = self.judged;
+        let measuring = |b: &SplitBody| {
+            if b.whole && !judged {
                 None
-            };
-            if let Some(why) = why {
-                fail(&mut result, run[0].q, run[run.len() - 1].q, &why);
-                return result;
+            } else {
+                b.mesh.clone()
+            }
+        };
+        for run in &runs {
+            // The moving body vs the still one above the plane; the moving one below it vs
+            // the still one.
+            for side in 0..2 {
+                let part = if side == 0 { &upper } else { &lower };
+                let Some(part) = part.clone() else { continue };
+                let clipped = SplitBody {
+                    handle: part.handle,
+                    mesh: part.mesh,
+                    whole: false,
+                };
+                let (sub_moving, sub_still, sub_drift) = if side == 0 {
+                    (moving.clone(), clipped, drift.to_vec())
+                } else {
+                    let mut d = drift.to_vec();
+                    d.push((n, r0, 0.25 * eps));
+                    (clipped, still.clone(), d)
+                };
+                let mut sampler = SplitSampler {
+                    backend: &mut *self.backend,
+                    t,
+                    ctx: self.ctx,
+                    pose_at: &mut *self.pose_at,
+                    moving: (sub_moving.handle, measuring(&sub_moving)),
+                    still: (sub_still.handle, measuring(&sub_still)),
+                    drift: &sub_drift,
+                };
+                let mut pts: Vec<Pt> = run
+                    .iter()
+                    .map(|p| {
+                        sampler.keep(Pt {
+                            probe: Probe::Unmeasured,
+                            ..*p
+                        })
+                    })
+                    .collect();
+                sampler.measure(&mut pts);
+                if let Some(p) = pts.iter().find(|p| matches!(p.probe, Probe::Collide(_))) {
+                    let Probe::Collide(v) = p.probe else {
+                        unreachable!()
+                    };
+                    return Err(SplitEnd::Collided(p.q, v));
+                }
+                let cert = certify(
+                    &pts,
+                    &t.mbox,
+                    lb,
+                    SUBDIVISION_BUDGET,
+                    part_allowance,
+                    &mut sampler,
+                );
+                if let Some((q, v)) = cert.collision {
+                    return Err(SplitEnd::Collided(q, v));
+                }
+                let (first, last) = (run[0].q, run[run.len() - 1].q);
+                if let Some(q) = pts
+                    .iter()
+                    .find(|p| p.probe == Probe::Unmeasured)
+                    .map(|p| p.q)
+                    .or(cert.unmeasured)
+                {
+                    return open(first, last, &format!(
+                        "a side of its plane could not be measured at driver {q:.4}, or the plane does not stay put there"
+                    ));
+                }
+                if let Some((qa, qb, _)) = cert.uncertified {
+                    return open(first, last, &format!(
+                        "a side of its plane is not certified clear between driver {qa:.4} and {qb:.4}"
+                    ));
+                }
+                if let Some([qa, _, qb]) = cert.contacts.first() {
+                    // They touch on that side too: split it again at its own plane.
+                    // The plane just split at again is no progress: the clip's own cut face, a
+                    // hair from the face it was cut off at, reads as a contact there.
+                    let split_before = |(m, k): &([f64; 3], f64)| {
+                        (0..3).all(|i| (n[i] - m[i]).abs() <= 1e-6) && (c - k).abs() <= 1e-3
+                    };
+                    let again = (depth + 1 < SPLIT_DEPTH)
+                        .then(|| {
+                            let r = qa.rel?;
+                            let plane = crate::collide::contact_plane(
+                                &sub_moving.mesh.as_ref()?.moved(&r),
+                                sub_still.mesh.as_ref()?,
+                            )?;
+                            (!split_before(&plane)).then_some((r, plane))
+                        })
+                        .flatten();
+                    let Some((r, (n2, c2))) = again else {
+                        return open(first, last, &format!(
+                            "they touch on a side of its plane too, between driver {:.4} and {:.4}",
+                            qa.q, qb.q
+                        ));
+                    };
+                    self.runs(
+                        (sub_moving, sub_still),
+                        &sub_drift,
+                        &cert.contacts,
+                        (r, n2, c2),
+                        part_allowance,
+                        depth + 1,
+                    )?;
+                }
             }
         }
+        Ok(())
     }
-    result.detail = certified_detail(result.min_separation, true);
-    result
 }
 
 /// One moving pair of a sweep: the still body `s` (the larger), the moving body `m`, their
@@ -3165,7 +3449,7 @@ fn main() {
         let x = |q: f64| 1000.0 * q.powi(3);
         let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
         let mut poses: Vec<f64> = qs.iter().map(|&q| x(q)).collect();
-        refine(&mut qs, &mut poses, &mut |q| x(q), &|a, b| (b - a).abs());
+        refine(&mut qs, &mut poses, &x, &|a, b| (b - a).abs());
         assert_eq!(qs.len(), MAX_SAMPLES);
         assert!(qs.windows(2).all(|w| w[0] < w[1]), "{qs:?}");
         let widest = poses.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
@@ -3179,7 +3463,7 @@ fn main() {
         // Below the cap the samples are each interval halved until fine, in any order.
         let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
         let mut poses: Vec<f64> = qs.clone();
-        refine(&mut qs, &mut poses, &mut |q| q, &|a, b| {
+        refine(&mut qs, &mut poses, &|q| q, &|a, b| {
             (b - a).abs() * 10.0
         });
         assert_eq!(qs.len(), 65, "1/16 of 10 mm halved twice: 0.625 → 0.156 mm");
@@ -3579,3 +3863,4 @@ fn main() {
         }
     }
 }
+

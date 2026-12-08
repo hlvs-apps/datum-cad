@@ -1824,6 +1824,7 @@ fn solve_spring_order(
     let mut search = SpringSearch {
         geom,
         rigid_pairs: (0..slots).map(|_| PairMemo::new(n)).collect(),
+        started: std::time::Instant::now(),
         movers: vec![None; n],
         names: crate::assembly::member_display_names(geom.design, geom.graph),
         screws,
@@ -1841,7 +1842,27 @@ fn solve_spring_order(
         deepest_stall: None,
         steps: Vec::new(),
     };
-    match search.withdraw(backend, vec![true; n]) {
+    // ENVIRONMENT geometry (`reference(…)`, imports: the field, a string drawn for one pose)
+    // is not mounted, so it is absent from this search as from the rigid one
+    // ([`solve_order_located_on`]): neither a step nor an obstacle — unless a moving part
+    // carries it (attached: a claim swept with its owner, gone with it) or a spring bears on
+    // it, whose seat must stay where the spring is installed.
+    let carried: Vec<bool> = (0..n)
+        .map(|m| search.attached.iter().any(|group| group.contains(&m)))
+        .collect();
+    let present: Vec<bool> = geom
+        .graph
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(m, part)| {
+            m == 0
+                || !environment(geom.design, part.shape)
+                || carried[m]
+                || search.scene.is_spring_seat(m)
+        })
+        .collect();
+    match search.withdraw(backend, present) {
         Err(d) => {
             let Some(stall) = search.deepest_stall.take() else {
                 return failure(d);
@@ -1914,6 +1935,8 @@ struct SpringSearch<'a> {
     span: crate::span::Span,
     fixed: Vec<bool>,
     parents: Vec<Option<usize>>,
+    /// When the search started (profiling only — never read by a decision).
+    started: std::time::Instant,
     states_left: usize,
     exhausted: bool,
     failed: BTreeMap<Vec<bool>, crate::diag::Diagnostic>,
@@ -1941,6 +1964,15 @@ impl SpringSearch<'_> {
             return Err(self.warning("the bounded mounting search exhausted its state budget"));
         };
         self.states_left = next;
+        if crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]     mounting search: state with {} members left, depth {}, {} states left, {:.1} s",
+                members.len(),
+                self.steps.len(),
+                next,
+                self.started.elapsed().as_secs_f64()
+            );
+        }
         let mut has_dependents = vec![false; present.len()];
         for &child in &members {
             for member in parent_touch(self.geom.graph, &self.parents, child)
