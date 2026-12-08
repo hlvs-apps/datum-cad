@@ -618,14 +618,13 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         .zip(assembly_stems)
         .map(|((name, _, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
-    // Per deliverable, the leaves it holds ONLY inside a `reference(…)` compound: environment
-    // geometry although the leaf itself carries no mark (`reference(union(a, b))` marks the
-    // union, the export flattens it). Per deliverable, so a part another emit merely shows as
-    // a reference is still printed where it is emitted for real.
-    let mut reference_only: BTreeMap<&str, BTreeSet<ShapeId>> = BTreeMap::new();
-    for &(deliverable, root) in emits {
+    // The leaves the design holds ONLY inside `reference(…)` compounds: environment geometry
+    // although the leaf itself carries no mark (`reference(union(a, b))` marks the union, the
+    // export flattens it). A leaf any emit also holds outside a reference — emitted on its own,
+    // or a plain member somewhere — is made, whichever emit plans it first.
+    let (mut under, mut plain) = (BTreeSet::new(), BTreeSet::new());
+    for &(_, root) in emits {
         if let Some(root) = root {
-            let (mut under, mut plain) = (BTreeSet::new(), BTreeSet::new());
             reference_leaves(
                 design,
                 root,
@@ -634,12 +633,9 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 &mut under,
                 &mut plain,
             );
-            reference_only
-                .entry(deliverable)
-                .or_default()
-                .extend(under.difference(&plain));
         }
     }
+    let reference_only: BTreeSet<ShapeId> = under.difference(&plain).copied().collect();
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
         let manufacturing = resolver.part(shape);
         let reference = design.is_reference(shape);
@@ -651,9 +647,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         // reference compound, or an imported assembly (a purchased one, as `import_assembly`
         // loads it).
         let environment = reference
-            || reference_only
-                .get(deliverable.as_str())
-                .is_some_and(|leaves| leaves.contains(&shape))
+            || reference_only.contains(&shape)
             || matches!(
                 design
                     .shapes
@@ -1247,28 +1241,41 @@ mod tests {
         assert_eq!(plan.print_sets.len(), 1, "{:?}", plan.print_sets);
     }
 
-    // Value: protects=whether a leaf is environment geometry is decided by the deliverable
-    // that plans it: a part emitted on its own stays printed — and a laser plate keeps its
-    // cut files — although another emit shows it inside a `reference(…)` compound;
-    // fails_when=one design-wide reference set drops the plate's kerf (no SVG / DXF) or the
-    // part from its 3MF; why_new=final review found the design-wide set; seam=none.
+    // Value: protects=a part emitted on its own stays printed — and a laser plate keeps its
+    // cut files — although another emit shows it inside a `reference(…)` compound, in either
+    // emit order; fails_when=one design-wide reference set drops the plate's kerf (no SVG /
+    // DXF) or the part from its 3MF, or the result depends on which emit plans the part first;
+    // why_new=final review found the design-wide set, then its order dependence; seam=none.
     #[test]
     fn a_part_shown_as_a_reference_elsewhere_is_still_made_where_it_is_emitted() {
-        let r = crate::pipeline::compile(
-            r#"
-            fn main() {
+        for reference_first in [false, true] {
+            let solo = "emit plate; emit knob;";
+            let shown = "emit union(base, reference(union(plate, knob, wall)));";
+            let (first, second) = if reference_first {
+                (shown, solo)
+            } else {
+                (solo, shown)
+            };
+            let src = format!(
+                r#"
+            fn main() {{
                 process fdm;
                 let plate = box(30mm, 20mm, 3mm);
-                plate.process = laser_cut { kerf: 0.2mm };
+                plate.process = laser_cut {{ kerf: 0.2mm }};
                 let knob = move(sphere(5mm), 0mm, 40mm, 0mm);
-                emit plate;
-                emit knob;
                 let wall = move(box(5mm, 50mm, 50mm), 60mm, 0mm, 0mm);
                 let base = move(box(40mm, 40mm, 4mm), 0mm, 0mm, -20mm);
-                emit union(base, reference(union(plate, knob, wall)));
-            }
-        "#,
-        );
+                {first}
+                {second}
+            }}
+        "#
+            );
+            a_part_shown_as_a_reference_elsewhere_case(&src);
+        }
+    }
+
+    fn a_part_shown_as_a_reference_elsewhere_case(src: &str) {
+        let r = crate::pipeline::compile(src);
         assert!(r.accepted(), "{:?}", r.diagnostics);
         let design = r.design.expect("ir");
         let plan = plan_parts(&design, &r.emits);

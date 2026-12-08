@@ -355,11 +355,12 @@ fn a_failed_export_never_loses_the_users_previous_files() {
     // earlier files are still there, byte for byte; nothing new and no staging directory is
     // left behind.
     // The earlier 3MF is one datum wrote (a foreign one would stop the export before it
-    // reaches the blocker): exported once into a side directory.
+    // reaches the blocker) with OTHER contents than this export's, so a replacement shows:
+    // another design's 3MF, exported into a side directory.
     let earlier = unique_tmp("keep_old_3mf");
-    let (code, _, stderr) = export(&example("glued_assembly.datum"), &earlier);
+    let (code, _, stderr) = export(&example("fillet_box.datum"), &earlier);
     assert_eq!(code, Some(0), "{stderr}");
-    let old_3mf = std::fs::read(earlier.join("glued_assembly.3mf")).expect("earlier 3mf");
+    let old_3mf = std::fs::read(earlier.join("rounded_block.3mf")).expect("earlier 3mf");
     let _ = std::fs::remove_dir_all(&earlier);
     let out = unique_tmp("keep_old");
     std::fs::create_dir_all(out.join("pad.stl")).expect("mk blocker");

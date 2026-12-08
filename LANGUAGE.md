@@ -4124,10 +4124,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
   an existing `<deliverable>.3mf` that datum did not write (its own three parts, `datum` as
   the model's `Application`) is never replaced — checked before meshing and again right before
   the files are moved into place: the export stops with `E0510` and writes nothing — move or
-  rename the project. Imported assemblies (`import_assembly`) are environment geometry too. Every mesh (STL, 3MF; also
-  `build -o x.stl`) lies within `--deflection` of the exact surface — default 0.01 mm, measured
-  on every triangle (its centre and edge midpoints against the surface) and refined until it
-  holds.
+  rename the project. Imported assemblies (`import_assembly`) are environment geometry too.
+  Every mesh (STL, 3MF; also `build -o x.stl`) lies within `--deflection` of the exact surface
+  — default 0.01 mm, measured on every triangle (its centre and edge midpoints against the
+  surface) and refined until it holds.
 - `datum export FILE --target fusion -o DIR [--fn <part>] [--set name=value]… [--param name]…
   [--part <name>] [--strict]` — PARAMETRIC export to Autodesk Fusion: the part function (default
   the first `emit`), pinned like `datum configure` (its defaults, `--set`; a struct argument or

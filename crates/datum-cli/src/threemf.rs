@@ -714,7 +714,12 @@ mod tests {
         // Without its Application line it is not datum's, even with the marker's text (escaped)
         // in its title.
         let bare = model_xml(APPLICATION, &objects).replace(&format!(" {APPLICATION}\n"), "");
-        let bare = zip(&[(MODEL_ENTRY, bare.as_bytes())]).unwrap();
+        let bare = zip(&[
+            ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+            ("_rels/.rels", RELS.as_bytes()),
+            (MODEL_ENTRY, bare.as_bytes()),
+        ])
+        .unwrap();
         assert!(!written_by_datum(&bare));
         // Not a ZIP, truncated, empty: not datum's, and no panic.
         assert!(!written_by_datum(b"solid stl"));
