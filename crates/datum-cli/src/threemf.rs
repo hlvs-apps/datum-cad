@@ -238,12 +238,13 @@ fn model_xml(title: &str, objects: &[PrintObject<'_>]) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" \
          xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n",
     );
+    // The Application line first: [`written_by_datum`] reads only the model's start.
+    let _ = writeln!(x, " {APPLICATION}");
     let _ = writeln!(
         x,
         " <metadata name=\"Title\">{}</metadata>",
         xml_escape(title)
     );
-    let _ = writeln!(x, " {APPLICATION}");
     x.push_str(" <resources>\n");
     for (i, o) in objects.iter().enumerate() {
         let _ = writeln!(
@@ -384,11 +385,12 @@ fn zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Whether `bytes` is a 3MF datum wrote: a ZIP whose model part (`3D/3dmodel.model`,
-/// stored or DEFLATE) names `datum` as its `Application` near its start. Anything else — a
-/// slicer's project saved into the file, another program's 3MF, not a ZIP at all — is not,
-/// and the export does not replace it. Reads only through the central directory, at most
-/// the model's first 64 KiB, never panics on a malformed archive.
+/// Whether `bytes` is a 3MF datum wrote: a ZIP of exactly datum's three parts (content types,
+/// relationships, model — a slicer project adds its own: settings, plates, thumbnails) whose
+/// model (stored or DEFLATE) names `datum` as its `Application` before its resources.
+/// Anything else — a slicer's project saved into the file, another program's 3MF, not a ZIP
+/// at all — is not, and the export does not replace it. Reads only through the central
+/// directory, at most the model's first 64 KiB, never panics on a malformed archive.
 pub fn written_by_datum(bytes: &[u8]) -> bool {
     use std::io::Read as _;
     let u16_at = |o: usize| -> Option<usize> {
@@ -405,6 +407,12 @@ pub fn written_by_datum(bytes: &[u8]) -> bool {
             .rev()
             .find(|&o| u32_at(o) == Some(0x0605_4b50))?;
         let (count, mut cd) = (u16_at(end + 10)?, u32_at(end + 16)?);
+        // Exactly datum's parts, in any order.
+        if count != 3 {
+            return None;
+        }
+        let mut names: Vec<&[u8]> = Vec::with_capacity(3);
+        let mut model = None;
         for _ in 0..count {
             if u32_at(cd)? != 0x0201_4b50 {
                 return None;
@@ -414,6 +422,7 @@ pub fn written_by_datum(bytes: &[u8]) -> bool {
                 (u16_at(cd + 28)?, u16_at(cd + 30)?, u16_at(cd + 32)?);
             let local = u32_at(cd + 42)?;
             let name = bytes.get(cd + 46..cd + 46 + name_len)?;
+            names.push(name);
             if name == MODEL_ENTRY.as_bytes() {
                 if u32_at(local)? != 0x0403_4b50 {
                     return None;
@@ -431,11 +440,20 @@ pub fn written_by_datum(bytes: &[u8]) -> bool {
                     }
                     _ => return None,
                 }
-                return Some(head);
+                model = Some(head);
             }
             cd += 46 + name_len + extra_len + comment_len;
         }
-        None
+        names.sort_unstable();
+        let ours: [&[u8]; 3] = [
+            MODEL_ENTRY.as_bytes(),
+            b"[Content_Types].xml",
+            b"_rels/.rels",
+        ];
+        if names != ours {
+            return None;
+        }
+        model
     };
     model().is_some_and(|head| {
         String::from_utf8_lossy(&head)
@@ -679,6 +697,20 @@ mod tests {
         ])
         .unwrap();
         assert!(!written_by_datum(&project));
+        // A tool that keeps datum's Application line but adds its own parts (settings, plates)
+        // made it a project: not datum's either.
+        let kept = model_xml("rig", &objects);
+        let kept = zip(&[
+            ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+            ("_rels/.rels", RELS.as_bytes()),
+            (MODEL_ENTRY, kept.as_bytes()),
+            ("Metadata/project_settings.config", b"{}".as_slice()),
+        ])
+        .unwrap();
+        assert!(!written_by_datum(&kept));
+        // A title longer than the 64 KiB the check reads does not hide datum's own line.
+        let long = "x".repeat(70_000);
+        assert!(written_by_datum(&package(&long, &objects).unwrap()));
         // Without its Application line it is not datum's, even with the marker's text (escaped)
         // in its title.
         let bare = model_xml(APPLICATION, &objects).replace(&format!(" {APPLICATION}\n"), "");

@@ -354,21 +354,32 @@ fn a_failed_export_never_loses_the_users_previous_files() {
     // plus a DIRECTORY named `pad.stl` in the way. The export fails (E0510) — and the
     // earlier files are still there, byte for byte; nothing new and no staging directory is
     // left behind.
+    // The earlier 3MF is one datum wrote (a foreign one would stop the export before it
+    // reaches the blocker): exported once into a side directory.
+    let earlier = unique_tmp("keep_old_3mf");
+    let (code, _, stderr) = export(&example("glued_assembly.datum"), &earlier);
+    assert_eq!(code, Some(0), "{stderr}");
+    let old_3mf = std::fs::read(earlier.join("glued_assembly.3mf")).expect("earlier 3mf");
+    let _ = std::fs::remove_dir_all(&earlier);
     let out = unique_tmp("keep_old");
     std::fs::create_dir_all(out.join("pad.stl")).expect("mk blocker");
     std::fs::write(out.join("base.step"), b"OLD-STEP").expect("old step");
     std::fs::write(out.join("disc.stl"), b"OLD-STL").expect("old stl");
-    std::fs::write(out.join("glued_assembly.3mf"), b"OLD-3MF").expect("old 3mf");
+    std::fs::write(out.join("glued_assembly.3mf"), &old_3mf).expect("old 3mf");
     let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out);
     assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stderr.contains("[E0510]"), "{stderr}");
+    assert!(
+        stderr.contains("pad.stl"),
+        "the blocker, not the 3MF: {stderr}"
+    );
     assert_eq!(
         files_in(&out),
         ["base.step", "disc.stl", "glued_assembly.3mf", "pad.stl"]
     );
     assert_eq!(
         std::fs::read(out.join("glued_assembly.3mf")).expect("kept"),
-        b"OLD-3MF"
+        old_3mf
     );
     assert_eq!(
         std::fs::read(out.join("base.step")).expect("kept"),

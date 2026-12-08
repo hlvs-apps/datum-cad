@@ -4121,8 +4121,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
   the FIRST deliverable that plans it, with all its copies — like its STL — so the 3MFs together
   are exactly the print list (a later deliverable's 3MF lacks it); deliverables of the same
   name share one 3MF. A slicer saves its project (supports, plates) into the 3MF it opened, so
-  an existing `<deliverable>.3mf` that datum did not write is never replaced: the export stops
-  with `E0510` and writes nothing — move or rename the project. Every mesh (STL, 3MF; also
+  an existing `<deliverable>.3mf` that datum did not write (its own three parts, `datum` as
+  the model's `Application`) is never replaced — checked before meshing and again right before
+  the files are moved into place: the export stops with `E0510` and writes nothing — move or
+  rename the project. Imported assemblies (`import_assembly`) are environment geometry too. Every mesh (STL, 3MF; also
   `build -o x.stl`) lies within `--deflection` of the exact surface — default 0.01 mm, measured
   on every triangle (its centre and edge midpoints against the surface) and refined until it
   holds.

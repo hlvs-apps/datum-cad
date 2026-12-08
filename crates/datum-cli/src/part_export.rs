@@ -421,26 +421,9 @@ fn stage_and_commit(
 ) -> Result<Written, StageError> {
     // A 3MF in the way that datum did not write — a slicer saves its project (supports,
     // modifiers, plates) into the 3MF it opened — is never replaced: refused before anything
-    // is meshed or staged.
-    for set in print_sets {
-        let path = dir.join(format!("{}.3mf", set.stem));
-        if !path.is_file() {
-            continue; // absent, or a directory the commit's own preflight refuses
-        }
-        let ours = std::fs::read(&path)
-            .map(|bytes| crate::threemf::written_by_datum(&bytes))
-            .map_err(|e| format!("could not read `{}`: {e}", path.display()))?;
-        if !ours {
-            return Err(format!(
-                "`{}` was not written by datum (a slicer project saved into it?) — move or \
-                 rename it to export `{}`'s 3MF; nothing was written to `{}`",
-                path.display(),
-                set.name,
-                dir.display()
-            )
-            .into());
-        }
-    }
+    // is meshed or staged, and checked again right before the commit (meshing takes a while,
+    // the slicer may save meanwhile).
+    foreign_3mf(dir, print_sets)?;
     let staging = Staging::new(dir)?;
     let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
@@ -660,6 +643,7 @@ fn stage_and_commit(
         .chain(written_assemblies.iter().map(|a| a.step.clone()))
         .chain(prints.iter().map(|p| p.path.clone()))
         .collect();
+    foreign_3mf(dir, print_sets)?;
     staging.commit(&targets)?;
     Ok(Written {
         parts,
@@ -667,6 +651,38 @@ fn stage_and_commit(
         prints,
         warnings,
     })
+}
+
+/// `Err` (the E0510 reason) when a print set's `<stem>.3mf` in `dir` is not one datum wrote
+/// ([`crate::threemf::written_by_datum`]): a symbolic link, a file larger than any 3MF datum
+/// writes, or a package that is not datum's. Absent is fine; a directory is left to the
+/// commit's own preflight.
+#[cfg(feature = "occt")]
+fn foreign_3mf(dir: &Path, print_sets: &[PlannedPrintSet]) -> Result<(), String> {
+    for set in print_sets {
+        let path = dir.join(format!("{}.3mf", set.stem));
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue; // absent
+        };
+        if meta.is_dir() {
+            continue;
+        }
+        let ours = meta.is_file()
+            && meta.len() < u64::from(u32::MAX)
+            && std::fs::read(&path)
+                .map(|bytes| crate::threemf::written_by_datum(&bytes))
+                .map_err(|e| format!("could not read `{}`: {e}", path.display()))?;
+        if !ours {
+            return Err(format!(
+                "`{}` was not written by datum (a slicer project saved into it?) — move or \
+                 rename it to export `{}`'s 3MF; nothing was written to `{}`",
+                path.display(),
+                set.name,
+                dir.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A fresh, uniquely named staging directory inside an export directory (same file system):

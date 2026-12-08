@@ -618,21 +618,49 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         .zip(assembly_stems)
         .map(|((name, _, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
-    // The leaves of a `reference(…)` compound: environment geometry although the leaf itself
-    // carries no mark (`reference(union(a, b))` marks the union, the export flattens it).
-    let mut in_reference = BTreeSet::new();
-    for &(_, root) in emits {
+    // Per deliverable, the leaves it holds ONLY inside a `reference(…)` compound: environment
+    // geometry although the leaf itself carries no mark (`reference(union(a, b))` marks the
+    // union, the export flattens it). Per deliverable, so a part another emit merely shows as
+    // a reference is still printed where it is emitted for real.
+    let mut reference_only: BTreeMap<&str, BTreeSet<ShapeId>> = BTreeMap::new();
+    for &(deliverable, root) in emits {
         if let Some(root) = root {
-            reference_leaves(design, root, false, &mut BTreeSet::new(), &mut in_reference);
+            let (mut under, mut plain) = (BTreeSet::new(), BTreeSet::new());
+            reference_leaves(
+                design,
+                root,
+                false,
+                &mut BTreeSet::new(),
+                &mut under,
+                &mut plain,
+            );
+            reference_only
+                .entry(deliverable)
+                .or_default()
+                .extend(under.difference(&plain));
         }
     }
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
         let manufacturing = resolver.part(shape);
-        let reference = design.is_reference(shape) || in_reference.contains(&shape);
+        let reference = design.is_reference(shape);
         let laser_kerf_mm = manufacturing
             .laser_kerf
             .filter(|_| !reference)
             .map(|kerf| kerf.value);
+        // Environment geometry is never printed: a reference, a leaf held only inside a
+        // reference compound, or an imported assembly (a purchased one, as `import_assembly`
+        // loads it).
+        let environment = reference
+            || reference_only
+                .get(deliverable.as_str())
+                .is_some_and(|leaves| leaves.contains(&shape))
+            || matches!(
+                design
+                    .shapes
+                    .get(crate::history::strip_rigid_transforms(design, shape).0)
+                    .map(|s| &s.kind),
+                Some(crate::ir::ShapeKind::ImportedAssembly { .. })
+            );
         plan.parts.push(PlannedPart {
             name,
             deliverable,
@@ -644,7 +672,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             laser_kerf_mm,
             count: counts.get(k).copied().unwrap_or(1),
             member: members.get(k).cloned().flatten(),
-            printed: !reference && laser_kerf_mm.is_none() && printed_by(manufacturing.process),
+            printed: !environment && laser_kerf_mm.is_none() && printed_by(manufacturing.process),
         });
     }
     for (print, stem) in coils.into_iter().zip(coil_stems) {
@@ -686,30 +714,34 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
     plan
 }
 
-/// Collect into `out` the leaf members (as [`crate::assembly::leaf_members`] flattens a
-/// `union`) of `shape` that lie inside a `reference(…)` compound — `under` once an enclosing
-/// union is one. `seen` guards a cyclic IR.
+/// Sort the leaf members (as [`crate::assembly::leaf_members`] flattens a `union`) of `shape`
+/// by where they occur: inside a `reference(…)` compound (`under`, once an enclosing union is
+/// one) or not (`plain`) — a leaf can be both. `seen` (shape, inside) guards a cyclic IR and a
+/// shared sub-union.
 fn reference_leaves(
     design: &Design,
     shape: ShapeId,
-    under: bool,
-    seen: &mut BTreeSet<ShapeId>,
-    out: &mut BTreeSet<ShapeId>,
+    inside: bool,
+    seen: &mut BTreeSet<(ShapeId, bool)>,
+    under: &mut BTreeSet<ShapeId>,
+    plain: &mut BTreeSet<ShapeId>,
 ) {
-    if !seen.insert(shape) {
+    let inside = inside || design.is_reference(shape);
+    if !seen.insert((shape, inside)) {
         return;
     }
-    let under = under || design.is_reference(shape);
     match design.shapes.get(shape.0) {
         Some(s) if matches!(s.kind, crate::ir::ShapeKind::Union) => {
             for &input in &s.inputs {
-                reference_leaves(design, input, under, seen, out);
+                reference_leaves(design, input, inside, seen, under, plain);
             }
         }
-        _ if under => {
-            out.insert(shape);
+        _ if inside => {
+            under.insert(shape);
         }
-        _ => {}
+        _ => {
+            plain.insert(shape);
+        }
     }
 }
 
@@ -1213,5 +1245,54 @@ mod tests {
             .collect();
         assert_eq!(printed, ["table"], "{:?}", plan.parts);
         assert_eq!(plan.print_sets.len(), 1, "{:?}", plan.print_sets);
+    }
+
+    // Value: protects=whether a leaf is environment geometry is decided by the deliverable
+    // that plans it: a part emitted on its own stays printed — and a laser plate keeps its
+    // cut files — although another emit shows it inside a `reference(…)` compound;
+    // fails_when=one design-wide reference set drops the plate's kerf (no SVG / DXF) or the
+    // part from its 3MF; why_new=final review found the design-wide set; seam=none.
+    #[test]
+    fn a_part_shown_as_a_reference_elsewhere_is_still_made_where_it_is_emitted() {
+        let r = crate::pipeline::compile(
+            r#"
+            fn main() {
+                process fdm;
+                let plate = box(30mm, 20mm, 3mm);
+                plate.process = laser_cut { kerf: 0.2mm };
+                let knob = move(sphere(5mm), 0mm, 40mm, 0mm);
+                emit plate;
+                emit knob;
+                let wall = move(box(5mm, 50mm, 50mm), 60mm, 0mm, 0mm);
+                let base = move(box(40mm, 40mm, 4mm), 0mm, 0mm, -20mm);
+                emit union(base, reference(union(plate, knob, wall)));
+            }
+        "#,
+        );
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("ir");
+        let plan = plan_parts(&design, &r.emits);
+        let plate = plan
+            .parts
+            .iter()
+            .find(|p| p.name == "plate")
+            .expect("plate");
+        assert_eq!(
+            plate.laser_kerf_mm,
+            Some(0.2),
+            "the plate keeps its cut files"
+        );
+        let knob = plan.parts.iter().find(|p| p.name == "knob").expect("knob");
+        assert!(knob.printed, "the knob is printed where it is emitted");
+        assert!(
+            plan.parts.iter().any(|p| p.name == "base" && p.printed),
+            "{:?}",
+            plan.parts
+        );
+        assert!(
+            !plan.parts.iter().any(|p| p.name == "wall" && p.printed),
+            "{:?}",
+            plan.parts
+        );
     }
 }

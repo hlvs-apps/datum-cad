@@ -333,4 +333,17 @@ fn a_reexport_replaces_its_own_3mf_but_never_a_slicer_project() {
         b"PK slicer project"
     );
     assert_eq!(std::fs::read(out.join("knob.stl")).unwrap(), b"OLD-STL");
+    // A symbolic link in its place (even a dangling one) is not datum's file either.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(out.join("knob.3mf")).unwrap();
+        std::os::unix::fs::symlink(dir.join("gone.3mf"), out.join("knob.3mf")).unwrap();
+        let (code, stdout, stderr) = export(&src, &out);
+        assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+        assert!(stderr.contains("not written by datum"), "{stderr}");
+        assert!(std::fs::symlink_metadata(out.join("knob.3mf"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
 }
