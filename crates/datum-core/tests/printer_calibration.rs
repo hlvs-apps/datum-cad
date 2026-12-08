@@ -366,3 +366,27 @@ fn patterns_are_followed_and_an_untraceable_thread_warns() {
         r.diagnostics[0].message
     );
 }
+
+// Value: protects=the coupon datum writes is a design that compiles, holds every piece at its
+// ladder clearance in plate order, and is NOT moved by a calibration (each clearance is
+// written as the 4th argument — a coupon printed in a calibrated project still measures
+// against datum's tested thread, as its legend says); fails_when=the generator writes a form
+// datum refuses, drops the 4th argument at 0mm, or a piece's thread differs from the ladder;
+// why_new=the coupon generator is new; seam=calibration::coupon → pipeline; no_claim=the
+// kernel build of the plate (the CLI test builds one).
+#[test]
+fn the_coupon_compiles_and_no_calibration_moves_it() {
+    use datum_core::calibration::coupon::{generate, DEFAULT_LADDER};
+    let c = generate(&[(6.0, 1.0), (8.0, 1.25), (12.0, 1.75)], &DEFAULT_LADDER).unwrap();
+    let plain = compile(&c.source);
+    assert!(plain.accepted(), "{:?}", plain.diagnostics);
+    let want: Vec<f64> = c.pieces.iter().map(|p| p.clearance).collect();
+    assert_eq!(clearances(&plain), want);
+    // M6: 3 screws (a looser printed M6 screw does not engage), 10 nuts; M8 and M12: 15 each
+    assert_eq!(want.len(), 43);
+    let cal = calibration(&format!("{M6}{M8_BY_ORIENTATION}"));
+    let r = compile_calibrated(&c.source, &cal);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    assert_eq!(format!("{:#?}", r.design), format!("{:#?}", plain.design));
+    assert_eq!(r.diagnostics, plain.diagnostics);
+}

@@ -4011,6 +4011,24 @@ note = "best pair: screw 1 groove, nut 1 groove, no play"   # optional
   Every value must be one the builders accept (`|c|` at most a quarter pitch, a printed screw from
   M6, a hole from M5, engaging the tested partner — the `E0499` rules), so a calibration never makes
   every thread call of a design fail.
+- **The coupon.** `datum calibrate coupon -o coupon.datum --size M8 --size M12 [--center <mm>]
+  [--step <mm>] [--steps 3|5|7]` writes the marked TEST COUPON of those sizes as an ordinary design:
+  per size a row of screws printed standing (head on the bed), a row of nuts printed standing (axis
+  vertical) and a row printed lying (axis horizontal), one piece per step of the clearance LADDER
+  `center + (k − mid) × step` (default `0mm`, `0.05mm`, 5 steps: −0.10 … +0.10 mm). Every piece
+  carries its clearance as the 4th argument, so no calibration moves a coupon. Marks (the same on
+  every piece): the step `k` = the number of GROOVES across one side face (1 = the tightest), the
+  print orientation = the number of DOTS on one end face (1 standing, 2 lying). A step the builders
+  refuse is left out with a `note:` (a printed M6 screw looser than +0.008 mm does not engage the
+  tested hole). The legend is printed and heads the file, with one machine-readable line per size,
+  piece and orientation (`// datum-coupon M8x1.25 hole lying 1=-0.1mm 2=-0.05mm …`). Print it with
+  `datum build coupon.datum -o coupon.stl` (every piece in its print orientation; the coupon proves
+  no two pieces touch) or `datum export coupon.datum -o dir` (each piece alone). `-o` must be a
+  `.datum` file and is only overwritten when it is a coupon datum wrote (first line `// datum
+  calibrate coupon`); anything else, a bad size or ladder is refused, exit `2`. Then screw every
+  screw into the nuts of its size and note the screw and the standing and lying nut of the best pair
+  (no play, no force). A best piece at the END of the ladder means the right value may lie beyond
+  it: print a coupon centred there (`--center -0.1mm`).
 
 > **Status.** The compiler builds with a calibration it is handed (`pipeline::compile_calibrated`,
 > `param::compile_parametric_calibrated`); where a project keeps its calibration and how the

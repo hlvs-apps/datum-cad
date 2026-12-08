@@ -34,6 +34,7 @@
 //!   Every value must be one the builders accept ([`printed_thread::validate_with`]): at most
 //!   a quarter pitch, a printed screw from M6, a hole from M5, and engaging the tested partner
 //!   — so a calibration never turns a design's every thread call into an `E0499`.
+//! - **The coupon** ([`coupon`]): the marked test plate that measures it, as datum source.
 //! - **Recording** a coupon's result ([`ThreadCalibration::record`]): the measured values
 //!   replace those of the same size, piece and orientation; every other value stays.
 //!
@@ -45,6 +46,8 @@ use crate::diag::{Diagnostic, Label};
 use crate::naming::{get, parse_toml, toml_str, Reader, Tv};
 use crate::printed_thread::{self, Kind};
 use crate::span::Span;
+
+pub mod coupon;
 
 /// How a printed thread lies on the bed: its axis against the build direction (the part's
 /// `print_up`, LANGUAGE.md §7.4).

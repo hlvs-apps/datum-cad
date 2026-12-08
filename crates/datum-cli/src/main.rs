@@ -28,6 +28,8 @@
 //! - `datum inspect <PATH>` — measure a geometry file (STEP / STL) or a design's built
 //!   deliverables: bodies, `--section` curves, `--ray` crossings, `--thread` fits and
 //!   screw / hole pairs (see [`inspect`]).
+//! - `datum calibrate coupon -o <coupon.datum> --size M8 …` — write the marked printed-thread
+//!   test coupon (see [`calibrate`]).
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
 //!
 //! Exit codes:
@@ -49,6 +51,7 @@ use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod calibrate;
 mod fusion_push;
 mod fusion_sync;
 mod gate_cache;
@@ -648,6 +651,13 @@ enum Command {
         render: Option<PathBuf>,
     },
 
+    /// PRINTER CALIBRATION (LANGUAGE.md §11.4): write the marked thread test coupon that
+    /// measures a printer's thread fit.
+    Calibrate {
+        #[command(subcommand)]
+        action: calibrate::CalibrateAction,
+    },
+
     /// Part names and the project's name REGISTRY (LANGUAGE.md §7.5): list the design's
     /// named parts, register new names, rename / retire / rebind a registered one.
     Names {
@@ -809,6 +819,7 @@ fn main() -> ExitCode {
         ),
         Command::Bom { file } => run_bom(&file),
         Command::Names { action } => names::run(&action),
+        Command::Calibrate { action } => calibrate::run(&action),
         Command::Draw {
             file,
             output,
