@@ -61,8 +61,13 @@ pub(crate) fn pool() -> Option<&'static rayon::ThreadPool> {
     .as_ref()
 }
 
-/// The context, shared READ-ONLY by the workers of one batch.
-struct Shared<'a>(&'a ffi::OcctCtx);
+/// The context, shared READ-ONLY by the workers of one batch, and the batch's operand facts
+/// (`SolidFacts` in `shim.h`: whether a solid is inverted, an operand's volume — what the
+/// common volumes of the batch learn about an operand, kept per exact shape so the still body
+/// of a hundred probes is checked once). The facts live exactly as long as the batch: they
+/// are made before its workers start and dropped when [`answer_until`] returns, so they never
+/// see an operand change.
+struct Shared<'a>(&'a ffi::OcctCtx, &'a ffi::SolidFacts);
 
 // SAFETY: the workers call nothing through it but `pair_query`, a `const` method that
 // reads the arena (`at`) and runs read-only kernel queries and non-destructive,
@@ -73,6 +78,8 @@ struct Shared<'a>(&'a ffi::OcctCtx);
 // `Free` flag; [`answer_until`] clears it on every operand before the workers start, so
 // those concurrent writes store back the value already there (a formal race on a flag
 // word, as in OCCT's own parallel booleans, that changes no bit), and no result reads it.
+// The facts are written by the queries concurrently, but only under their own locks (a map
+// lock, then one lock per shape), and each fact is a pure function of its shape.
 unsafe impl Sync for Shared<'_> {}
 
 impl Shared<'_> {
@@ -95,9 +102,15 @@ impl Shared<'_> {
             PairMeasure::CommonVolume => (2, 0.0),
             PairMeasure::SeparationThenCommon { apart_above } => (3, apart_above),
         };
-        let raw = self
-            .0
-            .pair_query(q.a.0, q.b.0, &place, measure, apart_above, inner_parallel);
+        let raw = self.0.pair_query(
+            q.a.0,
+            q.b.0,
+            &place,
+            measure,
+            apart_above,
+            inner_parallel,
+            self.1,
+        );
         PairAnswer {
             first: if raw.first_ok {
                 Ok(raw.first)
@@ -136,7 +149,18 @@ pub(crate) fn answer_until(
     };
     let operands: Vec<usize> = queries.iter().flat_map(|q| [q.a.0, q.b.0]).collect();
     ctx.as_mut().freeze_operands(&operands);
-    let shared = Shared(ctx.into_ref().get_ref());
+    let facts = ffi::new_solid_facts();
+    let Some(facts) = facts.as_ref() else {
+        // Null only when the process is out of memory.
+        let gone = || PairAnswer {
+            first: Err(GeometryError::new(
+                "the OCCT operand facts could not be made",
+            )),
+            then: None,
+        };
+        return queries.iter().map(|_| Some(gone())).collect();
+    };
+    let shared = Shared(ctx.into_ref().get_ref(), facts);
     let n = queries.len();
     let slots: Vec<OnceLock<PairAnswer>> = (0..n).map(|_| OnceLock::new()).collect();
     let next = AtomicUsize::new(0);

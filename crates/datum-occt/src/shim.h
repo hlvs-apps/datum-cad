@@ -35,6 +35,22 @@ struct MateResult;
 struct ShapeBundle {
   std::vector<TopoDS_Shape> shapes;
 };
+
+// What `common_volume`'s booleans learn about their operands that depends on the operand alone
+// — whether a solid is inverted, an operand's volume — kept per exact shape for as long as no
+// operand can change: one batch of `pair_query` calls (made by the batch, shared by its
+// threads: internally locked), one `exact_pairs` batch, one `common_volume` call. Defined in
+// shim.cpp (`SolidFacts::Impl`, with the exactness argument).
+struct SolidFacts {
+  SolidFacts();
+  ~SolidFacts();
+  SolidFacts(const SolidFacts&) = delete;
+  SolidFacts& operator=(const SolidFacts&) = delete;
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+};
+std::unique_ptr<SolidFacts> new_solid_facts();
+
 struct BBoxResult;
 struct CentroidResult;
 struct PairAnswerRaw;
@@ -543,8 +559,11 @@ struct OcctCtx {
   // — never run here). Never throws: an error is the answer's message.
   // `inner_parallel`: whether its distances may also spread over OCCT's thread pool (no
   // when the batch's workers keep every core busy already; the answer is the same).
+  // `facts`: the BATCH's operand facts (`SolidFacts`, one per batch, shared by its queries:
+  // nothing writes to the operands while the batch runs; the answer is the same).
   PairAnswerRaw pair_query(std::size_t a, std::size_t b, rust::Slice<const double> place,
-                           std::uint8_t measure, double apart_above, bool inner_parallel) const;
+                           std::uint8_t measure, double apart_above, bool inner_parallel,
+                           const SolidFacts& facts) const;
   // FREEZE every live shape of `handles` before a batch of `pair_query` calls over them:
   // clear its top-level TShape's `Free` flag, the one shared-state write a query makes
   // (`TopoDS_Builder::Add` clears it on a shape it puts into a compound — `boundary_gap`
@@ -669,6 +688,12 @@ void set_gap_reference(bool on);
 // TESTS: how many queries the gap engine has measured on this thread (0 where OCCT's version
 // has no engine).
 std::uint64_t gap_engine_queries();
+// TESTS: `true` measures this thread's commons without operand facts (`SolidFacts`): every
+// boolean checks its solids for inversion itself, every operand volume is measured anew (the
+// same values, bit for bit).
+void set_common_reference(bool on);
+// TESTS: how many booleans on this thread left their inverted-solid check to the facts.
+std::uint64_t common_checks_skipped();
 rust::String occt_version();
 // Whether `render_shaded` draws through X11 / GLX (`DATUM_RENDER_XW`: Linux, FreeBSD) and so
 // needs an X display; false where OCCT's GL driver uses the platform's own (macOS: Cocoa).

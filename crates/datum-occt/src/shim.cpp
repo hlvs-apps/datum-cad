@@ -45,6 +45,7 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
+#include <BOPTools_AlgoTools.hxx>
 #include <BinTools.hxx>
 #include <StepRepr_RepresentationItem.hxx>
 #include <StepRepr_RepresentationContext.hxx>
@@ -8411,10 +8412,164 @@ bool OcctCtx::separation_exceeds(std::size_t a, std::size_t b, double eps) {
   }
 }
 
+// ---- the operand facts of `common_volume` --------------------------------------------------
+// A common (`common_of`) asks two things of its operands that depend on the operand alone and
+// are dear for a big one — and a batch asks them of the SAME operand once per query (the still
+// body of ~100 motion probes, a big part in several exact pairs, the solids of a compound
+// against every solid of the other operand):
+//
+//  * whether a solid is INVERTED. OCCT's boolean classifies an infinite point against every
+//    solid of its arguments (BOPDS_DS::BuildBndBoxSolid → BOPTools_AlgoTools::IsInvertedSolid:
+//    a BRepClass3d_SolidClassifier over all its faces) — a third of a probe's common. That
+//    check is the ONLY thing the builder's `CheckInverted` flag switches (OCCT 7.9:
+//    BOPAlgo_Builder_3.cxx, FillIn3DParts → BuildBndBoxSolid; no other BOPAlgo / BOPDS /
+//    BRepAlgoAPI code reads it), and its verdict only replaces a solid's box by the whole
+//    space when the solid is inverted. So a common whose argument solids are ALL known not to
+//    be inverted — `IsInvertedSolid` itself, on exactly the solids the boolean's data structure
+//    holds (each solid of an argument as TopExp_Explorer finds it: TopoDS_Iterator's composed
+//    location and orientation, as BOPDS_DS::InitShape appends them) — builds exactly the same
+//    boxes, faces and result with the check switched off.
+//  * an operand's volume (`checked_common`'s B16 test: BRepGProp::VolumeProperties).
+//
+// `SolidFacts` keeps both per EXACT shape — its TShape, orientation and location chain (the
+// datums and powers TopLoc_Location::IsEqual compares; equal chains compose the same
+// transformation) — and holds that shape, so no key outlives the TShape and datums it names.
+// Both facts are pure functions of the shape's content (OCCT's own calls with the same
+// arguments), so one is reused only while that content cannot change: for one `common_volume`
+// call (its booleans are non-destructive), or for one batch of `pair_query` / `exact_pairs`
+// calls, whose operands nothing writes to while it runs (the batch's contract: its threads
+// only read the shapes). Each fact is computed once, by the first measurement that asks; a
+// check that fails (an exception) counts as "maybe inverted": the boolean then checks again
+// itself, as ever. Lookups only — the map is never iterated, so its pointer order reaches no
+// result.
+
+// TESTS: `true` measures this thread's commons without the operand facts (every boolean checks
+// its solids itself, every volume is measured anew) — `tests/common_facts.rs` compares the two
+// bit for bit.
+static thread_local bool t_common_reference = false;
+
+void set_common_reference(bool on) { t_common_reference = on; }
+
+// The booleans on this thread that left the inverted-solid check to the facts (tests: the
+// facts were used, not only built).
+static thread_local std::uint64_t t_common_checks_skipped = 0;
+
+std::uint64_t common_checks_skipped() { return t_common_checks_skipped; }
+
+struct SolidFacts::Impl {
+  // The exact shape: its TShape, orientation and location chain (datum, power), outermost first.
+  struct Key {
+    std::uintptr_t tshape = 0;
+    int orientation = 0;
+    std::vector<std::pair<std::uintptr_t, int>> location;
+    bool operator<(const Key& o) const {
+      return std::tie(tshape, orientation, location) <
+             std::tie(o.tshape, o.orientation, o.location);
+    }
+  };
+  // One shape's facts, each computed once under `lock` by the first measurement that asks.
+  struct Slot {
+    TopoDS_Shape shape;  // holds the TShape and the location's datums the key names
+    std::mutex lock;
+    int inverted = -1;  // -1 not asked; 0 not inverted; 1 inverted, or the check failed
+    bool has_mass = false;
+    double mass = 0.0;
+  };
+  std::mutex lock;
+  std::map<Key, std::unique_ptr<Slot>> slots;
+
+  // The slot of `s` (made on first use; a slot is never removed while the facts live).
+  Slot& slot(const TopoDS_Shape& s) {
+    Key key;
+    key.tshape = reinterpret_cast<std::uintptr_t>(s.TShape().get());
+    key.orientation = static_cast<int>(s.Orientation());
+    for (TopLoc_Location l = s.Location(); !l.IsIdentity(); l = l.NextLocation()) {
+      key.location.emplace_back(reinterpret_cast<std::uintptr_t>(l.FirstDatum().get()),
+                                l.FirstPower());
+    }
+    std::lock_guard<std::mutex> g(lock);
+    std::unique_ptr<Slot>& p = slots[key];
+    if (!p) {
+      p = std::make_unique<Slot>();
+      p->shape = s;
+    }
+    return *p;
+  }
+};
+
+SolidFacts::SolidFacts() : impl(std::make_unique<Impl>()) {}
+
+SolidFacts::~SolidFacts() = default;
+
+// Null when there is no room for them (never throws: cxx would abort).
+std::unique_ptr<SolidFacts> new_solid_facts() {
+  try {
+    return std::make_unique<SolidFacts>();
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+// Whether every SOLID of `s` (TopExp_Explorer's: the solids, with their composed location and
+// orientation, that a boolean with `s` as an argument puts in its data structure) is known
+// not to be inverted — `BOPTools_AlgoTools::IsInvertedSolid` returned false for it. `false`
+// when one is inverted, its check failed, or the facts cannot be kept (out of memory): the
+// boolean then checks its solids itself. Never throws.
+static bool none_inverted(const SolidFacts& facts, const TopoDS_Shape& s) noexcept {
+  try {
+    for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
+      SolidFacts::Impl::Slot& slot = facts.impl->slot(ex.Current());
+      std::lock_guard<std::mutex> g(slot.lock);
+      if (slot.inverted < 0) {
+        try {
+          slot.inverted = BOPTools_AlgoTools::IsInvertedSolid(TopoDS::Solid(ex.Current())) ? 1 : 0;
+        } catch (...) {
+          slot.inverted = 1;  // failed: the boolean checks it (and fails there) itself
+        }
+      }
+      if (slot.inverted != 0) {
+        return false;
+      }
+    }
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+// `BRepGProp::VolumeProperties(s)`'s mass, measured once per exact shape of `facts` (or anew
+// without them). A failed measurement throws, as the measurement itself, and keeps nothing:
+// the next one asking measures (and fails) again.
+static double operand_mass(const SolidFacts* facts, const TopoDS_Shape& s) {
+  SolidFacts::Impl::Slot* slot = nullptr;
+  if (facts != nullptr) {
+    try {
+      slot = &facts->impl->slot(s);
+    } catch (...) {
+      slot = nullptr;  // no room for the facts: measured anew
+    }
+  }
+  if (slot == nullptr) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(s, props);
+    return props.Mass();
+  }
+  std::lock_guard<std::mutex> g(slot->lock);
+  if (!slot->has_mass) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(s, props);
+    slot->mass = props.Mass();
+    slot->has_mass = true;
+  }
+  return slot->mass;
+}
+
 // The volume of a boolean COMMON of `a` and `b` (with OCCT's fuzzy value `fuzzy`; 0 =
-// exact), and the result shape. A failed boolean throws; an empty result is 0.
+// exact), and the result shape. A failed boolean throws; an empty result is 0. With `facts`,
+// an exact common whose argument solids are all known not to be inverted skips the boolean's
+// own inverted-solid check (see `SolidFacts`): the same result.
 static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
-                        TopoDS_Shape& result) {
+                        TopoDS_Shape& result, const SolidFacts* facts) {
   BRepAlgoAPI_Common common;
   TopTools_ListOfShape args, tools;
   args.Append(a);
@@ -8427,6 +8582,9 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
   common.SetNonDestructive(Standard_True);
   if (fuzzy > 0.0) {
     common.SetFuzzyValue(fuzzy);
+  } else if (facts != nullptr && none_inverted(*facts, a) && none_inverted(*facts, b)) {
+    common.SetCheckInverted(Standard_False);
+    ++t_common_checks_skipped;
   }
   common.Build();
   if (!common.IsDone()) {
@@ -8504,8 +8662,10 @@ static bool common_is_consistent(const TopoDS_Shape& result, const TopoDS_Shape&
 // is believed. An inconsistent result is recomputed with a small fuzzy value (1e-5, then
 // 1e-4 mm: far below any engineering interference) and verified again; still inconsistent
 // is an error (INDETERMINATE upstream), never a confident collision or clear. `centre`
-// (when given) receives the common's centre of mass.
-static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_Pnt* centre) {
+// (when given) receives the common's centre of mass. `facts` (when given): the operand facts
+// the measurement shares (see `SolidFacts`).
+static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_Pnt* centre,
+                             const SolidFacts* facts) {
   auto centre_of = [&](const TopoDS_Shape& r) {
     if (centre != nullptr && !r.IsNull()) {
       GProp_GProps g;
@@ -8514,21 +8674,20 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_
     }
   };
   TopoDS_Shape result;
-  const double vol = common_of(sa, sb, 0.0, result);
+  const double vol = common_of(sa, sb, 0.0, result, facts);
   if (!(vol > 1e-6)) {
     return vol;
   }
-  GProp_GProps pa, pb;
-  BRepGProp::VolumeProperties(sa, pa);
-  BRepGProp::VolumeProperties(sb, pb);
-  const double smaller = std::min(std::fabs(pa.Mass()), std::fabs(pb.Mass()));
+  const double mass_a = operand_mass(facts, sa);
+  const double mass_b = operand_mass(facts, sb);
+  const double smaller = std::min(std::fabs(mass_a), std::fabs(mass_b));
   if (!(vol >= 0.5 * smaller) || common_is_consistent(result, sa, sb)) {
     centre_of(result);
     return vol;
   }
   for (double fuzzy : {1e-5, 1e-4}) {
     TopoDS_Shape retry;
-    const double v = common_of(sa, sb, fuzzy, retry);
+    const double v = common_of(sa, sb, fuzzy, retry, facts);
     if (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) {
       centre_of(retry);
       return v;
@@ -8706,10 +8865,11 @@ static bool provably_apart(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>
 // The sum of the verified commons of every solid of `as` with every solid of `bs` whose boxes
 // overlap and that are not provably apart. `a_hits[j]` / `b_hits[i]` (when given) receive the
 // indices of the solids of `as` sharing volume with `bs[j]` / of `bs` sharing volume with
-// `as[i]`.
+// `as[i]`. `facts`: the measurement's operand facts (see `SolidFacts`).
 static double pairwise_common(const std::vector<PathSolid>& as, const std::vector<PathSolid>& bs,
                               std::vector<std::vector<std::size_t>>* a_hits,
-                              std::vector<std::vector<std::size_t>>* b_hits) {
+                              std::vector<std::vector<std::size_t>>* b_hits,
+                              const SolidFacts* facts) {
   double total = 0.0;
   std::vector<std::shared_ptr<BoundaryIndex>> index_a(as.size()), index_b(bs.size());
   for (std::size_t i = 0; i < as.size(); ++i) {
@@ -8724,7 +8884,7 @@ static double pairwise_common(const std::vector<PathSolid>& as, const std::vecto
       if (provably_apart(x.solid, index_a[i], y.solid, index_b[j])) {
         continue;
       }
-      const double v = checked_common(x.solid, y.solid, nullptr);
+      const double v = checked_common(x.solid, y.solid, nullptr, facts);
       total += v;
       if (v > 1e-6) {
         if (a_hits != nullptr) {
@@ -8753,7 +8913,7 @@ static std::size_t group_root(std::vector<std::size_t>& parent, std::size_t i) {
 // union-find over the indices of `side`). Whether any group of two or more was formed.
 static bool group_overlaps(const std::vector<PathSolid>& side,
                            const std::vector<std::vector<std::size_t>>& partners,
-                           std::vector<std::size_t>& parent) {
+                           std::vector<std::size_t>& parent, const SolidFacts* facts) {
   parent.resize(side.size());
   for (std::size_t i = 0; i < side.size(); ++i) {
     parent[i] = i;
@@ -8774,7 +8934,7 @@ static bool group_overlaps(const std::vector<PathSolid>& side,
         if (x.box.IsOut(y.box) || provably_apart(x.solid, index[i], y.solid, index[j])) {
           continue;
         }
-        if (checked_common(x.solid, y.solid, nullptr) > 1e-6) {
+        if (checked_common(x.solid, y.solid, nullptr, facts) > 1e-6) {
           parent[group_root(parent, j)] = group_root(parent, i);
           grouped = true;
         }
@@ -9177,8 +9337,23 @@ rust::Vec<double> OcctCtx::cylindrical_spans(std::size_t member, double nominal_
 // `common_volume` of two resolved shapes (its body; the caller translates the exceptions).
 // Every boolean here is NON-DESTRUCTIVE (its operands are never modified) and runs on one
 // thread, so it only READS the operands' shared TShapes: several may run at once on
-// shapes that share them (`pair_query`).
-static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb) {
+// shapes that share them (`pair_query`). `batch`: the operand facts of the batch the
+// measurement is part of (see `SolidFacts`); without, it keeps its own for its booleans.
+static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
+                               const SolidFacts* batch) {
+  std::unique_ptr<SolidFacts> own;
+  const SolidFacts* facts = nullptr;
+  if (!t_common_reference) {
+    if (batch == nullptr) {
+      try {
+        own = std::make_unique<SolidFacts>();
+      } catch (...) {
+        // no room for facts: every boolean checks its solids itself
+      }
+      batch = own.get();
+    }
+    facts = batch;
+  }
   // Two compounds (80 screws against a yoke): SOLID BY SOLID, each pair whose boxes
   // overlap — one boolean of the whole compounds intersects every face pair at once
   // and ran out of memory.
@@ -9188,10 +9363,10 @@ static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb) {
   // a boolean of its faces: their common is faces again, whose divergence integral is no
   // volume (and 0 for a body wholly inside the mesh).
   if (as.size() <= 1 && bs.size() <= 1 && !has_mesh(as) && !has_mesh(bs)) {
-    return checked_common(sa, sb, nullptr);
+    return checked_common(sa, sb, nullptr, facts);
   }
   std::vector<std::vector<std::size_t>> a_hits(bs.size()), b_hits(as.size());
-  const double total = pairwise_common(as, bs, &a_hits, &b_hits);
+  const double total = pairwise_common(as, bs, &a_hits, &b_hits, facts);
   // The sum equals the compounds' common only when no two solids of one operand overlap
   // each other INSIDE the other operand (a `union` compound's members may overlap): such
   // an overlap would count once per pair — a containment check (`v - common`) could then
@@ -9200,19 +9375,31 @@ static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb) {
   // does overlap is fused first (an n-ary General Fuse treats its operands' overlaps
   // exactly) and the pieces are summed again — now disjoint inside the other operand.
   std::vector<std::size_t> pa, pb;
-  const bool grouped_a = group_overlaps(as, a_hits, pa);
-  const bool grouped_b = group_overlaps(bs, b_hits, pb);
+  const bool grouped_a = group_overlaps(as, a_hits, pa, facts);
+  const bool grouped_b = group_overlaps(bs, b_hits, pb, facts);
   if (!grouped_a && !grouped_b) {
     return total;
   }
   const std::vector<PathSolid> fa = grouped_a ? fuse_groups(as, pa) : as;
   const std::vector<PathSolid> fb = grouped_b ? fuse_groups(bs, pb) : bs;
-  return pairwise_common(fa, fb, nullptr, nullptr);
+  // The fused pieces are this call's own new shapes: their facts end with the call (a
+  // batch's facts would hold every query's pieces until the batch ends).
+  std::unique_ptr<SolidFacts> pieces;
+  const SolidFacts* fused_facts = facts;
+  if (facts != nullptr && facts != own.get()) {
+    try {
+      pieces = std::make_unique<SolidFacts>();
+    } catch (...) {
+      // no room for facts: every boolean checks its solids itself
+    }
+    fused_facts = pieces.get();
+  }
+  return pairwise_common(fa, fb, nullptr, nullptr, fused_facts);
 }
 
 double OcctCtx::common_volume(std::size_t a, std::size_t b) const {
   try {
-    return common_volume_of(at(a), at(b));
+    return common_volume_of(at(a), at(b), nullptr);
   } catch (...) {
     throw std::runtime_error(kernel_error("common_volume"));
   }
@@ -9354,6 +9541,14 @@ void OcctCtx::exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const st
   }
   // Several pairs at once keep the cores busy: each measures its distances on its own thread.
   const bool alone = std::min(threads, n) <= 1;
+  // The batch's operand facts (`SolidFacts`): nothing writes to its shapes while it runs, so a
+  // part in several pairs has its solids checked and measured once (none: each pair its own).
+  std::unique_ptr<SolidFacts> facts;
+  try {
+    facts = std::make_unique<SolidFacts>();
+  } catch (...) {
+    facts.reset();
+  }
   run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
     const KernelParallel parallel(alone);
     Measured& m = out[k];
@@ -9367,7 +9562,7 @@ void OcctCtx::exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const st
     }
     if (m.apart != 2) {
       try {
-        m.volume = common_volume_of(at(a[k]), at(b[k]));
+        m.volume = common_volume_of(at(a[k]), at(b[k]), facts.get());
         m.common = 1;
       } catch (...) {
         m.common = 3;
@@ -9432,7 +9627,8 @@ static bool pair_step(const char* what, F&& f, double& value, rust::String& erro
 
 PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
                                   rust::Slice<const double> place, std::uint8_t measure,
-                                  double apart_above, bool inner_parallel) const {
+                                  double apart_above, bool inner_parallel,
+                                  const SolidFacts& facts) const {
   const KernelParallel parallel(inner_parallel);
   PairAnswerRaw out;
   out.first_ok = false;
@@ -9486,7 +9682,7 @@ PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
           [&]() {
             const TopoDS_Shape& sa = operand(0);
             const TopoDS_Shape& sb = operand(1);
-            return common_volume_of(sa, sb);
+            return common_volume_of(sa, sb, &facts);
           },
           out.first, out.first_error);
       break;
@@ -9502,7 +9698,7 @@ PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
         [&]() {
           const TopoDS_Shape& sa = operand(0);
           const TopoDS_Shape& sb = operand(1);
-          return common_volume_of(sa, sb);
+          return common_volume_of(sa, sb, &facts);
         },
         out.then, out.then_error);
     out.then_state = ok ? 1 : 2;
@@ -9559,6 +9755,15 @@ rust::Vec<double> OcctCtx::interference_within(std::size_t h) {
   try {
     const std::vector<PathSolid> ss = path_solids(at(h));
     std::vector<std::shared_ptr<BoundaryIndex>> index(ss.size());
+    // The call's operand facts (`SolidFacts`): a solid in several pairs is checked once.
+    std::unique_ptr<SolidFacts> facts;
+    if (!t_common_reference) {
+      try {
+        facts = std::make_unique<SolidFacts>();
+      } catch (...) {
+        facts.reset();
+      }
+    }
     rust::Vec<double> out;
     for (std::size_t i = 0; i < ss.size(); ++i) {
       for (std::size_t j = i + 1; j < ss.size(); ++j) {
@@ -9572,7 +9777,7 @@ rust::Vec<double> OcctCtx::interference_within(std::size_t h) {
           continue;
         }
         gp_Pnt c;
-        const double v = checked_common(ss[i].solid, ss[j].solid, &c);
+        const double v = checked_common(ss[i].solid, ss[j].solid, &c, facts.get());
         if (!(v > 1e-6)) {
           continue;
         }

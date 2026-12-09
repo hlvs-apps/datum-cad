@@ -48,6 +48,24 @@ pub fn measure_gaps_by_reference(on: bool) {
     ffi::set_gap_reference(on);
 }
 
+/// TESTS: `true` measures this thread's common volumes (`common_volume`, `interference`, the
+/// batch queries answered on this thread) WITHOUT the shim's operand facts: every boolean
+/// checks its argument solids for inversion itself and every operand volume is measured anew,
+/// where the facts check each solid and measure each operand once per call or batch —
+/// `tests/common_facts.rs` compares the two bit for bit. `false` (the default) restores the
+/// facts.
+#[doc(hidden)]
+pub fn measure_commons_by_reference(on: bool) {
+    ffi::set_common_reference(on);
+}
+
+/// TESTS: how many common booleans on this thread left their inverted-solid check to the
+/// operand facts (every argument solid known not to be inverted).
+#[doc(hidden)]
+pub fn common_checks_skipped() -> u64 {
+    ffi::common_checks_skipped()
+}
+
 /// TESTS: how many boundary gaps and distances the shim's gap engine has measured on this
 /// thread (it stays 0 on an OCCT version the engine is not enabled for, where every gap is
 /// `BRepExtrema_DistShapeShape`'s).
@@ -146,8 +164,12 @@ mod ffi {
         type OcctCtx;
         /// Shapes moved out of one context's arena, on their way into another's.
         type ShapeBundle;
+        /// The operand facts of one batch of pair queries (`pair_batch.rs`; `SolidFacts` in
+        /// `shim.h`): internally locked, shared by the batch's threads.
+        type SolidFacts;
 
         fn new_ctx() -> UniquePtr<OcctCtx>;
+        fn new_solid_facts() -> UniquePtr<SolidFacts>;
 
         /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`).
         fn occt_version() -> String;
@@ -158,6 +180,14 @@ mod ffi {
 
         /// TESTS: how many queries the shim's gap engine has measured on this thread.
         fn gap_engine_queries() -> u64;
+
+        /// TESTS: `true` measures this thread's common volumes without operand facts (every
+        /// boolean checks its solids itself, every operand volume is measured anew).
+        fn set_common_reference(on: bool);
+
+        /// TESTS: how many booleans on this thread left their inverted-solid check to the
+        /// operand facts.
+        fn common_checks_skipped() -> u64;
 
         /// Whether `render_shaded` draws through X11 / GLX and so needs an X display (the
         /// shim's `DATUM_RENDER_XW`: Linux, FreeBSD); false on macOS (Cocoa / CGL).
@@ -464,6 +494,8 @@ mod ffi {
         /// One independent pair query of a batch, READING the context only (safe to call
         /// on several threads at once while nothing mutates it; see `shim.h`).
         /// `inner_parallel`: whether its distances may also use OCCT's thread pool.
+        /// `facts`: the batch's operand facts (one per batch, shared by its queries).
+        #[allow(clippy::too_many_arguments)]
         fn pair_query(
             self: &OcctCtx,
             a: usize,
@@ -472,6 +504,7 @@ mod ffi {
             measure: u8,
             apart_above: f64,
             inner_parallel: bool,
+            facts: &SolidFacts,
         ) -> PairAnswerRaw;
         /// Freeze the operands of a batch before its queries run (see `shim.h`).
         fn freeze_operands(self: Pin<&mut OcctCtx>, handles: &[usize]);
