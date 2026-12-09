@@ -4006,6 +4006,24 @@ struct ResolveKey {
     allowance: u64,
 }
 
+impl ResolveKey {
+    fn of(from: SweepFrom, stat: Handle, axis: [f64; 3], offsets: &[f64], allowance: f64) -> Self {
+        ResolveKey {
+            from,
+            stat,
+            axis: axis.map(f64::to_bits),
+            offsets: offsets.iter().map(|o| o.to_bits()).collect(),
+            allowance: allowance.to_bits(),
+        }
+    }
+}
+
+/// The [`ResolveKey`] of `spec`'s kernel half at `offsets` (what [`LocatedGeom::swept_at`]
+/// hands [`settle`]).
+fn resolve_key(spec: &SweepSpec, offsets: &[f64]) -> ResolveKey {
+    ResolveKey::of(spec.from, spec.stat, spec.axis, offsets, spec.allowance)
+}
+
 /// The collision meshes of the corners the sweeps start from ([`SweepFrom::Corner`]) by
 /// their description (shared like [`SweepMemo`]), each kept once its corner is built and
 /// meshed. A corner is its shape under a location: the backend meshes the shape itself and
@@ -6131,9 +6149,11 @@ impl LocatedGeom<'_> {
             start = end;
             size = size.saturating_mul(2);
         }
-        for (o, p) in deferred {
-            let st = self.pair_value(backend, &p, &mut corners);
-            truth.set(row, o, st);
+        for ((o, _), st) in deferred
+            .iter()
+            .zip(self.pair_values(backend, &deferred, &mut corners))
+        {
+            truth.set(row, *o, st);
             if st == Status::Fail {
                 return Status::Fail;
             }
@@ -6273,6 +6293,195 @@ impl LocatedGeom<'_> {
             }
         }
         status
+    }
+
+    /// [`Self::pair_value`] of each of `pairs` IN ORDER up to the first `Fail`: the verdicts
+    /// of the pairs before it and that `Fail` (none after it) — the deferred pairs of a row,
+    /// which the scan judges one by one up to its first failing pair.
+    ///
+    /// Their kernel halves are measured TOGETHER: every unjudged sweep's planned undecided
+    /// samples ([`PlanMemo`]), its bodies clipped as [`resolve_offsets`] clips them, go into
+    /// ONE [`GeometryBackend::pair_queries_until`] batch in the scan's order (pair by pair,
+    /// sweep by sweep, sample by sample; a kernel half judged before or met earlier in the
+    /// batch is not measured again), stopping at the first failing sample — the first one
+    /// the scan meets, since a failing sample fails its sweep, its pair and the row. The
+    /// verdicts are then read in that order exactly as [`Self::pair_value`] reads them,
+    /// filling the memos alike, so they are its verdicts bit for bit: each answer is the
+    /// serial call's ([`offset_queries`]), and no answer after the first failing sample is
+    /// read. Pairs the batch does not take (a keyed turn, a sweep without a planned mesh
+    /// half, sweeps of different allowances) are judged by [`Self::pair_value`], in order.
+    fn pair_values(
+        &self,
+        backend: &mut impl GeometryBackend,
+        pairs: &[(usize, PairSpecs)],
+        corners: &mut Corners,
+    ) -> Vec<Status> {
+        // The unjudged sweeps, in the scan's order, each with its planned kernel half.
+        let mut open: Vec<(&SweepSpec, Vec<f64>)> = Vec::new();
+        let mut allowance = None;
+        let mut batched = true;
+        'pairs: for (_, p) in pairs {
+            if p.twist.is_some() {
+                batched = false;
+                break;
+            }
+            for spec in &p.sweeps {
+                let key = spec.key();
+                if self.sweeps.get(&key).is_some() {
+                    continue;
+                }
+                match self.plans.get(&key) {
+                    Some(MeshSweep::Pending { offsets, .. })
+                        if !offsets.is_empty()
+                            && *allowance.get_or_insert(spec.allowance.to_bits())
+                                == spec.allowance.to_bits() =>
+                    {
+                        open.push((spec, offsets));
+                    }
+                    _ => {
+                        batched = false;
+                        break 'pairs;
+                    }
+                }
+            }
+        }
+        let (true, Some(allowance)) = (batched, allowance.map(f64::from_bits)) else {
+            let mut out = Vec::with_capacity(pairs.len());
+            for (_, p) in pairs {
+                let st = self.pair_value(backend, p, corners);
+                out.push(st);
+                if st == Status::Fail {
+                    break;
+                }
+            }
+            return out;
+        };
+        // The moving bodies first (the corners outlive the batch, as [`Self::pair_value`]'s
+        // do), then each kernel half not judged yet: its clipped bodies and its samples.
+        for (spec, _) in &open {
+            let _ = corner_of(backend, corners, spec.from);
+        }
+        let mark = backend.arena_mark();
+        let mut halves: BTreeMap<ResolveKey, std::ops::Range<usize>> = BTreeMap::new();
+        let mut queries = Vec::new();
+        for (spec, offsets) in &open {
+            let Some(Ok(moving)) = corners.get(&spec.from).copied().or(match spec.from {
+                SweepFrom::Seat(h) => Some(Ok(h)),
+                SweepFrom::Corner(..) => None,
+            }) else {
+                continue;
+            };
+            let key = resolve_key(spec, offsets);
+            if self.resolves.get(&key).is_some() || halves.contains_key(&key) {
+                continue;
+            }
+            crate::collide::stats::bump(&crate::collide::stats::KERNEL);
+            let (moving, stat) = clip_for_offsets(backend, moving, spec.axis, offsets, spec.stat);
+            let start = queries.len();
+            queries.extend(offset_queries(moving, spec.axis, offsets, stat));
+            halves.insert(key, start..queries.len());
+        }
+        let answers = backend.pair_queries_until(&queries, &|a| sample_fails(a, allowance));
+        // The scan's reading: [`Self::pair_value`] with each kernel half read off the batch.
+        let mut out = Vec::with_capacity(pairs.len());
+        for (_, p) in pairs {
+            let st = match self.pair_known(p) {
+                Some(st) => st,
+                None => {
+                    let mut status = Status::Pass;
+                    for spec in &p.sweeps {
+                        let key = spec.key();
+                        let sweep = match self.sweeps.get(&key) {
+                            Some(s) => s,
+                            None => {
+                                let s = match corner_of(backend, corners, spec.from) {
+                                    Ok(h) => self.batched_sweep(
+                                        backend,
+                                        spec,
+                                        &key,
+                                        h,
+                                        (&halves, &answers),
+                                    ),
+                                    Err(()) => Status::Indeterminate,
+                                };
+                                self.sweeps.set(key, s);
+                                s
+                            }
+                        };
+                        status = worst(status, sweep);
+                        if status == Status::Fail {
+                            break;
+                        }
+                    }
+                    status
+                }
+            };
+            out.push(st);
+            if st == Status::Fail {
+                break;
+            }
+        }
+        let _ = backend.arena_truncate(mark);
+        out
+    }
+
+    /// [`Self::swept_at`] of `spec` (its moving body `moving`) with its kernel half read off
+    /// a [`Self::pair_values`] batch (`halves`: each measured half's answers): the planned
+    /// half settled as [`settle`] settles it, the half memoized ([`ResolveMemo`]) as there.
+    /// A half the batch did not answer in full is measured here ([`resolve_offsets`]); a
+    /// sweep without a planned half is [`Self::swept_at`]'s.
+    fn batched_sweep(
+        &self,
+        backend: &mut impl GeometryBackend,
+        spec: &SweepSpec,
+        key: &SweepKey,
+        moving: Handle,
+        (halves, answers): (
+            &BTreeMap<ResolveKey, std::ops::Range<usize>>,
+            &[Option<crate::geom::PairAnswer>],
+        ),
+    ) -> Status {
+        let Some(MeshSweep::Pending {
+            offsets,
+            indeterminate,
+        }) = self.plans.get(key)
+        else {
+            return self.swept_at(backend, spec, key, moving);
+        };
+        let half = if offsets.is_empty() {
+            Status::Pass
+        } else {
+            let rkey = resolve_key(spec, &offsets);
+            match self.resolves.get(&rkey) {
+                Some(st) => st,
+                None => {
+                    let st = halves
+                        .get(&rkey)
+                        .and_then(|r| answers.get(r.clone()))
+                        .and_then(|a| offsets_verdict(a, spec.allowance))
+                        .unwrap_or_else(|| {
+                            resolve_offsets(
+                                backend,
+                                moving,
+                                spec.axis,
+                                &offsets,
+                                spec.stat,
+                                spec.allowance,
+                            )
+                        });
+                    self.resolves.set(rkey, st);
+                    st
+                }
+            }
+        };
+        worst(
+            half,
+            if indeterminate {
+                Status::Indeterminate
+            } else {
+                Status::Pass
+            },
+        )
     }
 
     /// [`Self::plan_sweeps`] of the pairs `pairs`, a pair's sweeps in its order: each
@@ -6815,8 +7024,11 @@ const MESH_PROOF_ATTEMPTS: usize = 2;
 const MESH_PROVE_AT_ONCE_MM: f64 = 1.0;
 
 /// The kernel half of a mesh sweep: each undecided `offset` of `moving` along `axis`
-/// measured against `stat` exactly as the reference sweep measures a sample, in the given
-/// order (a failing one stops: any failing sample fails the sweep).
+/// measured against `stat` exactly as the reference sweep measures a sample, read in the
+/// given order (a failing one stops: any failing sample fails the sweep). The samples are
+/// INDEPENDENT queries on the clipped bodies ([`clip_for_offsets`], [`offset_queries`]), so
+/// the backend measures them together ([`GeometryBackend::pair_queries_until`], each answer
+/// the serial call's bit for bit, none after the first failing one read).
 fn resolve_offsets(
     backend: &mut impl GeometryBackend,
     moving: Handle,
@@ -6831,8 +7043,88 @@ fn resolve_offsets(
     crate::collide::stats::bump(&crate::collide::stats::KERNEL);
     let t0 = std::time::Instant::now();
     let mark = backend.arena_mark();
+    let (moving, stat) = clip_for_offsets(backend, moving, axis, offsets, stat);
+    let queries: Vec<crate::geom::PairQuery> =
+        offset_queries(moving, axis, offsets, stat).collect();
+    let answers = backend.pair_queries_until(&queries, &|a| sample_fails(a, allowance));
+    // Every answer the reading needs is there (the batch answers each one up to the first
+    // failing sample); a missing one would be an unmeasured sample — never a silent pass.
+    let st = offsets_verdict(&answers, allowance).unwrap_or(Status::Indeterminate);
+    let _ = backend.arena_truncate(mark);
+    if std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1") {
+        eprintln!(
+            "[mesh-kernel] {} of {} samples measured -> {st:?} in {:.3} s (moving {}, static {}, axis {:?})",
+            answers.iter().flatten().count(),
+            offsets.len(),
+            t0.elapsed().as_secs_f64(),
+            moving.0,
+            stat.0,
+            axis
+        );
+    }
+    st
+}
+
+/// Whether a sample's answer ([`offset_queries`]) fails its sweep at `allowance` — the
+/// serial loop's stop.
+fn sample_fails(answer: &crate::geom::PairAnswer, allowance: f64) -> bool {
+    matches!(answer.first, Ok(v) if decide_overlap(v, allowance) == Status::Fail)
+}
+
+/// The kernel queries of [`resolve_offsets`]: per offset (in order), the common volume of
+/// `moving` LOCATED there — exactly as [`translate_sample`] locates it, the seat (`0`)
+/// unplaced — with `stat`.
+fn offset_queries(
+    moving: Handle,
+    axis: [f64; 3],
+    offsets: &[f64],
+    stat: Handle,
+) -> impl Iterator<Item = crate::geom::PairQuery> + '_ {
+    offsets.iter().map(move |&offset| crate::geom::PairQuery {
+        a: moving,
+        a_at: (offset != 0.0).then_some(crate::geom::Placement {
+            axis: [0.0; 3],
+            angle: 0.0,
+            trans: [axis[0] * offset, axis[1] * offset, axis[2] * offset],
+        }),
+        b: stat,
+        b_at: None,
+        measure: crate::geom::PairMeasure::CommonVolume,
+    })
+}
+
+/// The verdict of [`resolve_offsets`]' samples from their answers, read in order as the serial
+/// loop reads its calls: the first failing sample fails; an unmeasurable one (a placement or
+/// boolean error, a value in the band) leaves at best `Indeterminate`. `None` when an answer
+/// the reading reaches is missing (left unmeasured by a batch that stopped before it).
+fn offsets_verdict(answers: &[Option<crate::geom::PairAnswer>], allowance: f64) -> Option<Status> {
     let mut saw_indeterminate = false;
-    let mut measured = 0usize;
+    for answer in answers {
+        match answer.as_ref()?.first {
+            Ok(v) => match decide_overlap(v, allowance) {
+                Status::Fail => return Some(Status::Fail),
+                Status::Indeterminate => saw_indeterminate = true,
+                Status::Pass => {}
+            },
+            Err(_) => saw_indeterminate = true,
+        }
+    }
+    Some(if saw_indeterminate {
+        Status::Indeterminate
+    } else {
+        Status::Pass
+    })
+}
+
+/// The bodies [`resolve_offsets`] measures at `offsets`: `moving` and `stat` CLIPPED to where
+/// they can meet there (new shapes in the arena: the caller truncates).
+fn clip_for_offsets(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    axis: [f64; 3],
+    offsets: &[f64],
+    stat: Handle,
+) -> (Handle, Handle) {
     // Both bodies CLIPPED to where they can meet at these offsets (as the reference sweep
     // clips them): every sampled pose of the moving body lies inside the static one's
     // clip box, and no point of the moving body outside its own clip box comes within the
@@ -6877,41 +7169,7 @@ fn resolve_offsets(
             }
         }
     }
-    let st = (|| {
-        for &offset in offsets {
-            let Ok(h) = translate_sample(backend, moving, axis, offset) else {
-                saw_indeterminate = true;
-                continue;
-            };
-            measured += 1;
-            match backend.common_volume(h, stat) {
-                Ok(v) => match decide_overlap(v, allowance) {
-                    Status::Fail => return Status::Fail,
-                    Status::Indeterminate => saw_indeterminate = true,
-                    Status::Pass => {}
-                },
-                Err(_) => saw_indeterminate = true,
-            }
-        }
-        if saw_indeterminate {
-            Status::Indeterminate
-        } else {
-            Status::Pass
-        }
-    })();
-    let _ = backend.arena_truncate(mark);
-    if std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1") {
-        eprintln!(
-            "[mesh-kernel] {} of {} samples measured -> {st:?} in {:.3} s (moving {}, static {}, axis {:?})",
-            measured,
-            offsets.len(),
-            t0.elapsed().as_secs_f64(),
-            moving.0,
-            stat.0,
-            axis
-        );
-    }
-    st
+    (moving, stat)
 }
 
 /// `h` cut down to the box `b` (a kernel intersect with the box); an error when the clip
@@ -6952,13 +7210,7 @@ fn settle(
         } => worst(
             match resolves {
                 Some((from, memo)) if !offsets.is_empty() => {
-                    let key = ResolveKey {
-                        from,
-                        stat,
-                        axis: axis.map(f64::to_bits),
-                        offsets: offsets.iter().map(|o| o.to_bits()).collect(),
-                        allowance: allowance.to_bits(),
-                    };
+                    let key = ResolveKey::of(from, stat, axis, &offsets, allowance);
                     match memo.get(&key) {
                         Some(st) => st,
                         None => {
@@ -9771,6 +10023,8 @@ fn main() {
         boxes: BTreeMap<Handle, BBox>,
         unmeshed: Vec<Handle>,
         booleans: usize,
+        /// Whether `intersect` cuts a box down to a box (else it errors, like the default).
+        clips: bool,
     }
 
     impl BoxWorld {
@@ -9781,6 +10035,7 @@ fn main() {
                 boxes: BTreeMap::new(),
                 unmeshed: Vec::new(),
                 booleans: 0,
+                clips: false,
             };
             let h = boxes
                 .iter()
@@ -9844,6 +10099,19 @@ fn main() {
         }
         fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
             self.inner.fuse(a, b)
+        }
+        fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            let (true, Some(p), Some(q)) = (
+                self.clips,
+                self.boxes.get(&a).copied(),
+                self.boxes.get(&b).copied(),
+            ) else {
+                return Err(GeometryError::new("scripted: no clip"));
+            };
+            let lo: [f64; 3] = std::array::from_fn(|k| p.min[k].max(q.min[k]));
+            let hi: [f64; 3] = std::array::from_fn(|k| p.max[k].min(q.max[k]).max(lo[k]));
+            let c = self.box3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])?;
+            self.translate(c, lo[0], lo[1], lo[2])
         }
         fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
             let t = self.inner.translate(h, dx, dy, dz)?;
@@ -10079,5 +10347,211 @@ fn main() {
                 "reference (6, {o})"
             );
         }
+    }
+
+    /// [`resolve_offsets`] as it measured one sample after another (its kernel calls in
+    /// their order, stopping at the first failing sample) — the reference of the batch.
+    fn scanned_offsets(
+        backend: &mut impl GeometryBackend,
+        moving: Handle,
+        axis: [f64; 3],
+        offsets: &[f64],
+        stat: Handle,
+        allowance: f64,
+    ) -> Status {
+        if offsets.is_empty() {
+            return Status::Pass;
+        }
+        let mark = backend.arena_mark();
+        let mut saw_indeterminate = false;
+        let (mut moving, mut stat) = (moving, stat);
+        if let (Some(a), Some(b)) = (member_box(backend, moving), member_box(backend, stat)) {
+            let m = SWEEP_CLIP_MARGIN_MM;
+            let (t_lo, t_hi) = offsets
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &t| {
+                    (lo.min(t), hi.max(t))
+                });
+            let (s0, s1) = (shifted_box(&a, axis, t_lo), shifted_box(&a, axis, t_hi));
+            let col = BBox {
+                min: std::array::from_fn(|k| s0.min[k].min(s1.min[k]) - m),
+                max: std::array::from_fn(|k| s0.max[k].max(s1.max[k]) + m),
+            };
+            let span = |k: usize| {
+                let (u, v) = (-t_lo * axis[k], -t_hi * axis[k]);
+                (u.min(v), u.max(v))
+            };
+            let near = BBox {
+                min: std::array::from_fn(|k| (b.min[k] - m + span(k).0).max(a.min[k])),
+                max: std::array::from_fn(|k| (b.max[k] + m + span(k).1).min(a.max[k])),
+            };
+            let vol = |x: &BBox| {
+                (0..3)
+                    .map(|k| (x.max[k] - x.min[k]).max(0.0))
+                    .product::<f64>()
+            };
+            if t_lo.is_finite() && t_hi.is_finite() {
+                if vol(&b) > 4.0 * vol(&col) {
+                    if let Ok(c) = clip_to(backend, stat, &col) {
+                        stat = c;
+                    }
+                }
+                if (0..3).all(|k| near.max[k] > near.min[k]) && vol(&a) > 4.0 * vol(&near) {
+                    if let Ok(c) = clip_to(backend, moving, &near) {
+                        moving = c;
+                    }
+                }
+            }
+        }
+        let st = (|| {
+            for &offset in offsets {
+                let Ok(h) = translate_sample(backend, moving, axis, offset) else {
+                    saw_indeterminate = true;
+                    continue;
+                };
+                match backend.common_volume(h, stat) {
+                    Ok(v) => match decide_overlap(v, allowance) {
+                        Status::Fail => return Status::Fail,
+                        Status::Indeterminate => saw_indeterminate = true,
+                        Status::Pass => {}
+                    },
+                    Err(_) => saw_indeterminate = true,
+                }
+            }
+            if saw_indeterminate {
+                Status::Indeterminate
+            } else {
+                Status::Pass
+            }
+        })();
+        let _ = backend.arena_truncate(mark);
+        st
+    }
+
+    // Value: protects=a sweep's kernel half measured as one batch (the clipped bodies' common volumes, read in order up to the first failing sample) is the one-by-one measurement's verdict with the same kernel calls — a Fail mid-way, a knife-edge or unmeasurable sample, an empty half, the clip of a big static body; fails_when=resolve_offsets places a sample otherwise than translate_sample (the seat placed, an offset's sign), reads past the first failing sample or drops an error, or clips otherwise than the reference; why_new=the kernel half measured its samples one after another; seam=GeometryBackend::pair_queries_until (the default here: serial with the stop); no_claim=does not run the OCCT batch
+    #[test]
+    fn a_kernel_half_measured_as_one_batch_is_the_sample_by_sample_verdict() {
+        let world = [
+            ([0.0; 3], [10.0; 3]),
+            ([-5.0, -5.0, 20.0], [15.0, 15.0, 22.0]),
+            ([-50.0, -50.0, -10.0], [60.0, 60.0, 0.0]),
+            ([10.0, 0.0, 0.0], [20.0, 10.0, 10.0]),
+            ([9.9, 0.0, 0.0], [20.0, 10.0, 1.0]),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for stat in 1..=world.len() {
+            for axis in [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8]] {
+                for offsets in [
+                    vec![25.0, 20.0, 15.0, 10.0, 5.0, 0.0],
+                    vec![30.0, 12.0, 0.0],
+                    vec![5.0, 0.0],
+                    vec![0.0],
+                    vec![f64::NAN, 4.0],
+                    vec![],
+                ] {
+                    for allowance in [PRESS_FIT_ALLOWANCE, 0.0] {
+                        let (mut rb, h) = BoxWorld::of(&world);
+                        let (mut sb, sh) = BoxWorld::of(&world);
+                        rb.clips = true;
+                        sb.clips = true;
+                        // #5: a body that is no box (unmeasurable, unclippable).
+                        let odd = rb.cylinder(4.0, 4.0).expect("cylinder");
+                        assert_eq!(sb.cylinder(4.0, 4.0).expect("cylinder"), odd);
+                        let pick = |h: &[Handle]| if stat < world.len() { h[stat] } else { odd };
+                        let reference =
+                            scanned_offsets(&mut rb, h[0], axis, &offsets, pick(&h), allowance);
+                        let batched =
+                            resolve_offsets(&mut sb, sh[0], axis, &offsets, pick(&sh), allowance);
+                        assert_eq!(
+                            batched, reference,
+                            "static #{stat}, axis {axis:?}, offsets {offsets:?}, allowance {allowance}"
+                        );
+                        assert_eq!(sb.booleans, rb.booleans, "the same kernel calls");
+                        assert_eq!(
+                            sb.arena_mark().len,
+                            rb.arena_mark().len,
+                            "the arena as it was"
+                        );
+                        seen.insert(format!("{reference:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), 3, "every verdict met: {seen:?}");
+    }
+
+    // Value: protects=a row's deferred pairs judged with their kernel halves measured together (one batch, read in the scan's order) judge, stop and memoize as the pairs judged one by one do; fails_when=pair_values reads a half off another sweep's answers, misses a half an earlier sweep shares, judges on past the first failing pair, drops a plan's indeterminate flag, or leaves a sweep memoized otherwise than pair_value would; why_new=the deferred pairs were judged one by one; seam=GeometryBackend::pair_queries_until (the default here: serial with the stop); no_claim=does not run the OCCT batch
+    #[test]
+    fn a_rows_kernel_halves_measured_together_judge_as_the_pairs_one_by_one() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let boxes: Vec<BBox> = STAGED_WORLD.iter().map(|&(lo, hi)| bx(lo, hi)).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for order in [
+            vec![0, 2, 3, 4, 5, 6],
+            vec![6, 2, 0],
+            vec![2, 6, 6, 0, 5, 3],
+            vec![4, 3],
+        ] {
+            for (spread, flagged) in [(false, false), (true, false), (true, true)] {
+                let (mut rb, h) = BoxWorld::of(&STAGED_WORLD);
+                let (mut sb, sh) = BoxWorld::of(&STAGED_WORLD);
+                rb.clips = true;
+                sb.clips = true;
+                let rgeom = bare_geom(&d, &g, h, boxes.clone());
+                let sgeom = bare_geom(&d, &g, sh, boxes.clone());
+                let (rmv, smv) = (rgeom.mover(&mut rb, 1), sgeom.mover(&mut sb, 1));
+                let specs = |geom: &LocatedGeom, mv: &Mover| -> Vec<(usize, PairSpecs)> {
+                    order
+                        .iter()
+                        .map(|&o| (o, geom.mover_specs(mv, 1, 0, o, &[])))
+                        .collect()
+                };
+                let (rp, sp) = (specs(&rgeom, &rmv), specs(&sgeom, &smv));
+                // The meshes left samples of every sweep to the kernel (planned alike).
+                for (geom, pairs) in [(&rgeom, &rp), (&sgeom, &sp)] {
+                    for (i, spec) in pairs.iter().flat_map(|(_, p)| &p.sweeps).enumerate() {
+                        let t = spec.travel;
+                        let offsets = match spread {
+                            true => vec![t, 0.75 * t, 0.5 * t, 0.25 * t, 0.0],
+                            false => vec![0.5 * t],
+                        };
+                        let indeterminate = flagged && i % 2 == 1;
+                        geom.plans.set(
+                            spec.key(),
+                            MeshSweep::Pending {
+                                offsets,
+                                indeterminate,
+                            },
+                        );
+                    }
+                }
+                let mut corners = Corners::new();
+                let mut reference = Vec::new();
+                for (_, p) in &rp {
+                    let st = rgeom.pair_value(&mut rb, p, &mut corners);
+                    reference.push(st);
+                    if st == Status::Fail {
+                        break;
+                    }
+                }
+                let mut corners = Corners::new();
+                let batched = sgeom.pair_values(&mut sb, &sp, &mut corners);
+                let case = format!("order {order:?}, spread {spread}, flagged {flagged}");
+                assert_eq!(batched, reference, "{case}");
+                for spec in rp.iter().flat_map(|(_, p)| &p.sweeps) {
+                    let key = spec.key();
+                    assert_eq!(sgeom.sweeps.get(&key), rgeom.sweeps.get(&key), "{case}");
+                }
+                assert!(
+                    sb.booleans <= rb.booleans,
+                    "{case}: {} > {}",
+                    sb.booleans,
+                    rb.booleans
+                );
+                seen.extend(reference.iter().map(|st| format!("{st:?}")));
+            }
+        }
+        assert_eq!(seen.len(), 3, "every verdict met: {seen:?}");
     }
 }
