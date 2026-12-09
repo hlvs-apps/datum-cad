@@ -52,7 +52,8 @@ pub(crate) fn allow_write(status: Status) -> Result<(), ExitCode> {
 /// pre-write gate), else no mounting order and no settled retention is checked.
 ///
 /// With [`root_threads`] = 1 (the default unless memory and cores leave room for more) each
-/// root is measured and reported in turn. With more, up to that many roots are MEASURED at
+/// root is measured and reported in turn, the previous root's kernel state dropped first
+/// ([`release_previous_root`]). With more, up to that many roots are MEASURED at
 /// once ([`measure_roots`]: a thread and kernel backend each — a root's results are a function
 /// of that root alone, exactly those of a fresh backend) and then REPORTED one after another
 /// in root order, so the output is the same byte for byte whatever the scheduling.
@@ -87,8 +88,12 @@ pub(crate) fn check_roots(
         );
     }
     if threads <= 1 {
-        // In turn: each root's measurement is reported (and dropped) before the next.
-        for &(i, root) in &distinct {
+        // In turn: each root's measurement is reported (and dropped, with its kernel state)
+        // before the next.
+        for (n, &(i, root)) in distinct.iter().enumerate() {
+            if n > 0 {
+                release_previous_root();
+            }
             if let Some(check) = measure_root(design, i, root, mounting) {
                 status = joint::worst(status, check.report(source, several));
             }
@@ -179,9 +184,10 @@ struct SettledRetention {
 /// the checks in the order of `roots` (`None`: nothing to report for that root). This thread
 /// measures the first root, then each worker (this one and `threads - 1` spawned ones) takes
 /// the next unmeasured root in root order until none is left. Each thread has its own kernel
-/// backend ([`crate::with_check_backend`] is thread-local), its own retention memo and a stack
-/// as large as the compile thread's; a worker that cannot be spawned leaves its roots to the
-/// others. A panic is re-raised unchanged.
+/// backend ([`crate::with_check_backend`] is thread-local; dropped before the worker's next
+/// root, [`release_previous_root`]), its own retention memo and a stack as large as the
+/// compile thread's; a worker that cannot be spawned leaves its roots to the others. A panic
+/// is re-raised unchanged.
 fn measure_roots<'d>(
     design: &'d Design,
     roots: &[(usize, Option<ShapeId>)],
@@ -199,6 +205,9 @@ fn measure_roots<'d>(
         let Some(&(i, root)) = roots.get(at) else {
             return done;
         };
+        if !done.is_empty() {
+            release_previous_root();
+        }
         done.push((at, measure_root(design, i, root, mounting)));
     };
     let mut measured = std::thread::scope(|scope| {
@@ -225,6 +234,15 @@ fn measure_roots<'d>(
     measured.sort_by_key(|(at, _)| *at);
     debug_assert!(measured.iter().map(|(at, _)| *at).eq(0..roots.len()));
     measured.into_iter().map(|(_, check)| check).collect()
+}
+
+/// Drop this thread's check backend before it measures another root: the kernel state of the
+/// root it measured last (its check view, meshes and probes — a different scoped design, so
+/// nothing the next root could reuse) is not carried into the next root's peak. The next
+/// root's results are those of a fresh backend, as every root's are.
+fn release_previous_root() {
+    #[cfg(feature = "occt")]
+    crate::release_check_backend();
 }
 
 /// Measure root `root` (the `i`-th emitted root): its spring poses, its motion, its mounting

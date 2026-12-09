@@ -4972,9 +4972,10 @@ fn with_check_backend<R>(f: impl FnOnce(&mut datum_occt::OcctBackend) -> R) -> R
 }
 
 /// Drop this thread's check backend ([`CHECK_BACKEND`]) and every shape, mesh and memo it
-/// holds: the export calls it once the pre-write gate has admitted the design, so its writes
-/// do not carry the gate's kernel state. A later check builds a fresh backend — with the
-/// results of the dropped one (they are those of a fresh backend per check).
+/// holds: the spring checks call it between two emitted roots, the export once the pre-write
+/// gate has admitted the design, so neither the next root nor the writes carry the earlier
+/// kernel state. A later check builds a fresh backend — with the results of the dropped one
+/// (they are those of a fresh backend per check).
 #[cfg(feature = "occt")]
 fn release_check_backend() {
     CHECK_BACKEND.with(|cell| drop(cell.borrow_mut().take()));
