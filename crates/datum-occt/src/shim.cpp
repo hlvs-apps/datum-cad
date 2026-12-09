@@ -13896,7 +13896,7 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
                                rust::Vec<double>& out_positions,
                                rust::Vec<std::uint32_t>& out_indices,
                                rust::Vec<double>& out_pose, rust::Vec<double>& out_faces,
-                               rust::Vec<std::uint32_t>& out_tri_faces) {
+                               rust::Vec<std::uint32_t>& out_tri_faces) const {
   try {
     std::vector<double> positions, pose, faces;
     std::vector<std::uint32_t> indices, tri_faces;
@@ -13923,74 +13923,77 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
   }
 }
 
-// `collision_mesh` of every handle of `hs` at `deflection`, on up to `threads` threads (each
-// meshes a private copy of its shape). In handle order: `positions` / `indices` / `poses` /
-// `faces` / `tri_faces` concatenated, and per handle `meta` [1 meshed / 0 failed, the
-// deviation, its position, index, face-band value and triangle-face counts, its seconds] and
-// `errors` (the failure, or empty).
-void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs, double deflection,
-                               std::size_t threads, rust::Vec<double>& positions,
-                               rust::Vec<std::uint32_t>& indices, rust::Vec<double>& poses,
-                               rust::Vec<double>& faces, rust::Vec<std::uint32_t>& tri_faces,
-                               rust::Vec<double>& meta, rust::Vec<rust::String>& errors) {
-  struct Built {
+// The faces of every handle of `hs` (0 for a stale one): the cost a meshing batch
+// (`OcctBackend::build_collision_meshes`) starts its dearest work by.
+rust::Vec<std::size_t> OcctCtx::face_counts(rust::Slice<const std::size_t> hs) const {
+  std::map<std::size_t, std::size_t> seen;
+  rust::Vec<std::size_t> out;
+  for (std::size_t h : hs) {
+    out.push_back(face_count(*this, h, seen));
+  }
+  return out;
+}
+
+// The CONTENT KEY of the collision mesh of every handle of `hs` (the process-wide mesh share,
+// src/shared_meshes.rs), on up to `threads` threads. `collision_mesh_of` meshes a private copy
+// of `shape.Located(identity)` (geometry copied, no mesh), so its triangles, bands and
+// deviation are a function of that shape — of its exact bytes (`exact_brep_write`: the
+// persistent geometry cache's description of a shape — doubles, transforms and analytic
+// frames by bit pattern, the flags and the sharing, no mesh; two shapes with the same bytes
+// are the same shape to every computation, as a cache hit is the shape that was built), and
+// its location is the pose. Per handle: `digests` the SHA-256 of those bytes
+// (`mesh_key_digest`, 32 bytes), `poses` the location as `collision_mesh_of` returns it, `ok`
+// 1; or 0 (zeros in its slots) for a handle without a key (stale, null, not writable). Each
+// task reads only its shape and writes only its own slot.
+void OcctCtx::mesh_keys(rust::Slice<const std::size_t> hs, std::size_t threads,
+                        rust::Vec<std::uint8_t>& digests, rust::Vec<double>& poses,
+                        rust::Vec<std::uint8_t>& ok) const {
+  struct Key {
     bool ok = false;
-    double deviation = 0.0;
-    double seconds = 0.0;
-    std::vector<double> positions, pose, faces;
-    std::vector<std::uint32_t> indices, tri_faces;
-    std::string error;
+    std::array<std::uint8_t, 32> digest{};
+    std::array<double, 12> pose{};
   };
   const std::size_t n = hs.size();
-  std::vector<Built> out(n);
+  std::vector<Key> out(n);
   std::map<std::size_t, std::size_t> face_counts;
   std::vector<std::size_t> cost(n);
   for (std::size_t k = 0; k < n; ++k) {
     cost[k] = face_count(*this, hs[k], face_counts);
   }
   run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
-    Built& m = out[k];
-    const auto t0 = std::chrono::steady_clock::now();
+    Key& key = out[k];
     try {
-      m.deviation = collision_mesh_of(at(hs[k]), deflection, m.positions, m.indices, m.pose,
-                                      m.faces, m.tri_faces);
-      m.ok = true;
+      const TopoDS_Shape& shape = at(hs[k]);
+      if (shape.IsNull()) {
+        return;
+      }
+      const gp_Trsf root = shape.Location().Transformation();
+      const std::string bytes = exact_brep_write(shape.Located(TopLoc_Location()));
+      if (!mesh_key_digest(
+              rust::Slice<const std::uint8_t>(
+                  reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()),
+              rust::Slice<std::uint8_t>(key.digest.data(), key.digest.size()))) {
+        return;
+      }
+      std::size_t i = 0;
+      for (int r = 1; r <= 3; ++r) {
+        for (int c = 1; c <= 4; ++c) {
+          key.pose[i++] = root.Value(r, c);
+        }
+      }
+      key.ok = true;
     } catch (...) {
-      m.ok = false;
-      kernel_error_into("collision_mesh", m.error);
-      m.positions.clear();
-      m.indices.clear();
-      m.pose.clear();
-      m.faces.clear();
-      m.tri_faces.clear();
+      key.ok = false;
     }
-    m.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   });
-  for (const Built& m : out) {
-    for (double v : m.positions) {
-      positions.push_back(v);
+  for (const Key& key : out) {
+    for (std::uint8_t b : key.digest) {
+      digests.push_back(key.ok ? b : 0);
     }
-    for (std::uint32_t v : m.indices) {
-      indices.push_back(v);
+    for (double v : key.pose) {
+      poses.push_back(key.ok ? v : 0.0);
     }
-    for (double v : m.pose) {
-      poses.push_back(v);
-    }
-    for (double v : m.faces) {
-      faces.push_back(v);
-    }
-    for (std::uint32_t v : m.tri_faces) {
-      tri_faces.push_back(v);
-    }
-    meta.push_back(m.ok ? 1.0 : 0.0);
-    meta.push_back(m.deviation);
-    meta.push_back(static_cast<double>(m.positions.size()));
-    meta.push_back(static_cast<double>(m.indices.size()));
-    meta.push_back(static_cast<double>(m.faces.size()));
-    meta.push_back(static_cast<double>(m.tri_faces.size()));
-    meta.push_back(m.seconds);
-    errors.push_back(
-        rust::String::lossy(!m.ok && m.error.empty() ? fallback_error("collision_mesh") : m.error));
+    ok.push_back(key.ok ? 1 : 0);
   }
 }
 

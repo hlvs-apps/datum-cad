@@ -375,7 +375,8 @@ fn root_uncertified(joints: &JointReport, root: Option<ShapeId>, i: usize) -> Ve
 /// Measure root `root` (the `i`-th emitted root): its spring poses, its motion, its mounting
 /// order and settled retention (with `mounting`). `None` when the root has no spring check
 /// to report. `lanes` ([`crate::phases::concurrent`]): a mounting order to search is
-/// searched on its own lane beside the motion check — the same order either way.
+/// searched on its own lane beside the motion check, and the motion check's spring half runs
+/// on its side lane — the same order and motion either way.
 fn measure_root<'d>(
     design: &'d Design,
     i: usize,
@@ -428,7 +429,7 @@ fn measure_root<'d>(
         let searched = lane_joints.map(|(joints, _)| lane.add(move || search(joints)));
         lane.start(scope, &format!("datum-springs-order-{}", i + 1));
         let t0 = Stamp::now();
-        let motion = crate::motion_report(&check, &scoped, &graph);
+        let motion = crate::motion_report(&check, &scoped, &graph, lanes);
         step("motion", t0);
         if !has_report(&scoped, &springs, &motion) {
             return None;

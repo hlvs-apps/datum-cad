@@ -3055,20 +3055,33 @@ fn assemble_deliverable(
     // the other checks' results: they start now on two lanes of their own (threads with
     // their own backends, `phases`), while this thread runs the motion check and the
     // retention proofs; the report waits for each where it prints it. The dovetail proofs
-    // follow the collision check on its lane (both lower the design itself, once).
-    // `DATUM_CONCURRENT_PHASES=off`: each runs at that place instead, on this thread.
+    // follow the collision check on its lane (both lower the design itself, once). The
+    // lanes the available memory does not hold (`phases::plan`; `DATUM_CONCURRENT_PHASES=off`:
+    // none) leave their checks at their place, on this thread.
     // The gate already solved (or the cache recalled) the order of every JOINTED
     // deliverable and folded it into the joint rows; this deliverable's is reused.
     let gate_order = deliverable_gate_order(scopes, gate_orders, &graph).cloned();
     let uncertified = uncertified_joints(&joints);
-    let concurrent = phases::concurrent();
-    phases::lower_check_view_ahead(concurrent, &check);
+    let plan = phases::plan(graph.parts.len());
+    if datum_core::ride_assembly::profiling() {
+        eprintln!(
+            "[assembly-profile] assembly: lanes: {} of {} (insertion {}, collision {}, springs \
+             {}; {} parts)",
+            plan.lanes(),
+            phases::LANES,
+            plan.insertion,
+            plan.collision,
+            plan.springs,
+            graph.parts.len()
+        );
+    }
+    phases::lower_check_view_ahead(plan.checks_on_lanes(), &check);
     std::thread::scope(|scope| {
         let check = &check;
         let (graph, solved) = (&graph, &solved);
         let uncertified = &uncertified;
-        let mut collision_lane = phases::Lane::new(concurrent);
-        let mut insertion_lane = phases::Lane::new(concurrent);
+        let mut collision_lane = phases::Lane::new(plan.collision);
+        let mut insertion_lane = phases::Lane::new(plan.insertion);
         let jobs = CheckJobs {
             collision: collision_lane.add(move || {
                 let t_phase = datum_core::profile::Stamp::now();
@@ -3095,7 +3108,7 @@ fn assemble_deliverable(
                     r
                 })
             },
-            concurrent,
+            plan,
         };
         collision_lane.start(scope, "datum-collision");
         insertion_lane.start(scope, "datum-insertion");
@@ -3130,15 +3143,17 @@ fn deliverable_gate_order<'a>(
         .map(|(_, o)| o)
 }
 
-/// The checks [`assemble_deliverable`] runs off the main thread (when
-/// [`CheckJobs::concurrent`]), read where the report prints them.
+/// The checks [`assemble_deliverable`] runs off the main thread (as [`CheckJobs::plan`]
+/// says), read where the report prints them.
 struct CheckJobs<'scope> {
     collision: phases::Job<'scope, datum_core::assembly_collision::CollisionReport>,
     order: phases::Job<'scope, datum_core::insertion::InsertionOrder>,
     dovetails: phases::Job<'scope, datum_core::dovetail::DovetailReport>,
-    /// Whether the jobs run on their own threads: then the main thread also runs its own
-    /// checks (an unsettled motion check, the accessibility scan) before waiting on them.
-    concurrent: bool,
+    /// The lanes: with a check of the report on one ([`phases::Plan::checks_on_lanes`]) the
+    /// main thread also runs its own checks (an unsettled motion check, the accessibility
+    /// scan) before waiting on them; the motion check's spring half runs on its side lane
+    /// with [`phases::Plan::springs`].
+    plan: phases::Plan,
 }
 
 /// One deliverable as [`report_checks`] reads it.
@@ -3175,8 +3190,9 @@ fn report_checks(
     // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every
     // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
     let t_phase = datum_core::profile::Stamp::now();
-    let settled_motion =
-        datum_core::spring_statics::requested(design).then(|| motion_report(check, design, graph));
+    let side = jobs.plan.springs;
+    let settled_motion = datum_core::spring_statics::requested(design)
+        .then(|| motion_report(check, design, graph, side));
     datum_core::ride_assembly::note("assembly: settled motion", t_phase);
     let mut loose = if let Some(motion) = &settled_motion {
         datum_core::assembly::loose_parts_with_preload(design, graph, solved, &motion.statics.stops)
@@ -3258,11 +3274,10 @@ fn report_checks(
     // unsettled motion check, the accessibility scan) before it waits for them; otherwise
     // each runs at its place in the report below.
     let has_motion = !(design.mech_joints.is_empty() && design.spring_sites.is_empty());
-    let unsettled_motion = (jobs.concurrent && settled_motion.is_none() && has_motion)
-        .then(|| motion_check(check, design, graph));
-    let early_access = jobs
-        .concurrent
-        .then(|| accessibility_check(check, graph, solved));
+    let early = jobs.plan.checks_on_lanes();
+    let unsettled_motion = (early && settled_motion.is_none() && has_motion)
+        .then(|| motion_check(check, design, graph, side));
+    let early_access = early.then(|| accessibility_check(check, graph, solved));
 
     // (3) Assembly collision in the solved positions.
     let collision = jobs.collision.get();
@@ -3329,7 +3344,7 @@ fn report_checks(
     } else if !has_motion {
         None
     } else {
-        let r = unsettled_motion.unwrap_or_else(|| motion_check(check, design, graph));
+        let r = unsettled_motion.unwrap_or_else(|| motion_check(check, design, graph, side));
         print_motion(design, graph, &r);
         Some(r)
     };
@@ -5157,16 +5172,16 @@ fn lane_backend() -> datum_occt::OcctBackend {
 }
 
 /// The motion check (see `datum_core::motion_check`) with the real kernel, on this thread's
-/// check backend — with its spring half on a side lane of its own unless the phases run in
-/// sequence ([`phases::concurrent`]; the report is the same either way).
+/// check backend — with its spring half on a side lane of its own with `side`
+/// ([`phases::Plan::springs`]; the report is the same either way).
 #[cfg(feature = "occt")]
 fn motion_report(
     design: &datum_core::ir::Design,
     actual: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
+    side: bool,
 ) -> datum_core::motion_check::MotionReport {
-    let side: Option<&(dyn Fn() -> datum_occt::OcctBackend + Sync)> =
-        phases::concurrent().then_some(&lane_backend);
+    let side: Option<&(dyn Fn() -> datum_occt::OcctBackend + Sync)> = side.then_some(&lane_backend);
     with_check_backend(|backend| {
         datum_core::motion_check::check_motion_on_lanes(design, actual, graph, backend, side)
     })
@@ -5178,19 +5193,21 @@ fn motion_report(
     design: &datum_core::ir::Design,
     actual: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
+    _side: bool,
 ) -> datum_core::motion_check::MotionReport {
     let mut backend = datum_core::geom::StubBackend::new();
     datum_core::motion_check::check_motion_in_view(design, actual, graph, &mut backend)
 }
 
-/// The (unsettled) motion check, with its profile line.
+/// The (unsettled) motion check, with its profile line (`side`: [`motion_report`]).
 fn motion_check(
     check: &datum_core::ir::Design,
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
+    side: bool,
 ) -> datum_core::motion_check::MotionReport {
     let t_phase = datum_core::profile::Stamp::now();
-    let r = motion_report(check, design, graph);
+    let r = motion_report(check, design, graph, side);
     datum_core::ride_assembly::note("assembly: motion", t_phase);
     r
 }

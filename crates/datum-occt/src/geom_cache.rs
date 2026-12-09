@@ -53,6 +53,7 @@ const OTHER_SOURCES: &[(&str, &[u8])] = &[
     ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
     ("src/measure_batch.rs", include_bytes!("measure_batch.rs")),
     ("src/pair_batch.rs", include_bytes!("pair_batch.rs")),
+    ("src/shared_meshes.rs", include_bytes!("shared_meshes.rs")),
 ];
 
 /// The hash of every source that decides what a construction builds (see the module docs):
@@ -205,11 +206,39 @@ impl GeomCache {
 
     /// Store `payload` under `key` (best effort), then evict down to the size cap.
     pub(crate) fn store(&mut self, key: &[u8; 32], payload: &[u8]) {
+        if let Some(written) = self.write_entry(key, payload) {
+            self.stats.stores += 1;
+            self.stats.bytes_written += written;
+        }
+    }
+
+    /// The payload of a valid entry under `key`, like [`GeomCache::load`] but NOT counted: a
+    /// record kept beside the shapes (the mesh share's remembered refusals,
+    /// `crate::shared_meshes`), so the counters stay the lowering's. A hit refreshes the
+    /// entry's time.
+    pub(crate) fn peek(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        let path = self.entry_path(key)?;
+        let payload = parse_entry(&std::fs::read(&path).ok()?)?;
+        if let Ok(f) = std::fs::File::options().write(true).open(&path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+        Some(payload)
+    }
+
+    /// Store `payload` under `key` like [`GeomCache::store`], NOT counted (see
+    /// [`GeomCache::peek`]).
+    pub(crate) fn record(&self, key: &[u8; 32], payload: &[u8]) {
+        let _ = self.write_entry(key, payload);
+    }
+
+    /// Write the entry of `payload` under `key` (best effort), then evict down to the size
+    /// cap: the entry's size, or `None` when nothing was written.
+    fn write_entry(&self, key: &[u8; 32], payload: &[u8]) -> Option<u64> {
         let (Some(dir), Some(path)) = (self.entry_dir(), self.entry_path(key)) else {
-            return;
+            return None;
         };
         if std::fs::create_dir_all(&dir).is_err() {
-            return;
+            return None;
         }
         let mut entry = Vec::with_capacity(MAGIC.len() + 40 + payload.len());
         entry.extend_from_slice(MAGIC);
@@ -223,11 +252,9 @@ impl GeomCache {
                 tmp.write_all(&entry).ok()?;
                 tmp.persist(&path).ok()
             });
-        if written.is_some() {
-            self.stats.stores += 1;
-            self.stats.bytes_written += entry.len() as u64;
-            evict(&dir, self.max_bytes);
-        }
+        written?;
+        evict(&dir, self.max_bytes);
+        Some(entry.len() as u64)
     }
 
     /// The cache's own subdirectory ([`GEOM_CACHE_ENTRY_DIR`]) of the configured directory.

@@ -240,12 +240,13 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     profile.rs               wall + process CPU time of a phase for the `DATUM_ASSEMBLY_PROFILE` lines (`Stamp`)
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests
-crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`)
+crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`, as many lanes as the memory holds, `DATUM_ASSEMBLY_LANES`)
   tests/cli_build.rs         CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
   src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
+  src/shared_meshes.rs       the process-wide collision-mesh share: a part's mesh built once per process, keyed by its exact shape bytes; measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
   tests/                     discharge, export, optimize, assembly, structural (FEM) tests
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)
   src/assembly.rs            FEM of an ASSEMBLY: members meshed separately, interfaces found geometrically (contact pairs / ties), fasteners (printed screw: tied thread + thermal preload; bolt: spring + length-node preload), two steps (preload, load), per-member gate + joint gap
@@ -359,7 +360,7 @@ build (debug / release, the `occt` feature), how the output is recorded (one des
 two), the OpenCascade version, the exact IR with every field its `Debug`
 omits, the imported assets' contents, the SOURCE MAP (paths and texts: diagnostics quote them),
 the unit's inputs (root, name, joint rows, gate orders, force / FEM status, root index) and every
-switch in the gate's list. `DATUM_CONCURRENT_PHASES`, `DATUM_SPRING_ROOT_THREADS`,
+switch in the gate's list. `DATUM_CONCURRENT_PHASES`, `DATUM_ASSEMBLY_LANES`, `DATUM_SPRING_ROOT_THREADS`,
 `RAYON_NUM_THREADS` and the profile switches change no printed byte and are not in the key; a run
 with a trace switch (`DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG`, `DATUM_JOINT_PROFILE`,
 `DATUM_MOTION_PROFILE`, `DATUM_INFER_DEBUG`) neither reads nor writes it. Every entry ends in the
@@ -448,8 +449,38 @@ memo back (`retention::adopt_thread_memo`), and the halves are merged in sweep o
 (`datum-occt/tests/motion_lanes.rs`). Each lane runs its parallel batches on a rayon pool of
 its own: rayon's workers take a job injected from outside their pool only once no worker has
 stealable work left, so a lane sharing the global pool would wait for the motion sweep's
-batches. It costs one lowered view (and its meshes) per running check in memory (about
-1.5 GB more for the side lane on the 228-part Verschalung). `DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`)
+batches. It costs one lowered view per running lane in memory (2 - 3 GB more for the side
+lane on the 228-part Verschalung; warm, on a busy 24-core box, before refusals were
+remembered: every lane 109 - 119 s, peak 10.6 - 11.3 GB; the insertion lane only 113 - 120 s,
+9.5 GB; none 162 - 187 s, 8.5 - 9.1 GB), so `datum assembly` runs as many lanes as the
+available memory holds (`phases::plan`, `memory::lanes_that_fit`: the checks assumed to hold
+`CHECKS_BYTES_PER_PART` per part, each lane `LANE_BYTES_PER_PART` more, all within three
+quarters of `MemAvailable`; memory that cannot be read keeps every lane). The insertion search's
+lane is given up last, the spring half's first; a check without a lane runs on the main thread
+at its place. `DATUM_ASSEMBLY_LANES=<0-3>` (read by the CLI only) sets the count (`auto` /
+unset: the memory bound); the report is the same for every count. The backends share their
+collision MESHES (`datum-occt/src/shared_meshes.rs`): a part's mesh is keyed by the SHA-256 of
+its shape's exact bytes without its location (`exact_brep_write`, the geometry cache's
+serializer), built once per process by whichever backend claims the key first — the others
+build their own claims first and then wait for it — and handed to every backend at its own
+pose (an `Arc`, held weakly by the share: it never keeps a mesh alive by itself). A backend
+NEVER waits while holding a claim: a claim that passes to it while it waits (the builder
+released it) is built and settled before its next wait (`shared_meshes::wait_each`; `wait`
+releases any claim still held), so no two backends wait on each other. Only an outcome that
+is a function of the key is shared (the mesh, or a measured refusal); a kernel failure
+releases the claim (the Verschalung: 290 meshes built instead of 770 - 840, about 8 % less
+CPU). A measured REFUSAL is also recorded in the persistent geometry cache (under the mesh
+key, behind the cache's salt of every source and version) and a later run settles that key as
+refused without meshing: on the Verschalung one B-spline part was meshed at two deflections,
+both above the bound, in every run (about 19 s of meshing and a 3.5 GB transient); warm, the
+meshing drops from 25 s to under 5 s and the peak with every lane from 10.9 - 11.6 GB to
+9.0 - 9.8 GB (in sequence 8.9 GB to 5.8 GB). A lane gives the memory its finished checks freed back to the system
+(`memory::give_back_freed`, glibc `malloc_trim`), so the checks still running do not grow on
+top of it (the insertion search's plateau: 5.1 GB instead of 7.4 GB). `DATUM_SHARED_MESHES=off`
+(or `0` / `false` / `no`; in the gate key) has every backend mesh its own parts and reads or
+records no refusal (`datum-occt` `shared_meshes_are_exactly_the_meshes_each_backend_builds`,
+`refusals_are_remembered_across_runs_through_the_geometry_cache`).
+`DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`)
 runs every check on the main thread in report order (also the way to get a debug trace —
 `DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG` — that is not interleaved with the other
 checks'); it also makes the spring checks of the export / verify / build gate search each
@@ -486,7 +517,8 @@ assemblies, joints, rides or FEM cases whose members no obligation measures —
 `geom::cacheable_compound`), asks the cache BEFORE building one (a hit skips the subtree) and
 stores every shape that took ≥ 40 ms. `DATUM_GEOM_CACHE` is the directory (`off` / empty
 disables it; default `$XDG_CACHE_HOME/datum/geom` or `~/.cache/datum/geom`; entries live in its own subdirectory `<dir>/datum-geom-cache-v1/`, nothing else there is read or deleted), capped at
-`DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted). Trust model: the
+`DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted; it also holds the
+mesh share's refusal records, `shared_meshes`). Trust model: the
 entry name hashes the digest with a build-time SHA-256 of `datum-core/src` + `datum-occt/src`
 (`geom_cache::geom_source_hash()`; a `datum-core` edit never recompiles the C++ shim), the OpenCascade and the datum version; an entry carries its
 length and SHA-256 (a damaged or foreign file is a miss); the booleans never modify their

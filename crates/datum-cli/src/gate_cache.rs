@@ -84,7 +84,7 @@ pub(crate) const DATUM_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST
 /// The proof switches read from the environment (part of the key) — every memo and cache
 /// switch included: a run with one switched off must compute, never reuse an entry stored
 /// with it on.
-pub(crate) const SWITCHES: [&str; 8] = [
+pub(crate) const SWITCHES: [&str; 9] = [
     "DATUM_JOINT_KERNEL",
     "DATUM_JOINT_MEMO",
     "DATUM_INSERTION_EXHAUSTIVE",
@@ -93,6 +93,8 @@ pub(crate) const SWITCHES: [&str; 8] = [
     datum_core::geom::LOWERING_MEMO_ENV,
     "DATUM_GEOM_CACHE",
     datum_core::geom::parallel::PARALLEL_LOWERING_ENV,
+    // `datum_occt::shared_meshes::SHARED_MESHES_ENV` (the kernel crate is optional here).
+    "DATUM_SHARED_MESHES",
 ];
 
 /// A gate verdict: what the gate cannot recompute cheaply.
@@ -868,6 +870,7 @@ mod tests {
             "DATUM_GEOM_MEMO",
             "DATUM_JOINT_MEMO",
             "DATUM_PARALLEL_LOWERING",
+            "DATUM_SHARED_MESHES",
         ] {
             assert!(SWITCHES.contains(&v), "{v}");
         }
