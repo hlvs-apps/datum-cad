@@ -559,6 +559,14 @@ struct OcctCtx {
   void exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
                    rust::Slice<const std::uint8_t> apart_first, double eps, std::size_t threads,
                    rust::Vec<double>& codes, rust::Vec<rust::String>& errors);
+  // `cut` (op 0) or `intersect` (op 1) of many pairs, on up to `threads` threads, each
+  // result pushed into the arena in pair order once all are built (exactly the serial
+  // calls' shapes and messages). Per pair `ok` gets 1 (its handle next in `handles`) or 0
+  // (its message in `errors`; an empty message for a success).
+  void booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const std::size_t> a,
+                rust::Slice<const std::size_t> b, std::size_t threads,
+                rust::Vec<std::uint8_t>& ok, rust::Vec<std::size_t>& handles,
+                rust::Vec<rust::String>& errors);
   // `cut` and then `volume` and `surface_area` of the difference (never kept) of many pairs,
   // on up to `threads` threads.
   void cut_measures(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,

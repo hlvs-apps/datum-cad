@@ -490,6 +490,20 @@ mod ffi {
             codes: &mut Vec<f64>,
             errors: &mut Vec<String>,
         ) -> Result<()>;
+        // `cut` (op 0) or `intersect` (op 1) of every pair `(a[k], b[k])` on up to `threads`
+        // threads, each result pushed into the arena in pair order once all are built. Per
+        // pair `ok` gets 1 (its handle next in `handles`) or 0 (its message in `errors`).
+        #[allow(clippy::too_many_arguments)]
+        fn booleans(
+            self: Pin<&mut OcctCtx>,
+            ops: &[u8],
+            a: &[usize],
+            b: &[usize],
+            threads: usize,
+            ok: &mut Vec<u8>,
+            handles: &mut Vec<usize>,
+            errors: &mut Vec<String>,
+        ) -> Result<()>;
         // `cut` of every pair `(a[k], b[k])` and, when it succeeded, `volume` and
         // `surface_area` of the difference (never kept), on up to `threads` threads. Per pair
         // `codes` gets [cut: 1 done, 3 failed; volume: 0 not measured, 1 measured, 3 failed;
@@ -811,6 +825,68 @@ impl OcctBackend {
                     None
                 };
                 ExactPair { apart, common }
+            })
+            .collect()
+    }
+
+    /// [`GeometryBackend::booleans`] on up to `threads` threads (the same shapes, messages
+    /// and arena order on any number of them).
+    pub fn booleans_on(
+        &mut self,
+        jobs: &[(datum_core::geom::BooleanOp, Handle, Handle)],
+        threads: usize,
+    ) -> Vec<GeometryResult<Handle>> {
+        use datum_core::geom::{boolean_serial, BooleanOp};
+        if jobs.len() < 2 || threads < 2 {
+            return jobs
+                .iter()
+                .map(|&(op, a, b)| boolean_serial(self, op, a, b))
+                .collect();
+        }
+        let ops: Vec<u8> = jobs
+            .iter()
+            .map(|j| match j.0 {
+                BooleanOp::Cut => 0,
+                BooleanOp::Intersect => 1,
+            })
+            .collect();
+        let a: Vec<usize> = jobs.iter().map(|j| j.1 .0).collect();
+        let b: Vec<usize> = jobs.iter().map(|j| j.2 .0).collect();
+        let mut ok: Vec<u8> = Vec::new();
+        let mut handles: Vec<usize> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let batch =
+            self.ctx
+                .pin_mut()
+                .booleans(&ops, &a, &b, threads, &mut ok, &mut handles, &mut errors);
+        let consistent = batch.is_ok()
+            && ok.len() == jobs.len()
+            && errors.len() == jobs.len()
+            && ok.iter().filter(|&&k| k == 1).count() == handles.len();
+        if !consistent {
+            if ok.is_empty() && handles.is_empty() {
+                // Refused before it built anything: the calls one by one.
+                return jobs
+                    .iter()
+                    .map(|&(op, a, b)| boolean_serial(self, op, a, b))
+                    .collect();
+            }
+            // Failed while handing its results over (out of memory): no handle of it is used.
+            let message = "the boolean batch could not hand over its results";
+            return jobs
+                .iter()
+                .map(|_| Err(GeometryError::new(message)))
+                .collect();
+        }
+        let mut made = handles.into_iter();
+        ok.into_iter()
+            .zip(errors)
+            .map(|(k, e)| match k {
+                1 => made
+                    .next()
+                    .map(Handle)
+                    .ok_or_else(|| GeometryError::new("the boolean batch lost a result")),
+                _ => Err(GeometryError::new(e)),
             })
             .collect()
     }
@@ -2832,6 +2908,15 @@ impl GeometryBackend for OcctBackend {
         // As many threads as the process's parallel work uses (`RAYON_NUM_THREADS`): the
         // results do not depend on it.
         self.exact_pairs_on(pairs, eps, rayon::current_num_threads())
+    }
+
+    fn booleans(
+        &mut self,
+        jobs: &[(datum_core::geom::BooleanOp, Handle, Handle)],
+    ) -> Vec<GeometryResult<Handle>> {
+        // As many threads as the process's parallel work uses (`RAYON_NUM_THREADS`): the
+        // results do not depend on it.
+        self.booleans_on(jobs, rayon::current_num_threads())
     }
 
     fn cut_measures(

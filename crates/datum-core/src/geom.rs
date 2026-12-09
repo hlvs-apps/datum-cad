@@ -799,6 +799,28 @@ pub struct ArenaMark {
     pub epoch: u64,
 }
 
+/// The boolean one job of a [`GeometryBackend::booleans`] batch builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BooleanOp {
+    /// [`GeometryBackend::cut`]: `a` with `b` removed.
+    Cut,
+    /// [`GeometryBackend::intersect`]: the material inside both.
+    Intersect,
+}
+
+/// The REFERENCE result of one [`GeometryBackend::booleans`] job: the serial call.
+pub fn boolean_serial<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    op: BooleanOp,
+    a: Handle,
+    b: Handle,
+) -> GeometryResult<Handle> {
+    match op {
+        BooleanOp::Cut => backend.cut(a, b),
+        BooleanOp::Intersect => backend.intersect(a, b),
+    }
+}
+
 /// One pair's results from [`GeometryBackend::exact_pairs`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExactPair {
@@ -1267,6 +1289,20 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not support intersect (intersect unimplemented)",
         ))
+    }
+
+    /// MANY INDEPENDENT booleans at once (a construction batch): for each `(op, a, b)`, in
+    /// order, exactly what [`Self::cut`] / [`Self::intersect`] of `a` and `b` returns — the
+    /// same shape, the same error — each result added to the arena IN INPUT ORDER, as the
+    /// calls made one after the other add them. Each job reads only its two operands (a job
+    /// never sees another's result), so the caller's later operations on the results are
+    /// those of the serial calls whatever the backend runs concurrently. The default makes
+    /// the calls one by one ([`boolean_serial`]); the OCCT backend runs them on its kernel
+    /// pool.
+    fn booleans(&mut self, jobs: &[(BooleanOp, Handle, Handle)]) -> Vec<GeometryResult<Handle>> {
+        jobs.iter()
+            .map(|&(op, a, b)| boolean_serial(self, op, a, b))
+            .collect()
     }
 
     /// A copy of `h` translated by `(dx, dy, dz)` mm.

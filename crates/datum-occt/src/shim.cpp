@@ -1711,36 +1711,53 @@ std::size_t OcctCtx::fuse_many(rust::Slice<const std::size_t> parts) {
   }
 }
 
+// The boolean intersection `a ∩ b` (`intersect`'s body): reads only its two operands and
+// keeps nothing, so `booleans` runs it on many pairs at once. Throws on any failure.
+static TopoDS_Shape intersect_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  // As in cut(): REQUIRE success before reading the result, so a failed Common can
+  // never hand a half-built shape to a later op.
+  BRepAlgoAPI_Common op;
+  {
+    TopTools_ListOfShape objects, tools;
+    objects.Append(a);
+    tools.Append(b);
+    op.SetArguments(objects);
+    op.SetTools(tools);
+  }
+  // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
+  // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
+  op.SetNonDestructive(Standard_True);
+  op.Build();
+  if (!op.IsDone()) {
+    throw std::runtime_error("intersect: the boolean intersection failed");
+  }
+  TopoDS_Shape s = op.Shape();
+  if (s.IsNull()) {
+    throw std::runtime_error("intersect: produced a null shape");
+  }
+  return s;
+}
+
+// `intersect`'s message for the exception being handled (call it only from a catch clause).
+static std::string intersect_error() {
+  try {
+    throw;
+  } catch (const Standard_Failure& e) {
+    return std::string("OCCT intersect: ") + e.GetMessageString();
+  } catch (const std::exception& e) {
+    return std::string("intersect: ") + e.what();
+  } catch (...) {
+    return "OCCT intersect: unknown C++ exception";
+  }
+}
+
 std::size_t OcctCtx::intersect(std::size_t a, std::size_t b) {
   try {
-    // As in cut(): REQUIRE success before reading the result, so a failed Common can
-    // never hand a half-built shape to a later op.
-    BRepAlgoAPI_Common op;
-    {
-      TopTools_ListOfShape objects, tools;
-      objects.Append(at(a));
-      tools.Append(at(b));
-      op.SetArguments(objects);
-      op.SetTools(tools);
-    }
-    // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
-    // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
-    op.SetNonDestructive(Standard_True);
-    op.Build();
-    if (!op.IsDone()) {
-      throw std::runtime_error("intersect: the boolean intersection failed");
-    }
-    TopoDS_Shape s = op.Shape();
-    if (s.IsNull()) {
-      throw std::runtime_error("intersect: produced a null shape");
-    }
-    return push(s);
-  } catch (const Standard_Failure& e) {
-    throw std::runtime_error(std::string("OCCT intersect: ") + e.GetMessageString());
-  } catch (const std::exception& e) {
-    throw std::runtime_error(std::string("intersect: ") + e.what());
+    const TopoDS_Shape& sa = at(a);  // `a` first: its error is the one a stale pair reports
+    const TopoDS_Shape& sb = at(b);
+    return push(intersect_of(sa, sb));
   } catch (...) {
-    throw std::runtime_error("OCCT intersect: unknown C++ exception");
+    throw std::runtime_error(intersect_error());
   }
 }
 
@@ -9754,6 +9771,87 @@ void OcctCtx::cut_measures(rust::Slice<const std::size_t> a, rust::Slice<const s
     errors.push_back(rust::String::lossy(m.cut == 3 && m.cut_error.empty() ? fallback_error("cut")
                                                                             : m.cut_error));
     push_volume_area(m.rest, codes, errors);
+  }
+}
+
+// `cut(a[k], b[k])` (ops[k] == 0) or `intersect(a[k], b[k])` (1) for every pair on up to
+// `threads` threads, then each result PUSHED into the arena in pair order — exactly the
+// shapes and messages of the calls made one by one, which push their results in that order.
+// Each pair reads only its two shapes: the booleans are non-destructive and single-threaded
+// (they copy what they would modify, as `cut_measures`' do), and no result is pushed before
+// every worker is done, so no worker sees another's result. The one write a boolean makes to
+// a shared operand — `TopoDS_Builder::Add` clearing its TShape's `Free` flag — is made
+// before the workers start (`freeze_operands`), so their writes store back the value already
+// there, and the operands end in the state the serial calls leave them in. Per pair `ok`
+// gets 1 (its handle next in `handles`, its `errors` entry empty) or 0 (its message).
+void OcctCtx::booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const std::size_t> a,
+                       rust::Slice<const std::size_t> b, std::size_t threads,
+                       rust::Vec<std::uint8_t>& ok, rust::Vec<std::size_t>& handles,
+                       rust::Vec<rust::String>& errors) {
+  const std::size_t n = a.size();
+  if (b.size() != n || ops.size() != n) {
+    throw std::runtime_error("booleans: the pair lists differ in length");
+  }
+  for (std::size_t k = 0; k < n; ++k) {
+    if (ops[k] > 1) {
+      throw std::runtime_error("booleans: an unknown operation");
+    }
+  }
+  struct Built {
+    bool done = false;
+    TopoDS_Shape shape;
+    std::string error;
+  };
+  std::vector<Built> out(n);
+  std::vector<std::size_t> operands;
+  operands.reserve(2 * n);
+  for (std::size_t k = 0; k < n; ++k) {
+    operands.push_back(a[k]);
+    operands.push_back(b[k]);
+  }
+  freeze_operands(rust::Slice<const std::size_t>(operands.data(), operands.size()));
+  // The dearest pairs first (most faces), so a big boolean does not start last.
+  std::map<std::size_t, std::size_t> faces;
+  std::vector<std::size_t> cost(n);
+  for (std::size_t k = 0; k < n; ++k) {
+    cost[k] = face_count(*this, a[k], faces) + face_count(*this, b[k], faces);
+  }
+  const OcctCtx& self = *this;
+  run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
+    Built& m = out[k];
+    try {
+      const TopoDS_Shape& sa = self.at(a[k]);  // `a` first, as the methods read them
+      const TopoDS_Shape& sb = self.at(b[k]);
+      m.shape = ops[k] == 0 ? cut_of(sa, sb) : intersect_of(sa, sb);
+      m.done = true;
+    } catch (...) {
+      try {
+        m.error = ops[k] == 0 ? cut_error() : intersect_error();
+      } catch (...) {
+        m.error.clear();  // no room for the message: the batch reports a fixed one
+      }
+    }
+  });
+  for (std::size_t k = 0; k < n; ++k) {
+    Built& m = out[k];
+    const char* op = ops[k] == 0 ? "cut" : "intersect";
+    if (m.done) {
+      try {
+        handles.push_back(push(m.shape));
+        ok.push_back(1);
+        errors.push_back(rust::String());
+        continue;
+      } catch (...) {
+        // The arena refused it: the method reports that failure as its own.
+        try {
+          m.error = ops[k] == 0 ? cut_error() : intersect_error();
+        } catch (...) {
+          m.error.clear();
+        }
+      }
+    }
+    ok.push_back(0);
+    errors.push_back(rust::String::lossy(m.error.empty() ? fallback_error(op) : m.error));
   }
 }
 
