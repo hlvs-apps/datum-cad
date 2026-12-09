@@ -24,6 +24,7 @@ mod brep;
 mod display;
 mod fem;
 mod geom_cache;
+mod pair_batch;
 
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
 
@@ -104,6 +105,19 @@ mod ffi {
         x: f64,
         y: f64,
         z: f64,
+    }
+
+    /// The answer to ONE pair query of a batch (`OcctCtx::pair_query`): the first
+    /// measurement (`first` when `first_ok`, else `first_error`) and, for a separation
+    /// followed by a common volume, the second (`then_state`: 0 none, 1 `then`, 2
+    /// `then_error`). A cxx SHARED struct so both sides see the same definition.
+    struct PairAnswerRaw {
+        first_ok: bool,
+        first: f64,
+        first_error: String,
+        then_state: u8,
+        then: f64,
+        then_error: String,
     }
 
     unsafe extern "C++" {
@@ -395,6 +409,18 @@ mod ffi {
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn separation(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        /// One independent pair query of a batch, READING the context only (safe to call
+        /// on several threads at once while nothing mutates it; see `shim.h`).
+        fn pair_query(
+            self: &OcctCtx,
+            a: usize,
+            b: usize,
+            place: &[f64],
+            measure: u8,
+            apart_above: f64,
+        ) -> PairAnswerRaw;
+        /// Freeze the operands of a batch before its queries run (see `shim.h`).
+        fn freeze_operands(self: Pin<&mut OcctCtx>, handles: &[usize]);
         fn valid_single_solid(self: Pin<&mut OcctCtx>, body: usize) -> Result<bool>;
         fn planar_bearing(
             self: Pin<&mut OcctCtx>,
@@ -2138,6 +2164,14 @@ impl GeometryBackend for OcctBackend {
 
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
+    }
+
+    fn pair_queries_until(
+        &mut self,
+        queries: &[datum_core::geom::PairQuery],
+        stop: &(dyn Fn(&datum_core::geom::PairAnswer) -> bool + Sync),
+    ) -> Vec<Option<datum_core::geom::PairAnswer>> {
+        pair_batch::answer_until(&mut self.ctx, queries, stop)
     }
 
     fn valid_single_solid(&mut self, body: Handle) -> GeometryResult<bool> {

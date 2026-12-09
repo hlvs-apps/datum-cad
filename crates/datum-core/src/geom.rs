@@ -860,6 +860,101 @@ impl std::error::Error for GeometryError {}
 /// The result type every [`GeometryBackend`] operation returns.
 pub type GeometryResult<T> = Result<T, GeometryError>;
 
+/// A RIGID placement of an operand of a [`PairQuery`]: rotated by `angle` (rad) about
+/// `axis` through the origin, then translated by `trans` — exactly the arguments of
+/// [`GeometryBackend::locate`] (what [`crate::mechanism::place`] hands it for a
+/// [`crate::assembly::Transform`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub axis: [f64; 3],
+    pub angle: f64,
+    pub trans: [f64; 3],
+}
+
+/// What a [`PairQuery`] measures between its two (placed) operands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PairMeasure {
+    /// [`GeometryBackend::distance`].
+    Distance,
+    /// [`GeometryBackend::separation`].
+    Separation,
+    /// [`GeometryBackend::common_volume`].
+    CommonVolume,
+    /// [`GeometryBackend::separation`], and — unless it is a finite value above
+    /// `apart_above` (the pair is proven apart) — then [`GeometryBackend::common_volume`]
+    /// ([`PairAnswer::then`]): the motion check's probe ("how far apart, else how much do
+    /// they share").
+    SeparationThenCommon { apart_above: f64 },
+}
+
+/// One INDEPENDENT kernel query of a batch ([`GeometryBackend::pair_queries`]): operand
+/// `a`, placed by `a_at` when given (as [`GeometryBackend::locate`] places it), against `b`
+/// (placed by `b_at`), measured by `measure`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PairQuery {
+    pub a: Handle,
+    pub a_at: Option<Placement>,
+    pub b: Handle,
+    pub b_at: Option<Placement>,
+    pub measure: PairMeasure,
+}
+
+/// The answer to a [`PairQuery`]: exactly what the serial calls return
+/// ([`pair_query_serial`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PairAnswer {
+    /// The first measurement — or the error of placing an operand (then nothing was
+    /// measured and [`Self::then`] is `None`).
+    pub first: GeometryResult<f64>,
+    /// [`PairMeasure::SeparationThenCommon`]'s common volume, when the separation did not
+    /// prove the pair apart; `None` otherwise.
+    pub then: Option<GeometryResult<f64>>,
+}
+
+/// The REFERENCE answer to `q`: the serial calls on `backend` — each placed operand
+/// [`GeometryBackend::locate`]d (`a` first), the measurement(s), and the placed copies
+/// released again ([`GeometryBackend::arena_truncate`] to the mark taken first). Every
+/// [`GeometryBackend::pair_queries_until`] answers each query exactly like this (the same
+/// values bit for bit, the same errors) — the default implementation IS this, one query
+/// after the other.
+pub fn pair_query_serial<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    q: &PairQuery,
+) -> PairAnswer {
+    let mark = backend.arena_mark();
+    let place = |backend: &mut B, h: Handle, at: Option<Placement>| match at {
+        Some(p) => backend.locate(h, p.axis, p.angle, p.trans),
+        None => Ok(h),
+    };
+    let placed = place(backend, q.a, q.a_at).and_then(|a| Ok((a, place(backend, q.b, q.b_at)?)));
+    let answer = match placed {
+        Err(e) => PairAnswer {
+            first: Err(e),
+            then: None,
+        },
+        Ok((a, b)) => {
+            let first = match q.measure {
+                PairMeasure::Distance => backend.distance(a, b),
+                PairMeasure::Separation | PairMeasure::SeparationThenCommon { .. } => {
+                    backend.separation(a, b)
+                }
+                PairMeasure::CommonVolume => backend.common_volume(a, b),
+            };
+            // The common volume, unless the separation proved the pair apart.
+            let then = match q.measure {
+                PairMeasure::SeparationThenCommon { apart_above } => {
+                    let apart = matches!(first, Ok(d) if d.is_finite() && d > apart_above);
+                    (!apart).then(|| backend.common_volume(a, b))
+                }
+                _ => None,
+            };
+            PairAnswer { first, then }
+        }
+    };
+    let _ = backend.arena_truncate(mark);
+    answer
+}
+
 /// A kernel-agnostic geometry backend.
 ///
 /// Every method returns a [`Handle`] (an index into the backend's own arena) or
@@ -1880,6 +1975,54 @@ pub trait GeometryBackend {
     /// A backend that cannot measure returns an `Err`, which the discharge engine
     /// maps to an *indeterminate* result — never a silent pass.
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
+
+    /// MANY INDEPENDENT kernel queries at once, answered in INPUT ORDER — each exactly as
+    /// [`pair_query_serial`] answers it (the same values bit for bit, the same errors), so a
+    /// caller's decisions are those of the serial calls whatever the backend runs
+    /// concurrently and in whatever order its threads finish. The placed operands are
+    /// released again: the arena is left as it was (a concurrent backend never adds them).
+    ///
+    /// For the queries a loop would make one after another when each is independent of the
+    /// answers before it: the motion check's probes of a pair's samples, a retention sweep's
+    /// booleans at its distances, the collision pass's pairs, an insertion path's steps.
+    /// The default answers them one by one ([`Self::pair_queries_until`]); the OCCT backend
+    /// runs them on the rayon pool.
+    fn pair_queries(&mut self, queries: &[PairQuery]) -> Vec<PairAnswer> {
+        self.pair_queries_until(queries, &|_| false)
+            .into_iter()
+            .map(|a| {
+                a.unwrap_or_else(|| PairAnswer {
+                    first: Err(GeometryError::new("the batch left this query unanswered")),
+                    then: None,
+                })
+            })
+            .collect()
+    }
+
+    /// [`Self::pair_queries`] for a caller that reads the answers in order only up to the
+    /// FIRST one `stop` holds for (the first colliding sample, the first blocked step): every
+    /// answer up to and including that one is `Some` (exactly [`pair_query_serial`]'s), an
+    /// answer after it may be `None` (left unmeasured — work saved, never a different
+    /// decision). `stop` must be a pure function of the answer. The default answers the
+    /// queries one by one and stops there.
+    fn pair_queries_until(
+        &mut self,
+        queries: &[PairQuery],
+        stop: &(dyn Fn(&PairAnswer) -> bool + Sync),
+    ) -> Vec<Option<PairAnswer>> {
+        let mut out = Vec::with_capacity(queries.len());
+        let mut stopped = false;
+        for q in queries {
+            if stopped {
+                out.push(None);
+                continue;
+            }
+            let a = pair_query_serial(self, q);
+            stopped = stop(&a);
+            out.push(Some(a));
+        }
+        out
+    }
 
     /// Validate that a derived body is one closed, positive-volume solid.
     fn valid_single_solid(&mut self, _body: Handle) -> GeometryResult<bool> {

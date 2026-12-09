@@ -895,7 +895,8 @@ pub fn check_motion_in_view(
 }
 
 /// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1` prints them): the motion sweep's kernel
-/// probes ([`kernel_probe`]) and their time. Counters only — never read by a decision.
+/// probes the kernel answered ([`kernel_probes`]) and the wall time of their batches.
+/// Counters only — never read by a decision.
 static KERNEL_PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static KERNEL_PROBE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1736,7 +1737,7 @@ struct PanelNuts {
 
 /// The pair's probe at the moving body's relative pose `r` when it needs no kernel: the
 /// boxes' gap when they are apart, else the meshes' verdict when there are meshes and they
-/// decide it (pure: runs in parallel). `None`: the kernel measures it ([`kernel_probe`]).
+/// decide it (pure: runs in parallel). `None`: the kernel measures it ([`kernel_probes`]).
 fn quick_probe(
     t: &PairTask,
     mesh: Option<&(crate::collide::MeshInstance, crate::collide::MeshInstance)>,
@@ -1765,23 +1766,11 @@ fn mesh_probe(
     }
 }
 
-/// The kernel's measurement of `moving` placed at `r` against `still`: the separation when
-/// positive, else the common volume (a collision above the allowance, else a contact).
-fn kernel_probe(
-    backend: &mut impl GeometryBackend,
-    moving: Handle,
-    still: Handle,
-    r: &Transform,
-) -> Probe {
-    let started = std::time::Instant::now();
-    let probe = kernel_probe_untimed(backend, moving, still, r);
-    use std::sync::atomic::Ordering;
-    KERNEL_PROBES.fetch_add(1, Ordering::Relaxed);
-    KERNEL_PROBE_MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
-    probe
-}
-
-/// [`kernel_probe`] without its profiling counters.
+/// ONE kernel probe by the serial calls — the reference [`kernel_probes`] reads exactly as:
+/// `moving` placed at `r`, its separation from `still` when that is positive (above
+/// [`PROBE_APART_MM`]), else their common volume ([`volume_probe`]), the placed copy released
+/// again.
+#[cfg(test)]
 fn kernel_probe_untimed(
     backend: &mut impl GeometryBackend,
     moving: Handle,
@@ -1796,7 +1785,7 @@ fn kernel_probe_untimed(
             .ok()
             .filter(|d| d.is_finite())
         {
-            Some(d) if d > 1e-6 => Probe::apart(d, Some(d)),
+            Some(d) if d > PROBE_APART_MM => Probe::apart(d, Some(d)),
             _ => match backend.common_volume(placed, still) {
                 Ok(v) => volume_probe(v),
                 Err(_) => Probe::Unmeasured,
@@ -1805,6 +1794,81 @@ fn kernel_probe_untimed(
     };
     let _ = backend.arena_truncate(mark);
     out
+}
+
+/// The separation above which a kernel probe reads two bodies as apart without measuring
+/// their common volume ([`kernel_probes`]).
+const PROBE_APART_MM: f64 = 1e-6;
+
+/// The kernel's measurements of many INDEPENDENT probes at once (`jobs`: moving body, still
+/// body, the moving one's relative pose), in order: each the moving body placed at its pose,
+/// its separation from the still one when positive, else their common volume (a collision
+/// above the allowance, else a contact). The backend answers the batch
+/// ([`GeometryBackend::pair_queries_until`]) exactly as the serial calls would, whatever it
+/// runs concurrently. A pose that is no proper rotation is unmeasured without a query (as
+/// [`crate::mechanism::place`] refuses it). `until_collision`: the caller reads the probes
+/// in order only up to the first collision — every probe up to it is `Some`, a probe after
+/// it may be `None` (not measured); otherwise every probe is `Some`.
+fn kernel_probes(
+    backend: &mut impl GeometryBackend,
+    jobs: &[(Handle, Handle, Transform)],
+    until_collision: bool,
+) -> Vec<Option<Probe>> {
+    use crate::geom::{PairMeasure, PairQuery, Placement};
+    if jobs.is_empty() {
+        return Vec::new();
+    }
+    let started = std::time::Instant::now();
+    let queries: Vec<Option<PairQuery>> = jobs
+        .iter()
+        .map(|&(moving, still, r)| {
+            r.axis_angle().map(|(axis, angle)| PairQuery {
+                a: moving,
+                a_at: Some(Placement {
+                    axis,
+                    angle,
+                    trans: r.trans,
+                }),
+                b: still,
+                b_at: None,
+                measure: PairMeasure::SeparationThenCommon {
+                    apart_above: PROBE_APART_MM,
+                },
+            })
+        })
+        .collect();
+    let asked: Vec<PairQuery> = queries.iter().flatten().copied().collect();
+    let stop = |a: &crate::geom::PairAnswer| {
+        until_collision && matches!(answer_probe(a), Probe::Collide(_))
+    };
+    let answers = backend.pair_queries_until(&asked, &stop);
+    // The queries the kernel actually answered (a pose that is no proper rotation never
+    // reaches it; a probe after the first collision may not either).
+    let measured = answers.iter().filter(|a| a.is_some()).count() as u64;
+    let mut answers = answers.into_iter();
+    let probes: Vec<Option<Probe>> = queries
+        .iter()
+        .map(|q| match q {
+            None => Some(Probe::Unmeasured),
+            Some(_) => answers.next().flatten().map(|a| answer_probe(&a)),
+        })
+        .collect();
+    use std::sync::atomic::Ordering;
+    KERNEL_PROBES.fetch_add(measured, Ordering::Relaxed);
+    KERNEL_PROBE_MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+    probes
+}
+
+/// A kernel probe's answer read as the serial calls are read: apart by the
+/// separation when that is a finite value above [`PROBE_APART_MM`], else the common volume
+/// ([`volume_probe`]); unmeasured when the moving body could not be placed or the common
+/// volume could not be measured.
+fn answer_probe(a: &crate::geom::PairAnswer) -> Probe {
+    match (&a.first, &a.then) {
+        (Ok(d), _) if d.is_finite() && *d > PROBE_APART_MM => Probe::apart(*d, Some(*d)),
+        (_, Some(Ok(v))) => volume_probe(*v),
+        _ => Probe::Unmeasured,
+    }
 }
 
 /// A kernel common volume `v` (mm³) read as a probe, decided as the retention proof decides a
@@ -1839,44 +1903,65 @@ fn clip_still(backend: &mut impl GeometryBackend, s: Handle, col: &BBox) -> Opti
     Some((c, empty))
 }
 
-/// The kernel probe of `t`'s moving body at `r` against its still body — the `clip` of it
-/// (the clipped solid and the box it was clipped to) when the moving body's box lies inside
-/// that box at `r`, else the whole still body. A separation from the clip proves only what
-/// the clip holds: still material outside the box is at least the gap from the moving body's
-/// box to the clip box's nearest face (`reach`) away, so the bound is capped at `reach` and a
-/// farther separation is no measured nearest one. (Any overlap lies inside the moving body's
-/// box, so inside the clip: the common volume is the whole body's.)
-fn still_probe(
+/// The kernel probes of `t`'s moving body at the relative poses `rs` against its still body,
+/// in order ([`kernel_probes`]: all at once) — each against the `clip` of it (the clipped
+/// solid and the box it was clipped to) when the moving body's box lies inside that box at
+/// that pose, else against the whole still body. A separation from the clip proves only
+/// what the clip holds: still material outside the box is at least the gap from the moving
+/// body's box to the clip box's nearest face (`reach`) away, so the bound is capped at
+/// `reach` and a farther separation is no measured nearest one. (Any overlap lies inside
+/// the moving body's box, so inside the clip: the common volume is the whole body's.)
+/// `until_collision`: as [`kernel_probes`].
+fn still_probes(
     backend: &mut impl GeometryBackend,
     t: &PairTask,
     clip: Option<(Handle, BBox)>,
-    r: &Transform,
-) -> Probe {
-    if let Some((c, col)) = clip {
-        let mb = moved_box(&t.mbox, r);
-        let reach = (0..3)
-            .map(|k| (mb.min[k] - col.min[k]).min(col.max[k] - mb.max[k]))
-            .fold(f64::INFINITY, f64::min);
-        if reach > 0.0 {
-            return match kernel_probe(backend, t.m, c, r) {
-                Probe::Clear {
-                    bound,
-                    seen,
-                    overlap,
-                } => Probe::Clear {
+    rs: &[Transform],
+    until_collision: bool,
+) -> Vec<Option<Probe>> {
+    let mut caps: Vec<Option<f64>> = Vec::with_capacity(rs.len());
+    let jobs: Vec<(Handle, Handle, Transform)> = rs
+        .iter()
+        .map(|r| {
+            if let Some((c, col)) = clip {
+                let mb = moved_box(&t.mbox, r);
+                let reach = (0..3)
+                    .map(|k| (mb.min[k] - col.min[k]).min(col.max[k] - mb.max[k]))
+                    .fold(f64::INFINITY, f64::min);
+                if reach > 0.0 {
+                    caps.push(Some(reach));
+                    return (t.m, c, *r);
+                }
+            }
+            caps.push(None);
+            (t.m, t.s, *r)
+        })
+        .collect();
+    kernel_probes(backend, &jobs, until_collision)
+        .into_iter()
+        .zip(caps)
+        .map(|(p, cap)| {
+            p.map(|p| match (cap, p) {
+                (
+                    Some(reach),
+                    Probe::Clear {
+                        bound,
+                        seen,
+                        overlap,
+                    },
+                ) => Probe::Clear {
                     bound: bound.min(reach),
                     seen: seen.filter(|&s| s <= reach),
                     overlap,
                 },
-                p => p,
-            };
-        }
-    }
-    kernel_probe(backend, t.m, t.s, r)
+                (_, p) => p,
+            })
+        })
+        .collect()
 }
 
 /// The kernel side of a pair's probes: the still body clipped to the space the moving one
-/// sweeps through it ([`still_probe`]) — cut up front without meshes, else once a sample the
+/// sweeps through it ([`still_probes`]) — cut up front without meshes, else once a sample the
 /// meshes leave undecided needs the kernel (most pairs never do).
 struct KernelSide {
     clip: Option<(Handle, BBox)>,
@@ -1886,14 +1971,25 @@ struct KernelSide {
 }
 
 impl KernelSide {
-    fn probe<B: GeometryBackend>(&mut self, backend: &mut B, t: &PairTask, r: &Transform) -> Probe {
+    /// The kernel probes at the relative poses `rs` ([`still_probes`]), the clip cut first
+    /// when it is still to be cut and there is one to measure.
+    fn probes<B: GeometryBackend>(
+        &mut self,
+        backend: &mut B,
+        t: &PairTask,
+        rs: &[Transform],
+        until_collision: bool,
+    ) -> Vec<Option<Probe>> {
+        if rs.is_empty() {
+            return Vec::new();
+        }
         if std::mem::take(&mut self.pending) {
             // (An empty clip: the meshes judged the rest; the whole body is measured.)
             if let Some((c, false)) = clip_still(backend, t.s, &self.col) {
                 self.clip = Some((c, self.col));
             }
         }
-        still_probe(backend, t, self.clip, r)
+        still_probes(backend, t, self.clip, rs, until_collision)
     }
 }
 
@@ -1951,9 +2047,20 @@ impl<B: GeometryBackend> Sampler for PairSampler<'_, B> {
                 .map(|p| p.rel.as_ref().and_then(|r| quick_probe(t, mesh, r)))
                 .collect()
         };
+        // The samples the meshes leave undecided: measured by the kernel all at once.
+        let asked: Vec<Transform> = pts
+            .iter()
+            .zip(&quick)
+            .filter_map(|(p, q)| if q.is_none() { p.rel } else { None })
+            .collect();
+        let mut measured = self
+            .kernel
+            .probes(self.backend, t, &asked, false)
+            .into_iter();
         for (p, quick) in pts.iter_mut().zip(quick) {
-            if let Some(r) = p.rel {
-                p.probe = quick.unwrap_or_else(|| self.kernel.probe(self.backend, t, &r));
+            if p.rel.is_some() {
+                p.probe =
+                    quick.unwrap_or_else(|| measured.next().flatten().unwrap_or(Probe::Unmeasured));
             }
         }
     }
@@ -2007,7 +2114,7 @@ fn resolve_pair<B: GeometryBackend>(
     };
     // The kernel probes measure the still body clipped to the swept box (+1 mm, + the
     // moving body's slack between samples, at most 10 mm), capped at its margin
-    // ([`still_probe`]). Without meshes the clip is cut here; with meshes only once a sample
+    // ([`still_probes`]). Without meshes the clip is cut here; with meshes only once a sample
     // the meshes leave undecided needs the kernel (most pairs never do).
     let m = 1.0 + t.slack.min(10.0);
     let col = BBox {
@@ -2036,18 +2143,35 @@ fn resolve_pair<B: GeometryBackend>(
     }
     let mut pts: Vec<Pt> = Vec::with_capacity(t.rel.len());
     let mut unmeasured = false;
-    for (k, r) in t.rel.iter().enumerate() {
-        let probe = match (r, judged.as_ref().and_then(|j| j.get(k).copied())) {
-            (None, _) | (_, Some(MeshSample::Missing)) => Probe::Unmeasured,
-            (Some(_), Some(MeshSample::BoxApart(g))) => Probe::apart(g, None),
-            (Some(_), Some(MeshSample::Apart(d))) => Probe::apart(d, Some(d)),
-            (Some(_), Some(MeshSample::Touch(v))) => Probe::contact(v),
-            (Some(r), Some(MeshSample::Kernel)) => kernel.probe(backend, t, r),
-            (Some(r), None) => match quick_probe(t, None, r) {
-                Some(p) => p,
-                None => kernel.probe(backend, t, r),
+    // What the boxes and the meshes decide; the samples they leave to the kernel are measured
+    // all at once ([`KernelSide::probes`]) — read in sample order below, the first collision
+    // ending the pair as before (no sample after it is read).
+    let decided: Vec<Option<Probe>> = t
+        .rel
+        .iter()
+        .enumerate()
+        .map(
+            |(k, r)| match (r, judged.as_ref().and_then(|j| j.get(k).copied())) {
+                (None, _) | (_, Some(MeshSample::Missing)) => Some(Probe::Unmeasured),
+                (Some(_), Some(MeshSample::BoxApart(g))) => Some(Probe::apart(g, None)),
+                (Some(_), Some(MeshSample::Apart(d))) => Some(Probe::apart(d, Some(d))),
+                (Some(_), Some(MeshSample::Touch(v))) => Some(Probe::contact(v)),
+                (Some(_), Some(MeshSample::Kernel)) => None,
+                (Some(r), None) => quick_probe(t, None, r),
             },
-        };
+        )
+        .collect();
+    let asked: Vec<Transform> = t
+        .rel
+        .iter()
+        .zip(&decided)
+        .filter_map(|(r, d)| if d.is_none() { *r } else { None })
+        .collect();
+    let mut measured = kernel.probes(backend, t, &asked, true).into_iter();
+    for (k, (r, decided)) in t.rel.iter().zip(decided).enumerate() {
+        // (A sample the kernel left unmeasured lies past a collision: never read.)
+        let probe =
+            decided.unwrap_or_else(|| measured.next().flatten().unwrap_or(Probe::Unmeasured));
         if let Probe::Collide(v) = probe {
             let _ = backend.arena_truncate(mark);
             return Resolved::Done(collided(result, t, ctx, ctx.qs[k], v));
@@ -2331,11 +2455,21 @@ impl<B: GeometryBackend> Sampler for SplitSampler<'_, B> {
             }
             _ => vec![None; pts.len()],
         };
+        // The samples the meshes leave undecided: measured by the kernel all at once.
+        let jobs: Vec<(Handle, Handle, Transform)> = pts
+            .iter()
+            .zip(&quick)
+            .filter_map(|(p, q)| match (p.rel, q) {
+                (Some(r), None) => Some((self.moving.0, self.still.0, r)),
+                _ => None,
+            })
+            .collect();
+        let mut measured = kernel_probes(self.backend, &jobs, false).into_iter();
         for (p, quick) in pts.iter_mut().zip(quick) {
             p.probe = match (p.rel, quick) {
                 (None, _) => Probe::Unmeasured,
                 (Some(_), Some(q)) => q,
-                (Some(r), None) => kernel_probe(self.backend, self.moving.0, self.still.0, &r),
+                (Some(_), None) => measured.next().flatten().unwrap_or(Probe::Unmeasured),
             };
         }
     }
@@ -3645,31 +3779,49 @@ fn main() {
         let at = |x: f64| Transform::translation(x, 0.0, 0.0);
         // 1 mm inside the clip box on every side: capped at 1 mm, not the clip's 4 mm.
         assert_eq!(
-            still_probe(&mut b, &t, clip, &at(0.0)),
-            Probe::apart(1.0, None)
+            still_probes(&mut b, &t, clip, &[at(0.0)], false),
+            vec![Some(Probe::apart(1.0, None))]
         );
         // Half a millimetre from its +x face: capped at that.
         assert_eq!(
-            still_probe(&mut b, &t, clip, &at(0.5)),
-            Probe::apart(0.5, None)
+            still_probes(&mut b, &t, clip, &[at(0.5)], false),
+            vec![Some(Probe::apart(0.5, None))]
         );
         // A separation within the margin is the measured one.
         b.clip_sep = 0.3;
         assert_eq!(
-            still_probe(&mut b, &t, clip, &at(0.0)),
-            Probe::apart(0.3, Some(0.3))
+            still_probes(&mut b, &t, clip, &[at(0.0)], false),
+            vec![Some(Probe::apart(0.3, Some(0.3)))]
         );
         assert_eq!(b.probed, vec![c, c, c]);
         // A pose outside the clip box: the whole still body is measured.
         assert_eq!(
-            still_probe(&mut b, &t, clip, &at(5.0)),
-            Probe::apart(1.5, Some(1.5))
+            still_probes(&mut b, &t, clip, &[at(5.0)], false),
+            vec![Some(Probe::apart(1.5, Some(1.5)))]
         );
         assert_eq!(b.probed.last(), Some(&s));
         // No clip: the whole body.
         assert_eq!(
-            still_probe(&mut b, &t, None, &at(0.0)),
-            Probe::apart(1.5, Some(1.5))
+            still_probes(&mut b, &t, None, &[at(0.0)], false),
+            vec![Some(Probe::apart(1.5, Some(1.5)))]
+        );
+        // The poses at once: each capped by its own margin, in order.
+        assert_eq!(
+            still_probes(&mut b, &t, clip, &[at(0.5), at(5.0), at(0.0)], false),
+            vec![
+                Some(Probe::apart(0.3, Some(0.3))),
+                Some(Probe::apart(1.5, Some(1.5))),
+                Some(Probe::apart(0.3, Some(0.3))),
+            ]
+        );
+        b.clip_sep = 4.0;
+        assert_eq!(
+            still_probes(&mut b, &t, clip, &[at(0.0), at(0.5), at(5.0)], true),
+            vec![
+                Some(Probe::apart(1.0, None)),
+                Some(Probe::apart(0.5, None)),
+                Some(Probe::apart(1.5, Some(1.5))),
+            ]
         );
     }
 
@@ -3860,7 +4012,205 @@ fn main() {
                 want,
                 "common volume {v}"
             );
+            assert_eq!(
+                kernel_probes(&mut b, &[(m, s, Transform::IDENTITY)], false),
+                vec![Some(want)],
+                "common volume {v}, batched"
+            );
+        }
+    }
+
+    /// The stub with a kernel scripted by the moving body's placed x offset ([`script`]):
+    /// every placement is a fresh handle remembering its x. `reversed`: a batch is answered
+    /// back to front (the answers still in input order) — a backend whose workers finish in
+    /// another order than the queries were asked.
+    struct PoseScripted {
+        inner: StubBackend,
+        placed: std::collections::BTreeMap<usize, f64>,
+        reversed: bool,
+    }
+
+    /// A scripted kernel's (separation, common volume).
+    type ScriptedKernel = (
+        crate::geom::GeometryResult<f64>,
+        crate::geom::GeometryResult<f64>,
+    );
+
+    /// The scripted kernel at offset `x`.
+    fn script(x: f64) -> ScriptedKernel {
+        let no = |m: &str| Err(crate::geom::GeometryError::new(m));
+        match x as i64 {
+            0 => (Ok(2.0), no("never asked")),
+            1 => (Ok(0.0), Ok(0.0)),
+            2 => (Ok(0.0), Ok(5.0)),
+            3 => (no("no separation"), Ok(0.004)),
+            4 => (Ok(f64::NAN), Ok(f64::NAN)),
+            5 => (Ok(5e-7), Ok(0.0)),
+            6 => (Ok(f64::INFINITY), no("no common volume")),
+            _ => (Ok(0.25), Ok(0.0)),
+        }
+    }
+
+    impl GeometryBackend for PoseScripted {
+        fn cylinder(&mut self, d: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(
+            &mut self,
+            h: Handle,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+        ) -> crate::geom::GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn locate(
+            &mut self,
+            _h: Handle,
+            _axis: [f64; 3],
+            _angle: f64,
+            trans: [f64; 3],
+        ) -> crate::geom::GeometryResult<Handle> {
+            let h = self.inner.box3(1.0, 1.0, 1.0)?;
+            self.placed.insert(h.0, trans[0]);
+            Ok(h)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> crate::geom::GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<f64> {
+            self.separation(a, b)
+        }
+        fn separation(&mut self, a: Handle, _b: Handle) -> crate::geom::GeometryResult<f64> {
+            script(self.placed.get(&a.0).copied().unwrap_or(-1.0)).0
+        }
+        fn common_volume(&mut self, a: Handle, _b: Handle) -> crate::geom::GeometryResult<f64> {
+            script(self.placed.get(&a.0).copied().unwrap_or(-1.0)).1
+        }
+        fn pair_queries_until(
+            &mut self,
+            queries: &[crate::geom::PairQuery],
+            stop: &(dyn Fn(&crate::geom::PairAnswer) -> bool + Sync),
+        ) -> Vec<Option<crate::geom::PairAnswer>> {
+            if !self.reversed {
+                // The default: one by one, stopping at the first `stop`.
+                let mut out = Vec::new();
+                let mut stopped = false;
+                for q in queries {
+                    if stopped {
+                        out.push(None);
+                        continue;
+                    }
+                    let a = crate::geom::pair_query_serial(self, q);
+                    stopped = stop(&a);
+                    out.push(Some(a));
+                }
+                return out;
+            }
+            let mut out: Vec<Option<crate::geom::PairAnswer>> = vec![None; queries.len()];
+            for (i, q) in queries.iter().enumerate().rev() {
+                out[i] = Some(crate::geom::pair_query_serial(self, q));
+            }
+            out
+        }
+        fn volume(&mut self, h: Handle) -> crate::geom::GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(
+            &mut self,
+            h: Handle,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+        ) -> crate::geom::GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(
+            &mut self,
+            h: Handle,
+            p: &std::path::Path,
+        ) -> crate::geom::GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(
+            &mut self,
+            h: Handle,
+            p: &std::path::Path,
+            d: f64,
+        ) -> crate::geom::GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    // Value: protects=a batch of kernel probes reads exactly as the probes one by one (apart,
+    // contact, collision, a separation that fails or is no proof, a volume that is no
+    // measurement, a pose that is no rigid motion), in order, also when the backend answers
+    // the batch in another order, and when read until the first collision every probe up to it
+    // is measured; fails_when=an answer is mapped to another sample, the batch reads a
+    // separation or a volume differently from the serial calls, or a probe before the first
+    // collision is left unmeasured (a collision found later than the serial loop finds it);
+    // why_new=the batched dispatch is new; seam=GeometryBackend::pair_queries_until;
+    // no_claim=the OCCT backend's concurrency (datum-occt tests/pair_batch.rs)
+    #[test]
+    fn a_batch_of_kernel_probes_reads_as_the_probes_one_by_one() {
+        for reversed in [false, true] {
+            let mut b = PoseScripted {
+                inner: StubBackend::new(),
+                placed: std::collections::BTreeMap::new(),
+                reversed,
+            };
+            let s = b.box3(10.0, 10.0, 10.0).expect("still");
+            let m = b.box3(1.0, 1.0, 1.0).expect("moving");
+            let mut jobs: Vec<(Handle, Handle, Transform)> = (0..8)
+                .map(|x| (m, s, Transform::translation(f64::from(x), 0.0, 0.0)))
+                .collect();
+            // A pose that is no proper rotation: unmeasured, never placed.
+            let skewed = Transform {
+                rot: [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                trans: [7.0, 0.0, 0.0],
+            };
+            jobs.insert(1, (m, s, skewed));
+            let one: Vec<Probe> = jobs
+                .iter()
+                .map(|(m, s, r)| kernel_probe_untimed(&mut b, *m, *s, r))
+                .collect();
+            assert_eq!(
+                one,
+                vec![
+                    Probe::apart(2.0, Some(2.0)),
+                    Probe::Unmeasured,
+                    Probe::contact(0.0),
+                    Probe::Collide(5.0),
+                    Probe::contact(0.004),
+                    Probe::Unmeasured,
+                    Probe::contact(0.0),
+                    Probe::Unmeasured,
+                    Probe::apart(0.25, Some(0.25)),
+                ]
+            );
+            let all = kernel_probes(&mut b, &jobs, false);
+            assert_eq!(all, one.iter().map(|p| Some(*p)).collect::<Vec<_>>());
+            let until = kernel_probes(&mut b, &jobs, true);
+            for (i, p) in until.iter().enumerate() {
+                match p {
+                    Some(p) => assert_eq!(*p, one[i], "probe {i} (reversed {reversed})"),
+                    None => assert!(i > 3, "probe {i} before the collision unmeasured"),
+                }
+            }
+            // The one-by-one default stops at the collision.
+            assert_eq!(until[4..].iter().all(Option::is_none), !reversed);
         }
     }
 }
-
