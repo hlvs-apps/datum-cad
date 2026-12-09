@@ -1732,6 +1732,16 @@ pub trait GeometryBackend {
         None
     }
 
+    /// The collision mesh of the SOLIDS of `h` alone, with a PROVEN box of all of its
+    /// non-solid geometry ([`crate::collide::SolidsMesh`]): only for a shape that HAS
+    /// non-solid geometry (so [`Self::collision_mesh`] refuses it as an open surface) and
+    /// whose every non-solid atom has a proven box; meshed and measured as
+    /// [`Self::collision_mesh`] meshes a shape, cached per handle. `None` (the default)
+    /// otherwise. Never changes the shape itself.
+    fn solids_collision_mesh(&mut self, _h: Handle) -> Option<crate::collide::SolidsMesh> {
+        None
+    }
+
     /// [`Self::collision_mesh`] of every handle of `hs`, in order: the same meshes, which a
     /// backend may build in parallel. The default builds them one by one.
     fn collision_meshes(&mut self, hs: &[Handle]) -> Vec<Option<crate::collide::MeshInstance>> {

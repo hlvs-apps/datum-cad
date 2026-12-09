@@ -17,6 +17,10 @@
 //! gives no collision mesh — at a quarter of it. Each meshing is a function of its inputs
 //! alone, and its key holds every one of them ([`mesh_key`]):
 //!
+//! - WHAT is meshed ([`MeshOf`]): the whole shape (`collision_mesh`), or the compound of its
+//!   solids alone (`solids_collision_mesh`, a part with loose geometry beside its solids:
+//!   `GeometryBackend::solids_collision_mesh`) — two meshes of one shape, never one for the
+//!   other;
 //! - the shape's CONTENT ([`ContentKey`]): a meshing meshes a private copy of the shape at
 //!   the identity location (`collision_mesh_of` in the shim: `BRepBuilderAPI_Copy` without
 //!   the mesh, then `BRepMesh`, the deviation measured on the copy, the face bands), so its
@@ -26,7 +30,8 @@
 //!   bit pattern, the flags, the sub-shape sharing and a surface-less face's triangulation —
 //!   the only mesh the copy keeps) — the trust model the cache already rests on: two shapes
 //!   with the same bytes are the same shape to every computation (a cache hit is served as
-//!   the shape that was built);
+//!   the shape that was built; the solids-only meshing meshes a private copy of the
+//!   compound of the solids of such a copy, so it is a function of the same bytes);
 //! - the DEFLECTION the shape is meshed at (by bit pattern): each step of the ladder is its
 //!   own meshing with its own key, so a mesh or a refusal at one deflection never stands for
 //!   another — and the ladder itself (which steps, in which order) is the caller's, applied
@@ -107,13 +112,34 @@ const MESH_DOMAIN: &[u8] = b"datum collision meshing 2\n";
 /// of one meshing.
 pub(crate) type MeshKey = [u8; 32];
 
-/// The key of meshing the shape of content `content` at `deflection` against the acceptance
-/// bound [`datum_core::collide::MAX_MESH_DEVIATION_MM`]: every input of that meshing (see
-/// *The keys: one per MESHING*).
-pub(crate) fn mesh_key(content: &ContentKey, deflection: f64) -> MeshKey {
+/// WHAT a meshing meshes of a shape (part of its [`mesh_key`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum MeshOf {
+    /// The whole shape (the shim's `collision_mesh`).
+    Shape,
+    /// The compound of its solids alone, its non-solid geometry left out (the shim's
+    /// `solids_collision_mesh`).
+    Solids,
+}
+
+impl MeshOf {
+    /// Its byte in a [`mesh_key`].
+    fn tag(self) -> u8 {
+        match self {
+            MeshOf::Shape => 1,
+            MeshOf::Solids => 2,
+        }
+    }
+}
+
+/// The key of meshing `of` the shape of content `content` at `deflection` against the
+/// acceptance bound [`datum_core::collide::MAX_MESH_DEVIATION_MM`]: every input of that
+/// meshing (see *The keys: one per MESHING*).
+pub(crate) fn mesh_key(content: &ContentKey, of: MeshOf, deflection: f64) -> MeshKey {
     let mut h = Sha256::new();
     h.update(MESH_DOMAIN);
     h.update(content);
+    h.update([of.tag()]);
     h.update(deflection.to_bits().to_le_bytes());
     h.update(
         datum_core::collide::MAX_MESH_DEVIATION_MM

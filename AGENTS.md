@@ -463,9 +463,12 @@ collision MESHES (`datum-occt/src/shared_meshes.rs`). A part's collision mesh is
 meshings (`OcctBackend::obtain_meshes`: at 0.005 mm, then — no collision mesh — at a quarter of
 it), and each MESHING has a key of its own holding every input it depends on
 (`shared_meshes::mesh_key`): the SHA-256 of its shape's exact bytes without its location
-(`exact_brep_write`, the geometry cache's serializer), the deflection and the acceptance bound
-(`MAX_MESH_DEVIATION_MM`) by bit pattern — so a mesh or a refusal at one deflection never stands
-for another. The pose is no input (the triangles are in the shape's own frame): each handle
+(`exact_brep_write`, the geometry cache's serializer), what of the shape is meshed
+(`shared_meshes::MeshOf`: the whole shape, or its solids alone — the solids-only mesh of a part
+with loose geometry, `GeometryBackend::solids_collision_mesh`, built along the same ladder from
+a private copy), the deflection and the acceptance bound (`MAX_MESH_DEVIATION_MM`) by bit
+pattern — so a mesh or a refusal at one deflection, or of the whole shape, never stands for
+another. The pose is no input (the triangles are in the shape's own frame): each handle
 places the shared mesh at its own location. A meshing is built once per process by whichever
 backend claims its key first — the others build their own claims first and then wait for it —
 and handed to every backend (an `Arc`, held weakly by the share: it never keeps a mesh alive
@@ -490,7 +493,8 @@ top of it (the insertion search's plateau: 5.1 GB instead of 7.4 GB). `DATUM_SHA
 records follow the geometry cache alone (`DATUM_GEOM_CACHE=off` too: none is read or written)
 (`datum-occt` `shared_meshes_are_exactly_the_meshes_each_backend_builds`,
 `refusals_are_remembered_across_runs_through_the_geometry_cache`,
-`a_remembered_refusal_skips_the_meshing`; `tests/separation_local.rs`).
+`a_remembered_refusal_skips_the_meshing`, `one_shape_meshed_three_ways_has_three_keys_and_three_meshes`;
+`tests/separation_local.rs`).
 `DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`)
 runs every check on the main thread in report order (also the way to get a debug trace —
 `DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG` — that is not interleaved with the other
