@@ -1282,6 +1282,10 @@ fn solve_order_located_on(
         extra,
         coax: CoaxialPairs::new(design, graph),
         screw_cuts,
+        sweeps: SweepMemo::default(),
+        plans: PlanMemo::default(),
+        resolves: ResolveMemo::default(),
+        corner_meshes: CornerMeshes::default(),
     };
     if with_springs {
         return solve_spring_order(&mut geom, solved, spring_poses, backend);
@@ -1824,6 +1828,7 @@ fn solve_spring_order(
     let mut search = SpringSearch {
         geom,
         rigid_pairs: (0..slots).map(|_| PairMemo::new(n)).collect(),
+        rows: BTreeMap::new(),
         started: std::time::Instant::now(),
         movers: vec![None; n],
         names: crate::assembly::member_display_names(geom.design, geom.graph),
@@ -1925,7 +1930,10 @@ struct SpringStall {
 
 struct SpringSearch<'a> {
     geom: &'a LocatedGeom<'a>,
+    /// Per candidate slot, every `(member, other)` pair verdict judged so far.
     rigid_pairs: Vec<PairMemo>,
+    /// Per `(candidate slot, member)`, the row's failing judgements ([`Self::obstacle`]).
+    rows: BTreeMap<(usize, usize), RowHistory>,
     movers: Vec<Option<Mover>>,
     names: Vec<String>,
     screws: Vec<Vec<SpringScrew>>,
@@ -2134,19 +2142,25 @@ impl SpringSearch<'_> {
                 } else {
                     Status::Pass
                 };
+                // The member's row and its references' rows of slot `k`, judged by
+                // [`LocatedGeom::row_verdict`]: the verdicts are the reference scan's
+                // ([`member_from_pairs`]) — a pair's verdict never depends on who else is
+                // present — and the scan's memo, which names the obstacle, is replayed from
+                // the calls only when an obstacle is reported ([`Self::obstacle`]).
+                let geom = self.geom;
                 let mark = backend.arena_mark();
-                let memo = &mut self.rigid_pairs[k];
-                let mut rigid = member_from_pairs(memo, m, &statics, seed, |o| {
-                    let rigid = self.geom.pair_pruned(backend, &mv, m, k, o);
-                    match candidate.pre {
-                        Some(first) if rigid != Status::Fail && screw_part == Some(o) => worst(
-                            rigid,
-                            self.geom
-                                .uncarved_departure(backend, m, o, first, candidate),
-                        ),
-                        _ => rigid,
-                    }
-                });
+                let row =
+                    geom.row_verdict(backend, &mut self.rigid_pairs[k], m, &statics, seed, &|o| {
+                        geom.mover_specs(&mv, m, k, o, &self.screws[m])
+                    });
+                if row == Status::Fail {
+                    self.rows
+                        .entry((k, m))
+                        .or_default()
+                        .calls
+                        .push(bits_of(&statics));
+                }
+                let mut rigid = row;
                 statics[m] = false;
                 for &r in &references {
                     if rigid == Status::Fail {
@@ -2154,9 +2168,17 @@ impl SpringSearch<'_> {
                     }
                     rigid = worst(
                         rigid,
-                        member_from_pairs(memo, r, &statics, Status::Pass, |o| {
-                            self.geom.reference_sweep(backend, r, o, candidate)
-                        }),
+                        geom.row_verdict(
+                            backend,
+                            &mut self.rigid_pairs[k],
+                            r,
+                            &statics,
+                            Status::Pass,
+                            &|o| PairSpecs {
+                                twist: None,
+                                sweeps: geom.reference_specs(r, o, candidate),
+                            },
+                        ),
                     );
                 }
                 statics[m] = true;
@@ -2168,19 +2190,22 @@ impl SpringSearch<'_> {
                         || !references.is_empty()
                         || !self.scene.torsion_hub(&present, m))
                 {
-                    let obstacle = (0..statics.len())
-                        .find(|&o| statics[o] && o != m && memo.get(m, o) == Some(rigid));
+                    // The obstacle named is the reference's: the first present member whose
+                    // pair the scan's memo holds at `rigid` — asked only when a message
+                    // takes it (the first of its kind in this state).
                     if rigid == Status::Indeterminate {
-                        unresolved.get_or_insert_with(|| {
+                        if unresolved.is_none() {
+                            let obstacle = self.obstacle(backend, (k, m), &statics, rigid, row)?;
                             let mut message =
                                 format!("the approach of {} could not be measured", self.member(m));
                             if let Some(o) = obstacle {
                                 message.push_str(&format!(" against {}", self.member(o)));
                             }
-                            self.warning(&message)
-                        });
+                            unresolved = Some(self.warning(&message));
+                        }
                     } else if let Some(other) = screw_part {
-                        traced_collision.get_or_insert_with(|| {
+                        if traced_collision.is_none() {
+                            let obstacle = self.obstacle(backend, (k, m), &statics, rigid, row)?;
                             let mut message = format!(
                                 "thread clearance for {} in {} is traced, but its withdrawal collides",
                                 self.member(m), self.member(other),
@@ -2188,16 +2213,16 @@ impl SpringSearch<'_> {
                             if let Some(o) = obstacle {
                                 message.push_str(&format!(" with {}", self.member(o)));
                             }
-                            self.warning(&message)
-                        });
-                    } else if let Some(o) = obstacle {
-                        collision.get_or_insert_with(|| {
-                            self.warning(&format!(
+                            traced_collision = Some(self.warning(&message));
+                        }
+                    } else if collision.is_none() {
+                        if let Some(o) = self.obstacle(backend, (k, m), &statics, rigid, row)? {
+                            collision = Some(self.warning(&format!(
                                 "the withdrawal of {} collides with {}",
                                 self.member(m),
                                 self.member(o)
-                            ))
-                        });
+                            )));
+                        }
                     }
                     continue;
                 }
@@ -2311,6 +2336,50 @@ impl SpringSearch<'_> {
         }
         self.failed.insert(present, d.clone());
         Err(d)
+    }
+
+    /// The obstacle named for member `m` judged `rigid` along slot `k` (its own row judged
+    /// `row`, the references removed from `statics`): the first present member whose pair
+    /// the reference scan's memo ([`member_from_pairs`]) holds at `rigid`. A row judged
+    /// `Indeterminate` was scanned in full, so that memo holds every present pair's verdict,
+    /// as `rigid_pairs` does ([`LocatedGeom::row_verdict`] judges them all). A failing row's
+    /// memo holds at `Fail` the first failing present pair of each failing judgement that
+    /// met none held already — replayed here from the recorded judgements ([`RowHistory`]),
+    /// judging the pairs that takes ([`LocatedGeom::first_fail`]). A row that passes while
+    /// a reference fails holds no present `Fail`.
+    fn obstacle(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        (k, m): (usize, usize),
+        statics: &[bool],
+        rigid: Status,
+        row: Status,
+    ) -> Result<Option<usize>, crate::diag::Diagnostic> {
+        let others = |o: &usize| *o != m && statics[*o];
+        if rigid == Status::Indeterminate {
+            return Ok((0..statics.len())
+                .filter(others)
+                .find(|&o| self.rigid_pairs[k].get(m, o) == Some(Status::Indeterminate)));
+        }
+        if rigid != Status::Fail || row != Status::Fail {
+            return Ok(None);
+        }
+        let geom = self.geom;
+        let mv = *self.movers[m].get_or_insert_with(|| geom.mover(backend, m));
+        let mark = backend.arena_mark();
+        let screws = &self.screws[m];
+        let obstacle = geom.replayed_obstacle(
+            backend,
+            &mut self.rigid_pairs[k],
+            self.rows.entry((k, m)).or_default(),
+            m,
+            statics,
+            &|o| geom.mover_specs(&mv, m, k, o, screws),
+        );
+        if let Err(e) = backend.arena_truncate(mark) {
+            return Err(self.warning(&e.message));
+        }
+        Ok(obstacle)
     }
 
     fn member(&self, m: usize) -> String {
@@ -3758,6 +3827,222 @@ struct LocatedGeom<'a> {
     /// screw and its hole part may overlap inside the zone (the engaged thread turning in);
     /// anything outside it still collides.
     screw_cuts: Vec<ScrewCut>,
+    /// The sweeps judged so far ([`Self::swept`]).
+    sweeps: SweepMemo,
+    /// Their mesh halves planned ahead ([`PlanMemo`]).
+    plans: PlanMemo,
+    /// Their kernel halves ([`ResolveMemo`]).
+    resolves: ResolveMemo,
+    /// The corners' collision meshes ([`CornerMeshes`]).
+    corner_meshes: CornerMeshes,
+}
+
+/// Where a memoized sweep's moving body starts ([`LocatedGeom::swept`]): a shape itself, or
+/// that shape carried `dist` mm along a unit `axis` first (the corner of an L-shaped
+/// withdrawal; floats by their bits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SweepFrom {
+    Seat(Handle),
+    Corner(Handle, [u64; 3], u64),
+}
+
+impl SweepFrom {
+    fn corner(h: Handle, axis: [f64; 3], dist: f64) -> Self {
+        SweepFrom::Corner(h, axis.map(f64::to_bits), dist.to_bits())
+    }
+
+    /// The moving body itself: the shape, or a new corner (`Err` when the backend cannot
+    /// build it).
+    fn build(self, backend: &mut impl GeometryBackend) -> Result<Handle, ()> {
+        match self {
+            SweepFrom::Seat(h) => Ok(h),
+            SweepFrom::Corner(h, a, d) => {
+                translate_sample(backend, h, a.map(f64::from_bits), f64::from_bits(d))
+            }
+        }
+    }
+}
+
+/// Every input of one [`sweep_pair`] of a pair verdict ([`LocatedGeom::swept`]).
+#[derive(Clone, Copy, Debug)]
+struct SweepSpec {
+    from: SweepFrom,
+    mbox: Option<BBox>,
+    axis: [f64; 3],
+    travel: f64,
+    samples: usize,
+    stat: Handle,
+    sbox: Option<BBox>,
+    excused: bool,
+    allowance: f64,
+}
+
+impl SweepSpec {
+    fn key(&self) -> SweepKey {
+        SweepKey {
+            from: self.from,
+            mbox: self.mbox.as_ref().map(box_bits),
+            axis: self.axis.map(f64::to_bits),
+            travel: self.travel.to_bits(),
+            samples: self.samples,
+            stat: self.stat,
+            sbox: self.sbox.as_ref().map(box_bits),
+            excused: self.excused,
+            allowance: self.allowance.to_bits(),
+        }
+    }
+}
+
+/// A keyed member's assembly turn against one static body ([`twist_pair`]).
+#[derive(Clone, Copy, Debug)]
+struct TwistSpec {
+    body: Handle,
+    body_box: Option<BBox>,
+    stat: Handle,
+    sbox: Option<BBox>,
+    twist: Twist,
+}
+
+impl TwistSpec {
+    fn status(&self, backend: &mut impl GeometryBackend) -> Status {
+        twist_pair(
+            backend,
+            self.body,
+            self.body_box.as_ref(),
+            self.stat,
+            self.sbox.as_ref(),
+            self.twist,
+        )
+    }
+}
+
+/// What one pair verdict judges ([`LocatedGeom::pair_specs`]): the keyed turn, then the
+/// sweeps in order; the verdict is the worst of them (a `Fail` anywhere decides it).
+#[derive(Clone, Debug)]
+struct PairSpecs {
+    twist: Option<TwistSpec>,
+    sweeps: Vec<SweepSpec>,
+}
+
+/// Every input of one [`sweep_pair`] ([`LocatedGeom::swept`]): the moving body, the static
+/// handle, the boxes, the axis, travel and sample count, the seat excuse and the allowance —
+/// floats by their bits. A handle names one immutable shape for the backend's lifetime (a
+/// released slot comes back under a new generation), so equal keys are the same sweep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SweepKey {
+    from: SweepFrom,
+    mbox: Option<[u64; 6]>,
+    axis: [u64; 3],
+    travel: u64,
+    samples: usize,
+    stat: Handle,
+    sbox: Option<[u64; 6]>,
+    excused: bool,
+    allowance: u64,
+}
+
+fn box_bits(b: &BBox) -> [u64; 6] {
+    [
+        b.min[0].to_bits(),
+        b.min[1].to_bits(),
+        b.min[2].to_bits(),
+        b.max[0].to_bits(),
+        b.max[1].to_bits(),
+        b.max[2].to_bits(),
+    ]
+}
+
+/// The verdicts of the sweeps judged so far ([`LocatedGeom::swept`]). Behind a lock only so
+/// the geometry can be shared with the parallel mesh judgement; it is read and written on
+/// the search's thread alone. A clone (a maneuver's trial geometry) shares it: every key
+/// names its shapes and boxes exactly, so a verdict holds wherever its key comes up.
+#[derive(Clone, Default)]
+struct SweepMemo(std::sync::Arc<std::sync::Mutex<BTreeMap<SweepKey, Status>>>);
+
+impl SweepMemo {
+    fn get(&self, key: &SweepKey) -> Option<Status> {
+        self.0.lock().ok().and_then(|m| m.get(key).copied())
+    }
+
+    fn set(&self, key: SweepKey, st: Status) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(key, st);
+        }
+    }
+}
+
+/// The mesh halves ([`mesh_sweep_plan`]) of the sweeps of [`LocatedGeom::swept`] planned
+/// ahead of their kernel halves, by their [`SweepKey`] (shared like [`SweepMemo`]). Only a
+/// sweep [`sweep_pair`] would plan on the meshes is stored: its box gate open, both bodies
+/// meshed.
+#[derive(Clone, Default)]
+struct PlanMemo(std::sync::Arc<std::sync::Mutex<BTreeMap<SweepKey, MeshSweep>>>);
+
+impl PlanMemo {
+    fn get(&self, key: &SweepKey) -> Option<MeshSweep> {
+        self.0.lock().ok().and_then(|m| m.get(key).cloned())
+    }
+
+    fn set(&self, key: SweepKey, plan: MeshSweep) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(key, plan);
+        }
+    }
+
+    fn has(&self, key: &SweepKey) -> bool {
+        self.0.lock().is_ok_and(|m| m.contains_key(key))
+    }
+}
+
+/// The kernel half of one mesh sweep ([`resolve_offsets`]): the moving body by the
+/// description it was built from, the static handle, the axis, the undecided offsets in
+/// their order and the allowance — floats by their bits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ResolveKey {
+    from: SweepFrom,
+    stat: Handle,
+    axis: [u64; 3],
+    offsets: Vec<u64>,
+    allowance: u64,
+}
+
+/// The collision meshes of the corners the sweeps start from ([`SweepFrom::Corner`]) by
+/// their description (shared like [`SweepMemo`]), each kept once its corner is built and
+/// meshed. A corner is its shape under a location: the backend meshes the shape itself and
+/// reports the location as the pose, so every corner of one description meshes alike — but
+/// each new corner handle would be meshed afresh.
+#[derive(Clone, Default)]
+struct CornerMeshes(
+    std::sync::Arc<std::sync::Mutex<BTreeMap<SweepFrom, Option<crate::collide::MeshInstance>>>>,
+);
+
+impl CornerMeshes {
+    fn get(&self, from: &SweepFrom) -> Option<Option<crate::collide::MeshInstance>> {
+        self.0.lock().ok().and_then(|m| m.get(from).cloned())
+    }
+
+    fn set(&self, from: SweepFrom, mesh: Option<crate::collide::MeshInstance>) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(from, mesh);
+        }
+    }
+}
+
+/// The kernel verdicts of [`resolve_offsets`] measured so far for the sweeps of
+/// [`LocatedGeom::swept`] (shared like [`SweepMemo`]).
+#[derive(Clone, Default)]
+struct ResolveMemo(std::sync::Arc<std::sync::Mutex<BTreeMap<ResolveKey, Status>>>);
+
+impl ResolveMemo {
+    fn get(&self, key: &ResolveKey) -> Option<Status> {
+        self.0.lock().ok().and_then(|m| m.get(key).copied())
+    }
+
+    fn set(&self, key: ResolveKey, st: Status) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(key, st);
+        }
+    }
 }
 
 /// A printed screw's hole part with the region its THREAD may engage cut away
@@ -5063,36 +5348,50 @@ impl LocatedGeom<'_> {
         mv
     }
 
-    // After an unscrewed part turns the corner, judge against both full
-    // bodies. The axial thread allowance ends at the bend.
+    /// [`Self::uncarved_spec`] judged on its own (the reference the spring search's pair is
+    /// tested against).
+    #[cfg(test)]
     fn uncarved_departure(
         &self,
         backend: &mut impl GeometryBackend,
         moving: usize,
         other: usize,
-        (axis, length): ([f64; 3], f64),
+        first: ([f64; 3], f64),
         candidate: &Candidate,
     ) -> Status {
-        let Ok(corner) = translate_sample(backend, self.handles[moving], axis, length) else {
-            return Status::Indeterminate;
-        };
-        let bounds = self.sboxes[moving].map(|b| shifted_box(&b, axis, length));
-        sweep_pair(
+        self.swept(
             backend,
-            corner,
-            bounds.as_ref(),
-            candidate.axis,
-            candidate.retraction,
-            sample_count(candidate.retraction),
-            self.handles[other],
-            self.sboxes[other].as_ref(),
-            false,
-            PRESS_FIT_ALLOWANCE,
+            &self.uncarved_spec(moving, other, first, candidate),
         )
     }
 
-    // A reference uses its owner's translation and allows no intentional
-    // overlap with the bodies outside the moving cluster.
+    // After an unscrewed part turns the corner, judge against both full
+    // bodies. The axial thread allowance ends at the bend.
+    /// The second leg of `moving`'s L-shaped withdrawal (first leg `axis` × `length`)
+    /// against `other`'s whole body, from the corner.
+    fn uncarved_spec(
+        &self,
+        moving: usize,
+        other: usize,
+        (axis, length): ([f64; 3], f64),
+        candidate: &Candidate,
+    ) -> SweepSpec {
+        SweepSpec {
+            from: SweepFrom::corner(self.handles[moving], axis, length),
+            mbox: self.sboxes[moving].map(|b| shifted_box(&b, axis, length)),
+            axis: candidate.axis,
+            travel: candidate.retraction,
+            samples: sample_count(candidate.retraction),
+            stat: self.handles[other],
+            sbox: self.sboxes[other],
+            excused: false,
+            allowance: PRESS_FIT_ALLOWANCE,
+        }
+    }
+
+    /// [`Self::reference_specs`] judged in order (the reference the spring search's
+    /// reference rows are tested against).
+    #[cfg(test)]
     fn reference_sweep(
         &self,
         backend: &mut impl GeometryBackend,
@@ -5100,56 +5399,63 @@ impl LocatedGeom<'_> {
         other: usize,
         candidate: &Candidate,
     ) -> Status {
-        let leg = |backend: &mut _, moving, bounds: Option<&BBox>, axis, travel| {
-            let sweep = |backend: &mut _, travel, samples| {
-                sweep_pair(
-                    backend,
-                    moving,
-                    bounds,
-                    axis,
-                    travel,
-                    samples,
-                    self.handles[other],
-                    self.sboxes[other].as_ref(),
-                    false,
-                    NEAR_BOUNDARY_EPSILON,
-                )
+        self.sweeps_until_fail(backend, &self.reference_specs(reference, other, candidate))
+    }
+
+    // A reference uses its owner's translation and allows no intentional
+    // overlap with the bodies outside the moving cluster.
+    /// The sweeps of attached reference `reference` carried along its owner's `candidate`
+    /// against `other`, in order: each leg's sweep, then its near-seat sweep — the first leg
+    /// from the seat, the second from the corner (the reference carried along the first;
+    /// one the backend cannot build leaves the sweep indeterminate).
+    fn reference_specs(
+        &self,
+        reference: usize,
+        other: usize,
+        candidate: &Candidate,
+    ) -> Vec<SweepSpec> {
+        let leg = |from, mbox: Option<BBox>, axis, travel: f64| {
+            let spec = |travel, samples| SweepSpec {
+                from,
+                mbox,
+                axis,
+                travel,
+                samples,
+                stat: self.handles[other],
+                sbox: self.sboxes[other],
+                excused: false,
+                allowance: NEAR_BOUNDARY_EPSILON,
             };
-            let status = sweep(backend, travel, sample_count(travel));
-            if status == Status::Fail {
-                return status;
-            }
-            let (travel, samples) = near_seat(travel);
-            worst(status, sweep(backend, travel, samples))
+            let (near, samples) = near_seat(travel);
+            [spec(travel, sample_count(travel)), spec(near, samples)]
         };
         let moving = self.handles[reference];
         let bounds = self.sboxes[reference];
-        let (prefix, moving, bounds) = if let Some((axis, length)) = candidate.pre {
-            let prefix = leg(backend, moving, bounds.as_ref(), axis, length);
-            if prefix == Status::Fail {
-                return prefix;
-            }
-            let Ok(corner) = translate_sample(backend, moving, axis, length) else {
-                return Status::Indeterminate;
-            };
+        let mut specs = Vec::with_capacity(4);
+        let (from, bounds) = if let Some((axis, length)) = candidate.pre {
+            specs.extend(leg(SweepFrom::Seat(moving), bounds, axis, length));
             (
-                prefix,
-                corner,
+                SweepFrom::corner(moving, axis, length),
                 bounds.map(|b| shifted_box(&b, axis, length)),
             )
         } else {
-            (Status::Pass, moving, bounds)
+            (SweepFrom::Seat(moving), bounds)
         };
-        worst(
-            prefix,
-            leg(
-                backend,
-                moving,
-                bounds.as_ref(),
-                candidate.axis,
-                candidate.retraction,
-            ),
-        )
+        specs.extend(leg(from, bounds, candidate.axis, candidate.retraction));
+        specs
+    }
+
+    /// The worst verdict of `specs` judged in order ([`Self::swept`]), stopping at the
+    /// first `Fail` (the worst cannot get worse).
+    fn sweeps_until_fail(&self, backend: &mut impl GeometryBackend, specs: &[SweepSpec]) -> Status {
+        let mut st = Status::Pass;
+        for spec in specs {
+            st = worst(st, self.swept(backend, spec));
+            if st == Status::Fail {
+                break;
+            }
+        }
+        st
     }
 
     /// One `(m, o)` pair's verdict: `m`'s keyed turn against `o` (if keyed), then `m`'s
@@ -5162,120 +5468,16 @@ impl LocatedGeom<'_> {
         k: usize,
         o: usize,
     ) -> Status {
-        let (stat, sbox) = self.static_of(mv, m, k, o);
-        // A hole part withdrawn from its own (seated) screw carries its thread zone along.
-        let mv_local;
-        let mv = match self.hole_cut(m, o, self.first_leg(m, k).map(|x| -x)) {
-            Some((c, b)) => {
-                mv_local = Mover {
-                    moving: c,
-                    bbox: b,
-                    ..*mv
-                };
-                &mv_local
-            }
-            None => mv,
-        };
+        let PairSpecs { twist, sweeps } = self.pair_specs(mv, m, k, o);
         let mut status = Status::Pass;
-        if let Some(tw) = mv.twist {
-            status = twist_pair(
-                backend,
-                self.handles[m],
-                self.sboxes[m].as_ref(),
-                stat,
-                sbox.as_ref(),
-                tw,
-            );
+        if let Some(t) = twist {
+            status = t.status(backend);
             if status == Status::Fail {
                 return Status::Fail;
             }
         }
-        let Candidate {
-            axis,
-            retraction: r,
-            pre,
-        } = self.cands[m][k];
         let t_pair = std::time::Instant::now();
-        // An L-shaped withdrawal: the first leg from the seat, then the second from the
-        // corner (where nothing is excused any more).
-        let mut corner: Option<(Handle, Option<BBox>)> = None;
-        let mut st_pre = Status::Pass;
-        if let Some((a, l)) = pre {
-            st_pre = sweep_pair(
-                backend,
-                mv.moving,
-                mv.bbox.as_ref(),
-                a,
-                l,
-                sample_count(l),
-                stat,
-                sbox.as_ref(),
-                self.coax.contains(m, o),
-                PRESS_FIT_ALLOWANCE,
-            );
-            if st_pre != Status::Fail {
-                let (travel, samples) = near_seat(l);
-                st_pre = worst(
-                    st_pre,
-                    sweep_pair(
-                        backend,
-                        mv.moving,
-                        mv.bbox.as_ref(),
-                        a,
-                        travel,
-                        samples,
-                        stat,
-                        sbox.as_ref(),
-                        self.coax.contains(m, o),
-                        PRESS_FIT_ALLOWANCE,
-                    ),
-                );
-            }
-            if st_pre == Status::Fail {
-                return Status::Fail;
-            }
-            match translate_sample(backend, mv.moving, a, l) {
-                Ok(h) => corner = Some((h, mv.bbox.map(|b| shifted_box(&b, a, l)))),
-                Err(()) => return Status::Indeterminate,
-            }
-        }
-        let (mov, mbx, exc) = match corner {
-            Some((h, b)) => (h, b, false),
-            None => (mv.moving, mv.bbox, self.coax.contains(m, o)),
-        };
-        let mut st = worst(
-            st_pre,
-            sweep_pair(
-                backend,
-                mov,
-                mbx.as_ref(),
-                axis,
-                r,
-                sample_count(r),
-                stat,
-                sbox.as_ref(),
-                exc,
-                PRESS_FIT_ALLOWANCE,
-            ),
-        );
-        if self.both_ways[m] && st != Status::Fail && pre.is_none() {
-            let (travel, samples) = near_seat(r);
-            st = worst(
-                st,
-                sweep_pair(
-                    backend,
-                    mv.moving,
-                    mv.bbox.as_ref(),
-                    axis,
-                    travel,
-                    samples,
-                    stat,
-                    sbox.as_ref(),
-                    self.coax.contains(m, o),
-                    PRESS_FIT_ALLOWANCE,
-                ),
-            );
-        }
+        let st = self.sweeps_until_fail(backend, &sweeps);
         if t_pair.elapsed().as_secs_f64() > 1.0 {
             let vol = |x: &Option<BBox>| {
                 x.map(|x| {
@@ -5285,6 +5487,12 @@ impl LocatedGeom<'_> {
                 })
                 .unwrap_or(f64::NAN)
             };
+            let (_, sbox) = self.static_of(mv, m, k, o);
+            let Candidate {
+                axis,
+                retraction: r,
+                ..
+            } = self.cands[m][k];
             crate::ride_assembly::note(
                 &format!(
                     "      pair #{m} vs #{o} ({st:?}, retraction {r:.1} mm along {:?}, box volumes {:.0} / {:.0} cm³)",
@@ -5297,9 +5505,153 @@ impl LocatedGeom<'_> {
         }
         worst(status, st)
     }
+
+    /// What [`Self::pair_pruned`] judges for `(m, o)` along candidate slot `k`: the keyed
+    /// turn (when `m` turns into its seat), then the sweeps in its order — an L-shaped
+    /// withdrawal's first leg and its near-seat sweep from the seat, then the second leg
+    /// from the corner (where nothing is excused any more); a straight one's sweep and, for
+    /// a both-ways member, its near-seat sweep.
+    fn pair_specs(&self, mv: &Mover, m: usize, k: usize, o: usize) -> PairSpecs {
+        let (stat, sbox) = self.static_of(mv, m, k, o);
+        // A hole part withdrawn from its own (seated) screw carries its thread zone along.
+        let (moving, mbox) = match self.hole_cut(m, o, self.first_leg(m, k).map(|x| -x)) {
+            Some((c, b)) => (c, b),
+            None => (mv.moving, mv.bbox),
+        };
+        let twist = mv.twist.map(|twist| TwistSpec {
+            body: self.handles[m],
+            body_box: self.sboxes[m],
+            stat,
+            sbox,
+            twist,
+        });
+        let Candidate {
+            axis,
+            retraction: r,
+            pre,
+        } = self.cands[m][k];
+        let excused = self.coax.contains(m, o);
+        let spec = |from, mbox, axis, travel, samples, excused| SweepSpec {
+            from,
+            mbox,
+            axis,
+            travel,
+            samples,
+            stat,
+            sbox,
+            excused,
+            allowance: PRESS_FIT_ALLOWANCE,
+        };
+        let mut sweeps = Vec::with_capacity(3);
+        match pre {
+            Some((a, l)) => {
+                let (near, samples) = near_seat(l);
+                sweeps.push(spec(
+                    SweepFrom::Seat(moving),
+                    mbox,
+                    a,
+                    l,
+                    sample_count(l),
+                    excused,
+                ));
+                sweeps.push(spec(
+                    SweepFrom::Seat(moving),
+                    mbox,
+                    a,
+                    near,
+                    samples,
+                    excused,
+                ));
+                sweeps.push(spec(
+                    SweepFrom::corner(moving, a, l),
+                    mbox.map(|b| shifted_box(&b, a, l)),
+                    axis,
+                    r,
+                    sample_count(r),
+                    false,
+                ));
+            }
+            None => {
+                sweeps.push(spec(
+                    SweepFrom::Seat(moving),
+                    mbox,
+                    axis,
+                    r,
+                    sample_count(r),
+                    excused,
+                ));
+                if self.both_ways[m] {
+                    let (near, samples) = near_seat(r);
+                    sweeps.push(spec(
+                        SweepFrom::Seat(moving),
+                        mbox,
+                        axis,
+                        near,
+                        samples,
+                        excused,
+                    ));
+                }
+            }
+        }
+        PairSpecs { twist, sweeps }
+    }
 }
 
 impl LocatedGeom<'_> {
+    /// [`sweep_pair`] of `spec`, memoized for the search's lifetime ([`SweepMemo`]). The
+    /// same sweep comes back many times: every L-shaped candidate of a member that shares a
+    /// first leg sweeps that leg again, and a member is judged again in every state it is
+    /// tried in. A corner (the moving body carried along a first leg) is built only when the
+    /// memo does not hold the sweep; one the backend cannot build leaves the sweep
+    /// indeterminate. A sweep whose mesh half was planned already ([`PlanMemo`]) goes
+    /// straight to its kernel half.
+    fn swept(&self, backend: &mut impl GeometryBackend, spec: &SweepSpec) -> Status {
+        let key = spec.key();
+        if let Some(st) = self.sweeps.get(&key) {
+            return st;
+        }
+        let st = match spec.from.build(backend) {
+            Ok(h) => self.swept_at(backend, spec, &key, h),
+            Err(()) => Status::Indeterminate,
+        };
+        self.sweeps.set(key, st);
+        st
+    }
+
+    /// [`Self::swept`] with the moving body built (`moving`), not memoized here.
+    fn swept_at(
+        &self,
+        backend: &mut impl GeometryBackend,
+        spec: &SweepSpec,
+        key: &SweepKey,
+        moving: Handle,
+    ) -> Status {
+        match self.plans.get(key) {
+            Some(plan) => settle(
+                backend,
+                plan,
+                moving,
+                spec.axis,
+                spec.stat,
+                spec.allowance,
+                Some((spec.from, &self.resolves)),
+            ),
+            None => sweep_pair_from(
+                backend,
+                moving,
+                Some((spec.from, &self.resolves)),
+                spec.mbox.as_ref(),
+                spec.axis,
+                spec.travel,
+                spec.samples,
+                spec.stat,
+                spec.sbox.as_ref(),
+                spec.excused,
+                spec.allowance,
+            ),
+        }
+    }
+
     /// The static body `m` meets as `o` along candidate slot `k` and its box (a snap
     /// partner's carved static, a hole part with `m`'s thread zone cut for the way `m`
     /// leaves, an extra snap partner, else `o` itself) — the choice of [`Self::pair_pruned`].
@@ -5692,6 +6044,431 @@ pub(crate) fn sweep_pair(
     excused: bool,
     allowance: f64,
 ) -> Status {
+    sweep_pair_from(
+        backend, moving, None, mbox, axis, retraction, samples, stat, sbox, excused, allowance,
+    )
+}
+
+impl LocatedGeom<'_> {
+    /// The pair `(m, o)` of the spring search along candidate slot `k`: [`Self::pair_specs`],
+    /// then — for an L-shaped withdrawal of a part engaged in a printed screw — the second
+    /// leg against its screw mate's whole body ([`Self::uncarved_spec`]). `o` is that
+    /// mate exactly when the search's screw check names it: a pair is judged only while both
+    /// members are present, and then the member's one engaged screw is its screw with `o`
+    /// (with two engaged ones the member is not tried), so the pair's verdict is the same in
+    /// every state that judges it.
+    fn mover_specs(
+        &self,
+        mv: &Mover,
+        m: usize,
+        k: usize,
+        o: usize,
+        screws: &[SpringScrew],
+    ) -> PairSpecs {
+        let mut specs = self.pair_specs(mv, m, k, o);
+        let candidate = &self.cands[m][k];
+        if let Some(first) = candidate.pre {
+            let mate = |s: &SpringScrew| if m == s.thread { s.hole } else { s.thread };
+            if screws.iter().any(|s| mate(s) == o) {
+                specs
+                    .sweeps
+                    .push(self.uncarved_spec(m, o, first, candidate));
+            }
+        }
+        specs
+    }
+
+    /// [`member_from_pairs`] of row `row` against the `present` members, without its scan:
+    /// the same verdict — `Fail` when some present pair fails, else the worst of `seed` and
+    /// every present pair — with each pair's verdict (`specs`, a pure function of the pair)
+    /// kept in `truth`. A pair verdict is the worst of its sweeps, so one sweep proven to
+    /// collide on the meshes decides it: the unjudged pairs are planned on the meshes first
+    /// ([`Self::plan_pairs`]), in growing batches in member order, and the kernel measures
+    /// their undecided samples only when no planned sweep collides — then pair by pair in
+    /// member order up to the first `Fail`, as the scan would.
+    fn row_verdict(
+        &self,
+        backend: &mut impl GeometryBackend,
+        truth: &mut PairMemo,
+        row: usize,
+        present: &[bool],
+        seed: Status,
+        specs: &dyn Fn(usize) -> PairSpecs,
+    ) -> Status {
+        let others = |o: &usize| *o != row && present[*o];
+        if (0..present.len())
+            .filter(others)
+            .any(|o| truth.get(row, o) == Some(Status::Fail))
+        {
+            return Status::Fail;
+        }
+        let unknown: Vec<usize> = (0..present.len())
+            .filter(others)
+            .filter(|&o| truth.get(row, o).is_none())
+            .collect();
+        let mut corners = Corners::new();
+        let mut deferred = Vec::new();
+        let mut start = 0;
+        let mut size = ROW_BATCH;
+        while start < unknown.len() {
+            let end = unknown.len().min(start.saturating_add(size));
+            let batch: Vec<(usize, PairSpecs)> =
+                unknown[start..end].iter().map(|&o| (o, specs(o))).collect();
+            self.plan_pairs(backend, &batch, &mut corners);
+            let mut failed = false;
+            for (o, p) in batch {
+                match self.pair_known(&p) {
+                    Some(st) => {
+                        truth.set(row, o, st);
+                        failed |= st == Status::Fail;
+                    }
+                    None => deferred.push((o, p)),
+                }
+            }
+            if failed {
+                return Status::Fail;
+            }
+            start = end;
+            size = size.saturating_mul(2);
+        }
+        for (o, p) in deferred {
+            let st = self.pair_value(backend, &p, &mut corners);
+            truth.set(row, o, st);
+            if st == Status::Fail {
+                return Status::Fail;
+            }
+        }
+        (0..present.len()).filter(others).fold(seed, |acc, o| {
+            worst(acc, truth.get(row, o).unwrap_or(Status::Indeterminate))
+        })
+    }
+
+    /// The first `present` member whose pair with `row` the scan of [`member_from_pairs`]
+    /// holds at `Fail` after the failing judgements `history` records: each judgement that
+    /// met none held already added its first failing present member. The judgements not
+    /// replayed yet are replayed now, judging their pairs as [`Self::first_fail`] does.
+    fn replayed_obstacle(
+        &self,
+        backend: &mut impl GeometryBackend,
+        truth: &mut PairMemo,
+        history: &mut RowHistory,
+        row: usize,
+        present: &[bool],
+        specs: &dyn Fn(usize) -> PairSpecs,
+    ) -> Option<usize> {
+        while let Some(call) = history.calls.get(history.replayed) {
+            if !history.fails.iter().any(|&o| has_bit(call, o)) {
+                let members: Vec<usize> = (0..present.len())
+                    .filter(|&o| o != row && has_bit(call, o))
+                    .collect();
+                if let Some(o) = self.first_fail(backend, truth, row, &members, specs) {
+                    history.fails.push(o);
+                }
+            }
+            history.replayed += 1;
+        }
+        (0..present.len())
+            .filter(|&o| o != row && present[o])
+            .find(|o| history.fails.contains(o))
+    }
+
+    /// The first of `members` (in their order) whose pair with `row` fails — the pair the
+    /// scan of [`member_from_pairs`] over them stops at — each pair judged as
+    /// [`Self::row_verdict`] judges it and kept in `truth`: planned on the meshes in growing
+    /// batches, the kernel measuring them in order up to the first `Fail`.
+    fn first_fail(
+        &self,
+        backend: &mut impl GeometryBackend,
+        truth: &mut PairMemo,
+        row: usize,
+        members: &[usize],
+        specs: &dyn Fn(usize) -> PairSpecs,
+    ) -> Option<usize> {
+        let mut corners = Corners::new();
+        let mut start = 0;
+        let mut size = ROW_BATCH;
+        while start < members.len() {
+            let end = members.len().min(start.saturating_add(size));
+            let mut batch: Vec<(usize, PairSpecs)> = members[start..end]
+                .iter()
+                .filter(|&&o| truth.get(row, o).is_none())
+                .map(|&o| (o, specs(o)))
+                .collect();
+            self.plan_pairs(backend, &batch, &mut corners);
+            batch.reverse();
+            for &o in &members[start..end] {
+                let st = match truth.get(row, o) {
+                    Some(st) => st,
+                    None => {
+                        let Some((_, p)) = batch.pop() else {
+                            continue;
+                        };
+                        let st = self.pair_value(backend, &p, &mut corners);
+                        truth.set(row, o, st);
+                        st
+                    }
+                };
+                if st == Status::Fail {
+                    return Some(o);
+                }
+            }
+            start = end;
+            size = size.saturating_mul(2);
+        }
+        None
+    }
+
+    /// A pair's verdict from the judged sweeps alone: `Fail` when one of its sweeps failed,
+    /// the worst of them when every one is judged and there is no keyed turn, else `None`
+    /// (the kernel must finish it).
+    fn pair_known(&self, p: &PairSpecs) -> Option<Status> {
+        let mut acc = Status::Pass;
+        let mut open = p.twist.is_some();
+        for spec in &p.sweeps {
+            match self.sweeps.get(&spec.key()) {
+                Some(Status::Fail) => return Some(Status::Fail),
+                Some(st) => acc = worst(acc, st),
+                None => open = true,
+            }
+        }
+        (!open).then_some(acc)
+    }
+
+    /// A pair's verdict judged in full — the verdict of [`Self::pair_pruned`] (and its
+    /// screw-mate departure): the judged sweeps' when they decide it ([`Self::pair_known`]),
+    /// else the keyed turn, then the sweeps in order up to the first `Fail` ([`Self::swept`],
+    /// the corners shared through `corners`).
+    fn pair_value(
+        &self,
+        backend: &mut impl GeometryBackend,
+        p: &PairSpecs,
+        corners: &mut Corners,
+    ) -> Status {
+        if let Some(st) = self.pair_known(p) {
+            return st;
+        }
+        let mut status = Status::Pass;
+        if let Some(t) = p.twist {
+            status = t.status(backend);
+            if status == Status::Fail {
+                return Status::Fail;
+            }
+        }
+        for spec in &p.sweeps {
+            let key = spec.key();
+            let sweep = match self.sweeps.get(&key) {
+                Some(s) => s,
+                None => {
+                    let s = match corner_of(backend, corners, spec.from) {
+                        Ok(h) => self.swept_at(backend, spec, &key, h),
+                        Err(()) => Status::Indeterminate,
+                    };
+                    self.sweeps.set(key, s);
+                    s
+                }
+            };
+            status = worst(status, sweep);
+            if status == Status::Fail {
+                break;
+            }
+        }
+        status
+    }
+
+    /// [`Self::plan_sweeps`] of the pairs `pairs`, a pair's sweeps in its order: each
+    /// round plans the next sweep of every pair not failed yet.
+    fn plan_pairs(
+        &self,
+        backend: &mut impl GeometryBackend,
+        pairs: &[(usize, PairSpecs)],
+        corners: &mut Corners,
+    ) {
+        let rounds = pairs.iter().map(|(_, p)| p.sweeps.len()).max().unwrap_or(0);
+        for round in 0..rounds {
+            self.plan_sweeps(
+                backend,
+                pairs
+                    .iter()
+                    .filter(|(_, p)| self.pair_known(p) != Some(Status::Fail))
+                    .filter_map(|(_, p)| p.sweeps.get(round)),
+                corners,
+            );
+        }
+    }
+
+    /// Plan `specs` on the meshes ahead of their kernel halves ([`mesh_sweep_plan`], in
+    /// parallel), each not yet judged or planned prepared as [`Self::swept`] and
+    /// [`sweep_pair`] prepare it: its moving body built (one the backend cannot build makes
+    /// the sweep indeterminate), its box gate (provably apart at every sample: clear), both
+    /// bodies' meshes (a body without one leaves the sweep to the kernel). A plan that fails
+    /// or leaves the kernel nothing decides the sweep ([`settle`]); any other is kept
+    /// ([`PlanMemo`]) for its kernel half.
+    fn plan_sweeps<'s>(
+        &self,
+        backend: &mut impl GeometryBackend,
+        specs: impl Iterator<Item = &'s SweepSpec>,
+        corners: &mut Corners,
+    ) {
+        use rayon::prelude::*;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut tasks = Vec::new();
+        for spec in specs {
+            let key = spec.key();
+            if self.sweeps.get(&key).is_some() || self.plans.has(&key) || !seen.insert(key) {
+                continue;
+            }
+            // A corner meshed before was built: it is not built again for its mesh.
+            let meshed = match spec.from {
+                SweepFrom::Corner(..) => self.corner_meshes.get(&spec.from),
+                SweepFrom::Seat(_) => None,
+            };
+            let moving = match meshed {
+                Some(_) => None,
+                None => match corner_of(backend, corners, spec.from) {
+                    Ok(h) => Some(h),
+                    Err(()) => {
+                        self.sweeps.set(key, Status::Indeterminate);
+                        continue;
+                    }
+                },
+            };
+            let open = gate_window(
+                spec.mbox.as_ref(),
+                spec.sbox.as_ref(),
+                spec.axis,
+                spec.travel,
+                spec.samples,
+            );
+            if open.is_none() {
+                self.sweeps.set(key, Status::Pass);
+                continue;
+            }
+            if !crate::collide::enabled() {
+                continue;
+            }
+            let mi = match (meshed, moving) {
+                (Some(mesh), _) => mesh,
+                (None, Some(h)) => {
+                    let mesh = backend.collision_mesh(h);
+                    if let SweepFrom::Corner(..) = spec.from {
+                        self.corner_meshes.set(spec.from, mesh.clone());
+                    }
+                    mesh
+                }
+                (None, None) => None,
+            };
+            let Some(mi) = mi else {
+                continue;
+            };
+            let Some(si) = backend.collision_mesh(spec.stat) else {
+                continue;
+            };
+            tasks.push((*spec, key, mi, si));
+        }
+        let plans: Vec<MeshSweep> = tasks
+            .par_iter()
+            .map(|(s, _, mi, si)| {
+                mesh_sweep_plan(
+                    mi,
+                    si,
+                    s.mbox.as_ref(),
+                    s.sbox.as_ref(),
+                    s.axis,
+                    s.travel,
+                    s.samples,
+                    s.excused,
+                    s.allowance,
+                )
+            })
+            .collect();
+        for ((_, key, _, _), plan) in tasks.into_iter().zip(plans) {
+            match plan {
+                MeshSweep::Fail => self.sweeps.set(key, Status::Fail),
+                MeshSweep::Pending {
+                    offsets,
+                    indeterminate,
+                } if offsets.is_empty() => self.sweeps.set(
+                    key,
+                    if indeterminate {
+                        Status::Indeterminate
+                    } else {
+                        Status::Pass
+                    },
+                ),
+                plan => self.plans.set(key, plan),
+            }
+        }
+    }
+}
+
+/// How many unjudged pairs [`LocatedGeom::row_verdict`] plans first; each later batch is
+/// twice the last. A blocked member's first collision usually comes early, so a failing
+/// row plans few pairs beyond the ones the member scan would judge, while a passing row —
+/// whose pairs are all judged anyway — soon plans many at once (in parallel).
+const ROW_BATCH: usize = 1;
+
+/// The corners of one row judgement by their description: each built once and shared by
+/// every sweep that starts there (they live until the caller truncates its arena mark).
+type Corners = BTreeMap<SweepFrom, Result<Handle, ()>>;
+
+/// The moving body `from` describes ([`SweepFrom::build`]), a corner through `corners`.
+fn corner_of(
+    backend: &mut impl GeometryBackend,
+    corners: &mut Corners,
+    from: SweepFrom,
+) -> Result<Handle, ()> {
+    match from {
+        SweepFrom::Seat(h) => Ok(h),
+        SweepFrom::Corner(..) => *corners.entry(from).or_insert_with(|| from.build(backend)),
+    }
+}
+
+/// `present` as a bit set: member `o` is bit `o % 64` of word `o / 64`.
+fn bits_of(present: &[bool]) -> Vec<u64> {
+    let mut bits = vec![0u64; present.len().div_ceil(64)];
+    for (o, _) in present.iter().enumerate().filter(|(_, p)| **p) {
+        bits[o / 64] |= 1 << (o % 64);
+    }
+    bits
+}
+
+/// Whether member `o` is in the bit set `bits` ([`bits_of`]).
+fn has_bit(bits: &[u64], o: usize) -> bool {
+    bits.get(o / 64).is_some_and(|w| (w >> (o % 64)) & 1 == 1)
+}
+
+/// The failing judgements of one member row of the spring search ([`SpringSearch::obstacle`]).
+#[derive(Default)]
+struct RowHistory {
+    /// The present members of each judgement whose verdict was `Fail` ([`bits_of`]), in
+    /// judgement order.
+    calls: Vec<Vec<u64>>,
+    /// How many of them are replayed into `fails`.
+    replayed: usize,
+    /// The members whose pair the reference scan ([`member_from_pairs`]) would hold at
+    /// `Fail` after those judgements: per judgement that met none of them present, its first
+    /// failing present member.
+    fails: Vec<usize>,
+}
+
+/// [`sweep_pair`]; with `resolves`, the kernel half of its mesh path (the samples the meshes
+/// left undecided) is memoized under `from`, the description `moving` was built from
+/// ([`ResolveMemo`]): two sweeps of one pair along one axis often leave the kernel the
+/// same samples (the seat, which every sweep of the pair ends at).
+#[allow(clippy::too_many_arguments)]
+fn sweep_pair_from(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    resolves: Option<(SweepFrom, &ResolveMemo)>,
+    mbox: Option<&BBox>,
+    axis: [f64; 3],
+    retraction: f64,
+    samples: usize,
+    stat: Handle,
+    sbox: Option<&BBox>,
+    excused: bool,
+    allowance: f64,
+) -> Status {
     let gate = match (mbox, sbox) {
         (Some(a), Some(b)) if retraction.is_finite() && axis.iter().all(|x| x.is_finite()) => {
             Some((a, b))
@@ -5714,7 +6491,7 @@ pub(crate) fn sweep_pair(
                 let plan = mesh_sweep_plan(
                     &mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance,
                 );
-                return settle(backend, plan, moving, axis, stat, allowance);
+                return settle(backend, plan, moving, axis, stat, allowance, resolves);
             }
         }
     }
@@ -6165,6 +6942,7 @@ fn settle(
     axis: [f64; 3],
     stat: Handle,
     allowance: f64,
+    resolves: Option<(SweepFrom, &ResolveMemo)>,
 ) -> Status {
     match plan {
         MeshSweep::Fail => Status::Fail,
@@ -6172,7 +6950,27 @@ fn settle(
             offsets,
             indeterminate,
         } => worst(
-            resolve_offsets(backend, moving, axis, &offsets, stat, allowance),
+            match resolves {
+                Some((from, memo)) if !offsets.is_empty() => {
+                    let key = ResolveKey {
+                        from,
+                        stat,
+                        axis: axis.map(f64::to_bits),
+                        offsets: offsets.iter().map(|o| o.to_bits()).collect(),
+                        allowance: allowance.to_bits(),
+                    };
+                    match memo.get(&key) {
+                        Some(st) => st,
+                        None => {
+                            let st =
+                                resolve_offsets(backend, moving, axis, &offsets, stat, allowance);
+                            memo.set(key, st);
+                            st
+                        }
+                    }
+                }
+                _ => resolve_offsets(backend, moving, axis, &offsets, stat, allowance),
+            },
             if indeterminate {
                 Status::Indeterminate
             } else {
@@ -8702,6 +9500,10 @@ mod tests {
             extra: vec![ExtraSnaps::default(); n],
             coax: CoaxialPairs::new(design, graph),
             screw_cuts: Vec::new(),
+            sweeps: SweepMemo::default(),
+            plans: PlanMemo::default(),
+            resolves: ResolveMemo::default(),
+            corner_meshes: CornerMeshes::default(),
         }
     }
 
@@ -8958,5 +9760,324 @@ fn main() {
             (travel(&top, down).expect("down") - 60.0).abs() < 1e-9,
             "{top:?}"
         );
+    }
+
+    /// Axis-aligned boxes judged exactly: each `box3` at the origin, moved by `translate`;
+    /// two bodies' common volume is their boxes' overlap, their separation the boxes' gap,
+    /// a body's collision mesh its box (none for the `unmeshed` ones: the kernel judges
+    /// them). Counts the common-volume booleans.
+    struct BoxWorld {
+        inner: StubBackend,
+        boxes: BTreeMap<Handle, BBox>,
+        unmeshed: Vec<Handle>,
+        booleans: usize,
+    }
+
+    impl BoxWorld {
+        /// A world of `boxes` (`(min, max)` each) and their handles.
+        fn of(boxes: &[([f64; 3], [f64; 3])]) -> (BoxWorld, Vec<Handle>) {
+            let mut w = BoxWorld {
+                inner: StubBackend::new(),
+                boxes: BTreeMap::new(),
+                unmeshed: Vec::new(),
+                booleans: 0,
+            };
+            let h = boxes
+                .iter()
+                .map(|&(lo, hi)| {
+                    let b = w
+                        .box3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+                        .expect("box");
+                    w.translate(b, lo[0], lo[1], lo[2]).expect("placed")
+                })
+                .collect();
+            (w, h)
+        }
+    }
+
+    /// The outward-wound mesh of an axis-aligned box.
+    fn box_mesh(b: &BBox) -> crate::collide::MeshInstance {
+        let p = |i: usize| -> [f64; 3] {
+            std::array::from_fn(|k| {
+                if i & (1 << k) == 0 {
+                    b.min[k]
+                } else {
+                    b.max[k]
+                }
+            })
+        };
+        let pos: Vec<[f64; 3]> = (0..8).map(p).collect();
+        let quads = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+        let tris: Vec<[u32; 3]> = quads
+            .iter()
+            .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+            .collect();
+        crate::collide::MeshInstance {
+            mesh: std::sync::Arc::new(
+                crate::collide::CollisionMesh::new(&pos, &tris, 0.0).expect("box mesh"),
+            ),
+            pose: crate::assembly::Transform::IDENTITY,
+        }
+    }
+
+    impl GeometryBackend for BoxWorld {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            let h = self.inner.box3(dx, dy, dz)?;
+            self.boxes.insert(h, bx([0.0; 3], [dx, dy, dz]));
+            Ok(h)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            let t = self.inner.translate(h, dx, dy, dz)?;
+            if let Some(b) = self.boxes.get(&h).copied() {
+                self.boxes.insert(t, shifted_box(&b, [dx, dy, dz], 1.0));
+            }
+            if self.unmeshed.contains(&h) {
+                self.unmeshed.push(t);
+            }
+            Ok(t)
+        }
+        fn rotate(
+            &mut self,
+            h: Handle,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> GeometryResult<Handle> {
+            self.inner.rotate(h, ax, ay, az, angle)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.separation(a, b)
+        }
+        fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            let (Some(p), Some(q)) = (self.boxes.get(&a), self.boxes.get(&b)) else {
+                return Err(GeometryError::new("scripted: not a box"));
+            };
+            let gap = |k: usize| (p.min[k] - q.max[k]).max(q.min[k] - p.max[k]).max(0.0);
+            Ok((0..3).map(|k| gap(k).powi(2)).sum::<f64>().sqrt())
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.booleans += 1;
+            let (Some(p), Some(q)) = (self.boxes.get(&a), self.boxes.get(&b)) else {
+                return Err(GeometryError::new("scripted: not a box"));
+            };
+            Ok((0..3)
+                .map(|k| (p.max[k].min(q.max[k]) - p.min[k].max(q.min[k])).max(0.0))
+                .product())
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+            self.boxes
+                .get(&h)
+                .copied()
+                .ok_or_else(|| GeometryError::new("scripted: not a box"))
+        }
+        fn collision_mesh(&mut self, h: Handle) -> Option<crate::collide::MeshInstance> {
+            if self.unmeshed.contains(&h) {
+                return None;
+            }
+            self.boxes.get(&h).map(box_mesh)
+        }
+        fn arena_mark(&self) -> crate::geom::ArenaMark {
+            self.inner.arena_mark()
+        }
+        fn arena_truncate(&mut self, mark: crate::geom::ArenaMark) -> GeometryResult<()> {
+            self.inner.arena_truncate(mark)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    /// Member #1 (a 10 mm cube on the ground #0) leaves along `+Z` past a side neighbour
+    /// the meshes cannot judge (#2, touching), three slabs across its way (#3, #4, #5) and a
+    /// far part (#6).
+    const STAGED_WORLD: [([f64; 3], [f64; 3]); 7] = [
+        ([-50.0, -50.0, -10.0], [60.0, 60.0, 0.0]),
+        ([0.0; 3], [10.0; 3]),
+        ([10.0, 0.0, 0.0], [20.0, 10.0, 10.0]),
+        ([-5.0, -5.0, 20.0], [15.0, 15.0, 22.0]),
+        ([-5.0, -5.0, 26.0], [15.0, 15.0, 28.0]),
+        ([-5.0, -5.0, 32.0], [15.0, 15.0, 34.0]),
+        ([100.0, 100.0, 0.0], [110.0, 110.0, 10.0]),
+    ];
+
+    // Value: protects=the spring search's staged row judgement (meshes first, the kernel only when no planned sweep collides) returns the member scan's verdict and names the scan's obstacle — the first present member its memo holds at Fail, which depends on the order of earlier judgements; fails_when=row_verdict decides a row by another pair than the scan would, or the replay names the first present failing pair instead of the scan's (a member that failed alone earlier); why_new=the row judgement was the member scan itself; seam=none; no_claim=does not drive the search loop
+    #[test]
+    fn a_staged_row_judges_and_names_its_obstacle_as_the_member_scan_does() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let world = || {
+            let (mut w, h) = BoxWorld::of(&STAGED_WORLD);
+            w.unmeshed.push(h[2]);
+            (w, h)
+        };
+        let (mut rb, h) = world();
+        let (mut sb, sh) = world();
+        assert_eq!(h, sh, "the two worlds are built alike");
+        let boxes: Vec<BBox> = STAGED_WORLD.iter().map(|&(lo, hi)| bx(lo, hi)).collect();
+        let rgeom = bare_geom(&d, &g, h, boxes.clone());
+        let sgeom = bare_geom(&d, &g, sh, boxes);
+        let rmv = rgeom.mover(&mut rb, 1);
+        let smv = sgeom.mover(&mut sb, 1);
+        let n = STAGED_WORLD.len();
+        let (mut rmemo, mut smemo) = (PairMemo::new(n), PairMemo::new(n));
+        let mut history = RowHistory::default();
+        let with = |members: &[usize]| -> Vec<bool> {
+            (0..n).map(|o| o == 1 || members.contains(&o)).collect()
+        };
+        let calls = [
+            with(&[0, 2, 3, 4, 5, 6]),
+            with(&[0, 5]),
+            with(&[0, 4, 5]),
+            with(&[0, 2, 6]),
+        ];
+        let mut seen = Vec::new();
+        for (i, present) in calls.iter().enumerate() {
+            let before = (rb.booleans, sb.booleans);
+            let reference = member_from_pairs(&mut rmemo, 1, present, Status::Pass, |o| {
+                rgeom.pair_pruned(&mut rb, &rmv, 1, 0, o)
+            });
+            let staged = sgeom.row_verdict(&mut sb, &mut smemo, 1, present, Status::Pass, &|o| {
+                sgeom.mover_specs(&smv, 1, 0, o, &[])
+            });
+            assert_eq!(staged, reference, "judgement {i}");
+            if i == 0 {
+                assert!(
+                    sb.booleans == before.1 && rb.booleans > before.0,
+                    "a slab proven on the meshes decides the row before the kernel measures the side neighbour ({before:?} → {}, {})",
+                    rb.booleans,
+                    sb.booleans
+                );
+            }
+            let mut obstacle = None;
+            if staged == Status::Fail {
+                history.calls.push(bits_of(present));
+                let named =
+                    (0..n).find(|&o| o != 1 && present[o] && rmemo.get(1, o) == Some(Status::Fail));
+                obstacle =
+                    sgeom.replayed_obstacle(&mut sb, &mut smemo, &mut history, 1, present, &|o| {
+                        sgeom.mover_specs(&smv, 1, 0, o, &[])
+                    });
+                assert_eq!(obstacle, named, "judgement {i}");
+            }
+            seen.push((staged, obstacle));
+        }
+        // #4 failed on the meshes in the first judgement, but the scan met #5 alone first:
+        // its memo names #5 when both are present.
+        assert_eq!(
+            seen,
+            [
+                (Status::Fail, Some(3)),
+                (Status::Fail, Some(5)),
+                (Status::Fail, Some(5)),
+                (Status::Pass, None),
+            ]
+        );
+        for o in 0..n {
+            if let Some(st) = rmemo.get(1, o) {
+                assert_eq!(smemo.get(1, o), Some(st), "pair (1, {o})");
+            }
+        }
+        assert!(
+            sb.booleans <= rb.booleans,
+            "{} > {}",
+            sb.booleans,
+            rb.booleans
+        );
+    }
+
+    // Value: protects=an L-shaped withdrawal's pair with its printed screw mate judges the second leg against the mate's whole body, and a staged pair (and a reference's pair) judges as the reference pair does; fails_when=mover_specs drops or misplaces the uncarved departure, or pair_value differs from pair_pruned + uncarved_departure / reference_sweep; why_new=the screw-mate departure was added inside the member scan's closure; seam=none; no_claim=does not build screw thread cuts
+    #[test]
+    fn an_l_shaped_pair_judges_its_screw_mate_after_the_bend_as_the_reference_does() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let (mut rb, h) = BoxWorld::of(&STAGED_WORLD);
+        let (mut sb, sh) = BoxWorld::of(&STAGED_WORLD);
+        let boxes: Vec<BBox> = STAGED_WORLD.iter().map(|&(lo, hi)| bx(lo, hi)).collect();
+        let bent = Candidate {
+            axis: [1.0, 0.0, 0.0],
+            retraction: 30.0,
+            pre: Some(([0.0, 0.0, 1.0], 12.0)),
+        };
+        let geom = |h: Vec<Handle>| {
+            let mut geom = bare_geom(&d, &g, h, boxes.clone());
+            geom.cands[1] = vec![bent];
+            geom
+        };
+        let (rgeom, sgeom) = (geom(h), geom(sh));
+        let (rmv, smv) = (rgeom.mover(&mut rb, 1), sgeom.mover(&mut sb, 1));
+        let screws = [SpringScrew {
+            hole: 2,
+            thread: 1,
+            turns: true,
+            disengagement: None,
+        }];
+        let mate = sgeom.mover_specs(&smv, 1, 0, 2, &screws);
+        assert_eq!(mate.sweeps.len(), 4);
+        assert_eq!(
+            mate.sweeps[3].key(),
+            sgeom
+                .uncarved_spec(1, 2, ([0.0, 0.0, 1.0], 12.0), &bent)
+                .key()
+        );
+        assert_eq!(sgeom.mover_specs(&smv, 1, 0, 3, &screws).sweeps.len(), 3);
+        let mut corners = Corners::new();
+        for o in [0, 2, 3, 4, 6] {
+            let mut reference = rgeom.pair_pruned(&mut rb, &rmv, 1, 0, o);
+            if o == 2 && reference != Status::Fail {
+                reference = worst(
+                    reference,
+                    rgeom.uncarved_departure(&mut rb, 1, 2, ([0.0, 0.0, 1.0], 12.0), &bent),
+                );
+            }
+            let specs = sgeom.mover_specs(&smv, 1, 0, o, &screws);
+            assert_eq!(
+                sgeom.pair_value(&mut sb, &specs, &mut corners),
+                reference,
+                "pair (1, {o})"
+            );
+            // #6 carried along as an attached reference of #1.
+            let reference = rgeom.reference_sweep(&mut rb, 6, o, &bent);
+            let specs = PairSpecs {
+                twist: None,
+                sweeps: sgeom.reference_specs(6, o, &bent),
+            };
+            assert_eq!(
+                sgeom.pair_value(&mut sb, &specs, &mut corners),
+                reference,
+                "reference (6, {o})"
+            );
+        }
     }
 }
