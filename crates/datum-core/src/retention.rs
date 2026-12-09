@@ -422,6 +422,24 @@ thread_local! {
     static MEMO: std::cell::RefCell<Option<Memo>> = const { std::cell::RefCell::new(None) };
 }
 
+/// A thread's retention memo, handed to another thread ([`take_thread_memo`] /
+/// [`adopt_thread_memo`]): the motion check's side lane measures the spring scene's
+/// retention, and the thread that runs the assembly's own retention proofs reuses it. The
+/// memo holds what was measured of a view, its graph and solve on a backend type — plain
+/// values, the same whichever thread or backend instance measured them.
+pub(crate) struct ThreadMemo(Memo);
+
+/// This thread's retention memo, taken out (`None` when it has none).
+pub(crate) fn take_thread_memo() -> Option<ThreadMemo> {
+    MEMO.with(|memo| memo.borrow_mut().take()).map(ThreadMemo)
+}
+
+/// Make `memo` this thread's retention memo (in place of its own): the last retention view
+/// measured for this thread, as if measured here.
+pub(crate) fn adopt_thread_memo(memo: ThreadMemo) {
+    MEMO.with(|slot| *slot.borrow_mut() = Some(memo.0));
+}
+
 /// [`measure`], memoized: a check run proves retention on the same retention view more
 /// than once (the spring scene of the motion check, then the assembly's own proof, which
 /// differ only in which claims are pending). Every measurement is a function of the view,
@@ -2509,6 +2527,49 @@ mod tests {
         );
         assert!(!loose.has_definite_loose());
         assert!(retention_diagnostics(&d, &report).is_empty());
+    }
+
+    // Value: protects=a retention memo measured on one thread (the motion check's side lane)
+    // moves whole to another thread, which reuses it as its own, and the proof there reads
+    // the same as one measured afresh; fails_when=the hand-over loses or alters the memo,
+    // leaves it behind on the lane, or an adopted memo changes a verdict; why_new=the side
+    // lane builds the spring scene off the thread that runs the retention proofs;
+    // seam=take_thread_memo / adopt_thread_memo; no_claim=the kernel's verdicts themselves
+    #[test]
+    fn a_retention_memo_handed_to_another_thread_is_reused_there_unchanged() {
+        let r = compile(NESTED);
+        let d = r.design.unwrap();
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let loose = loose_parts(&d, &g, &s);
+        let (fresh, memo) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let report = prove_retention(&d, &g, &s, &loose, &mut StubBackend::new());
+                    let memo = take_thread_memo();
+                    assert!(take_thread_memo().is_none(), "taken out whole");
+                    (report, memo)
+                })
+                .join()
+                .unwrap()
+        });
+        let memo = memo.expect("the proof memoizes its measurements");
+        let probes = memo.0.probes.len();
+        assert_eq!(probes, 2, "lift + spin");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(take_thread_memo().is_none(), "a fresh thread has none");
+                adopt_thread_memo(memo);
+                MEMO.with(|m| {
+                    let m = m.borrow();
+                    let m = m.as_ref().expect("adopted");
+                    assert_eq!(m.probes.len(), probes);
+                    assert!(m.design == d && m.graph == g && m.solved == s);
+                });
+                let reused = prove_retention(&d, &g, &s, &loose, &mut StubBackend::new());
+                assert_eq!(reused, fresh);
+            });
+        });
     }
 
     #[test]

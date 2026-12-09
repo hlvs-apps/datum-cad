@@ -395,8 +395,19 @@ The checks that read no other check's result — the collision check, the insert
 and the dovetail proofs — run side by side with them, each on its own thread with its OWN
 backend (`crates/datum-cli/src/phases.rs`); the report waits for each where it prints it, so
 stdout, stderr and the exit code are those of the sequential run (`cli_concurrent_phases.rs`
-compares both on every example and the spring fixtures). It costs one lowered view (and its
-meshes) per running check in memory. `DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`)
+compares both on every example and the spring fixtures). The motion check itself runs in two
+halves (`motion_check::check_motion_on_lanes`): its RIGID half (samples, midpoints, pairs) on
+the main thread, its SPRING half (the spring scene, each sweep's spring checks and statics
+bounds, a living hinge's certification) on a side lane with its own backend, started once the
+main thread has lowered the views (a cold run's side lane reads them back from the geometry
+cache). The side lane takes each sweep's samples as they are solved and the main thread's
+content-keyed memo answers (`GeomMemo::answers`: the spring fits), hands its scene's retention
+memo back (`retention::adopt_thread_memo`), and the halves are merged in sweep order
+(`datum-occt/tests/motion_lanes.rs`). Each lane runs its parallel batches on a rayon pool of
+its own: rayon's workers take a job injected from outside their pool only once no worker has
+stealable work left, so a lane sharing the global pool would wait for the motion sweep's
+batches. It costs one lowered view (and its meshes) per running check in memory (about
+1.5 GB more for the side lane on the 228-part Verschalung). `DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`)
 runs every check on the main thread in report order (also the way to get a debug trace —
 `DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG` — that is not interleaved with the other
 checks'). `DATUM_ASSEMBLY_PROFILE=1` prints each

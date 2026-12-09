@@ -5087,15 +5087,27 @@ fn release_check_backend() {
     CHECK_BACKEND.with(|cell| drop(cell.borrow_mut().take()));
 }
 
-/// The motion check (see `datum_core::motion_check`) with the real kernel.
+/// A fresh kernel backend for a lane of its own (the motion check's side lane): made on
+/// the lane's thread and dropped with it. Every lane lowers the views it reads through its
+/// backend — this is where a view shared between lanes would be handed in.
+#[cfg(feature = "occt")]
+fn lane_backend() -> datum_occt::OcctBackend {
+    datum_occt::OcctBackend::new()
+}
+
+/// The motion check (see `datum_core::motion_check`) with the real kernel, on this thread's
+/// check backend — with its spring half on a side lane of its own unless the phases run in
+/// sequence ([`phases::concurrent`]; the report is the same either way).
 #[cfg(feature = "occt")]
 fn motion_report(
     design: &datum_core::ir::Design,
     actual: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
 ) -> datum_core::motion_check::MotionReport {
+    let side: Option<&(dyn Fn() -> datum_occt::OcctBackend + Sync)> =
+        phases::concurrent().then_some(&lane_backend);
     with_check_backend(|backend| {
-        datum_core::motion_check::check_motion_in_view(design, actual, graph, backend)
+        datum_core::motion_check::check_motion_on_lanes(design, actual, graph, backend, side)
     })
 }
 

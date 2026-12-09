@@ -124,6 +124,18 @@ enum Atom {
     Digest(GeomDigest),
 }
 
+/// A memo's content-keyed answers ([`GeomMemo::answers`]), handed to another backend's memo
+/// ([`GeomMemo::adopt_answers`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MemoAnswers {
+    single_solids: Vec<(GeomDigest, bool)>,
+    measured: Vec<(MeasuredKey, Vec<f64>)>,
+}
+
+/// A [`GeomMemo::measured`] key: the content digest, the measurement's name and its
+/// parameters' bits.
+type MeasuredKey = (GeomDigest, &'static str, Vec<u64>);
+
 /// The backend-owned memo state: the structural intern table, the kept-shape index and
 /// the counters. A backend that memoizes owns one and returns it from
 /// [`super::GeometryBackend::geom_memo`]; the lowering does the rest.
@@ -139,7 +151,7 @@ pub struct GeomMemo {
     single_solids: BTreeMap<GeomDigest, bool>,
     /// Kernel measurements of a shape lowered from a content digest, by that digest and the
     /// measurement's name and parameter bits ([`Self::measured`]).
-    measured: BTreeMap<(GeomDigest, &'static str, Vec<u64>), Vec<f64>>,
+    measured: BTreeMap<MeasuredKey, Vec<f64>>,
 }
 
 impl GeomMemo {
@@ -308,6 +320,40 @@ impl GeomMemo {
     ) {
         if self.enabled && self.measured.len() < MAX_KEPT_SHAPES {
             self.measured.insert((digest, what, params), values);
+        }
+    }
+
+    /// Every CONTENT-KEYED answer this memo holds — [`Self::single_solid`]'s and
+    /// [`Self::measured`]'s — to hand to another backend's memo ([`Self::adopt_answers`]).
+    /// Unlike the kept shapes, these name no handle of this backend: each is a function of
+    /// its key (a content digest and parameter bits) alone.
+    pub(crate) fn answers(&self) -> MemoAnswers {
+        MemoAnswers {
+            single_solids: self.single_solids.iter().map(|(d, v)| (*d, *v)).collect(),
+            measured: self
+                .measured
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        }
+    }
+
+    /// Record every answer of `answers` this memo does not hold yet (as
+    /// [`Self::record_single_solid`] / [`Self::record_measured`] would: nothing while the
+    /// memo is off, nothing beyond its bounds). The answers are those this backend's kernel
+    /// would give for the same keys ([`Self::single_solid`], [`Self::measured`]), so adopting
+    /// them changes no result — another lane's measurement is simply not repeated here.
+    pub(crate) fn adopt_answers(&mut self, answers: &MemoAnswers) {
+        for (digest, valid) in &answers.single_solids {
+            if !self.single_solids.contains_key(digest) {
+                self.record_single_solid(*digest, *valid);
+            }
+        }
+        for ((digest, what, params), values) in &answers.measured {
+            let key = (*digest, *what, params.clone());
+            if !self.measured.contains_key(&key) {
+                self.record_measured(key.0, key.1, key.2, values.clone());
+            }
         }
     }
 
@@ -917,5 +963,38 @@ mod tests {
             None,
             "nothing recorded while off"
         );
+    }
+
+    // Value: protects=another backend's memo adopts exactly the content-keyed answers (the
+    // single-solid checks and the measurements, by digest, name and parameter bits), keeps
+    // its own where it has one, and adopts nothing while off; fails_when=an answer lands
+    // under another key, overwrites one the memo measured itself, or is adopted while the
+    // memo is off; why_new=the motion check's side lane adopts the rigid half's answers;
+    // seam=GeomMemo::answers / adopt_answers; no_claim=which answers a lane hands over
+    #[test]
+    fn a_memo_adopts_another_memos_content_keyed_answers_as_its_own() {
+        let (one, two) = ([1u8; 32], [2u8; 32]);
+        let zero = [0.0f64.to_bits()];
+        let mut theirs = GeomMemo::new(true);
+        theirs.record_measured(one, "fit", zero.to_vec(), vec![1.5, -2.0]);
+        theirs.record_measured(two, "fit", zero.to_vec(), vec![7.0]);
+        theirs.record_single_solid(one, true);
+        theirs.record_single_solid(two, false);
+        let answers = theirs.answers();
+
+        let mut off = GeomMemo::new(false);
+        off.adopt_answers(&answers);
+        off.set_enabled(true);
+        assert_eq!(off.answers(), MemoAnswers::default(), "nothing adopted while off");
+
+        let mut ours = GeomMemo::new(true);
+        ours.record_measured(two, "fit", zero.to_vec(), vec![7.0]);
+        ours.adopt_answers(&answers);
+        assert_eq!(ours.measured(&one, "fit", &zero), Some(&[1.5, -2.0][..]));
+        assert_eq!(ours.measured(&two, "fit", &zero), Some(&[7.0][..]));
+        assert_eq!(ours.measured(&one, "fit", &[(-0.0f64).to_bits()]), None);
+        assert_eq!(ours.single_solid(&one), Some(true));
+        assert_eq!(ours.single_solid(&two), Some(false));
+        assert_eq!(ours.answers(), answers, "the same answers, once each");
     }
 }

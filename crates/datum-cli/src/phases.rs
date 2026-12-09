@@ -5,11 +5,22 @@
 //! section in that order. Several of them read nothing another one computes: the
 //! collision check, the insertion-order search and the dovetail proofs depend only on the
 //! design, its graph and solve (and the joint report). A [`Lane`] runs such checks one after
-//! the other on its own thread — with its OWN kernel backend (each thread's
-//! `CHECK_BACKEND`), so a later check on the lane reuses the views an earlier one lowered —
-//! while the main thread runs the motion check and the retention proofs (which reuse the
-//! motion check's retention memo) on the shared one. Each check is a [`Job`]: the report
-//! waits for it where it prints it.
+//! the other on its own thread — with its OWN kernel backend (the `CHECK_BACKEND` of the
+//! thread its checks run on), so a later check on the lane reuses the views an earlier one
+//! lowered — and its parallel batches on a rayon pool of its own ([`lane_pool`]), while the
+//! main thread runs the motion check and the retention proofs (which reuse the motion
+//! check's retention memo) on the shared one. The motion check splits once more: its spring
+//! half runs on a side lane of its own (`datum_core::motion_check::check_motion_on_lanes`,
+//! the backend from `crate::lane_backend`). Each check is a [`Job`]: the report waits for it
+//! where it prints it.
+//!
+//! The lanes today: the main thread (the motion check's rigid half, retention,
+//! accessibility), the motion check's side lane (its spring half), `datum-collision` (the
+//! collision check, then the dovetail proofs, which lower the same design) and
+//! `datum-insertion` (the insertion-order search). A later check that needs a lane of its own
+//! (the spring checks of an emitted root beside its motion check, say) adds a [`Lane`] and
+//! reads its [`Job`] where it reports it; a view shared between lanes would be handed in where
+//! a lane's backend is made.
 //!
 //! The report is identical either way: every check is a deterministic function of its
 //! inputs, and what a backend keeps between checks (the lowering memo, the geometry memo,
@@ -125,14 +136,24 @@ impl<'scope> Lane<'scope> {
             return;
         }
         let tasks = self.tasks;
+        let pool_name = name.to_string();
         let _ = std::thread::Builder::new()
             .name(name.into())
             .stack_size(LANE_STACK_BYTES)
             .spawn_scoped(scope, move || {
-                for task in tasks {
-                    if !task() {
-                        break;
+                let run = move || {
+                    for task in tasks {
+                        if !task() {
+                            break;
+                        }
                     }
+                    // The lane's backend goes with its checks (not with its thread).
+                    #[cfg(feature = "occt")]
+                    crate::release_check_backend();
+                };
+                match lane_pool(&pool_name) {
+                    Some(pool) => pool.install(run),
+                    None => run(),
                 }
             });
     }
@@ -175,6 +196,24 @@ pub fn lower_check_view_ahead(lanes: bool, view: &datum_core::ir::Design) {
 /// Without the kernel there is nothing to lower ahead.
 #[cfg(not(feature = "occt"))]
 pub fn lower_check_view_ahead(_lanes: bool, _view: &datum_core::ir::Design) {}
+
+/// A lane's own rayon pool: as many threads as the global pool (so `RAYON_NUM_THREADS`
+/// bounds it too), each with a lane's stack. A lane's parallel batches run there, never
+/// queued behind another lane's: rayon's workers take a job injected from outside their pool
+/// only once no worker has any stealable work left, so a lane sharing the global pool with
+/// the motion sweep's pairs would wait for them between every batch. The lane's checks run
+/// on one of its workers (the CHECK_BACKEND of that thread). `None` (no pool could be
+/// built): the lane runs on its own thread, its batches on the global pool — the same
+/// results.
+pub fn lane_pool(name: &str) -> Option<rayon::ThreadPool> {
+    let name = name.to_string();
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(rayon::current_num_threads())
+        .stack_size(LANE_STACK_BYTES)
+        .thread_name(move |i| format!("{name}-{i}"))
+        .build()
+        .ok()
+}
 
 #[cfg(test)]
 mod tests {
