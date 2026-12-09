@@ -24,6 +24,7 @@ mod brep;
 mod display;
 mod fem;
 mod geom_cache;
+mod measure_batch;
 mod pair_batch;
 
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
@@ -416,7 +417,9 @@ mod ffi {
             b: usize,
             eps: f64,
         ) -> Result<bool>;
-        fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        /// READS the context only (a measurement batch calls it on several threads at once
+        /// while nothing mutates it; see `shim.h` and `measure_batch.rs`).
+        fn common_volume(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
         /// One independent pair query of a batch, READING the context only (safe to call
         /// on several threads at once while nothing mutates it; see `shim.h`).
         fn pair_query(
@@ -454,13 +457,26 @@ mod ffi {
             area: &mut f64,
             offset: &mut f64,
         ) -> Result<usize>;
+        /// `planar_bearing`'s area and offset, its mask dropped: pushes nothing (measurement
+        /// batches; see `shim.h`).
+        fn planar_bearing_measure(
+            self: &OcctCtx,
+            coil: usize,
+            seat: usize,
+            plane: &[f64],
+            tolerance: f64,
+            area: &mut f64,
+            offset: &mut f64,
+        ) -> Result<bool>;
+        /// READS the context only (measurement batches).
         fn cylindrical_spans(
-            self: Pin<&mut OcctCtx>,
+            self: &OcctCtx,
             member: usize,
             nominal_radius: f64,
             bore: bool,
         ) -> Result<Vec<f64>>;
-        fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
+        /// READS the context only (measurement batches).
+        fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
@@ -946,6 +962,24 @@ impl Default for OcctBackend {
 /// [`GeometryError`].
 fn err(e: cxx::Exception) -> GeometryError {
     GeometryError::new(e.what())
+}
+
+/// The shim's flat `cylindrical_spans` rows (8 numbers each) as spans.
+fn decode_spans(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::CylindricalSpan>> {
+    spans
+        .chunks(8)
+        .map(|row| match row {
+            [r, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::CylindricalSpan {
+                radius: *r,
+                origin: [*x, *y, 0.0],
+                axis: [*nx, *ny, *nz],
+                axial: [*lo, *hi],
+            }),
+            _ => Err(GeometryError::new(
+                "could not read cylindrical spring guide",
+            )),
+        })
+        .collect()
 }
 
 /// Map a `measure_mate` shim exception to a [`GeometryError`], extracting the E-code the
@@ -2410,7 +2444,7 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
-        self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
+        self.ctx.common_volume(a.0, b.0).map_err(err)
     }
 
     fn pair_queries_until(
@@ -2419,6 +2453,14 @@ impl GeometryBackend for OcctBackend {
         stop: &(dyn Fn(&datum_core::geom::PairAnswer) -> bool + Sync),
     ) -> Vec<Option<datum_core::geom::PairAnswer>> {
         pair_batch::answer_until(&mut self.ctx, queries, stop)
+    }
+
+    fn measure_chains(
+        &mut self,
+        chains: &[Vec<datum_core::geom::MeasureJob>],
+        stop: &(dyn Fn(&datum_core::geom::MeasureAnswer) -> bool + Sync),
+    ) -> Vec<Vec<datum_core::geom::MeasureAnswer>> {
+        measure_batch::answer_chains(&mut self.ctx, chains, stop)
     }
 
     fn exact_pairs(
@@ -2472,27 +2514,13 @@ impl GeometryBackend for OcctBackend {
     ) -> GeometryResult<Vec<datum_core::geom::CylindricalSpan>> {
         let spans = self
             .ctx
-            .pin_mut()
             .cylindrical_spans(member.0, nominal_radius, bore)
             .map_err(err)?;
-        spans
-            .chunks(8)
-            .map(|row| match row {
-                [r, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::CylindricalSpan {
-                    radius: *r,
-                    origin: [*x, *y, 0.0],
-                    axis: [*nx, *ny, *nz],
-                    axial: [*lo, *hi],
-                }),
-                _ => Err(GeometryError::new(
-                    "could not read cylindrical spring guide",
-                )),
-            })
-            .collect()
+        decode_spans(&spans)
     }
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-        self.ctx.pin_mut().volume(h.0).map_err(err)
+        self.ctx.volume(h.0).map_err(err)
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {

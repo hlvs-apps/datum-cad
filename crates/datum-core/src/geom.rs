@@ -965,6 +965,108 @@ pub fn pair_query_serial<B: GeometryBackend + ?Sized>(
     answer
 }
 
+/// One kernel MEASUREMENT of a batch ([`GeometryBackend::measure_chains`]): a call that only
+/// reads its operands and builds nothing the caller keeps, answered exactly as the method
+/// it names answers it ([`measure_job_serial`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeasureJob {
+    /// [`GeometryBackend::volume`] of the shape.
+    Volume(Handle),
+    /// [`GeometryBackend::common_volume`] of the two shapes.
+    CommonVolume(Handle, Handle),
+    /// [`GeometryBackend::cylindrical_spans`] of `member`.
+    CylindricalSpans {
+        member: Handle,
+        nominal_radius: f64,
+        bore: bool,
+    },
+    /// [`GeometryBackend::planar_bearing`]'s area and offset: its mask is not kept.
+    PlanarBearing {
+        coil: Handle,
+        seat: Handle,
+        center: [f64; 3],
+        coil_outward: [f64; 3],
+        seat_inward: [f64; 3],
+        tolerance: f64,
+    },
+}
+
+/// The answer to a [`MeasureJob`]: exactly what its method returns (the same values bit for
+/// bit, the same errors).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MeasureAnswer {
+    /// [`MeasureJob::Volume`] and [`MeasureJob::CommonVolume`].
+    Value(GeometryResult<f64>),
+    /// [`MeasureJob::CylindricalSpans`].
+    Spans(GeometryResult<Vec<CylindricalSpan>>),
+    /// [`MeasureJob::PlanarBearing`]: `(area, offset)` of a bearing, `None` for none.
+    Bearing(GeometryResult<Option<(f64, f64)>>),
+}
+
+/// The REFERENCE answer to `job`: its method called on `backend` — a planar bearing's mask
+/// released again ([`GeometryBackend::arena_truncate`] to the mark taken first). Every
+/// [`GeometryBackend::measure_chains`] answers each job exactly like this; the default
+/// implementation IS this, one job after the other.
+pub fn measure_job_serial<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    job: &MeasureJob,
+) -> MeasureAnswer {
+    match *job {
+        MeasureJob::Volume(h) => MeasureAnswer::Value(backend.volume(h)),
+        MeasureJob::CommonVolume(a, b) => MeasureAnswer::Value(backend.common_volume(a, b)),
+        MeasureJob::CylindricalSpans {
+            member,
+            nominal_radius,
+            bore,
+        } => MeasureAnswer::Spans(backend.cylindrical_spans(member, nominal_radius, bore)),
+        MeasureJob::PlanarBearing {
+            coil,
+            seat,
+            center,
+            coil_outward,
+            seat_inward,
+            tolerance,
+        } => {
+            let mark = backend.arena_mark();
+            let bearing = backend
+                .planar_bearing(coil, seat, center, coil_outward, seat_inward, tolerance)
+                .map(|b| b.map(|(area, _, offset)| (area, offset)));
+            let _ = backend.arena_truncate(mark);
+            MeasureAnswer::Bearing(bearing)
+        }
+    }
+}
+
+/// INDEPENDENT jobs at once, each a chain of its own ([`GeometryBackend::measure_chains`]):
+/// one answer per job, in order (exactly [`measure_job_serial`]'s).
+pub fn measure_jobs<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    jobs: &[MeasureJob],
+) -> Vec<MeasureAnswer> {
+    if jobs.is_empty() {
+        return Vec::new();
+    }
+    let chains: Vec<Vec<MeasureJob>> = jobs.iter().map(|&job| vec![job]).collect();
+    backend
+        .measure_chains(&chains, &|_| false)
+        .into_iter()
+        .zip(jobs)
+        .map(|(mut answers, job)| {
+            // One job, no stop: exactly one answer (an error stands in should a batch fail).
+            answers.pop().unwrap_or_else(|| {
+                let e = || GeometryError::new("the measurement batch left this job unanswered");
+                match job {
+                    MeasureJob::Volume(_) | MeasureJob::CommonVolume(..) => {
+                        MeasureAnswer::Value(Err(e()))
+                    }
+                    MeasureJob::CylindricalSpans { .. } => MeasureAnswer::Spans(Err(e())),
+                    MeasureJob::PlanarBearing { .. } => MeasureAnswer::Bearing(Err(e())),
+                }
+            })
+        })
+        .collect()
+}
+
 /// A kernel-agnostic geometry backend.
 ///
 /// Every method returns a [`Handle`] (an index into the backend's own arena) or
@@ -2063,6 +2165,39 @@ pub trait GeometryBackend {
             out.push(Some(a));
         }
         out
+    }
+
+    /// INDEPENDENT CHAINS of kernel measurements at once: each chain's jobs in its order,
+    /// stopping after the first answer `stop` holds for (the later jobs of that chain are
+    /// left out: its answers are a prefix of it), every answer exactly
+    /// [`measure_job_serial`]'s — so the caller's decisions are those of the serial calls
+    /// whatever the backend runs concurrently. A chain is for jobs on the same shapes where
+    /// a later one is only asked when the earlier ones passed (a spring's two ground ends);
+    /// jobs of different chains must not depend on one another. The arena is left as it
+    /// was. `stop` must be a pure function of the answer.
+    ///
+    /// The default answers the chains one after the other; the OCCT backend runs them on
+    /// its kernel pool, one chain per worker.
+    fn measure_chains(
+        &mut self,
+        chains: &[Vec<MeasureJob>],
+        stop: &(dyn Fn(&MeasureAnswer) -> bool + Sync),
+    ) -> Vec<Vec<MeasureAnswer>> {
+        chains
+            .iter()
+            .map(|chain| {
+                let mut out = Vec::with_capacity(chain.len());
+                for job in chain {
+                    let a = measure_job_serial(self, job);
+                    let done = stop(&a);
+                    out.push(a);
+                    if done {
+                        break;
+                    }
+                }
+                out
+            })
+            .collect()
     }
 
     /// Validate that a derived body is one closed, positive-volume solid.
@@ -13099,5 +13234,54 @@ mod tests {
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("cut_opt lowers on the stub");
         assert!(matches!(b.node(root), Some(StubNode::Cut { .. })));
+    }
+
+    // Value: protects=the measurement-batch contract every backend shares (the serial default
+    // the OCCT batch must equal): one answer per job in job order, each exactly
+    // `measure_job_serial`'s (errors included), and a chain cut after the first answer its stop
+    // holds for; fails_when=`measure_jobs` reorders or drops answers, or the default
+    // `measure_chains` runs past its stop or stops early; why_new=the batch API is new;
+    // seam=none; no_claim=concurrency (the OCCT backend's own test).
+    #[test]
+    fn measurement_batches_answer_in_order_and_stop_where_told() {
+        let mut b = StubBackend::new();
+        let cube = b.box3(1.0, 2.0, 3.0).expect("box");
+        let gone = Handle(9_999);
+        let jobs = [
+            MeasureJob::Volume(cube),
+            MeasureJob::CommonVolume(cube, gone),
+            MeasureJob::CylindricalSpans {
+                member: cube,
+                nominal_radius: 1.0,
+                bore: true,
+            },
+            MeasureJob::PlanarBearing {
+                coil: cube,
+                seat: gone,
+                center: [0.0; 3],
+                coil_outward: [0.0, 0.0, 1.0],
+                seat_inward: [0.0, 0.0, 1.0],
+                tolerance: 0.025,
+            },
+            MeasureJob::Volume(gone),
+        ];
+        let batch = measure_jobs(&mut b, &jobs);
+        let serial: Vec<_> = jobs.iter().map(|j| measure_job_serial(&mut b, j)).collect();
+        assert_eq!(format!("{batch:?}"), format!("{serial:?}"));
+        assert!(measure_jobs(&mut b, &[]).is_empty());
+
+        let chain = vec![
+            MeasureJob::Volume(cube),
+            MeasureJob::Volume(gone),
+            MeasureJob::Volume(cube),
+        ];
+        let stops_on_gone = |a: &MeasureAnswer| match a {
+            MeasureAnswer::Value(Err(e)) => !e.message.contains("unmeasurable"),
+            _ => false,
+        };
+        let answers = b.measure_chains(&[chain.clone(), chain[..1].to_vec()], &stops_on_gone);
+        assert_eq!(answers.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
+        let answers = b.measure_chains(&[chain], &|_| true);
+        assert_eq!(answers.iter().map(Vec::len).collect::<Vec<_>>(), [1]);
     }
 }

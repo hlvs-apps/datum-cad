@@ -1,0 +1,39 @@
+// Three printed coils measured as one batch (`CoilBearings`): coil 1 passes, coil 2's guide
+// rod is too thin (E0837 after its fit), coil 3's lid bore is wider than the coil (E0838
+// before its bearing).
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let rod1 = move(cylinder(16.3mm, 14mm, datum_z()), 15mm, 15mm, 3mm);
+    let rod2 = move(cylinder(12mm, 14mm, datum_z()), 45mm, 15mm, 3mm);
+    let rod3 = move(cylinder(16.3mm, 14mm, datum_z()), 75mm, 15mm, 3mm);
+    let post = move(box(5mm, 30mm, 12mm), 89mm, 0mm, 3mm);
+    let base = fuse(box(94mm, 30mm, 3mm), post, rod1, rod2, rod3);
+    let bore1 = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let bore2 = move(cylinder(17mm, 4mm, datum_z()), 45mm, 15mm, 0mm);
+    let bore3 = move(cylinder(30mm, 4mm, datum_z()), 75mm, 15mm, 0mm);
+    let lid = cut(box(94mm, 30mm, 3mm), fuse(bore1, bore2, bore3));
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 91mm, 15mm, 15mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 91mm, 15mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(lid.deck, Seat { d: 1mm }, top));
+
+    let a1 = provide(base.seat1, Seat { d: 20mm }, rod1);
+    let b1 = provide(lid.seat1, Seat { d: 20mm }, bore1);
+    let g1 = spring_rod(provide(base.rod1, Seat { d: 16.3mm }, rod1), 0.6mm);
+    let s1 = spring(a1, b1, printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1)), g1);
+    obligation(spring_force(s1) >= 0.05N, fdm);
+
+    let a2 = provide(base.seat2, Seat { d: 20mm }, rod2);
+    let b2 = provide(lid.seat2, Seat { d: 20mm }, bore2);
+    let g2 = spring_rod(provide(base.rod2, Seat { d: 12mm }, rod2), 0.6mm);
+    let s2 = spring(a2, b2, printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1)), g2);
+    obligation(spring_force(s2) >= 0.05N, fdm);
+
+    let a3 = provide(base.seat3, Seat { d: 20mm }, rod3);
+    let b3 = provide(lid.seat3, Seat { d: 20mm }, bore3);
+    let g3 = spring_rod(provide(base.rod3, Seat { d: 16.3mm }, rod3), 0.6mm);
+    let s3 = spring(a3, b3, printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1)), g3);
+    obligation(spring_force(s3) >= 0.05N, fdm);
+    emit assembly(base, lid);
+}
