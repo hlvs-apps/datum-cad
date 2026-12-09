@@ -288,7 +288,9 @@ static std::string to_std(rust::Str s) { return std::string(s.data(), s.size());
 // read/write ACTORS live on that shared controller, and the XCAF application keeps one
 // process-wide document list. `new_ctx()` warms the registries once (under its own
 // mutex), and every STEP / XCAF entry point below additionally runs under this one
-// process-wide lock. A CLI run is single-threaded, so the lock costs it nothing.
+// process-wide lock. `datum export` writes its mechanism assemblies' global STEPs from
+// worker threads (a backend each): the lock serializes their transfers, so only their
+// planning (every member lowered at its pose) runs in parallel.
 static std::mutex& exchange_mutex() {
   static std::mutex m;
   return m;

@@ -211,18 +211,71 @@ pub struct PlannedPart {
     pub member: Option<String>,
 }
 
-/// One mechanism deliverable's counted rigid and hinge prints, including how
+/// One mechanism deliverable's counted rigid, hinge and printed-coil prints, including how
 /// many rigid prints have no digest.
-struct MachinePrints {
+struct MachinePrints<'d> {
     digested: Vec<(PrintKey, usize)>,
     undigested: usize,
     hinges: Vec<(HingePrint, usize)>,
+    /// Every printed coil the machine installs, grouped by print (the coil, built at its free
+    /// length, and its part name), counted per spring site.
+    coils: Vec<(CoilKey<'d>, usize)>,
+}
+
+/// What makes two printed coils ONE print: the coil itself (its print is built at its FREE
+/// length, so it is the same in every pose) and its part name (LANGUAGE.md §7.5).
+type CoilKey<'d> = (crate::spring::printed::Coil, Option<&'d str>);
+
+/// One spring site of an emitted deliverable that installs a printed coil: the site's index
+/// in `design.spring_sites`, the coil and its part name.
+type CoilSite<'d> = (
+    usize,
+    crate::spring::printed::Coil,
+    Option<&'d crate::ir::PartName>,
+);
+
+/// The printed-coil sites `graph` installs (each resolved in it), in site order.
+fn printed_coil_sites<'d>(
+    design: &'d Design,
+    graph: &crate::assembly::AssemblyGraph,
+) -> Vec<CoilSite<'d>> {
+    let bindings = crate::spring::SpringBindings::new(design, graph);
+    design
+        .spring_sites
+        .iter()
+        .enumerate()
+        .filter_map(|(i, site)| {
+            let Some(crate::spring::SpringKind::PrintedCoil(coil)) =
+                design.springs.get(site.spring.0).map(|s| s.kind)
+            else {
+                return None;
+            };
+            if !matches!(bindings.resolve(site), Ok(Some(_))) {
+                return None;
+            }
+            Some((i, coil, design.coil_names.get(&site.spring)))
+        })
+        .collect()
+}
+
+/// The coil prints of `sites`, each counted once per site, in order of first appearance.
+fn coil_inventory<'d>(sites: &[CoilSite<'d>]) -> Vec<(CoilKey<'d>, usize)> {
+    let mut out: Vec<(CoilKey<'d>, usize)> = Vec::new();
+    for &(_, coil, name) in sites {
+        let key = (coil, name.map(|n| n.name.as_str()));
+        match out.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, n)) => *n += 1,
+            None => out.push((key, 1)),
+        }
+    }
+    out
 }
 
 /// Whether two deliverables are the SAME machine (another pose of it): the same digested
-/// prints, each as often, and as many prints without a digest. Those cannot be compared, so
-/// a matching pose still plans them again (an extra file rather than a lost part).
-fn same_machine(keys: &PrintKeys<'_>, a: &MachinePrints, b: &MachinePrints) -> bool {
+/// prints, each as often, as many prints without a digest, the same living hinges and the
+/// same printed coils, each as often. Prints without a digest cannot be compared, so a
+/// matching pose still plans them again (an extra file rather than a lost part).
+fn same_machine(keys: &PrintKeys<'_>, a: &MachinePrints<'_>, b: &MachinePrints<'_>) -> bool {
     a.undigested == b.undigested
         && a.digested.len() == b.digested.len()
         && b.digested
@@ -234,6 +287,10 @@ fn same_machine(keys: &PrintKeys<'_>, a: &MachinePrints, b: &MachinePrints) -> b
                 .iter()
                 .any(|(other, count)| keys.same_hinge(hinge, other) && n == count)
         })
+        && a.coils.len() == b.coils.len()
+        && b.coils
+            .iter()
+            .all(|(k, n)| a.coils.iter().any(|(ka, na)| ka == k && na == n))
 }
 
 /// The global STEP of a mechanism or spring assembly, written as `<stem>.step`
@@ -267,8 +324,10 @@ pub struct PartPlan {
 /// graph the assembled STEP is planned from — so the members, their names
 /// ([`member_display_names`]: the binding, else `part-<i>`) and the panel nuts are
 /// exactly the assembled STEP's. A nut shared by two mounts is counted once per
-/// mount. Mechanism poses share their machine's print counts. Distinct machines
-/// contribute their own copies, with identical hinges sharing a file.
+/// mount. Mechanism poses share their machine's print counts — its rigid parts, living
+/// hinges and printed coils alike (a printed coil is built at its free length, one print in
+/// every pose). Distinct machines contribute their own copies, with identical hinges and
+/// identical printed coils sharing a file.
 pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     let emits: Vec<_> = emits.iter().map(|e| (e.name.as_str(), e.shape)).collect();
     plan_named_parts(design, &emits)
@@ -285,12 +344,23 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
     let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
     let mut keys = None;
     let mut hinges = Vec::<(HingePrint, String, String, usize)>::new();
-    for &(deliverable, root) in emits {
+    // The printed-coil sites of each emit (index-aligned with `emits`), and whether the emit is
+    // another pose of a machine planned before: its coils are that machine's, already counted.
+    let printed_coils = design
+        .springs
+        .iter()
+        .any(|s| matches!(s.kind, crate::spring::SpringKind::PrintedCoil(_)));
+    let mut emit_coils: Vec<Vec<CoilSite<'_>>> = vec![Vec::new(); emits.len()];
+    let mut repeated_pose = vec![false; emits.len()];
+    for (e, &(deliverable, root)) in emits.iter().enumerate() {
         let Some(root) = root else {
             plan.purchased.push(deliverable.to_owned());
             continue;
         };
         let graph = build_graph_for(design, root);
+        if printed_coils {
+            emit_coils[e] = printed_coil_sites(design, &graph);
+        }
         let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
         if members == [root] {
             // A single-part deliverable is named by its `emit`. In a mechanism design
@@ -388,8 +458,10 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                     .collect(),
                 undigested: groups.iter().filter(|(k, ..)| k.is_none()).count(),
                 hinges: here_hinges,
+                coils: coil_inventory(&emit_coils[e]),
             };
             let same_pose = machines.iter().any(|m| same_machine(keys, m, &prints));
+            repeated_pose[e] = same_pose;
             if !same_pose {
                 for (hinge, count) in &prints.hinges {
                     if let Some((_, _, _, total)) = hinges
@@ -479,43 +551,34 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         count: usize,
         name: Option<&'a crate::ir::PartName>,
     }
+    // One print per distinct coil (built at its free length), counted once per spring site that
+    // installs it — a site held by several emits (views of one assembly) counts once — and per
+    // MACHINE: a mechanism emit that is another pose of a machine planned before (the same
+    // prints, hinges and coils, each as often — `same_machine`) holds that machine's coils, so
+    // they are not counted again; a different machine adds its own.
     let mut coils = Vec::<CoilPrint<'_>>::new();
     let mut sites = BTreeSet::new();
-    if design
-        .springs
-        .iter()
-        .any(|s| matches!(s.kind, crate::spring::SpringKind::PrintedCoil(_)))
-    {
-        for &(deliverable, root) in emits {
-            let Some(root) = root else {
+    for (e, &(deliverable, root)) in emits.iter().enumerate() {
+        let Some(root) = root else {
+            continue;
+        };
+        for &(i, coil, name) in &emit_coils[e] {
+            if !sites.insert(i) || repeated_pose[e] {
                 continue;
-            };
-            let graph = build_graph_for(design, root);
-            let bindings = crate::spring::SpringBindings::new(design, &graph);
-            for (i, site) in design.spring_sites.iter().enumerate() {
-                let Some(crate::spring::SpringKind::PrintedCoil(coil)) =
-                    design.springs.get(site.spring.0).map(|s| s.kind)
-                else {
-                    continue;
-                };
-                if !matches!(bindings.resolve(site), Ok(Some(_))) || !sites.insert(i) {
-                    continue;
-                }
-                let name = design.coil_names.get(&site.spring);
-                if let Some(print) = coils
-                    .iter_mut()
-                    .find(|p| p.coil == coil && p.name.map(|n| &n.name) == name.map(|n| &n.name))
-                {
-                    print.count += 1;
-                } else {
-                    coils.push(CoilPrint {
-                        coil,
-                        deliverable: deliverable.to_owned(),
-                        root,
-                        count: 1,
-                        name,
-                    });
-                }
+            }
+            if let Some(print) = coils
+                .iter_mut()
+                .find(|p| p.coil == coil && p.name.map(|n| &n.name) == name.map(|n| &n.name))
+            {
+                print.count += 1;
+            } else {
+                coils.push(CoilPrint {
+                    coil,
+                    deliverable: deliverable.to_owned(),
+                    root,
+                    count: 1,
+                    name,
+                });
             }
         }
     }
@@ -895,5 +958,136 @@ mod tests {
         assert_eq!(k[0], k[1], "identical geometry made the same way");
         assert_ne!(k[0], k[2], "other geometry");
         assert_ne!(k[0], k[3], "made another way");
+    }
+
+    /// A spring plunger MECHANISM (a rail, two spring stops) whose bias spring is a printed
+    /// coil of `turns` turns, its moving plate `depth` deep, pressed with `press`; `main` is
+    /// spliced in as is.
+    fn coil_machines(main: &str) -> String {
+        format!(
+            r#"
+            struct Seat {{ d: Length }}
+            fn plunger(press: Force, depth: Length, turns: Count) -> Part {{
+                let key = move(box(6mm, 6mm, 40mm), 37mm, 9mm, 4mm);
+                let stop_lo = move(box(12mm, 12mm, 2mm), 34mm, 6mm, 30mm);
+                let pin = move(cylinder(13mm, 42mm, datum_z()), 12mm, 12mm, 4mm);
+                let base = fuse(box(50mm, 24mm, 4mm), key, stop_lo, pin);
+                let way = move(box(7mm, 7mm, 4mm), 36.5mm, 8.5mm, 0mm);
+                let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+                let moving = cut(cut(box(50mm, depth, 4mm), way), hole);
+                let cap = move(box(12mm, 12mm, 4mm), 34mm, 6mm, 0mm);
+                let origin = move(cylinder(13mm, 14mm, datum_z()), 12mm, 12mm, 32mm);
+                let c = provide(moving.way, Seat {{ d: 13.6mm }}, hole);
+                rail(provide(base.way, Seat {{ d: 13mm }}, origin), c, 0mm, 8mm);
+                let cap_seat = move(cylinder(1mm, 1mm, datum_z()), 40mm, 12mm, 0mm);
+                let key_end = move(cylinder(1mm, 1mm, datum_z()), 40mm, 12mm, 44mm);
+                glue(provide(base.cap, Seat {{ d: 1mm }}, key_end),
+                     provide(cap.mount, Seat {{ d: 1mm }}, cap_seat));
+                let lower = move(cylinder(1mm, 1mm, datum_z()), 35mm, 12mm, 32mm);
+                let lower_hit = move(cylinder(1mm, 1mm, datum_z()), 35mm, 12mm, 0mm);
+                spring_stop(provide(base.stop, Seat {{ d: 1mm }}, lower),
+                            provide(moving.bottom, Seat {{ d: 1mm }}, lower_hit));
+                let upper = rotate(move(cylinder(1mm, 1mm, datum_z()), 35mm, 12mm, 0mm), 1, 0, 0, 180deg);
+                let upper_face = move(upper, 0mm, 24mm, 0mm);
+                let upper_hit = move(upper_face, 0mm, 0mm, 4mm);
+                spring_stop(provide(cap.stop, Seat {{ d: 1mm }}, upper_face),
+                            provide(moving.top, Seat {{ d: 1mm }}, upper_hit));
+                let a = provide(base.bias, Seat {{ d: 18mm }}, pin);
+                let b = provide(moving.bias, Seat {{ d: 18mm }}, hole);
+                let guide = provide(base.guide, Seat {{ d: 13mm }}, pin);
+                let coil = printed_coil(18mm, 3mm, 1.5mm, 34mm, turns, pla, (0, 0, 1));
+                spring(a, b, coil, spring_rod(guide, 0.7mm));
+                load(c, (0N, 0N, -press));
+                return assembly(base, moving, cap);
+            }}
+            {main}
+            "#
+        )
+    }
+
+    /// Every planned part as (stem, deliverable, count, a printed coil's turns).
+    fn coil_plan(main: &str) -> Vec<(String, String, usize, Option<f64>)> {
+        let r = crate::pipeline::compile(&coil_machines(main));
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("ir");
+        assert!(crate::mounting::applies(&design), "a mechanism design");
+        plan_parts(&design, &r.emits)
+            .parts
+            .into_iter()
+            .map(|p| (p.stem, p.deliverable, p.count, p.coil.map(|c| c.turns)))
+            .collect()
+    }
+
+    fn rows(v: &[(&str, &str, usize, Option<f64>)]) -> Vec<(String, String, usize, Option<f64>)> {
+        v.iter()
+            .map(|(s, d, n, t)| (s.to_string(), d.to_string(), *n, *t))
+            .collect()
+    }
+
+    // Value: protects=a machine emitted in two poses holds its printed coils ONCE: the coil is
+    // printed at its free length, the same part in either pose, so the export prints it as
+    // often as one machine installs it (the Verschalung's `3-BS-A-2047_Druckfeder` × 3, not × 6
+    // over its guide and release poses); fails_when=a coil is counted once per spring site of
+    // every emitted pose; why_new=the rigid parts already shared a machine's counts across its
+    // poses, the coils did not; seam=none; no_claim=non-mechanism designs (no poses).
+    #[test]
+    fn a_machine_in_two_poses_counts_its_printed_coils_once() {
+        let plan = coil_plan(
+            "fn main() {
+                process fdm;
+                let pressed = plunger(10N, 24mm, 7);
+                let released = plunger(0N, 24mm, 7);
+                emit pressed;
+                emit released;
+            }",
+        );
+        assert_eq!(
+            plan,
+            rows(&[
+                ("base", "pressed", 1, None),
+                ("moving", "pressed", 1, None),
+                ("cap", "pressed", 1, None),
+                ("printed-coil-1", "pressed", 1, Some(7.0)),
+            ]),
+        );
+    }
+
+    // Value: protects=DIFFERENT machines still add up their printed coils (one shared print for
+    // the same coil, its count summed) while a repeated pose adds nothing, and a machine that
+    // differs from an earlier one ONLY in its coil is a different machine (all its parts
+    // counted); fails_when=the pose rule drops a different machine's coils, merges different
+    // coils into one print, or treats a machine with another coil as a pose of the first;
+    // why_new=the per-machine coil count; seam=none; no_claim=the files' contents.
+    #[test]
+    fn different_machines_add_up_their_printed_coils() {
+        let plan = coil_plan(
+            "fn main() {
+                process fdm;
+                let pressed = plunger(10N, 24mm, 7);
+                let released = plunger(0N, 24mm, 7);
+                let deep = plunger(10N, 26mm, 7);
+                let stiff = plunger(10N, 24mm, 8);
+                emit pressed;
+                emit released;
+                emit deep;
+                emit stiff;
+            }",
+        );
+        assert_eq!(
+            plan,
+            rows(&[
+                ("base", "pressed", 1, None),
+                ("moving", "pressed", 1, None),
+                ("cap", "pressed", 1, None),
+                ("base-2", "deep", 1, None),
+                ("moving-2", "deep", 1, None),
+                ("cap-2", "deep", 1, None),
+                ("base-3", "stiff", 1, None),
+                ("moving-3", "stiff", 1, None),
+                ("cap-3", "stiff", 1, None),
+                ("printed-coil-1", "pressed", 2, Some(7.0)),
+                ("printed-coil-2", "stiff", 1, Some(8.0)),
+            ]),
+        );
     }
 }

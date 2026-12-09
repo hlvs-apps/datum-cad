@@ -53,6 +53,7 @@ mod fusion_sync;
 mod gate_cache;
 mod inspect;
 mod laser;
+mod memory;
 mod motion;
 mod names;
 mod param_export;
@@ -5075,30 +5076,14 @@ fn with_check_backend<R>(f: impl FnOnce(&mut datum_occt::OcctBackend) -> R) -> R
     })
 }
 
-/// Write a mechanism assembly's global named STEP with the real kernel.
+/// Drop this thread's check backend ([`CHECK_BACKEND`]) and every shape, mesh and memo it
+/// holds: the spring checks call it between two emitted roots, the export once the pre-write
+/// gate has admitted the design, so neither the next root nor the writes carry the earlier
+/// kernel state. A later check builds a fresh backend — with the results of the dropped one
+/// (they are those of a fresh backend per check).
 #[cfg(feature = "occt")]
-fn named_assembly_step(
-    design: &datum_core::ir::Design,
-    graph: &datum_core::assembly::AssemblyGraph,
-    top: &str,
-    out: &Path,
-) -> Result<usize, Vec<datum_core::Diagnostic>> {
-    let mut backend = datum_occt::OcctBackend::new();
-    datum_core::assembly_export::write_named_assembly(design, graph, top, out, &mut backend)
-}
-
-#[cfg(not(feature = "occt"))]
-fn named_assembly_step(
-    _design: &datum_core::ir::Design,
-    _graph: &datum_core::assembly::AssemblyGraph,
-    _top: &str,
-    _out: &Path,
-) -> Result<usize, Vec<datum_core::Diagnostic>> {
-    Err(vec![datum_core::Diagnostic::error(
-        "this `datum` was built without OCCT; the assembled STEP needs the `occt` feature",
-        datum_core::Span::new(0, 0),
-    )
-    .with_code("E0502")])
+fn release_check_backend() {
+    CHECK_BACKEND.with(|cell| drop(cell.borrow_mut().take()));
 }
 
 /// The motion check (see `datum_core::motion_check`) with the real kernel.
