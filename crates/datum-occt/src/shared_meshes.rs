@@ -1,5 +1,5 @@
-//! The PROCESS-WIDE share of collision meshes: a shape is meshed once, whichever backend
-//! asks first.
+//! The PROCESS-WIDE share of collision meshes: a meshing is done once, whichever backend
+//! asks first — and the meshings the mesher refused, remembered across runs.
 //!
 //! Every backend keeps the collision meshes of its handles (`OcctBackend::meshes`), but the
 //! checks of `datum assembly` run on several backends at once — the motion check and its
@@ -7,28 +7,45 @@
 //! emitted root and its order lane — and each lowers the same views, so each would mesh the
 //! same parts again: the same CPU, the same triangles and BVHs held once per lane. And within
 //! one backend, the instances of a repeated part (a memo copy per instance) are meshed one by
-//! one. Here a mesh is keyed by its shape's CONTENT and shared (an `Arc`, read only) by every
-//! handle of every backend whose shape has that content.
+//! one. Here a mesh is keyed by everything it is made of and shared (an `Arc`, read only) by
+//! every handle of every backend whose meshing has that key.
 //!
-//! ## Why a shared mesh is the mesh the backend would build
+//! ## The keys: one per MESHING
 //!
-//! A handle's collision mesh is built from a private copy of its shape at the identity
-//! location (`collision_mesh_of` in the shim: `BRepBuilderAPI_Copy` without the mesh, then
-//! `BRepMesh`, the deviation measured on the copy, the face bands), placed by the shape's
-//! location. Its triangles, BVH, bands and deviation are therefore a function of the shape
-//! at the identity alone, and its pose a function of the location alone. The KEY is the
-//! SHA-256 of the shape's exact bytes at the identity (`exact_brep_write`, the persistent
-//! geometry cache's description of a shape: every double, transform and analytic frame by
-//! bit pattern, the flags and the sub-shape sharing, no mesh) — the trust model the cache
-//! already rests on: two shapes with the same bytes are the same shape to every computation
-//! (a cache hit is served as the shape that was built). The POSE is read from the requesting
-//! handle's location exactly as the mesher reads it. So a mesh from the share is exactly the
-//! mesh the handle's own build would give, whichever backend built it and when.
+//! A handle's collision mesh is the outcome of a LADDER of meshings (`OcctBackend::
+//! obtain_meshes`): its shape at [`datum_core::collide::MESH_DEFLECTION_MM`], and — when that
+//! gives no collision mesh — at a quarter of it. Each meshing is a function of its inputs
+//! alone, and its key holds every one of them ([`mesh_key`]):
+//!
+//! - the shape's CONTENT ([`ContentKey`]): a meshing meshes a private copy of the shape at
+//!   the identity location (`collision_mesh_of` in the shim: `BRepBuilderAPI_Copy` without
+//!   the mesh, then `BRepMesh`, the deviation measured on the copy, the face bands), so its
+//!   triangles, BVH, bands and deviation are a function of that shape alone. Its key is the
+//!   SHA-256 of the shape's exact bytes at the identity (`exact_brep_write`, the persistent
+//!   geometry cache's description of a shape: every double, transform and analytic frame by
+//!   bit pattern, the flags, the sub-shape sharing and a surface-less face's triangulation —
+//!   the only mesh the copy keeps) — the trust model the cache already rests on: two shapes
+//!   with the same bytes are the same shape to every computation (a cache hit is served as
+//!   the shape that was built);
+//! - the DEFLECTION the shape is meshed at (by bit pattern): each step of the ladder is its
+//!   own meshing with its own key, so a mesh or a refusal at one deflection never stands for
+//!   another — and the ladder itself (which steps, in which order) is the caller's, applied
+//!   the same way to the outcomes of its steps whether they come from the share, from a
+//!   record or from a build;
+//! - the ACCEPTANCE rule: the bound [`datum_core::collide::MAX_MESH_DEVIATION_MM`] a measured
+//!   deviation must keep (by bit pattern; the rest of the rule — sizes, a mesh
+//!   `CollisionMesh::with_bands` accepts — is code, salted into every record's name like the
+//!   mesher itself).
+//!
+//! The POSE is not an input of a mesh: the triangles come back in the shape's own frame, and
+//! each handle places the mesh at its own location, read exactly as the mesher reads it
+//! (`OcctBackend::mesh_keys`). So a mesh from the share is exactly the mesh the handle's own
+//! meshing would give, whichever backend built it and when.
 //!
 //! - Only outcomes that are a function of the key are shared: a mesh, or a refusal measured
-//!   by the mesher (a deviation above the bound at both deflections, no triangles). A build
-//!   the kernel FAILED (an exception: out of memory, say) is not shared; whoever needs that
-//!   key next builds it itself, as it would have.
+//!   by the mesher ([`Refusal`]: a deviation above the bound, triangles that make no collision
+//!   mesh). A meshing the kernel FAILED (an exception: out of memory, say) is not shared;
+//!   whoever needs that key next meshes it itself, as it would have.
 //! - The share holds meshes WEAKLY: a mesh lives as long as some backend keeps it, so the
 //!   share never raises what the process holds; a key whose mesh was dropped is built again
 //!   when asked (the same mesh). Refusals are kept (a few bytes each).
@@ -38,27 +55,33 @@
 //!   WHILE HOLDING A CLAIM: it first builds and publishes everything it claimed, and a claim
 //!   that passes to it while it waits (the builder released it, or every holder dropped the
 //!   mesh) is built and settled at once, before its next wait ([`wait_each`]; [`wait`]
-//!   releases any claim still held before it blocks). So no two backends wait on each other,
-//!   in whatever order their keys come. A claim whose build ends without a shareable outcome
-//!   (a kernel failure, a panic) is released, and a waiter then claims and builds it.
+//!   releases any claim still held before it blocks). A ladder's next step is claimed only
+//!   in the caller's next round, once every claim of this one is settled. So no two backends
+//!   wait on each other, in whatever order their keys come. A claim whose build ends without
+//!   a shareable outcome (a kernel failure, a panic) is released, and a waiter then claims
+//!   and builds it.
 //!
 //! ## Refusals remembered across runs
 //!
 //! A refusal is also kept in the PERSISTENT geometry cache (`geom_cache`, when it is on) as
-//! a record under [`refusal_key`] of the mesh key — and the cache mixes the OpenCascade and
-//! datum versions and the hash of every source deciding a build (the mesher, its deflections
-//! and bound, `CollisionMesh` among them) into every entry's name. A later run that claims
-//! the key settles it as refused without meshing: the outcome the mesher would measure
-//! again, under the trust model the cache already rests on (a cached shape is served as the
-//! shape that was built). It is the costly outcome to repeat — a B-spline part meshed at two
-//! deflections, both above the bound (one part of the Verschalung: about 19 s of meshing
-//! and a transient of about 3.5 GB, in every run). Meshes themselves are not stored. Only
-//! outcomes measured by the mesher are recorded (never a kernel failure), and a damaged or
-//! foreign record is no record (the key is meshed).
+//! a record under [`refusal_key`] of the meshing's key — and the cache mixes the OpenCascade
+//! and datum versions and the hash of every source deciding a build (the mesher, its
+//! deflections and bound, `CollisionMesh` among them) into every entry's name. A later
+//! meshing of that key is settled as refused without meshing: the outcome the mesher would
+//! measure again, under the trust model the cache already rests on. A record is written only
+//! for a shape whose bytes READ BACK exactly (`mesh_keys` checked: the cache's condition for
+//! storing a shape), only for an outcome the mesher measured (never a kernel failure), and
+//! a damaged or foreign record is no record (the shape is meshed). It is the costly outcome
+//! to repeat — a B-spline part meshed at two deflections, both above the bound (one part of
+//! the Verschalung: about 19 s of meshing and a transient of about 3.5 GB, in every run), or
+//! a tapered part refused at the coarse deflection (it goes straight to the fine one).
+//! Meshes themselves are not stored. The records are read and written whenever the geometry
+//! cache is on, by every backend, also one outside the share.
 //!
 //! `DATUM_SHARED_MESHES=off` (or `0` / `false` / `no`) switches the share off: every handle
-//! is meshed by its own backend, as before (no refusal is read or recorded either) — the
-//! reference mode the equivalence tests compare against. Read once per process.
+//! is meshed by its own backend, as before — the reference mode the equivalence tests
+//! compare against (with `DATUM_GEOM_CACHE=off` as well, no refusal is remembered either).
+//! Read once per process.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -70,26 +93,92 @@ use sha2::{Digest, Sha256};
 /// handle on its own backend. Read once per process.
 pub const SHARED_MESHES_ENV: &str = "DATUM_SHARED_MESHES";
 
-/// The digest's domain: a key is never confused with another use of the same bytes.
+/// The content digest's domain: a key is never confused with another use of the same bytes.
 const KEY_DOMAIN: &[u8] = b"datum collision mesh key 1\n";
 
-/// A collision mesh's content key: the SHA-256 of its shape's exact bytes at the identity.
+/// A shape's CONTENT key: the SHA-256 of its exact bytes at the identity
+/// ([`digest_into`]).
+pub(crate) type ContentKey = [u8; 32];
+
+/// The domain of a meshing's key ([`mesh_key`]).
+const MESH_DOMAIN: &[u8] = b"datum collision meshing 2\n";
+
+/// A MESHING's key ([`mesh_key`]): the share's key, and the refusal records' — every input
+/// of one meshing.
 pub(crate) type MeshKey = [u8; 32];
 
+/// The key of meshing the shape of content `content` at `deflection` against the acceptance
+/// bound [`datum_core::collide::MAX_MESH_DEVIATION_MM`]: every input of that meshing (see
+/// *The keys: one per MESHING*).
+pub(crate) fn mesh_key(content: &ContentKey, deflection: f64) -> MeshKey {
+    let mut h = Sha256::new();
+    h.update(MESH_DOMAIN);
+    h.update(content);
+    h.update(deflection.to_bits().to_le_bytes());
+    h.update(
+        datum_core::collide::MAX_MESH_DEVIATION_MM
+            .to_bits()
+            .to_le_bytes(),
+    );
+    h.finalize().into()
+}
+
 /// The domain of a refusal record's key ([`refusal_key`]).
-const REFUSAL_DOMAIN: &[u8] = b"datum collision mesh refusal 1\n";
+const REFUSAL_DOMAIN: &[u8] = b"datum collision mesh refusal 2\n";
 
-/// The payload of a refusal record in the persistent geometry cache: anything else under a
-/// refusal key is no record.
-pub(crate) const REFUSAL_RECORD: &[u8] = b"datum: the mesher refused this shape\n";
-
-/// The persistent geometry cache key of the refusal record of the shape with mesh key
-/// `key` (domain-separated from every shape entry's key).
+/// The persistent geometry cache key of the refusal record of the meshing with key `key`
+/// (domain-separated from every other entry's key: the shapes', the exact pairs').
 pub(crate) fn refusal_key(key: &MeshKey) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(REFUSAL_DOMAIN);
     h.update(key);
     h.finalize().into()
+}
+
+/// Why a meshing the mesher MEASURED gives no collision mesh — the same for every shape with
+/// its key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Refusal {
+    /// Its measured deviation (finite) lies above the bound.
+    Deviation(f64),
+    /// Its triangles make no collision mesh (the deviation no number, the sizes off, or
+    /// `CollisionMesh::with_bands` refused them: an open surface).
+    Unusable,
+}
+
+/// The payload of a refusal record: this, then the kind (1: [`Refusal::Deviation`] and the
+/// deviation's `f64` bits, little-endian; 2: [`Refusal::Unusable`]).
+const REFUSAL_MAGIC: &[u8] = b"DATUM-MESH-REFUSED 2\n";
+
+/// The record of `refusal`: none for a [`Refusal::Deviation`] that is no refusal (not finite,
+/// or within the bound).
+pub(crate) fn refusal_record(refusal: Refusal) -> Option<Vec<u8>> {
+    let mut payload = REFUSAL_MAGIC.to_vec();
+    match refusal {
+        Refusal::Deviation(d) => {
+            if !(d.is_finite() && d > datum_core::collide::MAX_MESH_DEVIATION_MM) {
+                return None;
+            }
+            payload.push(1);
+            payload.extend_from_slice(&d.to_bits().to_le_bytes());
+        }
+        Refusal::Unusable => payload.push(2),
+    }
+    Some(payload)
+}
+
+/// The refusal a record's payload holds: `None` for anything but a well-formed record (a
+/// deviation must be finite and above the bound).
+pub(crate) fn parse_refusal(payload: &[u8]) -> Option<Refusal> {
+    match payload.strip_prefix(REFUSAL_MAGIC)? {
+        [1, bits @ ..] => {
+            let d = f64::from_bits(u64::from_le_bytes(bits.try_into().ok()?));
+            (d.is_finite() && d > datum_core::collide::MAX_MESH_DEVIATION_MM)
+                .then_some(Refusal::Deviation(d))
+        }
+        [2] => Some(Refusal::Unusable),
+        _ => None,
+    }
 }
 
 /// Whether the share is on ([`SHARED_MESHES_ENV`] unset or anything but an explicit off).
@@ -106,8 +195,8 @@ pub fn enabled_from(value: Option<&str>) -> bool {
     )
 }
 
-/// The key digest of a shape's exact bytes into `out`; false (nothing written) when `out`
-/// is not 32 bytes long.
+/// The content key ([`ContentKey`]) of a shape's exact bytes into `out`; false (nothing
+/// written) when `out` is not 32 bytes long.
 pub(crate) fn digest_into(bytes: &[u8], out: &mut [u8]) -> bool {
     if out.len() != 32 {
         return false;
@@ -120,7 +209,7 @@ pub(crate) fn digest_into(bytes: &[u8], out: &mut [u8]) -> bool {
     true
 }
 
-/// What one key's build gave, as shared: its mesh, or no usable mesh (refused by the
+/// What one key's meshing gave, as shared: its mesh, or no usable mesh (refused by the
 /// mesher's own measure — the same for every shape with this key).
 #[derive(Clone)]
 pub(crate) enum Outcome {

@@ -6,9 +6,12 @@
 //!   outside every closed solid by a free ray) — here against a plate with many holes: apart,
 //!   touching, through a hole, overlapping, nested, and gaps just either side of `eps`.
 //! - `exact_pairs` measures many pairs at once on several threads: the same results (and
-//!   failure messages) as the calls one by one, with one thread or many.
+//!   failure messages) as the calls one by one, with one thread or many — also when every
+//!   operand recurs in many pairs and shares one boundary index between them.
 //! - `collision_meshes` builds the meshes of many parts at once: the same meshes as
 //!   `collision_mesh` one by one.
+//! - The persistent mesh-refusal memo: a later run that skips the meshings refused before
+//!   gives the meshes of a run without the memo.
 //! - Against CURVED walls (an extruded ellipse or spline, a revolved spline, a partial torus),
 //!   whose BRepBndLib boxes are samples that can fall short of the wall, `separation_exceeds`
 //!   never proves a body apart that really overlaps (its boxes are proven bounds).
@@ -407,4 +410,228 @@ fn curved_walls_are_never_proven_apart_from_a_block_in_their_bulge() {
             "torus {deg} deg: {o} overlapping, {a} apart"
         );
     }
+}
+
+// Value: protects=a batch whose operands recur in many separation-first pairs gives the calls'
+// results one by one bit for bit, on any number of threads; fails_when=a shared boundary index
+// is read before it is built, dropped while a pair still reads it, built from another operand,
+// or a failing pair leaves its other operand's index unbuilt or unreleased; why_new=the batch
+// built every operand's index again for each of its pairs before; seam=OcctCtx::exact_pairs
+// (SharedIndex); no_claim=how often an index is built, or the batch's memory.
+#[test]
+fn exact_pairs_share_each_operands_boundary_index_exactly() {
+    // Every operand recurs in many pairs, on either side, all decided separation-first: the
+    // batch builds each operand's boundary index once and shares it between its pairs (and
+    // drops it after its last pair) — the results are still the calls one by one, on any
+    // number of threads.
+    let mut b = OcctBackend::new();
+    let (plate, parts) = plate_and_parts(&mut b);
+    let mark = b.arena_mark();
+    let gone = b.box3(1.0, 1.0, 1.0).expect("box");
+    b.arena_truncate(mark).expect("released");
+    let mut pairs: Vec<(Handle, Handle, bool)> = Vec::new();
+    for (k, &(_, x)) in parts.iter().enumerate() {
+        pairs.push((plate, x, true));
+        pairs.push((x, plate, true));
+        for &(_, y) in &parts[k + 1..] {
+            pairs.push((x, y, true));
+        }
+        // A pair with a stale operand fails without disturbing its other operand's index.
+        pairs.push((x, gone, true));
+    }
+    pairs.push((plate, plate, true));
+    let want = one_by_one(&mut b, &pairs, 1e-6);
+    assert!(want.iter().any(|p| matches!(p.apart, Some(Ok(true)))));
+    assert!(want.iter().any(|p| matches!(p.apart, Some(Ok(false)))));
+    assert!(want.iter().any(|p| matches!(p.apart, Some(Err(_)))));
+    for threads in [1, 2, 3, 16] {
+        assert_eq!(
+            b.exact_pairs_on(&pairs, 1e-6, threads),
+            want,
+            "{threads} threads"
+        );
+    }
+}
+
+/// The parts of the refusal-memo test: a cone and a countersunk plate (tapered walls the
+/// mesher leaves coarser than asked at the collision deflection), a box and a cylinder.
+fn memo_parts(b: &mut OcctBackend) -> Vec<Handle> {
+    let mut hs = Vec::new();
+    hs.push(b.cone(28.0, 16.0, 6.0).expect("cone"));
+    let plate = b.box3(60.0, 40.0, 8.0).expect("plate");
+    let sink = b.cone(4.0, 20.0, 8.0).expect("countersink");
+    let sink = b.translate(sink, 20.0, 20.0, 0.5).expect("placed");
+    hs.push(b.cut(plate, sink).expect("countersunk"));
+    hs.push(b.box3(5.0, 6.0, 7.0).expect("box"));
+    hs.push(b.cylinder(12.0, 30.0).expect("cylinder"));
+    // The cone again, moved.
+    let again = b.cone(28.0, 16.0, 6.0).expect("cone");
+    hs.push(b.translate(again, 100.0, 0.0, 0.0).expect("moved"));
+    hs
+}
+
+fn same_meshes(
+    got: &[Option<datum_core::collide::MeshInstance>],
+    want: &[Option<datum_core::collide::MeshInstance>],
+    what: &str,
+) {
+    assert_eq!(got.len(), want.len(), "{what}");
+    for (k, (g, w)) in got.iter().zip(want).enumerate() {
+        assert_eq!(
+            g.as_ref()
+                .map(|m| (format!("{:?}", m.mesh), format!("{:?}", m.pose))),
+            w.as_ref()
+                .map(|m| (format!("{:?}", m.mesh), format!("{:?}", m.pose))),
+            "{what}: mesh {k}"
+        );
+    }
+}
+
+// Value: protects=a run that skips the meshings the persistent cache remembers as refused
+// gives the meshes (and the refusals) of a run without the cache, in a batch and one by one;
+// fails_when=a remembered refusal stands for a mesh that would have passed, a part refused at
+// the coarse deflection is not meshed at the fine one, or the memo answers another shape;
+// why_new=refused meshings were paid again on every run; seam=OcctBackend::
+// obtain_meshes (mesh_keys, refusal_remembered, record_refusals); no_claim=the process-wide
+// share (each backend here is kept out of it, so what it skips comes from the records alone),
+// or the memo's speed.
+#[test]
+fn the_mesh_refusal_memo_gives_the_same_meshes() {
+    // Without the persistent cache: the reference meshes.
+    let mut plain = OcctBackend::new();
+    plain.set_geom_cache_dir(None);
+    plain.set_shared_meshes(false);
+    let hs = memo_parts(&mut plain);
+    let want = plain.collision_meshes(&hs);
+    assert_eq!(
+        plain.mesh_memo_stats(),
+        datum_occt::CollisionMemoStats::default()
+    );
+    let dir = tempfile::tempdir().expect("temp dir");
+    // The first run with the cache records the coarse refusals of the tapered parts.
+    let mut first = OcctBackend::new();
+    first.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+    first.set_shared_meshes(false);
+    let hs1 = memo_parts(&mut first);
+    same_meshes(&first.collision_meshes(&hs1), &want, "first run");
+    let recorded = first.mesh_memo_stats().recorded;
+    assert!(
+        recorded >= 1,
+        "a tapered part is refused at the coarse deflection"
+    );
+    // A later run meshes those parts straight at the fine deflection: the same meshes.
+    let mut later = OcctBackend::new();
+    later.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+    later.set_shared_meshes(false);
+    let hs2 = memo_parts(&mut later);
+    same_meshes(&later.collision_meshes(&hs2), &want, "later run");
+    let stats = later.mesh_memo_stats();
+    assert_eq!(stats.recorded, 0, "nothing new to record");
+    assert_eq!(stats.remembered, recorded, "every refusal remembered once");
+    // One by one, too.
+    let mut single = OcctBackend::new();
+    single.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+    single.set_shared_meshes(false);
+    let hs3 = memo_parts(&mut single);
+    let one: Vec<_> = hs3.iter().map(|&h| single.collision_mesh(h)).collect();
+    same_meshes(&one, &want, "one by one");
+    assert!(single.mesh_memo_stats().remembered >= 1);
+}
+
+/// The pairs of the exact-pair memo test, and how many of them the memo may remember: the
+/// plate against every part both ways (separation-first one way), the plate against itself and
+/// two placements of one pin (each pair's shapes share TShapes), and a stale handle (fails).
+fn memo_pairs(b: &mut OcctBackend) -> (Vec<(Handle, Handle, bool)>, usize) {
+    let (plate, parts) = plate_and_parts(b);
+    let mut pairs: Vec<(Handle, Handle, bool)> = Vec::new();
+    for &(_, part) in &parts {
+        pairs.push((plate, part, true));
+        pairs.push((part, plate, false));
+    }
+    let memoizable = pairs.len();
+    let pin = b.cylinder(4.0, 12.0).expect("pin");
+    let one = b
+        .locate(pin, [0.0, 0.0, 1.0], 0.3, [200.0, 0.0, 0.0])
+        .expect("placed");
+    let two = b
+        .locate(pin, [0.0, 0.0, 1.0], 0.0, [203.0, 0.0, 0.0])
+        .expect("placed");
+    let mark = b.arena_mark();
+    let gone = b.box3(1.0, 1.0, 1.0).expect("box");
+    b.arena_truncate(mark).expect("released");
+    pairs.extend([
+        (plate, plate, true),
+        (one, two, true),
+        (two, one, false),
+        (plate, gone, true),
+    ]);
+    (pairs, memoizable)
+}
+
+// Value: protects=a run that answers exact pairs from the persistent memo gives the measured
+// results bit for bit, at its own eps; a pair whose shapes share a TShape or whose measurement
+// failed is measured again, never answered; fails_when=a key misses an input (the order, eps,
+// whether the separation was asked, the placement), a shared or failed pair is remembered, or
+// an entry answers another pair; why_new=the exact pairs' memo is new; seam=OcctBackend::
+// exact_pairs_on (exact_pair_keys, record_exact_pairs); no_claim=a shape that carries a mesh
+// (left out by `carries_mesh`; no backend call meshes an arena shape in place).
+#[test]
+fn the_exact_pair_memo_gives_the_measured_results() {
+    let mut plain = OcctBackend::new();
+    plain.set_geom_cache_dir(None);
+    let (pairs, memoizable) = memo_pairs(&mut plain);
+    let want = plain.exact_pairs_on(&pairs, 1e-6, 4);
+    let want_wide = plain.exact_pairs_on(&pairs, 0.25, 4);
+    assert_ne!(want, want_wide, "the two eps decide some pair differently");
+    assert!(want.iter().any(|p| matches!(p.common, Some(Err(_)))));
+    assert_eq!(
+        plain.pair_memo_stats(),
+        datum_occt::CollisionMemoStats::default()
+    );
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cached = || {
+        let mut b = OcctBackend::new();
+        b.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+        b
+    };
+    // The first run measures and records every memoizable pair.
+    let mut first = cached();
+    let (pairs1, _) = memo_pairs(&mut first);
+    assert_eq!(first.exact_pairs_on(&pairs1, 1e-6, 4), want);
+    let stats = first.pair_memo_stats();
+    assert_eq!((stats.remembered, stats.recorded), (0, memoizable as u64));
+    // A later run (fresh shapes, as a later process builds them) answers them on any number of
+    // threads, measures the rest again, and records nothing new.
+    for threads in [1, 4] {
+        let mut later = cached();
+        let (pairs2, _) = memo_pairs(&mut later);
+        assert_eq!(
+            later.exact_pairs_on(&pairs2, 1e-6, threads),
+            want,
+            "{threads} threads"
+        );
+        let stats = later.pair_memo_stats();
+        assert_eq!(
+            (stats.remembered, stats.recorded),
+            (memoizable as u64, 0),
+            "{threads} threads"
+        );
+    }
+    // Another eps is another key: measured, not answered.
+    let mut wide = cached();
+    let (pairs3, _) = memo_pairs(&mut wide);
+    assert_eq!(wide.exact_pairs_on(&pairs3, 0.25, 4), want_wide);
+    assert_eq!(wide.pair_memo_stats().remembered, 0);
+    // So is each pair the other way round (its separation asked or not as before).
+    let flip = |p: &[(Handle, Handle, bool)]| -> Vec<(Handle, Handle, bool)> {
+        p.iter().map(|&(a, b, first)| (b, a, first)).collect()
+    };
+    let mut reverse = cached();
+    let (pairs4, _) = memo_pairs(&mut reverse);
+    let (plain_pairs, _) = memo_pairs(&mut plain);
+    assert_eq!(
+        reverse.exact_pairs_on(&flip(&pairs4), 1e-6, 4),
+        plain.exact_pairs_on(&flip(&plain_pairs), 1e-6, 4)
+    );
+    assert_eq!(reverse.pair_memo_stats().remembered, 0);
 }

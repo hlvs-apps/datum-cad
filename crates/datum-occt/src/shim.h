@@ -684,9 +684,17 @@ struct OcctCtx {
   // of the shape at the identity, `exact_brep_write`), `poses` its location as
   // `collision_mesh` returns it (row-major 3x4) and `ok` 1 — or 0 (zeros in its slots) for
   // a handle without a key. Reads the shapes only.
-  void mesh_keys(rust::Slice<const std::size_t> hs, std::size_t threads,
+  // With `checked`, only for a shape whose bytes read back EXACTLY (`brep_bytes`' check).
+  void mesh_keys(rust::Slice<const std::size_t> hs, bool checked, std::size_t threads,
                  rust::Vec<std::uint8_t>& digests, rust::Vec<double>& poses,
                  rust::Vec<std::uint8_t>& ok) const;
+  // The exact bytes of the shapes of `hs` as placed (the exact pairs' memo contents): none for
+  // a shape without a face or with a mesh; with `checked`, only when they read back exactly.
+  void shape_contents(rust::Slice<const std::size_t> hs, bool checked, std::size_t threads,
+                      rust::Vec<std::uint8_t>& bytes, rust::Vec<std::uint64_t>& lens) const;
+  // Per pair, whether its two shapes share a TShape (or either cannot be read).
+  void pairs_share(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
+                   std::size_t threads, rust::Vec<std::uint8_t>& shared) const;
 
   // Bounds- and generation-checked arena access (throws std::runtime_error if the
   // handle is out of range or stale).
