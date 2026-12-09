@@ -39,8 +39,10 @@ struct ShapeBundle {
 // What `common_volume`'s booleans learn about their operands that depends on the operand alone
 // — whether a solid is inverted, an operand's volume — kept per exact shape for as long as no
 // operand can change: one batch of `pair_query` calls (made by the batch, shared by its
-// threads: internally locked), one `exact_pairs` batch, one `common_volume` call. Defined in
-// shim.cpp (`SolidFacts::Impl`, with the exactness argument).
+// threads: internally locked), one `exact_pairs` batch, one `common_volume` call. A batch's
+// facts hold only the shapes its queries share; what one query makes for itself (a placed
+// operand, a mesh's solids) has the call's own. Defined in shim.cpp (`SolidFacts::Impl`, with
+// the exactness argument).
 struct SolidFacts {
   SolidFacts();
   ~SolidFacts();
@@ -694,6 +696,8 @@ std::uint64_t gap_engine_queries();
 void set_common_reference(bool on);
 // TESTS: how many booleans on this thread left their inverted-solid check to the facts.
 std::uint64_t common_checks_skipped();
+// TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.
+std::uint64_t last_facts_shapes();
 rust::String occt_version();
 // Whether `render_shaded` draws through X11 / GLX (`DATUM_RENDER_XW`: Linux, FreeBSD) and so
 // needs an X display; false where OCCT's GL driver uses the platform's own (macOS: Cocoa).

@@ -66,6 +66,14 @@ pub fn common_checks_skipped() -> u64 {
     ffi::common_checks_skipped()
 }
 
+/// TESTS: how many shapes the operand facts last dropped on this thread held — after a batch
+/// of pair queries, the batch's own facts (dropped last, on the calling thread), which hold
+/// only the shapes its queries share, never one per query.
+#[doc(hidden)]
+pub fn last_operand_facts_shapes() -> u64 {
+    ffi::last_facts_shapes()
+}
+
 /// TESTS: how many boundary gaps and distances the shim's gap engine has measured on this
 /// thread (it stays 0 on an OCCT version the engine is not enabled for, where every gap is
 /// `BRepExtrema_DistShapeShape`'s).
@@ -188,6 +196,9 @@ mod ffi {
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
         /// operand facts.
         fn common_checks_skipped() -> u64;
+
+        /// TESTS: how many shapes the operand facts last dropped on this thread held.
+        fn last_facts_shapes() -> u64;
 
         /// Whether `render_shaded` draws through X11 / GLX and so needs an X display (the
         /// shim's `DATUM_RENDER_XW`: Linux, FreeBSD); false on macOS (Cocoa / CGL).

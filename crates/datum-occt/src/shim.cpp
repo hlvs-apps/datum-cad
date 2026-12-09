@@ -8441,7 +8441,10 @@ bool OcctCtx::separation_exceeds(std::size_t a, std::size_t b, double eps) {
 // only read the shapes). Each fact is computed once, by the first measurement that asks; a
 // check that fails (an exception) counts as "maybe inverted": the boolean then checks again
 // itself, as ever. Lookups only — the map is never iterated, so its pointer order reaches no
-// result.
+// result. A batch's facts hold only the shapes its queries share (the operands as they are,
+// and their solids); the shapes one measurement makes for itself — an operand placed for one
+// query, a mesh's solids, a union's — go into that call's own facts (`common_volume_of`):
+// no other query meets them again, so the batch would only keep them alive until it ends.
 
 // TESTS: `true` measures this thread's commons without the operand facts (every boolean checks
 // its solids itself, every volume is measured anew) — `tests/common_facts.rs` compares the two
@@ -8455,6 +8458,12 @@ void set_common_reference(bool on) { t_common_reference = on; }
 static thread_local std::uint64_t t_common_checks_skipped = 0;
 
 std::uint64_t common_checks_skipped() { return t_common_checks_skipped; }
+
+// How many shapes the facts last dropped on this thread held (tests: a batch's facts hold the
+// shapes its queries share, not one per query).
+static thread_local std::uint64_t t_last_facts_shapes = 0;
+
+std::uint64_t last_facts_shapes() { return t_last_facts_shapes; }
 
 struct SolidFacts::Impl {
   // The exact shape: its TShape, orientation and location chain (datum, power), outermost first.
@@ -8499,7 +8508,7 @@ struct SolidFacts::Impl {
 
 SolidFacts::SolidFacts() : impl(std::make_unique<Impl>()) {}
 
-SolidFacts::~SolidFacts() = default;
+SolidFacts::~SolidFacts() { t_last_facts_shapes = impl ? impl->slots.size() : 0; }
 
 // Null when there is no room for them (never throws: cxx would abort).
 std::unique_ptr<SolidFacts> new_solid_facts() {
@@ -8565,11 +8574,13 @@ static double operand_mass(const SolidFacts* facts, const TopoDS_Shape& s) {
 }
 
 // The volume of a boolean COMMON of `a` and `b` (with OCCT's fuzzy value `fuzzy`; 0 =
-// exact), and the result shape. A failed boolean throws; an empty result is 0. With `facts`,
-// an exact common whose argument solids are all known not to be inverted skips the boolean's
-// own inverted-solid check (see `SolidFacts`): the same result.
+// exact), and the result shape. A failed boolean throws; an empty result is 0. With facts for
+// both arguments (`facts_a` for `a`'s solids, `facts_b` for `b`'s), an exact common whose
+// argument solids are all known not to be inverted skips the boolean's own inverted-solid
+// check (see `SolidFacts`): the same result.
 static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
-                        TopoDS_Shape& result, const SolidFacts* facts) {
+                        TopoDS_Shape& result, const SolidFacts* facts_a,
+                        const SolidFacts* facts_b) {
   BRepAlgoAPI_Common common;
   TopTools_ListOfShape args, tools;
   args.Append(a);
@@ -8582,7 +8593,8 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
   common.SetNonDestructive(Standard_True);
   if (fuzzy > 0.0) {
     common.SetFuzzyValue(fuzzy);
-  } else if (facts != nullptr && none_inverted(*facts, a) && none_inverted(*facts, b)) {
+  } else if (facts_a != nullptr && facts_b != nullptr && none_inverted(*facts_a, a) &&
+             none_inverted(*facts_b, b)) {
     common.SetCheckInverted(Standard_False);
     ++t_common_checks_skipped;
   }
@@ -8662,10 +8674,10 @@ static bool common_is_consistent(const TopoDS_Shape& result, const TopoDS_Shape&
 // is believed. An inconsistent result is recomputed with a small fuzzy value (1e-5, then
 // 1e-4 mm: far below any engineering interference) and verified again; still inconsistent
 // is an error (INDETERMINATE upstream), never a confident collision or clear. `centre`
-// (when given) receives the common's centre of mass. `facts` (when given): the operand facts
-// the measurement shares (see `SolidFacts`).
+// (when given) receives the common's centre of mass. `facts_a` / `facts_b` (when given): the
+// operand facts that hold `sa` / `sb` (see `SolidFacts`).
 static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_Pnt* centre,
-                             const SolidFacts* facts) {
+                             const SolidFacts* facts_a, const SolidFacts* facts_b) {
   auto centre_of = [&](const TopoDS_Shape& r) {
     if (centre != nullptr && !r.IsNull()) {
       GProp_GProps g;
@@ -8674,12 +8686,12 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_
     }
   };
   TopoDS_Shape result;
-  const double vol = common_of(sa, sb, 0.0, result, facts);
+  const double vol = common_of(sa, sb, 0.0, result, facts_a, facts_b);
   if (!(vol > 1e-6)) {
     return vol;
   }
-  const double mass_a = operand_mass(facts, sa);
-  const double mass_b = operand_mass(facts, sb);
+  const double mass_a = operand_mass(facts_a, sa);
+  const double mass_b = operand_mass(facts_b, sb);
   const double smaller = std::min(std::fabs(mass_a), std::fabs(mass_b));
   if (!(vol >= 0.5 * smaller) || common_is_consistent(result, sa, sb)) {
     centre_of(result);
@@ -8687,7 +8699,7 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_
   }
   for (double fuzzy : {1e-5, 1e-4}) {
     TopoDS_Shape retry;
-    const double v = common_of(sa, sb, fuzzy, retry, facts);
+    const double v = common_of(sa, sb, fuzzy, retry, facts_a, facts_b);
     if (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) {
       centre_of(retry);
       return v;
@@ -8713,6 +8725,11 @@ struct PathSolid {
   TopoDS_Shape solid;  // null: the faces bound no measurable volume (`why`)
   Bnd_Box box;
   bool mesh = false;  // made from non-solid members, not a solid as built
+  // A new shape of this measurement — a mesh's solid (`mesh_solids` builds it anew on every
+  // call), a union's (`fuse_groups`): no other measurement ever meets it, so its operand
+  // facts are the call's own (`common_volume_of`), never a batch's, which would only keep it
+  // alive until the batch ends.
+  bool made = false;
   const char* why = nullptr;
 };
 
@@ -8724,6 +8741,7 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
     PathSolid p;
     p.path = path;
     p.mesh = true;
+    p.made = true;
     p.why = why;
     BRepBndLib::Add(group, p.box);
     if (p.box.IsVoid()) {
@@ -8739,6 +8757,7 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
     p.path = path;
     p.solid = solid;
     p.mesh = true;
+    p.made = true;
     BRepBndLib::Add(solid, p.box);
     p.box.Enlarge(1e-7);
     out.push_back(p);
@@ -8862,14 +8881,23 @@ static bool provably_apart(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>
          !holds_inside(b, a, slot_b.get());
 }
 
+// The operand facts (`SolidFacts`) that hold piece `p` of an operand whose own solids are held
+// by `kept`: the call's own (`own`) for a solid the call made itself (`PathSolid::made`).
+static const SolidFacts* facts_of(const PathSolid& p, const SolidFacts* kept,
+                                  const SolidFacts* own) {
+  return p.made ? own : kept;
+}
+
 // The sum of the verified commons of every solid of `as` with every solid of `bs` whose boxes
 // overlap and that are not provably apart. `a_hits[j]` / `b_hits[i]` (when given) receive the
 // indices of the solids of `as` sharing volume with `bs[j]` / of `bs` sharing volume with
-// `as[i]`. `facts`: the measurement's operand facts (see `SolidFacts`).
+// `as[i]`. `facts_a` / `facts_b`: the operand facts of the solids of `as` / `bs`, `own` the
+// call's own for the solids it made (`facts_of`; see `SolidFacts`).
 static double pairwise_common(const std::vector<PathSolid>& as, const std::vector<PathSolid>& bs,
                               std::vector<std::vector<std::size_t>>* a_hits,
                               std::vector<std::vector<std::size_t>>* b_hits,
-                              const SolidFacts* facts) {
+                              const SolidFacts* facts_a, const SolidFacts* facts_b,
+                              const SolidFacts* own) {
   double total = 0.0;
   std::vector<std::shared_ptr<BoundaryIndex>> index_a(as.size()), index_b(bs.size());
   for (std::size_t i = 0; i < as.size(); ++i) {
@@ -8884,7 +8912,8 @@ static double pairwise_common(const std::vector<PathSolid>& as, const std::vecto
       if (provably_apart(x.solid, index_a[i], y.solid, index_b[j])) {
         continue;
       }
-      const double v = checked_common(x.solid, y.solid, nullptr, facts);
+      const double v = checked_common(x.solid, y.solid, nullptr, facts_of(x, facts_a, own),
+                                      facts_of(y, facts_b, own));
       total += v;
       if (v > 1e-6) {
         if (a_hits != nullptr) {
@@ -8911,9 +8940,11 @@ static std::size_t group_root(std::vector<std::size_t>& parent, std::size_t i) {
 // both share volume with one solid of the other operand (`partners[k]`, from
 // `pairwise_common`) and share volume with each other land in one group (`parent`, a
 // union-find over the indices of `side`). Whether any group of two or more was formed.
+// `facts`: the operand facts of the solids of `side`, `own` the call's own (`facts_of`).
 static bool group_overlaps(const std::vector<PathSolid>& side,
                            const std::vector<std::vector<std::size_t>>& partners,
-                           std::vector<std::size_t>& parent, const SolidFacts* facts) {
+                           std::vector<std::size_t>& parent, const SolidFacts* facts,
+                           const SolidFacts* own) {
   parent.resize(side.size());
   for (std::size_t i = 0; i < side.size(); ++i) {
     parent[i] = i;
@@ -8934,7 +8965,8 @@ static bool group_overlaps(const std::vector<PathSolid>& side,
         if (x.box.IsOut(y.box) || provably_apart(x.solid, index[i], y.solid, index[j])) {
           continue;
         }
-        if (checked_common(x.solid, y.solid, nullptr, facts) > 1e-6) {
+        if (checked_common(x.solid, y.solid, nullptr, facts_of(x, facts, own),
+                           facts_of(y, facts, own)) > 1e-6) {
           parent[group_root(parent, j)] = group_root(parent, i);
           grouped = true;
         }
@@ -8985,6 +9017,7 @@ static std::vector<PathSolid> fuse_groups(const std::vector<PathSolid>& side,
       PathSolid p;
       p.path = side[g[0]].path;
       p.solid = ex.Current();
+      p.made = true;
       BRepBndLib::Add(p.solid, p.box);
       p.box.Enlarge(1e-7);
       out.push_back(p);
@@ -9337,22 +9370,27 @@ rust::Vec<double> OcctCtx::cylindrical_spans(std::size_t member, double nominal_
 // `common_volume` of two resolved shapes (its body; the caller translates the exceptions).
 // Every boolean here is NON-DESTRUCTIVE (its operands are never modified) and runs on one
 // thread, so it only READS the operands' shared TShapes: several may run at once on
-// shapes that share them (`pair_query`). `batch`: the operand facts of the batch the
-// measurement is part of (see `SolidFacts`); without, it keeps its own for its booleans.
+// shapes that share them (`pair_query`). `kept_a` / `kept_b`: the operand facts of the batch
+// the measurement is part of (see `SolidFacts`), for an operand the batch's queries share —
+// null for an operand that lives no longer than this call (placed for one query) and without
+// a batch. The call keeps its OWN facts for such an operand and for the solids it makes itself
+// (`PathSolid::made`: a mesh's, a union's): no other measurement meets those shapes again, so
+// a batch's facts would gain nothing from them but keep them alive until the batch ends.
 static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
-                               const SolidFacts* batch) {
-  std::unique_ptr<SolidFacts> own;
-  const SolidFacts* facts = nullptr;
+                               const SolidFacts* kept_a, const SolidFacts* kept_b) {
+  std::unique_ptr<SolidFacts> own_facts;
+  const SolidFacts* own = nullptr;
+  const SolidFacts* facts_a = nullptr;
+  const SolidFacts* facts_b = nullptr;
   if (!t_common_reference) {
-    if (batch == nullptr) {
-      try {
-        own = std::make_unique<SolidFacts>();
-      } catch (...) {
-        // no room for facts: every boolean checks its solids itself
-      }
-      batch = own.get();
+    try {
+      own_facts = std::make_unique<SolidFacts>();
+    } catch (...) {
+      // no room for the call's facts: the booleans on its own shapes check them themselves
     }
-    facts = batch;
+    own = own_facts.get();
+    facts_a = kept_a != nullptr ? kept_a : own;
+    facts_b = kept_b != nullptr ? kept_b : own;
   }
   // Two compounds (80 screws against a yoke): SOLID BY SOLID, each pair whose boxes
   // overlap — one boolean of the whole compounds intersects every face pair at once
@@ -9363,10 +9401,10 @@ static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
   // a boolean of its faces: their common is faces again, whose divergence integral is no
   // volume (and 0 for a body wholly inside the mesh).
   if (as.size() <= 1 && bs.size() <= 1 && !has_mesh(as) && !has_mesh(bs)) {
-    return checked_common(sa, sb, nullptr, facts);
+    return checked_common(sa, sb, nullptr, facts_a, facts_b);
   }
   std::vector<std::vector<std::size_t>> a_hits(bs.size()), b_hits(as.size());
-  const double total = pairwise_common(as, bs, &a_hits, &b_hits, facts);
+  const double total = pairwise_common(as, bs, &a_hits, &b_hits, facts_a, facts_b, own);
   // The sum equals the compounds' common only when no two solids of one operand overlap
   // each other INSIDE the other operand (a `union` compound's members may overlap): such
   // an overlap would count once per pair — a containment check (`v - common`) could then
@@ -9375,31 +9413,21 @@ static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
   // does overlap is fused first (an n-ary General Fuse treats its operands' overlaps
   // exactly) and the pieces are summed again — now disjoint inside the other operand.
   std::vector<std::size_t> pa, pb;
-  const bool grouped_a = group_overlaps(as, a_hits, pa, facts);
-  const bool grouped_b = group_overlaps(bs, b_hits, pb, facts);
+  const bool grouped_a = group_overlaps(as, a_hits, pa, facts_a, own);
+  const bool grouped_b = group_overlaps(bs, b_hits, pb, facts_b, own);
   if (!grouped_a && !grouped_b) {
     return total;
   }
-  const std::vector<PathSolid> fa = grouped_a ? fuse_groups(as, pa) : as;
-  const std::vector<PathSolid> fb = grouped_b ? fuse_groups(bs, pb) : bs;
-  // The fused pieces are this call's own new shapes: their facts end with the call (a
-  // batch's facts would hold every query's pieces until the batch ends).
-  std::unique_ptr<SolidFacts> pieces;
-  const SolidFacts* fused_facts = facts;
-  if (facts != nullptr && facts != own.get()) {
-    try {
-      pieces = std::make_unique<SolidFacts>();
-    } catch (...) {
-      // no room for facts: every boolean checks its solids itself
-    }
-    fused_facts = pieces.get();
-  }
-  return pairwise_common(fa, fb, nullptr, nullptr, fused_facts);
+  // A fused group's solids are the call's own new shapes (`made`: its own facts); the pieces
+  // left as they are keep theirs.
+  const std::vector<PathSolid> pieces_a = grouped_a ? fuse_groups(as, pa) : as;
+  const std::vector<PathSolid> pieces_b = grouped_b ? fuse_groups(bs, pb) : bs;
+  return pairwise_common(pieces_a, pieces_b, nullptr, nullptr, facts_a, facts_b, own);
 }
 
 double OcctCtx::common_volume(std::size_t a, std::size_t b) const {
   try {
-    return common_volume_of(at(a), at(b), nullptr);
+    return common_volume_of(at(a), at(b), nullptr, nullptr);
   } catch (...) {
     throw std::runtime_error(kernel_error("common_volume"));
   }
@@ -9562,7 +9590,7 @@ void OcctCtx::exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const st
     }
     if (m.apart != 2) {
       try {
-        m.volume = common_volume_of(at(a[k]), at(b[k]), facts.get());
+        m.volume = common_volume_of(at(a[k]), at(b[k]), facts.get(), facts.get());
         m.common = 1;
       } catch (...) {
         m.common = 3;
@@ -9665,6 +9693,9 @@ PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
   auto operand = [&](int k) -> const TopoDS_Shape& {
     return place[8 * k] != 0.0 ? moved[k] : at(handles[k]);
   };
+  // The batch's facts hold the operands its queries share; a placed one is this query's own
+  // (a new location every time: no other query meets it), so its facts end with the call.
+  auto kept = [&](int k) -> const SolidFacts* { return place[8 * k] != 0.0 ? nullptr : &facts; };
   switch (measure) {
     case 0:
       out.first_ok = pair_step(
@@ -9682,7 +9713,7 @@ PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
           [&]() {
             const TopoDS_Shape& sa = operand(0);
             const TopoDS_Shape& sb = operand(1);
-            return common_volume_of(sa, sb, &facts);
+            return common_volume_of(sa, sb, kept(0), kept(1));
           },
           out.first, out.first_error);
       break;
@@ -9698,7 +9729,7 @@ PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
         [&]() {
           const TopoDS_Shape& sa = operand(0);
           const TopoDS_Shape& sb = operand(1);
-          return common_volume_of(sa, sb, &facts);
+          return common_volume_of(sa, sb, kept(0), kept(1));
         },
         out.then, out.then_error);
     out.then_state = ok ? 1 : 2;
@@ -9777,7 +9808,8 @@ rust::Vec<double> OcctCtx::interference_within(std::size_t h) {
           continue;
         }
         gp_Pnt c;
-        const double v = checked_common(ss[i].solid, ss[j].solid, &c, facts.get());
+        const double v =
+            checked_common(ss[i].solid, ss[j].solid, &c, facts.get(), facts.get());
         if (!(v > 1e-6)) {
           continue;
         }

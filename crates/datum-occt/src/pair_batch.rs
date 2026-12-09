@@ -64,9 +64,10 @@ pub(crate) fn pool() -> Option<&'static rayon::ThreadPool> {
 /// The context, shared READ-ONLY by the workers of one batch, and the batch's operand facts
 /// (`SolidFacts` in `shim.h`: whether a solid is inverted, an operand's volume — what the
 /// common volumes of the batch learn about an operand, kept per exact shape so the still body
-/// of a hundred probes is checked once). The facts live exactly as long as the batch: they
-/// are made before its workers start and dropped when [`answer_until`] returns, so they never
-/// see an operand change.
+/// of a hundred probes is checked once). They hold only the shapes the queries share: what a
+/// query makes for itself (a placed operand, a mesh's solids) has that call's own facts. The
+/// facts live exactly as long as the batch: they are made before its workers start and
+/// dropped when [`answer_until`] returns, so they never see an operand change.
 struct Shared<'a>(&'a ffi::OcctCtx, &'a ffi::SolidFacts);
 
 // SAFETY: the workers call nothing through it but `pair_query`, a `const` method that

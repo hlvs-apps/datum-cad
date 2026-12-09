@@ -314,3 +314,118 @@ fn an_interference_measured_with_the_facts_is_the_interference_without() {
     assert!(with.len() > 5, "{with:?}");
     assert_eq!(with, without);
 }
+
+/// An imported STL mesh of a ball of radius 12 (a compound of triangle faces, no solid:
+/// measured by the solid its faces bound, which `common_volume` builds anew on every call), a
+/// box cutting into one side of it and a rod through the other.
+fn mesh_scene(b: &mut OcctBackend) -> (Handle, Handle, Handle) {
+    let ball = b.sphere(24.0).expect("sphere");
+    let path = std::env::temp_dir().join(format!(
+        "datum_common_facts_ball_{}.stl",
+        std::process::id()
+    ));
+    b.write_stl(ball, &path, 0.5).expect("stl");
+    let mesh = b.import_stl(&path).map(|(h, _)| h);
+    let _ = std::fs::remove_file(&path);
+    let cube = block(b, [6.0, -5.0, -5.0], [10.0, 10.0, 10.0]);
+    let rod = b.cylinder(6.0, 30.0).expect("rod");
+    let rod = b.translate(rod, -10.0, 0.0, -15.0).expect("move");
+    (mesh.expect("imported mesh"), cube, rod)
+}
+
+// Value: protects=a batch's facts hold only the shapes its queries share — a mesh's solids
+// (new on every call) and an operand placed for one query go into that call's own facts — so a
+// batch over an imported STL keeps no solid per query alive until it ends, and answers exactly
+// as the serial calls without facts; fails_when=a query's mesh solids or placed operand land in
+// the batch's facts (their number then grows with the batch), or the call's own facts change an
+// answer; why_new=the batch facts kept every query's mesh solids (review: about 1.1 MB per query
+// for a 20k-triangle STL); seam=pair_batch::answer_until, OcctCtx::exact_pairs;
+// no_claim=the memory of the call's own facts (dropped with the call).
+#[test]
+fn a_batch_over_a_mesh_keeps_only_the_shapes_its_queries_share() {
+    let mut b = OcctBackend::new();
+    let (mesh, cube, rod) = mesh_scene(&mut b);
+    let at = |k: usize| {
+        Some(Placement {
+            axis: [0.0, 0.0, 1.0],
+            angle: 0.05 * k as f64,
+            trans: [0.25 * k as f64, 0.0, 0.0],
+        })
+    };
+    let queries = |n: usize| -> Vec<PairQuery> {
+        (0..n)
+            .flat_map(|k| {
+                [
+                    // the mesh placed, against the box and the rod as they are
+                    PairQuery {
+                        a: mesh,
+                        a_at: at(k),
+                        b: cube,
+                        b_at: None,
+                        measure: PairMeasure::CommonVolume,
+                    },
+                    PairQuery {
+                        a: mesh,
+                        a_at: at(k),
+                        b: rod,
+                        b_at: None,
+                        measure: PairMeasure::SeparationThenCommon { apart_above: 1e-6 },
+                    },
+                    // the mesh as it is, against the box placed and as it is
+                    PairQuery {
+                        a: cube,
+                        a_at: at(k),
+                        b: mesh,
+                        b_at: None,
+                        measure: PairMeasure::CommonVolume,
+                    },
+                    PairQuery {
+                        a: mesh,
+                        a_at: None,
+                        b: cube,
+                        b_at: None,
+                        measure: PairMeasure::CommonVolume,
+                    },
+                ]
+            })
+            .collect()
+    };
+    let all = queries(8);
+    datum_occt::measure_commons_by_reference(true);
+    let serial: Vec<String> = all
+        .iter()
+        .map(|q| key(&pair_query_serial(&mut b, q)))
+        .collect();
+    datum_occt::measure_commons_by_reference(false);
+    let overlapping = serial
+        .iter()
+        .filter(|k| !k.contains("error") && !k.starts_with("0000000000000000"))
+        .count();
+    assert!(overlapping >= 16, "{serial:?}");
+    let mut held = Vec::new();
+    for n in [1, 8] {
+        let batch: Vec<String> = b.pair_queries(&all[..4 * n]).iter().map(key).collect();
+        held.push(datum_occt::last_operand_facts_shapes());
+        for (i, (s, c)) in serial.iter().zip(&batch).enumerate() {
+            assert_eq!(s, c, "{n} rounds, query {i}: {:?}", all[i]);
+        }
+    }
+    // The batch's facts hold the box's and the rod's solids, whatever the number of queries.
+    assert_eq!(held, [2, 2], "shapes the batch's facts held");
+    // An exact-pairs batch over the mesh likewise: the box's solid only.
+    let pairs: Vec<(Handle, Handle, bool)> = (0..6).map(|_| (mesh, cube, false)).collect();
+    datum_occt::measure_commons_by_reference(true);
+    let one = bits(&b.common_volume(mesh, cube));
+    datum_occt::measure_commons_by_reference(false);
+    assert!(matches!(one, Ok(v) if f64::from_bits(v) > 1.0), "{one:?}");
+    for threads in [1, 4] {
+        for p in b.exact_pairs_on(&pairs, 1e-6, threads) {
+            assert_eq!(p.common.as_ref().map(bits).expect("measured"), one);
+        }
+        assert_eq!(
+            datum_occt::last_operand_facts_shapes(),
+            1,
+            "{threads} threads"
+        );
+    }
+}
