@@ -1095,8 +1095,10 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
     }
 
     fn finish(mut self, proven: bool) -> (Vec<SpringRange>, Vec<Diagnostic>) {
-        if crate::ride_assembly::profiling() {
-            let [measured, reused] = self.measured;
+        let [measured, reused] = self.measured;
+        // Only sweeps that reached the springs' finished poses (a sweep of a joint that
+        // drives no spring has nothing to report).
+        if crate::ride_assembly::profiling() && measured + reused > 0 {
             eprintln!(
                 "[assembly-profile]     springs of joint {}: {} finished poses measured, {reused} reused",
                 self.driver, measured

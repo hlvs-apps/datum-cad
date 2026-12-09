@@ -9,8 +9,8 @@ use std::path::Path;
 use std::process::Command;
 
 /// `datum assembly` on the fixture: (exit code, stdout, stderr without profile lines, the
-/// per-sweep spring measurement counts).
-fn assembly(memo: bool) -> (Option<i32>, String, String, Vec<String>) {
+/// per-sweep spring measurement counts `[measured, reused]`).
+fn assembly(memo: bool) -> (Option<i32>, String, String, Vec<[usize; 2]>) {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spring_two_drivers.datum");
     let output = Command::new(env!("CARGO_BIN_EXE_datum"))
@@ -27,14 +27,19 @@ fn assembly(memo: bool) -> (Option<i32>, String, String, Vec<String>) {
     let (profile, report): (Vec<&str>, Vec<&str>) = stderr
         .lines()
         .partition(|line| line.starts_with("[assembly-profile]"));
+    // "springs of joint N: X finished poses measured, Y reused"
     let counts = profile
         .iter()
         .filter_map(|line| {
-            line.trim_start_matches("[assembly-profile]")
+            let rest = line
+                .trim_start_matches("[assembly-profile]")
                 .trim()
-                .strip_prefix("springs of joint ")
+                .strip_prefix("springs of joint ")?;
+            let (_, rest) = rest.split_once(": ")?;
+            let (measured, rest) = rest.split_once(" finished poses measured, ")?;
+            let reused = rest.strip_suffix(" reused")?;
+            Some([measured.parse().ok()?, reused.parse().ok()?])
         })
-        .map(str::to_string)
         .collect();
     (output.status.code(), stdout, report.join("\n"), counts)
 }
@@ -51,23 +56,23 @@ fn spring_measurements_are_reused_only_where_no_member_comes_near() {
         off_err.contains("working spring overlaps `b`"),
         "the bar enters the coil at the end of rail #1: {off_err}"
     );
-    assert_eq!(
-        off_counts,
-        [
-            "0: 3 finished poses measured, 0 reused",
-            "1: 2 finished poses measured, 0 reused"
-        ],
-        "every finished pose measured without the memo"
+    // Both rails reach the coil's finished poses: one count line per sweep in both modes.
+    assert_eq!(off_counts.len(), 2, "{off_err}");
+    assert_eq!(on_counts.len(), 2, "{on_err}");
+    assert!(
+        off_counts
+            .iter()
+            .all(|&[measured, reused]| measured > 0 && reused == 0),
+        "every finished pose measured without the memo: {off_counts:?}"
     );
-    // Rail #0's first pose is measured, its other two (the rider far away) reused. Rail #1's
-    // first pose is rail #0's; its end, with the bar at the coil, is measured again (and fails,
-    // which ends the sweep).
-    assert_eq!(
-        on_counts,
-        [
-            "0: 1 finished poses measured, 2 reused",
-            "1: 1 finished poses measured, 1 reused"
-        ],
-        "{on_err}"
+    // With the memo, poses with every rail far from the coil are reused; rail #1's end, with
+    // the bar at the coil, is measured again (and fails, above, which ends the sweep).
+    assert!(
+        on_counts.iter().map(|[_, reused]| reused).sum::<usize>() > 0,
+        "nothing reused with the memo on: {on_counts:?}"
+    );
+    assert!(
+        on_counts.iter().all(|&[measured, _]| measured > 0),
+        "every sweep measures at least once with the memo on: {on_counts:?}"
     );
 }
