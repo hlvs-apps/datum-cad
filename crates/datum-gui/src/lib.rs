@@ -38,8 +38,9 @@ pub fn launch(
     model: ArgModel,
     output: PathBuf,
     seed: Option<BTreeMap<String, Quantity>>,
+    calibration: datum_core::calibration::Calibration,
 ) -> eframe::Result<()> {
-    let app = app::ConfigureApp::new(Arc::new(program), fn_name, output, model, seed);
+    let app = app::ConfigureApp::new(Arc::new(program), fn_name, output, model, seed, calibration);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
@@ -61,8 +62,9 @@ pub fn render_to_dir(
     fn_name: &str,
     pinned: &BTreeMap<String, Quantity>,
     dir: &Path,
+    calibration: &datum_core::calibration::Calibration,
 ) -> Result<Vec<PathBuf>, Vec<Diagnostic>> {
-    let rd = session::build_render(program, fn_name, pinned, 0.4)?;
+    let rd = session::build_render(program, fn_name, pinned, 0.4, calibration)?;
     std::fs::create_dir_all(dir).map_err(io_diag)?;
     let cam = raster::Camera::default();
 

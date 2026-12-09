@@ -4075,9 +4075,6 @@ default = "neu"
   (no play, no force). A best piece at the END of the ladder means the right value may lie beyond
   it: print a coupon centred there (`--center -0.1mm`).
 
-> **Status.** The compiler builds with the calibration `calibration::discover::load` finds
-> (`pipeline::compile_path_up_to_calibrated`, `param::compile_parametric_calibrated`); the
-> commands do not load it yet.
 
 ---
 
@@ -4279,6 +4276,11 @@ living hinge. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the
 ## 14. CLI and exit codes
 
 Subcommands (each accepts a `.datum` file or a module directory):
+
+- `--printer <id>` (every subcommand) — the DEFAULT printer of the design's `datum-printer.toml`
+  (§11.4): it prints every part whose source names no printer, over `[printer] default` of
+  datum.toml. Every compiling command builds with the nearest `datum-printer.toml` walking up from
+  the design; one that does not hold `<id>` (or none found) is exit `2`.
 
 - `datum check FILE` — compile + static checks (runs typeck and eval; no output written).
 - `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.

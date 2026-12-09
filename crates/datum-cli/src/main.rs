@@ -47,7 +47,7 @@
 
 use clap::{Parser, Subcommand};
 use datum_core::diag::{render_all, render_all_mapped, SourceMap};
-use datum_core::pipeline::{compile_path, CompileResult};
+use datum_core::pipeline::CompileResult;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -82,6 +82,34 @@ pub(crate) const EXIT_INDETERMINATE: u8 = 3;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+
+    /// The DEFAULT printer of the design's `datum-printer.toml` (LANGUAGE.md §11.4): it
+    /// prints every part whose source names no printer (`fdm { printer: … }`), over the
+    /// project's `[printer] default`. For `datum calibrate record`: the printer to record.
+    #[arg(long, global = true, value_name = "ID")]
+    printer: Option<String>,
+}
+
+/// `--printer` (set once in `main`, read by every compile: [`load_calibration`]).
+static PRINTER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// The `--printer` of this run.
+pub(crate) fn printer_flag() -> Option<&'static str> {
+    PRINTER.get().and_then(|p| p.as_deref())
+}
+
+/// The printer calibration that governs `file` (LANGUAGE.md §11.4): the nearest
+/// `datum-printer.toml` walking up to the repository root, its default printer chosen by
+/// `--printer` over datum.toml's `[printer] default` over the only printer. A `--printer` that
+/// names no printer is a usage error: printed, and the process exits `2`. A broken file or
+/// project default is returned as its diagnostics (with their own source).
+pub(crate) fn load_calibration(file: &Path) -> datum_core::calibration::discover::Loaded {
+    let loaded = datum_core::calibration::discover::load(file, printer_flag());
+    if let Some(msg) = &loaded.flag_error {
+        eprintln!("error: {msg}");
+        std::process::exit(2);
+    }
+    loaded
 }
 
 #[derive(Subcommand, Debug)]
@@ -674,6 +702,7 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let _ = PRINTER.set(cli.printer.clone());
     if let Command::Build {
         allow_indeterminate: true,
         ..
@@ -888,12 +917,34 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// to find out how deep a hostile source nests. The parser additionally refuses input
 /// nested beyond `parser::MAX_PARSE_NESTING` (`E0005`), so the depth every pass sees is
 /// bounded; the big stack keeps that bound far from any overflow.
+///
+/// The design is built with its PRINTER CALIBRATION ([`load_calibration`], LANGUAGE.md
+/// §11.4); a broken one rejects the compile with its own diagnostics (the result's source is
+/// then the calibration's files).
 fn compile_input(file: &Path) -> CompileResult {
+    let loaded = load_calibration(file);
+    if loaded.has_errors() {
+        return CompileResult {
+            diagnostics: loaded.diagnostics,
+            source: loaded.source,
+            files: loaded.files,
+            ..CompileResult::default()
+        };
+    }
+    let calibration = loaded.calibration;
+    let compile = || {
+        datum_core::pipeline::compile_path_up_to_calibrated(
+            file,
+            datum_core::pipeline::Phase::Check,
+            &std::collections::BTreeMap::new(),
+            &calibration,
+        )
+    };
     let spawned = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("datum-compile".into())
             .stack_size(COMPILE_STACK_BYTES)
-            .spawn_scoped(scope, || compile_path(file))
+            .spawn_scoped(scope, compile)
             .map(|handle| handle.join())
     });
     match spawned {
@@ -901,7 +952,7 @@ fn compile_input(file: &Path) -> CompileResult {
         // A panic inside the pipeline is re-raised here unchanged.
         Ok(Err(panic)) => std::panic::resume_unwind(panic),
         // The thread could not be spawned: compile on this thread instead.
-        Err(_) => compile_path(file),
+        Err(_) => compile(),
     }
 }
 
@@ -1103,6 +1154,17 @@ fn run_configure(
         return code;
     }
     let filename = file.display().to_string();
+    // The printer calibration its printed threads are built with (LANGUAGE.md §11.4).
+    let printers = load_calibration(file);
+    if printers.has_errors() {
+        eprint!(
+            "{}",
+            render_all_mapped(&printers.diagnostics, &printers.source_map())
+        );
+        eprintln!("error: `{filename}` rejected: its printer calibration is broken");
+        return ExitCode::FAILURE;
+    }
+    let calibration = printers.calibration;
 
     // The module loader: every `import` resolved, imported names mangled, cross-module
     // paths rewritten — the flat program `build` would evaluate. A PREVIOUS generated
@@ -1185,7 +1247,7 @@ fn run_configure(
 
     // `--render <dir>`: write PNGs of the views and exit (no window, no wrapper).
     if let Some(dir) = render {
-        return run_configure_render(&program, &chosen, &pinned, dir);
+        return run_configure_render(&program, &chosen, &pinned, dir, &calibration);
     }
 
     // Default: open the interactive window. `--headless` generates the wrapper below.
@@ -1220,7 +1282,7 @@ fn run_configure(
             have_seed = true;
         }
         let seed = have_seed.then_some(seed);
-        return launch_configure_gui(program, chosen, model, output, seed);
+        return launch_configure_gui(program, chosen, model, output, seed, calibration);
     }
 
     // E0478: a REQUIRED parameter (no default at all, not derived) with no pinned
@@ -1240,7 +1302,12 @@ fn run_configure(
     // SOURCE error (exit 1) with its real span — what `datum build` would say — not
     // a usage code. Validate the pinned + derived resolution BEFORE the E0476
     // wrapper compile-check. `evaluate_for_configure` is pure datum-core (no OCCT).
-    let cfg = datum_core::eval::evaluate_for_configure(&program, &chosen, &pinned);
+    let cfg = datum_core::eval::evaluate_for_configure_calibrated(
+        &program,
+        &chosen,
+        &pinned,
+        &calibration,
+    );
     let cfg_errors: Vec<datum_core::Diagnostic> = cfg
         .diagnostics
         .iter()
@@ -1279,7 +1346,12 @@ fn run_configure(
     // folder, through the same module loader): its call resolves the part and its
     // `import` (an imported part) resolves against the entry's directory. A wrapper
     // that cannot resolve the part is E0476.
-    let check = datum_core::pipeline::compile_path_with_sibling(file, output, &text);
+    let check = datum_core::pipeline::compile_path_with_sibling_calibrated(
+        file,
+        output,
+        &text,
+        &calibration,
+    );
     if !check.accepted() {
         let check_sources = check.source_map(&filename);
         eprint!("{}", render_all_mapped(&check.diagnostics, &check_sources));
@@ -1354,8 +1426,16 @@ fn launch_configure_gui(
     model: datum_core::configure::ArgModel,
     output: &Path,
     seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
+    calibration: datum_core::calibration::Calibration,
 ) -> ExitCode {
-    match datum_gui::launch(program, fn_name, model, output.to_path_buf(), seed) {
+    match datum_gui::launch(
+        program,
+        fn_name,
+        model,
+        output.to_path_buf(),
+        seed,
+        calibration,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: configure GUI failed: {e}");
@@ -1372,6 +1452,7 @@ fn launch_configure_gui(
     _model: datum_core::configure::ArgModel,
     _output: &Path,
     _seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
+    _calibration: datum_core::calibration::Calibration,
 ) -> ExitCode {
     eprintln!(
         "error: the configure GUI needs the `occt` build; re-run with `--headless` to \
@@ -1387,8 +1468,9 @@ fn run_configure_render(
     fn_name: &str,
     pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
     dir: &Path,
+    calibration: &datum_core::calibration::Calibration,
 ) -> ExitCode {
-    match datum_gui::render_to_dir(program, fn_name, pinned, dir) {
+    match datum_gui::render_to_dir(program, fn_name, pinned, dir, calibration) {
         Ok(paths) => {
             for p in &paths {
                 println!("wrote {}", p.display());
@@ -1416,6 +1498,7 @@ fn run_configure_render(
     _fn_name: &str,
     _pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
     _dir: &Path,
+    _calibration: &datum_core::calibration::Calibration,
 ) -> ExitCode {
     eprintln!("error: `--render` needs the `occt` build");
     ExitCode::from(2)

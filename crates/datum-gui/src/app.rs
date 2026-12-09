@@ -55,6 +55,8 @@ fn compute_on_plan(rd: &RenderData) -> BTreeSet<String> {
 
 pub struct ConfigureApp {
     program: Arc<Program>,
+    /// The printer calibration every rebuild uses (LANGUAGE.md §11.4).
+    calibration: datum_core::calibration::Calibration,
     fn_name: String,
     output: PathBuf,
     model: ArgModel,
@@ -107,6 +109,7 @@ impl ConfigureApp {
         output: PathBuf,
         model: ArgModel,
         seed: Option<BTreeMap<String, Quantity>>,
+        calibration: datum_core::calibration::Calibration,
     ) -> Self {
         // Seed each row from an existing wrapper's pins when present, else the free/
         // derived/required default pattern:
@@ -133,6 +136,7 @@ impl ConfigureApp {
         let (tx, rx) = channel();
         let mut app = ConfigureApp {
             program,
+            calibration,
             fn_name,
             output,
             model,
@@ -177,12 +181,19 @@ impl ConfigureApp {
         self.generation += 1;
         let generation = self.generation;
         let program = self.program.clone();
+        let calibration = self.calibration.clone();
         let fn_name = self.fn_name.clone();
         let pinned = self.pinned_args();
         let tx = self.tx.clone();
         self.in_flight = true;
         std::thread::spawn(move || {
-            let r = build_render(&program, &fn_name, &pinned, PREVIEW_DEFLECTION);
+            let r = build_render(
+                &program,
+                &fn_name,
+                &pinned,
+                PREVIEW_DEFLECTION,
+                &calibration,
+            );
             let _ = tx.send((generation, r));
         });
     }

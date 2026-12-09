@@ -31,7 +31,7 @@ fn build_render_meshes_and_dimensions_the_hinge() {
         }
     }
 
-    let rd = build_render(&parsed.program, "cabinet_hinge_mount", &pinned, 0.5)
+    let rd = build_render(&parsed.program, "cabinet_hinge_mount", &pinned, 0.5, &None)
         .expect("the hinge renders");
 
     // 3D mesh for the viewport.
@@ -66,8 +66,9 @@ fn render_to_dir_writes_valid_pngs() {
 
     let dir = std::env::temp_dir().join("datum_gui_render_test");
     let _ = std::fs::remove_dir_all(&dir);
-    let paths = datum_gui::render_to_dir(&parsed.program, "cabinet_hinge_mount", &pinned, &dir)
-        .expect("render writes pngs");
+    let paths =
+        datum_gui::render_to_dir(&parsed.program, "cabinet_hinge_mount", &pinned, &dir, &None)
+            .expect("render writes pngs");
     assert_eq!(paths.len(), 4, "view3d + front/top/right");
     for p in &paths {
         let bytes = std::fs::read(p).expect("png readable");
@@ -102,7 +103,7 @@ fn pinning_cav_w_makes_the_derived_widths_follow() {
     }
     pinned.insert("cav_w".to_string(), Quantity::mm(26.5));
 
-    let rd = build_render(&parsed.program, "cabinet_hinge_mount", &pinned, 0.5)
+    let rd = build_render(&parsed.program, "cabinet_hinge_mount", &pinned, 0.5, &None)
         .expect("the hinge renders with cav_w pinned");
     let got = |name: &str| {
         rd.resolved_args

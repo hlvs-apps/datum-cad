@@ -258,7 +258,7 @@ fn run_inner(_args: &TargetArgs<'_>) -> ExitCode {
 #[cfg(feature = "occt")]
 fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     use crate::part_export::export_profile;
-    use datum_param::export::{prepare_only, ExportRun, LowerOptions};
+    use datum_param::export::{prepare_calibrated, ExportRun, LowerOptions};
     use datum_param::target::{EmitOptions, Scope};
     use std::time::Instant;
 
@@ -298,7 +298,13 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     let input = datum_core::pipeline::CompileInput::Path(file);
     let only: Option<std::collections::BTreeSet<String>> =
         (!args.params.is_empty()).then(|| args.params.iter().cloned().collect());
-    let prepared = match prepare_only(input, args.fn_name, &pinned, only.as_ref()) {
+    let prepared = match prepare_calibrated(
+        input,
+        args.fn_name,
+        &pinned,
+        only.as_ref(),
+        &result.calibration,
+    ) {
         Ok(p) => p,
         Err(diags) => {
             eprint!("{}", render_all_mapped(&diags, &source));

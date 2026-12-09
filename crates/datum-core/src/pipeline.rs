@@ -472,6 +472,17 @@ pub fn compile_path_up_to_calibrated(
 /// ([`crate::module::load_with_sibling`]). `datum configure` uses it to
 /// compile-check a generated wrapper against the module it will be saved into.
 pub fn compile_path_with_sibling(entry: &Path, sibling: &Path, text: &str) -> CompileResult {
+    compile_path_with_sibling_calibrated(entry, sibling, text, &None)
+}
+
+/// [`compile_path_with_sibling`] built with the printer calibration `calibration`
+/// (LANGUAGE.md §11.4; `None` is exactly the uncalibrated compile).
+pub fn compile_path_with_sibling_calibrated(
+    entry: &Path,
+    sibling: &Path,
+    text: &str,
+    calibration: &crate::calibration::Calibration,
+) -> CompileResult {
     let loaded = crate::module::load_with_sibling(entry, sibling, text);
     let mut result = CompileResult {
         program: loaded.program,
@@ -479,6 +490,7 @@ pub fn compile_path_with_sibling(entry: &Path, sibling: &Path, text: &str) -> Co
         diagnostics: loaded.diagnostics,
         files: loaded.files,
         contexts: loaded.contexts,
+        calibration: calibration.clone(),
         ..CompileResult::default()
     };
     result.reached = Some(Phase::Parse);

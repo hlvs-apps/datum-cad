@@ -9,7 +9,7 @@ use datum_core::ast::Program;
 use datum_core::diag::{Diagnostic, Severity};
 use datum_core::dimension::{driven_dimensions, project_dims, DimKind, ProjectedDim};
 use datum_core::draw::ViewDir;
-use datum_core::eval::evaluate_for_configure;
+use datum_core::eval::evaluate_for_configure_calibrated;
 use datum_core::geom::{lower_shape_to, GeometryBackend, Segment2D, TriMesh};
 use datum_core::span::Span;
 use datum_core::units::Quantity;
@@ -751,20 +751,22 @@ pub fn ladder_metrics(vr: &ViewRender, viewport: (f64, f64)) -> Option<(f64, f64
     layout(vr, viewport).map(|(step, scale, _)| (step, scale))
 }
 
-/// Evaluate `fn_name` with `pinned`, lower the deliverable, and produce the 3D mesh
-/// plus each view's (edges + driven dimensions). On a compile error, an absent
-/// deliverable, or an OCCT failure, returns the diagnostics for the UI to show.
+/// Evaluate `fn_name` with `pinned` (its printed threads built with `calibration`,
+/// LANGUAGE.md §11.4), lower the deliverable, and produce the 3D mesh plus each view's
+/// (edges + driven dimensions). On a compile error, an absent deliverable, or an OCCT
+/// failure, returns the diagnostics for the UI to show.
 pub fn build_render(
     program: &Program,
     fn_name: &str,
     pinned: &BTreeMap<String, Quantity>,
     deflection: f64,
+    calibration: &datum_core::calibration::Calibration,
 ) -> Result<RenderData, Vec<Diagnostic>> {
     let timing = timing_enabled();
     let t_start = Instant::now();
 
     let t_eval0 = Instant::now();
-    let ev = evaluate_for_configure(program, fn_name, pinned);
+    let ev = evaluate_for_configure_calibrated(program, fn_name, pinned, calibration);
     let d_eval = t_eval0.elapsed();
     if ev.diagnostics.iter().any(|d| d.severity == Severity::Error) {
         return Err(ev.diagnostics);
@@ -917,7 +919,7 @@ mod tests {
                 pinned.insert(row.name.clone(), d);
             }
         }
-        build_render(&parsed.program, "cabinet_hinge_mount", &pinned, 0.5)
+        build_render(&parsed.program, "cabinet_hinge_mount", &pinned, 0.5, &None)
             .expect("hinge renders")
             .views
     }
