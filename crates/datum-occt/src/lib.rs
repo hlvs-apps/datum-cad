@@ -7128,7 +7128,12 @@ mod tests {
                 assert_eq!(mesh_text(m), mesh_text(&own.0), "handle {}", h.0);
             }
         }
-        // Really shared: `b` holds `a`'s meshes, the instances one mesh at their own poses.
+        // Really shared: `b` holds `a`'s meshes, the instances one mesh at their own poses
+        // (with the share switched off for the process, `DATUM_SHARED_MESHES=off`, every
+        // backend builds its own: the equalities above are the whole claim).
+        if !shared_meshes::enabled() {
+            return;
+        }
         let arc = |m: &Option<datum_core::collide::MeshInstance>| {
             std::sync::Arc::clone(&m.as_ref().expect("a mesh").mesh)
         };
@@ -7346,24 +7351,31 @@ mod tests {
                 "one record, for its meshing only"
             );
         }
-        // Three meshes; another backend takes each from the share, under its own key.
+        // Three meshes; another backend takes each from the share, under its own key (with
+        // the share switched off for the process, `DATUM_SHARED_MESHES=off`, it builds each
+        // itself: the same three meshes).
         let (af, ac, asl) = (arc(&full_fine), arc(&full_coarse), arc(&solids));
         assert!(!std::sync::Arc::ptr_eq(&af, &ac));
         assert!(!std::sync::Arc::ptr_eq(&af, &asl));
         assert!(!std::sync::Arc::ptr_eq(&ac, &asl));
         let mut d = backend(None);
         let hd = ball(&mut d);
-        assert!(std::sync::Arc::ptr_eq(&arc(&d.collision_mesh(hd)), &ac));
+        let got_coarse = d.collision_mesh(hd);
+        assert_eq!(mesh_text(&got_coarse), mesh_text(&full_coarse));
         let got = d.obtain_meshes(&[hd], MeshOf::Solids, 1).pop().flatten();
-        assert!(std::sync::Arc::ptr_eq(&arc(&got), &asl));
-        let mut held = shared_meshes::Claims::default();
-        match shared_meshes::lookup(&keys[1], &mut held) {
-            shared_meshes::Lookup::Done(o) => {
-                assert!(std::sync::Arc::ptr_eq(&o.mesh().expect("a mesh"), &af));
+        assert_eq!(mesh_text(&got), mesh_text(&solids));
+        if shared_meshes::enabled() {
+            assert!(std::sync::Arc::ptr_eq(&arc(&got_coarse), &ac));
+            assert!(std::sync::Arc::ptr_eq(&arc(&got), &asl));
+            let mut held = shared_meshes::Claims::default();
+            match shared_meshes::lookup(&keys[1], &mut held) {
+                shared_meshes::Lookup::Done(o) => {
+                    assert!(std::sync::Arc::ptr_eq(&o.mesh().expect("a mesh"), &af));
+                }
+                _ => panic!("the fine meshing is in the share"),
             }
-            _ => panic!("the fine meshing is in the share"),
+            drop(held);
         }
-        drop(held);
         // A part with a loose face beside its solid: its whole shape refused (measured, and
         // recorded at both deflections) and its solids meshed; a later run settles the whole
         // shape from the records and still meshes the solids.

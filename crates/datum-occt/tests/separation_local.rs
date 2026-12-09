@@ -151,6 +151,8 @@ fn one_by_one(b: &mut OcctBackend, pairs: &[(Handle, Handle, bool)], eps: f64) -
 #[test]
 fn exact_pairs_are_the_calls_one_by_one_on_any_number_of_threads() {
     let mut b = OcctBackend::new();
+    // The kernel batch itself, not the exact-pair memo: no persistent cache answers a pair.
+    b.set_geom_cache_dir(None);
     let (plate, parts) = plate_and_parts(&mut b);
     // A stale handle: its pair fails with the message the single call fails with.
     let mark = b.arena_mark();
@@ -188,10 +190,18 @@ fn collision_meshes_are_the_meshes_one_by_one() {
         hs.push(plate); // asked twice: meshed once
         hs
     };
-    let mut one = OcctBackend::new();
+    // Each backend builds every mesh itself: neither the process-wide share (the other
+    // backend's meshes) nor a remembered refusal settles one.
+    let isolated = || {
+        let mut b = OcctBackend::new();
+        b.set_geom_cache_dir(None);
+        b.set_shared_meshes(false);
+        b
+    };
+    let mut one = isolated();
     let hs = shapes(&mut one);
     let want: Vec<_> = hs.iter().map(|&h| one.collision_mesh(h)).collect();
-    let mut batch = OcctBackend::new();
+    let mut batch = isolated();
     let hs2 = shapes(&mut batch);
     assert_eq!(hs, hs2);
     let got = batch.collision_meshes(&hs2);
@@ -423,8 +433,10 @@ fn exact_pairs_share_each_operands_boundary_index_exactly() {
     // Every operand recurs in many pairs, on either side, all decided separation-first: the
     // batch builds each operand's boundary index once and shares it between its pairs (and
     // drops it after its last pair) — the results are still the calls one by one, on any
-    // number of threads.
+    // number of threads. The kernel batch itself, not the exact-pair memo: no persistent
+    // cache answers a pair.
     let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
     let (plate, parts) = plate_and_parts(&mut b);
     let mark = b.arena_mark();
     let gone = b.box3(1.0, 1.0, 1.0).expect("box");

@@ -253,6 +253,8 @@ fn a_batch_sharing_its_facts_answers_as_the_serial_calls_without_them() {
 #[test]
 fn an_exact_pairs_batch_sharing_its_facts_measures_as_the_serial_calls_without_them() {
     let mut b = OcctBackend::new();
+    // The kernel batch itself, not the exact-pair memo: no persistent cache answers a pair.
+    b.set_geom_cache_dir(None);
     let bodies = bodies(&mut b);
     let mut pairs = Vec::new();
     for &(_, x) in &bodies {
@@ -344,6 +346,9 @@ fn mesh_scene(b: &mut OcctBackend) -> (Handle, Handle, Handle) {
 #[test]
 fn a_batch_over_a_mesh_keeps_only_the_shapes_its_queries_share() {
     let mut b = OcctBackend::new();
+    // The kernel batch itself, not the exact-pair memo: no persistent cache answers a pair
+    // (a remembered pair is not measured, and its batch's facts are then the last batch's).
+    b.set_geom_cache_dir(None);
     let (mesh, cube, rod) = mesh_scene(&mut b);
     let at = |k: usize| {
         Some(Placement {

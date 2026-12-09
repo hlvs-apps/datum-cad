@@ -14318,6 +14318,10 @@ double OcctCtx::solids_collision_mesh(std::size_t h, double deflection,
     if (shape.IsNull()) {
       throw std::runtime_error("solids_collision_mesh: base shape is null");
     }
+    // A shape without a solid fails before it is copied (the explorer only reads it).
+    if (!TopExp_Explorer(shape, TopAbs_SOLID).More()) {
+      throw std::runtime_error("solids_collision_mesh: the shape has no solid");
+    }
     // The solids in the shape's own frame (its location taken off, its orientation kept,
     // as `collision_mesh_of` meshes the shape), then placed where the shape is.
     BRepBuilderAPI_Copy copier(shape.Located(TopLoc_Location()), Standard_True,
