@@ -634,6 +634,41 @@ fn check_spring_collisions(
     out
 }
 
+/// What one [`spring_pairs_at`] evaluation needed of the members (see
+/// [`spring_pairs_traced`]): the members whose own placement its proofs read, and the
+/// spring-side boxes every other member's box was tested against. When `complete`, a member
+/// that is not `referenced` and whose box [`decides`](Self::decides) — in the evaluated
+/// configuration and in another — gets the same pair rows (no overlap, pass, no diagnostic)
+/// from the box tests alone in both: the evaluation's verdict and diagnostics hold for the
+/// other configuration as well, wherever that member is.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SpringReach {
+    /// Every member's box as the evaluation measured it, in member order.
+    pub boxes: Vec<Option<BBox>>,
+    /// The spring-side boxes of the member tests, each with the box gap a member's box must
+    /// exceed for the test to return at its box prefilter.
+    pub guards: Vec<(Option<BBox>, f64)>,
+    /// The members whose solids the springs' own proofs use (seats, guides, the owners of
+    /// moved hardware) — never decided by boxes.
+    pub referenced: Vec<usize>,
+    /// `false`: some check read the members in another way (a compression spring's proofs,
+    /// a printed leaf's rigid view, a wire spring's pin search): no member is decided by
+    /// boxes alone.
+    pub complete: bool,
+}
+
+impl SpringReach {
+    /// Whether a member with this box is decided by the guards alone: every test of it
+    /// returns at a box prefilter (overlap 0, pass, no diagnostic).
+    pub(crate) fn decides(&self, member: Option<BBox>) -> bool {
+        member.is_some()
+            && self
+                .guards
+                .iter()
+                .all(|(guard, gap)| box_gap(guard, &member).is_some_and(|g| g > *gap))
+    }
+}
+
 pub(crate) fn spring_pairs_at(
     design: &Design,
     graph: &AssemblyGraph,
@@ -643,10 +678,34 @@ pub(crate) fn spring_pairs_at(
     hardware: &[SpringHardware],
     backend: &mut impl GeometryBackend,
 ) -> SpringCollisionReport {
+    spring_pairs_traced(
+        design, graph, frames, poses, members, hardware, backend, None,
+    )
+}
+
+/// [`spring_pairs_at`], also recording what it needed of the members in `reach`
+/// ([`SpringReach`]). The report is the same with or without `reach`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spring_pairs_traced(
+    design: &Design,
+    graph: &AssemblyGraph,
+    frames: &[Option<crate::assembly::Transform>],
+    poses: &spring_pose::PoseSet,
+    members: &[Option<Handle>],
+    hardware: &[SpringHardware],
+    backend: &mut impl GeometryBackend,
+    mut reach: Option<&mut SpringReach>,
+) -> SpringCollisionReport {
     let mut out = SpringCollisionReport {
         diagnostics: poses.diagnostics.clone(),
         ..Default::default()
     };
+    if let Some(r) = reach.as_deref_mut() {
+        // A printed leaf's rigid view replaces its host member, and a compression spring's
+        // proofs read members through its contact patches and bands: not traced.
+        r.complete = design.printed_leaves.is_empty() && poses.elements.is_empty();
+        r.referenced.extend(hardware.iter().filter_map(|h| h.owner));
+    }
     let mut rigid = Vec::new();
     if !design.printed_leaves.is_empty() {
         match spring_pose::printed::leaf_views(design, frames, &poses.general, members, backend) {
@@ -670,6 +729,9 @@ pub(crate) fn spring_pairs_at(
         .iter()
         .map(|h| h.and_then(|h| member_box(backend, h)))
         .collect();
+    if let Some(r) = reach.as_deref_mut() {
+        r.boxes.clone_from(&boxes);
+    }
     let measured: Vec<_> = poses
         .elements
         .iter()
@@ -878,6 +940,22 @@ pub(crate) fn spring_pairs_at(
         })
         .collect();
     for pose in &poses.general {
+        if let Some(r) = reach.as_deref_mut() {
+            // The kinds whose proofs (`bearing` here, `finish` before) read only their
+            // seats and guide. Any other (a wire spring's pin search scans every member)
+            // leaves the trace incomplete.
+            match &pose.body {
+                spring_pose::general::Body::PrintedCoil(coil) => {
+                    r.referenced.push(coil.guide.member);
+                }
+                spring_pose::general::Body::Strip(..)
+                | spring_pose::general::Body::Flexure { .. }
+                | spring_pose::general::Body::Ring { .. } => {}
+                _ => r.complete = false,
+            }
+            r.referenced.extend([pose.members.a, pose.members.b]);
+            r.referenced.extend(pose.members.guide);
+        }
         let diagnostic = |message: String, code| pose.diagnostic(design, message, code);
         let mut row = SpringPoseRow {
             general: true,
@@ -930,6 +1008,15 @@ pub(crate) fn spring_pairs_at(
                     None
                 };
                 let empty_stock = WireClearance::default();
+                if let Some(r) = reach.as_deref_mut() {
+                    // Every member test below: the body's box prefilter, then (off the
+                    // seats) the service band's, then the wire clearance's box gap beyond
+                    // the stock growth (a member carries no stock of its own).
+                    r.guards.push((body_box, stock.growth));
+                    if let Some(Ok((_, bounds))) = &service {
+                        r.guards.push((Some(*bounds), 0.0));
+                    }
+                }
                 let mut measure = |obstacle,
                                    name: &str,
                                    span,
@@ -2378,6 +2465,40 @@ mod tests {
         let report = check_collisions(&d, &g, &mut touching);
         assert_eq!(touching.booleans, 2);
         assert!(report.has_collision());
+    }
+
+    // Value: protects=a member is left out of a reused spring measurement only when every spring-side test of it returns at its box prefilter; fails_when=a member inside a guard's margin, beyond the box gap but within the wire growth, or with an unknown box counts as decided; why_new=SpringReach is new; seam=SpringReach::decides; no_claim=does not pin which guards spring_pairs_traced records
+    #[test]
+    fn spring_reach_decides_a_member_only_beyond_every_guard() {
+        let unit = |x: f64| {
+            Some(BBox {
+                min: [x, 0.0, 0.0],
+                max: [x + 1.0, 1.0, 1.0],
+            })
+        };
+        let none = SpringReach::default();
+        assert!(none.decides(unit(0.0)), "no spring test reads it");
+        assert!(!none.decides(None), "an unknown box decides nothing");
+        let reach = SpringReach {
+            guards: vec![(unit(0.0), 0.5), (unit(10.0), 0.0)],
+            ..SpringReach::default()
+        };
+        assert!(reach.decides(unit(5.0)), "3 mm and 4 mm clear of both");
+        assert!(
+            !reach.decides(unit(1.3)),
+            "beyond the box gap, within the growth"
+        );
+        assert!(!reach.decides(unit(8.95)), "inside the prefilter margin");
+        assert!(!reach.decides(unit(0.5)), "overlapping");
+        assert!(!reach.decides(None));
+        let unknown = SpringReach {
+            guards: vec![(None, 0.0)],
+            ..SpringReach::default()
+        };
+        assert!(
+            !unknown.decides(unit(50.0)),
+            "an unknown spring box decides nothing"
+        );
     }
 
     #[test]

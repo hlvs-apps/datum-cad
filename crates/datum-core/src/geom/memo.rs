@@ -133,6 +133,13 @@ pub struct GeomMemo {
     intern: BTreeMap<Vec<Atom>, StructId>,
     kept: BTreeMap<StructId, MemoSlot>,
     stats: MemoStats,
+    /// [`super::GeometryBackend::valid_single_solid`] of a freshly lowered shape, by its
+    /// content digest ([`shape_digests`]): the same digest is the same geometry built the
+    /// same way, so the same answer ([`Self::single_solid`]).
+    single_solids: BTreeMap<GeomDigest, bool>,
+    /// Kernel measurements of a shape lowered from a content digest, by that digest and the
+    /// measurement's name and parameter bits ([`Self::measured`]).
+    measured: BTreeMap<(GeomDigest, &'static str, Vec<u64>), Vec<f64>>,
 }
 
 impl GeomMemo {
@@ -248,6 +255,60 @@ impl GeomMemo {
     /// Count one instance served from a kept shape.
     pub(crate) fn note_hit(&mut self) {
         self.stats.hits += 1;
+    }
+
+    /// Whether a shape lowered (and not touched since) from content digest `digest` is one
+    /// valid solid, when a shape of that digest was checked before. Two lowerings of one
+    /// digest build the same shape — the geometry cache serves either as the other, byte
+    /// for byte — and the check reads nothing else. `None` when never checked or the memo
+    /// is off.
+    pub(crate) fn single_solid(&self, digest: &GeomDigest) -> Option<bool> {
+        self.enabled
+            .then(|| self.single_solids.get(digest).copied())
+            .flatten()
+    }
+
+    /// Record [`Self::single_solid`]'s answer for `digest` (bounded by [`MAX_KEPT_SHAPES`]
+    /// answers; beyond it a shape is simply checked again).
+    pub(crate) fn record_single_solid(&mut self, digest: GeomDigest, valid: bool) {
+        if self.enabled && self.single_solids.len() < MAX_KEPT_SHAPES {
+            self.single_solids.insert(digest, valid);
+        }
+    }
+
+    /// The values of measurement `what` with parameters `params` (by their bits) of a shape
+    /// lowered from content digest `digest`, when it was recorded. Two lowerings of one digest
+    /// build the same shape ([`Self::single_solid`]), so the same kernel calls on it return
+    /// the same values — PROVIDED `params` carry every other input of the measurement exactly
+    /// (e.g. every bit of the placement the shape was moved by and of any tool solid's
+    /// dimensions): the caller's key must leave nothing out. `None` when never recorded or
+    /// the memo is off.
+    pub(crate) fn measured(
+        &self,
+        digest: &GeomDigest,
+        what: &'static str,
+        params: &[u64],
+    ) -> Option<&[f64]> {
+        if !self.enabled {
+            return None;
+        }
+        self.measured
+            .get(&(*digest, what, params.to_vec()))
+            .map(Vec::as_slice)
+    }
+
+    /// Record [`Self::measured`]'s values (bounded by [`MAX_KEPT_SHAPES`] measurements;
+    /// beyond it a shape is simply measured again).
+    pub(crate) fn record_measured(
+        &mut self,
+        digest: GeomDigest,
+        what: &'static str,
+        params: Vec<u64>,
+        values: Vec<f64>,
+    ) {
+        if self.enabled && self.measured.len() < MAX_KEPT_SHAPES {
+            self.measured.insert((digest, what, params), values);
+        }
     }
 
     /// Count one refused memo operation; a refused instance also forgets the entry so the
@@ -815,5 +876,46 @@ mod tests {
         for off in ["off", "OFF", " Off ", "0", "false", "no"] {
             assert!(!env_enables(Some(off)), "{off:?} disables the memo");
         }
+    }
+
+    // Value: protects=a lowered spring body's single-solid check is answered from the memo only for a digest checked before and only while the memo is on; fails_when=an unchecked digest gets an answer, a recorded answer is changed, or the memo answers while switched off; why_new=the single-solid memo is new; seam=GeomMemo::single_solid / record_single_solid; no_claim=does not pin which shapes general.rs records
+    #[test]
+    fn single_solid_answers_follow_the_digest_and_the_switch() {
+        let (one, two) = ([1u8; 32], [2u8; 32]);
+        let mut memo = GeomMemo::new(true);
+        assert_eq!(memo.single_solid(&one), None);
+        memo.record_single_solid(one, true);
+        memo.record_single_solid(two, false);
+        assert_eq!(memo.single_solid(&one), Some(true));
+        assert_eq!(memo.single_solid(&two), Some(false));
+        memo.set_enabled(false);
+        assert_eq!(memo.single_solid(&one), None, "off: always checked again");
+
+        let mut off = GeomMemo::new(false);
+        off.record_single_solid(one, true);
+        off.set_enabled(true);
+        assert_eq!(off.single_solid(&one), None, "nothing recorded while off");
+    }
+
+    // Value: protects=a measurement of a lowered shape is answered from the memo only for the same digest, name and parameter bits, and only while the memo is on; fails_when=another digest, name or parameter (even -0.0 for 0.0) gets the recorded values, or the memo answers while off; why_new=the measurement memo is new; seam=GeomMemo::measured / record_measured; no_claim=does not pin which measurements the springs record
+    #[test]
+    fn measurements_follow_digest_name_and_parameter_bits() {
+        let (one, two) = ([1u8; 32], [2u8; 32]);
+        let zero = [0.0f64.to_bits()];
+        let mut memo = GeomMemo::new(true);
+        memo.record_measured(one, "fit", zero.to_vec(), vec![1.5, -2.0]);
+        assert_eq!(memo.measured(&one, "fit", &zero), Some(&[1.5, -2.0][..]));
+        assert_eq!(memo.measured(&two, "fit", &zero), None);
+        assert_eq!(memo.measured(&one, "box", &zero), None);
+        assert_eq!(memo.measured(&one, "fit", &[(-0.0f64).to_bits()]), None);
+        memo.set_enabled(false);
+        assert_eq!(memo.measured(&one, "fit", &zero), None);
+        memo.record_measured(two, "fit", zero.to_vec(), vec![3.0]);
+        memo.set_enabled(true);
+        assert_eq!(
+            memo.measured(&two, "fit", &zero),
+            None,
+            "nothing recorded while off"
+        );
     }
 }

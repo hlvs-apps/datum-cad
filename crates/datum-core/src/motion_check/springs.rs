@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use super::{box_gap, certify, interval_travel, Probe, Pt, Sampler, MAX_SAMPLES};
 use crate::assembly::{self, AssemblyEdge, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
-    member_box, spring_hardware, spring_pairs_at, SpringHardware, SPRING_OVERLAP_EPS,
+    member_box, spring_hardware, spring_pairs_traced, SpringHardware, SpringReach,
+    SPRING_OVERLAP_EPS,
 };
 use crate::diag::{Diagnostic, Label, Severity};
 use crate::discharge::Status;
@@ -92,9 +93,62 @@ pub(super) struct Scene<'a> {
     hardware_boxes: Vec<Option<BBox>>,
     retention: RetentionReport,
     rigid_clusters: Vec<usize>,
+    /// Every finished-pose measurement so far, of every sweep (see [`MeasureRecord`]).
+    measured: std::cell::RefCell<Vec<MeasureRecord>>,
 }
 
 type Sample = (Option<Vec<Option<Transform>>>, SolveResult);
+
+/// The most measurements one scene keeps for reuse (a bound on its memory; beyond it a
+/// measurement is simply not kept).
+const MAX_MEASURE_RECORDS: usize = 64;
+
+/// One finished-pose spring measurement ([`SweepProbe::measure_one`]: the springs'
+/// bearings, guides and clearances against every member and fastener) kept for reuse.
+///
+/// The measurement is a pure function of the finished spring poses, every member's solid
+/// (the scene's member at its placement) and every fastener's (its owner's placement); the
+/// scene's design, graph and solids are fixed. So a configuration whose finished poses are
+/// the same — every field, every number by its bits — and whose placements are the same
+/// bits gets the same verdict and diagnostics. A member placed elsewhere does not change
+/// them either when the springs' proofs never read its solid: not one they reference, and
+/// its box decides every test of it in both configurations ([`SpringReach`]). A second
+/// driver that moves only parts far from the springs measures the springs again at the
+/// same poses: that is reused, not recomputed.
+struct MeasureRecord {
+    /// The finished poses' exact identity ([`Self::key`]).
+    poses: String,
+    placements: Vec<Option<Transform>>,
+    reach: SpringReach,
+    status: Status,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl MeasureRecord {
+    /// The finished poses' identity: their full `Debug` form, which prints every field and
+    /// every number in its shortest round-trip form (distinct bits, distinct text; `-0.0`
+    /// too). `None` when a number is not a number (NaN payloads all print alike): never
+    /// reused.
+    fn key(poses: &PoseSet) -> Option<String> {
+        let key = format!("{poses:?}");
+        (!key.contains("NaN")).then_some(key)
+    }
+}
+
+/// Two placements by their exact bits.
+fn same_placement(a: &Option<Transform>, b: &Option<Transform>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a
+            .rot
+            .iter()
+            .flatten()
+            .chain(&a.trans)
+            .zip(b.rot.iter().flatten().chain(&b.trans))
+            .all(|(x, y)| x.to_bits() == y.to_bits()),
+        _ => false,
+    }
+}
 
 impl<'a> Scene<'a> {
     pub(super) fn new(
@@ -163,7 +217,58 @@ impl<'a> Scene<'a> {
             hardware_boxes,
             retention,
             rigid_clusters: retention::bilateral_clusters(design, graph),
+            measured: std::cell::RefCell::new(Vec::new()),
         })
+    }
+
+    /// A kept measurement that holds for these finished poses (`key`) at `placements`,
+    /// `members` the scene's members placed there: its verdict and diagnostics. Every
+    /// member placed differently from the kept configuration must be one the springs'
+    /// proofs never read, decided by its box there and here ([`SpringReach::decides`]).
+    fn reuse_measure(
+        &self,
+        key: &str,
+        placements: &[Option<Transform>],
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Option<(Status, Vec<Diagnostic>)> {
+        let records = self.measured.borrow();
+        // Each moved member's box here, measured once (as `spring_pairs_traced` measures it).
+        let mut boxes: BTreeMap<usize, Option<BBox>> = BTreeMap::new();
+        'records: for record in records.iter() {
+            if record.poses != key || record.placements.len() != placements.len() {
+                continue;
+            }
+            for (j, (kept, here)) in record.placements.iter().zip(placements).enumerate() {
+                if same_placement(kept, here) {
+                    continue;
+                }
+                let reach = &record.reach;
+                if !reach.complete || reach.referenced.contains(&j) {
+                    continue 'records;
+                }
+                let here = *boxes.entry(j).or_insert_with(|| {
+                    members
+                        .get(j)
+                        .copied()
+                        .flatten()
+                        .and_then(|h| member_box(backend, h))
+                });
+                let kept = reach.boxes.get(j).copied().flatten();
+                if !reach.decides(kept) || !reach.decides(here) {
+                    continue 'records;
+                }
+            }
+            return Some((record.status, record.diagnostics.clone()));
+        }
+        None
+    }
+
+    fn remember_measure(&self, record: MeasureRecord) {
+        let mut records = self.measured.borrow_mut();
+        if records.len() < MAX_MEASURE_RECORDS {
+            records.push(record);
+        }
     }
 
     pub(super) fn unswept(&self, ranged: &[usize]) -> Vec<Diagnostic> {
@@ -244,6 +349,7 @@ impl<'a> Scene<'a> {
             ranges: BTreeMap::new(),
             diagnostics: Vec::new(),
             pending: BTreeMap::new(),
+            measured: [0; 2],
         };
         let pts: Vec<_> = qs
             .iter()
@@ -863,6 +969,8 @@ struct SweepProbe<'s, 'd, B> {
     ranges: BTreeMap<SpringSiteId, SpringRange>,
     diagnostics: Vec<Diagnostic>,
     pending: BTreeMap<(u64, u64), Diagnostic>,
+    /// Finished-pose measurements of this sweep: `[measured, reused]` ([`MeasureRecord`]).
+    measured: [usize; 2],
 }
 
 impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
@@ -987,6 +1095,15 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
     }
 
     fn finish(mut self, proven: bool) -> (Vec<SpringRange>, Vec<Diagnostic>) {
+        let [measured, reused] = self.measured;
+        // Only sweeps that reached the springs' finished poses (a sweep of a joint that
+        // drives no spring has nothing to report).
+        if crate::ride_assembly::profiling() && measured + reused > 0 {
+            eprintln!(
+                "[assembly-profile]     springs of joint {}: {} finished poses measured, {reused} reused",
+                self.driver, measured
+            );
+        }
         let certified = proven && self.diagnostics.is_empty();
         for r in self.ranges.values_mut() {
             r.certified = certified;
@@ -1066,16 +1183,43 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             &members,
             self.backend,
         );
-        let measured = spring_pairs_at(
-            self.scene.design,
-            self.scene.graph,
-            placements,
-            &finished,
-            &members,
-            &hardware,
-            self.backend,
-        );
-        let status = measured.status();
+        // The same finished springs measured before in a configuration that differs only in
+        // members their proofs never reach: the same verdict ([`MeasureRecord`]). The
+        // backend's memo switch (`DATUM_GEOM_MEMO`) turns the reuse off.
+        let memo = self.backend.geom_memo().is_some_and(|m| m.enabled());
+        let key = memo.then(|| MeasureRecord::key(&finished)).flatten();
+        let reused = key.as_deref().and_then(|key| {
+            self.scene
+                .reuse_measure(key, placements, &members, self.backend)
+        });
+        self.measured[usize::from(reused.is_some())] += 1;
+        let (status, diagnostics) = match reused {
+            Some(known) => known,
+            None => {
+                let mut reach = SpringReach::default();
+                let measured = spring_pairs_traced(
+                    self.scene.design,
+                    self.scene.graph,
+                    placements,
+                    &finished,
+                    &members,
+                    &hardware,
+                    self.backend,
+                    Some(&mut reach),
+                );
+                let status = measured.status();
+                if let Some(key) = key {
+                    self.scene.remember_measure(MeasureRecord {
+                        poses: key,
+                        placements: placements.clone(),
+                        reach,
+                        status,
+                        diagnostics: measured.diagnostics.clone(),
+                    });
+                }
+                (status, measured.diagnostics)
+            }
+        };
         let q = p.q;
         for p in &finished.general {
             let value = match p.effort {
@@ -1092,7 +1236,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                 certified: false,
             });
         }
-        for d in measured.diagnostics {
+        for d in diagnostics {
             self.diagnostics.push(self.at_driver(d, p.q, p.q));
         }
         if let Err(e) = self.backend.arena_truncate(mark) {
