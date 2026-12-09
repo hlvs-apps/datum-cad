@@ -8031,12 +8031,25 @@ static std::vector<TopoDS_Face> bearing_faces(const TopoDS_Shape& shape,
 }
 
 // The body of `planar_bearing`: the area, the offset and the mask (pushed by the method,
-// dropped by `planar_bearing_measure`). It READS the arena; the only shapes it writes are
-// the faces of `coil` it extrudes (a prism over a face may record new curves on that face's
-// edges) — never `seat`, whose faces only enter non-destructive booleans.
+// dropped by `planar_bearing_measure`). It READS the arena and writes only edges and
+// vertices a prism of the mask sweeps: `BRepPrimAPI_MakePrism` (no copy) records the new
+// lateral faces' curves on the edges of the face it extrudes, and points on its vertices.
+// * The probe prisms extrude faces of `coil`: those writes stay on the coil's own edges.
+// * Each mask prism extrudes a face of the non-destructive common of a SEAT face with a
+//   probe prism. That face keeps the seat's unsplit edges (or IS the seat face), so the
+//   prism would write the SEAT, which other coils of a measurement batch read at the same
+//   time. With `private_mask` (the measurement, whose mask is dropped) the prism extrudes a
+//   private copy of the face (`BRepBuilderAPI_Copy`: the same geometry, tolerances and
+//   sub-shape order, no shared TShape), so the seat is only READ. The area and the offset
+//   are measured before any mask prism, and the extrusion of the copy succeeds or fails
+//   exactly as the face's own would (the same sweep on the same geometry), so the values and
+//   errors are the method's (a copy that fails, never seen, is an error of its own). Only the
+//   dropped mask's curves are no longer left on the seat: they name surfaces of that
+//   discarded mask alone, so no lookup by face ever finds them.
 static TopoDS_Compound planar_bearing_mask(const OcctCtx& ctx, std::size_t coil,
                                            std::size_t seat, rust::Slice<const double> plane,
-                                           double tolerance, double& area, double& offset) {
+                                           double tolerance, bool private_mask, double& area,
+                                           double& offset) {
   try {
     if (plane.size() != 9 || !std::isfinite(tolerance) || tolerance <= 0.0) {
       throw std::runtime_error("invalid spring bearing plane");
@@ -8092,7 +8105,16 @@ static TopoDS_Compound planar_bearing_mask(const OcctCtx& ctx, std::size_t coil,
               throw std::runtime_error("finished spring bearing has more than one height");
             }
             offset = signed_offset;
-            builder.Add(mask, bearing_prism(f.Current(), axis, tolerance));
+            if (private_mask) {
+              BRepBuilderAPI_Copy copier(f.Current(), /*copyGeom=*/Standard_True,
+                                         /*copyMesh=*/Standard_False);
+              if (!copier.IsDone() || copier.Shape().IsNull()) {
+                throw std::runtime_error("spring bearing patch could not be copied");
+              }
+              builder.Add(mask, bearing_prism(copier.Shape(), axis, tolerance));
+            } else {
+              builder.Add(mask, bearing_prism(f.Current(), axis, tolerance));
+            }
             area += patch_area;
           }
         }
@@ -8107,8 +8129,8 @@ static TopoDS_Compound planar_bearing_mask(const OcctCtx& ctx, std::size_t coil,
 std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
                                    rust::Slice<const double> plane, double tolerance,
                                    double& area, double& offset) {
-  const TopoDS_Compound mask =
-      planar_bearing_mask(*this, coil, seat, plane, tolerance, area, offset);
+  const TopoDS_Compound mask = planar_bearing_mask(*this, coil, seat, plane, tolerance,
+                                                   /*private_mask=*/false, area, offset);
   return area > 0.0 ? push(mask) : 0;
 }
 
@@ -8116,7 +8138,8 @@ bool OcctCtx::planar_bearing_measure(std::size_t coil, std::size_t seat,
                                      rust::Slice<const double> plane, double tolerance,
                                      double& area, double& offset) const {
   try {
-    planar_bearing_mask(*this, coil, seat, plane, tolerance, area, offset);
+    planar_bearing_mask(*this, coil, seat, plane, tolerance, /*private_mask=*/true, area,
+                        offset);
     return area > 0.0;
   } catch (const std::exception&) {
     throw;  // the method's own error, exactly

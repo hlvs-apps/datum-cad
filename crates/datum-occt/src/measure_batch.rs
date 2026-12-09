@@ -20,6 +20,10 @@
 //!   faces' edges (as the serial call does). So a coil is measured by one chain at most and
 //!   by nothing else of the batch ([`private_coils`]); a batch that breaks this runs one job
 //!   after the other on the caller's thread (the same answers).
+//! * Its SEAT is only read, although seats are shared (parallel coils between the same two
+//!   plates): the mask prisms over the seat's patches — faces of a non-destructive common
+//!   that keep the seat's own edges — extrude private copies of those faces
+//!   (`planar_bearing_measure` in `shim.cpp`), never the seat's edges.
 //!
 //! The answers are DETERMINISTIC whatever the thread count or schedule: each chain is
 //! computed whole by one thread from the same inputs and stored at its index.
@@ -42,7 +46,8 @@ struct Shared<'a>(&'a ffi::OcctCtx);
 // module docs and `shim.h`). The batch borrows the backend mutably for its whole run
 // ([`answer_chains`] is only reached through `&mut OcctBackend`), so nothing pushes,
 // truncates or meshes on the context meanwhile. The shared-state writes the measurements make
-// are made harmless before the workers start (operands frozen, coils private to one chain).
+// are made harmless before the workers start (operands frozen, coils private to one chain);
+// a planar bearing's seat is only read (its mask prisms extrude private copies).
 unsafe impl Sync for Shared<'_> {}
 
 fn kernel(e: cxx::Exception) -> GeometryError {

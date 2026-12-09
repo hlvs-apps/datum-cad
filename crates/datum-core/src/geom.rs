@@ -1031,8 +1031,10 @@ pub fn measure_job_serial<B: GeometryBackend + ?Sized>(
             let bearing = backend
                 .planar_bearing(coil, seat, center, coil_outward, seat_inward, tolerance)
                 .map(|b| b.map(|(area, _, offset)| (area, offset)));
-            let _ = backend.arena_truncate(mark);
-            MeasureAnswer::Bearing(bearing)
+            // Releasing the mask can only fail on an exhausted arena generation counter; then
+            // the job answers with that error (after the bearing's own, should it have one).
+            let released = backend.arena_truncate(mark);
+            MeasureAnswer::Bearing(bearing.and_then(|b| released.map(|()| b)))
         }
     }
 }
