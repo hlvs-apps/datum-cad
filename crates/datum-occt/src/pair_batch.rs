@@ -24,8 +24,10 @@
 //!
 //! The answers are DETERMINISTIC whatever the thread count or schedule: each query is
 //! computed whole by one thread from the same inputs, and the answers are stored at their
-//! query's index. BRepExtrema's own parallel distance cuts its work by the size of OCCT's
-//! default thread pool (a constant of the process), never by which threads are free.
+//! query's index. BRepExtrema's own parallel distance (and the shim's gap engine, which runs
+//! its algorithm) cuts its work by the size of OCCT's default thread pool (a constant of the
+//! process), never by which threads are free — so whether a query spreads it over OCCT's pool
+//! at all (not when the batch's workers already fill every thread) changes no bit.
 //!
 //! [`GeometryBackend::pair_queries_until`]: datum_core::geom::GeometryBackend::pair_queries_until
 //! [`pair_query_serial`]: datum_core::geom::pair_query_serial
@@ -74,8 +76,10 @@ struct Shared<'a>(&'a ffi::OcctCtx);
 unsafe impl Sync for Shared<'_> {}
 
 impl Shared<'_> {
-    /// The answer to one query (never panics: every kernel failure is its message).
-    fn answer(&self, q: &PairQuery) -> PairAnswer {
+    /// The answer to one query (never panics: every kernel failure is its message);
+    /// `inner_parallel`: whether its distances may also spread over OCCT's thread pool (the
+    /// same answer either way).
+    fn answer(&self, q: &PairQuery, inner_parallel: bool) -> PairAnswer {
         let mut place = [0.0f64; 16];
         for (k, at) in [q.a_at, q.b_at].into_iter().enumerate() {
             if let Some(p) = at {
@@ -93,7 +97,7 @@ impl Shared<'_> {
         };
         let raw = self
             .0
-            .pair_query(q.a.0, q.b.0, &place, measure, apart_above);
+            .pair_query(q.a.0, q.b.0, &place, measure, apart_above, inner_parallel);
         PairAnswer {
             first: if raw.first_ok {
                 Ok(raw.first)
@@ -137,12 +141,12 @@ pub(crate) fn answer_until(
     let slots: Vec<OnceLock<PairAnswer>> = (0..n).map(|_| OnceLock::new()).collect();
     let next = AtomicUsize::new(0);
     let first_stop = AtomicUsize::new(usize::MAX);
-    let work = || loop {
+    let work = |inner_parallel: bool| loop {
         let i = next.fetch_add(1, Ordering::Relaxed);
         if i >= n || i > first_stop.load(Ordering::Relaxed) {
             break;
         }
-        let a = shared.answer(&queries[i]);
+        let a = shared.answer(&queries[i], inner_parallel);
         if stop(&a) {
             first_stop.fetch_min(i, Ordering::Relaxed);
         }
@@ -150,14 +154,19 @@ pub(crate) fn answer_until(
     };
     match pool() {
         Some(pool) if n > 1 && pool.current_num_threads() > 1 => {
-            let workers = pool.current_num_threads().min(n);
+            let threads = pool.current_num_threads();
+            let workers = threads.min(n);
+            // A worker per thread keeps every core busy: each query then measures its
+            // distances on its own worker. Fewer queries than threads leave cores free for
+            // OCCT's pool.
+            let inner_parallel = workers < threads;
             pool.scope(|s| {
                 for _ in 0..workers {
-                    s.spawn(|_| work());
+                    s.spawn(|_| work(inner_parallel));
                 }
             });
         }
-        _ => work(),
+        _ => work(true),
     }
     slots.into_iter().map(OnceLock::into_inner).collect()
 }

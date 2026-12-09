@@ -36,6 +36,25 @@ pub fn xcaf_open_documents() -> usize {
     ffi::xcaf_open_documents()
 }
 
+/// TESTS: `true` measures this thread's boundary gaps and distances (`distance`,
+/// `separation`, the batch's distance queries answered on this thread) with OCCT's
+/// `BRepExtrema_DistShapeShape` itself instead of the shim's gap engine, which computes the
+/// same algorithm with each face's UV bounds and classifier built once per query —
+/// `tests/gap_engine.rs` compares the two bit for bit. `false` (the default) restores the
+/// engine.
+#[doc(hidden)]
+pub fn measure_gaps_by_reference(on: bool) {
+    ffi::set_gap_reference(on);
+}
+
+/// TESTS: how many boundary gaps and distances the shim's gap engine has measured on this
+/// thread (it stays 0 on an OCCT version the engine is not enabled for, where every gap is
+/// `BRepExtrema_DistShapeShape`'s).
+#[doc(hidden)]
+pub fn gap_engine_queries() -> u64 {
+    ffi::gap_engine_queries()
+}
+
 /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
 /// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).
 pub fn occt_version() -> String {
@@ -129,6 +148,13 @@ mod ffi {
 
         /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`).
         fn occt_version() -> String;
+
+        /// TESTS: `true` sends this thread's boundary gaps and distances to OCCT's
+        /// `BRepExtrema_DistShapeShape` itself instead of the shim's gap engine.
+        fn set_gap_reference(on: bool);
+
+        /// TESTS: how many queries the shim's gap engine has measured on this thread.
+        fn gap_engine_queries() -> u64;
 
         /// Whether `render_shaded` draws through X11 / GLX and so needs an X display (the
         /// shim's `DATUM_RENDER_XW`: Linux, FreeBSD); false on macOS (Cocoa / CGL).
@@ -419,6 +445,7 @@ mod ffi {
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         /// One independent pair query of a batch, READING the context only (safe to call
         /// on several threads at once while nothing mutates it; see `shim.h`).
+        /// `inner_parallel`: whether its distances may also use OCCT's thread pool.
         fn pair_query(
             self: &OcctCtx,
             a: usize,
@@ -426,6 +453,7 @@ mod ffi {
             place: &[f64],
             measure: u8,
             apart_above: f64,
+            inner_parallel: bool,
         ) -> PairAnswerRaw;
         /// Freeze the operands of a batch before its queries run (see `shim.h`).
         fn freeze_operands(self: Pin<&mut OcctCtx>, handles: &[usize]);

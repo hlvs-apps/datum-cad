@@ -523,8 +523,10 @@ struct OcctCtx {
   // shared TShapes, every boolean is non-destructive and single-threaded (it copies what
   // it would modify), and nothing meshes (BRepMesh writes triangulations into shared faces
   // — never run here). Never throws: an error is the answer's message.
+  // `inner_parallel`: whether its distances may also spread over OCCT's thread pool (no
+  // when the batch's workers keep every core busy already; the answer is the same).
   PairAnswerRaw pair_query(std::size_t a, std::size_t b, rust::Slice<const double> place,
-                           std::uint8_t measure, double apart_above) const;
+                           std::uint8_t measure, double apart_above, bool inner_parallel) const;
   // FREEZE every live shape of `handles` before a batch of `pair_query` calls over them:
   // clear its top-level TShape's `Free` flag, the one shared-state write a query makes
   // (`TopoDS_Builder::Add` clears it on a shape it puts into a compound — `boundary_gap`
@@ -622,6 +624,12 @@ struct OcctCtx {
 };
 
 std::unique_ptr<OcctCtx> new_ctx();
+// TESTS: `true` sends this thread's boundary gaps and distances to BRepExtrema_DistShapeShape
+// itself instead of the shim's gap engine (the same values, bit for bit).
+void set_gap_reference(bool on);
+// TESTS: how many queries the gap engine has measured on this thread (0 where OCCT's version
+// has no engine).
+std::uint64_t gap_engine_queries();
 rust::String occt_version();
 // Whether `render_shaded` draws through X11 / GLX (`DATUM_RENDER_XW`: Linux, FreeBSD) and so
 // needs an X display; false where OCCT's GL driver uses the platform's own (macOS: Cocoa).
