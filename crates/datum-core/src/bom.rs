@@ -8,6 +8,12 @@
 //! quantity 6. The norm reference comes from the part's [`Process::Purchased`]
 //! marker (the part's provenance), so the BOM cites exactly what the IR recorded.
 //!
+//! The BOM counts per MACHINE, like the per-part export ([`crate::part_plan`]): a mechanism
+//! emitted in several poses (`emit guide; emit release;` of one machine) is bought once — an
+//! emit that is another pose of a machine an earlier emit planned
+//! ([`crate::part_plan::RepeatedPose`]: the same prints, coils, hinges and purchased items,
+//! each as often) adds none of the screws, washers and springs it installs.
+//!
 //! Determinism is a hard invariant: the grouping uses a [`BTreeMap`] keyed on the
 //! sort key (never a `HashMap`), so two runs of the same design produce a
 //! byte-identical table. The order is `(designation, norm, kind-name)` — designation
@@ -29,7 +35,7 @@ use std::fmt::Write as _;
 /// equal. Designation leads because it is the human-facing order; the norm and the
 /// kind name follow as stable, total tie-breakers.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct LineKey {
+pub(crate) struct LineKey {
     designation: String,
     norm: String,
     kind_name: &'static str,
@@ -71,60 +77,79 @@ impl Bom {
 
     /// Count the living-hinge prints shared by the supplied emitted poses.
     pub fn of_roots(design: &Design, roots: impl IntoIterator<Item = crate::ir::ShapeId>) -> Bom {
-        Self::with_print_plan(design, || {
-            let roots: Vec<_> = roots
-                .into_iter()
-                .map(|root| ("assembly", Some(root)))
-                .collect();
-            crate::part_plan::plan_named_parts(design, &roots)
-        })
+        let roots: Vec<_> = roots
+            .into_iter()
+            .map(|root| ("assembly", Some(root)))
+            .collect();
+        Self::with_print_plan(design, &roots)
     }
 
     /// Use the same fabrication plan and file stems as the per-part export.
     pub fn of_emits(design: &Design, emits: &[crate::eval::EmittedDeliverable]) -> Bom {
-        Self::with_print_plan(design, || crate::part_plan::plan_parts(design, emits))
+        let emits: Vec<_> = emits.iter().map(|e| (e.name.as_str(), e.shape)).collect();
+        Self::with_print_plan(design, &emits)
     }
 
-    fn with_print_plan(design: &Design, plan: impl FnOnce() -> crate::part_plan::PartPlan) -> Bom {
+    /// The BOM of `design` whose deliverables are `emits` (name, root), counted per MACHINE
+    /// like the per-part export: an emit that is another pose of a machine an earlier emit
+    /// planned ([`crate::part_plan::RepeatedPose`]) adds none of the hardware and springs
+    /// that pose holds — each installation is counted with the emit that holds it first.
+    /// The living-hinge prints are the export's print plan's.
+    fn with_print_plan(design: &Design, emits: &[(&str, Option<crate::ir::ShapeId>)]) -> Bom {
+        let has_hinge = design
+            .spring_sites
+            .iter()
+            .any(|s| matches!(s.mount, crate::spring::SpringMount::Flexure { .. }));
+        // Only a mechanism emitted more than once can hold another pose of a machine.
+        let poses = crate::mounting::applies(design)
+            && emits.iter().filter(|(_, root)| root.is_some()).count() > 1;
+        let plan = (has_hinge || poses).then(|| crate::part_plan::plan_named_parts(design, emits));
+        let held = plan
+            .as_ref()
+            .filter(|plan| !plan.repeated_poses.is_empty())
+            .map(|plan| FirstHolders::new(design, emits, plan));
         // Group into counted lines with a BTreeMap (NEVER a HashMap) so the order is
         // a deterministic function of the key — same source ⇒ same BOM, byte for byte.
         let mut groups: BTreeMap<LineKey, usize> = BTreeMap::new();
         // Each installation consumes its hardware, even when several bolts refer
         // to the same let-bound catalog part. A loose purchased item counts once.
+        // An installation first held by another pose of a machine is that machine's.
         let mut installed = vec![0usize; design.standard_parts.len()];
-        for connector in &design.connectors {
+        let mut referenced = vec![false; design.standard_parts.len()];
+        for (c, connector) in design.connectors.iter().enumerate() {
+            let counted = held.as_ref().is_none_or(|h| h.counts_connector(c));
             for index in connector.fastener().into_iter().chain(connector.washer()) {
-                if let Some(qty) = installed.get_mut(index) {
+                if let Some(seen) = referenced.get_mut(index) {
+                    *seen = true;
+                }
+                if let Some(qty) = installed.get_mut(index).filter(|_| counted) {
                     *qty += 1;
                 }
             }
         }
         for (index, part) in design.standard_parts.iter().enumerate() {
-            let key = line_key(part);
-            *groups.entry(key).or_insert(0) += installed[index].max(1);
+            let qty = if referenced[index] {
+                installed[index]
+            } else {
+                1
+            };
+            if qty > 0 {
+                *groups.entry(line_key(part)).or_insert(0) += qty;
+            }
         }
         // Each site in a checked design belongs to at least one emitted assembly.
         // A site ID is the same physical application in every view of that assembly.
-        let mut has_hinge = false;
-        for site in &design.spring_sites {
-            if matches!(site.mount, crate::spring::SpringMount::Flexure { .. }) {
-                has_hinge = true;
+        for (i, site) in design.spring_sites.iter().enumerate() {
+            if held.as_ref().is_some_and(|h| !h.counts_site(i)) {
                 continue;
             }
-            if let Some(mut key) = design
-                .springs
-                .get(site.spring.0)
-                .and_then(|spec| spring_line_key(spec.kind))
-            {
-                if let Some(name) = design.coil_names.get(&site.spring) {
-                    key.designation = format!("{} — {}", name.name, key.designation);
-                }
+            if let Some(key) = site_line_key(design, site) {
                 *groups.entry(key).or_insert(0) += 1;
             }
         }
 
         if has_hinge {
-            for part in plan().parts {
+            for part in plan.map(|plan| plan.parts).unwrap_or_default() {
                 let Some(print) = part.hinge else {
                     continue;
                 };
@@ -258,10 +283,90 @@ impl Bom {
     }
 }
 
+/// Which emit holds each connector and spring site FIRST (in emit order), and which emits
+/// are another pose of a machine planned before: an installation is counted unless the
+/// first emit holding it is such a pose — the rule the print plan counts printed coils by.
+/// A connector is held by an emit whose graph has it as an edge (the hardware its
+/// assembled STEP places); a site by an emit whose graph resolves both its seats. One that
+/// no emit holds is counted, as before.
+struct FirstHolders {
+    connectors: Vec<Option<usize>>,
+    sites: Vec<Option<usize>>,
+    repeated: std::collections::BTreeSet<usize>,
+}
+
+impl FirstHolders {
+    fn new(
+        design: &Design,
+        emits: &[(&str, Option<crate::ir::ShapeId>)],
+        plan: &crate::part_plan::PartPlan,
+    ) -> Self {
+        let mut held = FirstHolders {
+            connectors: vec![None; design.connectors.len()],
+            sites: vec![None; design.spring_sites.len()],
+            repeated: plan.repeated_poses.iter().map(|p| p.emit).collect(),
+        };
+        for (e, &(_, root)) in emits.iter().enumerate() {
+            let Some(root) = root else {
+                continue;
+            };
+            let graph = crate::assembly::build_graph_for(design, root);
+            for edge in &graph.edges {
+                if let Some(first) = held.connectors.get_mut(edge.connector) {
+                    first.get_or_insert(e);
+                }
+            }
+            if design.spring_sites.is_empty() {
+                continue;
+            }
+            let bindings = crate::spring::SpringBindings::new(design, &graph);
+            for (site, first) in design.spring_sites.iter().zip(&mut held.sites) {
+                if matches!(bindings.resolve(site), Ok(Some(_))) {
+                    first.get_or_insert(e);
+                }
+            }
+        }
+        held
+    }
+
+    fn counts(&self, first: Option<&Option<usize>>) -> bool {
+        first
+            .copied()
+            .flatten()
+            .is_none_or(|e| !self.repeated.contains(&e))
+    }
+
+    /// Whether connector `c`'s fastener and washer are counted.
+    fn counts_connector(&self, c: usize) -> bool {
+        self.counts(self.connectors.get(c))
+    }
+
+    /// Whether spring site `i`'s spring is counted.
+    fn counts_site(&self, i: usize) -> bool {
+        self.counts(self.sites.get(i))
+    }
+}
+
+/// The BOM line of the spring a site installs (its part name first when it has one); `None`
+/// for a printed leaf and a living hinge (part of their prints, not a line of their own).
+pub(crate) fn site_line_key(design: &Design, site: &crate::spring::SpringSite) -> Option<LineKey> {
+    if matches!(site.mount, crate::spring::SpringMount::Flexure { .. }) {
+        return None;
+    }
+    let mut key = design
+        .springs
+        .get(site.spring.0)
+        .and_then(|spec| spring_line_key(spec.kind))?;
+    if let Some(name) = design.coil_names.get(&site.spring) {
+        key.designation = format!("{} — {}", name.name, key.designation);
+    }
+    Some(key)
+}
+
 /// The grouping/sort key of a standard part: its norm (purchased provenance, falling
 /// back to the kind's canonical norm reference if — defensively — the process were
 /// not purchased), its designation, and its kind name.
-fn line_key(part: &StandardPart) -> LineKey {
+pub(crate) fn line_key(part: &StandardPart) -> LineKey {
     LineKey {
         designation: part.designation.clone(),
         norm: norm_reference(part),

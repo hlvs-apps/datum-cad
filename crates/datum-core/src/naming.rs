@@ -2202,7 +2202,11 @@ pub struct PartsLine {
 }
 
 /// The named parts the emitted deliverables `roots` hold (each root once, each leaf member
-/// once; a named root counts as one assembly), sorted by name — deterministic.
+/// once; a named root counts as one assembly), sorted by name — deterministic. Counted per
+/// MACHINE like the per-part export: a root that is another pose of a machine an earlier root
+/// holds ([`crate::part_plan::RepeatedPose`]) adds only the members the export plans again
+/// (its prints without a content digest), never its assembly; printed coils are the
+/// export's prints and counts.
 pub fn parts_list(design: &Design, roots: &[ShapeId]) -> Vec<PartsLine> {
     let mut out: BTreeMap<String, PartsLine> = BTreeMap::new();
     let mut seen: std::collections::BTreeSet<ShapeId> = std::collections::BTreeSet::new();
@@ -2227,12 +2231,25 @@ pub fn parts_list(design: &Design, roots: &[ShapeId]) -> Vec<PartsLine> {
                 .qty += 1;
         }
     };
-    for &root in roots {
+    // The print plan of the roots: the printed coils' prints, and the roots that are another
+    // pose of a machine (only a mechanism emitted more than once can hold one).
+    let plan = (!design.coil_names.is_empty()
+        || (crate::mounting::applies(design) && roots.len() > 1))
+        .then(|| {
+            let emits: Vec<_> = roots.iter().map(|&root| ("assembly", Some(root))).collect();
+            crate::part_plan::plan_named_parts(design, &emits)
+        });
+    let repeated = |e: usize| {
+        plan.as_ref()
+            .and_then(|p| p.repeated_poses.iter().find(|pose| pose.emit == e))
+    };
+    for (e, &root) in roots.iter().enumerate() {
         if !seen.insert(root) {
             continue;
         }
+        let pose = repeated(e);
         let members = crate::assembly::leaf_members(design, root);
-        if members != [root] {
+        if members != [root] && pose.is_none() {
             add(
                 root,
                 design.manufacturing.assemblies.contains(&root),
@@ -2240,14 +2257,15 @@ pub fn parts_list(design: &Design, roots: &[ShapeId]) -> Vec<PartsLine> {
             );
         }
         for m in members {
-            if seen.insert(m) || m == root {
+            if (seen.insert(m) || m == root)
+                && pose.is_none_or(|pose| pose.recounted.contains(&m))
+            {
                 add(m, false, &mut out);
             }
         }
     }
     if !design.coil_names.is_empty() {
-        let emits: Vec<_> = roots.iter().map(|&root| ("assembly", Some(root))).collect();
-        for part in crate::part_plan::plan_named_parts(design, &emits).parts {
+        for part in plan.map(|plan| plan.parts).unwrap_or_default() {
             if let (Some(_), Some(member)) = (part.coil, part.member) {
                 out.insert(
                     part.name.clone(),
