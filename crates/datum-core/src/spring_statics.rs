@@ -1035,6 +1035,15 @@ impl Model<'_> {
         Some(())
     }
 
+    /// Charge `count` samples over `joints` joint rows, one after another as they would be
+    /// taken (`None`: the budget ran out on one of them).
+    fn charge_many(&self, count: usize, joints: usize) -> Option<()> {
+        for _ in 0..count {
+            self.charge(joints)?;
+        }
+        Some(())
+    }
+
     /// Whether a sample at `x` measures exactly what one at `at` does: the two agree, bit
     /// for bit, in every observed coordinate ([`observed_coordinates`]). Every number of a
     /// [`Sample`] but its placements is then the same, bit for bit.
@@ -1339,7 +1348,7 @@ struct System<'a> {
     rows: Vec<&'a [f64]>,
     constraints: Vec<f64>,
     inequality: Vec<usize>,
-    basis: Basis,
+    basis: std::borrow::Cow<'a, Basis>,
     multipliers: Vec<f64>,
     balance: Vec<f64>,
     scale: f64,
@@ -1355,12 +1364,18 @@ impl<'a> System<'a> {
     ) -> Option<Self> {
         let mut rows = Vec::new();
         let mut constraints = Vec::new();
-        for ((kind, value), row) in sample.constraints.iter().zip(&diff.equality) {
+        // The rows before the first one left out are the equality rows'.
+        let mut common = None;
+        for (k, ((kind, value), row)) in sample.constraints.iter().zip(&diff.equality).enumerate()
+        {
             if include_unmodeled || !matches!(kind, StaticsConstraint::UnmodeledReaction { .. }) {
                 rows.push(row.as_slice());
                 constraints.push(*value);
+            } else {
+                common.get_or_insert(k);
             }
         }
+        let common = common.unwrap_or(rows.len());
         let mut inequality = Vec::new();
         for (i, ((gap, row), active)) in sample.gaps.iter().zip(&diff.stops).zip(active).enumerate()
         {
@@ -1370,7 +1385,7 @@ impl<'a> System<'a> {
                 constraints.push(*gap);
             }
         }
-        let basis = Basis::new(&rows);
+        let basis = diff.basis_of(&rows, common);
         let (multipliers, balance) = basis.multipliers(&rows, gradient)?;
         let scale = rows
             .iter()
@@ -1493,15 +1508,9 @@ impl Model<'_> {
         let seed_diff = self
             .difference(&base, &x, &sample)
             .ok_or_else(|| fail("the closed seed derivatives could not be evaluated"))?;
+        let seed_x = x.clone();
         self.check_couples(&seed_diff, &sample)?;
-        let equality_rank = Basis::new(
-            &seed_diff
-                .equality
-                .iter()
-                .map(Vec::as_slice)
-                .collect::<Vec<_>>(),
-        )
-        .rank();
+        let equality_rank = seed_diff.equality_basis().rank();
 
         // Start from the closed modeled pose, then transfer its numerical
         // anchoring energy to the physical loads. Retry a failed increment at
@@ -1570,9 +1579,7 @@ impl Model<'_> {
             let diff = self
                 .difference(&base, &x, &sample)
                 .ok_or_else(|| fail("the continuation derivatives could not be evaluated"))?;
-            if Basis::new(&diff.equality.iter().map(Vec::as_slice).collect::<Vec<_>>()).rank()
-                != equality_rank
-            {
+            if diff.equality_basis().rank() != equality_rank {
                 return Err(self.error(
                     "the loop or driver Jacobian changes rank along the settled branch",
                     "E0843",
@@ -1628,7 +1635,11 @@ impl Model<'_> {
             seed: &seed,
             fraction: 1.0,
         };
-        let report = self.finish(&ramp, &x, &active)?;
+        // A seed that balances already is the settled pose: its evaluation is reused.
+        let seed_at = (seed_x.len() == x.len()
+            && seed_x.iter().zip(&x).all(|(a, b)| a.to_bits() == b.to_bits()))
+        .then_some((&sample, &seed_diff));
+        let report = self.finish(&ramp, &x, &active, seed_at)?;
         let coords = self.expand(&base, &x);
         let solved = assembly::walk_with(self.design, self.graph, &coords).0;
         if !self.walk.closes(&solved.placements) {
@@ -1941,7 +1952,12 @@ impl Model<'_> {
             .filter(|((kind, _), _)| !matches!(kind, StaticsConstraint::Driver { .. }))
             .map(|(_, r)| r.as_slice())
             .collect();
-        let free = Basis::new(&rows).null(diff.gradient.len());
+        let common = sample
+            .constraints
+            .iter()
+            .position(|(kind, _)| matches!(kind, StaticsConstraint::Driver { .. }))
+            .unwrap_or(rows.len());
+        let free = diff.basis_of(&rows, common).null(diff.gradient.len());
         for (load, angular) in self.loads.iter().zip(&diff.angular) {
             if load.spec.couple == [0.0; 3] {
                 continue;
@@ -1996,7 +2012,8 @@ fn critical_tangent(diff: &Linearization, system: &System<'_>) -> Vec<Vec<f64>> 
                 .filter_map(|(i, _)| diff.stops.get(i).map(Vec::as_slice)),
         )
         .collect();
-    Basis::new(&strong_rows).null(diff.gradient.len())
+    diff.basis_of(&strong_rows, diff.equality.len())
+        .null(diff.gradient.len())
 }
 
 struct Report {
@@ -2010,15 +2027,52 @@ struct Report {
 }
 
 impl Model<'_> {
-    fn finish(&self, ramp: &Ramp<'_>, x: &[f64], active: &[bool]) -> Result<Report, Diagnostic> {
+    /// `seed`: the sample and difference already taken at exactly `x` (from `ramp.base`),
+    /// whose couples were checked — the same numbers this evaluation would produce, so only
+    /// charged again.
+    fn finish(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        active: &[bool],
+        seed: Option<(&Sample, &Linearization)>,
+    ) -> Result<Report, Diagnostic> {
         let fail = |why| self.error(why, "E0842");
-        let sample = self
-            .sample(ramp.base, x)
-            .ok_or_else(|| fail("the settled pose could not be evaluated"))?;
-        let diff = self
-            .difference(ramp.base, x, &sample)
-            .ok_or_else(|| fail("the settled derivatives could not be evaluated"))?;
-        self.check_couples(&diff, &sample)?;
+        let evaluated;
+        let (sample, diff) = match seed {
+            Some(at) => {
+                self.charge(ramp.base.len())
+                    .ok_or_else(|| fail("the settled pose could not be evaluated"))?;
+                self.charge_many(2 * x.len(), ramp.base.len())
+                    .ok_or_else(|| fail("the settled derivatives could not be evaluated"))?;
+                // Debug builds check the reuse against the evaluation it stands for.
+                #[cfg(debug_assertions)]
+                {
+                    let budget = self.sample_budget.get();
+                    self.sample_budget.set(usize::MAX);
+                    let s = self.sample(ramp.base, x);
+                    let d = s.as_ref().and_then(|s| self.difference(ramp.base, x, s));
+                    self.sample_budget.set(budget);
+                    debug_assert!(
+                        s.is_some_and(|s| same_measure(&s, at.0))
+                            && d.is_some_and(|d| d.same_bits(at.1)),
+                        "the settled pose's reused evaluation differs"
+                    );
+                }
+                at
+            }
+            None => {
+                let sample = self
+                    .sample(ramp.base, x)
+                    .ok_or_else(|| fail("the settled pose could not be evaluated"))?;
+                let diff = self
+                    .difference(ramp.base, x, &sample)
+                    .ok_or_else(|| fail("the settled derivatives could not be evaluated"))?;
+                self.check_couples(&diff, &sample)?;
+                evaluated = (sample, diff);
+                (&evaluated.0, &evaluated.1)
+            }
+        };
 
         // Include all touching contacts for identifiability, even if the
         // working set found a valid equilibrium with a subset carrying force.
@@ -2028,9 +2082,9 @@ impl Model<'_> {
             .zip(active)
             .map(|(&touch, &active)| touch && active)
             .collect();
-        let system = System::new(&sample, &diff, &working, &diff.gradient, true)
+        let system = System::new(sample, diff, &working, &diff.gradient, true)
             .ok_or_else(|| fail("the settled force balance could not be evaluated"))?;
-        let all = System::new(&sample, &diff, &touching, &diff.gradient, true)
+        let all = System::new(sample, diff, &touching, &diff.gradient, true)
             .ok_or_else(|| fail("the settled contact rank could not be evaluated"))?;
         let tolerance = EQUILIBRIUM_TOL * system.scale;
         let closure = sample
@@ -2065,10 +2119,10 @@ impl Model<'_> {
             ), "E0842"));
         }
 
-        self.check_seated_reactions(&sample, &diff, &working, &system)?;
+        self.check_seated_reactions(sample, diff, &working, &system)?;
 
         let (stability, critical, neutral_members) =
-            self.stability(ramp, x, &sample, &diff, &system)?;
+            self.stability(ramp, x, sample, diff, &system)?;
         let mut stops = Vec::new();
         for (i, (((s, &frames), &gap), &active)) in self
             .stops
@@ -2095,7 +2149,7 @@ impl Model<'_> {
                 .map(|p| p + all.eq_count());
             let unique = row.is_some_and(|r| all.basis.unique(&all.rows, r));
             let bounds = if active {
-                self.axial_bounds(ramp, x, &sample, &touching, i, unique)
+                self.axial_bounds(ramp, x, sample, &touching, i, unique)
                     .unwrap_or(ReactionBounds {
                         lower: 0.0,
                         upper: None,
@@ -2267,7 +2321,7 @@ impl Model<'_> {
         if tangent.is_empty() {
             return Ok((Stability::StrictMinimum, 0, Vec::new()));
         }
-        self.check_branch_rank(ramp, x, &tangent, system)?;
+        self.check_branch_rank(ramp, (x, base_sample, diff), &tangent, system)?;
         let reduced = self
             .reduced_hessian(ramp, (x, base_sample), system, &tangent)
             .ok_or_else(|| {
@@ -2352,10 +2406,11 @@ impl Model<'_> {
         }
     }
 
+    /// `at`: the sample and difference at `x`.
     fn check_branch_rank(
         &self,
         ramp: &Ramp<'_>,
-        x: &[f64],
+        (x, at_sample, at_diff): (&[f64], &Sample, &Linearization),
         tangent: &[Vec<f64>],
         system: &System<'_>,
     ) -> Result<(), Diagnostic> {
@@ -2368,9 +2423,38 @@ impl Model<'_> {
         let probe_rank = |model: &Model<'_>, trial: &mut [f64]| -> Option<usize> {
             // Differentiate only the equilibrium's current equality rows and
             // positively loaded contacts. A stop transition is not a loop rank change.
-            for _ in 0..4 {
-                let s = model.sample(ramp.base, trial)?;
-                let d = model.difference(ramp.base, trial, &s)?;
+            for iteration in 0..4 {
+                // A start that measures what `x` does, with every coordinate passing the
+                // difference's step test, has `x`'s sample and difference: a column is a
+                // function of the measured numbers alone ([`Self::measures_as`]).
+                let evaluated;
+                let (s, d) = if iteration == 0
+                    && model.measures_as(trial, x)
+                    && trial.iter().all(|&v| v + FD != v && v - FD != v)
+                {
+                    model.charge(ramp.base.len())?;
+                    model.charge_many(2 * trial.len(), ramp.base.len())?;
+                    // Debug builds check the reuse against the evaluation it stands for.
+                    #[cfg(debug_assertions)]
+                    {
+                        let budget = model.sample_budget.get();
+                        model.sample_budget.set(usize::MAX);
+                        let s = model.sample(ramp.base, trial);
+                        let d = s.as_ref().and_then(|s| model.difference(ramp.base, trial, s));
+                        model.sample_budget.set(budget);
+                        debug_assert!(
+                            s.is_some_and(|s| same_measure(&s, at_sample))
+                                && d.is_some_and(|d| d.same_bits(at_diff)),
+                            "a branch probe's reused evaluation differs"
+                        );
+                    }
+                    (at_sample, at_diff)
+                } else {
+                    let s = model.sample(ramp.base, trial)?;
+                    let d = model.difference(ramp.base, trial, &s)?;
+                    evaluated = (s, d);
+                    (&evaluated.0, &evaluated.1)
+                };
                 let rows = d
                     .equality
                     .iter()
@@ -2393,7 +2477,7 @@ impl Model<'_> {
                             .filter_map(|(i, _)| s.gaps.get(i).copied()),
                     )
                     .collect::<Vec<_>>();
-                let basis = Basis::new(&rows);
+                let basis = d.basis_of(&rows, d.equality.len());
                 if inf_norm(&residuals) <= 1e-10 {
                     return Some(basis.rank());
                 }

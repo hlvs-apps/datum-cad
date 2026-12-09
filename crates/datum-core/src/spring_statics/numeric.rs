@@ -31,6 +31,8 @@ pub(super) struct Linearization {
     pub equality: Vec<Vec<f64>>,
     pub stops: Vec<Vec<f64>>,
     pub angular: Vec<Vec<[f64; 3]>>,
+    /// [`Self::equality_basis`], built on first use.
+    equality_basis: std::sync::OnceLock<Basis>,
 }
 
 impl Linearization {
@@ -41,7 +43,59 @@ impl Linearization {
             equality: vec![vec![0.0; n]; equalities],
             stops: vec![vec![0.0; n]; stops],
             angular: vec![vec![[0.0; 3]; n]; loads],
+            equality_basis: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The basis of the equality rows, in order — built once: every row set the solve
+    /// factors starts with them (a force balance, the critical tangent, a branch probe),
+    /// and grows from it ([`Self::basis_of`]).
+    pub fn equality_basis(&self) -> &Basis {
+        self.equality_basis.get_or_init(|| {
+            Basis::new(&self.equality.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        })
+    }
+
+    /// The basis of `rows`, whose first `common` rows are the first `common` equality rows
+    /// in order: the equality basis's prefix over them, grown by the rest — the same
+    /// Gram–Schmidt steps [`Basis::new`] takes, so the same basis bit for bit.
+    pub fn basis_of(&self, rows: &[&[f64]], common: usize) -> std::borrow::Cow<'_, Basis> {
+        debug_assert!(rows
+            .iter()
+            .zip(&self.equality)
+            .take(common)
+            .all(|(row, equality)| std::ptr::eq(*row, equality.as_slice())));
+        if common == 0 || common > rows.len() || common > self.equality.len() {
+            return std::borrow::Cow::Owned(Basis::new(rows));
+        }
+        let equality = self.equality_basis();
+        let basis = if common == rows.len() && common == self.equality.len() {
+            std::borrow::Cow::Borrowed(equality)
+        } else {
+            std::borrow::Cow::Owned(equality.prefix(common).extended(rows, common))
+        };
+        // Debug builds check it against the basis built from scratch.
+        debug_assert!(basis.same_bits(&Basis::new(rows)), "a grown basis differs");
+        basis
+    }
+
+    /// Whether two linearizations are the same, bit for bit.
+    #[cfg(any(test, debug_assertions))]
+    pub fn same_bits(&self, other: &Self) -> bool {
+        let rows = |r: &[Vec<f64>]| -> Vec<Vec<u64>> {
+            r.iter().map(|a| a.iter().map(|v| v.to_bits()).collect()).collect()
+        };
+        let angular = |r: &[Vec<[f64; 3]>]| -> Vec<Vec<u64>> {
+            r.iter()
+                .map(|a| a.iter().flatten().map(|v| v.to_bits()).collect())
+                .collect()
+        };
+        self.gradient.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            == other.gradient.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            && self.force_scale.to_bits() == other.force_scale.to_bits()
+            && rows(&self.equality) == rows(&other.equality)
+            && rows(&self.stops) == rows(&other.stops)
+            && angular(&self.angular) == angular(&other.angular)
     }
 
     pub fn is_finite(&self) -> bool {
@@ -63,7 +117,7 @@ impl Linearization {
 ///
 /// A projection also skips, exactly, every axis none of whose nonzero entries meets a
 /// nonzero entry of the vector ([`Basis::project`]): most of them, on a sparse Jacobian.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Basis {
     axes: Vec<Vec<f64>>,
     support: Vec<Vec<usize>>,
@@ -119,6 +173,28 @@ impl Basis {
 
     pub fn rank(&self) -> usize {
         self.axes.len()
+    }
+
+    /// The basis of the first `rows` rows this one was built from: Gram–Schmidt takes the
+    /// rows in order, so it is the state it had after them — the axes selected among them.
+    fn prefix(&self, rows: usize) -> Self {
+        let k = self.selected.iter().take_while(|&&i| i < rows).count();
+        Self {
+            axes: self.axes[..k].to_vec(),
+            support: self.support[..k].to_vec(),
+            mask: self.mask[..k].to_vec(),
+            selected: self.selected[..k].to_vec(),
+        }
+    }
+
+    /// This basis (of `rows[..from]`) grown by `rows[from..]`, as [`Self::new`] would.
+    fn extended(mut self, rows: &[&[f64]], from: usize) -> Self {
+        for (i, row) in rows.iter().enumerate().skip(from) {
+            if self.add(row) {
+                self.selected.push(i);
+            }
+        }
+        self
     }
 
     /// Subtract every axis's component, twice. A finite axis whose support holds only zeros
@@ -192,9 +268,33 @@ impl Basis {
         Some((lambda, balance))
     }
 
+    /// Whether two bases are the same, bit for bit.
+    pub fn same_bits(&self, other: &Self) -> bool {
+        let bits = |axes: &[Vec<f64>]| -> Vec<Vec<u64>> {
+            axes.iter()
+                .map(|a| a.iter().map(|v| v.to_bits()).collect())
+                .collect()
+        };
+        bits(&self.axes) == bits(&other.axes)
+            && self.support == other.support
+            && self.mask == other.mask
+            && self.selected == other.selected
+    }
+
+    /// Whether row `i` (of the `rows` this basis was built from) is independent of all the
+    /// others: the basis of the rows without it has a lower rank. That basis takes the
+    /// rows before `i` exactly as this one did, so it starts from this one's prefix.
     pub fn unique(&self, rows: &[&[f64]], i: usize) -> bool {
-        self.selected.contains(&i)
-            && Self::new(
+        if !self.selected.contains(&i) {
+            return false;
+        }
+        let mut without = self.prefix(i);
+        for row in rows.iter().skip(i + 1) {
+            without.add(row);
+        }
+        debug_assert_eq!(
+            without.rank(),
+            Self::new(
                 &rows
                     .iter()
                     .enumerate()
@@ -202,8 +302,10 @@ impl Basis {
                     .map(|(_, row)| *row)
                     .collect::<Vec<_>>(),
             )
-            .rank()
-                < self.rank()
+            .rank(),
+            "the basis without a row differs"
+        );
+        without.rank() < self.rank()
     }
 }
 
@@ -387,6 +489,46 @@ mod tests {
             assert_eq!(bits(&fast.null(n)), bits(&reference.null(n)), "seed {seed}");
             for row in &rows {
                 assert_eq!(norm(row).to_bits(), dense_norm(row).to_bits(), "seed {seed}");
+            }
+        }
+    }
+
+    // Value: protects=a basis grown from the equality basis's prefix (`basis_of`, `prefix`,
+    // `extended`, `unique`) is the basis Gram–Schmidt builds from scratch, bit for bit, and
+    // so is every rank, null space and independence verdict read from it; fails_when=the
+    // prefix keeps an axis selected at or after its cut, the growth numbers its rows from 0,
+    // or `unique` drops a row the basis needs; why_new=the prefix sharing is new; seam=none;
+    // no_claim=the projection itself (the test above)
+    #[test]
+    fn grown_bases_are_bit_identical_to_fresh_ones() {
+        for seed in 1..40_u64 {
+            let (m, n) = (5 + (seed as usize * 7) % 60, 3 + (seed as usize * 13) % 50);
+            let mut d = Linearization::new(n, 0, 0, 0);
+            d.equality = matrix(seed, m, n);
+            let extra = matrix(seed + 1000, 1 + seed as usize % 9, n);
+            let equality: Vec<&[f64]> = d.equality.iter().map(Vec::as_slice).collect();
+            for common in [0, 1, m / 2, m] {
+                // The first `common` equality rows, then rows of other constraints.
+                let rows: Vec<&[f64]> = equality[..common]
+                    .iter()
+                    .copied()
+                    .chain(extra.iter().map(Vec::as_slice))
+                    .collect();
+                let fresh = Basis::new(&rows);
+                let grown = d.basis_of(&rows, common);
+                assert!(grown.same_bits(&fresh), "seed {seed}, common {common}");
+                assert_eq!(bits(&grown.null(n)), bits(&fresh.null(n)), "seed {seed}");
+                let reference = Reference::new(&rows);
+                assert_eq!(bits(&grown.axes), bits(&reference.axes), "seed {seed}");
+            }
+            // Exactly the equality rows: the equality basis itself.
+            let fresh = Basis::new(&equality);
+            assert!(d.basis_of(&equality, m).same_bits(&fresh), "seed {seed}");
+            for i in 0..m {
+                let without: Vec<&[f64]> = (0..m).filter(|&j| j != i).map(|j| equality[j]).collect();
+                let want = fresh.selected.contains(&i)
+                    && Reference::new(&without).axes.len() < fresh.rank();
+                assert_eq!(fresh.unique(&equality, i), want, "seed {seed}, row {i}");
             }
         }
     }
