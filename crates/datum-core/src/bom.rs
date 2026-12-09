@@ -12,7 +12,8 @@
 //! emitted in several poses (`emit guide; emit release;` of one machine) is bought once — an
 //! emit that is another pose of a machine an earlier emit planned
 //! ([`crate::part_plan::RepeatedPose`]: the same prints, coils, hinges and purchased items,
-//! each as often) adds none of the screws, washers and springs it installs.
+//! each as often) adds none of the screws, washers, norm panel nuts, springs and glued joints
+//! it installs.
 //!
 //! Determinism is a hard invariant: the grouping uses a [`BTreeMap`] keyed on the
 //! sort key (never a `HashMap`), so two runs of the same design produce a
@@ -61,7 +62,8 @@ pub struct BomLine {
 pub struct Bom {
     /// The line items, in deterministic `(designation, norm, kind-name)` order.
     pub lines: Vec<BomLine>,
-    /// How many `glue(a, b)` ADHESIVE BONDS the design declares. Adhesive is a
+    /// How many `glue(a, b)` ADHESIVE BONDS the design declares (per machine, like the
+    /// line items: another pose of a machine adds none). Adhesive is a
     /// CONSUMABLE (bought by the tube, not counted per part), so it is reported as a
     /// trailing `consumables:` note — never a line item, never in the part total.
     /// `0` (the common case) renders nothing extra, so a glue-free BOM is unchanged.
@@ -92,8 +94,9 @@ impl Bom {
 
     /// The BOM of `design` whose deliverables are `emits` (name, root), counted per MACHINE
     /// like the per-part export: an emit that is another pose of a machine an earlier emit
-    /// planned ([`crate::part_plan::RepeatedPose`]) adds none of the hardware and springs
-    /// that pose holds — each installation is counted with the emit that holds it first.
+    /// planned ([`crate::part_plan::RepeatedPose`]) adds none of the hardware, springs and
+    /// glued joints that pose holds — each installation is counted with the emit that holds
+    /// it first.
     /// The living-hinge prints are the export's print plan's.
     fn with_print_plan(design: &Design, emits: &[(&str, Option<crate::ir::ShapeId>)]) -> Bom {
         let has_hinge = design
@@ -128,8 +131,13 @@ impl Bom {
             }
         }
         for (index, part) in design.standard_parts.iter().enumerate() {
+            // A part no bolt installs counts once (a loose part, or a `panel_mount`'s norm
+            // nut, as before) — unless the first emit whose panel nuts hold it is another pose
+            // of a machine: then it is that machine's nut, already counted.
             let qty = if referenced[index] {
                 installed[index]
+            } else if held.as_ref().is_some_and(|h| !h.counts_nut(index)) {
+                0
             } else {
                 1
             };
@@ -176,10 +184,15 @@ impl Bom {
             })
             .collect();
 
+        // A glued joint first held by another pose of a machine is that machine's bond.
         let adhesive_joints = design
             .connectors
             .iter()
-            .filter(|c| c.kind == crate::ir::ConnectorKind::Glued)
+            .enumerate()
+            .filter(|&(c, connector)| {
+                connector.kind == crate::ir::ConnectorKind::Glued
+                    && held.as_ref().is_none_or(|h| h.counts_connector(c))
+            })
             .count();
         Bom {
             lines,
@@ -287,11 +300,14 @@ impl Bom {
 /// are another pose of a machine planned before: an installation is counted unless the
 /// first emit holding it is such a pose — the rule the print plan counts printed coils by.
 /// A connector is held by an emit whose graph has it as an edge (the hardware its
-/// assembled STEP places); a site by an emit whose graph resolves both its seats. One that
-/// no emit holds is counted, as before.
+/// assembled STEP places); a site by an emit whose graph resolves both its seats; a standard
+/// part by an emit whose `panel_mount`s thread it on as their norm nut
+/// ([`crate::assembly_export::panel_nut_sites`]). One that no emit holds is counted, as before.
 struct FirstHolders {
     connectors: Vec<Option<usize>>,
     sites: Vec<Option<usize>>,
+    /// Per standard part, the first emit holding it as a panel nut.
+    nuts: Vec<Option<usize>>,
     repeated: std::collections::BTreeSet<usize>,
 }
 
@@ -304,6 +320,7 @@ impl FirstHolders {
         let mut held = FirstHolders {
             connectors: vec![None; design.connectors.len()],
             sites: vec![None; design.spring_sites.len()],
+            nuts: vec![None; design.standard_parts.len()],
             repeated: plan.repeated_poses.iter().map(|p| p.emit).collect(),
         };
         for (e, &(_, root)) in emits.iter().enumerate() {
@@ -314,6 +331,13 @@ impl FirstHolders {
             for edge in &graph.edges {
                 if let Some(first) = held.connectors.get_mut(edge.connector) {
                     first.get_or_insert(e);
+                }
+            }
+            for site in crate::assembly_export::panel_nut_sites(design, &graph) {
+                if let crate::ir::NutRef::Standard(i) = site.nut.nut {
+                    if let Some(first) = held.nuts.get_mut(i) {
+                        first.get_or_insert(e);
+                    }
                 }
             }
             if design.spring_sites.is_empty() {
@@ -344,6 +368,11 @@ impl FirstHolders {
     /// Whether spring site `i`'s spring is counted.
     fn counts_site(&self, i: usize) -> bool {
         self.counts(self.sites.get(i))
+    }
+
+    /// Whether standard part `i`, as a `panel_mount`'s norm nut, is counted.
+    fn counts_nut(&self, i: usize) -> bool {
+        self.counts(self.nuts.get(i))
     }
 }
 

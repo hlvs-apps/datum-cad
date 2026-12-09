@@ -11,9 +11,9 @@ use datum_core::insertion::InsertionOrder;
 use datum_core::ir::{Design, ShapeId};
 use datum_core::joint::{self, JointReport};
 use datum_core::motion_check::{MotionReport, StaticsRange};
-use datum_core::spring::SpringBindings;
 use datum_core::profile::Stamp;
 use datum_core::ride_assembly::note;
+use datum_core::spring::SpringBindings;
 use datum_core::spring_pose::Effort;
 
 static INDETERMINATE_ALLOWED: AtomicBool = AtomicBool::new(false);
@@ -58,7 +58,10 @@ pub(crate) fn allow_write(status: Status) -> Result<(), ExitCode> {
 /// ([`release_previous_root`]). With more, up to that many roots are MEASURED at
 /// once ([`measure_roots`]: a thread and kernel backend each — a root's results are a function
 /// of that root alone, exactly those of a fresh backend) and then REPORTED one after another
-/// in root order, so the output is the same byte for byte whatever the scheduling.
+/// in root order, so the output is the same byte for byte whatever the scheduling. Unless
+/// `DATUM_CONCURRENT_PHASES=off` ([`crate::phases::concurrent`]), a root with a mounting
+/// order to search searches it on its own lane — one more thread and backend per root —
+/// beside its motion check ([`measure_root`]).
 pub(crate) fn check_roots(
     design: &Design,
     roots: &[ShapeId],
@@ -113,9 +116,12 @@ pub(crate) fn check_roots(
 }
 
 /// The environment variable that bounds how many emitted roots [`check_roots`] measures at
-/// once: a number `n` ≥ 1 (`1`: one after another, the least memory), or `auto` / unset (as
-/// many as the available memory and the cores allow, [`root_threads`]). Scheduling only — the
-/// verdicts and the printed report are the same for every value.
+/// once: a number `n` ≥ 1 (`1`: one after another), or `auto` / unset (as many as the
+/// available memory and the cores allow, [`root_threads`]). Scheduling only — the verdicts
+/// and the printed report are the same for every value. Each measured root may also search
+/// its mounting order on a lane with its OWN backend ([`measure_root`], unless
+/// `DATUM_CONCURRENT_PHASES=off`), so the least memory is `1` together with
+/// `DATUM_CONCURRENT_PHASES=off`.
 pub(crate) const ROOT_THREADS_ENV: &str = "DATUM_SPRING_ROOT_THREADS";
 
 /// How many of the distinct emitted `roots` to measure at once: [`ROOT_THREADS_ENV`], else as

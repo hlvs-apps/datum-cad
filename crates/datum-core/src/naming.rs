@@ -2069,6 +2069,9 @@ pub struct NamedPart {
     pub name: String,
     pub site: String,
     pub assembly: bool,
+    /// How many copies the DESIGN builds (`datum names list`'s `×n`): a machine built once per
+    /// emitted pose counts its parts once per pose here. The parts to make are counted per
+    /// machine by [`parts_list`] (`datum bom`) and the export ([`crate::part_plan`]).
     pub copies: usize,
     pub literal: Span,
     /// The first named shape, if the part is a solid or assembly.
@@ -2257,8 +2260,7 @@ pub fn parts_list(design: &Design, roots: &[ShapeId]) -> Vec<PartsLine> {
             );
         }
         for m in members {
-            if (seen.insert(m) || m == root)
-                && pose.is_none_or(|pose| pose.recounted.contains(&m))
+            if (seen.insert(m) || m == root) && pose.is_none_or(|pose| pose.recounted.contains(&m))
             {
                 add(m, false, &mut out);
             }
