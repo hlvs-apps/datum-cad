@@ -330,6 +330,33 @@ to prove retained joints. The analytic proofs always re-run; a corrupt or foreig
 is a miss; a failed store is a `note:`. Code: `crates/datum-cli/src/gate_cache.rs`, tests
 `crates/datum-cli/tests/cli_gate_cache.rs`.
 
+Verdict cache of the assembly checks (same directory, switch and cap — `DATUM_GATE_CACHE`;
+`crates/datum-cli/src/verdict_cache.rs`): a command on an UNCHANGED design prints the stored
+REPORTS of the slow checks instead of measuring again — each deliverable's whole `datum
+assembly` report (settled motion, retention, collision, motion, accessibility, insertion order
+and mounting instructions, joints, dovetails, springs, channels; not with `-o`) and the spring
+checks of each emitted root (`spring_report::check_roots`: `datum verify`, the pre-write gate
+of `export` / `build -o`), plus `datum assembly`'s laser plate verification. `datum assembly` also stores the spring check of every deliverable it
+checked, built from its own measurements where each value is PROVABLY what `check_roots` would
+measure (the same calls on the same inputs, or an equal value: `spring_report::prefill_from_assembly`),
+so an export after an assembly reuses it. An entry holds the exact bytes the unit printed on
+stdout and stderr, in order, and its exit code / status; they are recorded while it runs by
+pointing descriptors 1 and 2 at pipes whose readers copy everything on live (Unix only;
+`[assembly-profile]` / `[export-profile]` lines are shown, never stored). The key is the gate
+cache's trust model plus everything a report reads: the datum version, the source hash (now
+also the workspace `Cargo.lock` and the crates' manifests: ariadne renders the diagnostics), the
+build (debug / release), the OpenCascade version, the exact IR with every field its `Debug`
+omits, the imported assets' contents, the SOURCE MAP (paths and texts: diagnostics quote them),
+the unit's inputs (root, name, joint rows, gate orders, force / FEM status, root index) and every
+switch in the gate's list. `DATUM_CONCURRENT_PHASES`, `DATUM_SPRING_ROOT_THREADS`,
+`RAYON_NUM_THREADS` and the profile switches change no printed byte and are not in the key; a run
+with a trace switch (`DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG`, `DATUM_JOINT_PROFILE`,
+`DATUM_MOTION_PROFILE`, `DATUM_INFER_DEBUG`) neither reads nor writes it. Every entry ends in the
+SHA-256 of its bytes: a truncated or corrupt entry is a miss. A reuse or a failed store is said
+only in the profile (`[assembly-profile] verdict cache: … reused (key …)`), so a repeat run's
+output is byte-identical to a fresh one — which also means a profile of a hit shows no check
+phases: measure the checks with `DATUM_GATE_CACHE=off`. Tests `crates/datum-cli/tests/cli_verdict_cache.rs`.
+
 Export knob (read by the CLI only): `DATUM_EXPORT_PROFILE=1` prints, on stderr, how long
 `datum export` spent compiling, lowering each part, in the pre-write gate (the joint proofs +
 insertion order — run ONCE per export, and the bulk of the time on a jointed design), and

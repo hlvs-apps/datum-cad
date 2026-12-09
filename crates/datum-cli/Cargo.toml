@@ -26,6 +26,11 @@ tempfile = "3"
 # `datum fusion-push`: the Fusion MCP server over HTTPS (blocking, rustls).
 ureq = "3"
 
+# The verdict cache records what a check prints through the stdout / stderr descriptors
+# (src/verdict_cache.rs: pipe, dup2, poll).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # The build script hashes the verdict-computing compiler sources (DATUM_GATE_SOURCE_HASH).
 [build-dependencies]
 sha2 = "0.10"
