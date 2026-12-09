@@ -67,6 +67,11 @@ use sha2::{Digest, Sha256};
 /// Bump when the stored format changes (the source hash covers every code change).
 pub const CACHE_FORMAT_VERSION: u32 = 3;
 
+/// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
+/// rendered check reports share the directory, the switch and the cap with the gate
+/// verdicts, never a file name.
+pub(crate) const BLOB_EXTENSION: &str = "verdict";
+
 /// Default size cap of the cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -74,12 +79,12 @@ pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
 
 /// The datum version (the repository's `VERSION` file).
-const DATUM_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
+pub(crate) const DATUM_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
 
 /// The proof switches read from the environment (part of the key) — every memo and cache
 /// switch included: a run with one switched off must compute, never reuse an entry stored
 /// with it on.
-const SWITCHES: [&str; 7] = [
+pub(crate) const SWITCHES: [&str; 7] = [
     "DATUM_JOINT_KERNEL",
     "DATUM_JOINT_MEMO",
     "DATUM_INSERTION_EXHAUSTIVE",
@@ -127,11 +132,11 @@ pub struct GateCache {
     max_bytes: u64,
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha_hex(data: &[u8]) -> String {
+pub(crate) fn sha_hex(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
 
@@ -629,6 +634,29 @@ impl GateCache {
         self.dir.join(format!("{}.json", key.hex))
     }
 
+    /// The file of a [`crate::verdict_cache`] entry (its own extension).
+    fn blob_path(&self, hex: &str) -> PathBuf {
+        self.dir.join(format!("{hex}.{BLOB_EXTENSION}"))
+    }
+
+    /// The bytes of the [`crate::verdict_cache`] entry `hex`, or `None` when there is none
+    /// (or it cannot be read). A hit refreshes the entry's modification time (LRU; best
+    /// effort). The caller checks the content (its key material and its checksum).
+    pub(crate) fn load_blob(&self, hex: &str) -> Option<Vec<u8>> {
+        let path = self.blob_path(hex);
+        let bytes = std::fs::read(&path).ok()?;
+        if let Ok(f) = std::fs::File::options().write(true).open(&path) {
+            let _ = f.set_modified(SystemTime::now());
+        }
+        Some(bytes)
+    }
+
+    /// Store the [`crate::verdict_cache`] entry `hex`: atomic, then the least recently used
+    /// entries evicted down to the cap, as [`Self::store`].
+    pub(crate) fn store_blob(&self, hex: &str, bytes: &[u8]) -> Result<(), String> {
+        self.store_bytes(&self.blob_path(hex), bytes)
+    }
+
     /// The verdict stored under `key`, or `None` on a miss / unreadable / corrupt /
     /// foreign entry. A hit refreshes the entry's modification time (LRU; best effort).
     pub fn load(&self, key: &CacheKey) -> Option<Verdict> {
@@ -667,6 +695,12 @@ impl GateCache {
 
     fn store_entry(&self, key: &CacheKey, entry: &Entry) -> Result<(), String> {
         let bytes = serde_json::to_vec(entry).map_err(|e| format!("encode the entry: {e}"))?;
+        self.store_bytes(&self.path(key), &bytes)
+    }
+
+    /// Write `bytes` to `dst` atomically (a uniquely named temporary file in the directory,
+    /// renamed into place), then evict least recently used entries down to the cap.
+    fn store_bytes(&self, dst: &Path, bytes: &[u8]) -> Result<(), String> {
         if bytes.len() as u64 > self.max_bytes {
             return Err(format!(
                 "the entry ({} bytes) is larger than the cache cap ({} bytes); not stored",
@@ -681,13 +715,12 @@ impl GateCache {
             .suffix(".part")
             .tempfile_in(&self.dir)
             .map_err(|e| format!("create a temporary file in {}: {e}", self.dir.display()))?;
-        tmp.write_all(&bytes)
+        tmp.write_all(bytes)
             .and_then(|()| tmp.flush())
             .map_err(|e| format!("write {}: {e}", tmp.path().display()))?;
-        let dst = self.path(key);
-        tmp.persist(&dst)
+        tmp.persist(dst)
             .map_err(|e| format!("rename into {}: {}", dst.display(), e.error))?;
-        self.evict(&dst)
+        self.evict(dst)
             .map_err(|e| format!("evict in {}: {e}", self.dir.display()))
     }
 
@@ -701,7 +734,8 @@ impl GateCache {
             .filter_map(|d| {
                 let path = d.path();
                 let name = path.file_name()?.to_str()?.to_string();
-                if !name.ends_with(".json") {
+                let blob = path.extension().is_some_and(|e| e == BLOB_EXTENSION);
+                if !name.ends_with(".json") && !blob {
                     return None;
                 }
                 let meta = d.metadata().ok()?;

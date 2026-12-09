@@ -511,10 +511,31 @@ fn check_spring_collisions_in_view(
     placements: &Placements,
     backend: &mut impl GeometryBackend,
 ) -> SpringCollisionReport {
-    if actual.spring_sites.is_empty() || !design.check_view || std::ptr::eq(design, actual) {
+    if !springs_measured_on_finished(design, actual) {
         return check_spring_collisions(actual, graph, placements, backend);
     }
     measure_spring_collisions(actual, graph, backend)
+}
+
+/// Whether the collision check of the analysis view `design` measures the springs of
+/// `actual` by the very call [`measure_spring_collisions`]`(actual, …)`.
+pub fn springs_measured_on_finished(design: &Design, actual: &Design) -> bool {
+    !(actual.spring_sites.is_empty() || !design.check_view || std::ptr::eq(design, actual))
+}
+
+/// Whether the spring report [`check_collisions_in_view`]`(design, actual, graph, …)` returns
+/// is EXACTLY [`measure_spring_collisions`]`(actual, graph, …)` (the CLI's verdict cache then
+/// reuses it for the spring checks of an emitted root): the very call
+/// ([`springs_measured_on_finished`]), or — `design` an equal copy of `actual` (a design
+/// without printed threads has no other check view) with springs and two parts —
+/// [`check_spring_collisions`] on the placements of `design`'s own lowering, never modified
+/// before (the relaxed leaves are applied to a copy), which are those of `actual`'s.
+pub fn springs_as_measured(design: &Design, actual: &Design, graph: &AssemblyGraph) -> bool {
+    springs_measured_on_finished(design, actual)
+        || (!actual.spring_sites.is_empty()
+            && graph.parts.len() >= 2
+            && !design.check_view
+            && design == actual)
 }
 
 /// Measure the build-pose spring pairs on the finished design. Spring-only

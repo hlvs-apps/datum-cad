@@ -61,6 +61,7 @@ mod part_export;
 mod phases;
 mod simulate;
 mod spring_report;
+mod verdict_cache;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design
@@ -2827,14 +2828,18 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         );
         return ExitCode::from(2);
     }
-    if let Err(code) = laser::verify(design, &emit_roots(&result), &source) {
+    // The verdict cache: the laser plates, then each deliverable's report, are reused on an
+    // unchanged design (and the spring checks a later `verify` / `export` runs are stored as
+    // they are checked here).
+    let digest = verdict_cache::Digest::of(design, &source);
+    let roots = emit_roots(&result);
+    if let Err(code) = verdict_cache::laser_verify(design, &roots, &source, digest.as_ref()) {
         return code;
     }
     // The joint proofs run once for every deliverable; each section shows its own rows.
     // The gate's verdict (every deliverable's joint proofs + jointed insertion orders),
     // computed once — or reused from the gate-verdict cache.
     let t_phase = datum_core::profile::Stamp::now();
-    let roots = emit_roots(&result);
     let (all_joints, all_orders) = gate_verdict(design, &roots);
     datum_core::ride_assembly::note(
         "assembly: the gate verdict (joint proofs, jointed orders)",
@@ -2877,15 +2882,44 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
                     .unwrap_or_else(|| t.name.clone())
             })
             .unwrap_or_else(|| fallback.clone());
-        let c = assemble_deliverable(
-            &scoped,
-            &source,
-            output,
-            &top,
-            joints,
-            (&all_joints.scopes, &all_orders),
-            (i == 0, support),
+        // Everything the deliverable's report reads besides the design and the source (no
+        // `-o`: a STEP to write is never replayed).
+        let unit = output.is_none().then(|| {
+            let inputs = (
+                t.root,
+                &top,
+                &joints,
+                &all_joints.scopes,
+                &all_orders,
+                i == 0,
+                support,
+            );
+            verdict_cache::Unit::new(
+                "assembly",
+                format!("assembly `{}`", t.name),
+                digest.as_ref(),
+                &inputs,
+            )
+        });
+        let prefill = spring_report::prefill_for(
+            digest.as_ref(),
+            design,
+            &roots,
+            t.root,
+            (&all_joints, &all_orders),
         );
+        let c = verdict_cache::run(unit.flatten().as_ref(), || {
+            let _prefill = verdict_cache::Prefill::install(prefill);
+            assemble_deliverable(
+                &scoped,
+                &source,
+                output,
+                &top,
+                joints,
+                (&all_joints.scopes, &all_orders),
+                (i == 0, support),
+            )
+        });
         code = combine_exit(code, c);
     }
     datum_core::ride_assembly::note("assembly: total", t_front);
@@ -3025,10 +3059,7 @@ fn assemble_deliverable(
     // `DATUM_CONCURRENT_PHASES=off`: each runs at that place instead, on this thread.
     // The gate already solved (or the cache recalled) the order of every JOINTED
     // deliverable and folded it into the joint rows; this deliverable's is reused.
-    let gate_order = gate_orders
-        .iter()
-        .find(|(scope, _)| scopes.get(*scope).is_some_and(|s| s.graph == graph))
-        .map(|(_, o)| o.clone());
+    let gate_order = deliverable_gate_order(scopes, gate_orders, &graph).cloned();
     let uncertified = uncertified_joints(&joints);
     let concurrent = phases::concurrent();
     phases::lower_check_view_ahead(concurrent, &check);
@@ -3084,6 +3115,19 @@ fn assemble_deliverable(
             jobs,
         )
     })
+}
+
+/// The gate's insertion order [`assemble_deliverable`] reuses for the deliverable over
+/// `graph` (a jointed deliverable's: the gate solved it on the same graph), if any.
+fn deliverable_gate_order<'a>(
+    scopes: &[datum_core::joint::JointScope],
+    gate_orders: &'a [(usize, datum_core::insertion::InsertionOrder)],
+    graph: &datum_core::assembly::AssemblyGraph,
+) -> Option<&'a datum_core::insertion::InsertionOrder> {
+    gate_orders
+        .iter()
+        .find(|(scope, _)| scopes.get(*scope).is_some_and(|s| s.graph == *graph))
+        .map(|(_, o)| o)
 }
 
 /// The checks [`assemble_deliverable`] runs off the main thread (when
@@ -3393,6 +3437,23 @@ fn report_checks(
                 status
             }
         });
+    // The verdict cache: the spring checks `verify` / `export` run for this deliverable's
+    // root, stored from these very measurements where they are provably the same.
+    spring_report::prefill_from_assembly(
+        spring_report::Assembled {
+            design,
+            graph,
+            check,
+            springs: &collision.springs,
+            motion: motion.as_ref(),
+            order: &order,
+            order_from_gate: deliverable_gate_order(&joints.scopes, gate_orders, graph).is_some(),
+            uncertified: &uncertified_joints(&joints),
+            retention: &retention_diags,
+            loose: &loose,
+        },
+        source,
+    );
 
     // (Insertion channels are design-wide nodes: verified once, with the first
     // deliverable.)

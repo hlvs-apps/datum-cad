@@ -16,6 +16,8 @@ use datum_core::ride_assembly::note;
 use datum_core::spring::SpringBindings;
 use datum_core::spring_pose::Effort;
 
+use crate::verdict_cache::{Hit, Prefill, Unit};
+
 static INDETERMINATE_ALLOWED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn written_exit(code: ExitCode) -> ExitCode {
@@ -84,35 +86,102 @@ pub(crate) fn check_roots(
         .enumerate()
         .filter(|(_, r)| seen.insert(*r))
         .collect();
+    // The verdict cache: a root whose report is stored (an earlier command on the unchanged
+    // design, or `datum assembly`'s [`prefill_from_assembly`]) is printed again, not measured.
+    let digest = crate::verdict_cache::Digest::of(design, source);
+    let units: Vec<Option<Unit>> = distinct
+        .iter()
+        .map(|&(i, root)| root_unit(digest.as_ref(), root, i, several, mounting))
+        .collect();
+    let mut hits: Vec<Option<Hit<Status>>> = units
+        .iter()
+        .map(|u| u.as_ref().and_then(Unit::lookup))
+        .collect();
+    let todo: Vec<(usize, Option<ShapeId>)> = distinct
+        .iter()
+        .zip(&hits)
+        .filter(|(_, hit)| hit.is_none())
+        .map(|(root, _)| *root)
+        .collect();
     let mut status = Status::Pass;
-    let threads = root_threads(design, &distinct);
+    let threads = root_threads(design, &todo);
     let lanes = crate::phases::concurrent();
     if distinct.len() > 1 && datum_core::ride_assembly::profiling() {
         eprintln!(
-            "[assembly-profile] spring checks: {} emitted roots, {threads} measured at once",
-            distinct.len()
+            "[assembly-profile] spring checks: {} emitted roots, {} to measure, {threads} \
+             measured at once",
+            distinct.len(),
+            todo.len()
         );
     }
     if threads <= 1 {
         // In turn: each root's measurement is reported (and dropped, with its kernel state)
         // before the next.
+        let mut measured = false;
         for (n, &(i, root)) in distinct.iter().enumerate() {
-            if n > 0 {
+            if let Some(hit) = hits[n].take() {
+                status = joint::worst(status, hit.replay());
+                continue;
+            }
+            if measured {
                 release_previous_root();
             }
-            if let Some(check) = measure_root(design, i, root, mounting, lanes) {
-                status = joint::worst(status, check.report(source, several));
-            }
+            measured = true;
+            let check = || {
+                measure_root(design, i, root, mounting, lanes)
+                    .map_or(Status::Pass, |check| check.report(source, several))
+            };
+            let s = match &units[n] {
+                Some(unit) => unit.record(check),
+                None => check(),
+            };
+            status = joint::worst(status, s);
         }
         return status;
     }
-    for check in measure_roots(design, &distinct, mounting, threads, lanes)
-        .into_iter()
-        .flatten()
-    {
-        status = joint::worst(status, check.report(source, several));
+    // Measured at once (printing nothing but profile lines: a measurement that printed more
+    // stores no report, which would lack it), then reported in root order. Captured only when
+    // a report may be stored.
+    let measure = || measure_roots(design, &todo, mounting, threads, lanes);
+    let (measured, storable) = if units.iter().any(Option::is_some) {
+        let (measured, printed) = crate::verdict_cache::capture(measure);
+        (measured, printed.is_some_and(|p| p.is_empty()))
+    } else {
+        (measure(), false)
+    };
+    let mut measured = measured.into_iter();
+    for (n, hit) in hits.into_iter().enumerate() {
+        if let Some(hit) = hit {
+            status = joint::worst(status, hit.replay());
+            continue;
+        }
+        let check = measured.next().flatten();
+        let report = || check.map_or(Status::Pass, |c| c.report(source, several));
+        let s = match units[n].as_ref().filter(|_| storable) {
+            Some(unit) => unit.record(report),
+            None => report(),
+        };
+        status = joint::worst(status, s);
     }
     status
+}
+
+/// The verdict-cache unit of root `root` (`index` among the emitted roots, `several` of them
+/// reported) of the design `digest` names, checked with `mounting`: everything
+/// [`measure_root`] and [`RootCheck::report`] read besides the design and the source.
+fn root_unit(
+    digest: Option<&crate::verdict_cache::Digest>,
+    root: Option<ShapeId>,
+    index: usize,
+    several: bool,
+    mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
+) -> Option<Unit> {
+    Unit::new(
+        "spring-root",
+        format!("spring checks of emitted root #{}", index + 1),
+        digest,
+        &(root, index, several, mounting),
+    )
 }
 
 /// The environment variable that bounds how many emitted roots [`check_roots`] measures at
@@ -255,6 +324,54 @@ fn release_previous_root() {
     crate::release_check_backend();
 }
 
+/// Whether root `scoped` (its `graph`) gets its spring checks measured at all — else
+/// [`measure_root`] reports nothing, before measuring anything.
+fn measured_at_all(scoped: &Design, graph: &assembly::AssemblyGraph) -> bool {
+    let settled = datum_core::spring_statics::requested(scoped);
+    if graph.parts.is_empty() || (!settled && graph.parts.len() < 2) {
+        return false;
+    }
+    let bindings = SpringBindings::new(scoped, graph);
+    settled
+        || !scoped
+            .spring_sites
+            .iter()
+            .all(|s| matches!(bindings.resolve(s), Ok(None)))
+}
+
+/// Whether a measured root has a spring check to report (its spring poses and motion).
+fn has_report(scoped: &Design, springs: &SpringCollisionReport, motion: &MotionReport) -> bool {
+    let settled = datum_core::spring_statics::requested(scoped);
+    !(springs.poses.is_empty()
+        && springs.diagnostics.is_empty()
+        && !motion.statics.applies()
+        && (!settled || motion.error.is_none()))
+}
+
+/// The gate's insertion order of root `root` over `graph` (the scope proven for exactly that
+/// deliverable), when the gate solved one.
+fn gate_order<'a>(
+    scopes: &[datum_core::joint::JointScope],
+    orders: &'a [(usize, InsertionOrder)],
+    root: Option<ShapeId>,
+    graph: &assembly::AssemblyGraph,
+) -> Option<&'a InsertionOrder> {
+    orders
+        .iter()
+        .find(|(i, _)| {
+            scopes
+                .get(*i)
+                .is_some_and(|s| s.root == root && s.graph == *graph)
+        })
+        .map(|(_, o)| o)
+}
+
+/// The joints the mounting search of root `root` (the `i`-th emitted root) leaves
+/// uncertified.
+fn root_uncertified(joints: &JointReport, root: Option<ShapeId>, i: usize) -> Vec<usize> {
+    crate::uncertified_joints(&joints.for_deliverable(root, i == 0))
+}
+
 /// Measure root `root` (the `i`-th emitted root): its spring poses, its motion, its mounting
 /// order and settled retention (with `mounting`). `None` when the root has no spring check
 /// to report. `lanes` ([`crate::phases::concurrent`]): a mounting order to search is
@@ -268,17 +385,7 @@ fn measure_root<'d>(
 ) -> Option<RootCheck<'d>> {
     let scoped = joint::scoped_design(design, root);
     let graph = assembly::build_graph(&scoped);
-    let settled = datum_core::spring_statics::requested(&scoped);
-    if graph.parts.is_empty() || (!settled && graph.parts.len() < 2) {
-        return None;
-    }
-    let bindings = SpringBindings::new(&scoped, &graph);
-    if !settled
-        && scoped
-            .spring_sites
-            .iter()
-            .all(|s| matches!(bindings.resolve(s), Ok(None)))
-    {
+    if !measured_at_all(&scoped, &graph) {
         return None;
     }
     let check = datum_core::mechanism::check_view(&scoped);
@@ -293,17 +400,8 @@ fn measure_root<'d>(
     step("spring collisions", t0);
     // The mounting order (with the gate's `mounting`): the gate's own order of this
     // deliverable, else searched on the check view.
-    let cached = mounting.and_then(|(joints, orders)| {
-        orders
-            .iter()
-            .find(|(i, _)| {
-                joints
-                    .scopes
-                    .get(*i)
-                    .is_some_and(|s| s.root == root && s.graph == graph)
-            })
-            .map(|(_, order)| order)
-    });
+    let cached =
+        mounting.and_then(|(joints, orders)| gate_order(&joints.scopes, orders, root, &graph));
     let search = |joints: &JointReport| {
         let t0 = Stamp::now();
         let solved = assembly::solve(&scoped, &graph);
@@ -332,7 +430,7 @@ fn measure_root<'d>(
         let t0 = Stamp::now();
         let motion = crate::motion_report(&check, &scoped, &graph);
         step("motion", t0);
-        if !reported && !motion.statics.applies() && (!settled || motion.error.is_none()) {
+        if !has_report(&scoped, &springs, &motion) {
             return None;
         }
         let order = match (searched, cached) {
@@ -395,14 +493,42 @@ impl RootCheck<'_> {
     /// Print the measured root (its header when `several` roots were emitted) and return
     /// its verdict.
     fn report(&self, source: &SourceMap, several: bool) -> Status {
+        RootReport {
+            index: self.index,
+            scoped: &self.scoped,
+            graph: &self.graph,
+            springs: &self.springs,
+            motion: &self.motion,
+            order: self.order.as_ref(),
+            retention: self.retention.as_ref(),
+        }
+        .report(source, several)
+    }
+}
+
+/// A root's spring checks as [`RootCheck::report`] prints them, borrowed (also from what
+/// `datum assembly` measured, [`prefill_from_assembly`]).
+struct RootReport<'a> {
+    index: usize,
+    scoped: &'a Design,
+    graph: &'a assembly::AssemblyGraph,
+    springs: &'a SpringCollisionReport,
+    motion: &'a MotionReport,
+    order: Option<&'a InsertionOrder>,
+    retention: Option<&'a SettledRetention>,
+}
+
+impl RootReport<'_> {
+    /// Print the root (its header when `several` roots were emitted) and return its verdict.
+    fn report(&self, source: &SourceMap, several: bool) -> Status {
         if several {
             println!("Springs in emitted pose #{}:", self.index + 1);
         }
         if !self.motion.sweeps.is_empty() {
-            crate::print_motion(&self.scoped, &self.graph, &self.motion);
+            crate::print_motion(self.scoped, self.graph, self.motion);
         }
         let mut status = Status::Pass;
-        if let Some(retention) = &self.retention {
+        if let Some(retention) = self.retention {
             if !retention.diagnostics.is_empty() {
                 eprint!("{}", render_all_mapped(&retention.diagnostics, source));
             }
@@ -415,15 +541,135 @@ impl RootCheck<'_> {
         }
         joint::worst(
             status,
-            render(
-                &self.scoped,
-                source,
-                &self.springs,
-                &self.motion,
-                self.order.as_ref(),
-            ),
+            render(self.scoped, source, self.springs, self.motion, self.order),
         )
     }
+}
+
+/// The [`Prefill`] of the deliverable `root` that `datum assembly` checks: the verdict-cache
+/// unit [`check_roots`] looks up for that root of `design` (`roots`: the emitted ones) under
+/// the gate's `mounting`, and how `check_roots` would pick its order. `None` when
+/// `check_roots` reports nothing for the design or nothing is cached.
+pub(crate) fn prefill_for(
+    digest: Option<&crate::verdict_cache::Digest>,
+    design: &Design,
+    roots: &[ShapeId],
+    root: Option<ShapeId>,
+    mounting: (&JointReport, &[(usize, InsertionOrder)]),
+) -> Option<Prefill> {
+    if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
+        return None;
+    }
+    // `check_roots`'s roots, `several` and index (the first emit of the root).
+    let all: Vec<Option<ShapeId>> = if roots.is_empty() {
+        vec![None]
+    } else {
+        roots.iter().copied().map(Some).collect()
+    };
+    let index = all.iter().position(|r| *r == root)?;
+    let several = all.len() > 1;
+    let unit = root_unit(digest, root, index, several, Some(mounting))?;
+    Some(Prefill {
+        unit,
+        root,
+        index,
+        several,
+        scope_root: joint::scoped_design(design, root).scope_root,
+        scopes: mounting.0.scopes.clone(),
+        orders: mounting.1.to_vec(),
+        uncertified: root_uncertified(mounting.0, root, index),
+    })
+}
+
+/// What `datum assembly` measured for one deliverable, as [`prefill_from_assembly`] reads it.
+pub(crate) struct Assembled<'a> {
+    /// The design scoped to the deliverable, its graph, and the check view the collision,
+    /// motion and insertion checks ran on.
+    pub(crate) design: &'a Design,
+    pub(crate) graph: &'a assembly::AssemblyGraph,
+    pub(crate) check: &'a Design,
+    /// The collision check's spring report.
+    pub(crate) springs: &'a SpringCollisionReport,
+    /// The motion check (settled or not), when one ran.
+    pub(crate) motion: Option<&'a MotionReport>,
+    /// The insertion order reported, whether it is the gate's, and the joints the search
+    /// left uncertified.
+    pub(crate) order: &'a InsertionOrder,
+    pub(crate) order_from_gate: bool,
+    pub(crate) uncertified: &'a [usize],
+    /// The retention diagnostics (with the preload's when settled) and the loose parts once
+    /// the retention proofs applied.
+    pub(crate) retention: &'a [datum_core::Diagnostic],
+    pub(crate) loose: &'a assembly::LooseReport,
+}
+
+/// Store the spring check [`check_roots`] would report for the deliverable `datum assembly`
+/// just checked (this thread's [`Prefill`]), built from the assembly's own measurements —
+/// only when each value is PROVABLY the one `check_roots` would measure: the same function
+/// on equal inputs (the design scoped to the same root, its graph and check view; the motion
+/// check; the settled retention proofs; the springs measured on the finished design; the
+/// mounting search with the same uncertified joints), or an equal value (the gate's order, an
+/// empty spring report). Anything else stores nothing (`check_roots` then measures). Rendered
+/// silently: the assembly's own report is unchanged.
+pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
+    let Some(p) = Prefill::take() else {
+        return;
+    };
+    // The same scoped design (both are the compiled design with this scope root).
+    if a.design.scope_root != p.scope_root {
+        return;
+    }
+    if !measured_at_all(a.design, a.graph) {
+        p.unit.record_silently(|| Status::Pass);
+        return;
+    }
+    // `check_roots` runs the motion check whenever it measures a root; the assembly ran the
+    // same `motion_report(check view, design, graph)` — when it ran one.
+    let Some(motion) = a.motion else {
+        return;
+    };
+    // `check_roots` measures the springs with `measure_spring_collisions` on the finished
+    // design: the collision check's report is exactly that, or both are the empty report.
+    let springs_same = if a.design.spring_sites.is_empty() || a.graph.parts.len() < 2 {
+        *a.springs == SpringCollisionReport::default()
+    } else {
+        datum_core::assembly_collision::springs_as_measured(a.check, a.design, a.graph)
+    };
+    if !springs_same {
+        return;
+    }
+    if !has_report(a.design, a.springs, motion) {
+        p.unit.record_silently(|| Status::Pass);
+        return;
+    }
+    // The order: the gate's own (equal), or the same search with the same uncertified joints.
+    let order_same = match gate_order(&p.scopes, &p.orders, p.root, a.graph) {
+        Some(o) => o == a.order,
+        None => !a.order_from_gate && p.uncertified == a.uncertified,
+    };
+    if !order_same {
+        return;
+    }
+    // The settled retention: the assembly's proofs are `check_roots`'s when it settled.
+    let retention = match &motion.statics.equilibrium {
+        None => None,
+        Some(_) if datum_core::spring_statics::requested(a.design) => Some(SettledRetention {
+            diagnostics: a.retention.to_vec(),
+            definite_loose: a.loose.has_definite_loose(),
+            pending: a.loose.has_pending(),
+        }),
+        Some(_) => return,
+    };
+    let report = RootReport {
+        index: p.index,
+        scoped: a.design,
+        graph: a.graph,
+        springs: a.springs,
+        motion,
+        order: Some(a.order),
+        retention: retention.as_ref(),
+    };
+    p.unit.record_silently(|| report.report(source, p.several));
 }
 
 /// Print the build pose and certified travel using the same evidence in every command.
