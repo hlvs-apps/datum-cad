@@ -321,7 +321,9 @@ fn an_stl_file_is_measured_as_its_mesh() {
     let src = write(&dir, "block.datum", BLOCK);
     let stl = dir.join("block.stl");
     let stl = stl.to_str().expect("utf-8");
-    let (code, out, err) = run(&["build", &src, "-o", stl]);
+    // A coarse mesh (not the 0.01 mm default) whose bore polygon has a vertex on the ray, so the
+    // crossings below are exact.
+    let (code, out, err) = run(&["build", &src, "-o", stl, "--deflection", "0.1"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     let (code, out, err) = run(&["inspect", stl, "--ray", "0,5,3:1,0,0"]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");

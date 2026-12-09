@@ -1577,7 +1577,12 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **`emit` controls export.** Only emitted parts are exported by `datum build -o`. A
   single `emit` is exported to one `-o` file; multiple `emit`s with one `-o` is a
   usage error (split them). `datum export <path> -o <dir>` writes EVERY part — each
-  emitted part and each member of an emitted assembly — as `<part>.step` + `<part>.stl`.
+  emitted part and each member of an emitted assembly — as `<part>.step` + `<part>.stl`,
+  plus one `<deliverable>.3mf` with all printed parts of each deliverable (copies included)
+  for the slicer — a print shared between deliverables (a living hinge two machines share)
+  only in the first one's, with all its copies, so the 3MFs together are the print list. A
+  `<deliverable>.3mf` datum did not write (a slicer project saved into it) is never replaced:
+  the export stops with `E0510`.
 
 ### Part names (LANGUAGE.md §7.5)
 
@@ -1760,7 +1765,9 @@ mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
-`E0510` a write failed (the export's files are removed), `E0512` invalid laser stock or cut path. Parametric export (`datum export
+`E0510` a write failed (the export's files are removed) or a `<deliverable>.3mf` datum did not
+write (a slicer project) is in the way, `E0512` invalid laser stock or cut path, `W0516` a printed
+part's 3MF mesh is not one closed surface (written anyway). Parametric export (`datum export
 --target fusion -o <dir>`, §4e of ERRORS.md): `W0901` a value that moves with a parameter but no
 expression records (exported frozen), `W0910` a subtree exported as a frozen body, `W0911` a
 derived parameter no expression records, `W0912` a decision no expression records, `W0913` a

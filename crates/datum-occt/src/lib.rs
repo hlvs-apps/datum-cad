@@ -5394,6 +5394,40 @@ mod tests {
         );
     }
 
+    // Value: protects=an exported mesh (STL, 3MF) lies within `--deflection` of the exact
+    // surface everywhere, not only along its edges — what a CAD export tolerance promises;
+    // fails_when=BRepMesh's sphere grid is taken as it comes (its quad diagonals and centres
+    // stray about twice the deflection: 0.021 mm at 0.01) or the refinement is dropped;
+    // why_new=the 0.01 mm default exposed it; seam=shim `mesh_for_export`.
+    #[test]
+    fn an_exported_mesh_stays_within_its_deflection_of_a_sphere() {
+        let r = 10.0_f64;
+        for deflection in [0.1, 0.01] {
+            let mut b = OcctBackend::new();
+            let ball = b.sphere(2.0 * r).expect("sphere");
+            let mesh = b.triangulate(ball, deflection).expect("triangulate");
+            // Dense samples over every triangle, against the exact sphere (centred at the
+            // origin): the triangle's farthest point from it.
+            let mut worst = 0.0_f64;
+            for t in &mesh.tris {
+                let [a, bb, c] = t.map(|i| mesh.positions[i as usize]);
+                for i in 0..=10 {
+                    for j in 0..=(10 - i) {
+                        let (u, w) = (f64::from(i) / 10.0, f64::from(j) / 10.0);
+                        let p: [f64; 3] =
+                            std::array::from_fn(|k| a[k] + u * (bb[k] - a[k]) + w * (c[k] - a[k]));
+                        let d = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+                        worst = worst.max((r - d).abs());
+                    }
+                }
+            }
+            assert!(
+                worst <= deflection,
+                "deflection {deflection}: the mesh strays {worst:.5} mm from the sphere"
+            );
+        }
+    }
+
     // ---- Pillar 5: import_step / import_stl round-trips --------------------
 
     #[test]
