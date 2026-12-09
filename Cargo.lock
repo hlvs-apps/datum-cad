@@ -823,6 +823,7 @@ dependencies = [
  "datum-param",
  "flate2",
  "libc",
+ "rayon",
  "sha2 0.11.1",
  "tempfile",
 ]

@@ -796,6 +796,16 @@ pub struct ArenaMark {
     pub epoch: u64,
 }
 
+/// One pair's results from [`GeometryBackend::exact_pairs`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExactPair {
+    /// [`GeometryBackend::separation_exceeds`] of the pair, when it was asked for.
+    pub apart: Option<GeometryResult<bool>>,
+    /// [`GeometryBackend::common_volume`] of the pair — `None` only when `apart` proved the
+    /// pair apart (`Some(Ok(true))`).
+    pub common: Option<GeometryResult<f64>>,
+}
+
 /// A failure from a geometry backend (a kernel error, an unsupported operation,
 /// or an export I/O failure).
 ///
@@ -1452,6 +1462,12 @@ pub trait GeometryBackend {
         None
     }
 
+    /// [`Self::collision_mesh`] of every handle of `hs`, in order: the same meshes, which a
+    /// backend may build in parallel. The default builds them one by one.
+    fn collision_meshes(&mut self, hs: &[Handle]) -> Vec<Option<crate::collide::MeshInstance>> {
+        hs.iter().map(|&h| self.collision_mesh(h)).collect()
+    }
+
     /// The backend's LOWERING MEMO ([`LoweringMemo`]): a design lowered on this backend
     /// before is not lowered again while its shapes are still in the arena. `None` (the
     /// default) lowers every time.
@@ -1869,6 +1885,31 @@ pub trait GeometryBackend {
     /// the distance.
     fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.distance(a, b)
+    }
+
+    /// Whether the [`Self::separation`] of `a` and `b` is finite and above `eps` (mm) — the
+    /// proof that the two share no volume, without the distance itself. Exactly that
+    /// decision; a backend may reach it without measuring the whole distance (OCCT measures
+    /// only the sub-shape pairs whose boxes come within `eps`). The default measures it.
+    fn separation_exceeds(&mut self, a: Handle, b: Handle, eps: f64) -> GeometryResult<bool> {
+        let d = self.separation(a, b)?;
+        Ok(d.is_finite() && d > eps)
+    }
+
+    /// The exact measurements of many pairs, in order. For each `(a, b, apart_first)`:
+    /// [`Self::separation_exceeds`]`(a, b, eps)` when `apart_first`, then — unless that
+    /// proved the pair apart — [`Self::common_volume`]`(a, b)`. Exactly the results of those
+    /// calls made one by one (each reads only its two shapes), so a backend may measure the
+    /// pairs in parallel; the default makes the calls one by one.
+    fn exact_pairs(&mut self, pairs: &[(Handle, Handle, bool)], eps: f64) -> Vec<ExactPair> {
+        pairs
+            .iter()
+            .map(|&(a, b, apart_first)| {
+                let apart = apart_first.then(|| self.separation_exceeds(a, b, eps));
+                let common = (!matches!(apart, Some(Ok(true)))).then(|| self.common_volume(a, b));
+                ExactPair { apart, common }
+            })
+            .collect()
     }
 
     /// The volume (mm³) of the boolean intersection (common part) of solids `a`

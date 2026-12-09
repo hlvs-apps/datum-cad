@@ -505,8 +505,15 @@ struct OcctCtx {
   // `distance`, but also 0 when one shape lies wholly INSIDE a solid of the other (also
   // a solid inside a compound): a positive value proves the two share no volume.
   double separation(std::size_t a, std::size_t b);
+  // `separation(a, b) > eps` for `eps >= 1e-7`: the boundary gap decided from the sub-shape
+  // pairs whose boxes come within `eps` only (`boundaries_apart`).
+  bool separation_exceeds(std::size_t a, std::size_t b, double eps);
   // Volume of the boolean intersection (common part) of two solids.
   double common_volume(std::size_t a, std::size_t b);
+  // `separation_exceeds` then `common_volume` of many pairs, on up to `threads` threads.
+  void exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
+                   rust::Slice<const std::uint8_t> apart_first, double eps, std::size_t threads,
+                   rust::Vec<double>& codes, rust::Vec<rust::String>& errors);
   bool valid_single_solid(std::size_t body);
   std::size_t planar_bearing(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
                              double tolerance, double& area, double& offset);
@@ -570,6 +577,11 @@ struct OcctCtx {
   // export meshes exactly as before), its triangles come back in the shape's OWN frame
   // (outward winding), `out_pose` receives the shape's location as a row-major 3x4
   // matrix, and the result is the MEASURED deviation (mm) of the mesh from the surface.
+  // `collision_mesh` of many handles at once, on up to `threads` threads.
+  void collision_meshes(rust::Slice<const std::size_t> hs, double deflection, std::size_t threads,
+                        rust::Vec<double>& positions, rust::Vec<std::uint32_t>& indices,
+                        rust::Vec<double>& poses, rust::Vec<double>& meta,
+                        rust::Vec<rust::String>& errors);
   double collision_mesh(std::size_t h, double deflection,
                         rust::Vec<double>& out_positions,
                         rust::Vec<std::uint32_t>& out_indices,

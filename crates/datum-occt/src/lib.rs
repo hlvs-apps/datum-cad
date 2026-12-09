@@ -394,7 +394,30 @@ mod ffi {
         ) -> Result<()>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn separation(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        // `separation(a, b) > eps` (for `eps >= 1e-7`), deciding the boundary gap from the
+        // sub-shape pairs whose boxes come within `eps` only.
+        fn separation_exceeds(
+            self: Pin<&mut OcctCtx>,
+            a: usize,
+            b: usize,
+            eps: f64,
+        ) -> Result<bool>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        // `separation_exceeds` (when `apart_first[k] != 0`) then, unless that proved the pair
+        // apart, `common_volume` of every pair `(a[k], b[k])`, on up to `threads` threads.
+        // Per pair `codes` gets [apart: 0 not asked, 1 no, 2 yes, 3 failed; common: 0 not
+        // measured, 1 measured, 3 failed; the volume] and `errors` [apart, common message].
+        #[allow(clippy::too_many_arguments)]
+        fn exact_pairs(
+            self: Pin<&mut OcctCtx>,
+            a: &[usize],
+            b: &[usize],
+            apart_first: &[u8],
+            eps: f64,
+            threads: usize,
+            codes: &mut Vec<f64>,
+            errors: &mut Vec<String>,
+        ) -> Result<()>;
         fn valid_single_solid(self: Pin<&mut OcctCtx>, body: usize) -> Result<bool>;
         fn planar_bearing(
             self: Pin<&mut OcctCtx>,
@@ -523,6 +546,22 @@ mod ffi {
             out_indices: &mut Vec<u32>,
             out_pose: &mut Vec<f64>,
         ) -> Result<f64>;
+        // `collision_mesh` of every handle of `hs` at `deflection`, on up to `threads`
+        // threads. In handle order: the positions, indices and poses concatenated, and per
+        // handle `meta` [1 meshed / 0 failed, the deviation, its position and index counts,
+        // its seconds] and `errors` (the failure, or empty).
+        #[allow(clippy::too_many_arguments)]
+        fn collision_meshes(
+            self: Pin<&mut OcctCtx>,
+            hs: &[usize],
+            deflection: f64,
+            threads: usize,
+            positions: &mut Vec<f64>,
+            indices: &mut Vec<u32>,
+            poses: &mut Vec<f64>,
+            meta: &mut Vec<f64>,
+            errors: &mut Vec<String>,
+        ) -> Result<()>;
     }
 }
 
@@ -549,6 +588,67 @@ pub struct OcctBackend {
 }
 
 impl OcctBackend {
+    /// [`GeometryBackend::exact_pairs`] on up to `threads` threads (the same results on any
+    /// number of them).
+    pub fn exact_pairs_on(
+        &mut self,
+        pairs: &[(Handle, Handle, bool)],
+        eps: f64,
+        threads: usize,
+    ) -> Vec<datum_core::geom::ExactPair> {
+        use datum_core::geom::ExactPair;
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        let a: Vec<usize> = pairs.iter().map(|p| p.0 .0).collect();
+        let b: Vec<usize> = pairs.iter().map(|p| p.1 .0).collect();
+        let first: Vec<u8> = pairs.iter().map(|p| u8::from(p.2)).collect();
+        let mut codes: Vec<f64> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let threads = threads.max(1);
+        let batch =
+            self.ctx
+                .pin_mut()
+                .exact_pairs(&a, &b, &first, eps, threads, &mut codes, &mut errors);
+        if batch.is_err() || codes.len() != 3 * pairs.len() || errors.len() != 2 * pairs.len() {
+            // The batch itself failed: the same measurements, one by one.
+            return pairs
+                .iter()
+                .map(|&(a, b, apart_first)| {
+                    let apart = apart_first.then(|| self.separation_exceeds(a, b, eps));
+                    let common =
+                        (!matches!(apart, Some(Ok(true)))).then(|| self.common_volume(a, b));
+                    ExactPair { apart, common }
+                })
+                .collect();
+        }
+        codes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(errors.as_chunks::<2>().0)
+            .map(|(c, e)| {
+                let apart = if c[0] == 1.0 {
+                    Some(Ok(false))
+                } else if c[0] == 2.0 {
+                    Some(Ok(true))
+                } else if c[0] == 3.0 {
+                    Some(Err(GeometryError::new(e[0].as_str())))
+                } else {
+                    None
+                };
+                let common = if c[1] == 1.0 {
+                    Some(Ok(c[2]))
+                } else if c[1] == 3.0 {
+                    Some(Err(GeometryError::new(e[1].as_str())))
+                } else {
+                    None
+                };
+                ExactPair { apart, common }
+            })
+            .collect()
+    }
+
     fn point_sweep(&mut self, profiles: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
         validate_point_path(path)
             .map_err(|d| GeometryError::new(format!("sweep_point_path: {d}")))?;
@@ -612,15 +712,123 @@ impl OcctBackend {
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut pose: Vec<f64> = Vec::new();
-        let debug = std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1");
         let t0 = std::time::Instant::now();
-        let deviation = match self.ctx.pin_mut().collision_mesh(
-            h.0,
+        let deviation = self
+            .ctx
+            .pin_mut()
+            .collision_mesh(h.0, deflection, &mut positions, &mut indices, &mut pose)
+            .map_err(|e| e.what().to_string());
+        let seconds = t0.elapsed().as_secs_f64();
+        Self::collision_instance(
+            h, deflection, deviation, &positions, &indices, &pose, seconds,
+        )
+    }
+
+    /// [`Self::build_collision_mesh`] of every handle of `hs` (each once), the kernel's
+    /// meshing of all of them at once on the process's threads: the same meshes.
+    fn build_collision_meshes(
+        &mut self,
+        hs: &[Handle],
+    ) -> Vec<Option<datum_core::collide::MeshInstance>> {
+        let coarse = datum_core::collide::MESH_DEFLECTION_MM;
+        let mut built = self.build_collision_meshes_at(hs, coarse);
+        let retry: Vec<usize> = (0..hs.len()).filter(|&k| built[k].is_none()).collect();
+        if !retry.is_empty() {
+            let again: Vec<Handle> = retry.iter().map(|&k| hs[k]).collect();
+            let fine = self.build_collision_meshes_at(&again, 0.25 * coarse);
+            for (k, m) in retry.into_iter().zip(fine) {
+                built[k] = m;
+            }
+        }
+        built
+    }
+
+    /// [`Self::build_collision_mesh_at`] of every handle of `hs`, meshed at once.
+    fn build_collision_meshes_at(
+        &mut self,
+        hs: &[Handle],
+        deflection: f64,
+    ) -> Vec<Option<datum_core::collide::MeshInstance>> {
+        use rayon::prelude::*;
+        let idx: Vec<usize> = hs.iter().map(|h| h.0).collect();
+        let mut positions: Vec<f64> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut poses: Vec<f64> = Vec::new();
+        let mut meta: Vec<f64> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let threads = rayon::current_num_threads().max(1);
+        let batch = self.ctx.pin_mut().collision_meshes(
+            &idx,
             deflection,
+            threads,
             &mut positions,
             &mut indices,
-            &mut pose,
-        ) {
+            &mut poses,
+            &mut meta,
+            &mut errors,
+        );
+        // Each handle's slices of the concatenated output; any inconsistency (the batch
+        // itself failed) measures the handles one by one instead.
+        let mut slices = Vec::with_capacity(hs.len());
+        let (mut p, mut i, mut q) = (0usize, 0usize, 0usize);
+        let mut consistent =
+            batch.is_ok() && meta.len() == 5 * hs.len() && errors.len() == hs.len();
+        if consistent {
+            for (k, m) in meta.as_chunks::<5>().0.iter().enumerate() {
+                let (np, ni) = (m[2] as usize, m[3] as usize);
+                let nq = if m[0] == 1.0 { 12 } else { 0 };
+                if p + np > positions.len() || i + ni > indices.len() || q + nq > poses.len() {
+                    consistent = false;
+                    break;
+                }
+                let deviation = if m[0] == 1.0 {
+                    Ok(m[1])
+                } else {
+                    Err(errors[k].clone())
+                };
+                slices.push((deviation, p..p + np, i..i + ni, q..q + nq, m[4]));
+                p += np;
+                i += ni;
+                q += nq;
+            }
+        }
+        if !consistent {
+            return hs
+                .iter()
+                .map(|&h| self.build_collision_mesh_at(h, deflection))
+                .collect();
+        }
+        hs.par_iter()
+            .zip(slices.into_par_iter())
+            .map(|(&h, (deviation, pr, ir, qr, seconds))| {
+                Self::collision_instance(
+                    h,
+                    deflection,
+                    deviation,
+                    &positions[pr],
+                    &indices[ir],
+                    &poses[qr],
+                    seconds,
+                )
+            })
+            .collect()
+    }
+
+    /// The collision mesh of `h` from the kernel's meshing at `deflection` (its measured
+    /// `deviation`, or the failure): `None` when it failed, its deviation exceeds
+    /// [`datum_core::collide::MAX_MESH_DEVIATION_MM`] or the triangles make no collision
+    /// mesh.
+    fn collision_instance(
+        h: Handle,
+        deflection: f64,
+        deviation: Result<f64, String>,
+        positions: &[f64],
+        indices: &[u32],
+        pose: &[f64],
+        seconds: f64,
+    ) -> Option<datum_core::collide::MeshInstance> {
+        let debug = std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1");
+        let deviation = match deviation {
             Ok(d) => d,
             Err(e) => {
                 if debug {
@@ -635,7 +843,7 @@ impl OcctBackend {
                 h.0,
                 indices.len() / 3,
                 deviation,
-                t0.elapsed().as_secs_f64()
+                seconds
             );
         }
         if !(deviation.is_finite() && deviation <= datum_core::collide::MAX_MESH_DEVIATION_MM)
@@ -1996,6 +2204,38 @@ impl GeometryBackend for OcctBackend {
         built
     }
 
+    fn collision_meshes(
+        &mut self,
+        hs: &[Handle],
+    ) -> Vec<Option<datum_core::collide::MeshInstance>> {
+        // The handles not meshed yet, once each: meshed all at once.
+        let mut todo: Vec<Handle> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for &h in hs {
+            if !self.meshes.contains_key(&h.0) && seen.insert(h.0) {
+                todo.push(h);
+            }
+        }
+        if !todo.is_empty() {
+            let t0 = std::time::Instant::now();
+            let built = self.build_collision_meshes(&todo);
+            use std::sync::atomic::Ordering;
+            datum_core::collide::stats::MESH_MICROS
+                .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            for (h, b) in todo.iter().zip(built) {
+                if let Some(b) = &b {
+                    datum_core::collide::stats::MESHED.fetch_add(1, Ordering::Relaxed);
+                    datum_core::collide::stats::TRIANGLES
+                        .fetch_add(b.mesh.triangle_count() as u64, Ordering::Relaxed);
+                }
+                self.meshes.insert(h.0, b);
+            }
+        }
+        hs.iter()
+            .map(|h| self.meshes.get(&h.0).cloned().flatten())
+            .collect()
+    }
+
     fn arena_len(&self) -> Option<usize> {
         Some(self.ctx.arena_len())
     }
@@ -2136,8 +2376,25 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().separation(a.0, b.0).map_err(err)
     }
 
+    fn separation_exceeds(&mut self, a: Handle, b: Handle, eps: f64) -> GeometryResult<bool> {
+        self.ctx
+            .pin_mut()
+            .separation_exceeds(a.0, b.0, eps)
+            .map_err(err)
+    }
+
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
+    }
+
+    fn exact_pairs(
+        &mut self,
+        pairs: &[(Handle, Handle, bool)],
+        eps: f64,
+    ) -> Vec<datum_core::geom::ExactPair> {
+        // As many threads as the process's parallel work uses (`RAYON_NUM_THREADS`): the
+        // results do not depend on it.
+        self.exact_pairs_on(pairs, eps, rayon::current_num_threads())
     }
 
     fn valid_single_solid(&mut self, body: Handle) -> GeometryResult<bool> {
