@@ -236,9 +236,10 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     spring_mount.rs          installing a spring in the insertion order: a compression coil seated, loaded and released along straight withdrawal paths (spring_mount/general.rs: the other kinds' bounded candidates)
     spring_statics.rs        kernel-free quasi-static equilibrium of an emitted assembly: spring energy, `load`s, unilateral `spring_stop` reactions, driver effort (spring_statics/: finished.rs the measured bearing planes, numeric.rs the active-set linear algebra)
     mounting.rs              mounting instructions written from the verified insertion order (incl. maneuvers)
+    profile.rs               wall + process CPU time of a phase for the `DATUM_ASSEMBLY_PROFILE` lines (`Stamp`)
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests
-crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root)
+crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`)
   tests/cli_build.rs         CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
@@ -359,9 +360,22 @@ an undecided sample is measured by the kernel only when no proven collision deci
 before; `DATUM_MESH_DEBUG=1` prints rejected meshes and every sample left to the kernel;
 `DATUM_ASSEMBLY_PROFILE=1` adds the judge counts; `DATUM_INSERTION_DEBUG=1` prints, per stalled
 pass, every candidate withdrawal of each stuck part with all its blockers, and the maneuvers
-tried and applied. `datum assembly`'s checks share one backend,
+tried and applied. `datum assembly`'s checks on the main thread (the motion check, retention,
+accessibility) share one backend,
 so a view lowered once (the lowering memo, `geom::LoweringMemo`) and its meshes are reused.
 `DATUM_LOWERING_MEMO=off` (or `0` / `false` / `no`) lowers every view again — same report (`cli_lowering_memo.rs`).
+The checks that read no other check's result — the collision check, the insertion-order search
+and the dovetail proofs — run side by side with them, each on its own thread with its OWN
+backend (`crates/datum-cli/src/phases.rs`); the report waits for each where it prints it, so
+stdout, stderr and the exit code are those of the sequential run (`cli_concurrent_phases.rs`
+compares both on every example and the spring fixtures). It costs one lowered view (and its
+meshes) per running check in memory. `DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`)
+runs every check on the main thread in report order (also the way to get a debug trace —
+`DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG` — that is not interleaved with the other
+checks'). `DATUM_ASSEMBLY_PROFILE=1` prints each
+phase's wall time AND the process CPU time over it (`12.3 s (cpu 45.6 s)`,
+`datum_core::profile::Stamp`); with concurrent checks a phase's CPU includes the others' over
+the same window — `DATUM_CONCURRENT_PHASES=off` gives the exact per-phase split.
 
 Geometry memo (P2, `crates/datum-core/src/geom/memo.rs`): the lowering builds each
 STRUCTURALLY identical unplaced subtree (same builder kind, bit-identical parameters,
