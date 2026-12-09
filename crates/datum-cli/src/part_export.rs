@@ -573,6 +573,16 @@ impl StepsShared {
         self.decided.notify_all();
     }
 
+    /// Record `write` as the verdict unless one was recorded, and wake every waiting worker.
+    fn decide_unless_decided(&self, write: bool) {
+        let mut verdict = self
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        verdict.get_or_insert(write);
+        self.decided.notify_all();
+    }
+
     /// Wait for the verdict: whether to write.
     fn wait(&self) -> bool {
         let mut verdict = self
@@ -702,14 +712,14 @@ impl<'scope> AssemblySteps<'scope> {
 
     /// Write every assembly's STEP (see the type docs) and return what each gave, in plan
     /// order. A panic while planning or writing is re-raised unchanged.
-    fn write(self) -> Vec<AssemblyStep> {
+    fn write(mut self) -> Vec<AssemblyStep> {
         self.shared.decide(true);
         let mut done = if self.workers.is_empty() {
             (self.here)()
         } else {
             Vec::new()
         };
-        for worker in self.workers {
+        for worker in std::mem::take(&mut self.workers) {
             match worker.join() {
                 Ok(steps) => done.extend(steps),
                 Err(panic) => std::panic::resume_unwind(panic),
@@ -724,12 +734,21 @@ impl<'scope> AssemblySteps<'scope> {
     /// End every preparation without writing anything (an earlier file failed): each worker
     /// is told so and joined; what it planned is dropped. Returns how many STEPs were written
     /// (none: a worker writes only after [`AssemblySteps::write`]).
-    fn discard(self) -> usize {
+    fn discard(mut self) -> usize {
         self.shared.decide(false);
-        self.workers
+        std::mem::take(&mut self.workers)
             .into_iter()
             .map(|worker| worker.join().map_or(0, |steps| steps.len()))
             .sum()
+    }
+}
+
+#[cfg(feature = "occt")]
+impl Drop for AssemblySteps<'_> {
+    /// Left without a verdict (this thread unwinds from a panic): discard, so no worker waits
+    /// forever for it and the thread scope can join them.
+    fn drop(&mut self) {
+        self.shared.decide_unless_decided(false);
     }
 }
 
@@ -1510,11 +1529,12 @@ mod tests {
     // a fresh backend, a worker taking the next assembly once it wrote its last) and WRITTEN
     // once the parts are staged are byte for byte the STEPs `write_named_assembly` writes on a
     // fresh backend, in plan order, for every worker count (none: planned and written on the
-    // calling thread), and a DISCARDED preparation writes nothing although every worker knows
-    // its path; fails_when=a worker writes before the verdict, an assembly is taken twice or
-    // not at all, the results come back out of order, or the plan and the write do not share
-    // one backend; why_new=`AssemblySteps`; seam=the export's staging; no_claim=the gate's
-    // own verdicts.
+    // calling thread), and a DISCARDED preparation — or one left without a verdict by a panic
+    // — writes nothing although every worker knows its path; fails_when=a worker writes before
+    // the verdict, a panic leaves the workers waiting (the scope hangs), an assembly is taken
+    // twice or not at all, the results come back out of order, or the plan and the write do
+    // not share one backend; why_new=`AssemblySteps`; seam=the export's staging;
+    // no_claim=the gate's own verdicts.
     #[cfg(feature = "occt")]
     #[test]
     fn prepared_assembly_steps_equal_direct_writes_and_a_discarded_one_writes_nothing() {
@@ -1564,6 +1584,22 @@ mod tests {
                 "threads: {threads}"
             );
         }
+
+        // Left without a verdict (a panic while the parts are staged): discarded, so the
+        // scope's join does not wait forever and nothing is written.
+        let unwound = tempfile::tempdir().expect("tempdir");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::thread::scope(|scope| {
+                let _steps =
+                    AssemblySteps::prepare_with(scope, design, &plan.assemblies, unwound.path(), 2);
+                std::panic::resume_unwind(Box::new("staging failed"));
+            })
+        }));
+        assert!(caught.is_err());
+        assert_eq!(
+            std::fs::read_dir(unwound.path()).expect("read dir").count(),
+            0
+        );
 
         let direct = tempfile::tempdir().expect("tempdir");
         let members: Vec<usize> = plan
