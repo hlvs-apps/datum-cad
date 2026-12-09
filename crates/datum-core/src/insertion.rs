@@ -3404,7 +3404,7 @@ fn sample_offset(retraction: f64, samples: usize, s: usize) -> f64 {
 /// `axis` is the unit insertion–withdrawal direction; for the legacy assembly-graph
 /// sweep it is `[0.0, 0.0, 1.0]`, so the translate is exactly `(0, 0, offset)` and
 /// the current `+Z` path is numerically unchanged.
-fn translate_sample(
+pub(crate) fn translate_sample(
     backend: &mut impl GeometryBackend,
     handle: Handle,
     axis: [f64; 3],
@@ -6062,7 +6062,7 @@ fn tier_batch(k: usize, tier: usize) -> Option<std::ops::Range<usize>> {
 
 /// A measured sweep distance above this (mm) certifies the samples within it clear
 /// ([`sweep_pair`]).
-const SWEEP_CLEAR_EPS: f64 = 1e-6;
+pub(crate) const SWEEP_CLEAR_EPS: f64 = 1e-6;
 
 /// How far (mm) the clipped static body of a sweep reaches beyond the moving body's swept
 /// column ([`sweep_pair`]).

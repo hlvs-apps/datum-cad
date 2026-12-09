@@ -544,20 +544,17 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the issue #28 assembly-speed ship review (2026-12-09)
 
-- **[P2] Spring approach check: the sampled sweep can miss a thin member crossing a wire**  
-  **Priority:** P2  
-  `approach_meets` (`spring_mount/general.rs`) blocked a later member on any swept-box overlap
-  with an installed general spring; it now asks `insertion::sweep_pair`, whose samples are up to
-  2 mm apart (`MAX_SAMPLE_STEP_MM`). A stretch between two samples is only certified when a
-  measured separation covers it, so a member thinner than the step along its motion could cross
-  a coil wire between two samples that each read clear: a false PASS of the mounting order. No
-  design is known to reach it (the plug-through-coil case is long along its motion). Confirming
-  a clear sampling on the exact swept solid (`prism_solid`, as the torsion branch does) was tried
-  and dropped: OCCT cannot build that prism for a Verschalung member ("could not union a swept
-  side wall"), which turned 185/216 verified withdrawals into 176/216.  
-  _Fix: certify the gaps instead — where two consecutive samples' separations do not cover the
-  step, measure between them (bisect down to the member's extent along the motion), or build the
-  exact sweep from the member's faces robustly; keep the Verschalung oracle byte-identical._  
+- **[P3] Spring approach check: a long near-contact can outrun the gap certification**  
+  **Priority:** P3  
+  `approach_meets` (`spring_mount/general.rs`) certifies the stretches between the sampled
+  sweep's samples (`approach_gaps_meet`: measured separations must cover each stretch, else it
+  is split). A member that slides along a spring with almost no clearance needs many splits;
+  past `GAP_PROBES` (64) offsets the sampled verdict stands, so a thin crossing hidden inside
+  such a stretch is not caught. Confirming on the exact swept solid (`prism_solid`) was tried and
+  dropped: OCCT cannot build that prism for a Verschalung member ("could not union a swept side
+  wall"), which turned 185/216 verified withdrawals into 176/216.  
+  _Fix: a sweep-volume proof that does not need the full prism (the member's faces swept one by
+  one), or a budget scaled to the stretch; keep the Verschalung oracle byte-identical._  
   _Source: issue #28 /ship pre-landing review, Codex + Claude adversarial (2026-12-09)._
 
 - **[P3] Repeated poses: prints without a digest are compared by count only**  
