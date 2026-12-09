@@ -151,3 +151,131 @@ fn the_coupon_is_written_checked_and_built() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=`datum calibrate record` turns the best pair's marks into the clearances of
+// the coupon's OWN ladder and records them into a printer of the project's datum-printer.toml
+// (created beside datum.toml), changing only what was measured; the printer is `--printer`,
+// else datum.toml's default, else the only one — and a design below then builds with it;
+// marks the coupon lacks, several printers and none named, are refused (exit 2, the file
+// unchanged); fails_when=the marks map through another ladder, a record wipes other values,
+// the file lands where no design finds it, or an ambiguous printer is guessed; why_new=the
+// command is new; seam=CLI → coupon::fit_from_marks → ThreadCalibration::record →
+// calibration::write; no_claim=the physical fit (the printer decides).
+#[test]
+fn a_coupon_s_best_pair_is_recorded_into_the_project_s_printer() {
+    let dir = scratch("record");
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join("datum.toml"), "[project]\nname = \"p\"\n").unwrap();
+    std::fs::create_dir_all(dir.join("cal")).unwrap();
+    let (code, out, err) = run(
+        &dir.join("cal"),
+        &["calibrate", "coupon", "-o", "coupon.datum", "--size", "M6"],
+    );
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let record = |args: &[&str]| {
+        let mut all = vec!["calibrate", "record", "--coupon", "cal/coupon.datum"];
+        all.extend_from_slice(args);
+        run(&dir, &all)
+    };
+    // the owner's M6 result: 1 groove each, the tightest step
+    let (code, out, err) = record(&[
+        "--size",
+        "M6",
+        "--screw",
+        "1",
+        "--nut-standing",
+        "1",
+        "--nut-lying",
+        "1",
+        "--printer",
+        "neu",
+        "--name",
+        "Neuer Drucker",
+        "--date",
+        "2026-12-08",
+    ]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(
+        out.contains("recorded M6 x 1 into printer `neu` (new) of `datum-printer.toml`:")
+            && out.contains("  screw standing: -0.1mm (new)")
+            && out.contains("  hole lying: -0.1mm (new)"),
+        "{out}"
+    );
+    assert!(
+        err.contains("note: the best of the M6 x 1 screws is the tightest on the coupon"),
+        "{err}"
+    );
+    let file = dir.join("datum-printer.toml");
+    let text = std::fs::read_to_string(&file).expect("written beside datum.toml");
+    assert!(
+        text.contains(
+            "[printer.neu]\nname = \"Neuer Drucker\"\n\n[[printer.neu.thread]]\nsize = \"M6 x 1\"\n\
+             screw = { standing = \"-0.1mm\" }\nhole = { standing = \"-0.1mm\", lying = \"-0.1mm\" }\n\
+             measured_on = \"2026-12-08\"\nnote = \"best pair on the coupon: screw 1 groove, nut \
+             standing 1 groove, nut lying 1 groove\"\n"
+        ),
+        "{text}"
+    );
+    // a re-measured lying nut: only that value changes, into the file's only printer
+    let (code, out, err) = record(&["--size", "M6", "--nut-lying", "2", "--date", "2026-12-09"]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(
+        out.contains("  hole lying: -0.05mm (was -0.1mm)") && !out.contains("screw"),
+        "{out}"
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("screw = { standing = \"-0.1mm\" }\nhole = { standing = \"-0.1mm\", lying = \"-0.05mm\" }"),
+        "{text}"
+    );
+    // a design below builds with it: its M6 hole is calibrated (no W0711), an M8 is not
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    std::fs::write(
+        dir.join("parts/nut.datum"),
+        "fn main() {\n    process fdm;\n    let n = cut(box(20mm, 20mm, 12mm), \
+         move(printed_thread_hole(6mm, 1mm, 14mm), 6mm, 10mm, -1mm));\n    let m = cut(n, \
+         move(printed_thread_hole(8mm, 1.25mm, 14mm), 14mm, 10mm, -1mm));\n    emit m;\n}\n",
+    )
+    .unwrap();
+    let (code, out, err) = run(&dir, &["check", "parts/nut.datum"]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(
+        err.contains("M8 x 1.25 hole is not in the calibration of printer `neu`")
+            && !err.contains("M6 x 1 hole is not"),
+        "{err}"
+    );
+    // a second printer: then a record must say which one — or datum.toml's default does
+    let (code, out, err) = record(&["--size", "M6", "--nut-standing", "3", "--printer", "alt"]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let before = std::fs::read_to_string(&file).unwrap();
+    let (code, _, err) = record(&["--size", "M6", "--nut-standing", "2"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(
+        err.contains("which printer measured this coupon?") && err.contains("`alt`, `neu`"),
+        "{err}"
+    );
+    std::fs::write(
+        dir.join("datum.toml"),
+        "[project]\nname = \"p\"\n\n[printer]\ndefault = \"alt\"\n",
+    )
+    .unwrap();
+    let (code, out, err) = record(&["--size", "M6", "--nut-standing", "2"]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(out.contains("into printer `alt` of"), "{out}");
+    // marks the coupon does not have, a size it does not hold: refused, the file unchanged
+    let before_bad = std::fs::read_to_string(&file).unwrap();
+    assert_ne!(before, before_bad);
+    for args in [
+        &["--size", "M6", "--screw", "4"][..],
+        &["--size", "M8", "--screw", "1"][..],
+        &["--size", "M6"][..],
+        &["--size", "M6", "--screw", "1", "--date", "9.12.2026"][..],
+        &["--size", "M6", "--screw", "1", "--printer", "neuer drucker"][..],
+    ] {
+        let (code, _, err) = record(args);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.starts_with("error: "), "{args:?}: {err}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before_bad);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -6,8 +6,19 @@
 //!   design (`datum build coupon.datum -o coupon.stl`). It only ever overwrites a coupon datum
 //!   wrote (first line `// datum calibrate coupon`); the write is atomic.
 //!
-//! Exit `0` written, `2` refused (a bad size or ladder, a file that is no coupon, a failed
-//! write).
+//! - `record --coupon <coupon.datum> --size M6 [--screw <grooves>] [--nut-standing <grooves>]
+//!   [--nut-lying <grooves>] [--printer <id>] [--name <text>] [--file <path>] [--date
+//!   YYYY-MM-DD] [--note <text>]`: read the best pair's marks off the printed coupon
+//!   (`coupon::fit_from_marks`, through the coupon's own ladder lines) and record them into a
+//!   printer of the project's `datum-printer.toml` (`ThreadCalibration::record`): only the
+//!   measured values change. The file is `--file`, else the nearest `datum-printer.toml`
+//!   walking up from the working directory (to the repository root), else a new one next to
+//!   the project's `datum.toml` (else in the working directory). The printer is `--printer`,
+//!   else datum.toml's `[printer] default`, else the file's only printer — the same default
+//!   the compiles use. The write is atomic and re-read before it lands.
+//!
+//! Exit `0` written, `2` refused (a bad size or ladder, a file that is no coupon, marks the
+//! coupon does not have, a broken calibration file, no printer named, a failed write).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -37,6 +48,41 @@ pub enum CalibrateAction {
         #[arg(long)]
         steps: Option<usize>,
     },
+    /// Record a printed coupon's BEST PAIR of one size — the grooves on the best screw and on
+    /// the best nut printed standing and lying — into a printer of the project's
+    /// `datum-printer.toml` (the printer: `--printer`, else datum.toml's `[printer] default`,
+    /// else the file's only printer).
+    Record {
+        /// The coupon the pieces were printed from (the `.datum` file `calibrate coupon`
+        /// wrote: its ladder says which clearance each number of grooves is).
+        #[arg(long)]
+        coupon: PathBuf,
+        /// The thread size: `M6` (ISO coarse pitch) or `M8x1`.
+        #[arg(long)]
+        size: String,
+        /// The grooves on the best screw (printed standing).
+        #[arg(long, value_name = "GROOVES")]
+        screw: Option<usize>,
+        /// The grooves on the best nut printed standing (1 dot).
+        #[arg(long, value_name = "GROOVES")]
+        nut_standing: Option<usize>,
+        /// The grooves on the best nut printed lying (2 dots).
+        #[arg(long, value_name = "GROOVES")]
+        nut_lying: Option<usize>,
+        /// The printer's name shown in messages (`"Neuer Drucker"`); kept when not given.
+        #[arg(long)]
+        name: Option<String>,
+        /// The calibration file (default: the nearest `datum-printer.toml` walking up from
+        /// the working directory, else a new one beside the project's datum.toml).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// The day it was measured, `YYYY-MM-DD` (default: today).
+        #[arg(long)]
+        date: Option<String>,
+        /// A note on the measurement (default: the marks of the best pair).
+        #[arg(long)]
+        note: Option<String>,
+    },
 }
 
 /// Run a `datum calibrate` action.
@@ -49,7 +95,208 @@ pub fn run(action: &CalibrateAction) -> ExitCode {
             step,
             steps,
         } => write_coupon(output, sizes, center.as_deref(), step.as_deref(), *steps),
+        CalibrateAction::Record {
+            coupon,
+            size,
+            screw,
+            nut_standing,
+            nut_lying,
+            name,
+            file,
+            date,
+            note,
+        } => record(&Record {
+            coupon,
+            size,
+            best: coupon::BestPair {
+                screw: *screw,
+                hole_standing: *nut_standing,
+                hole_lying: *nut_lying,
+            },
+            name: name.as_deref(),
+            file: file.as_deref(),
+            date: date.as_deref(),
+            note: note.as_deref(),
+        }),
     }
+}
+
+/// What `datum calibrate record` was asked.
+struct Record<'a> {
+    coupon: &'a Path,
+    size: &'a str,
+    best: coupon::BestPair,
+    name: Option<&'a str>,
+    file: Option<&'a Path>,
+    date: Option<&'a str>,
+    note: Option<&'a str>,
+}
+
+/// `datum calibrate record`: the coupon's best pair into a printer of the calibration file.
+fn record(req: &Record<'_>) -> ExitCode {
+    use calibration::discover::FILE;
+    let (d, pitch) = match calibration::parse_size(req.size) {
+        Ok(x) => x,
+        Err(e) => return refuse(format!("--size: {e}")),
+    };
+    let coupon_text = match std::fs::read_to_string(req.coupon) {
+        Ok(t) => t,
+        Err(e) => return refuse(format!("cannot read `{}`: {e}", req.coupon.display())),
+    };
+    let ladders = match coupon::read_ladders(&coupon_text) {
+        Ok(l) => l,
+        Err(e) => return refuse(format!("`{}`: {e}", req.coupon.display())),
+    };
+    let (mut fit, notes) = match coupon::fit_from_marks(&ladders, d, pitch, &req.best) {
+        Ok(x) => x,
+        Err(e) => return refuse(format!("`{}`: {e}", req.coupon.display())),
+    };
+    let date = match req.date {
+        Some(day) if datum_core::partlist::parse_iso_date(day).is_none() => {
+            return refuse(format!("--date: `{day}` is not a date `YYYY-MM-DD`"));
+        }
+        Some(day) => day.to_string(),
+        None => crate::names::today(),
+    };
+    fit.measured_on = Some(date);
+    fit.note = Some(match req.note {
+        Some(n) => n.to_string(),
+        None => {
+            let mut marks = Vec::new();
+            let grooves = |k: usize| format!("{k} groove{}", if k == 1 { "" } else { "s" });
+            if let Some(k) = req.best.screw {
+                marks.push(format!("screw {}", grooves(k)));
+            }
+            if let Some(k) = req.best.hole_standing {
+                marks.push(format!("nut standing {}", grooves(k)));
+            }
+            if let Some(k) = req.best.hole_lying {
+                marks.push(format!("nut lying {}", grooves(k)));
+            }
+            format!("best pair on the coupon: {}", marks.join(", "))
+        }
+    });
+    // The file: `--file`, else the nearest one walking up from the working directory, else a
+    // new one beside the project file (else here).
+    let cwd = Path::new(".");
+    let path = match req.file {
+        Some(f) => f.to_path_buf(),
+        None => calibration::discover::find_file(cwd).unwrap_or_else(|| {
+            datum_core::naming::find_project(cwd)
+                .and_then(|p| p.parent().map(|d| d.join(FILE)))
+                .unwrap_or_else(|| PathBuf::from(FILE))
+        }),
+    };
+    let shown = datum_core::naming::display_path(&path);
+    let label = shown.display().to_string();
+    let mut printers = if path.exists() {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => return refuse(format!("cannot read `{label}`: {e}")),
+        };
+        let (printers, diags) = calibration::parse(&text, 0, &label);
+        match printers {
+            Some(p) if diags.is_empty() => p,
+            _ => {
+                let map = datum_core::diag::SourceMap::single(label.clone(), text);
+                eprint!("{}", datum_core::diag::render_all_mapped(&diags, &map));
+                return refuse(format!(
+                    "`{label}` is broken (above): fix it before recording into it"
+                ));
+            }
+        }
+    } else {
+        calibration::Printers {
+            source: label.clone(),
+            ..calibration::Printers::default()
+        }
+    };
+    // The printer: `--printer`, else the project's default, else the file's only one.
+    let project_default = datum_core::naming::find_project(cwd)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| datum_core::naming::parse_project(&t, 0).0)
+        .and_then(|s| s.printer_default)
+        .map(|(id, _)| id);
+    let id = match (
+        crate::printer_flag(),
+        project_default,
+        printers.profiles.as_slice(),
+    ) {
+        (Some(id), ..) => id.to_string(),
+        (None, Some(id), _) => id,
+        (None, None, [only]) => only.id.clone(),
+        (None, None, profiles) => {
+            return refuse(format!(
+                "which printer measured this coupon? Name it with `--printer <id>` (`{label}` \
+                 has {})",
+                if profiles.is_empty() {
+                    "no printer yet".to_string()
+                } else {
+                    printers.ids()
+                }
+            ));
+        }
+    };
+    if let Err(e) = calibration::check_id(&id) {
+        return refuse(format!("--printer: {e}"));
+    }
+    let new_printer = printers.index(&id).is_none();
+    let profile = printers.profile_mut(&id);
+    if let Some(n) = req.name {
+        profile.name = Some(n.to_string());
+    }
+    let changes = profile.record(&fit);
+    let text = calibration::write(&printers);
+    // Never write what would not read back (a value the builders refuse is E0711).
+    let (_, diags) = calibration::parse(&text, 0, &label);
+    if !diags.is_empty() {
+        let map = datum_core::diag::SourceMap::single(label.clone(), text);
+        eprint!("{}", datum_core::diag::render_all_mapped(&diags, &map));
+        return refuse(format!(
+            "the recorded calibration would be broken: `{label}` unchanged"
+        ));
+    }
+    if let Err(e) = write_atomic(&path, &text) {
+        return refuse(format!("cannot write `{label}`: {e}"));
+    }
+    for n in &notes {
+        eprintln!("note: {n}");
+    }
+    let size = calibration::format_size(d, pitch);
+    println!(
+        "recorded {size} into printer `{id}`{} of `{label}`:",
+        if new_printer { " (new)" } else { "" }
+    );
+    if changes.is_empty() {
+        println!("  nothing changed (the same values were recorded before)");
+    }
+    for c in &changes {
+        println!(
+            "  {} {}: {}{}",
+            calibration::piece_word(c.kind),
+            c.orientation.word(),
+            calibration::format_clearance(c.new),
+            c.old
+                .map(|o| format!(" (was {})", calibration::format_clearance(o)))
+                .unwrap_or_else(|| " (new)".to_string())
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+/// Write `text` to `path` atomically: beside it, then renamed over it.
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text.as_bytes())?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// A refusal: the message on stderr, exit 2.

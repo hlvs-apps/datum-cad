@@ -128,7 +128,7 @@ pub fn run(action: &NamesAction) -> ExitCode {
 
 /// Today (UTC) as `YYYY-MM-DD`: `SOURCE_DATE_EPOCH` when set (reproducible runs), else
 /// the system clock.
-fn today() -> String {
+pub(crate) fn today() -> String {
     let secs = std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|s| s.trim().parse::<i64>().ok())

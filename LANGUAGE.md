@@ -4074,6 +4074,29 @@ default = "neu"
   screw into the nuts of its size and note the screw and the standing and lying nut of the best pair
   (no play, no force). A best piece at the END of the ladder means the right value may lie beyond
   it: print a coupon centred there (`--center -0.1mm`).
+- **Recording.** `datum calibrate record --coupon coupon.datum --size M6 [--screw <grooves>]
+  [--nut-standing <grooves>] [--nut-lying <grooves>] [--printer <id>] [--name <text>] [--file
+  <path>] [--date YYYY-MM-DD] [--note <text>]` reads the best pair's marks (the grooves on the best
+  screw, the best nut printed standing and lying — at least one) through the COUPON'S OWN ladder
+  lines and records the clearances into a printer of the calibration file: only the values measured
+  change, a new size or printer is added (`(new)` / `(was …)` per value), `measured_on` (default
+  today) and `note` (default the marks) are set. The file is `--file`, else the nearest
+  `datum-printer.toml` walking up from the working directory, else a new one beside the project's
+  `datum.toml` (else in the working directory). The printer is `--printer`, else `[printer] default`
+  of datum.toml, else the file's only printer; with several and none named it is refused. The file
+  is rewritten sorted (comments are not kept) and only when it reads back; marks the coupon does not
+  have, a broken file or a bad id are refused, exit `2`, the file unchanged. A best piece at a
+  ladder's end prints a `note:` (the right value may lie beyond it). One size per call:
+
+```sh
+datum calibrate coupon -o cal/coupon.datum --size M6 --size M8 --size M12
+datum build cal/coupon.datum -o cal/coupon.stl          # print it, screw every screw into its nuts
+# per size: the grooves on the best screw / standing nut / lying nut (example marks)
+datum calibrate record --coupon cal/coupon.datum --printer neu --name "Neuer Drucker" \
+    --size M6 --screw 1 --nut-standing 1 --nut-lying 1
+datum calibrate record --coupon cal/coupon.datum --printer neu --size M8 --screw 2 --nut-standing 3 --nut-lying 3
+datum calibrate record --coupon cal/coupon.datum --printer neu --size M12 --screw 3 --nut-standing 3 --nut-lying 4
+```
 
 
 ---
