@@ -57,6 +57,7 @@ mod motion;
 mod names;
 mod param_export;
 mod part_export;
+mod phases;
 mod simulate;
 mod spring_report;
 
@@ -2770,7 +2771,9 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         }
     }
     let filename = file.display().to_string();
+    let t_front = datum_core::profile::Stamp::now();
     let result = compile_input(file);
+    datum_core::ride_assembly::note("assembly: compile (load, parse, check, evaluate)", t_front);
     let source = result.source_map(&filename);
 
     if !result.accepted() {
@@ -2829,7 +2832,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
     // The joint proofs run once for every deliverable; each section shows its own rows.
     // The gate's verdict (every deliverable's joint proofs + jointed insertion orders),
     // computed once — or reused from the gate-verdict cache.
-    let t_phase = std::time::Instant::now();
+    let t_phase = datum_core::profile::Stamp::now();
     let roots = emit_roots(&result);
     let (all_joints, all_orders) = gate_verdict(design, &roots);
     datum_core::ride_assembly::note(
@@ -2846,11 +2849,13 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         })
         .unwrap_or_else(|| "assembly".to_string());
     let several = targets.len() > 1;
+    let t_phase = datum_core::profile::Stamp::now();
     let force = spring_report::force_obligations(design, &roots, &source);
     let support = datum_core::joint::worst(
         force,
         spring_report::fem_status(design, &roots, &source, fem, None, true),
     );
+    datum_core::ride_assembly::note("assembly: force obligations + FEM status", t_phase);
     let mut code = ExitCode::SUCCESS;
     for (i, t) in targets.iter().enumerate() {
         if several {
@@ -2882,6 +2887,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         );
         code = combine_exit(code, c);
     }
+    datum_core::ride_assembly::note("assembly: total", t_front);
     spring_report::written_exit(combine_exit(code, status_exit(support)))
 }
 
@@ -2949,9 +2955,10 @@ fn assemble_deliverable(
     ),
     (first, force): (bool, datum_core::discharge::Status),
 ) -> ExitCode {
-    use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
+    use datum_core::assembly::{build_graph, instructions, solve};
 
     // Derive the part graph and SOLVE positions from the connector graph.
+    let t_phase = datum_core::profile::Stamp::now();
     let graph = build_graph(design);
 
     // Reject a gear train the closed-form solver cannot place (3+ meshing gears —
@@ -2978,6 +2985,7 @@ fn assemble_deliverable(
     let steps = instructions(design, &graph);
     println!("Assembly instructions:");
     print!("{}", steps.render());
+    datum_core::ride_assembly::note("assembly: graph, solve, check view, instructions", t_phase);
 
     if graph.is_empty() {
         println!("note: no assembly members (a single-solid design has nothing to assemble)");
@@ -3008,27 +3016,132 @@ fn assemble_deliverable(
         println!("{line}");
     }
 
+    // The collision check, the insertion-order search and the dovetail proofs read none of
+    // the other checks' results: they start now on two lanes of their own (threads with
+    // their own backends, `phases`), while this thread runs the motion check and the
+    // retention proofs; the report waits for each where it prints it. The dovetail proofs
+    // follow the collision check on its lane (both lower the design itself, once).
+    // `DATUM_CONCURRENT_PHASES=off`: each runs at that place instead, on this thread.
+    // The gate already solved (or the cache recalled) the order of every JOINTED
+    // deliverable and folded it into the joint rows; this deliverable's is reused.
+    let gate_order = gate_orders
+        .iter()
+        .find(|(scope, _)| scopes.get(*scope).is_some_and(|s| s.graph == graph))
+        .map(|(_, o)| o.clone());
+    let uncertified = uncertified_joints(&joints);
+    let concurrent = phases::concurrent();
+    std::thread::scope(|scope| {
+        let check = &check;
+        let (graph, solved) = (&graph, &solved);
+        let uncertified = &uncertified;
+        let mut collision_lane = phases::Lane::new(concurrent);
+        let mut insertion_lane = phases::Lane::new(concurrent);
+        let jobs = CheckJobs {
+            collision: collision_lane.add(move || {
+                let t_phase = datum_core::profile::Stamp::now();
+                let collision = collision_report(check, design, graph);
+                datum_core::ride_assembly::note("assembly: collision", t_phase);
+                collision
+            }),
+            order: match gate_order {
+                Some(o) => phases::Job::Ready(o),
+                None => insertion_lane.add(move || {
+                    let t_phase = datum_core::profile::Stamp::now();
+                    let order = insertion_order_with(check, graph, solved, uncertified);
+                    datum_core::ride_assembly::note("assembly: insertion order", t_phase);
+                    order
+                }),
+            },
+            dovetails: if design.dovetails.is_empty() {
+                phases::Job::Ready(datum_core::dovetail::DovetailReport::default())
+            } else {
+                collision_lane.add(move || {
+                    let t_phase = datum_core::profile::Stamp::now();
+                    let r = dovetail_report(design, graph, solved);
+                    datum_core::ride_assembly::note("assembly: dovetails", t_phase);
+                    r
+                })
+            },
+            concurrent,
+        };
+        collision_lane.start(scope, "datum-collision");
+        insertion_lane.start(scope, "datum-insertion");
+        report_checks(
+            Deliverable {
+                design,
+                source,
+                output,
+                top,
+                graph,
+                solved,
+                check,
+            },
+            joints,
+            gate_orders,
+            (first, force),
+            jobs,
+        )
+    })
+}
+
+/// The checks [`assemble_deliverable`] runs off the main thread (when
+/// [`CheckJobs::concurrent`]), read where the report prints them.
+struct CheckJobs<'scope> {
+    collision: phases::Job<'scope, datum_core::assembly_collision::CollisionReport>,
+    order: phases::Job<'scope, datum_core::insertion::InsertionOrder>,
+    dovetails: phases::Job<'scope, datum_core::dovetail::DovetailReport>,
+    /// Whether the jobs run on their own threads: then the main thread also runs its own
+    /// checks (an unsettled motion check, the accessibility scan) before waiting on them.
+    concurrent: bool,
+}
+
+/// One deliverable as [`report_checks`] reads it.
+struct Deliverable<'a> {
+    design: &'a datum_core::ir::Design,
+    source: &'a SourceMap,
+    output: Option<&'a Path>,
+    top: &'a str,
+    graph: &'a datum_core::assembly::AssemblyGraph,
+    solved: &'a datum_core::assembly::SolveResult,
+    /// The assembly check view ([`datum_core::mechanism::check_view`]).
+    check: &'a datum_core::ir::Design,
+}
+
+/// The checks of [`assemble_deliverable`] and their report, in report order: the settled
+/// motion, loose parts and retention, collision, motion, accessibility, insertion order,
+/// joints, dovetails, springs, channels, circulation, the assembled STEP and the exit code.
+fn report_checks(
+    deliverable: Deliverable<'_>,
+    joints: datum_core::joint::JointReport,
+    gate_orders: &[(usize, datum_core::insertion::InsertionOrder)],
+    (first, force): (bool, datum_core::discharge::Status),
+    jobs: CheckJobs<'_>,
+) -> ExitCode {
+    let Deliverable {
+        design,
+        source,
+        output,
+        top,
+        graph,
+        solved,
+        check,
+    } = deliverable;
     // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every
     // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
-    let t_phase = std::time::Instant::now();
-    let settled_motion = datum_core::spring_statics::requested(design)
-        .then(|| motion_report(&check, design, &graph));
+    let t_phase = datum_core::profile::Stamp::now();
+    let settled_motion =
+        datum_core::spring_statics::requested(design).then(|| motion_report(check, design, graph));
     datum_core::ride_assembly::note("assembly: settled motion", t_phase);
     let mut loose = if let Some(motion) = &settled_motion {
-        datum_core::assembly::loose_parts_with_preload(
-            design,
-            &graph,
-            &solved,
-            &motion.statics.stops,
-        )
+        datum_core::assembly::loose_parts_with_preload(design, graph, solved, &motion.statics.stops)
     } else {
-        loose_parts(design, &graph, &solved)
+        datum_core::assembly::loose_parts(design, graph, solved)
     };
-    let t_phase = std::time::Instant::now();
+    let t_phase = datum_core::profile::Stamp::now();
     // The retention proofs run on the SUBSET view (threads thinner, holes wider, screwed
     // parts their turn cores): a part stopped there is stopped by the real parts.
     let retention_design = datum_core::mechanism::retention_view(design);
-    let retention = retention_report(&retention_design, &graph, &solved, &loose);
+    let retention = retention_report(&retention_design, graph, solved, &loose);
     datum_core::ride_assembly::note("assembly: retention", t_phase);
     for r in &retention.results {
         let what = match r.claim.kind {
@@ -3055,7 +3168,7 @@ fn assemble_deliverable(
     if let Some(motion) = &settled_motion {
         retention_diags.extend(datum_core::retention::preload_diagnostics(
             design,
-            &graph,
+            graph,
             &loose,
             &retention,
             &motion.statics,
@@ -3095,10 +3208,18 @@ fn assemble_deliverable(
         println!("no loose parts: every sub-part is constrained to ground");
     }
 
+    // With the jobs on their own threads, this thread runs its own remaining checks (an
+    // unsettled motion check, the accessibility scan) before it waits for them; otherwise
+    // each runs at its place in the report below.
+    let has_motion = !(design.mech_joints.is_empty() && design.spring_sites.is_empty());
+    let unsettled_motion = (jobs.concurrent && settled_motion.is_none() && has_motion)
+        .then(|| motion_check(check, design, graph));
+    let early_access = jobs
+        .concurrent
+        .then(|| accessibility_check(check, graph, solved));
+
     // (3) Assembly collision in the solved positions.
-    let t_phase = std::time::Instant::now();
-    let collision = collision_report(&check, design, &graph);
-    datum_core::ride_assembly::note("assembly: collision", t_phase);
+    let collision = jobs.collision.get();
     for p in &collision.pairs {
         println!(
             "{}: parts #{} / #{} — {}",
@@ -3157,24 +3278,20 @@ fn assemble_deliverable(
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
     let motion = if let Some(r) = settled_motion {
-        print_motion(design, &graph, &r);
+        print_motion(design, graph, &r);
         Some(r)
-    } else if design.mech_joints.is_empty() && design.spring_sites.is_empty() {
+    } else if !has_motion {
         None
     } else {
-        let t_phase = std::time::Instant::now();
-        let r = motion_report(&check, design, &graph);
-        datum_core::ride_assembly::note("assembly: motion", t_phase);
-        print_motion(design, &graph, &r);
+        let r = unsettled_motion.unwrap_or_else(|| motion_check(check, design, graph));
+        print_motion(design, graph, &r);
         Some(r)
     };
 
     // (BUILD 1) Fastener / tool ACCESSIBILITY in the solved positions: per bolted
     // fastener, can a tool reach the head along the fastener axis from outside
     // without hitting another part? REACHABLE / OBSTRUCTED-by-part / indeterminate.
-    let t_phase = std::time::Instant::now();
-    let access = accessibility_report(&check, &graph, &solved);
-    datum_core::ride_assembly::note("assembly: accessibility", t_phase);
+    let access = early_access.unwrap_or_else(|| accessibility_check(check, graph, solved));
     if access.fasteners.is_empty() {
         println!("accessibility: no bolted fasteners to check");
     } else {
@@ -3203,18 +3320,8 @@ fn assemble_deliverable(
     // blocked parts.
     // (W5) The retained-joint proofs run first: an ALTERED joint (review 9) gets no
     // certified insertion interference below.
-    // The gate already solved (or the cache recalled) the order of every JOINTED
-    // deliverable and folded it into the joint rows; this deliverable's is reused.
-    let gate_order = gate_orders
-        .iter()
-        .find(|(scope, _)| scopes.get(*scope).is_some_and(|s| s.graph == graph))
-        .map(|(_, o)| o.clone());
-    let t_phase = std::time::Instant::now();
-    let order = match gate_order {
-        Some(o) => o,
-        None => insertion_order_with(&check, &graph, &solved, &uncertified_joints(&joints)),
-    };
-    datum_core::ride_assembly::note("assembly: insertion order", t_phase);
+    // (The gate's order of a JOINTED deliverable is reused: `assemble_deliverable`.)
+    let order = jobs.order.get();
     let joint_orders = gate_orders.to_vec();
     println!("{}: {}", order.outcome.label(), order.detail);
     if order.is_ordered() {
@@ -3225,7 +3332,7 @@ fn assemble_deliverable(
             || !order.spring_steps.is_empty()
             || !design.dovetails.is_empty()
         {
-            let m = datum_core::mounting::instructions(design, &graph, &solved, &order);
+            let m = datum_core::mounting::instructions(design, graph, solved, &order);
             println!("Mounting instructions (verified order):");
             print!("{}", m.render());
         }
@@ -3261,14 +3368,7 @@ fn assemble_deliverable(
     }
     // DOVETAILS: every dovetail's proofs (the analytic ones again, and the measured ones on
     // the built halves), as a table; the measured failures as localized diagnostics.
-    let dovetails = if design.dovetails.is_empty() {
-        datum_core::dovetail::DovetailReport::default()
-    } else {
-        let t_phase = std::time::Instant::now();
-        let r = dovetail_report(design, &graph, &solved);
-        datum_core::ride_assembly::note("assembly: dovetails", t_phase);
-        r
-    };
+    let dovetails = jobs.dovetails.get();
     if !dovetails.is_empty() {
         print!("{}", dovetails.render_table());
         let diags = dovetails.kernel_diagnostics(design);
@@ -3277,6 +3377,7 @@ fn assemble_deliverable(
         }
     }
 
+    let t_phase = datum_core::profile::Stamp::now();
     let springs = motion
         .as_ref()
         .map_or(datum_core::discharge::Status::Pass, |motion| {
@@ -3319,12 +3420,16 @@ fn assemble_deliverable(
     } else {
         Ok(())
     };
-    let circulation = circulation(design, &graph, true, true);
+    let circulation = circulation(design, graph, true, true);
     let circulation_status = circulation
         .as_ref()
         .map_or(datum_core::discharge::Status::Pass, |report| {
             report_threading_circulation(report, source, false)
         });
+    datum_core::ride_assembly::note(
+        "assembly: the spring report, channels, circulation",
+        t_phase,
+    );
 
     // (EXPORT) The assembled multi-body STEP, when asked for. Written even if a check
     // failed (it is a faithful picture of the solve); a refusal (unplaced member,
@@ -3344,7 +3449,7 @@ fn assemble_deliverable(
         if code != ExitCode::SUCCESS {
             return code;
         }
-        match assembly_step(design, &graph, &solved, top, out) {
+        match assembly_step(design, graph, solved, top, out) {
             Ok(summary) => println!("{summary}"),
             Err(diags) => {
                 if !diags.is_empty() {
@@ -5017,6 +5122,30 @@ fn motion_report(
 ) -> datum_core::motion_check::MotionReport {
     let mut backend = datum_core::geom::StubBackend::new();
     datum_core::motion_check::check_motion_in_view(design, actual, graph, &mut backend)
+}
+
+/// The (unsettled) motion check, with its profile line.
+fn motion_check(
+    check: &datum_core::ir::Design,
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+) -> datum_core::motion_check::MotionReport {
+    let t_phase = datum_core::profile::Stamp::now();
+    let r = motion_report(check, design, graph);
+    datum_core::ride_assembly::note("assembly: motion", t_phase);
+    r
+}
+
+/// The accessibility scan, with its profile line.
+fn accessibility_check(
+    check: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+) -> datum_core::accessibility::AccessibilityReport {
+    let t_phase = datum_core::profile::Stamp::now();
+    let access = accessibility_report(check, graph, solved);
+    datum_core::ride_assembly::note("assembly: accessibility", t_phase);
+    access
 }
 
 /// Print the motion report: one line per swept motion, then every pair that collides or
