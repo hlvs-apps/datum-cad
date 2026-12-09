@@ -478,7 +478,10 @@ fn measure_memoized<B: GeometryBackend>(
     });
     if let Some(hit) = hit {
         if crate::ride_assembly::profiling() {
-            eprintln!("[assembly-profile]   retention: {} claims reused", claims.len());
+            eprintln!(
+                "[assembly-profile]   retention: {} claims reused",
+                claims.len()
+            );
         }
         return Ok(hit);
     }
@@ -514,7 +517,11 @@ fn measure_memoized<B: GeometryBackend>(
         }
         if let Some(m) = memo.as_mut() {
             for p in &measured.probes {
-                if !m.probes.iter().any(|q| q.member == p.member && q.claim == p.claim) {
+                if !m
+                    .probes
+                    .iter()
+                    .any(|q| q.member == p.member && q.claim == p.claim)
+                {
                     m.probes.push(p.clone());
                 }
             }
@@ -600,7 +607,9 @@ fn measure<B: GeometryBackend>(
             ClaimKind::Axial => {
                 let own: Vec<usize> = (0..n).filter(|&m| cluster[m] == cluster[member]).collect();
                 let theirs: Vec<usize> = (0..n)
-                    .filter(|&m| cluster[m] == cluster[claim.partner] && cluster[m] != cluster[member])
+                    .filter(|&m| {
+                        cluster[m] == cluster[claim.partner] && cluster[m] != cluster[member]
+                    })
                     .collect();
                 // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
                 let limit = axial_limit(
@@ -2166,7 +2175,9 @@ fn mesh_lift_sweep(
         None
     };
     let Some(mesh) = mesh else {
-        return lift_sweep(backend, h, bb, d, candidates, start, travel, step, first_hit);
+        return lift_sweep(
+            backend, h, bb, d, candidates, start, travel, step, first_hit,
+        );
     };
     let mut meshes: Vec<Option<Option<crate::collide::MeshInstance>>> =
         vec![None; candidates.len()];
@@ -2240,7 +2251,8 @@ fn mesh_lift_sweep(
                         Ok(m) => {
                             let t = std::time::Instant::now();
                             let r = backend.common_volume(m, ch).map(decide_block);
-                            if crate::ride_assembly::profiling() && t.elapsed().as_secs_f64() > 0.3 {
+                            if crate::ride_assembly::profiling() && t.elapsed().as_secs_f64() > 0.3
+                            {
                                 eprintln!(
                                     "[assembly-profile]     sweep boolean vs #{c} at {offset:.2} mm ({} of {} pieces): {:?} {:.2} s",
                                     near.len(),

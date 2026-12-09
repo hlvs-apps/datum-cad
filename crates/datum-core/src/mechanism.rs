@@ -860,7 +860,12 @@ impl StaticsWalk {
 
     /// The driver rows and the virtual mates' rows, after the cuts' (their count depends
     /// only on the walk's structure).
-    fn tail_rows(&self, q: &[Vec<f64>], virtual_q: &[f64], out: &mut Vec<(StaticsConstraint, f64)>) {
+    fn tail_rows(
+        &self,
+        q: &[Vec<f64>],
+        virtual_q: &[f64],
+        out: &mut Vec<(StaticsConstraint, f64)>,
+    ) {
         for &(joint, component, at) in &self.drivers {
             if let Some(value) = q.get(joint).and_then(|row| row.get(component)) {
                 out.push((StaticsConstraint::Driver { joint, component }, value - at));
@@ -1442,7 +1447,8 @@ fn jacobian(
                     FastWalk::place_edge(design, &walk.tree[e], &qq, &[], &mut p);
                 }
                 for &ci in &reach.cuts {
-                    let (Some(edge), Some(Some((start, len)))) = (walk.cuts.get(ci), layout.get(ci))
+                    let (Some(edge), Some(Some((start, len)))) =
+                        (walk.cuts.get(ci), layout.get(ci))
                     else {
                         continue;
                     };

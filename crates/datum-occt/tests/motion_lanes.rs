@@ -89,7 +89,11 @@ const FIXTURES: &[(&str, &str)] = &[
 
 /// Every emitted root of `source`: the reference report (one backend) and the report with
 /// the side lane, which made `lanes` backends.
-fn both_ways(name: &str, source: &str, slow_lane: bool) -> Vec<(MotionReport, MotionReport, usize)> {
+fn both_ways(
+    name: &str,
+    source: &str,
+    slow_lane: bool,
+) -> Vec<(MotionReport, MotionReport, usize)> {
     let result = compile(source);
     assert!(result.accepted(), "{name}: {:?}", result.diagnostics);
     let design = result.design.expect("a design");
@@ -108,8 +112,13 @@ fn both_ways(name: &str, source: &str, slow_lane: bool) -> Vec<(MotionReport, Mo
             }
             OcctBackend::new()
         };
-        let laned =
-            check_motion_on_lanes(&check, &scoped, &graph, &mut OcctBackend::new(), Some(&make));
+        let laned = check_motion_on_lanes(
+            &check,
+            &scoped,
+            &graph,
+            &mut OcctBackend::new(),
+            Some(&make),
+        );
         out.push((reference, laned, made.load(Ordering::Relaxed)));
     }
     out
@@ -139,7 +148,10 @@ fn the_spring_half_on_a_side_lane_reports_exactly_the_one_backend_check() {
             }
         }
     }
-    assert!(laned_springs >= 3, "too few cases had springs on the side lane");
+    assert!(
+        laned_springs >= 3,
+        "too few cases had springs on the side lane"
+    );
 }
 
 // Value: protects=the merge waits for the side lane's halves however late they arrive;

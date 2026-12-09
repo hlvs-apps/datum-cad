@@ -484,13 +484,8 @@ fn stage_and_commit(
         }
         Ok((parts, print_meshes, written_assemblies))
     })?;
-    let (prints, warnings) = stage_print_sets(
-        design,
-        (lowered, print_sets),
-        &print_meshes,
-        &new_dir,
-        dir,
-    )?;
+    let (prints, warnings) =
+        stage_print_sets(design, (lowered, print_sets), &print_meshes, &new_dir, dir)?;
     let targets: Vec<PathBuf> = parts
         .iter()
         .flat_map(|p| [p.step.clone(), p.stl.clone()])

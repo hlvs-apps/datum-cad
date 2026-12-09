@@ -523,8 +523,14 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             let Some(Some(panel)) = handles.get(p).copied() else {
                 continue; // the panel itself is unresolved: its pairs are unmeasured anyway
             };
-            match crate::assembly_export::place_panel_nut(design, graph, base_solved, &site, backend)
-                .and_then(|nut| backend.compound(&[panel, nut]).map_err(|e| e.message))
+            match crate::assembly_export::place_panel_nut(
+                design,
+                graph,
+                base_solved,
+                &site,
+                backend,
+            )
+            .and_then(|nut| backend.compound(&[panel, nut]).map_err(|e| e.message))
             {
                 Ok(c) => {
                     handles[p] = Some(c);
@@ -1254,8 +1260,15 @@ impl SideLane<'_> {
                     .or_insert_with(|| {
                         let mut o = plan.fixed.clone();
                         o.push((plan.joint, 0, q));
-                        settled_pose(self.design, self.actual, self.graph, self.base, finished, &o)
-                            .0
+                        settled_pose(
+                            self.design,
+                            self.actual,
+                            self.graph,
+                            self.base,
+                            finished,
+                            &o,
+                        )
+                        .0
                     })
                     .clone()
             };
@@ -3102,7 +3115,13 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
     /// material within `1.25·ε` of its plane `nm · p = cm`, measured by the kernel — holds at
     /// most a sixth of `allowance`, with that volume; `None` when none does or it cannot be
     /// measured.
-    fn measured_slab(&mut self, body: Handle, nm: [f64; 3], cm: f64, allowance: f64) -> Option<(f64, f64)> {
+    fn measured_slab(
+        &mut self,
+        body: Handle,
+        nm: [f64; 3],
+        cm: f64,
+        allowance: f64,
+    ) -> Option<(f64, f64)> {
         let around = self.t.mbox;
         let mut eps = 1e-4_f64;
         while eps >= SPLIT_EPS_MIN_MM {
@@ -3196,13 +3215,27 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
         let upper = match upper {
             Ok(u) => u,
             Err(why) => {
-                return open(a0, b0, &format!("the still body could not be cut at the plane: {why}"));
+                return open(
+                    a0,
+                    b0,
+                    &format!("the still body could not be cut at the plane: {why}"),
+                );
             }
         };
-        let lower = match clip_body(self.backend, moving.handle, &t.mbox, nm.map(|v| -v), -(cm - eps)) {
+        let lower = match clip_body(
+            self.backend,
+            moving.handle,
+            &t.mbox,
+            nm.map(|v| -v),
+            -(cm - eps),
+        ) {
             Ok(l) => l,
             Err(why) => {
-                return open(a0, b0, &format!("the moving body could not be cut at the plane: {why}"));
+                return open(
+                    a0,
+                    b0,
+                    &format!("the moving body could not be cut at the plane: {why}"),
+                );
             }
         };
         let lb = [
@@ -3314,10 +3347,14 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
                         })
                         .flatten();
                     let Some((r, (n2, c2))) = again else {
-                        return open(first, last, &format!(
+                        return open(
+                            first,
+                            last,
+                            &format!(
                             "they touch on a side of its plane too, between driver {:.4} and {:.4}",
                             qa.q, qb.q
-                        ));
+                        ),
+                        );
                     };
                     self.runs(
                         (sub_moving, sub_still),
@@ -4089,9 +4126,7 @@ fn main() {
         // Below the cap the samples are each interval halved until fine, in any order.
         let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
         let mut poses: Vec<f64> = qs.clone();
-        refine(&mut qs, &mut poses, &|q| q, &|a, b| {
-            (b - a).abs() * 10.0
-        });
+        refine(&mut qs, &mut poses, &|q| q, &|a, b| (b - a).abs() * 10.0);
         assert_eq!(qs.len(), 65, "1/16 of 10 mm halved twice: 0.625 → 0.156 mm");
     }
 
@@ -4592,7 +4627,10 @@ fn main() {
         assert!(worth);
         assert_eq!((col.min, col.max), ([-1.0; 3], [2.0; 3]));
         let m = pair_meshes(&mut b, &t).expect("the solids' mesh stands for the clip");
-        assert_eq!(m.within.map(|c| (c.min, c.max)), Some(([-1.0; 3], [2.0; 3])));
+        assert_eq!(
+            m.within.map(|c| (c.min, c.max)),
+            Some(([-1.0; 3], [2.0; 3]))
+        );
         // Inside the clip box and nearer than its reach: the meshes' distance (0.5 mm, the
         // reach is 0.5 mm too); 0.8 mm over the slab only 0.2 mm inside the box: capped at that,
         // no measured nearest; 1.5 mm over it the cube leaves the box: the kernel's.
@@ -4640,7 +4678,12 @@ fn main() {
     #[test]
     fn a_solids_only_pair_runs_as_without_meshes_but_for_the_samples_inside_its_clip() {
         // The cube 0.5 mm over the slab at driver 0, rising 1 mm per unit of the driver.
-        let place = |q: f64| vec![Some(Transform::IDENTITY), Some(Transform::translation(0.0, 0.0, 0.5 + q))];
+        let place = |q: f64| {
+            vec![
+                Some(Transform::IDENTITY),
+                Some(Transform::translation(0.0, 0.0, 0.5 + q)),
+            ]
+        };
         let (p0, p1) = (place(0.0), place(1.0));
         let names = ["a".to_string(), "b".to_string()];
         let ctx = PairContext {
@@ -4675,11 +4718,18 @@ fn main() {
         let (p, probed, clip) = run(true, &|_| {});
         let clip = clip.expect("the clip was cut");
         let (q, probed_old, _) = run(false, &|_| {});
-        assert!(!probed.is_empty() && !probed.contains(&clip), "{p:?} {probed:?}");
+        assert!(
+            !probed.is_empty() && !probed.contains(&clip),
+            "{p:?} {probed:?}"
+        );
         assert!(probed_old.contains(&clip), "{q:?} {probed_old:?}");
         let outside: Vec<Handle> = probed_old.iter().copied().filter(|h| *h != clip).collect();
         assert_eq!(probed, outside);
-        assert_eq!((p.status, p.certified), (q.status, q.certified), "{p:?} {q:?}");
+        assert_eq!(
+            (p.status, p.certified),
+            (q.status, q.certified),
+            "{p:?} {q:?}"
+        );
         assert_eq!(p.status, Status::Pass, "{p:?}");
         // The clip cannot be cut: exactly the pair without meshes (the whole body for every
         // sample), never the meshes.

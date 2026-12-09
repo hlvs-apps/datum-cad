@@ -83,15 +83,24 @@ impl Linearization {
     #[cfg(any(test, debug_assertions))]
     pub fn same_bits(&self, other: &Self) -> bool {
         let rows = |r: &[Vec<f64>]| -> Vec<Vec<u64>> {
-            r.iter().map(|a| a.iter().map(|v| v.to_bits()).collect()).collect()
+            r.iter()
+                .map(|a| a.iter().map(|v| v.to_bits()).collect())
+                .collect()
         };
         let angular = |r: &[Vec<[f64; 3]>]| -> Vec<Vec<u64>> {
             r.iter()
                 .map(|a| a.iter().flatten().map(|v| v.to_bits()).collect())
                 .collect()
         };
-        self.gradient.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
-            == other.gradient.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        self.gradient
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+            == other
+                .gradient
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
             && self.force_scale.to_bits() == other.force_scale.to_bits()
             && rows(&self.equality) == rows(&other.equality)
             && rows(&self.stops) == rows(&other.stops)
@@ -454,7 +463,9 @@ mod tests {
                     }
                 }
                 1 if r > 0 => row = rows[(next() % r as u64) as usize].clone(),
-                2 => row.iter_mut().for_each(|v| *v = (next() % 1000) as f64 / 7.0 - 70.0),
+                2 => row
+                    .iter_mut()
+                    .for_each(|v| *v = (next() % 1000) as f64 / 7.0 - 70.0),
                 _ => {
                     let block = (next() % (n as u64 / 8).max(1)) as usize * 8;
                     for _ in 0..1 + next() % 5 {
@@ -488,7 +499,11 @@ mod tests {
             assert_eq!(fast.selected, reference.selected, "seed {seed}");
             assert_eq!(bits(&fast.null(n)), bits(&reference.null(n)), "seed {seed}");
             for row in &rows {
-                assert_eq!(norm(row).to_bits(), dense_norm(row).to_bits(), "seed {seed}");
+                assert_eq!(
+                    norm(row).to_bits(),
+                    dense_norm(row).to_bits(),
+                    "seed {seed}"
+                );
             }
         }
     }
@@ -525,7 +540,8 @@ mod tests {
             let fresh = Basis::new(&equality);
             assert!(d.basis_of(&equality, m).same_bits(&fresh), "seed {seed}");
             for i in 0..m {
-                let without: Vec<&[f64]> = (0..m).filter(|&j| j != i).map(|j| equality[j]).collect();
+                let without: Vec<&[f64]> =
+                    (0..m).filter(|&j| j != i).map(|j| equality[j]).collect();
                 let want = fresh.selected.contains(&i)
                     && Reference::new(&without).axes.len() < fresh.rank();
                 assert_eq!(fresh.unique(&equality, i), want, "seed {seed}, row {i}");

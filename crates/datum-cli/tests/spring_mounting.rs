@@ -226,7 +226,10 @@ fn environment_over_the_closing_member_is_no_obstacle_to_mounting() {
         .split_once("Mounting instructions (verified order):")
         .unwrap()
         .1;
-    assert!(mounting.contains("Release the preload hold on spring #0"), "{mounting}");
+    assert!(
+        mounting.contains("Release the preload hold on spring #0"),
+        "{mounting}"
+    );
     assert!(!mounting.contains("`string`"), "{mounting}");
 }
 

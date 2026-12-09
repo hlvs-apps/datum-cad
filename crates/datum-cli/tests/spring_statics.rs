@@ -57,7 +57,10 @@ fn a_settled_sweep_on_its_kinematic_branch_certifies_its_pairs() {
         out.contains("(17 samples, 1 joint(s) moving with it): 3 moving pair(s) certified clear"),
         "{out}"
     );
-    assert!(!out.contains("settled relative travel has no certified bound"), "{out}");
+    assert!(
+        !out.contains("settled relative travel has no certified bound"),
+        "{out}"
+    );
     assert!(!err.contains("settled branch travel"), "{err}");
 }
 

@@ -12,9 +12,7 @@
 
 use datum_core::assembly::{build_graph, loose_parts, solve};
 use datum_core::discharge::Status;
-use datum_core::geom::{
-    ArenaMark, BBox, GeometryBackend, GeometryError, GeometryResult, Handle,
-};
+use datum_core::geom::{ArenaMark, BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
 use datum_core::retention::{prove_retention, RetentionReport};
 use datum_occt::OcctBackend;
 
@@ -53,7 +51,14 @@ impl GeometryBackend for Scripted {
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
         self.inner.translate(h, dx, dy, dz)
     }
-    fn rotate(&mut self, h: Handle, ax: f64, ay: f64, az: f64, angle: f64) -> GeometryResult<Handle> {
+    fn rotate(
+        &mut self,
+        h: Handle,
+        ax: f64,
+        ay: f64,
+        az: f64,
+        angle: f64,
+    ) -> GeometryResult<Handle> {
         self.inner.rotate(h, ax, ay, az, angle)
     }
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
@@ -124,7 +129,11 @@ impl GeometryBackend for Scripted {
 /// Prove `src`'s retention on a fresh thread with the meshes of members reaching above
 /// `mesh_below` refused (and every separation, when `refuse_separation`): the report and the
 /// separations and booleans asked.
-fn prove(src: &'static str, mesh_below: f64, refuse_separation: bool) -> (RetentionReport, usize, usize) {
+fn prove(
+    src: &'static str,
+    mesh_below: f64,
+    refuse_separation: bool,
+) -> (RetentionReport, usize, usize) {
     std::thread::spawn(move || {
         let compiled = datum_core::pipeline::compile(src);
         assert!(compiled.accepted(), "{:?}", compiled.diagnostics);

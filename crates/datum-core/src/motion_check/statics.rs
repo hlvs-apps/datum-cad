@@ -172,9 +172,14 @@ impl SweepContext<'_> {
         use rayon::prelude::*;
         let neutral: Vec<Option<Vec<usize>>> = points
             .par_iter()
-            .map(|&q| match self.model.settle(self.design, self.graph, &[(driver, 0, q)]) {
-                Ok(Some(e)) if e.kinematic() => Some(e.neutral_members),
-                _ => None,
+            .map(|&q| {
+                match self
+                    .model
+                    .settle(self.design, self.graph, &[(driver, 0, q)])
+                {
+                    Ok(Some(e)) if e.kinematic() => Some(e.neutral_members),
+                    _ => None,
+                }
             })
             .collect();
         let mut determined = vec![true; self.graph.parts.len()];

@@ -1009,9 +1009,10 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         for w in qs.windows(2) {
             let (qa, qb) = (w[0], w[1]);
             let mid = (self.pose_at)(0.5 * (qa + qb));
-            let (Some((pa, _)), Some((pb, _))) =
-                (self.samples.get(&qa.to_bits()), self.samples.get(&qb.to_bits()))
-            else {
+            let (Some((pa, _)), Some((pb, _))) = (
+                self.samples.get(&qa.to_bits()),
+                self.samples.get(&qb.to_bits()),
+            ) else {
                 return vec![None; n];
             };
             for m in 0..n {

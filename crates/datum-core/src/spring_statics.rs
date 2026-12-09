@@ -822,7 +822,10 @@ fn observed_coordinates(
             *w = true;
         }
     }
-    let pivots: Vec<usize> = springs.iter().filter_map(|s| s.pivot.map(|(j, _)| j)).collect();
+    let pivots: Vec<usize> = springs
+        .iter()
+        .filter_map(|s| s.pivot.map(|(j, _)| j))
+        .collect();
     (0..walk.coordinates.len() + walk.virtual_count)
         .map(|i| {
             walk.observes(i, &watched)
@@ -1000,7 +1003,13 @@ impl Model<'_> {
     /// (`q` / `x` the moved coordinates, expanded and not): only what that coordinate can
     /// move is computed again ([`mechanism::StaticsWalk::delta`]) — the same numbers as
     /// [`Self::sample`] at `x`, at the same charge to the sampling budget.
-    fn sample_moved(&self, from: &Sample, q: &[Vec<f64>], x: &[f64], index: usize) -> Option<Sample> {
+    fn sample_moved(
+        &self,
+        from: &Sample,
+        q: &[Vec<f64>],
+        x: &[f64],
+        index: usize,
+    ) -> Option<Sample> {
         self.charge(q.len())?;
         let virtual_q = x.get(self.walk.coordinates.len()..).unwrap_or_default();
         let (placements, constraints) = self.walk.delta(
@@ -1222,14 +1231,19 @@ impl Model<'_> {
                     let same = match (&out, &full) {
                         (Some(a), Some(b)) => {
                             a.constraints.len() == b.constraints.len()
-                                && a.constraints.iter().zip(&b.constraints).all(|(x, y)| {
-                                    x.0 == y.0 && x.1.to_bits() == y.1.to_bits()
-                                })
+                                && a.constraints
+                                    .iter()
+                                    .zip(&b.constraints)
+                                    .all(|(x, y)| x.0 == y.0 && x.1.to_bits() == y.1.to_bits())
                                 && a.placements == b.placements
-                                && a.gaps.iter().zip(&b.gaps).all(|(x, y)| x.to_bits() == y.to_bits())
-                                && a.lengths.iter().zip(&b.lengths).all(|(x, y)| {
-                                    x.length.to_bits() == y.length.to_bits()
-                                })
+                                && a.gaps
+                                    .iter()
+                                    .zip(&b.gaps)
+                                    .all(|(x, y)| x.to_bits() == y.to_bits())
+                                && a.lengths
+                                    .iter()
+                                    .zip(&b.lengths)
+                                    .all(|(x, y)| x.length.to_bits() == y.length.to_bits())
                                 && a.loads == b.loads
                                 && a.stops == b.stops
                         }
@@ -1308,7 +1322,10 @@ fn same_measure(a: &Sample, b: &Sample) -> bool {
             .zip(&b.constraints)
             .all(|(x, y)| x.0 == y.0 && x.1.to_bits() == y.1.to_bits())
         && a.gaps.len() == b.gaps.len()
-        && a.gaps.iter().zip(&b.gaps).all(|(x, y)| x.to_bits() == y.to_bits())
+        && a.gaps
+            .iter()
+            .zip(&b.gaps)
+            .all(|(x, y)| x.to_bits() == y.to_bits())
         && a.lengths.len() == b.lengths.len()
         && a.lengths.iter().zip(&b.lengths).all(|(x, y)| {
             [x.length, x.lateral, x.tilt]
@@ -1322,7 +1339,10 @@ fn same_measure(a: &Sample, b: &Sample) -> bool {
             .zip(&b.stops)
             .all(|(x, y)| x.iter().zip(y).all(|(u, v)| bits(u) == bits(v)))
         && a.loads.len() == b.loads.len()
-        && a.loads.iter().zip(&b.loads).all(|(u, v)| bits(u) == bits(v))
+        && a.loads
+            .iter()
+            .zip(&b.loads)
+            .all(|(u, v)| bits(u) == bits(v))
 }
 
 fn sub([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
@@ -1366,8 +1386,7 @@ impl<'a> System<'a> {
         let mut constraints = Vec::new();
         // The rows before the first one left out are the equality rows'.
         let mut common = None;
-        for (k, ((kind, value), row)) in sample.constraints.iter().zip(&diff.equality).enumerate()
-        {
+        for (k, ((kind, value), row)) in sample.constraints.iter().zip(&diff.equality).enumerate() {
             if include_unmodeled || !matches!(kind, StaticsConstraint::UnmodeledReaction { .. }) {
                 rows.push(row.as_slice());
                 constraints.push(*value);
@@ -1637,7 +1656,10 @@ impl Model<'_> {
         };
         // A seed that balances already is the settled pose: its evaluation is reused.
         let seed_at = (seed_x.len() == x.len()
-            && seed_x.iter().zip(&x).all(|(a, b)| a.to_bits() == b.to_bits()))
+            && seed_x
+                .iter()
+                .zip(&x)
+                .all(|(a, b)| a.to_bits() == b.to_bits()))
         .then_some((&sample, &seed_diff));
         let report = self.finish(&ramp, &x, &active, seed_at)?;
         let coords = self.expand(&base, &x);
@@ -2370,7 +2392,10 @@ impl Model<'_> {
             |model, check| match check {
                 Neutral::Drift(mode) => (dot(&displacement, mode).abs() > GAP_TOL)
                     .then(|| {
-                        model.error("a neutral mode drifted from its modeled coordinate", "E0843")
+                        model.error(
+                            "a neutral mode drifted from its modeled coordinate",
+                            "E0843",
+                        )
                     })
                     .map_or(Ok(()), Err),
                 Neutral::Mode(direction) => model.check_neutral(ramp, x, base_sample, &direction),
@@ -2440,7 +2465,9 @@ impl Model<'_> {
                         let budget = model.sample_budget.get();
                         model.sample_budget.set(usize::MAX);
                         let s = model.sample(ramp.base, trial);
-                        let d = s.as_ref().and_then(|s| model.difference(ramp.base, trial, s));
+                        let d = s
+                            .as_ref()
+                            .and_then(|s| model.difference(ramp.base, trial, s));
                         model.sample_budget.set(budget);
                         debug_assert!(
                             s.is_some_and(|s| same_measure(&s, at_sample))

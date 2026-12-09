@@ -985,7 +985,11 @@ mod tests {
         let mut off = GeomMemo::new(false);
         off.adopt_answers(&answers);
         off.set_enabled(true);
-        assert_eq!(off.answers(), MemoAnswers::default(), "nothing adopted while off");
+        assert_eq!(
+            off.answers(),
+            MemoAnswers::default(),
+            "nothing adopted while off"
+        );
 
         let mut ours = GeomMemo::new(true);
         ours.record_measured(two, "fit", zero.to_vec(), vec![7.0]);

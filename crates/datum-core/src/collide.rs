@@ -2361,9 +2361,16 @@ fn judge_inner(
                 Verdict::Collide
             }
             est => {
-                if let Some(v) =
-                    fine_touch(ma, mb, &rel, &inv, &xs, &crossed, seeded.as_ref(), allowance)
-                {
+                if let Some(v) = fine_touch(
+                    ma,
+                    mb,
+                    &rel,
+                    &inv,
+                    &xs,
+                    &crossed,
+                    seeded.as_ref(),
+                    allowance,
+                ) {
                     *touch = v;
                     return Done(Verdict::Touch);
                 }
@@ -2438,9 +2445,16 @@ fn judge_inner(
         est => {
             // (A component whose side is undecided may add to the region: never passed.)
             if !unknown {
-                if let Some(v) =
-                    fine_touch(ma, mb, &rel, &inv, &xs, &crossed, seeded.as_ref(), allowance)
-                {
+                if let Some(v) = fine_touch(
+                    ma,
+                    mb,
+                    &rel,
+                    &inv,
+                    &xs,
+                    &crossed,
+                    seeded.as_ref(),
+                    allowance,
+                ) {
                     *touch = v;
                     return Done(Verdict::Touch);
                 }
@@ -2856,8 +2870,7 @@ fn fine_overlap_bound(
                     continue;
                 }
                 if node.count > 0 {
-                    for &t in &me.bvh.idx[node.start as usize..(node.start + node.count) as usize]
-                    {
+                    for &t in &me.bvh.idx[node.start as usize..(node.start + node.count) as usize] {
                         let mut tb = Aabb::EMPTY;
                         for p in me.tri(t) {
                             tb.grow(p);
@@ -3922,7 +3935,10 @@ mod tests {
             (plate(blurred), board(strip, blurred)),
             (board(strip, blurred), plate(blurred)),
         ] {
-            assert_eq!(judge_overlap(&p, &q, allowance, 2.0), (Verdict::Unsure, 0.0));
+            assert_eq!(
+                judge_overlap(&p, &q, allowance, 2.0),
+                (Verdict::Unsure, 0.0)
+            );
         }
         // The plate's top edge against the board's bottom edge only: not proven.
         for (p, q) in [
@@ -3943,9 +3959,8 @@ mod tests {
     fn flush_triangles_prove_contact_only_deep_inside() {
         let ta = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
         let n = [0.0, 0.0, 1.0];
-        let tb = |dx: f64, dz: f64| -> [V; 3] {
-            [[dx, 0.0, dz], [dx, 10.0, dz], [dx + 10.0, 0.0, dz]]
-        };
+        let tb =
+            |dx: f64, dz: f64| -> [V; 3] { [[dx, 0.0, dz], [dx, 10.0, dz], [dx + 10.0, 0.0, dz]] };
         let band = |inplane: f64, normal: f64| FaceBand {
             normal,
             inplane,
@@ -3955,11 +3970,29 @@ mod tests {
         assert!(flush_inside(&ta, n, &exact, &tb(1.0, 0.0), &exact));
         assert!(flush_inside(&ta, n, &exact, &tb(1.0, 5e-8), &exact));
         assert!(!flush_inside(&ta, n, &exact, &tb(1.0, 2e-7), &exact));
-        assert!(!flush_inside(&ta, n, &band(0.0, 6e-8), &tb(1.0, 0.0), &band(0.0, 6e-8)));
+        assert!(!flush_inside(
+            &ta,
+            n,
+            &band(0.0, 6e-8),
+            &tb(1.0, 0.0),
+            &band(0.0, 6e-8)
+        ));
         // `tb` reaches 1 mm into `ta` (its corner at x = 9): deep enough for 0.1 mm bands,
         // not for 0.4 mm ones (each triangle shrinks by its own).
-        assert!(flush_inside(&ta, n, &band(0.1, 0.0), &tb(9.0, 0.0), &band(0.1, 0.0)));
-        assert!(!flush_inside(&ta, n, &band(0.4, 0.0), &tb(9.0, 0.0), &band(0.4, 0.0)));
+        assert!(flush_inside(
+            &ta,
+            n,
+            &band(0.1, 0.0),
+            &tb(9.0, 0.0),
+            &band(0.1, 0.0)
+        ));
+        assert!(!flush_inside(
+            &ta,
+            n,
+            &band(0.4, 0.0),
+            &tb(9.0, 0.0),
+            &band(0.4, 0.0)
+        ));
         // Apart in the plane.
         assert!(!flush_inside(&ta, n, &exact, &tb(10.5, 0.0), &exact));
     }
@@ -4025,8 +4058,18 @@ mod tests {
         // An open tray (a floor and two walls) beside it.
         let tray = cube_and(&[
             quad(20.0, 30.0, 0.0),
-            [[20.0, 0.0, 0.0], [20.0, 0.0, 10.0], [20.0, 10.0, 10.0], [20.0, 10.0, 0.0]],
-            [[30.0, 0.0, 0.0], [30.0, 10.0, 0.0], [30.0, 10.0, 10.0], [30.0, 0.0, 10.0]],
+            [
+                [20.0, 0.0, 0.0],
+                [20.0, 0.0, 10.0],
+                [20.0, 10.0, 10.0],
+                [20.0, 10.0, 0.0],
+            ],
+            [
+                [30.0, 0.0, 0.0],
+                [30.0, 10.0, 0.0],
+                [30.0, 10.0, 10.0],
+                [30.0, 0.0, 10.0],
+            ],
         ]);
         // A closed box surface (no solid of its own) beside it, and one loose face more.
         let (mut pos, mut tris) = box_raw([20.0, 0.0, 0.0], [50.0, 30.0, 30.0]);

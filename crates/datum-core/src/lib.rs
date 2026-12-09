@@ -252,10 +252,10 @@ pub mod route;
 // deviation, kernel clearance against the track / structure) run by `datum simulate
 // --motion` and `--motion` on build / verify — and `ride_assembly`, how the chain is put
 // together: snapped OPEN one joint at a time, laid in, closed by one snap at slack.
-pub mod ride;
-pub mod ride_assembly;
 /// Wall and CPU time of a phase for the `DATUM_ASSEMBLY_PROFILE` lines.
 pub mod profile;
+pub mod ride;
+pub mod ride_assembly;
 pub mod ride_motion;
 
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure

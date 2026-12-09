@@ -94,9 +94,7 @@ pub type LoweringFork<B> = Box<dyn Fn() -> B + Send + Sync>;
 /// explicit off). Read once per process.
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        memo::env_enables(std::env::var(PARALLEL_LOWERING_ENV).ok().as_deref())
-    })
+    *ON.get_or_init(|| memo::env_enables(std::env::var(PARALLEL_LOWERING_ENV).ok().as_deref()))
 }
 
 thread_local! {
@@ -246,10 +244,7 @@ pub(crate) fn plan(design: &Design, top: ShapeId, lowered: &dyn Fn(ShapeId) -> b
             if !kind_reads_only_inputs(&shape.kind, &shape.inputs) {
                 return None;
             }
-            if id != root
-                && !is_axis(id)
-                && parents[id.0].iter().any(|p| !inside.contains(p))
-            {
+            if id != root && !is_axis(id) && parents[id.0].iter().any(|p| !inside.contains(p)) {
                 return None;
             }
             heavy |= kind_is_heavy(&shape.kind);
@@ -296,7 +291,9 @@ pub(crate) fn plan(design: &Design, top: ShapeId, lowered: &dyn Fn(ShapeId) -> b
         while let Some(shape) = design.shapes.get(id.0) {
             match (&shape.kind, shape.inputs.as_slice()) {
                 (
-                    ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } | ShapeKind::Mirror { .. },
+                    ShapeKind::Translate { .. }
+                    | ShapeKind::Rotate { .. }
+                    | ShapeKind::Mirror { .. },
                     &[input],
                 ) => id = input,
                 _ => break,

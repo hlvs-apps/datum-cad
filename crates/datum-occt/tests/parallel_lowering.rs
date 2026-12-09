@@ -26,7 +26,8 @@ use datum_occt::OcctBackend;
 /// lowering none (it would then be serial — the same result, but nothing compared).
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn backend(parallel: bool) -> OcctBackend {
@@ -182,7 +183,10 @@ fn a_parallel_lowering_is_the_serial_one() {
     let serial = observe(&design, &mut backend(false), &dir.join("serial"));
     let (parallel, jobs) = observe_parallel(&design, &mut backend(true), &dir.join("parallel"));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(jobs >= 3, "the design's parts were lowered as jobs ({jobs})");
+    assert!(
+        jobs >= 3,
+        "the design's parts were lowered as jobs ({jobs})"
+    );
     assert!(
         serial.lowering.iter().any(|l| l.starts_with("warning")),
         "the fixture raises a warning: {:?}",
@@ -278,8 +282,11 @@ fn every_example_lowers_in_parallel_exactly_as_serially() {
     let base = common::scratch("parallel_examples");
     let paths = example_paths();
     let failures: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let (compared, jobs, byte_checked) =
-        (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    let (compared, jobs, byte_checked) = (
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    );
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -335,7 +342,10 @@ fn every_example_lowers_in_parallel_exactly_as_serially() {
          exports), {jobs} jobs adopted"
     );
     assert!(compared >= 80, "only {compared} lowerings compared");
-    assert!(byte_checked >= 60, "only {byte_checked} byte-checked exports");
+    assert!(
+        byte_checked >= 60,
+        "only {byte_checked} byte-checked exports"
+    );
     assert!(jobs >= 10, "only {jobs} jobs adopted across the examples");
     assert!(failures.is_empty(), "{failures:#?}");
 }

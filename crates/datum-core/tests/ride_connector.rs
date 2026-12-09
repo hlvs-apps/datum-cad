@@ -602,6 +602,9 @@ fn a_ride_must_be_fully_emitted() {
         let m = messages(&src);
         assert!(m.contains("[E0751]"), "{emits}: {m}");
     }
-    let src = STAND_IN.replace("emit chain;", "track.material = pla; emit chain; emit track;");
+    let src = STAND_IN.replace(
+        "emit chain;",
+        "track.material = pla; emit chain; emit track;",
+    );
     assert!(codes(&src).is_empty(), "{}", messages(&src));
 }

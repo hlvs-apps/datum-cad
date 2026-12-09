@@ -5200,22 +5200,42 @@ mod tests {
         let cube = b.box3(10.0, 10.0, 10.0).expect("box");
         let loose = patch(
             &mut b,
-            [[12.0, 0.0, 5.0], [14.0, 0.0, 5.0], [12.0, 10.0, 5.0], [14.0, 10.0, 5.0]],
+            [
+                [12.0, 0.0, 5.0],
+                [14.0, 0.0, 5.0],
+                [12.0, 10.0, 5.0],
+                [14.0, 10.0, 5.0],
+            ],
         );
         let part = b.compound(&[cube, loose]).expect("compound");
         assert!(b.collision_mesh(part).is_none());
         let cube = b.box3(10.0, 10.0, 10.0).expect("box");
         let floor = patch(
             &mut b,
-            [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [20.0, 10.0, 0.0], [30.0, 10.0, 0.0]],
+            [
+                [20.0, 0.0, 0.0],
+                [30.0, 0.0, 0.0],
+                [20.0, 10.0, 0.0],
+                [30.0, 10.0, 0.0],
+            ],
         );
         let left = patch(
             &mut b,
-            [[20.0, 0.0, 0.0], [20.0, 10.0, 0.0], [20.0, 0.0, 10.0], [20.0, 10.0, 10.0]],
+            [
+                [20.0, 0.0, 0.0],
+                [20.0, 10.0, 0.0],
+                [20.0, 0.0, 10.0],
+                [20.0, 10.0, 10.0],
+            ],
         );
         let right = patch(
             &mut b,
-            [[30.0, 0.0, 0.0], [30.0, 10.0, 0.0], [30.0, 0.0, 10.0], [30.0, 10.0, 10.0]],
+            [
+                [30.0, 0.0, 0.0],
+                [30.0, 10.0, 0.0],
+                [30.0, 0.0, 10.0],
+                [30.0, 10.0, 10.0],
+            ],
         );
         let tray = b.compound(&[cube, floor, left, right]).expect("compound");
         assert!(b.collision_mesh(tray).is_none());
@@ -5238,15 +5258,28 @@ mod tests {
         // a box round the face (not reaching the cube).
         let loose = patch(
             &mut b,
-            [[12.0, 0.0, 5.0], [14.0, 0.0, 5.0], [12.0, 10.0, 5.0], [14.0, 10.0, 5.0]],
+            [
+                [12.0, 0.0, 5.0],
+                [14.0, 0.0, 5.0],
+                [12.0, 10.0, 5.0],
+                [14.0, 10.0, 5.0],
+            ],
         );
         let part = b.compound(&[cube, loose]).expect("compound");
         assert!(b.collision_mesh(part).is_none());
         let s = b.solids_collision_mesh(part).expect("a solids-only mesh");
         assert_eq!(s.mesh.mesh.triangle_count(), own.mesh.triangle_count());
         assert_eq!(s.mesh.mesh.deviation, own.mesh.deviation);
-        assert!(inside(&s.loose, [[12.0, 0.0, 5.0], [14.0, 10.0, 5.0]]), "{:?}", s.loose);
-        assert!(s.loose.min[0] > 11.0 && s.loose.max[0] < 15.0, "{:?}", s.loose);
+        assert!(
+            inside(&s.loose, [[12.0, 0.0, 5.0], [14.0, 10.0, 5.0]]),
+            "{:?}",
+            s.loose
+        );
+        assert!(
+            s.loose.min[0] > 11.0 && s.loose.max[0] < 15.0,
+            "{:?}",
+            s.loose
+        );
         // Placed elsewhere: the box moves with the part, the mesh is the moved part's.
         let moved = b.translate(part, 100.0, -50.0, 7.0).expect("move");
         let m = b.solids_collision_mesh(moved).expect("a solids-only mesh");
@@ -5255,7 +5288,11 @@ mod tests {
             "{:?}",
             m.loose
         );
-        assert!(m.loose.min[0] > 111.0 && m.loose.max[0] < 115.0, "{:?}", m.loose);
+        assert!(
+            m.loose.min[0] > 111.0 && m.loose.max[0] < 115.0,
+            "{:?}",
+            m.loose
+        );
         let wb = m.mesh.world_box();
         assert!(
             (wb.min[0] - 100.0).abs() < 1e-9 && (wb.max[2] - 17.0).abs() < 1e-9,
@@ -5269,7 +5306,10 @@ mod tests {
         let quad = |c: [[f64; 3]; 4], n: [f64; 3]| {
             let mut s = String::new();
             for tri in [[c[0], c[1], c[2]], [c[0], c[2], c[3]]] {
-                s.push_str(&format!("facet normal {} {} {}\n outer loop\n", n[0], n[1], n[2]));
+                s.push_str(&format!(
+                    "facet normal {} {} {}\n outer loop\n",
+                    n[0], n[1], n[2]
+                ));
                 for v in tri {
                     s.push_str(&format!("  vertex {} {} {}\n", v[0], v[1], v[2]));
                 }
@@ -5280,12 +5320,30 @@ mod tests {
         let (x0, y0, z0, x1, y1, z1) = (40.0, 40.0, 40.0, 50.0, 60.0, 70.0);
         let mut text = String::from("solid shell\n");
         for (c, n) in [
-            ([[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]], [0.0, 0.0, -1.0]),
-            ([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0.0, 0.0, 1.0]),
-            ([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0.0, -1.0, 0.0]),
-            ([[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]], [0.0, 1.0, 0.0]),
-            ([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1.0, 0.0, 0.0]),
-            ([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], [1.0, 0.0, 0.0]),
+            (
+                [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]],
+                [0.0, 0.0, -1.0],
+            ),
+            (
+                [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+                [0.0, 0.0, 1.0],
+            ),
+            (
+                [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+                [0.0, -1.0, 0.0],
+            ),
+            (
+                [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+                [0.0, 1.0, 0.0],
+            ),
+            (
+                [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+                [-1.0, 0.0, 0.0],
+            ),
+            (
+                [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+                [1.0, 0.0, 0.0],
+            ),
         ] {
             text.push_str(&quad(c, n));
         }
@@ -5304,7 +5362,11 @@ mod tests {
         // The closed shell alone beside the cube: still non-solid geometry, boxed whole.
         let part = b.compound(&[cube, shell]).expect("compound");
         let s = b.solids_collision_mesh(part).expect("a solids-only mesh");
-        assert!(inside(&s.loose, [[40.0, 40.0, 40.0], [50.0, 60.0, 70.0]]), "{:?}", s.loose);
+        assert!(
+            inside(&s.loose, [[40.0, 40.0, 40.0], [50.0, 60.0, 70.0]]),
+            "{:?}",
+            s.loose
+        );
         assert!(s.loose.min[0] > 39.0, "{:?}", s.loose);
         let _ = std::fs::remove_dir_all(&dir);
     }

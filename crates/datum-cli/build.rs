@@ -66,8 +66,14 @@ fn main() {
     for (name, path) in [
         ("workspace/Cargo.lock", workspace.join("Cargo.lock")),
         ("workspace/Cargo.toml", workspace.join("Cargo.toml")),
-        ("datum-core/Cargo.toml", crates.join("datum-core/Cargo.toml")),
-        ("datum-occt/Cargo.toml", crates.join("datum-occt/Cargo.toml")),
+        (
+            "datum-core/Cargo.toml",
+            crates.join("datum-core/Cargo.toml"),
+        ),
+        (
+            "datum-occt/Cargo.toml",
+            crates.join("datum-occt/Cargo.toml"),
+        ),
         ("datum-cli/Cargo.toml", crates.join("datum-cli/Cargo.toml")),
     ] {
         println!("cargo:rerun-if-changed={}", path.display());

@@ -79,7 +79,8 @@ pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
 
 /// The datum version (the repository's `VERSION` file).
-pub(crate) const DATUM_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
+pub(crate) const DATUM_VERSION: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
 
 /// The proof switches read from the environment (part of the key) — every memo and cache
 /// switch included: a run with one switched off must compute, never reuse an entry stored

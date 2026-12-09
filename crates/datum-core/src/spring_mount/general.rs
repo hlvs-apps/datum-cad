@@ -1154,7 +1154,12 @@ impl Scene<'_> {
                 }
             }
         }
-        for (index, s) in self.general.iter().enumerate().filter(|(_, s)| s.installed(present)) {
+        for (index, s) in self
+            .general
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.installed(present))
+        {
             self.general_hardware_entry(backend, present, moving, s)
                 .map_err(|e| s.diag(self, e.message, false))?;
             let step = if s.installed(after) {
