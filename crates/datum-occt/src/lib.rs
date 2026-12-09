@@ -669,16 +669,16 @@ mod ffi {
             out_faces: &mut Vec<f64>,
             out_tri_faces: &mut Vec<u32>,
         ) -> Result<f64>;
-        // `collision_mesh` of every handle of `hs` at `deflection`, on up to `threads`
-        // threads. In handle order: the positions, indices, poses, face bands and triangle
-        // faces concatenated, and per handle `meta` [1 meshed / 0 failed, the deviation, its
+        // `collision_mesh` of every handle `hs[k]` at `deflections[k]`, on up to `threads`
+        // threads. In task order: the positions, indices, poses, face bands and triangle
+        // faces concatenated, and per task `meta` [1 meshed / 0 failed, the deviation, its
         // position, index, face-band value and triangle-face counts, its seconds] and
         // `errors` (the failure, or empty).
         #[allow(clippy::too_many_arguments)]
         fn collision_meshes(
             self: Pin<&mut OcctCtx>,
             hs: &[usize],
-            deflection: f64,
+            deflections: &[f64],
             threads: usize,
             positions: &mut Vec<f64>,
             indices: &mut Vec<u32>,
@@ -688,6 +688,21 @@ mod ffi {
             meta: &mut Vec<f64>,
             errors: &mut Vec<String>,
         ) -> Result<()>;
+        // The collision-mesh memo's CONTENT of every shape of `hs` with at least `min_faces`
+        // faces: its exact bytes at the identity location (no read-back check), concatenated
+        // into `bytes` in handle order with each one's length in `lens` (0: none); on up to
+        // `threads` threads.
+        fn mesh_contents(
+            self: &OcctCtx,
+            hs: &[usize],
+            min_faces: usize,
+            threads: usize,
+            bytes: &mut Vec<u8>,
+            lens: &mut Vec<u64>,
+        ) -> Result<()>;
+        // The content of shape `h` (`mesh_contents`) when it reads back EXACTLY; an error
+        // otherwise.
+        fn mesh_content_exact(self: &OcctCtx, h: usize) -> Result<Vec<u8>>;
     }
 }
 
@@ -700,6 +715,74 @@ struct MeshData<'a> {
     pose: &'a [f64],
     faces: &'a [f64],
     tri_faces: &'a [u32],
+}
+
+/// Why a collision meshing gave no collision mesh (`OcctBackend::collision_instance`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MeshRefusal {
+    /// The mesh's measured deviation (finite, above
+    /// [`datum_core::collide::MAX_MESH_DEVIATION_MM`]): what the persistent refusal memo
+    /// remembers ([`mesh_refusal_key`]).
+    Deviation(f64),
+    /// The meshing failed or its triangles make no collision mesh: never remembered.
+    Other,
+}
+
+/// The fewest faces a shape needs for its collision meshing's refusals to be remembered
+/// (`OcctBackend::mesh_contents`): a smaller shape (a screw, a box) meshes in milliseconds,
+/// no dearer than writing its bytes and asking the cache. A 55-face threaded part can take
+/// 0.3 s to be refused at the coarse deflection.
+pub const MESH_MEMO_MIN_FACES: usize = 16;
+
+/// The counters of the collision meshing's persistent refusal memo
+/// ([`OcctBackend::mesh_memo_stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MeshMemoStats {
+    /// Meshings skipped: the shape's content was refused at that deflection before.
+    pub remembered: u64,
+    /// Refusals written to the cache.
+    pub recorded: u64,
+}
+
+/// The payload of a refusal entry: this, then the refused deviation's `f64` bits
+/// (little-endian).
+const MESH_REFUSAL_MAGIC: &[u8] = b"DATUM-MESH-REFUSED 1\n";
+
+/// The CONTENT of a shape for the collision meshing's refusal memo: the SHA-256 of its exact
+/// binary BRep at the identity location (`mesh_contents`), domain-separated.
+fn mesh_content_digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"datum:collision-mesh-content:v1\0");
+    h.update(bytes);
+    h.finalize().into()
+}
+
+/// The persistent-cache key of the refusal of a shape of content `content` meshed for
+/// collisions at `deflection` against the limit
+/// [`datum_core::collide::MAX_MESH_DEVIATION_MM`]. The cache salts every key with the
+/// sources that measure the deviation (the shim, this bridge, `datum-core`) and the
+/// OpenCascade version, so a change to any of them is a miss.
+fn mesh_refusal_key(content: &[u8; 32], deflection: f64) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"datum:collision-mesh-refusal:v1\0");
+    h.update(content);
+    h.update(deflection.to_bits().to_le_bytes());
+    h.update(
+        datum_core::collide::MAX_MESH_DEVIATION_MM
+            .to_bits()
+            .to_le_bytes(),
+    );
+    h.finalize().into()
+}
+
+/// The refused deviation a refusal entry's payload records: `None` for anything but a
+/// well-formed entry of a finite deviation above the limit.
+fn parse_mesh_refusal(payload: &[u8]) -> Option<f64> {
+    let bits: [u8; 8] = payload.strip_prefix(MESH_REFUSAL_MAGIC)?.try_into().ok()?;
+    let d = f64::from_bits(u64::from_le_bytes(bits));
+    (d.is_finite() && d > datum_core::collide::MAX_MESH_DEVIATION_MM).then_some(d)
 }
 
 /// The persistent-cache key of STEP product `product` read from the file bytes `snapshot`.
@@ -745,6 +828,11 @@ pub struct OcctBackend {
     /// The collision meshes (`datum_core::collide`) by handle: `None` for a handle that
     /// could not be meshed (not retried). A handle moved from a meshed one shares its mesh.
     meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::MeshInstance>>,
+    /// The fewest faces a shape needs for the collision meshing's persistent refusal memo
+    /// ([`MESH_MEMO_MIN_FACES`] unless a test lowers it).
+    mesh_memo_min_faces: usize,
+    /// The refusal memo's counters on this backend.
+    mesh_memo_stats: MeshMemoStats,
     /// The designs lowered on this backend (`datum_core::geom::LoweringMemo`).
     lowering: datum_core::geom::LoweringMemo,
     /// Whether this backend's lowerings hand independent sub-trees to worker backends
@@ -930,6 +1018,8 @@ impl OcctBackend {
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
             meshes: std::collections::BTreeMap::new(),
+            mesh_memo_min_faces: MESH_MEMO_MIN_FACES,
+            mesh_memo_stats: MeshMemoStats::default(),
             lowering: datum_core::geom::LoweringMemo::default(),
             parallel_lowering: true,
         }
@@ -945,22 +1035,19 @@ impl OcctBackend {
         }
     }
 
-    /// Mesh handle `h` for collision queries (see `GeometryBackend::collision_mesh`).
-    /// The collision mesh of `h` at [`datum_core::collide::MESH_DEFLECTION_MM`]; when its
-    /// measured deviation comes out above [`datum_core::collide::MAX_MESH_DEVIATION_MM`] (a
-    /// cone or a curved patch the mesher leaves coarser than asked), meshed once more at a
-    /// quarter of that deflection before the part is left to the kernel.
+    /// Mesh handle `h` for collision queries (see `GeometryBackend::collision_mesh`): the
+    /// batch [`Self::build_collision_meshes`] of `h` alone.
     fn build_collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
-        let coarse = datum_core::collide::MESH_DEFLECTION_MM;
-        self.build_collision_mesh_at(h, coarse)
-            .or_else(|| self.build_collision_mesh_at(h, 0.25 * coarse))
+        self.build_collision_meshes(&[h]).pop().flatten()
     }
 
+    /// One handle meshed alone at `deflection` (the shim's `collision_mesh`): the batch's
+    /// fallback when the batch call itself failed.
     fn build_collision_mesh_at(
         &mut self,
         h: Handle,
         deflection: f64,
-    ) -> Option<datum_core::collide::MeshInstance> {
+    ) -> Result<datum_core::collide::MeshInstance, MeshRefusal> {
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut pose: Vec<f64> = Vec::new();
@@ -996,33 +1083,163 @@ impl OcctBackend {
         )
     }
 
-    /// [`Self::build_collision_mesh`] of every handle of `hs` (each once), the kernel's
-    /// meshing of all of them at once on the process's threads: the same meshes.
+    /// The collision mesh of every handle of `hs` (each once), the kernel's meshing of all of
+    /// them at once on the process's threads. Each at
+    /// [`datum_core::collide::MESH_DEFLECTION_MM`]; one whose measured deviation comes out
+    /// above [`datum_core::collide::MAX_MESH_DEVIATION_MM`] (a cone or a curved patch the
+    /// mesher leaves coarser than asked) is meshed once more at a quarter of that deflection
+    /// before the part is left to the kernel.
+    ///
+    /// A meshing refused for its deviation is remembered in the persistent geometry cache
+    /// under the shape's CONTENT ([`Self::mesh_contents`], [`mesh_refusal_key`]): a shape
+    /// with that content is refused at that deflection again without being meshed — a part
+    /// refused at both deflections (a base plate with a few toleranced patches: ~20 s and
+    /// gigabytes of meshing) costs nothing on a later run, and one refused at the coarse
+    /// deflection goes straight to the fine one. The meshes are the same either way.
     fn build_collision_meshes(
         &mut self,
         hs: &[Handle],
     ) -> Vec<Option<datum_core::collide::MeshInstance>> {
         let coarse = datum_core::collide::MESH_DEFLECTION_MM;
-        let mut built = self.build_collision_meshes_at(hs, coarse);
-        let retry: Vec<usize> = (0..hs.len()).filter(|&k| built[k].is_none()).collect();
-        if !retry.is_empty() {
-            let again: Vec<Handle> = retry.iter().map(|&k| hs[k]).collect();
-            let fine = self.build_collision_meshes_at(&again, 0.25 * coarse);
-            for (k, m) in retry.into_iter().zip(fine) {
-                built[k] = m;
+        let fine = 0.25 * coarse;
+        let contents = self.mesh_contents(hs);
+        let refused = |this: &mut Self, k: usize, deflection: f64| -> bool {
+            contents[k].is_some_and(|c| this.mesh_refused_before(hs[k], &c, deflection))
+        };
+        let mut built: Vec<Option<datum_core::collide::MeshInstance>> = vec![None; hs.len()];
+        // The first round: every handle at the coarse deflection — or straight at the fine one
+        // when its content was refused at the coarse one before (not at all when at both).
+        let mut tasks: Vec<(usize, f64)> = Vec::with_capacity(hs.len());
+        for k in 0..hs.len() {
+            if !refused(self, k, coarse) {
+                tasks.push((k, coarse));
+            } else if !refused(self, k, fine) {
+                tasks.push((k, fine));
             }
+        }
+        // The second round: the fine deflection for every handle refused at the coarse one.
+        while !tasks.is_empty() {
+            let at: Vec<(Handle, f64)> = tasks.iter().map(|&(k, d)| (hs[k], d)).collect();
+            let results = self.build_collision_meshes_at(&at);
+            let mut retry: Vec<(usize, f64)> = Vec::new();
+            for (&(k, deflection), result) in tasks.iter().zip(results) {
+                match result {
+                    Ok(mesh) => built[k] = Some(mesh),
+                    Err(refusal) => {
+                        if let (MeshRefusal::Deviation(deviation), Some(c)) = (refusal, contents[k])
+                        {
+                            self.record_mesh_refusal(hs[k], &c, deflection, deviation);
+                        }
+                        if deflection == coarse && !refused(self, k, fine) {
+                            retry.push((k, fine));
+                        }
+                    }
+                }
+            }
+            tasks = retry;
         }
         built
     }
 
-    /// [`Self::build_collision_mesh_at`] of every handle of `hs`, meshed at once.
+    /// The memo CONTENT of each handle of `hs` (`None`: not memoized): the SHA-256 of the
+    /// exact bytes of its shape at the identity location — the shape the collision meshing
+    /// meshes a copy of — for a shape of at least [`MESH_MEMO_MIN_FACES`] faces while the
+    /// persistent geometry cache is on (a test may lower the threshold:
+    /// [`Self::set_mesh_memo_min_faces`]).
+    fn mesh_contents(&mut self, hs: &[Handle]) -> Vec<Option<[u8; 32]>> {
+        use rayon::prelude::*;
+        if !self.geom_cache.enabled() || hs.is_empty() {
+            return vec![None; hs.len()];
+        }
+        let idx: Vec<usize> = hs.iter().map(|h| h.0).collect();
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut lens: Vec<u64> = Vec::new();
+        let threads = rayon::current_num_threads().max(1);
+        let read = self.ctx.mesh_contents(
+            &idx,
+            self.mesh_memo_min_faces,
+            threads,
+            &mut bytes,
+            &mut lens,
+        );
+        if read.is_err() || lens.len() != hs.len() || lens.iter().sum::<u64>() != bytes.len() as u64
+        {
+            return vec![None; hs.len()];
+        }
+        let mut ranges = Vec::with_capacity(hs.len());
+        let mut at = 0usize;
+        for &n in &lens {
+            ranges.push(at..at + n as usize);
+            at += n as usize;
+        }
+        ranges
+            .into_par_iter()
+            .map(|r| (!r.is_empty()).then(|| mesh_content_digest(&bytes[r])))
+            .collect()
+    }
+
+    /// Whether the content `content` of handle `h` was refused at `deflection` before: the
+    /// persistent geometry cache holds its refusal ([`mesh_refusal_key`]).
+    fn mesh_refused_before(&mut self, h: Handle, content: &[u8; 32], deflection: f64) -> bool {
+        let Some(payload) = self
+            .geom_cache
+            .load_aux(&mesh_refusal_key(content, deflection))
+        else {
+            return false;
+        };
+        let deviation = parse_mesh_refusal(&payload);
+        if let Some(d) = deviation {
+            self.mesh_memo_stats.remembered += 1;
+            if std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1") {
+                eprintln!(
+                    "[mesh-debug] handle {} at {deflection} mm: refused before, deviation {d:.5} mm",
+                    h.0
+                );
+            }
+        }
+        deviation.is_some()
+    }
+
+    /// Remember that the content `content` of handle `h` was refused at `deflection` for its
+    /// measured `deviation` (above the limit) — only when the shape's bytes read back exactly
+    /// and are that content (`mesh_content_exact`): the geometry cache's trust model, so any
+    /// shape with that content meshes as this one did.
+    fn record_mesh_refusal(
+        &mut self,
+        h: Handle,
+        content: &[u8; 32],
+        deflection: f64,
+        deviation: f64,
+    ) {
+        if !(deviation.is_finite() && deviation > datum_core::collide::MAX_MESH_DEVIATION_MM) {
+            return;
+        }
+        let Ok(exact) = self.ctx.mesh_content_exact(h.0) else {
+            return;
+        };
+        if mesh_content_digest(&exact) != *content {
+            return;
+        }
+        let mut payload = MESH_REFUSAL_MAGIC.to_vec();
+        payload.extend_from_slice(&deviation.to_bits().to_le_bytes());
+        if self
+            .geom_cache
+            .store_aux(&mesh_refusal_key(content, deflection), &payload)
+            .is_some()
+        {
+            self.mesh_memo_stats.recorded += 1;
+        }
+    }
+
+    /// The collision mesh of each `(handle, deflection)` of `tasks`, meshed at once (a handle
+    /// may come twice): each meshing's outcome ([`Self::collision_instance`]), in task order.
     fn build_collision_meshes_at(
         &mut self,
-        hs: &[Handle],
-        deflection: f64,
-    ) -> Vec<Option<datum_core::collide::MeshInstance>> {
+        tasks: &[(Handle, f64)],
+    ) -> Vec<Result<datum_core::collide::MeshInstance, MeshRefusal>> {
         use rayon::prelude::*;
-        let idx: Vec<usize> = hs.iter().map(|h| h.0).collect();
+        let idx: Vec<usize> = tasks.iter().map(|t| t.0 .0).collect();
+        let deflections: Vec<f64> = tasks.iter().map(|t| t.1).collect();
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut poses: Vec<f64> = Vec::new();
@@ -1033,7 +1250,7 @@ impl OcctBackend {
         let threads = rayon::current_num_threads().max(1);
         let batch = self.ctx.pin_mut().collision_meshes(
             &idx,
-            deflection,
+            &deflections,
             threads,
             &mut positions,
             &mut indices,
@@ -1050,7 +1267,7 @@ impl OcctBackend {
             [std::ops::Range<usize>; 5],
             f64,
         );
-        let mut slices: Vec<Slices> = Vec::with_capacity(hs.len());
+        let mut slices: Vec<Slices> = Vec::with_capacity(tasks.len());
         let mut at = [0usize; 5];
         let lens = [
             positions.len(),
@@ -1060,7 +1277,7 @@ impl OcctBackend {
             tri_faces.len(),
         ];
         let mut consistent =
-            batch.is_ok() && meta.len() == 7 * hs.len() && errors.len() == hs.len();
+            batch.is_ok() && meta.len() == 7 * tasks.len() && errors.len() == tasks.len();
         if consistent {
             for (k, m) in meta.as_chunks::<7>().0.iter().enumerate() {
                 let nq = if m[0] == 1.0 { 12 } else { 0 };
@@ -1083,14 +1300,15 @@ impl OcctBackend {
             }
         }
         if !consistent {
-            return hs
+            return tasks
                 .iter()
-                .map(|&h| self.build_collision_mesh_at(h, deflection))
+                .map(|&(h, deflection)| self.build_collision_mesh_at(h, deflection))
                 .collect();
         }
-        hs.par_iter()
+        tasks
+            .par_iter()
             .zip(slices.into_par_iter())
-            .map(|(&h, (deviation, [pr, ir, qr, fr, tr], seconds))| {
+            .map(|(&(h, deflection), (deviation, [pr, ir, qr, fr, tr], seconds))| {
                 Self::collision_instance(
                     h,
                     deflection,
@@ -1109,16 +1327,17 @@ impl OcctBackend {
     }
 
     /// The collision mesh of `h` from the kernel's meshing at `deflection` (its measured
-    /// `deviation`, or the failure): `None` when it failed, its deviation exceeds
-    /// [`datum_core::collide::MAX_MESH_DEVIATION_MM`] or the triangles make no collision
-    /// mesh. The planar faces' proven bands ([`datum_core::collide::FaceBand`]) go with it.
+    /// `deviation`, or the failure): refused ([`MeshRefusal::Deviation`]) when its deviation
+    /// exceeds [`datum_core::collide::MAX_MESH_DEVIATION_MM`], refused otherwise when the
+    /// meshing failed or the triangles make no collision mesh. The planar faces' proven
+    /// bands ([`datum_core::collide::FaceBand`]) go with it.
     fn collision_instance(
         h: Handle,
         deflection: f64,
         deviation: Result<f64, String>,
         data: MeshData<'_>,
         seconds: f64,
-    ) -> Option<datum_core::collide::MeshInstance> {
+    ) -> Result<datum_core::collide::MeshInstance, MeshRefusal> {
         let MeshData {
             positions,
             indices,
@@ -1133,7 +1352,7 @@ impl OcctBackend {
                 if debug {
                     eprintln!("[mesh-debug] handle {}: not meshed: {e}", h.0);
                 }
-                return None;
+                return Err(MeshRefusal::Other);
             }
         };
         if debug {
@@ -1145,12 +1364,15 @@ impl OcctBackend {
                 seconds
             );
         }
+        if deviation.is_finite() && deviation > datum_core::collide::MAX_MESH_DEVIATION_MM {
+            return Err(MeshRefusal::Deviation(deviation));
+        }
         if !(deviation.is_finite() && deviation <= datum_core::collide::MAX_MESH_DEVIATION_MM)
             || !positions.len().is_multiple_of(3)
             || !indices.len().is_multiple_of(3)
             || pose.len() != 12
         {
-            return None;
+            return Err(MeshRefusal::Other);
         }
         let pts: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
         let tris: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
@@ -1176,7 +1398,8 @@ impl OcctBackend {
         };
         let mesh = datum_core::collide::CollisionMesh::with_bands(
             &pts, &tris, deviation, &bands, tri_faces,
-        )?;
+        )
+        .ok_or(MeshRefusal::Other)?;
         let pose = datum_core::assembly::Transform {
             rot: [
                 [pose[0], pose[1], pose[2]],
@@ -1185,7 +1408,7 @@ impl OcctBackend {
             ],
             trans: [pose[3], pose[7], pose[11]],
         };
-        Some(datum_core::collide::MeshInstance {
+        Ok(datum_core::collide::MeshInstance {
             mesh: std::sync::Arc::new(mesh),
             pose,
         })
@@ -1202,6 +1425,20 @@ impl OcctBackend {
     /// cacheable shape — how the equivalence tests exercise every read-back path.
     pub fn set_geom_cache_min_build(&mut self, min: std::time::Duration) {
         self.geom_cache_min_build = min;
+    }
+
+    /// The fewest faces a shape needs for the collision meshing to remember its refusals in
+    /// the persistent geometry cache (default [`MESH_MEMO_MIN_FACES`]). Zero remembers
+    /// every shape's — how the tests exercise the memo on small shapes. The meshes are the
+    /// same either way.
+    pub fn set_mesh_memo_min_faces(&mut self, min: usize) {
+        self.mesh_memo_min_faces = min;
+    }
+
+    /// The collision meshing's persistent refusal memo on this backend so far: the meshings
+    /// it skipped and the refusals it recorded.
+    pub fn mesh_memo_stats(&self) -> MeshMemoStats {
+        self.mesh_memo_stats
     }
 
     /// The persistent geometry cache's counters so far (hits, misses, stores).
@@ -3370,6 +3607,73 @@ impl GeometryBackend for OcctBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Value: protects=a shape whose content the cache remembers as refused at both
+    // deflections is left to the kernel without being meshed, a refusal is recorded only for a
+    // deviation over the limit and under the shape's own content, and an entry counts only when
+    // well-formed; fails_when=an in-limit, malformed or foreign payload counts as a refusal, a
+    // key ignores the deflection, a refusal is stored under another shape's content, or a part
+    // refused at both is meshed again; why_new=the refusal memo is new; seam=OcctBackend::
+    // mesh_refused_before / record_mesh_refusal, parse_mesh_refusal, mesh_refusal_key;
+    // no_claim=the meshes of the parts the memo does not answer (tests/separation_local.rs).
+    #[test]
+    fn a_remembered_refusal_skips_the_meshing() {
+        let max = datum_core::collide::MAX_MESH_DEVIATION_MM;
+        let coarse = datum_core::collide::MESH_DEFLECTION_MM;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let memo = |b: &mut OcctBackend| {
+            b.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+            b.set_mesh_memo_min_faces(0);
+        };
+        let mut b = OcctBackend::new();
+        memo(&mut b);
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let other = b.box3(10.0, 10.0, 11.0).expect("box");
+        let content = b.mesh_contents(&[cube])[0].expect("content");
+        // Not for a deviation within the limit, nor under another shape's content.
+        b.record_mesh_refusal(cube, &content, coarse, 0.5 * max);
+        b.record_mesh_refusal(other, &content, coarse, 1.0);
+        assert_eq!(b.mesh_memo_stats().recorded, 0);
+        for d in [coarse, 0.25 * coarse] {
+            b.record_mesh_refusal(cube, &content, d, 1.0);
+        }
+        assert_eq!(b.mesh_memo_stats().recorded, 2);
+        // A later backend over that cache never meshes the cube, and still meshes another box.
+        let mut later = OcctBackend::new();
+        memo(&mut later);
+        let cube = later.box3(10.0, 10.0, 10.0).expect("box");
+        let other = later.box3(10.0, 10.0, 11.0).expect("box");
+        assert!(later.collision_mesh(cube).is_none());
+        assert!(later.collision_mesh(other).is_some());
+        assert_eq!(later.mesh_memo_stats().remembered, 2);
+        // Without the cache the cube meshes.
+        let mut plain = OcctBackend::new();
+        plain.set_geom_cache_dir(None);
+        let cube = plain.box3(10.0, 10.0, 10.0).expect("box");
+        assert!(plain.collision_mesh(cube).is_some());
+        // The entries and keys.
+        let entry = |d: f64| {
+            let mut p = MESH_REFUSAL_MAGIC.to_vec();
+            p.extend_from_slice(&d.to_bits().to_le_bytes());
+            p
+        };
+        assert_eq!(parse_mesh_refusal(&entry(0.02)), Some(0.02));
+        assert_eq!(parse_mesh_refusal(&entry(max)), None);
+        assert_eq!(parse_mesh_refusal(&entry(f64::NAN)), None);
+        assert_eq!(parse_mesh_refusal(&entry(f64::INFINITY)), None);
+        assert_eq!(parse_mesh_refusal(&entry(0.02)[1..]), None);
+        let mut long = entry(0.02);
+        long.push(0);
+        assert_eq!(parse_mesh_refusal(&long), None);
+        assert_ne!(
+            mesh_refusal_key(&content, coarse),
+            mesh_refusal_key(&content, 0.25 * coarse)
+        );
+        assert_ne!(
+            mesh_refusal_key(&content, coarse),
+            mesh_refusal_key(&[0u8; 32], coarse)
+        );
+    }
 
     fn tmp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("datum_occt_test_{name}"))

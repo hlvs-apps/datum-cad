@@ -23,6 +23,15 @@
 //! (`SetNonDestructive`), so a shape read back is the shape a fresh build makes: the outputs
 //! are byte-identical, hit or miss.
 //!
+//! ## Auxiliary entries
+//!
+//! The same directory keeps small records ABOUT shapes under their own keys
+//! ([`GeomCache::load_aux`] / [`GeomCache::store_aux`], not counted in the statistics): the
+//! collision meshing's refusals (`OcctBackend::build_collision_meshes` — a shape's content,
+//! the SHA-256 of its exact bytes, refused at a deflection for its measured deviation). They
+//! share the entry format, the salt and the eviction; a shape refused once is not meshed
+//! again for nothing, and the meshes are the same either way.
+//!
 //! ## Where, how big, how to switch it off
 //!
 //! `DATUM_GEOM_CACHE` is the directory (`off` / empty disables the cache); unset, it is
@@ -176,15 +185,8 @@ impl GeomCache {
     /// The payload (BRep bytes) stored under `key`, if a valid entry exists. A hit
     /// refreshes the entry's time (least-recently-used eviction).
     pub(crate) fn load(&mut self, key: &[u8; 32]) -> Option<Vec<u8>> {
-        let path = self.entry_path(key)?;
-        let payload = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| parse_entry(&bytes));
-        match payload {
+        match self.load_aux(key) {
             Some(p) => {
-                if let Ok(f) = std::fs::File::options().write(true).open(&path) {
-                    let _ = f.set_modified(std::time::SystemTime::now());
-                }
                 self.stats.hits += 1;
                 self.stats.bytes_read += p.len() as u64;
                 Some(p)
@@ -196,6 +198,20 @@ impl GeomCache {
         }
     }
 
+    /// [`GeomCache::load`] of an AUXILIARY entry — a small record about a shape rather than
+    /// a shape (the collision meshing's refusals) — without counting it: the counters report
+    /// the shapes.
+    pub(crate) fn load_aux(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        let path = self.entry_path(key)?;
+        let payload = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| parse_entry(&bytes))?;
+        if let Ok(f) = std::fs::File::options().write(true).open(&path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+        Some(payload)
+    }
+
     /// A load whose payload the kernel then refused: count it as a miss, not a hit.
     pub(crate) fn unread(&mut self, bytes: usize) {
         self.stats.hits = self.stats.hits.saturating_sub(1);
@@ -205,11 +221,20 @@ impl GeomCache {
 
     /// Store `payload` under `key` (best effort), then evict down to the size cap.
     pub(crate) fn store(&mut self, key: &[u8; 32], payload: &[u8]) {
+        if let Some(written) = self.store_aux(key, payload) {
+            self.stats.stores += 1;
+            self.stats.bytes_written += written;
+        }
+    }
+
+    /// [`GeomCache::store`] of an auxiliary entry ([`GeomCache::load_aux`]) without counting
+    /// it: the entry's size when it was written.
+    pub(crate) fn store_aux(&self, key: &[u8; 32], payload: &[u8]) -> Option<u64> {
         let (Some(dir), Some(path)) = (self.entry_dir(), self.entry_path(key)) else {
-            return;
+            return None;
         };
         if std::fs::create_dir_all(&dir).is_err() {
-            return;
+            return None;
         }
         let mut entry = Vec::with_capacity(MAGIC.len() + 40 + payload.len());
         entry.extend_from_slice(MAGIC);
@@ -223,11 +248,9 @@ impl GeomCache {
                 tmp.write_all(&entry).ok()?;
                 tmp.persist(&path).ok()
             });
-        if written.is_some() {
-            self.stats.stores += 1;
-            self.stats.bytes_written += entry.len() as u64;
-            evict(&dir, self.max_bytes);
-        }
+        written?;
+        evict(&dir, self.max_bytes);
+        Some(entry.len() as u64)
     }
 
     /// The cache's own subdirectory ([`GEOM_CACHE_ENTRY_DIR`]) of the configured directory.

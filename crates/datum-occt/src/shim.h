@@ -640,12 +640,20 @@ struct OcctCtx {
   // matrix, and the result is the MEASURED deviation (mm) of the mesh from the surface.
   // `out_faces` receives each face's PROVEN band (`datum_core::collide::FaceBand`) as
   // [1 proven / 0 not, normal, inplane, tol], and `out_tri_faces` each triangle's face.
-  // `collision_mesh` of many handles at once, on up to `threads` threads.
-  void collision_meshes(rust::Slice<const std::size_t> hs, double deflection, std::size_t threads,
+  // `collision_mesh` of many handles at once (each at its own deflection), on up to `threads`
+  // threads.
+  void collision_meshes(rust::Slice<const std::size_t> hs, rust::Slice<const double> deflections,
+                        std::size_t threads,
                         rust::Vec<double>& positions, rust::Vec<std::uint32_t>& indices,
                         rust::Vec<double>& poses, rust::Vec<double>& faces,
                         rust::Vec<std::uint32_t>& tri_faces, rust::Vec<double>& meta,
                         rust::Vec<rust::String>& errors);
+  // The exact bytes of the shapes of `hs` with at least `min_faces` faces at the identity
+  // location (the collision-mesh memo's content), and of one shape with the read-back check.
+  void mesh_contents(rust::Slice<const std::size_t> hs, std::size_t min_faces,
+                     std::size_t threads, rust::Vec<std::uint8_t>& bytes,
+                     rust::Vec<std::uint64_t>& lens) const;
+  rust::Vec<std::uint8_t> mesh_content_exact(std::size_t h) const;
   double collision_mesh(std::size_t h, double deflection,
                         rust::Vec<double>& out_positions,
                         rust::Vec<std::uint32_t>& out_indices,

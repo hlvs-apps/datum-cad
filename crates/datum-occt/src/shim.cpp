@@ -8395,6 +8395,56 @@ static bool separation_exceeds_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb
          !holds_inside(sb, sa, ib.get());
 }
 
+// The boundary index (`boundary_index`) of ONE operand of a batch, built once — by whichever
+// worker needs it first — and then shared read-only by every pair over that operand: a pure
+// function of the shape (its sub-shape maps and the proven boxes of its atoms, from its
+// geometry alone), which no query of the batch modifies, so every pair reads exactly the
+// index it would have built itself. A big part measured against many others (a base plate
+// and the parts standing on it) is indexed once per batch instead of once per pair.
+struct SharedIndex {
+  std::mutex mutex;
+  std::shared_ptr<BoundaryIndex> index;
+  std::size_t uses = 0;  // the pairs over this operand that have not finished (under `mutex`)
+};
+
+// The index of `slot` (the operand `s`), built under the slot's lock when no pair has built it
+// yet. A build that throws leaves the slot empty: the pair fails as it would have alone, and
+// the next pair over the operand builds it again (one lock at a time, so no two workers wait
+// on each other).
+static std::shared_ptr<BoundaryIndex> shared_index(SharedIndex& slot, const TopoDS_Shape& s) {
+  const std::lock_guard<std::mutex> lock(slot.mutex);
+  if (!slot.index) {
+    slot.index = boundary_index(s);
+  }
+  return slot.index;
+}
+
+// One pair over the operand of `slot` is done: after the last one the slot lets its index go
+// (a pair still measuring holds its own reference), so the batch keeps no more indexes alive
+// than the pairs in flight need.
+static void release_index(SharedIndex& slot) noexcept {
+  std::shared_ptr<BoundaryIndex> gone;
+  {
+    const std::lock_guard<std::mutex> lock(slot.mutex);
+    if (slot.uses > 0 && --slot.uses == 0) {
+      gone.swap(slot.index);
+    }
+  }
+}
+
+// `separation_exceeds_of(sa, sb, eps)` with the operands' boundary indexes from `slot_a` /
+// `slot_b` (`shared_index`): the same decision, made by the same calls on the same indexes.
+static bool separation_exceeds_shared(const TopoDS_Shape& sa, SharedIndex& slot_a,
+                                      const TopoDS_Shape& sb, SharedIndex& slot_b, double eps) {
+  if (!(eps >= 1.0e-7)) {
+    return separation_of(sa, sb) > eps;
+  }
+  const std::shared_ptr<BoundaryIndex> ia = shared_index(slot_a, sa);
+  const std::shared_ptr<BoundaryIndex> ib = shared_index(slot_b, sb);
+  return boundaries_apart(sa, *ia, sb, *ib, eps) && !holds_inside(sa, sb, ia.get()) &&
+         !holds_inside(sb, sa, ib.get());
+}
+
 double OcctCtx::separation(std::size_t a, std::size_t b) {
   try {
     return separation_of(at(a), at(b));
@@ -9327,10 +9377,12 @@ static std::vector<std::size_t> dearest_first(const std::vector<std::size_t>& co
 // `separation_exceeds` (when `apart_first[k]`) and then — unless that proved the pair apart —
 // `common_volume` of every pair `(a[k], b[k])`, on up to `threads` threads. Each reads only
 // its two shapes (the arena and the shapes are not touched: every boolean is
-// non-destructive, every classifier and index private to its pair), so each pair's results
-// and failure messages are exactly those of the two calls made one by one, whatever the
-// threads. Per pair `codes` gets [apart: 0 not asked, 1 no, 2 yes, 3 failed; common: 0 not
-// measured, 1 measured, 3 failed; the volume] and `errors` [apart message, common message].
+// non-destructive, every classifier private to its pair), and each operand's boundary index
+// — a pure function of its shape — is built once and read by every pair over it
+// (`SharedIndex`), so each pair's results and failure messages are exactly those of the two
+// calls made one by one, whatever the threads. Per pair `codes` gets [apart: 0 not asked, 1
+// no, 2 yes, 3 failed; common: 0 not measured, 1 measured, 3 failed; the volume] and `errors`
+// [apart message, common message].
 void OcctCtx::exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
                           rust::Slice<const std::uint8_t> apart_first, double eps,
                           std::size_t threads, rust::Vec<double>& codes,
@@ -9352,6 +9404,15 @@ void OcctCtx::exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const st
   for (std::size_t k = 0; k < n; ++k) {
     cost[k] = face_count(*this, a[k], faces) + face_count(*this, b[k], faces);
   }
+  // Each operand's boundary index, built once for every pair over it (`SharedIndex`). The
+  // map is complete before the workers start: they only look slots up.
+  std::map<std::size_t, SharedIndex> indexes;
+  for (std::size_t k = 0; k < n; ++k) {
+    if (apart_first[k] != 0) {
+      ++indexes[a[k]].uses;
+      ++indexes[b[k]].uses;
+    }
+  }
   // Several pairs at once keep the cores busy: each measures its distances on its own thread.
   const bool alone = std::min(threads, n) <= 1;
   run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
@@ -9359,11 +9420,17 @@ void OcctCtx::exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const st
     Measured& m = out[k];
     if (apart_first[k] != 0) {
       try {
-        m.apart = separation_exceeds_of(at(a[k]), at(b[k]), eps) ? 2 : 1;
+        m.apart = separation_exceeds_shared(at(a[k]), indexes.at(a[k]), at(b[k]),
+                                            indexes.at(b[k]), eps)
+                      ? 2
+                      : 1;
       } catch (...) {
         m.apart = 3;
         kernel_error_into("separation", m.apart_error);
       }
+      // Both slots exist (made above for every pair that asks for its separation).
+      release_index(indexes.find(a[k])->second);
+      release_index(indexes.find(b[k])->second);
     }
     if (m.apart != 2) {
       try {
@@ -13588,12 +13655,13 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
   }
 }
 
-// `collision_mesh` of every handle of `hs` at `deflection`, on up to `threads` threads (each
-// meshes a private copy of its shape). In handle order: `positions` / `indices` / `poses` /
-// `faces` / `tri_faces` concatenated, and per handle `meta` [1 meshed / 0 failed, the
-// deviation, its position, index, face-band value and triangle-face counts, its seconds] and
-// `errors` (the failure, or empty).
-void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs, double deflection,
+// `collision_mesh` of every handle `hs[k]` at `deflections[k]`, on up to `threads` threads
+// (each meshes a private copy of its shape; one handle may come twice, at two deflections). In
+// task order: `positions` / `indices` / `poses` / `faces` / `tri_faces` concatenated, and per
+// task `meta` [1 meshed / 0 failed, the deviation, its position, index, face-band value and
+// triangle-face counts, its seconds] and `errors` (the failure, or empty).
+void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs,
+                               rust::Slice<const double> deflections,
                                std::size_t threads, rust::Vec<double>& positions,
                                rust::Vec<std::uint32_t>& indices, rust::Vec<double>& poses,
                                rust::Vec<double>& faces, rust::Vec<std::uint32_t>& tri_faces,
@@ -13607,17 +13675,28 @@ void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs, double deflect
     std::string error;
   };
   const std::size_t n = hs.size();
+  if (deflections.size() != n) {
+    throw std::runtime_error("collision_meshes: one deflection per handle");
+  }
   std::vector<Built> out(n);
   std::map<std::size_t, std::size_t> face_counts;
+  // The dearest first: the most faces, a finer deflection counting as that many times more
+  // (the same order as the faces alone when every task has the same deflection).
+  double coarsest = 0.0;
+  for (const double d : deflections) {
+    coarsest = std::max(coarsest, d);
+  }
   std::vector<std::size_t> cost(n);
   for (std::size_t k = 0; k < n; ++k) {
-    cost[k] = face_count(*this, hs[k], face_counts);
+    const double times = deflections[k] > 0.0 ? std::round(coarsest / deflections[k]) : 1.0;
+    cost[k] = face_count(*this, hs[k], face_counts) *
+              static_cast<std::size_t>(std::clamp(times, 1.0, 64.0));
   }
   run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
     Built& m = out[k];
     const auto t0 = std::chrono::steady_clock::now();
     try {
-      m.deviation = collision_mesh_of(at(hs[k]), deflection, m.positions, m.indices, m.pose,
+      m.deviation = collision_mesh_of(at(hs[k]), deflections[k], m.positions, m.indices, m.pose,
                                       m.faces, m.tri_faces);
       m.ok = true;
     } catch (...) {
@@ -13656,6 +13735,76 @@ void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs, double deflect
     meta.push_back(m.seconds);
     errors.push_back(
         rust::String::lossy(!m.ok && m.error.empty() ? fallback_error("collision_mesh") : m.error));
+  }
+}
+
+// The CONTENT of every shape of `hs` that has at least `min_faces` faces, for the
+// collision-mesh memo (`OcctBackend::build_collision_meshes`): its exact bytes (the writer of
+// `brep_bytes`, without the read-back check) at the identity location — the shape
+// `collision_mesh_of` meshes a copy of, whatever the location of the arena shape. Into
+// `bytes`, concatenated in handle order; `lens[k]` is the length of handle k's (0: fewer faces,
+// a stale handle, a write that failed). Reads only the shapes, on up to `threads` threads.
+void OcctCtx::mesh_contents(rust::Slice<const std::size_t> hs, std::size_t min_faces,
+                            std::size_t threads, rust::Vec<std::uint8_t>& bytes,
+                            rust::Vec<std::uint64_t>& lens) const {
+  const std::size_t n = hs.size();
+  std::vector<std::string> out(n);
+  std::map<std::size_t, std::size_t> face_counts;
+  std::vector<std::size_t> cost(n);
+  for (std::size_t k = 0; k < n; ++k) {
+    cost[k] = face_count(*this, hs[k], face_counts);
+  }
+  run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
+    if (cost[k] < min_faces || cost[k] == 0) {
+      return;
+    }
+    try {
+      out[k] = exact_brep_write(at(hs[k]).Located(TopLoc_Location()));
+    } catch (...) {
+      out[k].clear();  // no content: the shape is meshed as ever
+    }
+  });
+  std::size_t total = 0;
+  for (const std::string& o : out) {
+    total += o.size();
+  }
+  bytes.reserve(total);
+  for (std::string& o : out) {
+    for (const char c : o) {
+      bytes.push_back(static_cast<std::uint8_t>(c));
+    }
+    lens.push_back(static_cast<std::uint64_t>(o.size()));
+    std::string().swap(o);  // each copy freed once it is in `bytes`
+  }
+}
+
+// The exact bytes of shape `h` at the identity location (`mesh_contents`' content), only when
+// they read back EXACTLY (`brep_bytes`' check): the collision-mesh memo stores an outcome only
+// under the content of such a shape, so any shape with the same content reads back to the same
+// shape too — the geometry cache's trust model (a shape and the shape its bytes read back to
+// mesh the same).
+rust::Vec<std::uint8_t> OcctCtx::mesh_content_exact(std::size_t h) const {
+  try {
+    const std::string bytes = exact_brep_write(at(h).Located(TopLoc_Location()));
+    TopoDS_Shape back;
+    if (!exact_brep_read(bytes, back)) {
+      throw std::runtime_error("the shape does not read back");
+    }
+    if (exact_brep_write(back) != bytes) {
+      throw std::runtime_error("the shape does not read back exactly");
+    }
+    rust::Vec<std::uint8_t> out;
+    out.reserve(bytes.size());
+    for (const char c : bytes) {
+      out.push_back(static_cast<std::uint8_t>(c));
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT mesh_content_exact: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("mesh_content_exact: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT mesh_content_exact: unknown C++ exception");
   }
 }
 
