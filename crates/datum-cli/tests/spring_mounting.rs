@@ -233,6 +233,52 @@ fn environment_over_the_closing_member_is_no_obstacle_to_mounting() {
     assert!(!mounting.contains("`string`"), "{mounting}");
 }
 
+// Value: protects=a member inserted after a compression spring, straight down through the coil
+// (its round shank clears the coil, its box's corners do not), is no obstacle: the order is found
+// with the plug last; fails_when=the general-spring approach check keeps the swept box's verdict
+// (no certified sweep, `approach_meets`) and reports "later approach ... meets the spring
+// envelope" / no order; why_new=no test withdrew a member through an installed coil; seam=none;
+// no_claim=torsion springs' leg-frame path and the approach memo's reuse across orders.
+#[test]
+fn a_plug_inserted_through_the_installed_coil_is_no_obstacle() {
+    let src = CAPTURED
+        .replace(
+            "let base = fuse(box(48mm, 24mm, 4mm), post, pin);",
+            "let base = fuse(box(48mm, 24mm, 4mm), post);",
+        )
+        .replace(
+            "let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);\n",
+            "",
+        )
+        .replace(
+            "spring(a, b, coil, spring_rod(rod, 0.7mm));",
+            "spring(a, b, coil);",
+        )
+        .replace(
+            "emit assembly(base, cap);",
+            r#"
+    let shank = move(cylinder(13mm, 30mm, datum_z()), 12mm, 12mm, -26mm);
+    let head = move(cylinder(24mm, 3mm, datum_z()), 12mm, 12mm, 4mm);
+    let plug = fuse(shank, head);
+    let rim = move(marker, 12mm, 3mm, 4mm);
+    glue(provide(cap.plug, Seat { d: 1mm }, rim), provide(plug.cap, Seat { d: 1mm }, rim));
+    emit assembly(base, cap, plug);
+"#,
+        );
+    assert!(!src.contains("spring_rod"), "{src}");
+    // The plug is authored in the cap's frame (both glue locators are `rim`, on the cap's top
+    // face): its shank runs from 26 mm below the cap through the cap's hole into the coil. A
+    // 20 mm shank there overlaps the spring (E0839), so the plug really is in the coil.
+    let (out, err) = assemble(&src, 0);
+    assert!(!err.contains("W0832"), "{out}\n{err}");
+    assert!(!out.contains("meets the spring envelope"), "{out}");
+    let release = out.find("Release the preload hold on spring #0").unwrap();
+    let plug = out
+        .find("Bond `plug` to `cap` with adhesive, moving down (−Z).")
+        .unwrap();
+    assert!(release < plug, "{out}");
+}
+
 #[test]
 fn mounting_sweeps_an_attached_reference_with_its_owner() {
     // The carried claim can only enter along X from the left: the post

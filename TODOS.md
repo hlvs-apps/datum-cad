@@ -542,6 +542,65 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   print-set tests; carry the part's span into the E0510 diagnostic._  
   _Source: 3MF export /ship pre-landing review, Codex + specialists (2026-12-08)._
 
+## Deferred from the issue #28 assembly-speed ship review (2026-12-09)
+
+- **[P2] Spring approach check: the sampled sweep can miss a thin member crossing a wire**  
+  **Priority:** P2  
+  `approach_meets` (`spring_mount/general.rs`) blocked a later member on any swept-box overlap
+  with an installed general spring; it now asks `insertion::sweep_pair`, whose samples are up to
+  2 mm apart (`MAX_SAMPLE_STEP_MM`). A stretch between two samples is only certified when a
+  measured separation covers it, so a member thinner than the step along its motion could cross
+  a coil wire between two samples that each read clear: a false PASS of the mounting order. No
+  design is known to reach it (the plug-through-coil case is long along its motion). Confirming
+  a clear sampling on the exact swept solid (`prism_solid`, as the torsion branch does) was tried
+  and dropped: OCCT cannot build that prism for a Verschalung member ("could not union a swept
+  side wall"), which turned 185/216 verified withdrawals into 176/216.  
+  _Fix: certify the gaps instead — where two consecutive samples' separations do not cover the
+  step, measure between them (bisect down to the member's extent along the motion), or build the
+  exact sweep from the member's faces robustly; keep the Verschalung oracle byte-identical._  
+  _Source: issue #28 /ship pre-landing review, Codex + Claude adversarial (2026-12-09)._
+
+- **[P3] Repeated poses: prints without a digest are compared by count only**  
+  **Priority:** P3  
+  `same_machine` (`part_plan.rs`) compares digested prints, hinges, coils, purchased items and
+  glued joints exactly, but prints without a content digest (imports, `pocket_to_fit`, bevels,
+  channels, opaque shapes) only by how many there are. Two different machines that differ only
+  in such a print count as two poses of one: the export still plans the print again, but the
+  BOM and the named-parts list drop the second machine's screws, nuts, springs and bonds.  
+  _Fix: give those prints a digest (their exact B-rep bytes after lowering), or treat a machine
+  with undigested prints as never the same — the owner decides between an over-count and the
+  rare under-count._  
+  _Source: issue #28 /ship pre-landing review, Claude adversarial (2026-12-09)._
+
+- **[P3] Parallel work: failure paths and budgets**  
+  **Priority:** P3  
+  Time and CPU only, no verdict changes: parallel lowering (`geom/parallel.rs` `with_jobs`)
+  waits for every worker's current job after the walk fails, and rebuilds a failed job itself,
+  so an E-code can take as long as another part's build; a mesh refusal that always repeats
+  ("no triangles") is not remembered (`collision_instance`), so each waiter re-meshes and fails
+  again; `spring_statics::parallel` / `parallel_by_key` give every task the whole remaining
+  budget, so total work is bounded by tasks × budget; the sparse projection's equivalence test
+  (`spring_statics/numeric.rs`) compares against a sparse reference, not the dense one.  
+  _Fix: cancel the workers on the first error, cache refusals by key, split the budget across
+  tasks, and compare against the dense projection._  
+  _Source: issue #28 /ship pre-landing review, Claude adversarial (2026-12-09)._
+
+- **[P3] Hardening notes from the same review**  
+  **Priority:** P3  
+  A panic in the parallel lowering walk (`geom/parallel.rs` `with_jobs`) skips `release`, so its
+  `ACTIVE_WORKERS` slots stay taken and every later lowering in a process that caught the panic
+  runs serially; `exact_pairs` / `cut_measures` (`shim.cpp`) start their workers without
+  `freeze_operands`, so `TopoDS_Builder::Add` clears a shared operand's `Free` flag from several
+  threads (a formal race on one flag, benign in practice); `FinishedStatics::settle` keys its
+  cache by the ADDRESSES of the design and the graph (safe for today's callers, a stale hit for
+  a future caller passing a temporary); the verdict cache's checksum is not a signature, so a
+  cache directory others can write (a shared `DATUM_GATE_CACHE`, a cache restored from another
+  CI job) can plant a PASS.  
+  _Fix: drop guards that release the slots and cancel the workers; freeze the pair operands
+  first, as `booleans` does; key the settle cache by content or document the contract; say in
+  AGENTS.md that the cache directory is trusted. A prepared patch passed the Verschalung oracle._  
+  _Source: issue #28 /ship pre-landing review, Claude adversarial (2026-12-09)._
+
 ## Completed
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
 - **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.

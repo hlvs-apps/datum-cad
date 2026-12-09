@@ -1202,8 +1202,9 @@ fn split_asset_product(dir: &Path, written: &str) -> (String, Option<String>) {
 /// missing in-tree intermediate directory can be swapped for a symlink pointing
 /// outside the tree. Re-canonicalizing the now-EXISTING file resolves every symlink in
 /// every component to its real target; this then bounds that real target against the
-/// root. `true` (escapes) when `real_path` is not the root nor a descendant of it.
-pub(crate) fn asset_escapes_root(root: &Path, real_path: &Path) -> bool {
+/// root. `true` (escapes) when `real_path` is not the root nor a descendant of it. The CLI's
+/// verdict cache fingerprints assets through the same bound.
+pub fn asset_escapes_root(root: &Path, real_path: &Path) -> bool {
     !is_within(root, real_path)
 }
 

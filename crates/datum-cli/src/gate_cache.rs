@@ -728,7 +728,9 @@ impl GateCache {
             .map_err(|e| format!("evict in {}: {e}", self.dir.display()))
     }
 
-    /// `(modified, file name, size, path)` of every entry, oldest first (ties by name).
+    /// `(modified, file name, size, path)` of every entry, oldest first (ties by name). Only
+    /// the cache's own files ([`is_entry_name`], regular files): a configured directory may
+    /// hold others, which eviction never deletes.
     fn entries(&self) -> Vec<(SystemTime, String, u64, PathBuf)> {
         let Ok(rd) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
@@ -738,8 +740,7 @@ impl GateCache {
             .filter_map(|d| {
                 let path = d.path();
                 let name = path.file_name()?.to_str()?.to_string();
-                let blob = path.extension().is_some_and(|e| e == BLOB_EXTENSION);
-                if !name.ends_with(".json") && !blob {
+                if !is_entry_name(&name) {
                     return None;
                 }
                 let meta = d.metadata().ok()?;
@@ -775,6 +776,16 @@ impl GateCache {
         }
         Ok(())
     }
+}
+
+/// Whether `name` is the file name of a cache entry: its key (64 lowercase hex digits, a
+/// SHA-256) with the gate's `.json` or a [`crate::verdict_cache`] entry's [`BLOB_EXTENSION`].
+fn is_entry_name(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(stem, ext)| {
+        (ext == "json" || ext == BLOB_EXTENSION)
+            && stem.len() == 64
+            && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 /// `$XDG_CACHE_HOME/datum/gate`, else `$HOME/.cache/datum/gate`; `None` when neither
@@ -1068,5 +1079,116 @@ mod tests {
         };
         let json = serde_json::to_vec(&entry_of(&jk, &j)).unwrap();
         assert!(motion_of(serde_json::from_slice(&json).unwrap()).is_none());
+    }
+
+    fn empty_verdict() -> Verdict {
+        Verdict {
+            kernel: Vec::new(),
+            orders: Vec::new(),
+        }
+    }
+
+    // Value: protects=an on-disk entry is a hit only under its own key; a file copied under
+    // another key, a corrupt file or a missing one is a miss, never a wrong verdict;
+    // fails_when=load_entry stops checking the stored key material or panics on bad JSON;
+    // why_new=the tests above round-trip in memory only, never through GateCache's files;
+    // seam=none; no_claim=the CLI's cache-hit path and concurrent writers
+    #[test]
+    fn a_stored_verdict_hits_only_under_its_own_key_and_corruption_misses() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = GateCache {
+            dir: dir.path().join("gate"),
+            max_bytes: DEFAULT_CACHE_MAX_BYTES,
+        };
+        let a = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        let b = design("fn main() { process fdm; emit box(1mm, 1mm, 2mm); }");
+        let (ka, kb) = (cache_key(&a, &[], "7.9.1"), cache_key(&b, &[], "7.9.1"));
+        assert!(cache.load(&ka).is_none(), "an empty cache misses");
+        cache.store(&ka, &empty_verdict()).unwrap();
+        assert_eq!(cache.load(&ka), Some(empty_verdict()));
+        // A joint entry is no motion verdict.
+        assert!(cache.load_motion(&ka).is_none());
+        // A's entry placed under B's name is foreign: a miss.
+        std::fs::copy(cache.path(&ka), cache.path(&kb)).unwrap();
+        assert!(cache.load(&kb).is_none());
+        // A truncated entry is a miss, not a panic.
+        let bytes = std::fs::read(cache.path(&ka)).unwrap();
+        std::fs::write(cache.path(&ka), &bytes[..bytes.len() / 2]).unwrap();
+        assert!(cache.load(&ka).is_none());
+    }
+
+    // Value: protects=an entry larger than the cap is refused with a reason and leaves no file;
+    // fails_when=the size guard is dropped (the store writes then evicts everything else);
+    // why_new=no test stores through GateCache; seam=none; no_claim=disk-full or permission errors
+    #[test]
+    fn an_entry_over_the_cap_is_refused_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = GateCache {
+            dir: dir.path().join("gate"),
+            max_bytes: 4,
+        };
+        let err = cache
+            .store_blob(&"a".repeat(64), b"twelve bytes")
+            .unwrap_err();
+        assert!(err.contains("larger than the cache cap"), "{err}");
+        assert!(!cache.dir.exists() || cache.entries().is_empty());
+    }
+
+    // Value: protects=after a store the least recently used entries go first until the total
+    // fits the cap, the entry just stored is never evicted, and files the cache does not own
+    // (a configured directory's other `.verdict` / `.json` files) are never deleted;
+    // fails_when=the eviction order flips, it skips the cap check, it deletes the new entry or
+    // an older foreign file; why_new=evict() had no test, and a review found it deleting any
+    // `*.verdict` file; seam=none; no_claim=filesystems whose modification times cannot be set
+    #[test]
+    fn a_store_evicts_the_least_recently_used_entries_down_to_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = GateCache {
+            dir: dir.path().to_path_buf(),
+            max_bytes: 25,
+        };
+        let names = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
+        for (i, n) in names.iter().enumerate() {
+            std::fs::write(cache.blob_path(n), [b'x'; 10]).unwrap();
+            let age = std::time::Duration::from_secs(1_000 * (3 - i as u64));
+            let t = SystemTime::UNIX_EPOCH + age;
+            std::fs::File::options()
+                .write(true)
+                .open(cache.blob_path(n))
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        // Older than every entry, but not the cache's: never counted, never deleted.
+        let foreign = [
+            "notes.verdict",
+            "settings.json",
+            &format!("{}.json", "A".repeat(64)),
+        ];
+        for name in foreign {
+            let path = cache.dir.join(name);
+            std::fs::write(&path, [b'z'; 10]).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH)
+                .unwrap();
+        }
+        // 30 bytes stored, 10 new: the two oldest (names[2], then names[1]) go.
+        let new = "4".repeat(64);
+        cache.store_blob(&new, &[b'y'; 10]).unwrap();
+        for name in foreign {
+            assert!(cache.dir.join(name).exists(), "{name} was deleted");
+        }
+        let mut kept: Vec<String> = cache.entries().into_iter().map(|e| e.1).collect();
+        kept.sort();
+        let mut want = vec![
+            format!("{}.{BLOB_EXTENSION}", names[0]),
+            format!("{new}.{BLOB_EXTENSION}"),
+        ];
+        want.sort();
+        assert_eq!(kept, want);
+        assert_eq!(cache.load_blob(&new).as_deref(), Some(&[b'y'; 10][..]));
     }
 }

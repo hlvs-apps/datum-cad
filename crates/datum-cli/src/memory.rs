@@ -1,5 +1,7 @@
 //! The machine's memory as the CLI's schedulers see it: how much is still available. Read
-//! from `/proc/meminfo` (Linux); unknown elsewhere — a scheduler then takes the choice that
+//! from `/proc/meminfo` (Linux), at most what this process's cgroups still allow (a
+//! container's or a CI job's memory limit: [`cgroup_headroom`]); unknown elsewhere — a
+//! scheduler then takes the choice that
 //! needs the least memory, except `datum assembly`'s lanes, which keep the schedule they had
 //! before they were bounded ([`lanes_that_fit`]). Scheduling only: no verdict, file or printed
 //! result depends on it.
@@ -7,19 +9,69 @@
 /// A snapshot of the machine's memory, in bytes (`None`: unknown).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Memory {
-    /// What the kernel estimates can still be allocated without swapping (`MemAvailable`).
+    /// What the kernel estimates can still be allocated without swapping (`MemAvailable`),
+    /// at most what this process's cgroups still allow.
     pub(crate) available: Option<u64>,
 }
 
 impl Memory {
-    /// The memory now (`/proc/meminfo`).
+    /// The memory now (`/proc/meminfo`, bounded by `/proc/self/cgroup`'s limits).
     pub(crate) fn now() -> Memory {
+        let host = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|t| kib_field(&t, "MemAvailable:"));
+        let cgroups = std::fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|t| cgroup_headroom(&t, std::path::Path::new("/sys/fs/cgroup")));
         Memory {
-            available: std::fs::read_to_string("/proc/meminfo")
-                .ok()
-                .and_then(|t| kib_field(&t, "MemAvailable:")),
+            available: match (host, cgroups) {
+                (Some(host), Some(cgroups)) => Some(host.min(cgroups)),
+                (host, cgroups) => host.or(cgroups),
+            },
         }
     }
+}
+
+/// What the memory limits of the cgroups `proc_cgroup` (`/proc/self/cgroup`) names still
+/// allow, under the cgroup filesystem `root`: the least headroom (limit − usage) of the
+/// process's cgroup and every ancestor — cgroup v2's `memory.max` − `memory.current`, v1's
+/// `memory.limit_in_bytes` − `memory.usage_in_bytes`. `None` when no cgroup sets a limit
+/// (`max`) or none can be read: the host's memory is then the bound.
+fn cgroup_headroom(proc_cgroup: &str, root: &std::path::Path) -> Option<u64> {
+    let mut least: Option<u64> = None;
+    for line in proc_cgroup.lines() {
+        let mut fields = line.splitn(3, ':');
+        let (Some(_), Some(controllers), Some(path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (base, limit_file, usage_file) = if controllers.is_empty() {
+            (root.to_path_buf(), "memory.max", "memory.current")
+        } else if controllers.split(',').any(|c| c == "memory") {
+            (
+                root.join("memory"),
+                "memory.limit_in_bytes",
+                "memory.usage_in_bytes",
+            )
+        } else {
+            continue;
+        };
+        let own = std::path::Path::new(path.trim_start_matches('/'));
+        for depth in 0..=own.components().count() {
+            let dir = base.join(own.components().take(depth).collect::<std::path::PathBuf>());
+            let read = |file: &str| {
+                std::fs::read_to_string(dir.join(file))
+                    .ok()
+                    .and_then(|t| t.trim().parse::<u64>().ok())
+            };
+            if let (Some(limit), Some(usage)) = (read(limit_file), read(usage_file)) {
+                let room = limit.saturating_sub(usage);
+                least = Some(least.map_or(room, |l| l.min(room)));
+            }
+        }
+    }
+    least
 }
 
 /// What one memory-bounded job (the spring checks of one emitted root, the global STEP of one
@@ -241,6 +293,52 @@ mod tests {
         assert_eq!(lanes_that_fit(10, &free(1)), 3, "a small design");
         assert_eq!(lanes_that_fit(0, &free(0)), 3, "nothing to hold");
         assert_eq!(lanes_that_fit(usize::MAX, &free(1 << 20)), 0, "saturates");
+    }
+
+    // Value: protects=a memory-limited container or CI job schedules by what its cgroups still
+    // allow, not by the host's free memory: the least headroom of the process's cgroup and its
+    // ancestors, v2 and v1, and no bound at all when every limit is `max`; fails_when=the
+    // headroom ignores an ancestor's limit, the usage, or a v1 hierarchy (several large jobs
+    // start on a roomy host and the container is OOM-killed); why_new=a review found the
+    // schedulers reading only `/proc/meminfo`; seam=none; no_claim=`memory.high` (throttles,
+    // never kills) and swap.
+    #[test]
+    fn cgroup_limits_bound_the_headroom() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        let put = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::fs::write(path, text).expect("write");
+        };
+        // v2: the job's own cgroup is unlimited, its parent allows 1000 and uses 400.
+        put("memory.max", "max\n");
+        put("memory.current", "9000\n");
+        put("ci/memory.max", "1000\n");
+        put("ci/memory.current", "400\n");
+        put("ci/job/memory.max", "max\n");
+        put("ci/job/memory.current", "300\n");
+        assert_eq!(cgroup_headroom("0::/ci/job\n", root), Some(600));
+        assert_eq!(cgroup_headroom("0::/\n", root), None, "no limit: no bound");
+        // v1 (and a hybrid listing): the memory controller's hierarchy, the least of both.
+        put("memory/docker/x/memory.limit_in_bytes", "2000\n");
+        put("memory/docker/x/memory.usage_in_bytes", "1500\n");
+        put("memory/memory.limit_in_bytes", "9223372036854771712\n");
+        put("memory/memory.usage_in_bytes", "100\n");
+        assert_eq!(
+            cgroup_headroom("4:cpu,memory:/docker/x\n3:pids:/docker/x\n", root),
+            Some(500)
+        );
+        assert_eq!(
+            cgroup_headroom("4:memory:/docker/x\n0::/ci/job\n", root),
+            Some(500)
+        );
+        // Usage over the limit leaves no headroom; unreadable files are no bound.
+        put("tight/memory.max", "100\n");
+        put("tight/memory.current", "150\n");
+        assert_eq!(cgroup_headroom("0::/tight\n", root), Some(0));
+        assert_eq!(cgroup_headroom("0::/missing\n", root), None);
+        assert_eq!(cgroup_headroom("", root), None);
     }
 
     #[test]

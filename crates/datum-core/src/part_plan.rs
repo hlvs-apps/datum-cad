@@ -263,6 +263,24 @@ struct MachinePrints<'d> {
     coils: Vec<(CoilKey<'d>, usize)>,
     /// Every purchased item the machine installs ([`purchased_inventory`]), by its BOM line.
     purchased: Vec<(crate::bom::LineKey, usize)>,
+    /// How many glued joints the machine bonds (the BOM's adhesive consumables line).
+    glued: usize,
+}
+
+/// How many glued joints `graph` bonds: its `glue` connectors, each once.
+fn glued_joints(design: &Design, graph: &crate::assembly::AssemblyGraph) -> usize {
+    graph
+        .edges
+        .iter()
+        .map(|edge| edge.connector)
+        .filter(|&c| {
+            design
+                .connectors
+                .get(c)
+                .is_some_and(|c| c.kind == crate::ir::ConnectorKind::Glued)
+        })
+        .collect::<BTreeSet<usize>>()
+        .len()
 }
 
 /// The purchased items `graph` installs — each bolt's fastener and washer (an edge of the
@@ -370,8 +388,8 @@ fn coil_inventory<'d>(sites: &[CoilSite<'d>]) -> Vec<(CoilKey<'d>, usize)> {
 /// Whether two deliverables are the SAME machine (another pose of it): the same digested
 /// prints, each as often, as many prints without a digest, the same living hinges, the same
 /// printed coils and the same purchased items (fasteners, washers, norm panel nuts, metal
-/// springs), each as often. Prints without a digest cannot be compared, so a matching pose
-/// still plans them again (an extra file rather than a lost part).
+/// springs), each as often, and as many glued joints. Prints without a digest cannot be
+/// compared, so a matching pose still plans them again (an extra file rather than a lost part).
 fn same_machine(keys: &PrintKeys<'_>, a: &MachinePrints<'_>, b: &MachinePrints<'_>) -> bool {
     a.undigested == b.undigested
         && same_counts(&a.digested, &b.digested)
@@ -383,10 +401,11 @@ fn same_machine(keys: &PrintKeys<'_>, a: &MachinePrints<'_>, b: &MachinePrints<'
         })
         && same_counts(&a.coils, &b.coils)
         && same_counts(&a.purchased, &b.purchased)
+        && a.glued == b.glued
 }
 
 /// An emit that is ANOTHER POSE of a mechanism an earlier emit planned ([`same_machine`]: the
-/// same prints, hinges, printed coils and purchased items, each as often). The machine is
+/// same prints, hinges, printed coils, purchased items and glued joints, each as often). The machine is
 /// counted once — by the export, the BOM ([`crate::bom::Bom`]) and the named-parts list
 /// ([`crate::naming::parts_list`]) alike — so this emit adds only [`Self::recounted`].
 #[derive(Clone, Debug, PartialEq)]
@@ -558,8 +577,8 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 }
             }
             // The SAME machine in another pose (an earlier `emit` with exactly these digested
-            // prints, each as often, as many without a digest, the same hinges, coils and
-            // purchased items) is already counted: its digested prints get no file again; a
+            // prints, each as often, as many without a digest, the same hinges, coils,
+            // purchased items and glued joints) is already counted: its digested prints get no file again; a
             // print without a digest cannot be proven the same part, so it is planned again
             // (its own file, never lost). A different machine is counted in full, its prints
             // shared with another machine its own files.
@@ -572,6 +591,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 hinges: here_hinges,
                 coils: coil_inventory(&emit_coils[e]),
                 purchased: purchased_inventory(design, &graph),
+                glued: glued_joints(design, &graph),
             };
             let same_pose = machines.iter().any(|m| same_machine(keys, m, &prints));
             repeated_pose[e] = same_pose;
@@ -1639,6 +1659,56 @@ mod tests {
             }",
         ));
         assert_eq!((alone, alone_glued), (bom, glued));
+    }
+
+    // Value: protects=two emits with the same prints, coils and purchased items but ANOTHER
+    // number of glued joints are two machines: the BOM counts both machines' bonds (and
+    // screws, coils, nuts), the export both machines' prints; fails_when=`same_machine`
+    // ignores the glued joints, so the second machine counts as another pose and the BOM drops
+    // its screw, coil, nut and its bonds (adhesive for 2 bonded joints instead of 3);
+    // why_new=a review found the glued joints missing from the machine comparison; seam=none;
+    // no_claim=WHICH parts a bond joins (two machines with as many bonds elsewhere are one).
+    #[test]
+    fn another_bond_is_another_machine() {
+        let src = nut_machines(
+            "fn main() {
+                process fdm;
+                let pressed = plunger(10N, 24mm, 7, cap_screw(M2, 6), hex_nut(M10));
+                let released = plunger(0N, 24mm, 7, cap_screw(M2, 6), hex_nut(M10));
+                emit pressed;
+                emit released;
+            }",
+        );
+        let once = "return assembly(base, moving, cap, knob, glued);";
+        assert!(src.contains(once), "the nut machine changed");
+        // The pressed machine bonds its block twice (a second glue, the same placement).
+        let src = src.replace(
+            once,
+            &format!(
+                "if press > 5N {{
+                    glue(provide(base.g2, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 3mm, 3mm, 4mm)),
+                         provide(glued.g2, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 3mm, 3mm, 0mm)));
+                }}
+                {once}"
+            ),
+        );
+        let (bom, glued, parts, _) = machine_counts(&src);
+        assert_eq!(
+            bom,
+            [
+                (2, "M10".to_string()),
+                (2, "M2x6".to_string()),
+                (2, COIL_LINE.to_string())
+            ]
+        );
+        assert_eq!(
+            glued, 3,
+            "the pressed machine's two bonds and the released one's"
+        );
+        assert_eq!(
+            parts,
+            counted(&[("deckel", 2), ("feder", 2), ("grundplatte", 2)])
+        );
     }
 
     // Value: protects=which parts go into a deliverable's 3MF and what the print sets are

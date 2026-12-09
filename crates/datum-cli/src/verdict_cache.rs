@@ -49,8 +49,12 @@
 //! uncaptured and is not stored, and a SILENT unit (the [`Prefill`]) does not run at all — it
 //! would print. A reader that fails, or a real destination that closes (`datum … | head`),
 //! stores nothing; the closed destination also closes the pipe, so the unit's next write
-//! fails as it would without the capture. A panic in a unit is resumed once the descriptors
-//! are back (a silent unit's stderr — the message — is shown first).
+//! fails as it would without the capture, and output that never reached its destination
+//! (a full disk) fails the command even when the unit had finished writing. A panic in a unit
+//! is resumed once the descriptors are back (a silent unit's stderr — the message — is shown
+//! first). A fatal ABORT while a unit is captured (a stack overflow, out of memory, a C++
+//! `std::terminate`) ends the readers too: the last lines they had not copied yet, the abort
+//! message among them, can be lost — rerun with `DATUM_GATE_CACHE=off` to see them.
 //!
 //! ## The trust model (the gate cache's)
 //!
@@ -63,7 +67,8 @@
 //!   feature), the OpenCascade version and how the output is recorded ([`Streams`]);
 //! - the exact IR: SHA-256 of the design's `Debug` rendering plus every field it omits
 //!   (the manufacturing record, the member-name tables, the view flags), and the content of
-//!   every imported asset;
+//!   every imported asset ([`asset_digest`]: read through the import's guard; nothing is
+//!   cached in a run whose STEP asset names other files, which the kernel's import reads too);
 //! - the SOURCE MAP (every file's path and text: diagnostics are rendered from it);
 //! - the unit's own inputs (`Debug`, exact: floats print their shortest round-trip form):
 //!   the deliverable's root and name, its joint rows and the gate's insertion orders, the
@@ -269,20 +274,24 @@ pub(crate) struct Digest {
 
 impl Digest {
     /// The digests of `design` and `source`; `None` when nothing is cached in this run (the
-    /// cache is off), so a run without a cache pays nothing.
+    /// cache is off, so a run without a cache pays nothing, or an imported asset cannot be
+    /// fingerprinted whole: [`asset_digest`]).
     pub(crate) fn of(design: &Design, source: &SourceMap) -> Option<Digest> {
         cache()?;
         let t0 = datum_core::profile::Stamp::now();
-        let assets = design
-            .imported_assets
-            .iter()
-            .map(|a| {
-                let content = std::fs::read(&a.path)
-                    .map(|b| sha_hex(&b))
-                    .unwrap_or_else(|e| format!("unreadable: {e}"));
-                (a.path.clone(), content)
-            })
-            .collect();
+        let mut assets = Vec::with_capacity(design.imported_assets.len());
+        for a in &design.imported_assets {
+            match asset_digest(a) {
+                Ok(content) => assets.push((a.path.clone(), content)),
+                Err(why) => {
+                    profile(format_args!(
+                        "off for this run: the imported `{}` {why}",
+                        a.path
+                    ));
+                    return None;
+                }
+            }
+        }
         let digest = Digest {
             design: design_sha(design),
             assets,
@@ -291,6 +300,41 @@ impl Digest {
         datum_core::ride_assembly::note("verdict cache: the key digests", t0);
         Some(digest)
     }
+}
+
+/// The content digest of an imported asset, read through the import's own guard (`datum_core`'s
+/// build-time asset gate): a regular file (a FIFO or a device is never opened: the read could
+/// block), inside the project root the loader recorded (a symlink swapped in since cannot
+/// point the read elsewhere). `Err` (why) when the asset cannot be fingerprinted WHOLE: the
+/// guard refuses it, it cannot be read, or it is a STEP file that names other files
+/// ([`names_other_files`]: the kernel's import reads those too, and no key holds their bytes).
+fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<String, String> {
+    let path = std::path::Path::new(&asset.path);
+    let meta = std::fs::metadata(path).map_err(|e| format!("cannot be read: {e}"))?;
+    if !meta.is_file() {
+        return Err("is not a regular file".into());
+    }
+    if let Some(root) = &asset.root {
+        let real = std::fs::canonicalize(path).map_err(|e| format!("cannot be resolved: {e}"))?;
+        if datum_core::module::asset_escapes_root(std::path::Path::new(root), &real) {
+            return Err("resolves outside the project root".into());
+        }
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot be read: {e}"))?;
+    if asset.format == datum_core::ir::AssetFormat::Step && names_other_files(&bytes) {
+        return Err("references other files (STEP external references)".into());
+    }
+    Ok(sha_hex(&bytes))
+}
+
+/// Whether STEP `bytes` hold a `DOCUMENT_FILE` entity: the external file reference OpenCASCADE's
+/// STEP reader resolves (`STEPConstruct_ExternRefs`), reading another file. Case-insensitive,
+/// anywhere in the file: a match in a name or a comment only turns the cache off for the run.
+fn names_other_files(bytes: &[u8]) -> bool {
+    const KEY: &[u8] = b"DOCUMENT_FILE";
+    bytes
+        .windows(KEY.len())
+        .any(|w| w.eq_ignore_ascii_case(KEY))
 }
 
 /// The key material of a unit (one JSON object, canonical: every field a string or a list);
@@ -775,7 +819,10 @@ impl Prefill {
 /// in this run ([`storable`]), could not be captured (no pipe or thread, another thread
 /// capturing, not Unix: `unit` then ran with the output as it was), or not WHOLE (a reader
 /// failed, the real destination closed). A panic in `unit` is resumed once the descriptors
-/// are back.
+/// are back. Output that did not reach its real destination (a full disk, a closed pipe:
+/// `datum … | head`) panics with the message `print!` / `eprint!` give, as the unit's own
+/// write would have — even when the unit had already written it all into the pipe, so the
+/// command never succeeds with its report lost.
 pub(crate) fn capture<T>(unit: impl FnOnce() -> T) -> (T, Option<Transcript>) {
     #[cfg(unix)]
     {
@@ -786,9 +833,15 @@ pub(crate) fn capture<T>(unit: impl FnOnce() -> T) -> (T, Option<Transcript>) {
             return (unit(), None);
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(unit));
-        let (transcript, whole) = active.finish();
+        let (transcript, whole, lost) = active.finish();
         match result {
-            Ok(out) => (out, whole.then_some(transcript)),
+            Ok(out) => {
+                if let Some((stream, e)) = lost {
+                    let name = if stream == STDOUT { "stdout" } else { "stderr" };
+                    panic!("failed printing to {name}: {e}")
+                }
+                (out, whole.then_some(transcript))
+            }
             Err(panic) => std::panic::resume_unwind(panic),
         }
     }
@@ -807,7 +860,8 @@ fn capture_silently<T>(unit: impl FnOnce() -> T) -> Option<(T, Option<Transcript
     {
         let active = fd::Active::start(false, streams().filter(|_| storable())?)?;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(unit));
-        let (transcript, whole) = active.finish();
+        // Silent: nothing is copied to a real destination, so nothing is lost there.
+        let (transcript, whole, _) = active.finish();
         match result {
             Ok(out) => Some((out, whole.then_some(transcript))),
             Err(panic) => {
@@ -1031,6 +1085,9 @@ mod fd {
         /// Set when the transcript is not WHOLE (a reader failed, the real destination
         /// closed, a capture inside this one failed): nothing is stored.
         failed: AtomicBool,
+        /// The first write to a real destination that failed (its stream and error): that
+        /// output is lost, the command must not succeed ([`super::capture`]).
+        lost: Mutex<Option<(u8, std::io::Error)>>,
         recorder: Mutex<Recorder>,
     }
 
@@ -1123,6 +1180,7 @@ mod fd {
             let shared = Arc::new(Shared {
                 closing: AtomicBool::new(false),
                 failed: AtomicBool::new(false),
+                lost: Mutex::new(None),
                 recorder: Mutex::new(Recorder::new(streams == Streams::Merged)),
             });
             if !enter(&shared) {
@@ -1253,8 +1311,9 @@ mod fd {
             }
         }
 
-        /// Restore the descriptors; what was printed, and whether it is WHOLE.
-        pub(super) fn finish(mut self) -> (Transcript, bool) {
+        /// Restore the descriptors; what was printed, whether it is WHOLE, and the first write
+        /// to a real destination that failed (that output is lost).
+        pub(super) fn finish(mut self) -> (Transcript, bool, Option<(u8, std::io::Error)>) {
             self.restore();
             self.join();
             let recorder = std::mem::take(
@@ -1269,9 +1328,15 @@ mod fd {
                 self.shared.failed.store(true, Ordering::SeqCst);
             }
             let whole = !self.shared.failed.load(Ordering::SeqCst);
+            let lost = self
+                .shared
+                .lost
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
             leave();
             self.left = true;
-            (transcript, whole)
+            (transcript, whole, lost)
         }
     }
 
@@ -1360,11 +1425,17 @@ mod fd {
             }
             let bytes = &buf[..n as usize];
             if let Some(f) = live.as_mut() {
-                if f.write_all(bytes).is_err() {
-                    // The real destination is gone (`datum … | head` closed it): nothing is
-                    // stored, and the pipe closes (the return), so the unit's next write fails
-                    // as it would have written to the destination itself.
+                if let Err(e) = f.write_all(bytes) {
+                    // The real destination is gone (`datum … | head` closed it) or full: nothing
+                    // is stored, the output is LOST (the capture then fails as the unit's own
+                    // write would have), and the pipe closes (the return), so the unit's next
+                    // write fails as it would have written to the destination itself.
                     shared.failed.store(true, Ordering::SeqCst);
+                    shared
+                        .lost
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get_or_insert((stream, e));
                     return;
                 }
             }
@@ -1640,6 +1711,64 @@ mod tests {
             "{m}"
         );
         assert!(m.contains("\"streams\":"), "{m}");
+    }
+
+    /// An imported asset at `path` (a descriptor as the rooted loader leaves it).
+    fn asset(path: &std::path::Path, root: &std::path::Path) -> datum_core::ir::ImportedAsset {
+        datum_core::ir::ImportedAsset {
+            path: path.to_string_lossy().into_owned(),
+            format: datum_core::ir::AssetFormat::Step,
+            content_hash: None,
+            root: Some(root.to_string_lossy().into_owned()),
+            span: datum_core::Span::new(0, 1),
+        }
+    }
+
+    // Value: protects=the verdict key's asset fingerprint covers EVERYTHING the import reads,
+    // read only through the import's own guard: a STEP that names other files, a FIFO and a
+    // symlink out of the project root stand the cache down instead of being keyed;
+    // fails_when=a STEP with external references is keyed by its own bytes only (a changed
+    // referenced component serves a stale PASS), the digest opens a FIFO (the command blocks)
+    // or follows a symlink out of the root; why_new=a review found the digest reading assets
+    // unguarded and blind to STEP external references; seam=none; no_claim=the import's own
+    // handling of those files (geom.rs's E0445 / E0458, the kernel's ExternRefs).
+    #[cfg(unix)]
+    #[test]
+    fn an_asset_is_fingerprinted_whole_through_the_import_guard() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = std::fs::canonicalize(dir.path()).expect("root");
+        let plain = root.join("plain.step");
+        std::fs::write(
+            &plain,
+            "ISO-10303-21;\nDATA;\n#1=PRODUCT('a','a','',());\nENDSEC;\n",
+        )
+        .expect("write");
+        let digest = asset_digest(&asset(&plain, &root)).expect("a plain STEP is keyed");
+        assert_eq!(digest, sha_hex(&std::fs::read(&plain).expect("read")));
+
+        let external = root.join("external.step");
+        std::fs::write(
+            &external,
+            "ISO-10303-21;\nDATA;\n#7=Document_File('part.stp','',#8,#9,'',());\nENDSEC;\n",
+        )
+        .expect("write");
+        let why = asset_digest(&asset(&external, &root)).expect_err("names another file");
+        assert!(why.contains("references other files"), "{why}");
+
+        let fifo = root.join("fifo.step");
+        let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).expect("path");
+        // SAFETY: a plain system call on a NUL-terminated path this test owns.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+        let why = asset_digest(&asset(&fifo, &root)).expect_err("a FIFO is never opened");
+        assert!(why.contains("not a regular file"), "{why}");
+
+        let outside = tempfile::tempdir().expect("dir");
+        let target = outside.path().join("secret.step");
+        std::fs::write(&target, "ISO-10303-21;").expect("write");
+        let link = root.join("link.step");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let why = asset_digest(&asset(&link, &root)).expect_err("outside the root");
+        assert!(why.contains("outside the project root"), "{why}");
     }
 
     #[test]

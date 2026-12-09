@@ -599,10 +599,10 @@ struct OcctCtx {
   bool valid_single_solid(std::size_t body);
   std::size_t planar_bearing(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
                              double tolerance, double& area, double& offset);
-  // `planar_bearing`'s area and offset without its mask (built from private copies of the
-  // seat's patches, never pushed): EXACTLY its values and errors. `const` — it pushes
-  // nothing — for a measurement batch: `seat` is only read; the only shapes it may write
-  // are the faces of `coil` it extrudes (one chain of the batch per coil).
+  // `planar_bearing`'s area and offset without its mask (every prism built from private
+  // copies of the coil's pads and the seat's patches, never pushed): EXACTLY its values and
+  // errors. `const` — it pushes nothing — for a measurement batch: `coil` and `seat` are only
+  // read (two `locate` placements of one coil share their edges).
   bool planar_bearing_measure(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
                               double tolerance, double& area, double& offset) const;
   // `const` (measurement batches): reads the arena and `member` only.

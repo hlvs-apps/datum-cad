@@ -4600,7 +4600,7 @@ mod tests {
         }
     }
 
-    // Value: protects=the measurement batch's write rule for SEATS (parallel coils share their seats and are measured concurrently, so a measuring planar bearing may only READ its seat) and the bit-exactness of its area / offset against planar_bearing's; fails_when=planar_bearing_measure extrudes the seat's own patch faces again (the mask prism records curves on the seat's bore edge, written by several workers at once) or the private copies change an area / offset; why_new=a review found the mask prisms writing a seat whose bore runs under the pad; seam=none; no_claim=the coil side (the probe prisms still write the coil's own edges: private_coils keeps a coil to one chain) and the pushing planar_bearing (it still writes the seat, as before).
+    // Value: protects=the measurement batch's write rule for SEATS (parallel coils share their seats and are measured concurrently, so a measuring planar bearing may only READ its seat) and the bit-exactness of its area / offset against planar_bearing's; fails_when=planar_bearing_measure extrudes the seat's own patch faces again (the mask prism records curves on the seat's bore edge, written by several workers at once) or the private copies change an area / offset; why_new=a review found the mask prisms writing a seat whose bore runs under the pad; seam=none; no_claim=the coil side (a_measured_bearing_only_reads_its_shared_coil) and the pushing planar_bearing (it still writes the seat, as before).
     #[test]
     fn a_measured_bearing_only_reads_its_shared_seat() {
         use datum_core::geom::{MeasureAnswer, MeasureJob};
@@ -4665,6 +4665,73 @@ mod tests {
         assert!(
             exact_bytes(&mut b, seat) != before,
             "the pushing bearing no longer writes the seat: this test lost its case"
+        );
+    }
+
+    // Value: protects=the measurement batch's write rule for COILS (two `locate` placements of one coil are two handles over the same edges, so private_coils lets two chains measure them at once: a measuring planar bearing may only READ its coil) and the bit-exactness of its area / offset against planar_bearing's; fails_when=planar_bearing_measure extrudes the coil's own pad faces again (the probe prism records curves on the pad's edges, written by several workers at once) or the private copy changes an area / offset; why_new=a review found the probe prisms writing a coil shared by two placements; seam=none; no_claim=the pushing planar_bearing (it still writes the coil, as before).
+    #[test]
+    fn a_measured_bearing_only_reads_its_shared_coil() {
+        use datum_core::geom::{MeasureAnswer, MeasureJob};
+
+        let mut b = OcctBackend::new();
+        // ONE annular ground end (r 8.5..11.5), placed twice by `locate` (shared edges) on
+        // one lid.
+        let outer = b.cylinder(23.0, 5.0).expect("pad");
+        let inner = b.cylinder(17.0, 7.0).expect("hole");
+        let inner = b.translate(inner, 0.0, 0.0, -1.0).expect("move");
+        let coil = b.cut(outer, inner).expect("ring");
+        let placed: Vec<Handle> = [0.0, 40.0]
+            .into_iter()
+            .map(|x| {
+                b.locate(coil, [0.0, 0.0, 1.0], 0.0, [x, 0.0, 0.0])
+                    .expect("locate")
+            })
+            .collect();
+        let lid = b.box3(80.0, 40.0, 3.0).expect("lid");
+        let seat = b.translate(lid, -20.0, -20.0, -3.0).expect("move");
+        let down = [0.0, 0.0, -1.0];
+        let job = |coil, x| MeasureJob::PlanarBearing {
+            coil,
+            seat,
+            center: [x, 0.0, 0.0],
+            coil_outward: down,
+            seat_inward: down,
+            tolerance: 0.025,
+        };
+        let chains = vec![vec![job(placed[0], 0.0)], vec![job(placed[1], 40.0)]];
+        let before = exact_bytes(&mut b, coil);
+
+        let measured = b.measure_chains(&chains, &|_| false);
+        assert!(
+            exact_bytes(&mut b, coil) == before,
+            "a measured bearing wrote its coil"
+        );
+
+        // The method's own values, bit for bit (its probe prisms extrude the coil's own pads).
+        let pushed: Vec<_> = [(placed[0], 0.0), (placed[1], 40.0)]
+            .into_iter()
+            .map(|(coil, x)| {
+                b.planar_bearing(coil, seat, [x, 0.0, 0.0], down, down, 0.025)
+                    .expect("bearing")
+                    .map(|(area, _, offset)| (area.to_bits(), offset.to_bits()))
+            })
+            .collect();
+        let measured: Vec<_> = measured
+            .iter()
+            .map(|chain| match chain[..] {
+                [MeasureAnswer::Bearing(Ok(found))] => {
+                    found.map(|(area, offset)| (area.to_bits(), offset.to_bits()))
+                }
+                ref other => panic!("not one bearing answer: {other:?}"),
+            })
+            .collect();
+        assert_eq!(measured, pushed);
+        assert!(measured.iter().all(Option::is_some), "both ends bear");
+        // The case is one where the coil WOULD be written: the pushing bearing's probe prisms
+        // extrude the shared pad faces and add curves to their edges.
+        assert!(
+            exact_bytes(&mut b, coil) != before,
+            "the pushing bearing no longer writes the coil: this test lost its case"
         );
     }
 

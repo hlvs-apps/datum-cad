@@ -16,14 +16,14 @@
 //!   concurrent writes store back the value already there — and exactly the shapes the
 //!   serial calls freeze end frozen. Every sub-shape (a face a guide span or a bearing puts
 //!   into its own compound) is frozen already, as a member of its parent.
-//! * A planar bearing extrudes faces of its COIL: the prism may record new curves on those
-//!   faces' edges (as the serial call does). So a coil is measured by one chain at most and
+//! * A planar bearing extrudes faces of its COIL and patches of its SEAT; a prism may record
+//!   new curves on the edges of the face it extrudes (as the serial call does). Both are
+//!   shared: two placements of one coil (`locate`) are two handles over the same edges, and
+//!   seats are shared by parallel coils between the same two plates. So the measurement's
+//!   prisms extrude private copies of those faces (`planar_bearing_measure` in `shim.cpp`):
+//!   the coil and the seat are only READ. A coil is still measured by one chain at most and
 //!   by nothing else of the batch ([`private_coils`]); a batch that breaks this runs one job
 //!   after the other on the caller's thread (the same answers).
-//! * Its SEAT is only read, although seats are shared (parallel coils between the same two
-//!   plates): the mask prisms over the seat's patches — faces of a non-destructive common
-//!   that keep the seat's own edges — extrude private copies of those faces
-//!   (`planar_bearing_measure` in `shim.cpp`), never the seat's edges.
 //!
 //! The answers are DETERMINISTIC whatever the thread count or schedule: each chain is
 //! computed whole by one thread from the same inputs and stored at its index.
@@ -47,7 +47,7 @@ struct Shared<'a>(&'a ffi::OcctCtx);
 // ([`answer_chains`] is only reached through `&mut OcctBackend`), so nothing pushes,
 // truncates or meshes on the context meanwhile. The shared-state writes the measurements make
 // are made harmless before the workers start (operands frozen, coils private to one chain);
-// a planar bearing's seat is only read (its mask prisms extrude private copies).
+// a planar bearing's coil and seat are only read (its prisms extrude private copies).
 unsafe impl Sync for Shared<'_> {}
 
 fn kernel(e: cxx::Exception) -> GeometryError {

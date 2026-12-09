@@ -9167,22 +9167,34 @@ static std::vector<TopoDS_Face> bearing_faces(const TopoDS_Shape& shape,
   return result;
 }
 
+// A private copy of `face` (`BRepBuilderAPI_Copy`: the same geometry, tolerances and sub-shape
+// order, no shared TShape), so a prism of it writes nothing another shape reads.
+static TopoDS_Shape private_face(const TopoDS_Shape& face, const char* what) {
+  BRepBuilderAPI_Copy copier(face, /*copyGeom=*/Standard_True, /*copyMesh=*/Standard_False);
+  if (!copier.IsDone() || copier.Shape().IsNull()) {
+    throw std::runtime_error(what);
+  }
+  return copier.Shape();
+}
+
 // The body of `planar_bearing`: the area, the offset and the mask (pushed by the method,
 // dropped by `planar_bearing_measure`). It READS the arena and writes only edges and
-// vertices a prism of the mask sweeps: `BRepPrimAPI_MakePrism` (no copy) records the new
-// lateral faces' curves on the edges of the face it extrudes, and points on its vertices.
-// * The probe prisms extrude faces of `coil`: those writes stay on the coil's own edges.
+// vertices a prism sweeps: `BRepPrimAPI_MakePrism` (no copy) records the new lateral faces'
+// curves on the edges of the face it extrudes, and points on its vertices.
+// * The probe prisms extrude faces of `coil`, whose edges other shapes may share: two
+//   placements of one coil (`locate`) are two handles over the same TShapes, which other
+//   chains of a measurement batch read at the same time.
 // * Each mask prism extrudes a face of the non-destructive common of a SEAT face with a
 //   probe prism. That face keeps the seat's unsplit edges (or IS the seat face), so the
 //   prism would write the SEAT, which other coils of a measurement batch read at the same
-//   time. With `private_mask` (the measurement, whose mask is dropped) the prism extrudes a
-//   private copy of the face (`BRepBuilderAPI_Copy`: the same geometry, tolerances and
-//   sub-shape order, no shared TShape), so the seat is only READ. The area and the offset
-//   are measured before any mask prism, and the extrusion of the copy succeeds or fails
-//   exactly as the face's own would (the same sweep on the same geometry), so the values and
-//   errors are the method's (a copy that fails, never seen, is an error of its own). Only the
-//   dropped mask's curves are no longer left on the seat: they name surfaces of that
-//   discarded mask alone, so no lookup by face ever finds them.
+//   time.
+// With `private_mask` (the measurement, whose prisms are all dropped) both extrude private
+// copies of their faces (`private_face`), so the coil and the seat are only READ. The copy
+// is the same geometry, so the extrusion succeeds or fails exactly as the face's own would
+// and the probe's common with each seat face is the same: the values and errors are the
+// method's (a copy that fails, never seen, is an error of its own). Only the dropped prisms'
+// curves are no longer left on the coil and the seat: they name surfaces of those discarded
+// prisms alone, so no lookup by face ever finds them.
 static TopoDS_Compound planar_bearing_mask(const OcctCtx& ctx, std::size_t coil,
                                            std::size_t seat, rust::Slice<const double> plane,
                                            double tolerance, bool private_mask, double& area,
@@ -9210,7 +9222,11 @@ static TopoDS_Compound planar_bearing_mask(const OcctCtx& ctx, std::size_t coil,
       }
       gp_Trsf to_plane;
       to_plane.SetTranslation(gp_Vec(axis) * delta);
-      const TopoDS_Shape prism = bearing_prism(pad.Moved(TopLoc_Location(to_plane)), axis, tolerance);
+      const TopoDS_Shape probe_face =
+          private_mask ? private_face(pad, "spring bearing pad could not be copied")
+                       : static_cast<const TopoDS_Shape&>(pad);
+      const TopoDS_Shape prism =
+          bearing_prism(probe_face.Moved(TopLoc_Location(to_plane)), axis, tolerance);
       for (const TopoDS_Face& base : seats) {
         Bnd_Box pad_box, seat_box;
         BRepBndLib::Add(prism, pad_box);
@@ -9242,16 +9258,10 @@ static TopoDS_Compound planar_bearing_mask(const OcctCtx& ctx, std::size_t coil,
               throw std::runtime_error("finished spring bearing has more than one height");
             }
             offset = signed_offset;
-            if (private_mask) {
-              BRepBuilderAPI_Copy copier(f.Current(), /*copyGeom=*/Standard_True,
-                                         /*copyMesh=*/Standard_False);
-              if (!copier.IsDone() || copier.Shape().IsNull()) {
-                throw std::runtime_error("spring bearing patch could not be copied");
-              }
-              builder.Add(mask, bearing_prism(copier.Shape(), axis, tolerance));
-            } else {
-              builder.Add(mask, bearing_prism(f.Current(), axis, tolerance));
-            }
+            const TopoDS_Shape patch =
+                private_mask ? private_face(f.Current(), "spring bearing patch could not be copied")
+                             : f.Current();
+            builder.Add(mask, bearing_prism(patch, axis, tolerance));
             area += patch_area;
           }
         }

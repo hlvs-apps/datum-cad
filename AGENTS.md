@@ -353,12 +353,17 @@ and the gate cache's notes on its own state (`note: motion verdict reused from c
 shown, never stored. Only a WHOLE transcript is stored: a capture that cannot start (no
 descriptor or thread left) runs a live unit uncaptured and skips a silent one (the stored
 spring check) instead of letting it print; a failed reader or a closed destination (`| head`:
-the unit's next write then fails as without the cache) stores nothing. The key is the gate
+the unit's next write then fails as without the cache) stores nothing, and output that never
+reached its destination (a full disk) fails the command as `print!` would. A fatal abort while a
+unit is captured (stack overflow, out of memory, a C++ `std::terminate`) can lose the last
+lines, the abort message among them: rerun with `DATUM_GATE_CACHE=off` to see them. The key is the gate
 cache's trust model plus everything a report reads: the datum version, the source hash (now
 also the workspace `Cargo.lock` and the crates' manifests: ariadne renders the diagnostics), the
 build (debug / release, the `occt` feature), how the output is recorded (one destination or
 two), the OpenCascade version, the exact IR with every field its `Debug`
-omits, the imported assets' contents, the SOURCE MAP (paths and texts: diagnostics quote them),
+omits, the imported assets' contents (read through the import's guard: a regular file inside
+the project root; a STEP that names other files — `DOCUMENT_FILE`, read by the kernel's import
+too — turns the cache off for the run), the SOURCE MAP (paths and texts: diagnostics quote them),
 the unit's inputs (root, name, joint rows, gate orders, force / FEM status, root index) and every
 switch in the gate's list. `DATUM_CONCURRENT_PHASES`, `DATUM_ASSEMBLY_LANES`, `DATUM_SPRING_ROOT_THREADS`,
 `RAYON_NUM_THREADS` and the profile switches change no printed byte and are not in the key; a run
