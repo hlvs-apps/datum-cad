@@ -19,6 +19,8 @@ datum-occt = { path = "../datum-occt", optional = true }
 datum-gui = { path = "../datum-gui", optional = true }
 serde_json.workspace = true
 serde.workspace = true
+# Each lane of `datum assembly` runs its parallel batches on a pool of its own (src/phases.rs).
+rayon.workspace = true
 # The gate-verdict cache key (src/gate_cache.rs).
 sha2 = "0.10"
 # A uniquely-named staging directory for `datum export` (never a pid-derived name).
