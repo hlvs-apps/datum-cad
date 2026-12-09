@@ -3575,7 +3575,9 @@ STEP/STL pair under its name. Repeated views of the same installation count once
 and so does the same machine emitted in several poses: the coil is printed at its
 free length, one print in every pose, so a mechanism emit with the same prints,
 hinges and coils as an earlier one (another pose of it) adds no copies, while a
-different machine adds its own.
+different machine adds its own. The coils are part of that comparison: two emits
+whose rigid prints match but whose printed coils differ (another spring) are two
+machines, so each also writes its own rigid part files, under stems of its own.
 The assembled STEP product and Fusion component carry the name of the installed
 coil at its working length. Fusion freezes these operating bodies and guards
 their free parameters.

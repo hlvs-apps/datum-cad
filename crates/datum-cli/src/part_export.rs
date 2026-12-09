@@ -305,64 +305,37 @@ fn write_part_files(
     dir: &Path,
     deflection: f64,
 ) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), ExportError> {
-    std::thread::scope(|scope| {
-        // The assemblies' global STEPs are PLANNED (lowered and placed, each on its own thread
-        // and fresh backend) while the gate runs — nothing reaches the disk before it admits
-        // the design — and written only once it has.
-        let steps = AssemblySteps::prepare(scope, design, assemblies);
-        // D13 — nothing may be written before the gate admits the design.
-        let t0 = std::time::Instant::now();
-        let gate =
-            crate::pre_write_gate(design, roots, source, checks.obligations, checks.fem, None);
-        export_profile(
-            "pre-write gate (joint, insertion, spring and circulation proofs)",
-            t0,
-        );
-        if let Err(code) = gate {
-            steps.discard();
-            return Err(ExportError {
-                diags: Vec::new(),
-                message: "error: the design was refused before writing — nothing was written"
-                    .into(),
-                code,
-            });
-        }
-        write_admitted(backend, design, (lowered, steps), dir, deflection)
-    })
-}
-
-/// The admitted export's writes (see [`write_part_files`]): create `dir`, stage every file and
-/// commit them.
-#[cfg(feature = "occt")]
-fn write_admitted(
-    backend: &mut impl datum_core::geom::GeometryBackend,
-    design: &Design,
-    (lowered, steps): (
-        &[(&PlannedPart, datum_core::geom::Handle)],
-        AssemblySteps<'_, '_>,
-    ),
-    dir: &Path,
-    deflection: f64,
-) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), ExportError> {
+    // D13 — nothing may be written before the gate admits the design.
+    let t0 = std::time::Instant::now();
+    let gate = crate::pre_write_gate(design, roots, source, checks.obligations, checks.fem, None);
+    export_profile(
+        "pre-write gate (joint, insertion, spring and circulation proofs)",
+        t0,
+    );
+    gate.map_err(|code| ExportError {
+        diags: Vec::new(),
+        message: "error: the design was refused before writing — nothing was written".into(),
+        code,
+    })?;
+    // The writes do not use the gate's kernel state: give its memory back before the
+    // assemblies' global STEPs are planned.
+    crate::release_check_backend();
     let created = !dir.exists();
-    if let Err(e) = std::fs::create_dir_all(dir) {
-        steps.discard();
-        return Err(ExportError {
-            diags: Vec::new(),
-            message: format!(
-                "[E0508] Error: cannot create the export directory `{}`: {e}",
-                dir.display()
-            ),
-            code: std::process::ExitCode::from(2),
-        });
-    }
+    std::fs::create_dir_all(dir).map_err(|e| ExportError {
+        diags: Vec::new(),
+        message: format!(
+            "[E0508] Error: cannot create the export directory `{}`: {e}",
+            dir.display()
+        ),
+        code: std::process::ExitCode::from(2),
+    })?;
     let stage_error = |e: StageError| ExportError {
         diags: e.diags,
         message: format!("[{}] Error: {}", e.code, e.why),
         code: std::process::ExitCode::FAILURE,
     };
-    let result =
-        stage_and_commit(backend, design, (lowered, steps), dir, deflection).map_err(stage_error);
+    let result = stage_and_commit(backend, design, (lowered, assemblies), dir, deflection)
+        .map_err(stage_error);
     if result.is_err() && created {
         // Only succeeds when the directory is empty again — never removes user files.
         let _ = std::fs::remove_dir(dir);
@@ -398,52 +371,47 @@ impl From<String> for StageError {
 fn stage_and_commit(
     backend: &mut impl datum_core::geom::GeometryBackend,
     design: &Design,
-    (lowered, steps): (
+    (lowered, assemblies): (
         &[(&PlannedPart, datum_core::geom::Handle)],
-        AssemblySteps<'_, '_>,
+        &[PlannedAssembly],
     ),
     dir: &Path,
     deflection: f64,
 ) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), StageError> {
-    let staging = match Staging::new(dir) {
-        Ok(staging) => staging,
-        Err(e) => {
-            steps.discard();
-            return Err(e.into());
-        }
-    };
-    // Every return before the assemblies are written discards them (their threads are joined
-    // before the staging directory goes).
-    let staged = stage_parts(backend, design, lowered, &staging, dir, deflection);
-    let parts = match staged {
-        Ok(parts) => parts,
-        Err(e) => {
-            steps.discard();
-            return Err(e);
-        }
-    };
+    let staging = Staging::new(dir)?;
     let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
-    // Each assembled STEP: planned on its own fresh backend (the design scoped to the
-    // deliverable) while the gate ran, staged under its planned stem like a part's STEP.
-    let mut written_assemblies = Vec::with_capacity(steps.assemblies.len());
-    let assemblies = steps.assemblies;
-    for (a, written) in assemblies.iter().zip(steps.write(&new_dir)) {
-        let members = written.map_err(|diags| StageError {
-            code: "E0510",
-            why: format!(
-                "could not write the assembled STEP of `{}` — {}",
-                a.name,
-                untouched()
-            ),
-            diags,
-        })?;
-        written_assemblies.push(WrittenAssembly {
-            name: a.name.clone(),
-            step: dir.join(format!("{}.step", a.stem)),
-            members,
-        });
-    }
+    let (parts, written_assemblies) = std::thread::scope(|scope| {
+        // Each assembly's global STEP is PLANNED (the design scoped to the deliverable, every
+        // member lowered at its solved pose on a fresh backend) on a worker thread while the
+        // parts are staged here, then staged under its planned stem like a part's STEP.
+        let steps = AssemblySteps::prepare(scope, design, assemblies, &new_dir);
+        let parts = match stage_parts(backend, design, lowered, &staging, dir, deflection) {
+            Ok(parts) => parts,
+            Err(e) => {
+                steps.discard();
+                return Err(e);
+            }
+        };
+        let mut written_assemblies = Vec::with_capacity(assemblies.len());
+        for (a, written) in assemblies.iter().zip(steps.write()) {
+            let members = written.map_err(|diags| StageError {
+                code: "E0510",
+                why: format!(
+                    "could not write the assembled STEP of `{}` — {}",
+                    a.name,
+                    untouched()
+                ),
+                diags,
+            })?;
+            written_assemblies.push(WrittenAssembly {
+                name: a.name.clone(),
+                step: dir.join(format!("{}.step", a.stem)),
+                members,
+            });
+        }
+        Ok((parts, written_assemblies))
+    })?;
     let targets: Vec<PathBuf> = parts
         .iter()
         .flat_map(|p| [p.step.clone(), p.stl.clone()])
@@ -561,149 +529,207 @@ fn stage_parts(
     Ok(parts)
 }
 
-/// The mechanism assemblies' global STEPs, PREPARED while the pre-write gate runs: each
-/// assembly is planned — the design scoped to its deliverable, every member lowered at its
-/// solved pose on a fresh backend ([`datum_core::assembly_export::plan_named_assembly`]) — on
-/// its own thread, which then WAITS: [`AssemblySteps::write`] hands it the staged path once the
-/// gate admitted the design (it writes there, on the same backend), [`AssemblySteps::discard`]
-/// lets it end without writing. Nothing reaches the disk before the gate admits the design;
-/// the files are those of planning and writing one after another, in plan order.
+/// The mechanism assemblies' global STEPs, PREPARED on worker threads while the parts are
+/// staged (after the pre-write gate admitted the design): each worker takes the next
+/// assembly in plan order and PLANS it — the design scoped to its deliverable, every member
+/// lowered at its solved pose on a fresh backend
+/// ([`datum_core::assembly_export::plan_named_assembly`]) — then WAITS for the verdict:
+/// [`AssemblySteps::write`] lets every worker write its plan as `<stem>.step` into the
+/// staging directory (on the same backend) and go on with the next assembly,
+/// [`AssemblySteps::discard`] ends every worker without writing anything. At most
+/// [`assembly_threads`] assemblies are held at once (each holds a whole lowered machine);
+/// the files are those of planning and writing one after another.
 #[cfg(feature = "occt")]
-struct AssemblySteps<'scope, 'env> {
-    design: &'env Design,
-    assemblies: &'env [PlannedAssembly],
-    /// One per assembly, index-aligned.
-    writers: Vec<AssemblyWriter<'scope>>,
+struct AssemblySteps<'scope> {
+    assemblies: &'scope [PlannedAssembly],
+    /// Shared with the workers: the next assembly to take, and the verdict.
+    shared: std::sync::Arc<StepsShared>,
+    workers: Vec<std::thread::ScopedJoinHandle<'scope, Vec<(usize, AssemblyStep)>>>,
+    /// Plans and writes the assemblies on the calling thread (in `write`): no worker could be
+    /// spawned.
+    here: Box<dyn Fn() -> Vec<(usize, AssemblyStep)> + 'scope>,
 }
 
-/// One assembly STEP being prepared ([`AssemblySteps`]).
+/// What [`AssemblySteps`]' workers share.
 #[cfg(feature = "occt")]
-enum AssemblyWriter<'scope> {
-    /// Planned on its own thread: send the staged path to write it (drop the sender to
-    /// discard it).
-    Thread {
-        go: std::sync::mpsc::Sender<PathBuf>,
-        handle: std::thread::ScopedJoinHandle<'scope, Option<AssemblyStep>>,
-    },
-    /// No thread could be spawned: planned and written on this thread, when written.
-    Here,
+#[derive(Default)]
+struct StepsShared {
+    /// The position (in plan order) of the next assembly to take.
+    next: std::sync::atomic::AtomicUsize,
+    /// `None` until decided; `Some(true)`: write, `Some(false)`: discard.
+    verdict: std::sync::Mutex<Option<bool>>,
+    decided: std::sync::Condvar,
+}
+
+#[cfg(feature = "occt")]
+impl StepsShared {
+    /// Record the verdict and wake every waiting worker.
+    fn decide(&self, write: bool) {
+        let mut verdict = self
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *verdict = Some(write);
+        self.decided.notify_all();
+    }
+
+    /// Wait for the verdict: whether to write.
+    fn wait(&self) -> bool {
+        let mut verdict = self
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(write) = *verdict {
+                return write;
+            }
+            verdict = self
+                .decided
+                .wait(verdict)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
 }
 
 /// What writing one assembly STEP gave: the members it placed, or why it failed.
 #[cfg(feature = "occt")]
 type AssemblyStep = Result<usize, Vec<datum_core::Diagnostic>>;
 
+/// How many of the mechanism `assemblies` [`AssemblySteps`] plans at once: as many as the
+/// available memory and the cores allow ([`crate::memory::concurrent_jobs`], each assembly
+/// assumed to hold [`crate::memory::job_bytes`] of its leaf members), at least one.
 #[cfg(feature = "occt")]
-impl<'scope, 'env> AssemblySteps<'scope, 'env> {
-    /// Start planning every assembly of `assemblies` (see the type docs).
-    fn prepare(
+fn assembly_threads(design: &Design, assemblies: &[PlannedAssembly]) -> usize {
+    let needs: Vec<u64> = assemblies
+        .iter()
+        .map(|a| crate::memory::job_bytes(datum_core::assembly::leaf_members(design, a.root).len()))
+        .collect();
+    crate::memory::concurrent_jobs(
+        &needs,
+        &crate::memory::Memory::now(),
+        crate::memory::cores(),
+    )
+}
+
+#[cfg(feature = "occt")]
+impl<'scope> AssemblySteps<'scope> {
+    /// Start planning `assemblies` on up to `threads` workers (see the type docs); `dir`: the
+    /// staging directory the STEPs are written into.
+    fn prepare<'env>(
         scope: &'scope std::thread::Scope<'scope, 'env>,
         design: &'env Design,
         assemblies: &'env [PlannedAssembly],
+        dir: &'env Path,
     ) -> Self {
-        let writers = assemblies
-            .iter()
-            .map(|a| {
-                let (go, wait) = std::sync::mpsc::channel::<PathBuf>();
-                let spawned = std::thread::Builder::new()
-                    .name(format!("datum-assembly-step-{}", a.stem))
-                    .stack_size(crate::COMPILE_STACK_BYTES)
-                    .spawn_scoped(scope, move || {
-                        let mut backend = datum_occt::OcctBackend::new();
-                        let scoped = design.scoped_to(a.root);
-                        let graph = build_graph_for(&scoped, a.root);
-                        let t0 = std::time::Instant::now();
-                        let plan = datum_core::assembly_export::plan_named_assembly(
-                            &scoped,
-                            &graph,
-                            &mut backend,
-                        );
-                        export_profile(&format!("assembly STEP plan `{}`", a.name), t0);
-                        // Discarded (the sender dropped): nothing is written.
-                        let path = wait.recv().ok()?;
-                        let t0 = std::time::Instant::now();
-                        let written = plan.and_then(|plan| {
-                            datum_core::assembly_export::write_named_plan(
-                                &plan,
-                                &a.name,
-                                &path,
-                                &mut backend,
-                            )?;
-                            Ok(plan.members)
-                        });
-                        export_profile(&format!("assembly STEP `{}`", a.name), t0);
-                        Some(written)
-                    });
-                match spawned {
-                    Ok(handle) => AssemblyWriter::Thread { go, handle },
-                    Err(_) => AssemblyWriter::Here,
-                }
-            })
-            .collect();
-        AssemblySteps {
-            design,
-            assemblies,
-            writers,
+        let threads = assembly_threads(design, assemblies);
+        if assemblies.len() > 1 && std::env::var("DATUM_EXPORT_PROFILE").is_ok_and(|v| v == "1") {
+            eprintln!(
+                "[export-profile] assembly STEPs: {}, {threads} planned at once",
+                assemblies.len()
+            );
         }
+        Self::prepare_with(scope, design, assemblies, dir, threads)
     }
 
-    /// Write every assembly's STEP as `<stem>.step` into `dir` (all at once: each on its own
-    /// thread), and return what each gave, in plan order. A panic while planning or writing is
-    /// re-raised unchanged.
-    fn write(self, dir: &Path) -> Vec<AssemblyStep> {
-        let path = |a: &PlannedAssembly| dir.join(format!("{}.step", a.stem));
-        let design = self.design;
-        for (writer, a) in self.writers.iter().zip(self.assemblies) {
-            if let AssemblyWriter::Thread { go, .. } = writer {
-                // A failed send (the thread ended early: it panicked) shows at the join.
-                let _ = go.send(path(a));
-            }
-        }
-        self.writers
-            .into_iter()
-            .zip(self.assemblies)
-            .map(|(writer, a)| match writer {
-                AssemblyWriter::Thread { go, handle } => {
-                    drop(go);
-                    match handle.join() {
-                        Ok(Some(step)) => step,
-                        // The path was sent, so the thread wrote (or panicked).
-                        Ok(None) => Err(vec![datum_core::Diagnostic::error(
-                            "internal: the assembled STEP was not written",
-                            datum_core::Span::new(0, 0),
-                        )
-                        .with_code("E0510")]),
-                        Err(panic) => std::panic::resume_unwind(panic),
-                    }
-                }
-                AssemblyWriter::Here => {
+    /// [`AssemblySteps::prepare`] with `threads` workers (none when `assemblies` is empty).
+    fn prepare_with<'env>(
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        design: &'env Design,
+        assemblies: &'env [PlannedAssembly],
+        dir: &'env Path,
+        threads: usize,
+    ) -> Self {
+        let shared = std::sync::Arc::new(StepsShared::default());
+        let work = {
+            let shared = shared.clone();
+            move || {
+                let mut done = Vec::new();
+                loop {
+                    let at = shared
+                        .next
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(a) = assemblies.get(at) else {
+                        return done;
+                    };
                     let mut backend = datum_occt::OcctBackend::new();
                     let scoped = design.scoped_to(a.root);
                     let graph = build_graph_for(&scoped, a.root);
                     let t0 = std::time::Instant::now();
-                    let written = datum_core::assembly_export::write_named_assembly(
+                    let plan = datum_core::assembly_export::plan_named_assembly(
                         &scoped,
                         &graph,
-                        &a.name,
-                        &path(a),
                         &mut backend,
                     );
+                    export_profile(&format!("assembly STEP plan `{}`", a.name), t0);
+                    if !shared.wait() {
+                        // Discarded: nothing is written.
+                        return done;
+                    }
+                    let t0 = std::time::Instant::now();
+                    let path = dir.join(format!("{}.step", a.stem));
+                    let written = plan.and_then(|plan| {
+                        datum_core::assembly_export::write_named_plan(
+                            &plan,
+                            &a.name,
+                            &path,
+                            &mut backend,
+                        )?;
+                        Ok(plan.members)
+                    });
                     export_profile(&format!("assembly STEP `{}`", a.name), t0);
-                    written
+                    done.push((at, written));
                 }
+            }
+        };
+        let work = std::sync::Arc::new(work);
+        let workers = (0..threads.min(assemblies.len()))
+            .filter_map(|w| {
+                let work = work.clone();
+                std::thread::Builder::new()
+                    .name(format!("datum-assembly-step-{w}"))
+                    .stack_size(crate::COMPILE_STACK_BYTES)
+                    .spawn_scoped(scope, move || (*work)())
+                    .ok()
             })
-            .collect()
+            .collect();
+        AssemblySteps {
+            assemblies,
+            shared,
+            workers,
+            here: Box::new(move || (*work)()),
+        }
     }
 
-    /// End every preparation without writing anything (the gate refused, or an earlier file
-    /// failed): each thread is told so and joined; what it planned is dropped.
-    fn discard(self) {
-        for writer in self.writers {
-            if let AssemblyWriter::Thread { go, handle } = writer {
-                drop(go);
-                let _ = handle.join();
+    /// Write every assembly's STEP (see the type docs) and return what each gave, in plan
+    /// order. A panic while planning or writing is re-raised unchanged.
+    fn write(self) -> Vec<AssemblyStep> {
+        self.shared.decide(true);
+        let mut done = if self.workers.is_empty() {
+            (self.here)()
+        } else {
+            Vec::new()
+        };
+        for worker in self.workers {
+            match worker.join() {
+                Ok(steps) => done.extend(steps),
+                Err(panic) => std::panic::resume_unwind(panic),
             }
         }
+        // Every assembly was taken by exactly one worker.
+        done.sort_by_key(|(at, _)| *at);
+        debug_assert!(done.iter().map(|(at, _)| *at).eq(0..self.assemblies.len()));
+        done.into_iter().map(|(_, step)| step).collect()
+    }
+
+    /// End every preparation without writing anything (an earlier file failed): each worker
+    /// is told so and joined; what it planned is dropped. Returns how many STEPs were written
+    /// (none: a worker writes only after [`AssemblySteps::write`]).
+    fn discard(self) -> usize {
+        self.shared.decide(false);
+        self.workers
+            .into_iter()
+            .map(|worker| worker.join().map_or(0, |steps| steps.len()))
+            .sum()
     }
 }
 
@@ -1480,13 +1506,15 @@ mod tests {
         );
     }
 
-    // Value: protects=the assemblies' global STEPs PLANNED while the gate runs (each on its own
-    // thread and backend) and written once it admitted the design are byte for byte the STEPs
-    // `write_named_assembly` writes on a fresh backend, in plan order, and a DISCARDED
-    // preparation (the gate refused) writes nothing; fails_when=a writer thread writes before it
-    // is handed its path, the results come back out of order, or the plan and the write do not
-    // share one backend; why_new=`AssemblySteps`; seam=the export's pre-write gate;
-    // no_claim=the gate's own verdicts.
+    // Value: protects=the assemblies' global STEPs PLANNED on worker threads (each assembly on
+    // a fresh backend, a worker taking the next assembly once it wrote its last) and WRITTEN
+    // once the parts are staged are byte for byte the STEPs `write_named_assembly` writes on a
+    // fresh backend, in plan order, for every worker count (none: planned and written on the
+    // calling thread), and a DISCARDED preparation writes nothing although every worker knows
+    // its path; fails_when=a worker writes before the verdict, an assembly is taken twice or
+    // not at all, the results come back out of order, or the plan and the write do not share
+    // one backend; why_new=`AssemblySteps`; seam=the export's staging; no_claim=the gate's
+    // own verdicts.
     #[cfg(feature = "occt")]
     #[test]
     fn prepared_assembly_steps_equal_direct_writes_and_a_discarded_one_writes_nothing() {
@@ -1515,42 +1543,74 @@ mod tests {
         let plan = plan_parts(design, &r.emits);
         assert_eq!(plan.assemblies.len(), 2, "{plan:#?}");
 
-        let discarded = tempfile::tempdir().expect("tempdir");
-        std::thread::scope(|scope| {
-            AssemblySteps::prepare(scope, design, &plan.assemblies).discard()
-        });
-        assert_eq!(
-            std::fs::read_dir(discarded.path())
-                .expect("read dir")
-                .count(),
-            0
-        );
-
-        let prepared = tempfile::tempdir().expect("tempdir");
-        let written = std::thread::scope(|scope| {
-            AssemblySteps::prepare(scope, design, &plan.assemblies).write(prepared.path())
-        });
-        assert_eq!(written.len(), 2);
-        for (a, written) in plan.assemblies.iter().zip(written) {
-            let direct = tempfile::tempdir().expect("tempdir");
-            let file = format!("{}.step", a.stem);
-            let scoped = design.scoped_to(a.root);
-            let graph = build_graph_for(&scoped, a.root);
-            let members = datum_core::assembly_export::write_named_assembly(
-                &scoped,
-                &graph,
-                &a.name,
-                &direct.path().join(&file),
-                &mut datum_occt::OcctBackend::new(),
-            )
-            .expect("a direct write");
-            assert_eq!(written.expect("a prepared write"), members, "{}", a.name);
-            let read = |dir: &Path| std::fs::read(dir.join(&file)).expect("the STEP");
-            assert!(
-                read(prepared.path()) == read(direct.path()),
-                "{} differs from its direct write",
-                a.name
+        for threads in [1, 2] {
+            let discarded = tempfile::tempdir().expect("tempdir");
+            let wrote = std::thread::scope(|scope| {
+                AssemblySteps::prepare_with(
+                    scope,
+                    design,
+                    &plan.assemblies,
+                    discarded.path(),
+                    threads,
+                )
+                .discard()
+            });
+            assert_eq!(wrote, 0, "threads: {threads}");
+            assert_eq!(
+                std::fs::read_dir(discarded.path())
+                    .expect("read dir")
+                    .count(),
+                0,
+                "threads: {threads}"
             );
+        }
+
+        let direct = tempfile::tempdir().expect("tempdir");
+        let members: Vec<usize> = plan
+            .assemblies
+            .iter()
+            .map(|a| {
+                let scoped = design.scoped_to(a.root);
+                let graph = build_graph_for(&scoped, a.root);
+                datum_core::assembly_export::write_named_assembly(
+                    &scoped,
+                    &graph,
+                    &a.name,
+                    &direct.path().join(format!("{}.step", a.stem)),
+                    &mut datum_occt::OcctBackend::new(),
+                )
+                .expect("a direct write")
+            })
+            .collect();
+        for threads in [0, 1, 2, 3] {
+            let prepared = tempfile::tempdir().expect("tempdir");
+            let written = std::thread::scope(|scope| {
+                AssemblySteps::prepare_with(
+                    scope,
+                    design,
+                    &plan.assemblies,
+                    prepared.path(),
+                    threads,
+                )
+                .write()
+            });
+            assert_eq!(written.len(), 2, "threads: {threads}");
+            for ((a, written), members) in plan.assemblies.iter().zip(written).zip(&members) {
+                assert_eq!(
+                    written.expect("a prepared write"),
+                    *members,
+                    "{} with {threads} threads",
+                    a.name
+                );
+                let read = |dir: &Path| {
+                    std::fs::read(dir.join(format!("{}.step", a.stem))).expect("the STEP")
+                };
+                assert!(
+                    read(prepared.path()) == read(direct.path()),
+                    "{} with {threads} threads differs from its direct write",
+                    a.name
+                );
+            }
         }
     }
 

@@ -335,14 +335,29 @@ writing each STEP / STL. For a Fusion export it reports compilation, geometry va
 the gate, obligation discharge, model lowering, each parameter check and script generation.
 `datum export` lowers each structurally IDENTICAL construction once
 (`joint::Canon`) and writes every copy from that solid — the files are byte-identical to
-separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.) The gate's spring
-checks (`spring_report::check_roots`: spring poses, motion, mounting order, settled retention
-— per emitted root, e.g. each pose of a machine) MEASURE every root concurrently, one thread
-and kernel backend each (the root's results are a function of that root alone, a fresh
-backend's), then PRINT them one after another in root order: the output is byte-identical
-whatever the scheduling. A mechanism's global assembly STEPs are PLANNED (members lowered at
-their solved poses, one thread and fresh backend each) while the gate runs and WRITTEN only
-once it admitted the design (`part_export::AssemblySteps`; nothing reaches the disk before).
+separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.) The spring checks
+of several emitted roots (`spring_report::check_roots`: spring poses, motion, mounting order,
+settled retention — per emitted root, e.g. each pose of a machine; `build`, `verify`,
+`simulate` and the export gate) are MEASURED by a bounded pool, a thread and kernel backend
+per worker (a root's results are a function of that root alone, a fresh backend's), then
+PRINTED one after another in root order: the output is byte-identical whatever the scheduling.
+Every concurrent root holds a whole machine's kernel state at once (the 228-part Verschalung
+export, two poses: peak 8.9 GiB in turn, 10.6 GiB at once; gate 2321 s vs 1641 s on a loaded
+24-core box), so the pool is bounded by MEMORY (`memory::concurrent_jobs`): a job is assumed
+to hold `memory::job_bytes` = 64 MiB per leaf member (at least 1 GiB; one Verschalung pose
+peaked at 6.9 GiB, ≈ 31 MiB per member), the largest jobs must fit together into three
+quarters of `MemAvailable`, at most one job per four cores; memory that cannot be read means
+one at a time. On a 16 GB laptop the roots run one after another, as before. Knob (CLI only):
+`DATUM_SPRING_ROOT_THREADS=<n>` measures at most `n` roots at once (`1`: in turn, each
+reported before the next is measured — the least memory); unset / `auto` is the memory bound.
+With roots running at once, the process-wide `[assembly-profile]` counters (settles, mesh
+judge, kernel probes) add up every concurrent root's work; their per-root lines interleave.
+Once the gate admitted the design the export drops the gate's check backend
+(`release_check_backend`), then a mechanism's global assembly STEPs are PLANNED (members
+lowered at their solved poses, a fresh backend each, under the same memory bound) on worker
+threads while the parts are staged, and WRITTEN into the staging directory after them
+(`part_export::AssemblySteps`); a refusal never starts them. The shim's `exchange_mutex`
+serializes the STEP transfers, so only the planning runs in parallel.
 `DATUM_FUSION_CALL_BYTES=<n>` (read by the CLI only) is the size of one script call for
 `datum export --target fusion` (default 30000, the Fusion MCP's limit): a larger script moves its
 frozen bodies' data into `<design>.fusion.data-NN.ts` (`datum-param` `emit_calls`).

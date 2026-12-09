@@ -53,6 +53,7 @@ mod fusion_sync;
 mod gate_cache;
 mod inspect;
 mod laser;
+mod memory;
 mod motion;
 mod names;
 mod param_export;
@@ -4968,6 +4969,15 @@ fn with_check_backend<R>(f: impl FnOnce(&mut datum_occt::OcctBackend) -> R) -> R
         let mut slot = cell.borrow_mut();
         f(slot.get_or_insert_with(datum_occt::OcctBackend::new))
     })
+}
+
+/// Drop this thread's check backend ([`CHECK_BACKEND`]) and every shape, mesh and memo it
+/// holds: the export calls it once the pre-write gate has admitted the design, so its writes
+/// do not carry the gate's kernel state. A later check builds a fresh backend — with the
+/// results of the dropped one (they are those of a fresh backend per check).
+#[cfg(feature = "occt")]
+fn release_check_backend() {
+    CHECK_BACKEND.with(|cell| drop(cell.borrow_mut().take()));
 }
 
 /// The motion check (see `datum_core::motion_check`) with the real kernel.
