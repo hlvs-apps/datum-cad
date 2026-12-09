@@ -648,12 +648,15 @@ struct OcctCtx {
                         rust::Vec<double>& poses, rust::Vec<double>& faces,
                         rust::Vec<std::uint32_t>& tri_faces, rust::Vec<double>& meta,
                         rust::Vec<rust::String>& errors);
-  // The exact bytes of the shapes of `hs` with at least `min_faces` faces at the identity
-  // location (the collision-mesh memo's content), and of one shape with the read-back check.
-  void mesh_contents(rust::Slice<const std::size_t> hs, std::size_t min_faces,
-                     std::size_t threads, rust::Vec<std::uint8_t>& bytes,
-                     rust::Vec<std::uint64_t>& lens) const;
-  rust::Vec<std::uint8_t> mesh_content_exact(std::size_t h) const;
+  // The exact bytes of the shapes of `hs` with at least `min_faces` faces (the collision
+  // phase's memo contents): at the identity location, or as placed and without a mesh;
+  // optionally only when they read back exactly.
+  void shape_contents(rust::Slice<const std::size_t> hs, std::size_t min_faces, bool placed,
+                      bool checked, std::size_t threads, rust::Vec<std::uint8_t>& bytes,
+                      rust::Vec<std::uint64_t>& lens) const;
+  // Per pair, whether its two shapes share a TShape (or either cannot be read).
+  void pairs_share(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
+                   std::size_t threads, rust::Vec<std::uint8_t>& shared) const;
   double collision_mesh(std::size_t h, double deflection,
                         rust::Vec<double>& out_positions,
                         rust::Vec<std::uint32_t>& out_indices,

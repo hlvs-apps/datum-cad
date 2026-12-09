@@ -688,21 +688,32 @@ mod ffi {
             meta: &mut Vec<f64>,
             errors: &mut Vec<String>,
         ) -> Result<()>;
-        // The collision-mesh memo's CONTENT of every shape of `hs` with at least `min_faces`
-        // faces: its exact bytes at the identity location (no read-back check), concatenated
-        // into `bytes` in handle order with each one's length in `lens` (0: none); on up to
-        // `threads` threads.
-        fn mesh_contents(
+        // The collision phase's memo CONTENT of every shape of `hs` with at least `min_faces`
+        // faces: its exact bytes at the identity location (the collision-mesh memo), or — with
+        // `placed` — as placed, and none for a shape that carries a mesh (the exact pairs'
+        // memo); with `checked`, only bytes that read back exactly. Concatenated into `bytes`
+        // in handle order with each one's length in `lens` (0: none); on up to `threads`
+        // threads.
+        #[allow(clippy::too_many_arguments)]
+        fn shape_contents(
             self: &OcctCtx,
             hs: &[usize],
             min_faces: usize,
+            placed: bool,
+            checked: bool,
             threads: usize,
             bytes: &mut Vec<u8>,
             lens: &mut Vec<u64>,
         ) -> Result<()>;
-        // The content of shape `h` (`mesh_contents`) when it reads back EXACTLY; an error
-        // otherwise.
-        fn mesh_content_exact(self: &OcctCtx, h: usize) -> Result<Vec<u8>>;
+        // Per pair (`a[k]`, `b[k]`): 1 when the two shapes share a TShape (or either cannot be
+        // read), 0 when they share nothing; on up to `threads` threads.
+        fn pairs_share(
+            self: &OcctCtx,
+            a: &[usize],
+            b: &[usize],
+            threads: usize,
+            shared: &mut Vec<u8>,
+        ) -> Result<()>;
     }
 }
 
@@ -734,26 +745,102 @@ enum MeshRefusal {
 /// 0.3 s to be refused at the coarse deflection.
 pub const MESH_MEMO_MIN_FACES: usize = 16;
 
-/// The counters of the collision meshing's persistent refusal memo
-/// ([`OcctBackend::mesh_memo_stats`]).
+/// The counters of one of the collision phase's persistent memos: the meshing refusals
+/// ([`OcctBackend::mesh_memo_stats`]) or the exact pairs ([`OcctBackend::pair_memo_stats`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MeshMemoStats {
-    /// Meshings skipped: the shape's content was refused at that deflection before.
+pub struct CollisionMemoStats {
+    /// Work skipped: a meshing refused before, a pair measured before.
     pub remembered: u64,
-    /// Refusals written to the cache.
+    /// Outcomes written to the cache.
     pub recorded: u64,
+}
+
+/// The payload of an exact-pair entry: this, then the separation's code (0 not asked, 1 not
+/// apart, 2 apart), the common volume's (0 not measured, 1 measured) and the volume's `f64`
+/// bits (little-endian; 0 when not measured).
+const EXACT_PAIR_MAGIC: &[u8] = b"DATUM-EXACT-PAIR 1\n";
+
+/// One pair's key in the exact pairs' memo ([`OcctBackend::exact_pairs_on`]): the entry's key
+/// and each shape's handle with its content as placed.
+#[derive(Clone, Copy)]
+struct PairKey {
+    key: [u8; 32],
+    a: (Handle, [u8; 32]),
+    b: (Handle, [u8; 32]),
+}
+
+/// The persistent-cache key of the exact pair of the shapes of contents `a` and `b` (as
+/// placed, in that order), measured separation-first or not (`apart_first`) at `eps`. The
+/// cache salts every key with the sources that measure (the shim, this bridge, `datum-core`)
+/// and the OpenCascade version, so a change to any of them is a miss.
+fn exact_pair_key(a: &[u8; 32], b: &[u8; 32], apart_first: bool, eps: f64) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"datum:exact-pair:v1\0");
+    h.update(a);
+    h.update(b);
+    h.update([u8::from(apart_first)]);
+    h.update(eps.to_bits().to_le_bytes());
+    h.finalize().into()
+}
+
+/// The entry's payload for the measured `pair`: none when a measurement failed (a failure is
+/// measured again on every run, its message never stored).
+fn exact_pair_payload(pair: &datum_core::geom::ExactPair) -> Option<Vec<u8>> {
+    let apart = match pair.apart {
+        None => 0u8,
+        Some(Ok(false)) => 1,
+        Some(Ok(true)) => 2,
+        Some(Err(_)) => return None,
+    };
+    let (common, volume) = match pair.common {
+        None => (0u8, 0.0f64),
+        Some(Ok(v)) => (1, v),
+        Some(Err(_)) => return None,
+    };
+    let mut payload = EXACT_PAIR_MAGIC.to_vec();
+    payload.extend_from_slice(&[apart, common]);
+    payload.extend_from_slice(&volume.to_bits().to_le_bytes());
+    Some(payload)
+}
+
+/// The pair an entry's payload records for a pair measured separation-first or not
+/// (`apart_first`): `None` for anything but a well-formed entry such a pair can have — a
+/// separation exactly when asked, a common volume exactly when the pair was not proven apart.
+fn parse_exact_pair(payload: &[u8], apart_first: bool) -> Option<datum_core::geom::ExactPair> {
+    let rest = payload.strip_prefix(EXACT_PAIR_MAGIC)?;
+    let [apart, common, volume @ ..] = rest else {
+        return None;
+    };
+    let bits = u64::from_le_bytes(volume.try_into().ok()?);
+    let apart = match (apart_first, *apart) {
+        (false, 0) => None,
+        (true, 1) => Some(Ok(false)),
+        (true, 2) => Some(Ok(true)),
+        _ => return None,
+    };
+    let common = match (&apart, *common) {
+        (Some(Ok(true)), 0) if bits == 0 => None,
+        (Some(Ok(true)), _) => return None,
+        (_, 1) => {
+            let v = f64::from_bits(bits);
+            Some(Ok((v.is_finite() && v >= 0.0).then_some(v)?))
+        }
+        _ => return None,
+    };
+    Some(datum_core::geom::ExactPair { apart, common })
 }
 
 /// The payload of a refusal entry: this, then the refused deviation's `f64` bits
 /// (little-endian).
 const MESH_REFUSAL_MAGIC: &[u8] = b"DATUM-MESH-REFUSED 1\n";
 
-/// The CONTENT of a shape for the collision meshing's refusal memo: the SHA-256 of its exact
-/// binary BRep at the identity location (`mesh_contents`), domain-separated.
-fn mesh_content_digest(bytes: &[u8]) -> [u8; 32] {
+/// The CONTENT of a shape for one of the collision phase's memos: the SHA-256 of its exact
+/// binary BRep (`shape_contents`), separated by the memo's `domain`.
+fn content_digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    h.update(b"datum:collision-mesh-content:v1\0");
+    h.update(domain);
     h.update(bytes);
     h.finalize().into()
 }
@@ -832,7 +919,9 @@ pub struct OcctBackend {
     /// ([`MESH_MEMO_MIN_FACES`] unless a test lowers it).
     mesh_memo_min_faces: usize,
     /// The refusal memo's counters on this backend.
-    mesh_memo_stats: MeshMemoStats,
+    mesh_memo_stats: CollisionMemoStats,
+    /// The exact pairs' memo's counters on this backend ([`Self::exact_pairs_on`]).
+    pair_memo_stats: CollisionMemoStats,
     /// The designs lowered on this backend (`datum_core::geom::LoweringMemo`).
     lowering: datum_core::geom::LoweringMemo,
     /// Whether this backend's lowerings hand independent sub-trees to worker backends
@@ -844,7 +933,165 @@ pub struct OcctBackend {
 impl OcctBackend {
     /// [`GeometryBackend::exact_pairs`] on up to `threads` threads (the same results on any
     /// number of them).
+    ///
+    /// While the persistent geometry cache is on, a pair's results are remembered there under
+    /// the CONTENTS of its two shapes as placed (the SHA-256 of each one's exact bytes, its
+    /// location included: `shape_contents`), the order, `eps` and whether its separation was
+    /// asked ([`exact_pair_key`]): a later run answers a pair of the same contents from the
+    /// cache — a part against the base plate is ~8 s of boolean on every run. A pair is
+    /// remembered only when its measurements succeeded, both shapes carry no mesh (bounding
+    /// boxes read a mesh, the bytes hold none), they share no TShape (`pairs_share`: each is
+    /// then wholly described by its own bytes) and both read back exactly to their contents
+    /// (the geometry cache's trust model: a shape and the shape its bytes read back to measure
+    /// the same). The contents are taken before any measurement of the batch; the bytes carry
+    /// a shape's flags too, which a measurement may change (a compound it is put into clears
+    /// its `Free` flag) but never reads — the batch's results do not depend on which pairs ran
+    /// first — so such a change only makes a later key a miss. The results are the
+    /// measurements' either way.
     pub fn exact_pairs_on(
+        &mut self,
+        pairs: &[(Handle, Handle, bool)],
+        eps: f64,
+        threads: usize,
+    ) -> Vec<datum_core::geom::ExactPair> {
+        use datum_core::geom::ExactPair;
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        let threads = threads.max(1);
+        let keys = self.exact_pair_keys(pairs, eps, threads);
+        let remembered: Vec<Option<ExactPair>> = keys
+            .iter()
+            .zip(pairs)
+            .map(|(key, p)| key.and_then(|k| self.exact_pair_remembered(&k.key, p.2)))
+            .collect();
+        let todo: Vec<usize> = (0..pairs.len())
+            .filter(|&k| remembered[k].is_none())
+            .collect();
+        let sub: Vec<(Handle, Handle, bool)> = todo.iter().map(|&k| pairs[k]).collect();
+        let recordable = self.recordable_pairs(&todo, &keys, threads);
+        let measured = self.measure_exact_pairs(&sub, eps, threads);
+        self.record_exact_pairs(&recordable, &measured);
+        let mut measured = measured.into_iter();
+        remembered
+            .into_iter()
+            .map(|r| {
+                r.or_else(|| measured.next()).unwrap_or_else(|| ExactPair {
+                    apart: None,
+                    common: Some(Err(GeometryError::new(
+                        "exact_pairs: a pair was left unmeasured",
+                    ))),
+                })
+            })
+            .collect()
+    }
+
+    /// The exact pairs' memo key of each pair of `pairs` ([`PairKey`]) while the geometry
+    /// cache is on: `None` for a pair whose shapes share a TShape (`pairs_share`) or either of
+    /// which has no content as placed (a mesh on it, a stale handle).
+    fn exact_pair_keys(
+        &self,
+        pairs: &[(Handle, Handle, bool)],
+        eps: f64,
+        threads: usize,
+    ) -> Vec<Option<PairKey>> {
+        if !self.geom_cache.enabled() || pairs.is_empty() {
+            return vec![None; pairs.len()];
+        }
+        let mut hs: Vec<Handle> = pairs.iter().flat_map(|p| [p.0, p.1]).collect();
+        hs.sort_unstable();
+        hs.dedup();
+        let contents = self.content_digests(&hs, 0, true, false, threads);
+        let a: Vec<usize> = pairs.iter().map(|p| p.0 .0).collect();
+        let b: Vec<usize> = pairs.iter().map(|p| p.1 .0).collect();
+        let mut shared: Vec<u8> = Vec::new();
+        if self.ctx.pairs_share(&a, &b, threads, &mut shared).is_err()
+            || shared.len() != pairs.len()
+        {
+            return vec![None; pairs.len()];
+        }
+        let content = |h: Handle| contents.get(hs.binary_search(&h).ok()?).copied().flatten();
+        pairs
+            .iter()
+            .zip(&shared)
+            .map(|(&(x, y, apart_first), &share)| {
+                if share != 0 {
+                    return None;
+                }
+                let (cx, cy) = (content(x)?, content(y)?);
+                Some(PairKey {
+                    key: exact_pair_key(&cx, &cy, apart_first, eps),
+                    a: (x, cx),
+                    b: (y, cy),
+                })
+            })
+            .collect()
+    }
+
+    /// The results the cache holds under `key` for a pair measured separation-first or not
+    /// (`apart_first`), when it holds a well-formed entry ([`parse_exact_pair`]).
+    fn exact_pair_remembered(
+        &mut self,
+        key: &[u8; 32],
+        apart_first: bool,
+    ) -> Option<datum_core::geom::ExactPair> {
+        let pair = parse_exact_pair(&self.geom_cache.load_aux(key)?, apart_first)?;
+        self.pair_memo_stats.remembered += 1;
+        Some(pair)
+    }
+
+    /// Of the pairs `todo` about to be measured (their keys in `keys`), the keys the memo may
+    /// record them under: both shapes read back exactly to their contents (`shape_contents`,
+    /// checked — each shape once, all at once). Checked BEFORE the measurements, against the
+    /// contents the keys were made of: a measurement may change a shape's flags, which its
+    /// bytes carry (a compound it is put into clears its `Free` flag).
+    fn recordable_pairs(
+        &self,
+        todo: &[usize],
+        keys: &[Option<PairKey>],
+        threads: usize,
+    ) -> Vec<Option<PairKey>> {
+        let keys: Vec<Option<PairKey>> = todo
+            .iter()
+            .map(|&k| keys.get(k).copied().flatten())
+            .collect();
+        let mut hs: Vec<Handle> = keys.iter().flatten().flat_map(|k| [k.a.0, k.b.0]).collect();
+        if hs.is_empty() {
+            return keys;
+        }
+        hs.sort_unstable();
+        hs.dedup();
+        let exact = self.content_digests(&hs, 0, true, true, threads);
+        let reads_back = |(h, content): (Handle, [u8; 32])| {
+            hs.binary_search(&h)
+                .is_ok_and(|i| exact.get(i).copied().flatten() == Some(content))
+        };
+        keys.into_iter()
+            .map(|k| k.filter(|k| reads_back(k.a) && reads_back(k.b)))
+            .collect()
+    }
+
+    /// Remember each measured pair `measured[i]` under its key `keys[i]`
+    /// ([`Self::recordable_pairs`]) when all its measurements succeeded
+    /// ([`exact_pair_payload`]).
+    fn record_exact_pairs(
+        &mut self,
+        keys: &[Option<PairKey>],
+        measured: &[datum_core::geom::ExactPair],
+    ) {
+        let entries: Vec<([u8; 32], Vec<u8>)> = keys
+            .iter()
+            .zip(measured)
+            .filter_map(|(k, m)| Some((k.as_ref()?.key, exact_pair_payload(m)?)))
+            .collect();
+        if !entries.is_empty() {
+            self.pair_memo_stats.recorded += self.geom_cache.store_aux_many(&entries);
+        }
+    }
+
+    /// The measurements of `pairs` themselves (the shim's batch; one by one when the batch
+    /// call itself fails).
+    fn measure_exact_pairs(
         &mut self,
         pairs: &[(Handle, Handle, bool)],
         eps: f64,
@@ -1019,7 +1266,8 @@ impl OcctBackend {
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
             meshes: std::collections::BTreeMap::new(),
             mesh_memo_min_faces: MESH_MEMO_MIN_FACES,
-            mesh_memo_stats: MeshMemoStats::default(),
+            mesh_memo_stats: CollisionMemoStats::default(),
+            pair_memo_stats: CollisionMemoStats::default(),
             lowering: datum_core::geom::LoweringMemo::default(),
             parallel_lowering: true,
         }
@@ -1147,18 +1395,37 @@ impl OcctBackend {
     /// persistent geometry cache is on (a test may lower the threshold:
     /// [`Self::set_mesh_memo_min_faces`]).
     fn mesh_contents(&mut self, hs: &[Handle]) -> Vec<Option<[u8; 32]>> {
-        use rayon::prelude::*;
-        if !self.geom_cache.enabled() || hs.is_empty() {
+        if !self.geom_cache.enabled() {
             return vec![None; hs.len()];
+        }
+        let threads = rayon::current_num_threads().max(1);
+        self.content_digests(hs, self.mesh_memo_min_faces, false, false, threads)
+    }
+
+    /// The digests ([`content_digest`]) of the shapes' contents (`shape_contents`: at least
+    /// `min_faces` faces; `placed`, or at the identity location; `checked` to read back
+    /// exactly), each `None` when it has none — all of them when the call fails.
+    fn content_digests(
+        &self,
+        hs: &[Handle],
+        min_faces: usize,
+        placed: bool,
+        checked: bool,
+        threads: usize,
+    ) -> Vec<Option<[u8; 32]>> {
+        use rayon::prelude::*;
+        if hs.is_empty() {
+            return Vec::new();
         }
         let idx: Vec<usize> = hs.iter().map(|h| h.0).collect();
         let mut bytes: Vec<u8> = Vec::new();
         let mut lens: Vec<u64> = Vec::new();
-        let threads = rayon::current_num_threads().max(1);
-        let read = self.ctx.mesh_contents(
+        let read = self.ctx.shape_contents(
             &idx,
-            self.mesh_memo_min_faces,
-            threads,
+            min_faces,
+            placed,
+            checked,
+            threads.max(1),
             &mut bytes,
             &mut lens,
         );
@@ -1172,9 +1439,14 @@ impl OcctBackend {
             ranges.push(at..at + n as usize);
             at += n as usize;
         }
+        let domain: &[u8] = if placed {
+            b"datum:exact-pair-content:v1\0"
+        } else {
+            b"datum:collision-mesh-content:v1\0"
+        };
         ranges
             .into_par_iter()
-            .map(|r| (!r.is_empty()).then(|| mesh_content_digest(&bytes[r])))
+            .map(|r| (!r.is_empty()).then(|| content_digest(domain, &bytes[r])))
             .collect()
     }
 
@@ -1202,8 +1474,8 @@ impl OcctBackend {
 
     /// Remember that the content `content` of handle `h` was refused at `deflection` for its
     /// measured `deviation` (above the limit) — only when the shape's bytes read back exactly
-    /// and are that content (`mesh_content_exact`): the geometry cache's trust model, so any
-    /// shape with that content meshes as this one did.
+    /// and are that content (`shape_contents`, checked): the geometry cache's trust model, so
+    /// any shape with that content meshes as this one did.
     fn record_mesh_refusal(
         &mut self,
         h: Handle,
@@ -1214,10 +1486,7 @@ impl OcctBackend {
         if !(deviation.is_finite() && deviation > datum_core::collide::MAX_MESH_DEVIATION_MM) {
             return;
         }
-        let Ok(exact) = self.ctx.mesh_content_exact(h.0) else {
-            return;
-        };
-        if mesh_content_digest(&exact) != *content {
+        if self.content_digests(&[h], 0, false, true, 1)[0] != Some(*content) {
             return;
         }
         let mut payload = MESH_REFUSAL_MAGIC.to_vec();
@@ -1308,21 +1577,23 @@ impl OcctBackend {
         tasks
             .par_iter()
             .zip(slices.into_par_iter())
-            .map(|(&(h, deflection), (deviation, [pr, ir, qr, fr, tr], seconds))| {
-                Self::collision_instance(
-                    h,
-                    deflection,
-                    deviation,
-                    MeshData {
-                        positions: &positions[pr],
-                        indices: &indices[ir],
-                        pose: &poses[qr],
-                        faces: &faces[fr],
-                        tri_faces: &tri_faces[tr],
-                    },
-                    seconds,
-                )
-            })
+            .map(
+                |(&(h, deflection), (deviation, [pr, ir, qr, fr, tr], seconds))| {
+                    Self::collision_instance(
+                        h,
+                        deflection,
+                        deviation,
+                        MeshData {
+                            positions: &positions[pr],
+                            indices: &indices[ir],
+                            pose: &poses[qr],
+                            faces: &faces[fr],
+                            tri_faces: &tri_faces[tr],
+                        },
+                        seconds,
+                    )
+                },
+            )
             .collect()
     }
 
@@ -1437,8 +1708,14 @@ impl OcctBackend {
 
     /// The collision meshing's persistent refusal memo on this backend so far: the meshings
     /// it skipped and the refusals it recorded.
-    pub fn mesh_memo_stats(&self) -> MeshMemoStats {
+    pub fn mesh_memo_stats(&self) -> CollisionMemoStats {
         self.mesh_memo_stats
+    }
+
+    /// The exact pairs' persistent memo on this backend so far ([`Self::exact_pairs_on`]):
+    /// the pairs it answered and the pairs it recorded.
+    pub fn pair_memo_stats(&self) -> CollisionMemoStats {
+        self.pair_memo_stats
     }
 
     /// The persistent geometry cache's counters so far (hits, misses, stores).

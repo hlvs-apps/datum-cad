@@ -28,9 +28,11 @@
 //! The same directory keeps small records ABOUT shapes under their own keys
 //! ([`GeomCache::load_aux`] / [`GeomCache::store_aux`], not counted in the statistics): the
 //! collision meshing's refusals (`OcctBackend::build_collision_meshes` — a shape's content,
-//! the SHA-256 of its exact bytes, refused at a deflection for its measured deviation). They
-//! share the entry format, the salt and the eviction; a shape refused once is not meshed
-//! again for nothing, and the meshes are the same either way.
+//! the SHA-256 of its exact bytes, refused at a deflection for its measured deviation) and
+//! the collision phase's exact pairs (`OcctBackend::exact_pairs_on` — the separation and
+//! common volume of two placed shapes' contents). They share the entry format, the salt and
+//! the eviction; work done once is not done again for nothing, and the results are the same
+//! either way.
 //!
 //! ## Where, how big, how to switch it off
 //!
@@ -230,6 +232,29 @@ impl GeomCache {
     /// [`GeomCache::store`] of an auxiliary entry ([`GeomCache::load_aux`]) without counting
     /// it: the entry's size when it was written.
     pub(crate) fn store_aux(&self, key: &[u8; 32], payload: &[u8]) -> Option<u64> {
+        let written = self.write_entry(key, payload)?;
+        if let Some(dir) = self.entry_dir() {
+            evict(&dir, self.max_bytes);
+        }
+        Some(written)
+    }
+
+    /// [`GeomCache::store_aux`] of every `(key, payload)` of `entries`, evicting once after
+    /// all of them: how many were written.
+    pub(crate) fn store_aux_many(&self, entries: &[([u8; 32], Vec<u8>)]) -> u64 {
+        let written = entries
+            .iter()
+            .filter(|(key, payload)| self.write_entry(key, payload).is_some())
+            .count() as u64;
+        if let (true, Some(dir)) = (written > 0, self.entry_dir()) {
+            evict(&dir, self.max_bytes);
+        }
+        written
+    }
+
+    /// Write the entry of `payload` under `key` (best effort, no eviction): its size when it
+    /// was written.
+    fn write_entry(&self, key: &[u8; 32], payload: &[u8]) -> Option<u64> {
         let (Some(dir), Some(path)) = (self.entry_dir(), self.entry_path(key)) else {
             return None;
         };
@@ -249,7 +274,6 @@ impl GeomCache {
                 tmp.persist(&path).ok()
             });
         written?;
-        evict(&dir, self.max_bytes);
         Some(entry.len() as u64)
     }
 

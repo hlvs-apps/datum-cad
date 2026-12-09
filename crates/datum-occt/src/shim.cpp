@@ -13738,15 +13738,61 @@ void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs,
   }
 }
 
-// The CONTENT of every shape of `hs` that has at least `min_faces` faces, for the
-// collision-mesh memo (`OcctBackend::build_collision_meshes`): its exact bytes (the writer of
-// `brep_bytes`, without the read-back check) at the identity location — the shape
-// `collision_mesh_of` meshes a copy of, whatever the location of the arena shape. Into
-// `bytes`, concatenated in handle order; `lens[k]` is the length of handle k's (0: fewer faces,
-// a stale handle, a write that failed). Reads only the shapes, on up to `threads` threads.
-void OcctCtx::mesh_contents(rust::Slice<const std::size_t> hs, std::size_t min_faces,
-                            std::size_t threads, rust::Vec<std::uint8_t>& bytes,
-                            rust::Vec<std::uint64_t>& lens) const {
+// Whether `s` carries MESH data: a face triangulation, or an edge polygon (3D, on a
+// triangulation or on a surface). Its exact bytes (`exact_brep_write`) hold none of it, while
+// the bounding boxes (`BRepBndLib`) that the booleans and the distances prune by read it when
+// present — so only a shape without any is measured as its bytes say.
+static bool carries_mesh(const TopoDS_Shape& s) {
+  for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+    const Handle(BRep_TFace) tf = Handle(BRep_TFace)::DownCast(ex.Current().TShape());
+    if (!tf.IsNull() && (!tf->Triangulation().IsNull() || tf->NbTriangulations() > 0)) {
+      return true;
+    }
+  }
+  for (TopExp_Explorer ex(s, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const Handle(BRep_TEdge) te = Handle(BRep_TEdge)::DownCast(ex.Current().TShape());
+    if (te.IsNull()) {
+      continue;
+    }
+    for (BRep_ListIteratorOfListOfCurveRepresentation it(te->Curves()); it.More(); it.Next()) {
+      const Handle(BRep_CurveRepresentation)& c = it.Value();
+      if (c->IsPolygon3D() || c->IsPolygonOnTriangulation() || c->IsPolygonOnSurface()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// The exact bytes of `s` when they read back EXACTLY (`brep_bytes`' check); throws otherwise.
+static std::string read_back_bytes(const TopoDS_Shape& s) {
+  std::string bytes = exact_brep_write(s);
+  TopoDS_Shape back;
+  if (!exact_brep_read(bytes, back)) {
+    throw std::runtime_error("the shape does not read back");
+  }
+  if (exact_brep_write(back) != bytes) {
+    throw std::runtime_error("the shape does not read back exactly");
+  }
+  return bytes;
+}
+
+// The CONTENT of every shape of `hs` that has at least `min_faces` faces, for the persistent
+// memos of the collision phase: its exact bytes (the writer of `brep_bytes`). With `placed`
+// false, at the identity location — the shape `collision_mesh_of` meshes a copy of (meshes are
+// never copied along), whatever the location of the arena shape: the collision-mesh memo
+// (`OcctBackend::build_collision_meshes`). With `placed`, the arena shape as it is, its
+// location included, and only when it carries no mesh (`carries_mesh`): the exact pairs' memo
+// (`OcctBackend::exact_pairs_on`). With `checked`, only bytes that read back exactly (a memo
+// stores an outcome only under the content of such a shape, so any shape with that content
+// reads back to the same shape too — the geometry cache's trust model). Into `bytes`,
+// concatenated in handle order; `lens[k]` is the length of handle k's (0: none — fewer faces,
+// a mesh, a stale handle, a write or a check that failed). Reads only the shapes, on up to
+// `threads` threads.
+void OcctCtx::shape_contents(rust::Slice<const std::size_t> hs, std::size_t min_faces,
+                             bool placed, bool checked, std::size_t threads,
+                             rust::Vec<std::uint8_t>& bytes,
+                             rust::Vec<std::uint64_t>& lens) const {
   const std::size_t n = hs.size();
   std::vector<std::string> out(n);
   std::map<std::size_t, std::size_t> face_counts;
@@ -13759,9 +13805,13 @@ void OcctCtx::mesh_contents(rust::Slice<const std::size_t> hs, std::size_t min_f
       return;
     }
     try {
-      out[k] = exact_brep_write(at(hs[k]).Located(TopLoc_Location()));
+      const TopoDS_Shape s = placed ? at(hs[k]) : at(hs[k]).Located(TopLoc_Location());
+      if (placed && carries_mesh(s)) {
+        return;
+      }
+      out[k] = checked ? read_back_bytes(s) : exact_brep_write(s);
     } catch (...) {
-      out[k].clear();  // no content: the shape is meshed as ever
+      out[k].clear();  // no content: the shape is measured as ever
     }
   });
   std::size_t total = 0;
@@ -13778,33 +13828,76 @@ void OcctCtx::mesh_contents(rust::Slice<const std::size_t> hs, std::size_t min_f
   }
 }
 
-// The exact bytes of shape `h` at the identity location (`mesh_contents`' content), only when
-// they read back EXACTLY (`brep_bytes`' check): the collision-mesh memo stores an outcome only
-// under the content of such a shape, so any shape with the same content reads back to the same
-// shape too — the geometry cache's trust model (a shape and the shape its bytes read back to
-// mesh the same).
-rust::Vec<std::uint8_t> OcctCtx::mesh_content_exact(std::size_t h) const {
-  try {
-    const std::string bytes = exact_brep_write(at(h).Located(TopLoc_Location()));
-    TopoDS_Shape back;
-    if (!exact_brep_read(bytes, back)) {
-      throw std::runtime_error("the shape does not read back");
+// The TShapes of `s` and of all its sub-shapes, each once, ordered by address.
+static std::vector<const TopoDS_TShape*> tshapes_of(const TopoDS_Shape& s) {
+  std::set<const TopoDS_TShape*> visited;
+  std::vector<TopoDS_Shape> todo{s};
+  while (!todo.empty()) {
+    const TopoDS_Shape x = todo.back();
+    todo.pop_back();
+    if (x.IsNull() || !visited.insert(x.TShape().get()).second) {
+      continue;
     }
-    if (exact_brep_write(back) != bytes) {
-      throw std::runtime_error("the shape does not read back exactly");
+    for (TopoDS_Iterator it(x, Standard_False, Standard_False); it.More(); it.Next()) {
+      todo.push_back(it.Value());
     }
-    rust::Vec<std::uint8_t> out;
-    out.reserve(bytes.size());
-    for (const char c : bytes) {
-      out.push_back(static_cast<std::uint8_t>(c));
+  }
+  return std::vector<const TopoDS_TShape*>(visited.begin(), visited.end());
+}
+
+// For every pair (`a[k]`, `b[k]`): 1 when the two shapes share a TShape (a sub-shape of one is,
+// under some location, a sub-shape of the other — the same handle twice too) or either cannot
+// be read; 0 when they share nothing, so that the pair's measurement reads two disjoint
+// shapes, each wholly described by its own bytes (the exact pairs' memo,
+// `OcctBackend::exact_pairs_on`). Reads only the shapes, on up to `threads` threads.
+void OcctCtx::pairs_share(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
+                          std::size_t threads, rust::Vec<std::uint8_t>& shared) const {
+  if (b.size() != a.size()) {
+    throw std::runtime_error("pairs_share: the pair lists differ in length");
+  }
+  std::vector<std::size_t> hs;
+  for (std::size_t k = 0; k < a.size(); ++k) {
+    hs.push_back(a[k]);
+    hs.push_back(b[k]);
+  }
+  std::sort(hs.begin(), hs.end());
+  hs.erase(std::unique(hs.begin(), hs.end()), hs.end());
+  std::vector<std::vector<const TopoDS_TShape*>> ts(hs.size());
+  std::vector<char> read(hs.size(), 0);
+  std::map<std::size_t, std::size_t> face_counts;
+  std::vector<std::size_t> cost(hs.size());
+  for (std::size_t k = 0; k < hs.size(); ++k) {
+    cost[k] = face_count(*this, hs[k], face_counts);
+  }
+  run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
+    try {
+      ts[k] = tshapes_of(at(hs[k]));
+      read[k] = 1;
+    } catch (...) {
+      ts[k].clear();
+      read[k] = 0;
     }
-    return out;
-  } catch (const Standard_Failure& e) {
-    throw std::runtime_error(std::string("OCCT mesh_content_exact: ") + e.GetMessageString());
-  } catch (const std::exception& e) {
-    throw std::runtime_error(std::string("mesh_content_exact: ") + e.what());
-  } catch (...) {
-    throw std::runtime_error("OCCT mesh_content_exact: unknown C++ exception");
+  });
+  auto slot = [&](std::size_t h) {
+    return static_cast<std::size_t>(std::lower_bound(hs.begin(), hs.end(), h) - hs.begin());
+  };
+  for (std::size_t k = 0; k < a.size(); ++k) {
+    const std::size_t i = slot(a[k]);
+    const std::size_t j = slot(b[k]);
+    bool share = i == j || read[i] == 0 || read[j] == 0;
+    const auto& x = ts[i];
+    const auto& y = ts[j];
+    const std::less<const TopoDS_TShape*> before;  // the order of `tshapes_of`
+    for (auto p = x.begin(), q = y.begin(); !share && p != x.end() && q != y.end();) {
+      if (before(*p, *q)) {
+        ++p;
+      } else if (before(*q, *p)) {
+        ++q;
+      } else {
+        share = true;
+      }
+    }
+    shared.push_back(share ? 1 : 0);
   }
 }
 
