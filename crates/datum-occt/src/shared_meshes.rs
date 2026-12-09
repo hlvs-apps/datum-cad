@@ -328,12 +328,6 @@ fn prune(map: &mut BTreeMap<MeshKey, Slot>) {
     *at = (2 * map.len()).max(PRUNE_MIN);
 }
 
-/// How many keys the share holds (live, refused or being built) — for tests.
-#[cfg(test)]
-pub(crate) fn len() -> usize {
-    slots().len()
-}
-
 /// Drop `key` from the share, as a new process starts without it — for tests.
 #[cfg(test)]
 pub(crate) fn forget(key: &MeshKey) {
@@ -426,7 +420,10 @@ mod tests {
         drop(m);
         assert!(matches!(lookup(&k, &mut c), Lookup::Claimed));
         c.publish(&k, None);
-        assert!(len() > 0);
+        // Released: the key is free again, the next caller claims it. (The share's size is
+        // no measure here: other tests share it, and `forget` drops keys.)
+        assert!(matches!(lookup(&k, &mut c), Lookup::Claimed));
+        c.publish(&k, None);
     }
 
     /// A claim dropped unpublished (a failed build, a panic) is released: a waiter claims it.
