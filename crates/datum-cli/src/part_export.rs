@@ -320,6 +320,7 @@ fn write_part_files(
     // The writes do not use the gate's kernel state: give its memory back before the
     // assemblies' global STEPs are planned.
     crate::release_check_backend();
+    give_back_freed_memory();
     let created = !dir.exists();
     std::fs::create_dir_all(dir).map_err(|e| ExportError {
         diags: Vec::new(),
@@ -341,6 +342,27 @@ fn write_part_files(
         let _ = std::fs::remove_dir(dir);
     }
     result
+}
+
+/// Return the heap memory the pre-write gate freed to the system before the writes start.
+/// The gate measures its roots on worker threads (each root's checks, each root's mounting
+/// order lane), each with its own kernel backend; a backend dropped on its thread frees its
+/// shapes and meshes into that thread's malloc arena, which glibc keeps (gigabytes on a
+/// large machine) after the thread is gone — so the writes' peak would sit on top of it.
+/// Memory only: nothing computed or written depends on it.
+#[cfg(feature = "occt")]
+fn give_back_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: `malloc_trim` only returns free heap pages to the system; it takes no
+        // pointer and is safe to call from any thread at any time.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
 }
 
 /// Why staging / committing the export failed: the E0510 reason, plus the diagnostics of an

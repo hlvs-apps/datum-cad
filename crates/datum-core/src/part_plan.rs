@@ -212,7 +212,7 @@ pub struct PlannedPart {
 }
 
 /// One mechanism deliverable's counted rigid, hinge and printed-coil prints, including how
-/// many rigid prints have no digest.
+/// many rigid prints have no digest, and its purchased items.
 struct MachinePrints<'d> {
     digested: Vec<(PrintKey, usize)>,
     undigested: usize,
@@ -220,6 +220,61 @@ struct MachinePrints<'d> {
     /// Every printed coil the machine installs, grouped by print (the coil, built at its free
     /// length, and its part name), counted per spring site.
     coils: Vec<(CoilKey<'d>, usize)>,
+    /// Every purchased item the machine installs ([`purchased_inventory`]), by its BOM line.
+    purchased: Vec<(crate::bom::LineKey, usize)>,
+}
+
+/// The purchased items `graph` installs — each bolt's fastener and washer (an edge of the
+/// graph: the hardware its assembled STEP places), each `panel_mount`'s norm nut
+/// (`hex_nut(M…)`, [`panel_nut_sites`]: placed by the assembled STEP too), each spring site's
+/// orderable spring — by their BOM line ([`crate::bom`]), counted, in order of first
+/// appearance. A standard part joins an assembly only through these (`E0314`), so two graphs
+/// with the same inventory install the same purchased items.
+fn purchased_inventory(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+) -> Vec<(crate::bom::LineKey, usize)> {
+    let mut out: Vec<(crate::bom::LineKey, usize)> = Vec::new();
+    let mut add = |key: crate::bom::LineKey| match out.iter_mut().find(|(k, _)| *k == key) {
+        Some((_, n)) => *n += 1,
+        None => out.push((key, 1)),
+    };
+    for edge in &graph.edges {
+        let Some(connector) = design.connectors.get(edge.connector) else {
+            continue;
+        };
+        for index in connector.fastener().into_iter().chain(connector.washer()) {
+            if let Some(part) = design.standard_parts.get(index) {
+                add(crate::bom::line_key(part));
+            }
+        }
+    }
+    for site in panel_nut_sites(design, graph) {
+        if let NutRef::Standard(index) = site.nut.nut {
+            if let Some(part) = design.standard_parts.get(index) {
+                add(crate::bom::line_key(part));
+            }
+        }
+    }
+    if !design.spring_sites.is_empty() {
+        let bindings = crate::spring::SpringBindings::new(design, graph);
+        for site in &design.spring_sites {
+            if !matches!(bindings.resolve(site), Ok(Some(_))) {
+                continue;
+            }
+            if let Some(key) = crate::bom::site_line_key(design, site) {
+                add(key);
+            }
+        }
+    }
+    out
+}
+
+/// Two counted inventories hold the same items, each as often (in any order).
+fn same_counts<K: PartialEq>(a: &[(K, usize)], b: &[(K, usize)]) -> bool {
+    a.len() == b.len()
+        && b.iter()
+            .all(|(k, n)| a.iter().any(|(ka, na)| ka == k && na == n))
 }
 
 /// What makes two printed coils ONE print: the coil itself (its print is built at its FREE
@@ -272,25 +327,34 @@ fn coil_inventory<'d>(sites: &[CoilSite<'d>]) -> Vec<(CoilKey<'d>, usize)> {
 }
 
 /// Whether two deliverables are the SAME machine (another pose of it): the same digested
-/// prints, each as often, as many prints without a digest, the same living hinges and the
-/// same printed coils, each as often. Prints without a digest cannot be compared, so a
-/// matching pose still plans them again (an extra file rather than a lost part).
+/// prints, each as often, as many prints without a digest, the same living hinges, the same
+/// printed coils and the same purchased items (fasteners, washers, norm panel nuts, metal
+/// springs), each as often. Prints without a digest cannot be compared, so a matching pose
+/// still plans them again (an extra file rather than a lost part).
 fn same_machine(keys: &PrintKeys<'_>, a: &MachinePrints<'_>, b: &MachinePrints<'_>) -> bool {
     a.undigested == b.undigested
-        && a.digested.len() == b.digested.len()
-        && b.digested
-            .iter()
-            .all(|(k, n)| a.digested.iter().any(|(ka, na)| ka == k && na == n))
+        && same_counts(&a.digested, &b.digested)
         && a.hinges.len() == b.hinges.len()
         && b.hinges.iter().all(|(hinge, n)| {
             a.hinges
                 .iter()
                 .any(|(other, count)| keys.same_hinge(hinge, other) && n == count)
         })
-        && a.coils.len() == b.coils.len()
-        && b.coils
-            .iter()
-            .all(|(k, n)| a.coils.iter().any(|(ka, na)| ka == k && na == n))
+        && same_counts(&a.coils, &b.coils)
+        && same_counts(&a.purchased, &b.purchased)
+}
+
+/// An emit that is ANOTHER POSE of a mechanism an earlier emit planned ([`same_machine`]: the
+/// same prints, hinges, printed coils and purchased items, each as often). The machine is
+/// counted once — by the export, the BOM ([`crate::bom::Bom`]) and the named-parts list
+/// ([`crate::naming::parts_list`]) alike — so this emit adds only [`Self::recounted`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepeatedPose {
+    /// The emit's position among the planned emits.
+    pub emit: usize,
+    /// Its prints without a content digest (members and nuts, in plan order): they cannot be
+    /// proven the same parts as the earlier pose's, so they are planned and counted again.
+    pub recounted: Vec<ShapeId>,
 }
 
 /// The global STEP of a mechanism or spring assembly, written as `<stem>.step`
@@ -316,6 +380,8 @@ pub struct PartPlan {
     /// The names of PURCHASED deliverables (bare standard parts) — not fabricated, so not
     /// exported.
     pub purchased: Vec<String>,
+    /// The emits that are another pose of a machine an earlier emit planned, in emit order.
+    pub repeated_poses: Vec<RepeatedPose>,
 }
 
 /// Enumerate the parts of `emits` (see the module docs), with their file stems.
@@ -326,8 +392,10 @@ pub struct PartPlan {
 /// exactly the assembled STEP's. A nut shared by two mounts is counted once per
 /// mount. Mechanism poses share their machine's print counts — its rigid parts, living
 /// hinges and printed coils alike (a printed coil is built at its free length, one print in
-/// every pose). Distinct machines contribute their own copies, with identical hinges and
-/// identical printed coils sharing a file.
+/// every pose); a pose is the same machine only with the same purchased items too (screws,
+/// washers, norm panel nuts, metal springs), and is recorded in [`PartPlan::repeated_poses`]
+/// so the BOM and the named-parts list count it once as well. Distinct machines contribute
+/// their own copies, with identical hinges and identical printed coils sharing a file.
 pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     let emits: Vec<_> = emits.iter().map(|e| (e.name.as_str(), e.shape)).collect();
     plan_named_parts(design, &emits)
@@ -447,10 +515,11 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 }
             }
             // The SAME machine in another pose (an earlier `emit` with exactly these digested
-            // prints, each as often, and as many without a digest) is already counted: its
-            // digested prints get no file again; a print without a digest cannot be proven
-            // the same part, so it is planned again (its own file, never lost). A different
-            // machine is counted in full, its prints shared with another machine its own files.
+            // prints, each as often, as many without a digest, the same hinges, coils and
+            // purchased items) is already counted: its digested prints get no file again; a
+            // print without a digest cannot be proven the same part, so it is planned again
+            // (its own file, never lost). A different machine is counted in full, its prints
+            // shared with another machine its own files.
             let prints = MachinePrints {
                 digested: groups
                     .iter()
@@ -459,10 +528,20 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 undigested: groups.iter().filter(|(k, ..)| k.is_none()).count(),
                 hinges: here_hinges,
                 coils: coil_inventory(&emit_coils[e]),
+                purchased: purchased_inventory(design, &graph),
             };
             let same_pose = machines.iter().any(|m| same_machine(keys, m, &prints));
             repeated_pose[e] = same_pose;
-            if !same_pose {
+            if same_pose {
+                plan.repeated_poses.push(RepeatedPose {
+                    emit: e,
+                    recounted: groups
+                        .iter()
+                        .filter(|(k, ..)| k.is_none())
+                        .map(|&(_, _, shape, _)| shape)
+                        .collect(),
+                });
+            } else {
                 for (hinge, count) in &prints.hinges {
                     if let Some((_, _, _, total)) = hinges
                         .iter_mut()
@@ -1089,5 +1168,327 @@ mod tests {
                 ("printed-coil-2", "stiff", 1, Some(8.0)),
             ]),
         );
+    }
+
+    /// The plunger of [`coil_machines`] with its cap BOLTED on by the `screw` parameter
+    /// instead of glued, and its base, cap and coil NAMED (`grundplatte`, `deckel`, `feder`).
+    fn bolted_machines(main: &str) -> String {
+        let mut src = coil_machines(main);
+        for (from, to) in [
+            (
+                "fn plunger(press: Force, depth: Length, turns: Count) -> Part {",
+                "fn plunger(press: Force, depth: Length, turns: Count, screw: StandardPart) -> Part {",
+            ),
+            (
+                "glue(provide(base.cap, Seat { d: 1mm }, key_end),",
+                "bolt(provide(base.cap, Seat { d: 1mm }, key_end),",
+            ),
+            (
+                "provide(cap.mount, Seat { d: 1mm }, cap_seat));",
+                "provide(cap.mount, Seat { d: 1mm }, cap_seat), screw);",
+            ),
+            (
+                "let coil = printed_coil(18mm, 3mm, 1.5mm, 34mm, turns, pla, (0, 0, 1));",
+                "let coil = printed_coil(18mm, 3mm, 1.5mm, 34mm, turns, pla, (0, 0, 1));
+                coil.name = \"feder\";",
+            ),
+            (
+                "return assembly(base, moving, cap);",
+                "base.name = \"grundplatte\";
+                cap.name = \"deckel\";
+                return assembly(base, moving, cap);",
+            ),
+        ] {
+            assert!(src.contains(from), "the plunger changed: {from}");
+            src = src.replace(from, to);
+        }
+        src
+    }
+
+    /// What `datum bom` and `datum export` count for `main` over [`bolted_machines`]: the BOM's
+    /// lines (qty, designation), the named-parts list (name, qty) and the export's planned parts
+    /// (name, count). Every named part's quantity in the list is the export's count of it.
+    #[allow(clippy::type_complexity)]
+    fn bolted_counts(
+        main: &str,
+    ) -> (
+        Vec<(usize, String)>,
+        Vec<(String, usize)>,
+        Vec<(String, usize)>,
+    ) {
+        let (bom, _, parts, plan) = machine_counts(&bolted_machines(main));
+        (bom, parts, plan)
+    }
+
+    /// [`bolted_counts`] of the whole source `src`, with the BOM's glued joints.
+    #[allow(clippy::type_complexity)]
+    fn machine_counts(
+        src: &str,
+    ) -> (
+        Vec<(usize, String)>,
+        usize,
+        Vec<(String, usize)>,
+        Vec<(String, usize)>,
+    ) {
+        let r = crate::pipeline::compile(src);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("ir");
+        assert!(crate::mounting::applies(&design), "a mechanism design");
+        let roots: Vec<ShapeId> = r.emits.iter().filter_map(|e| e.shape).collect();
+        let bom = crate::bom::Bom::of_emits(&design, &r.emits);
+        let glued = bom.adhesive_joints;
+        let bom = bom
+            .lines
+            .into_iter()
+            .map(|l| (l.qty, l.designation))
+            .collect();
+        let plan: Vec<(String, usize)> = plan_parts(&design, &r.emits)
+            .parts
+            .into_iter()
+            .map(|p| (p.name, p.count))
+            .collect();
+        let parts: Vec<(String, usize)> = crate::naming::parts_list(&design, &roots)
+            .into_iter()
+            .map(|l| (l.name, l.qty))
+            .collect();
+        for (name, qty) in &parts {
+            let planned: usize = plan
+                .iter()
+                .filter(|(n, _)| n == name)
+                .map(|(_, count)| count)
+                .sum();
+            assert_eq!(
+                planned, *qty,
+                "`{name}`: export {planned}, named parts {qty}"
+            );
+        }
+        (bom, glued, parts, plan)
+    }
+
+    /// [`bolted_machines`] with a `knob` panel-mounted on the base by the `nut` parameter (a
+    /// norm nut, purchased: no print) and a block `glued` onto the base.
+    fn nut_machines(main: &str) -> String {
+        let mut src = bolted_machines(main);
+        for (from, to) in [
+            (
+                "struct Seat { d: Length }",
+                "struct Seat { d: Length }
+            struct Panel { d: Length, t: Length }",
+            ),
+            (
+                "turns: Count, screw: StandardPart) -> Part {",
+                "turns: Count, screw: StandardPart, nut: StandardPart) -> Part {",
+            ),
+            (
+                "return assembly(base, moving, cap);",
+                "let knob = cylinder(10mm, 6mm, datum_z());
+                provide(base.knob_hole, Panel { d: 10mm, t: 4mm },
+                        move(cylinder(10mm, 1mm, datum_z()), 5mm, 18mm, 4mm));
+                provide(knob.flange, Panel { d: 10mm, t: 4mm }, knob);
+                panel_mount(base.knob_hole, knob.flange, nut);
+                let glued = move(box(4mm, 4mm, 4mm), 0mm, 0mm, 4mm);
+                glue(provide(base.g, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 2mm, 2mm, 4mm)),
+                     provide(glued.g, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 2mm, 2mm, 0mm)));
+                return assembly(base, moving, cap, knob, glued);",
+            ),
+        ] {
+            assert!(src.contains(from), "the plunger changed: {from}");
+            src = src.replace(from, to);
+        }
+        src
+    }
+
+    fn counted(v: &[(&str, usize)]) -> Vec<(String, usize)> {
+        v.iter().map(|(s, n)| (s.to_string(), *n)).collect()
+    }
+
+    const COIL_LINE: &str = "feder — pla Ø18 × 3 × 1.5 × 34 mm, 7 active, up [0.0, 0.0, 1.0]";
+
+    // Value: protects=`datum bom` (its BOM and its named-parts list) counts a machine emitted
+    // in two poses ONCE, like the export — its named prints, its printed coil and its bolted
+    // screw — and a DIFFERENT machine on top, every named part's quantity the export's count;
+    // fails_when=the BOM or the named-parts list counts per emitted pose (the Verschalung's
+    // Kopf_A 2, Hebel 64 and Druckfeder 6 against the export's 1, 32 and 3) or drops the
+    // second machine; why_new=the BOM and the list counted per pose while the export counted
+    // per machine; seam=none; no_claim=`datum names list` (the design's copies, not the emits').
+    #[test]
+    fn bom_named_parts_and_export_count_a_machine_in_two_poses_once() {
+        let (bom, parts, plan) = bolted_counts(
+            "fn main() {
+                process fdm;
+                let pressed = plunger(10N, 24mm, 7, cap_screw(M2, 6));
+                let released = plunger(0N, 24mm, 7, cap_screw(M2, 6));
+                emit pressed;
+                emit released;
+            }",
+        );
+        assert_eq!(bom, [(1, "M2x6".to_string()), (1, COIL_LINE.to_string())]);
+        assert_eq!(
+            parts,
+            counted(&[("deckel", 1), ("feder", 1), ("grundplatte", 1)])
+        );
+        assert_eq!(
+            plan,
+            counted(&[
+                ("grundplatte", 1),
+                ("moving", 1),
+                ("deckel", 1),
+                ("feder", 1)
+            ])
+        );
+
+        let (bom, parts, plan) = bolted_counts(
+            "fn main() {
+                process fdm;
+                let pressed = plunger(10N, 24mm, 7, cap_screw(M2, 6));
+                let released = plunger(0N, 24mm, 7, cap_screw(M2, 6));
+                let deep = plunger(10N, 26mm, 7, cap_screw(M2, 6));
+                emit pressed;
+                emit released;
+                emit deep;
+            }",
+        );
+        assert_eq!(bom, [(2, "M2x6".to_string()), (2, COIL_LINE.to_string())]);
+        assert_eq!(
+            parts,
+            counted(&[("deckel", 2), ("feder", 2), ("grundplatte", 2)])
+        );
+        assert_eq!(
+            plan,
+            counted(&[
+                ("grundplatte", 2),
+                ("moving", 1),
+                ("deckel", 2),
+                ("moving", 1),
+                ("feder", 2)
+            ])
+        );
+    }
+
+    // Value: protects=two emits with the same prints and coils but ANOTHER purchased screw are
+    // two machines, not two poses of one: the export plans both machines' prints, the BOM
+    // counts both screws; fails_when=`same_machine` ignores the purchased hardware, so the BOM
+    // drops the second machine's screw (and the export its prints) as another pose;
+    // why_new=the BOM counts per machine by the print plan's pose rule; seam=none;
+    // no_claim=the metal springs (compared by their BOM line the same way).
+    #[test]
+    fn another_screw_is_another_machine() {
+        let (bom, parts, plan) = bolted_counts(
+            "fn main() {
+                process fdm;
+                let short = plunger(10N, 24mm, 7, cap_screw(M2, 6));
+                let long = plunger(10N, 24mm, 7, cap_screw(M2, 8));
+                emit short;
+                emit long;
+            }",
+        );
+        assert_eq!(
+            bom,
+            [
+                (1, "M2x6".to_string()),
+                (1, "M2x8".to_string()),
+                (2, COIL_LINE.to_string())
+            ]
+        );
+        assert_eq!(
+            parts,
+            counted(&[("deckel", 2), ("feder", 2), ("grundplatte", 2)])
+        );
+        assert_eq!(
+            plan,
+            counted(&[
+                ("grundplatte", 2),
+                ("moving", 1),
+                ("deckel", 2),
+                ("moving", 1),
+                ("feder", 2)
+            ])
+        );
+    }
+
+    // Value: protects=two emits with the same prints, coils and screws but ANOTHER norm panel
+    // nut (`panel_mount(…, hex_nut(M10))` vs `hex_nut(M12)`) are two machines: the BOM counts
+    // both machines' screws, coils, nuts and glued joints, the export both machines' prints;
+    // fails_when=`same_machine` ignores the norm panel nuts, so the BOM drops the second
+    // machine's screw and coil as another pose (M2x6 ×1, coil ×1 next to M10 ×1 and M12 ×1);
+    // why_new=a review found the panel nuts missing from the purchased inventory; seam=none;
+    // no_claim=a custom nut SOLID (a print: compared by its digest like every print).
+    #[test]
+    fn another_panel_nut_is_another_machine() {
+        let (bom, glued, parts, plan) = machine_counts(&nut_machines(
+            "fn main() {
+                process fdm;
+                let one = plunger(10N, 24mm, 7, cap_screw(M2, 6), hex_nut(M10));
+                let two = plunger(10N, 24mm, 7, cap_screw(M2, 6), hex_nut(M12));
+                emit one;
+                emit two;
+            }",
+        ));
+        assert_eq!(
+            bom,
+            [
+                (1, "M10".to_string()),
+                (1, "M12".to_string()),
+                (2, "M2x6".to_string()),
+                (2, COIL_LINE.to_string())
+            ]
+        );
+        assert_eq!(glued, 2, "each machine's bond");
+        assert_eq!(
+            parts,
+            counted(&[("deckel", 2), ("feder", 2), ("grundplatte", 2)])
+        );
+        assert_eq!(
+            plan.iter()
+                .filter(|(n, _)| n == "grundplatte" || n == "feder")
+                .cloned()
+                .collect::<Vec<_>>(),
+            counted(&[("grundplatte", 2), ("feder", 2)])
+        );
+    }
+
+    // Value: protects=a machine emitted in two poses buys its norm panel nut and glues its
+    // joint ONCE, like its screw and coil (M10 ×1, adhesive for 1 bonded joint) — every
+    // purchased item and consumable of `datum bom` counted per machine, as the export counts
+    // the prints; fails_when=the BOM counts the second pose's nut as a loose part (M10 ×2) or
+    // its glued connector (adhesive for 2 bonded joints); why_new=a review found the panel
+    // nuts and the glued joints still counted per pose; seam=none; no_claim=a nut shared by
+    // two mounts (counted once, as before).
+    #[test]
+    fn a_machine_in_two_poses_buys_its_panel_nut_and_glue_once() {
+        let two_poses = "fn main() {
+                process fdm;
+                let pressed = plunger(10N, 24mm, 7, cap_screw(M2, 6), hex_nut(M10));
+                let released = plunger(0N, 24mm, 7, cap_screw(M2, 6), hex_nut(M10));
+                emit pressed;
+                emit released;
+            }";
+        let (bom, glued, parts, plan) = machine_counts(&nut_machines(two_poses));
+        assert_eq!(
+            bom,
+            [
+                (1, "M10".to_string()),
+                (1, "M2x6".to_string()),
+                (1, COIL_LINE.to_string())
+            ]
+        );
+        assert_eq!(glued, 1, "one machine, one bond");
+        assert_eq!(
+            parts,
+            counted(&[("deckel", 1), ("feder", 1), ("grundplatte", 1)])
+        );
+        assert!(
+            plan.iter().all(|(_, n)| *n == 1),
+            "one machine's prints: {plan:?}"
+        );
+        // One pose alone is the same machine: the same BOM.
+        let (alone, alone_glued, ..) = machine_counts(&nut_machines(
+            "fn main() {
+                process fdm;
+                let pressed = plunger(10N, 24mm, 7, cap_screw(M2, 6), hex_nut(M10));
+                emit pressed;
+            }",
+        ));
+        assert_eq!((alone, alone_glued), (bom, glued));
     }
 }

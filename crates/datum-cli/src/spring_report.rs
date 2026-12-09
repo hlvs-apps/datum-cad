@@ -11,6 +11,8 @@ use datum_core::insertion::InsertionOrder;
 use datum_core::ir::{Design, ShapeId};
 use datum_core::joint::{self, JointReport};
 use datum_core::motion_check::{MotionReport, StaticsRange};
+use datum_core::profile::Stamp;
+use datum_core::ride_assembly::note;
 use datum_core::spring::SpringBindings;
 use datum_core::spring_pose::Effort;
 
@@ -56,7 +58,10 @@ pub(crate) fn allow_write(status: Status) -> Result<(), ExitCode> {
 /// ([`release_previous_root`]). With more, up to that many roots are MEASURED at
 /// once ([`measure_roots`]: a thread and kernel backend each — a root's results are a function
 /// of that root alone, exactly those of a fresh backend) and then REPORTED one after another
-/// in root order, so the output is the same byte for byte whatever the scheduling.
+/// in root order, so the output is the same byte for byte whatever the scheduling. Unless
+/// `DATUM_CONCURRENT_PHASES=off` ([`crate::phases::concurrent`]), a root with a mounting
+/// order to search searches it on its own lane — one more thread and backend per root —
+/// beside its motion check ([`measure_root`]).
 pub(crate) fn check_roots(
     design: &Design,
     roots: &[ShapeId],
@@ -81,6 +86,7 @@ pub(crate) fn check_roots(
         .collect();
     let mut status = Status::Pass;
     let threads = root_threads(design, &distinct);
+    let lanes = crate::phases::concurrent();
     if distinct.len() > 1 && datum_core::ride_assembly::profiling() {
         eprintln!(
             "[assembly-profile] spring checks: {} emitted roots, {threads} measured at once",
@@ -94,13 +100,13 @@ pub(crate) fn check_roots(
             if n > 0 {
                 release_previous_root();
             }
-            if let Some(check) = measure_root(design, i, root, mounting) {
+            if let Some(check) = measure_root(design, i, root, mounting, lanes) {
                 status = joint::worst(status, check.report(source, several));
             }
         }
         return status;
     }
-    for check in measure_roots(design, &distinct, mounting, threads)
+    for check in measure_roots(design, &distinct, mounting, threads, lanes)
         .into_iter()
         .flatten()
     {
@@ -110,9 +116,12 @@ pub(crate) fn check_roots(
 }
 
 /// The environment variable that bounds how many emitted roots [`check_roots`] measures at
-/// once: a number `n` ≥ 1 (`1`: one after another, the least memory), or `auto` / unset (as
-/// many as the available memory and the cores allow, [`root_threads`]). Scheduling only — the
-/// verdicts and the printed report are the same for every value.
+/// once: a number `n` ≥ 1 (`1`: one after another), or `auto` / unset (as many as the
+/// available memory and the cores allow, [`root_threads`]). Scheduling only — the verdicts
+/// and the printed report are the same for every value. Each measured root may also search
+/// its mounting order on a lane with its OWN backend ([`measure_root`], unless
+/// `DATUM_CONCURRENT_PHASES=off`), so the least memory is `1` together with
+/// `DATUM_CONCURRENT_PHASES=off`.
 pub(crate) const ROOT_THREADS_ENV: &str = "DATUM_SPRING_ROOT_THREADS";
 
 /// How many of the distinct emitted `roots` to measure at once: [`ROOT_THREADS_ENV`], else as
@@ -193,6 +202,7 @@ fn measure_roots<'d>(
     roots: &[(usize, Option<ShapeId>)],
     mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
     threads: usize,
+    lanes: bool,
 ) -> Vec<Option<RootCheck<'d>>> {
     use std::sync::atomic::AtomicUsize;
     if roots.is_empty() {
@@ -208,7 +218,7 @@ fn measure_roots<'d>(
         if !done.is_empty() {
             release_previous_root();
         }
-        done.push((at, measure_root(design, i, root, mounting)));
+        done.push((at, measure_root(design, i, root, mounting, lanes)));
     };
     let mut measured = std::thread::scope(|scope| {
         let spawned: Vec<_> = (1..threads.min(roots.len()))
@@ -221,7 +231,7 @@ fn measure_roots<'d>(
             })
             .collect();
         let (i, root) = roots[0];
-        let mut measured = work(vec![(0, measure_root(design, i, root, mounting))]);
+        let mut measured = work(vec![(0, measure_root(design, i, root, mounting, lanes))]);
         for handle in spawned {
             match handle.join() {
                 Ok(done) => measured.extend(done),
@@ -247,12 +257,14 @@ fn release_previous_root() {
 
 /// Measure root `root` (the `i`-th emitted root): its spring poses, its motion, its mounting
 /// order and settled retention (with `mounting`). `None` when the root has no spring check
-/// to report.
+/// to report. `lanes` ([`crate::phases::concurrent`]): a mounting order to search is
+/// searched on its own lane beside the motion check — the same order either way.
 fn measure_root<'d>(
     design: &'d Design,
     i: usize,
     root: Option<ShapeId>,
     mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
+    lanes: bool,
 ) -> Option<RootCheck<'d>> {
     let scoped = joint::scoped_design(design, root);
     let graph = assembly::build_graph(&scoped);
@@ -270,48 +282,103 @@ fn measure_root<'d>(
         return None;
     }
     let check = datum_core::mechanism::check_view(&scoped);
+    let step = |what: &str, t0| note(&format!("springs: pose #{}: {what}", i + 1), t0);
+    let t0 = Stamp::now();
     #[cfg(feature = "occt")]
     let springs =
         crate::with_check_backend(|backend| measure_spring_collisions(&scoped, &graph, backend));
     #[cfg(not(feature = "occt"))]
     let springs =
         measure_spring_collisions(&scoped, &graph, &mut datum_core::geom::StubBackend::new());
-    let motion = crate::motion_report(&check, &scoped, &graph);
-    if springs.poses.is_empty()
-        && springs.diagnostics.is_empty()
-        && !motion.statics.applies()
-        && (!settled || motion.error.is_none())
-    {
-        return None;
-    }
-    let order = mounting.map(|(joints, orders)| {
-        if let Some((_, order)) = orders.iter().find(|(i, _)| {
-            joints
-                .scopes
-                .get(*i)
-                .is_some_and(|s| s.root == root && s.graph == graph)
-        }) {
-            return order.clone();
-        }
+    step("spring collisions", t0);
+    // The mounting order (with the gate's `mounting`): the gate's own order of this
+    // deliverable, else searched on the check view.
+    let cached = mounting.and_then(|(joints, orders)| {
+        orders
+            .iter()
+            .find(|(i, _)| {
+                joints
+                    .scopes
+                    .get(*i)
+                    .is_some_and(|s| s.root == root && s.graph == graph)
+            })
+            .map(|(_, order)| order)
+    });
+    let search = |joints: &JointReport| {
+        let t0 = Stamp::now();
         let solved = assembly::solve(&scoped, &graph);
         let joints = joints.for_deliverable(root, i == 0);
-        crate::insertion_order_with(&check, &graph, &solved, &crate::uncertified_joints(&joints))
-    });
-    let retention = (mounting.is_some() && motion.statics.equilibrium.is_some()).then(|| {
-        let solved = assembly::solve(&scoped, &graph);
-        let mut loose =
-            assembly::loose_parts_with_preload(&scoped, &graph, &solved, &motion.statics.stops);
-        let retained = crate::retention_report(
-            &datum_core::mechanism::retention_view(&scoped),
+        let order = crate::insertion_order_with(
+            &check,
             &graph,
+            &solved,
+            &crate::uncertified_joints(&joints),
+        );
+        step("mounting order", t0);
+        order
+    };
+    // With spring poses to report the root is reported whatever its motion gives, so a
+    // mounting order to search is searched BESIDE the motion check: on its own lane (a thread
+    // and its own kernel backend, `phases`) — it reads the check view, the graph, its solve
+    // and the joint report, nothing the motion check computes, and every check computes on a
+    // fresh backend exactly what it computes on a shared one, so the order is the one searched
+    // after the motion check. Without `lanes`: after it, on this thread.
+    let reported = !springs.poses.is_empty() || !springs.diagnostics.is_empty();
+    let lane_joints = mounting.filter(|_| reported && cached.is_none());
+    let (motion, order, retention) = std::thread::scope(|scope| {
+        let mut lane = crate::phases::Lane::new(lanes);
+        let searched = lane_joints.map(|(joints, _)| lane.add(move || search(joints)));
+        lane.start(scope, &format!("datum-springs-order-{}", i + 1));
+        let t0 = Stamp::now();
+        let motion = crate::motion_report(&check, &scoped, &graph);
+        step("motion", t0);
+        if !reported && !motion.statics.applies() && (!settled || motion.error.is_none()) {
+            return None;
+        }
+        let order = match (searched, cached) {
+            (Some(job), _) => Some(job.get()),
+            (None, Some(order)) => Some(order.clone()),
+            (None, None) => mounting.map(|(joints, _)| search(joints)),
+        };
+        let t0 = Stamp::now();
+        let retention = settled_retention(&scoped, &graph, &motion, mounting.is_some());
+        step("settled retention", t0);
+        Some((motion, order, retention))
+    })?;
+    Some(RootCheck {
+        index: i,
+        scoped,
+        graph,
+        springs,
+        motion,
+        order,
+        retention,
+    })
+}
+
+/// The settled assembly's retention (with the gate's mounting check and a settled
+/// equilibrium only): the retention proofs on the retention view, then the preload.
+fn settled_retention(
+    scoped: &Design,
+    graph: &assembly::AssemblyGraph,
+    motion: &MotionReport,
+    mounting: bool,
+) -> Option<SettledRetention> {
+    (mounting && motion.statics.equilibrium.is_some()).then(|| {
+        let solved = assembly::solve(scoped, graph);
+        let mut loose =
+            assembly::loose_parts_with_preload(scoped, graph, &solved, &motion.statics.stops);
+        let retained = crate::retention_report(
+            &datum_core::mechanism::retention_view(scoped),
+            graph,
             &solved,
             &loose,
         );
         datum_core::retention::apply_retention(&mut loose, &retained);
-        let mut diagnostics = datum_core::retention::retention_diagnostics(&scoped, &retained);
+        let mut diagnostics = datum_core::retention::retention_diagnostics(scoped, &retained);
         diagnostics.extend(datum_core::retention::preload_diagnostics(
-            &scoped,
-            &graph,
+            scoped,
+            graph,
             &loose,
             &retained,
             &motion.statics,
@@ -321,15 +388,6 @@ fn measure_root<'d>(
             definite_loose: loose.has_definite_loose(),
             pending: loose.has_pending(),
         }
-    });
-    Some(RootCheck {
-        index: i,
-        scoped,
-        graph,
-        springs,
-        motion,
-        order,
-        retention,
     })
 }
 
@@ -809,11 +867,15 @@ mod tests {
     // bounded pool (each worker thread with its own kernel backend, a worker taking the next
     // root when it is done — so one backend may measure several roots in turn), equal those
     // measured one after another on one fresh thread, and come back in root order — with and
-    // without the gate's mounting order and settled retention, for every pool size;
+    // without the gate's mounting order and settled retention, for every pool size, and with
+    // each root's mounting order searched on its own lane (thread and backend) beside its
+    // motion check or after it on the root's thread;
     // fails_when=a root's measurement reads state another root's thread left (a shared
-    // backend, memo or global), a root is measured twice or not at all, or the results are
-    // collected out of order; why_new=`measure_roots`; seam=the per-thread check backend;
-    // no_claim=the printed text (`RootCheck::report` prints it from exactly these values).
+    // backend, memo or global), a root is measured twice or not at all, the results are
+    // collected out of order, or the lane's order differs from the one searched after the
+    // motion check; why_new=`measure_roots`, the per-root order lane; seam=the per-thread
+    // check backend; no_claim=the printed text (`RootCheck::report` prints it from exactly
+    // these values).
     #[test]
     fn roots_measured_concurrently_equal_roots_measured_in_turn() {
         let source = include_str!("../../../examples/spring_plunger.datum");
@@ -846,7 +908,9 @@ mod tests {
                     .spawn_scoped(scope, || {
                         let checks: Vec<_> = roots
                             .iter()
-                            .map(|&(i, root)| super::measure_root(&design, i, root, mounting))
+                            .map(|&(i, root)| {
+                                super::measure_root(&design, i, root, mounting, false)
+                            })
                             .collect();
                         format!("{checks:?}")
                     })
@@ -866,18 +930,21 @@ mod tests {
                 "the settled retention with the gate's mounting only"
             );
             // 1: this thread alone; 2: a worker measures two roots in turn on one backend;
-            // 3 and more: a thread per root.
+            // 3 and more: a thread per root — each root with its mounting order searched on
+            // its own lane beside the motion check, and without.
             for threads in 1..=4 {
-                let pooled = format!(
-                    "{:?}",
-                    super::measure_roots(&design, &roots, mounting, threads)
-                );
-                assert_eq!(
-                    pooled,
-                    in_turn,
-                    "threads: {threads}, mounting: {}",
-                    mounting.is_some()
-                );
+                for lanes in [true, false] {
+                    let pooled = format!(
+                        "{:?}",
+                        super::measure_roots(&design, &roots, mounting, threads, lanes)
+                    );
+                    assert_eq!(
+                        pooled,
+                        in_turn,
+                        "threads: {threads}, lanes: {lanes}, mounting: {}",
+                        mounting.is_some()
+                    );
+                }
             }
         }
     }
