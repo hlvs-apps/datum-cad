@@ -9,8 +9,11 @@
 //!   failure messages) as the calls one by one, with one thread or many.
 //! - `collision_meshes` builds the meshes of many parts at once: the same meshes as
 //!   `collision_mesh` one by one.
+//! - Against CURVED walls (an extruded ellipse or spline, a revolved spline, a partial torus),
+//!   whose BRepBndLib boxes are samples that can fall short of the wall, `separation_exceeds`
+//!   never proves a body apart that really overlaps (its boxes are proven bounds).
 
-use datum_core::geom::{ExactPair, GeometryBackend, Handle};
+use datum_core::geom::{ExactPair, GeometryBackend, Handle, OutlinePoint, ProfileAxis};
 use datum_occt::OcctBackend;
 
 /// A 100 x 60 x 5 mm plate with two rows of six 6 mm holes and a 30 x 16 mm window (its top
@@ -64,6 +67,12 @@ fn plate_and_parts(b: &mut OcctBackend) -> (Handle, Vec<(&'static str, Handle)>)
         "2e-6 beside",
         b.translate(x, 100.0 + 2e-6, 5.0, 1.0).expect("moved"),
     );
+    // 1.05e-6 mm away: within BRepExtrema's 1e-7 of the 1e-6 decision, still apart.
+    let x = b.box3(3.0, 3.0, 3.0).expect("block");
+    add(
+        "1.05e-6 beside",
+        b.translate(x, 100.0 + 1.05e-6, 5.0, 1.0).expect("moved"),
+    );
     let x = b.box3(3.0, 3.0, 3.0).expect("block");
     add(
         "5e-7 beside",
@@ -116,6 +125,7 @@ fn separation_exceeds_is_exactly_the_separation_decision() {
             "hovering",
             "pin with play",
             "2e-6 beside",
+            "1.05e-6 beside",
             "0.3 beside",
             "over a hole",
             "in the window"
@@ -205,4 +215,196 @@ fn collision_meshes_are_the_meshes_one_by_one() {
         format!("{:?}", again.mesh),
         format!("{:?}", got[0].as_ref().expect("meshed").mesh)
     );
+}
+
+/// An extruded ellipse (semi-axes 100 x 50 mm, 50 mm tall) turned `theta` about +Z — its
+/// geometry turned (`rotate`), or shared under a location (`locate`, as the assembly places
+/// parts) — and the point `(x, y)` of its wall furthest along +X.
+fn turned_ellipse(b: &mut OcctBackend, theta: f64, located: bool) -> (Handle, f64, f64) {
+    let face = b.profile_ellipse(100.0, 50.0).expect("ellipse");
+    let solid = b.extrude(face, 50.0).expect("extruded");
+    let solid = if located {
+        b.locate(solid, [0.0, 0.0, 1.0], theta, [0.0; 3])
+            .expect("located")
+    } else {
+        b.rotate(solid, 0.0, 0.0, 1.0, theta).expect("turned")
+    };
+    // x(t) = 100 cos t cos θ - 50 sin t sin θ is largest at tan t = -(50 / 100) tan θ.
+    let t = (-0.5 * theta.tan()).atan();
+    let (x, y) = (100.0 * t.cos(), 50.0 * t.sin());
+    (
+        solid,
+        x * theta.cos() - y * theta.sin(),
+        x * theta.sin() + y * theta.cos(),
+    )
+}
+
+/// A 2 x 10 x 10 mm block (z 20..30) whose -X face lies `depth` mm inside `x` (negative: that
+/// far outside), centred on `y`: against a convex wall whose extreme is `(x, y)` it cuts only
+/// the bulge (all its vertices outside the wall) or stands `-depth` clear of it.
+fn block_at(b: &mut OcctBackend, x: f64, y: f64, depth: f64) -> Handle {
+    let blk = b.box3(2.0, 10.0, 10.0).expect("block");
+    b.translate(blk, x - depth, y - 5.0, 20.0).expect("placed")
+}
+
+#[test]
+fn an_extruded_ellipse_is_never_proven_apart_from_a_block_in_its_bulge() {
+    // BRepBndLib boxes the ellipse's wall (a surface of extrusion) by a 33 x 33 grid of
+    // samples: turned 11.14 deg, the wall's x-extreme lies midway between two samples and the
+    // box ends ~0.47 mm short of it — a block 0.25 mm inside was once "proven" apart.
+    let mut b = OcctBackend::new();
+    for (deg, located) in [
+        (11.14_f64, false),
+        (11.14, true),
+        (5.6, false),
+        (33.0, true),
+        (47.0, false),
+        (0.0, false),
+    ] {
+        let (wall, x, y) = turned_ellipse(&mut b, deg.to_radians(), located);
+        for depth in [0.25, 0.1, 0.02] {
+            let blk = block_at(&mut b, x, y, depth);
+            let common = b.common_volume(wall, blk).expect("common");
+            assert!(
+                common > 0.0,
+                "{deg} deg, {depth} mm deep: really overlapping"
+            );
+            for (p, q) in [(wall, blk), (blk, wall)] {
+                assert!(
+                    !b.separation_exceeds(p, q, 1e-6).expect("decided"),
+                    "{deg} deg, {depth} mm deep: proven apart, yet {common} mm³ shared"
+                );
+            }
+            let got = b.exact_pairs(&[(wall, blk, true)], 1e-6);
+            assert_eq!(got[0].apart, Some(Ok(false)), "{deg} deg, {depth} mm deep");
+            assert!(
+                matches!(got[0].common, Some(Ok(v)) if v > 0.0),
+                "{deg} deg, {depth} mm deep: {:?}",
+                got[0].common
+            );
+        }
+        for gap in [0.3, 2e-6] {
+            let blk = block_at(&mut b, x, y, -gap);
+            let sep = b.separation(wall, blk).expect("separation");
+            assert!(sep > 1e-6, "{deg} deg, {gap} mm clear: {sep}");
+            assert!(
+                b.separation_exceeds(wall, blk, 1e-6).expect("decided"),
+                "{deg} deg, {gap} mm clear"
+            );
+        }
+    }
+}
+
+/// The largest x of `solid` near y = 0, z = 20..30: 100 mm less the gap to a wide wall at
+/// x = 100 (measured with no box in the way: the wall is far from everything).
+fn x_extreme(b: &mut OcctBackend, solid: Handle) -> f64 {
+    let far = b.box3(2.0, 10.0, 10.0).expect("far block");
+    let far = b.translate(far, 100.0, -5.0, 20.0).expect("placed");
+    100.0 - b.separation(solid, far).expect("separation")
+}
+
+/// `separation_exceeds(1e-6)` of `wall` and a block at `x`, `y` (`depth` steps across the
+/// wall's extreme), both ways: never `true` for a block that shares volume with the wall, and
+/// `true` for one clearly apart (0.1 mm or more outside the extreme, and so measured). Returns (overlapping, apart) counts — so a caller can check
+/// its sweep really met both.
+fn sweep_blocks(b: &mut OcctBackend, wall: Handle, x: f64, y: f64, what: &str) -> (usize, usize) {
+    let (mut overlapping, mut apart) = (0, 0);
+    for k in -8..=8 {
+        let depth = 0.05 * f64::from(k);
+        let blk = block_at(b, x, y, depth);
+        let common = b.common_volume(wall, blk).expect("common");
+        let sep = b.separation(wall, blk).expect("separation");
+        for (p, q) in [(wall, blk), (blk, wall)] {
+            let got = b.separation_exceeds(p, q, 1e-6).expect("decided");
+            if common > 1e-9 {
+                assert!(
+                    !got,
+                    "{what}, {depth} mm deep: proven apart, yet {common} mm³ shared"
+                );
+            } else if depth <= -0.1 && sep > 0.01 {
+                assert!(got, "{what}, {depth} mm deep: {sep} mm apart, not proven");
+            }
+        }
+        if common > 1e-9 {
+            overlapping += 1;
+        } else if depth <= -0.1 && sep > 0.01 {
+            apart += 1;
+        }
+    }
+    (overlapping, apart)
+}
+
+#[test]
+fn curved_walls_are_never_proven_apart_from_a_block_in_their_bulge() {
+    let mut b = OcctBackend::new();
+    // An extruded closed spline (a surface of extrusion of a periodic B-spline), symmetric
+    // about the X axis so its x-extreme lies at y = 0; started at different landmarks, so the
+    // extreme falls at different parameters (and between the samples of a sampled box).
+    let landmarks = [
+        (60.0, 0.0),
+        (40.0, 30.0),
+        (0.0, 40.0),
+        (-40.0, 30.0),
+        (-60.0, 0.0),
+        (-40.0, -30.0),
+        (0.0, -40.0),
+        (40.0, -30.0),
+    ];
+    for start in [0, 1, 3] {
+        let mut pts = landmarks.to_vec();
+        pts.rotate_left(start);
+        let face = b.profile_spline(&pts).expect("spline");
+        let solid = b.extrude(face, 50.0).expect("extruded");
+        let x = x_extreme(&mut b, solid);
+        let (o, a) = sweep_blocks(&mut b, solid, x, 0.0, "spline");
+        assert!(
+            o > 0 && a > 0,
+            "spline from {start}: {o} overlapping, {a} apart"
+        );
+    }
+    // A revolved spline section (a surface of revolution about +Z), x = radius, y = height;
+    // its outer equator near radius 38 at height 0, turned so samples miss it.
+    let section = [
+        (38.0, 25.0),
+        (35.0, 31.0),
+        (30.0, 33.0),
+        (25.0, 31.0),
+        (22.0, 25.0),
+        (25.0, 19.0),
+        (30.0, 17.0),
+        (35.0, 19.0),
+    ];
+    for deg in [5.625_f64, 0.0, 17.0] {
+        let face = b.profile_spline(&section).expect("section");
+        let solid = b
+            .revolve_profile(face, ProfileAxis::Y, std::f64::consts::TAU)
+            .expect("revolved");
+        let solid = b
+            .rotate(solid, 0.0, 0.0, 1.0, deg.to_radians())
+            .expect("turned");
+        let x = x_extreme(&mut b, solid);
+        let (o, a) = sweep_blocks(&mut b, solid, x, 0.0, "revolved spline");
+        assert!(
+            o > 0 && a > 0,
+            "revolved {deg} deg: {o} overlapping, {a} apart"
+        );
+    }
+    // A partial torus (major radius 30, minor 5: a circle section revolved 210 deg), turned so
+    // its outer equator crosses +X.
+    for deg in [-24.375_f64, -30.0, -100.0] {
+        let section: Vec<OutlinePoint> =
+            datum_core::geom::circle_outline((30.0, 25.0), 5.0).to_vec();
+        let face = b.profile_outline(&section).expect("circle");
+        let solid = b
+            .revolve_profile(face, ProfileAxis::Y, 210f64.to_radians())
+            .expect("revolved");
+        let solid = b
+            .rotate(solid, 0.0, 0.0, 1.0, deg.to_radians())
+            .expect("turned");
+        let (o, a) = sweep_blocks(&mut b, solid, 35.0, 0.0, "torus");
+        assert!(
+            o > 0 && a > 0,
+            "torus {deg} deg: {o} overlapping, {a} apart"
+        );
+    }
 }
