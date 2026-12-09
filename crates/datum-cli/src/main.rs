@@ -3031,6 +3031,7 @@ fn assemble_deliverable(
         .map(|(_, o)| o.clone());
     let uncertified = uncertified_joints(&joints);
     let concurrent = phases::concurrent();
+    phases::lower_check_view_ahead(concurrent, &check);
     std::thread::scope(|scope| {
         let check = &check;
         let (graph, solved) = (&graph, &solved);

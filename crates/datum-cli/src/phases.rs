@@ -138,6 +138,44 @@ impl<'scope> Lane<'scope> {
     }
 }
 
+/// Lower the check view `view` on this thread's check backend BEFORE the lanes start, when
+/// they will run (`lanes`) and the persistent geometry cache is on. Every lane lowers the
+/// check view first; side by side they would build the same geometry three times over,
+/// sharing the cores. Lowered here alone, it has every worker of the parallel lowering
+/// (`datum_core::geom::parallel`) to itself and leaves its costly results in the cache, so
+/// each lane then lowers the view from the cache — and this thread's own check finds it in
+/// its backend's lowering memo. Nothing is read from the result: the checks lower the view
+/// themselves, at their place, and get what they always get (a lowering is a deterministic
+/// function of the design; the cache and the memo serve exactly what a build makes). A
+/// lowering that fails or panics here leaves this thread a fresh backend, and the check that
+/// lowers the view next reports it in its place.
+#[cfg(feature = "occt")]
+pub fn lower_check_view_ahead(lanes: bool, view: &datum_core::ir::Design) {
+    use datum_core::geom::GeometryBackend;
+    if !lanes {
+        return;
+    }
+    let t = datum_core::profile::Stamp::now();
+    let lowered = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        crate::with_check_backend(|backend| {
+            backend.geom_cache_enabled().then(|| {
+                datum_core::geom::lower_with_placements_with_warnings(view, backend).is_ok()
+            })
+        })
+    }));
+    match lowered {
+        Ok(Some(true)) => {
+            datum_core::ride_assembly::note("assembly: the check view lowered ahead", t);
+        }
+        Ok(None) => {}
+        Ok(Some(false)) | Err(_) => crate::release_check_backend(),
+    }
+}
+
+/// Without the kernel there is nothing to lower ahead.
+#[cfg(not(feature = "occt"))]
+pub fn lower_check_view_ahead(_lanes: bool, _view: &datum_core::ir::Design) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

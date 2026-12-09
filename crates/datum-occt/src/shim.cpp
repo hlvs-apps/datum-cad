@@ -560,6 +560,58 @@ void OcctCtx::arena_truncate(std::size_t len, std::uint64_t mark_epoch) {
   ++epoch;
 }
 
+std::unique_ptr<ShapeBundle> OcctCtx::arena_export(std::size_t len, std::uint64_t mark_epoch,
+                                                   rust::Vec<std::size_t>& handles) {
+  // The same staleness rule as `arena_truncate` (checked BEFORE anything moves).
+  if (mark_epoch > epoch || len > shapes.size() ||
+      (len > 0 && gens[len - 1] > mark_epoch)) {
+    throw std::runtime_error(
+        "arena_export: the mark is stale (an earlier truncate already released part of "
+        "the arena it names)");
+  }
+  try {
+    auto bundle = std::make_unique<ShapeBundle>();
+    bundle->shapes.reserve(shapes.size() - len);
+    for (std::size_t slot = len; slot < shapes.size(); ++slot) {
+      handles.push_back((static_cast<std::size_t>(gens[slot]) << HANDLE_SLOT_BITS) | slot);
+      bundle->shapes.push_back(shapes[slot]);
+    }
+    // The arena lets go of every exported shape: the bundle holds the only references
+    // this context had (its kept memo shapes are deep copies sharing no TShape with them).
+    arena_truncate(len, mark_epoch);
+    return bundle;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT arena_export: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT arena_export: unknown C++ exception");
+  }
+}
+
+rust::Vec<std::size_t> OcctCtx::arena_import(std::unique_ptr<ShapeBundle> bundle) {
+  try {
+    rust::Vec<std::size_t> out;
+    if (!bundle) {
+      throw std::runtime_error("arena_import: no bundle");
+    }
+    if (bundle->shapes.size() > HANDLE_SLOT_MASK - shapes.size()) {
+      throw std::runtime_error("the shape arena is full (2^32 shapes)");
+    }
+    out.reserve(bundle->shapes.size());
+    for (const TopoDS_Shape& s : bundle->shapes) {
+      out.push_back(push(s));
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT arena_import: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT arena_import: unknown C++ exception");
+  }
+}
+
 // ---- the geometry MEMO (P2) ------------------------------------------------------
 // Every TShape of `s` (the root and all its sub-shapes), by identity. Membership tests
 // only — the set's pointer order never reaches a result.
@@ -11391,9 +11443,85 @@ ImportResult import_step(OcctCtx& ctx, rust::Str path) {
 // `import_geometry x "f.stp#name";`: the FIRST label of the file's assembly tree (free
 // shapes in order, then depth first) whose instance name or product name is exactly
 // `name`, with everything under it at its accumulated place in the file — a sub-assembly
-// of a supplier's or a customer's STEP without the rest of it.
-ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product,
-                                 rust::Slice<const std::uint8_t> snapshot, bool& reusable) {
+// of a supplier's or a customer's STEP without the rest of it. Null when none matches.
+static TopoDS_Shape find_step_product(const Handle(XCAFDoc_ShapeTool)& shapes,
+                                      const std::string& want) {
+  auto name_of = [](const TDF_Label& l) {
+    Handle(TDataStd_Name) n;
+    if (!l.FindAttribute(TDataStd_Name::GetID(), n)) {
+      return std::string();
+    }
+    return std::string(TCollection_AsciiString(n->Get()).ToCString());
+  };
+  TopoDS_Shape found;
+  XcafWalkBounds bounds;
+  // The assemblies whose whole sub-tree was searched without a match: at their next
+  // instance only the instance's own name is compared (the sub-tree is the same), so a
+  // product instanced again and again is searched once — never 2^depth times. (Asked
+  // for membership only, never iterated: the search order stays the tree's.)
+  TDF_LabelMap searched;
+  std::function<bool(const TDF_Label&, const TopLoc_Location&, int)> walk =
+      [&](const TDF_Label& lab, const TopLoc_Location& loc, int depth) -> bool {
+    bounds.step(depth);
+    TDF_Label ref = lab;
+    TopLoc_Location here = loc;
+    if (shapes->IsReference(lab)) {
+      shapes->GetReferredShape(lab, ref);
+      here = loc * shapes->GetLocation(lab);
+    }
+    if (name_of(lab) == want || name_of(ref) == want) {
+      TopoDS_Shape s = shapes->GetShape(ref);
+      if (!s.IsNull()) {
+        found = s.Moved(here);
+        return true;
+      }
+    }
+    if (shapes->IsAssembly(ref) && !searched.Contains(ref)) {
+      TDF_LabelSequence children;
+      shapes->GetComponents(ref, children);
+      for (Standard_Integer i = 1; i <= children.Length(); ++i) {
+        if (walk(children(i), here, depth + 1)) {
+          return true;
+        }
+      }
+      searched.Add(ref);
+    }
+    return false;
+  };
+  TDF_LabelSequence roots;
+  shapes->GetFreeShapes(roots);
+  for (Standard_Integer i = 1; i <= roots.Length() && found.IsNull(); ++i) {
+    walk(roots(i), TopLoc_Location(), 0);
+  }
+  return found;
+}
+
+// Whether a found product carries no tessellation. The persistent B-rep representation
+// omits triangulations, so a product whose STEP file supplies one is never cached.
+static bool step_product_has_no_mesh(const TopoDS_Shape& found) {
+  bool clean = true;
+  TopLoc_Location meshLoc;
+  for (TopExp_Explorer ex(found, TopAbs_FACE); clean && ex.More(); ex.Next()) {
+    clean = BRep_Tool::Triangulations(TopoDS::Face(ex.Current()), meshLoc).IsEmpty();
+  }
+  for (TopExp_Explorer ex(found, TopAbs_EDGE); clean && ex.More(); ex.Next()) {
+    const auto edge = TopoDS::Edge(ex.Current());
+    Handle(Poly_PolygonOnTriangulation) polygon;
+    Handle(Poly_Triangulation) mesh;
+    BRep_Tool::PolygonOnTriangulation(edge, polygon, mesh, meshLoc);
+    clean = polygon.IsNull() && BRep_Tool::Polygon3D(edge, meshLoc).IsNull();
+  }
+  return clean;
+}
+
+// One transfer of the STEP file, then `product` pushed into the arena and, when
+// `other_bytes` / `other_lens` are given, each product of `others` collected from the SAME
+// document as exact B-rep bytes (see `import_step_product_with` in shim.h).
+static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str product,
+                                         rust::Slice<const std::uint8_t> snapshot,
+                                         const std::vector<std::string>& others,
+                                         bool& reusable, rust::Vec<std::uint8_t>* other_bytes,
+                                         rust::Vec<std::uint64_t>* other_lens) {
   try {
     const std::string p = to_std(path);
     const std::string want = to_std(product);
@@ -11428,53 +11556,7 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
       throw std::runtime_error("STEP transfer failed");
     }
     Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
-    auto name_of = [](const TDF_Label& l) {
-      Handle(TDataStd_Name) n;
-      if (!l.FindAttribute(TDataStd_Name::GetID(), n)) {
-        return std::string();
-      }
-      return std::string(TCollection_AsciiString(n->Get()).ToCString());
-    };
-    TopoDS_Shape found;
-    XcafWalkBounds bounds;
-    // The assemblies whose whole sub-tree was searched without a match: at their next
-    // instance only the instance's own name is compared (the sub-tree is the same), so a
-    // product instanced again and again is searched once — never 2^depth times. (Asked
-    // for membership only, never iterated: the search order stays the tree's.)
-    TDF_LabelMap searched;
-    std::function<bool(const TDF_Label&, const TopLoc_Location&, int)> walk =
-        [&](const TDF_Label& lab, const TopLoc_Location& loc, int depth) -> bool {
-      bounds.step(depth);
-      TDF_Label ref = lab;
-      TopLoc_Location here = loc;
-      if (shapes->IsReference(lab)) {
-        shapes->GetReferredShape(lab, ref);
-        here = loc * shapes->GetLocation(lab);
-      }
-      if (name_of(lab) == want || name_of(ref) == want) {
-        TopoDS_Shape s = shapes->GetShape(ref);
-        if (!s.IsNull()) {
-          found = s.Moved(here);
-          return true;
-        }
-      }
-      if (shapes->IsAssembly(ref) && !searched.Contains(ref)) {
-        TDF_LabelSequence children;
-        shapes->GetComponents(ref, children);
-        for (Standard_Integer i = 1; i <= children.Length(); ++i) {
-          if (walk(children(i), here, depth + 1)) {
-            return true;
-          }
-        }
-        searched.Add(ref);
-      }
-      return false;
-    };
-    TDF_LabelSequence roots;
-    shapes->GetFreeShapes(roots);
-    for (Standard_Integer i = 1; i <= roots.Length() && found.IsNull(); ++i) {
-      walk(roots(i), TopLoc_Location(), 0);
-    }
+    TopoDS_Shape found = find_step_product(shapes, want);
     if (found.IsNull()) {
       throw std::runtime_error("no product named `" + want + "` in the STEP file");
     }
@@ -11483,17 +11565,37 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
     }
     // The persistent B-rep representation omits triangulations. Preserve any
     // tessellation supplied by the STEP file by leaving its product uncached.
-    reusable = reusable && reader.ExternFiles().IsEmpty();
-    TopLoc_Location meshLoc;
-    for (TopExp_Explorer ex(found, TopAbs_FACE); reusable && ex.More(); ex.Next()) {
-      reusable = BRep_Tool::Triangulations(TopoDS::Face(ex.Current()), meshLoc).IsEmpty();
-    }
-    for (TopExp_Explorer ex(found, TopAbs_EDGE); reusable && ex.More(); ex.Next()) {
-      const auto edge = TopoDS::Edge(ex.Current());
-      Handle(Poly_PolygonOnTriangulation) polygon;
-      Handle(Poly_Triangulation) mesh;
-      BRep_Tool::PolygonOnTriangulation(edge, polygon, mesh, meshLoc);
-      reusable = polygon.IsNull() && BRep_Tool::Polygon3D(edge, meshLoc).IsNull();
+    const bool file_reusable = reusable && reader.ExternFiles().IsEmpty();
+    reusable = file_reusable && step_product_has_no_mesh(found);
+    if (other_bytes != nullptr && other_lens != nullptr) {
+      for (const std::string& other : others) {
+        std::uint64_t len = UINT64_MAX;
+        // Each other product exactly as its own import reads it (the same walk over the
+        // same document), kept only when that import would cache it and it reads back
+        // exactly. Any failure leaves it to its own import, which reports it.
+        try {
+          TopoDS_Shape o;
+          if (file_reusable) {
+            o = find_step_product(shapes, other);
+          }
+          if (!o.IsNull() && TopExp_Explorer(o, TopAbs_SOLID).More() &&
+              step_product_has_no_mesh(o)) {
+            const std::string bytes = exact_brep_write(o);
+            TopoDS_Shape back;
+            if (exact_brep_read(bytes, back) && exact_brep_write(back) == bytes) {
+              for (const char c : bytes) {
+                other_bytes->push_back(static_cast<std::uint8_t>(c));
+              }
+              len = bytes.size();
+            }
+          }
+        } catch (const Standard_Failure&) {
+          len = UINT64_MAX;
+        } catch (const std::exception&) {
+          len = UINT64_MAX;
+        }
+        other_lens->push_back(len);
+      }
     }
     ImportResult r;
     r.handle = ctx.push(found);
@@ -11506,6 +11608,25 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
   } catch (...) {
     throw std::runtime_error("OCCT STEP import: unknown C++ exception");
   }
+}
+
+ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product,
+                                 rust::Slice<const std::uint8_t> snapshot, bool& reusable) {
+  return import_step_products(ctx, path, product, snapshot, {}, reusable, nullptr, nullptr);
+}
+
+ImportResult import_step_product_with(OcctCtx& ctx, rust::Str path, rust::Str product,
+                                      rust::Slice<const std::uint8_t> snapshot,
+                                      rust::Slice<const rust::String> others, bool& reusable,
+                                      rust::Vec<std::uint8_t>& other_bytes,
+                                      rust::Vec<std::uint64_t>& other_lens) {
+  std::vector<std::string> names;
+  names.reserve(others.size());
+  for (const rust::String& o : others) {
+    names.emplace_back(o.data(), o.size());
+  }
+  return import_step_products(ctx, path, product, snapshot, names, reusable, &other_bytes,
+                              &other_lens);
 }
 
 ImportResult import_stl(OcctCtx& ctx, rust::Str path) {

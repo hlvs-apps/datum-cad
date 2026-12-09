@@ -201,6 +201,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
+    geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
@@ -444,7 +445,24 @@ A named product imported from a self-contained STEP can also use this cache. On 
 lookup datum reads the file again and keys the product by its name and the file bytes.
 OCCT transfers that same snapshot on a miss. STEP files with external references use
 the path reader on every build. The snapshot optimization currently covers files up to
-64 MiB.
+64 MiB. A miss transfers the file ONCE for every product the design imports from it
+(`GeometryBackend::import_step_product_among`): the other products are kept as their own
+imports would read them, one transfer at a time per process, so a check lane or a lowering
+worker that misses the same product reads it back instead of transferring the file again.
+
+Parallel lowering (`crates/datum-core/src/geom/parallel.rs`): at an assembly's top-level
+`union`, every member sub-tree that nothing else reads (closed, of kinds that read only their
+inputs, worth a kernel call) is a JOB; worker threads, each with its own backend
+(`GeometryBackend::lowering_fork`), lower the jobs while the walk goes on, and the walk ADOPTS
+each job where it reaches it — the worker's shapes move into its arena (`arena_export` /
+`arena_import`) and its placements, warnings and marks land where the walk would have recorded
+them. Jobs with the same content go to one worker in walk order (its memo serves the repeats).
+Workers of all lowerings together stay within rayon's thread count. Results are identical to
+the serial walk (`datum-occt/tests/parallel_lowering.rs`: every example, worker counts, cache
+cold / warm); `DATUM_PARALLEL_LOWERING=off` (or `0` / `false` / `no`) lowers serially. With
+concurrent checks and the cache on, `datum assembly` lowers the check view once on the main
+thread BEFORE the lanes start (`phases::lower_check_view_ahead`), so each lane lowers it from
+the cache instead of three lanes building it side by side.
 
 Inside assemblies, the lowering can also reuse the result of a `fuse`, `cut` or
 `intersect` after building its operands and recording their placements. The disk

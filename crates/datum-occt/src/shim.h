@@ -27,6 +27,14 @@ namespace datum_occt {
 // the complete definition is included where they are defined / called).
 struct ImportResult;
 struct MateResult;
+
+// Shapes MOVED out of one context's arena (`OcctCtx::arena_export`) into another's
+// (`OcctCtx::arena_import`): how a parallel lowering's worker hands the shapes it built
+// to the context that lowers the design. The bundle owns its shapes exclusively — the
+// exporting arena no longer holds them — so it may cross threads.
+struct ShapeBundle {
+  std::vector<TopoDS_Shape> shapes;
+};
 struct BBoxResult;
 struct CentroidResult;
 struct PairAnswerRaw;
@@ -70,6 +78,14 @@ struct OcctCtx {
   // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
   rust::Vec<std::uint8_t> brep_bytes(std::size_t h);
   std::size_t brep_load(rust::Slice<const std::uint8_t> bytes);
+  // Parallel lowering: MOVE every shape created since the mark (len, epoch) out of the
+  // arena into a bundle, in arena order, and write their handles to `handles`; the arena
+  // is then truncated to the mark (every one of those handles is stale here afterwards).
+  // A stale mark throws, like `arena_truncate`.
+  std::unique_ptr<ShapeBundle> arena_export(std::size_t len, std::uint64_t epoch,
+                                            rust::Vec<std::size_t>& handles);
+  // Push every shape of `bundle` into the arena, in its order; their new handles.
+  rust::Vec<std::size_t> arena_import(std::unique_ptr<ShapeBundle> bundle);
 
   // Primitives.
   std::size_t cylinder(double diameter, double height);
@@ -675,6 +691,18 @@ ImportResult import_step(OcctCtx& ctx, rust::Str path);
 // One product / sub-assembly of a STEP file, by name (`import_geometry x "f.stp#name";`).
 ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product,
                                  rust::Slice<const std::uint8_t> snapshot, bool& reusable);
+// `import_step_product` of `product` that ALSO reads each product named in `others` from
+// the SAME transfer of the snapshot: for each other product its exact B-rep bytes (the
+// `brep_bytes` format, an exact round trip) are appended to `other_bytes` and their length
+// to `other_lens` — or u64::MAX where that product is not found, holds no solid, is not
+// reusable (as `reusable` is decided for `product`) or does not read back exactly. One
+// transfer of the file instead of one per product; the caller stores each under its
+// product's cache key, so a later import of it reads back what its own import would build.
+ImportResult import_step_product_with(OcctCtx& ctx, rust::Str path, rust::Str product,
+                                      rust::Slice<const std::uint8_t> snapshot,
+                                      rust::Slice<const rust::String> others, bool& reusable,
+                                      rust::Vec<std::uint8_t>& other_bytes,
+                                      rust::Vec<std::uint64_t>& other_lens);
 ImportResult import_stl(OcctCtx& ctx, rust::Str path);
 
 // Resolve + measure a foreign part's dominant MATE feature (Pillar 5 Phase 3). A FREE

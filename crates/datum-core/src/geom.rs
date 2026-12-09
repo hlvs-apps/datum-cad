@@ -62,6 +62,9 @@ use crate::span::Span;
 pub mod brep;
 pub mod fem;
 pub mod memo;
+pub mod parallel;
+
+pub use parallel::{ArenaBundle, LoweringFork, PARALLEL_LOWERING_ENV};
 
 pub use brep::{
     BSplineCurve2, BSplineCurve3, BSplineSurface, BrepCoedge, BrepCurve, BrepCurve2d, BrepDesc,
@@ -2023,6 +2026,21 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// [`Self::import_step_product`] of `product`, told the OTHER products of the same
+    /// file the design reads (`others`): a backend with a persistent geometry cache may
+    /// read them all from the one transfer of the file this import makes, and keep each
+    /// where its own later import finds it (the cache entry that import would write), so a
+    /// file with several imported products is transferred once, not once per product. The
+    /// result is that of [`Self::import_step_product`]; the default is exactly that.
+    fn import_step_product_among(
+        &mut self,
+        path: &std::path::Path,
+        product: &str,
+        _others: &[String],
+    ) -> GeometryResult<(Handle, String)> {
+        self.import_step_product(path, product)
+    }
+
     /// Read a foreign STL mesh from `path` (Pillar 5), returning the imported solid's
     /// [`Handle`] AND a deterministic content hash of the file BYTES (§4.2). The OCCT
     /// backend reads it with `RWStl::ReadFile` (gated on success), so a missing/
@@ -2678,6 +2696,36 @@ pub trait GeometryBackend {
     fn memo_instance(&mut self, _slot: MemoSlot) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend has no geometry memo storage (memo_instance unimplemented)",
+        ))
+    }
+
+    /// PARALLEL LOWERING ([`parallel`]): a factory of fresh, empty backends configured like
+    /// this one (geometry memo, persistent cache), each made ON the worker thread that uses
+    /// it, which lowers independent sub-trees of a design concurrently; their shapes then
+    /// move into this backend ([`arena_export`](Self::arena_export) /
+    /// [`arena_import`](Self::arena_import)). `None` (the default): every lowering is serial.
+    fn lowering_fork(&self) -> Option<LoweringFork<Self>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// PARALLEL LOWERING: MOVE every shape created after `mark` out of this backend's arena,
+    /// in arena order, together with the handles they had here (every one of them is stale
+    /// here afterwards: the arena is truncated to `mark`). The default refuses.
+    fn arena_export(&mut self, _mark: ArenaMark) -> GeometryResult<(ArenaBundle, Vec<Handle>)> {
+        Err(GeometryError::new(
+            "this backend cannot move shapes to another (arena_export unimplemented)",
+        ))
+    }
+
+    /// PARALLEL LOWERING: push every shape of `bundle` (from another backend of the same
+    /// kind's [`arena_export`](Self::arena_export)) into this arena, in order; their new
+    /// handles. The default refuses.
+    fn arena_import(&mut self, _bundle: ArenaBundle) -> GeometryResult<Vec<Handle>> {
+        Err(GeometryError::new(
+            "this backend cannot adopt shapes from another (arena_import unimplemented)",
         ))
     }
 
@@ -6348,6 +6396,7 @@ pub fn member_transforms(
 
 /// Member placements for one assembly graph. A union can be scoped to its deliverable,
 /// while a fuse always uses the design's graph. Nested operations share these poses.
+#[derive(Clone)]
 pub struct MemberTransforms(std::collections::BTreeMap<ShapeId, crate::assembly::Transform>);
 
 impl MemberTransforms {
@@ -6397,12 +6446,12 @@ struct Lowerer<'a, B: GeometryBackend> {
     warnings: Vec<Diagnostic>,
     /// P2: this lowering's structural memo plan ([`memo`]) — `None` when the backend
     /// does not memoize (or its memo is switched off), and then every shape is built.
-    memo: Option<memo::MemoPlan>,
+    memo: Option<std::sync::Arc<memo::MemoPlan>>,
     /// P4: the content digest of every shape the backend's persistent geometry cache may
     /// serve ([`memo::content_digests`]) — `None` when the backend has no cache switched on.
-    digests: Option<Vec<Option<memo::GeomDigest>>>,
+    digests: Option<std::sync::Arc<Vec<Option<memo::GeomDigest>>>>,
     /// Persistent result keys for booleans whose compound operands must still be walked.
-    boolean_digests: Option<Vec<Option<memo::GeomDigest>>>,
+    boolean_digests: Option<std::sync::Arc<Vec<Option<memo::GeomDigest>>>>,
     /// The deliverable this lowering builds ([`lower_root`]'s `root`): its assembly is
     /// PLACED by its own connector graph ([`union_assembly_graph`]) — an emitted
     /// deliverable that is not the design's last-built shape is still solved, never
@@ -6415,6 +6464,11 @@ struct Lowerer<'a, B: GeometryBackend> {
     fuse_members: Option<std::collections::BTreeSet<ShapeId>>,
     /// Roots whose geometry includes a compound with a connector-transformed member.
     transformed_compounds: std::collections::BTreeSet<ShapeId>,
+    /// Whether this walker may hand independent sub-trees to worker backends
+    /// ([`parallel`]): the top-level walker of a lowering, never a worker's own.
+    may_fork: bool,
+    /// The sub-trees worker backends are lowering for this walker right now ([`parallel`]).
+    jobs: Option<parallel::Jobs>,
 }
 
 impl<'a, B: GeometryBackend> Lowerer<'a, B> {
@@ -6424,7 +6478,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
         let memo = backend
             .geom_memo()
             .filter(|m| m.enabled())
-            .map(|m| m.plan(design));
+            .map(|m| std::sync::Arc::new(m.plan(design)));
         let digests = backend
             .geom_cache_enabled()
             .then(|| memo::content_digests(design, &|c| cacheable_compound(design, c)));
@@ -6436,7 +6490,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
                         && digests.get(s.id.0).is_some_and(Option::is_none)
                 })
             })
-            .map(|_| memo::boolean_result_digests(design));
+            .map(|_| std::sync::Arc::new(memo::boolean_result_digests(design)));
         Lowerer {
             design,
             backend,
@@ -6445,7 +6499,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             placements: Vec::new(),
             warnings: Vec::new(),
             memo,
-            digests,
+            digests: digests.map(std::sync::Arc::new),
             boolean_digests,
             root: None,
             union_poses: None,
@@ -6453,6 +6507,8 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             fuse_poses: None,
             fuse_members: None,
             transformed_compounds: std::collections::BTreeSet::new(),
+            may_fork: true,
+            jobs: None,
         }
     }
 }
@@ -6467,6 +6523,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     fn lower_shape(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
         if let Some(Some(h)) = self.cache.get(id.0) {
             return Ok(Some(*h));
+        }
+        // A sub-tree a worker backend lowered for this walk ([`parallel`]): adopted here,
+        // where the walk would have lowered it.
+        if self.jobs.is_some() {
+            if let Some(h) = self.adopt_job(id) {
+                return Ok(Some(h));
+            }
         }
         let sid = self.memo.as_ref().and_then(|plan| plan.struct_of(id));
         if let Some(h) = sid.and_then(|sid| self.memo_instance(sid)) {
@@ -7244,9 +7307,25 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // A `#product` selector reads only that STEP product (E0498 when none has the
         // name).
         if let Some(product) = self.design.asset_products.get(&asset) {
+            // The design's other products of the same file: the backend may read them from
+            // this import's one transfer of it (`import_step_product_among`).
+            let this = self.design.imported_assets.get(asset.0).map(|a| &a.path);
+            let others: Vec<String> = self
+                .design
+                .asset_products
+                .iter()
+                .filter(|&(a, p)| {
+                    *a != asset
+                        && p != product
+                        && self.design.imported_assets.get(a.0).map(|d| &d.path) == this
+                })
+                .map(|(_, p)| p.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
             let (handle, hash) = self
                 .backend
-                .import_step_product(&path, product)
+                .import_step_product_among(&path, product, &others)
                 .map_err(|e| {
                     let span = e.span.unwrap_or(span);
                     let missing = e.message.contains("no product named");
@@ -9465,20 +9544,25 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         {
             self.transformed_compounds.insert(shape.id);
         }
-        let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
-        for (&input, tf) in shape.inputs.iter().zip(poses) {
-            let member = self.lower_shape(input)?.ok_or_else(|| {
-                Diagnostic::error("union member is a construction datum, not a solid", span)
-                    .with_code("E0407")
-            })?;
-            // The solved transform for this member (identity if unsolved).
-            let placed_member = self.apply_transform(member, &tf, span)?;
-            placed.push(placed_member);
-            // Record the member's PLACED handle against the IR shape it was built
-            // from, so the discharge engine / collision check can measure it in
-            // assembly position.
-            self.placements.push((input, placed_member));
-        }
+        // The members' independent sub-trees may be lowered on worker backends meanwhile
+        // ([`parallel`]); the walk below adopts each where it reaches it.
+        let placed = self.with_jobs(shape.id, |this| {
+            let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
+            for (&input, tf) in shape.inputs.iter().zip(poses) {
+                let member = this.lower_shape(input)?.ok_or_else(|| {
+                    Diagnostic::error("union member is a construction datum, not a solid", span)
+                        .with_code("E0407")
+                })?;
+                // The solved transform for this member (identity if unsolved).
+                let placed_member = this.apply_transform(member, &tf, span)?;
+                placed.push(placed_member);
+                // Record the member's PLACED handle against the IR shape it was built
+                // from, so the discharge engine / collision check can measure it in
+                // assembly position.
+                this.placements.push((input, placed_member));
+            }
+            Ok(placed)
+        })?;
         if placed.len() == 1 {
             // A single-member union is just that member.
             return Ok(placed[0]);
