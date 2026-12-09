@@ -474,7 +474,7 @@ key, behind the cache's salt of every source and version) and a later run settle
 refused without meshing: on the Verschalung one B-spline part was meshed at two deflections,
 both above the bound, in every run (about 19 s of meshing and a 3.5 GB transient); warm, the
 meshing drops from 25 s to under 5 s and the peak with every lane from 10.9 - 11.6 GB to
-9.2 - 9.8 GB. A lane gives the memory its finished checks freed back to the system
+9.0 - 9.8 GB (in sequence 8.9 GB to 5.8 GB). A lane gives the memory its finished checks freed back to the system
 (`memory::give_back_freed`, glibc `malloc_trim`), so the checks still running do not grow on
 top of it (the insertion search's plateau: 5.1 GB instead of 7.4 GB). `DATUM_SHARED_MESHES=off`
 (or `0` / `false` / `no`; in the gate key) has every backend mesh its own parts and reads or
