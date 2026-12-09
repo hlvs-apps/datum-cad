@@ -113,6 +113,14 @@
 #include <gp_Pnt2d.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepExtrema_DistanceSS.hxx>
+#include <BRepExtrema_SeqOfSolution.hxx>
+#include <Extrema_ExtCS.hxx>
+#include <Extrema_ExtPS.hxx>
+#include <Extrema_ExtSS.hxx>
+#include <Extrema_POnCurv.hxx>
+#include <Extrema_POnSurf.hxx>
+#include <OSD_Parallel.hxx>
+#include <OSD_ThreadPool.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <Geom_Surface.hxx>
@@ -6542,6 +6550,820 @@ static bool holds_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner,
   return TopExp_Explorer(outer, TopAbs_FACE, TopAbs_SOLID).More() && meshes_hold(outer, near);
 }
 
+// ---- the boundary-gap engine -------------------------------------------------------------
+// BRepExtrema_DistShapeShape — the body of `boundary_gap` and `distance_of` — is the minimum
+// of BRepExtrema_DistanceSS over every vertex / edge / face pair whose boxes come close. Nearly
+// all of its time goes to work that depends on ONE face and is redone for every pair the face
+// is in: the face's UV bounds (BRepTools::UVBounds — for a plane, every edge's pcurve
+// projected anew, up to three times per edge-face pair) and its 2D classifier
+// (BRepTopAdaptor_FClass2d, built per edge-face pair). Two placed bodies of 100 + 40 faces
+// spend ~95 % of a 130 ms gap there.
+//
+// This engine runs the SAME algorithm — the same stages in the same order, the same pair
+// lists sorted the same way, the same task split (by the size of OCCT's default thread pool,
+// never by which threads are free), the same early stops, tolerance rules and per-task
+// reductions, and the same OCCT extrema and classifier calls with the same arguments — but
+// computes those two per-face results once per query and reuses them. Both are pure functions
+// of the face, so every distance it returns is the bit BRepExtrema_DistShapeShape returns.
+// It is written against OCCT 7.9.2's sources (BRepExtrema_DistShapeShape,
+// BRepExtrema_DistanceSS, BRepExtrema_ExtPF / ExtCF / ExtFF, BRepAdaptor_Surface,
+// GeomAdaptor_Surface's loading, BRepTopAdaptor_FClass2d::Perform — the same in 7.9.3) and
+// enabled only on those versions: any other measures with BRepExtrema_DistShapeShape until
+// its sources are checked again. Whatever it does not replicate — pairs without a face (vertex-vertex,
+// vertex-edge, edge-edge), faces without a known surface, edges without a 3D curve, infinite
+// faces — it hands to OCCT's own BRepExtrema_DistanceSS for that pair; a bare solid (OCCT's
+// inner-solution pass) or a shape without vertices goes to BRepExtrema_DistShapeShape whole,
+// and so does the whole query on ANY exception, so a failure is OCCT's own failure.
+#if OCC_VERSION_HEX >= 0x070902 && OCC_VERSION_HEX <= 0x070903
+#define DATUM_GAP_ENGINE 1
+#else
+#define DATUM_GAP_ENGINE 0
+#endif
+
+// Tests measure the same query through the engine and through BRepExtrema_DistShapeShape
+// (`set_gap_reference`): `true` sends this thread's gaps to BRepExtrema_DistShapeShape.
+static thread_local bool t_gap_reference = false;
+
+void set_gap_reference(bool on) { t_gap_reference = on; }
+
+// The queries the gap engine has measured on this thread (tests: it did, not OCCT).
+static thread_local std::uint64_t t_gap_engine_queries = 0;
+
+std::uint64_t gap_engine_queries() { return t_gap_engine_queries; }
+
+// Whether this thread's distances may spread over OCCT's thread pool (BRepExtrema's
+// SetMultiThread): yes, except on the worker of a batch whose workers already keep every
+// core busy (`pair_query`, `exact_pairs`) — there it only oversubscribes them. The value
+// never depends on it: the work is cut by the size of OCCT's default pool, never by which
+// threads run it.
+static thread_local bool t_kernel_parallel = true;
+
+// `t_kernel_parallel` set for one scope.
+struct KernelParallel {
+  bool saved;
+  explicit KernelParallel(bool on) noexcept : saved(t_kernel_parallel) { t_kernel_parallel = on; }
+  ~KernelParallel() { t_kernel_parallel = saved; }
+  KernelParallel(const KernelParallel&) = delete;
+  KernelParallel& operator=(const KernelParallel&) = delete;
+};
+
+#if DATUM_GAP_ENGINE
+namespace gap_engine {
+
+// BRepExtrema_DistShapeShape's default deflection (myEps) — the tolerance of every distance
+// comparison below.
+static constexpr double kEps = Precision::Confusion();
+
+enum class Kind { Vertex, Edge, Face };
+
+// One face's per-query memo: its UV bounds, built on first use (by whichever task needs them
+// first) and read-only after, and its BRepTopAdaptor_FClass2d — ONE PER THREAD: its Perform is
+// const but not safe to call from two threads at once (the NCollection_Sequence it reads moves
+// a cached cursor), so every thread classifying on the face builds its own (on one thread, one
+// per query).
+struct FaceMemo {
+  std::mutex lock;
+  std::atomic<bool> has_uv{false};
+  double uv[4] = {0.0, 0.0, 0.0, 0.0}; // BRepTools::UVBounds: UMin, UMax, VMin, VMax
+  std::vector<std::pair<std::thread::id, std::unique_ptr<BRepTopAdaptor_FClass2d>>> classifiers;
+  // A surface BRepAdaptor_Surface knows (not null, not GeomAbs_OtherSurface): only such a
+  // face is measured here; a pair with any other face goes to OCCT.
+  bool plain = false;
+  // BRep_Tool::NaturalRestriction, and then whether a surface bound is infinite —
+  // TRIM_INFINIT_FACE's first test.
+  bool natural = false;
+  bool natural_infinite = false;
+};
+
+// One operand: BRepExtrema_DistShapeShape's decomposition (TopExp::MapShapes) and boxes
+// (BRepBndLib::Add per sub-shape), in the same index order.
+struct Side {
+  TopTools_IndexedMapOfShape vertices, edges, faces;
+  std::vector<Bnd_Box> vertex_boxes, edge_boxes, face_boxes; // index i at [i - 1]
+  std::unique_ptr<FaceMemo[]> memos;
+
+  explicit Side(const TopoDS_Shape& s) {
+    TopExp::MapShapes(s, TopAbs_VERTEX, vertices);
+    TopExp::MapShapes(s, TopAbs_EDGE, edges);
+    TopExp::MapShapes(s, TopAbs_FACE, faces);
+    boxes(vertices, vertex_boxes);
+    boxes(edges, edge_boxes);
+    boxes(faces, face_boxes);
+    memos.reset(new FaceMemo[static_cast<std::size_t>(faces.Extent())]);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face& f = TopoDS::Face(faces(i));
+      FaceMemo& m = memos[static_cast<std::size_t>(i - 1)];
+      TopLoc_Location loc;
+      const Handle(Geom_Surface)& surface = BRep_Tool::Surface(f, loc);
+      m.plain = !surface.IsNull() &&
+                GeomAdaptor_Surface(surface).GetType() != GeomAbs_OtherSurface;
+      if (m.plain && BRep_Tool::NaturalRestriction(f)) {
+        m.natural = true;
+        double u1 = 0.0, u2 = 0.0, v1 = 0.0, v2 = 0.0;
+        BRep_Tool::Surface(f)->Bounds(u1, u2, v1, v2);
+        m.natural_infinite = Precision::IsInfinite(u1) || Precision::IsInfinite(u2) ||
+                             Precision::IsInfinite(v1) || Precision::IsInfinite(v2);
+      }
+    }
+  }
+
+  static void boxes(const TopTools_IndexedMapOfShape& map, std::vector<Bnd_Box>& out) {
+    out.reserve(static_cast<std::size_t>(map.Extent()));
+    for (int i = 1; i <= map.Extent(); ++i) {
+      Bnd_Box box;
+      BRepBndLib::Add(map(i), box);
+      out.push_back(box);
+    }
+  }
+
+  const TopTools_IndexedMapOfShape& map(Kind k) const {
+    return k == Kind::Vertex ? vertices : k == Kind::Edge ? edges : faces;
+  }
+  const std::vector<Bnd_Box>& box_list(Kind k) const {
+    return k == Kind::Vertex ? vertex_boxes : k == Kind::Edge ? edge_boxes : face_boxes;
+  }
+  FaceMemo& memo(int i) const { return memos[static_cast<std::size_t>(i - 1)]; }
+};
+
+// BRepTools::UVBounds(f), once per face.
+static const double* uv_bounds(FaceMemo& m, const TopoDS_Face& f) {
+  if (!m.has_uv.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> guard(m.lock);
+    if (!m.has_uv.load(std::memory_order_relaxed)) {
+      BRepTools::UVBounds(f, m.uv[0], m.uv[1], m.uv[2], m.uv[3]);
+      m.has_uv.store(true, std::memory_order_release);
+    }
+  }
+  return m.uv;
+}
+
+// BRepTopAdaptor_FClass2d(f, BRep_Tool::Tolerance(f)) — BRepExtrema_ExtCF's classifier —
+// once per face and thread (see FaceMemo). The object stays where it was built (a vector of
+// owners may move, not what they own) until the query ends.
+static const BRepTopAdaptor_FClass2d& face_classifier(FaceMemo& m, const TopoDS_Face& f) {
+  const std::thread::id me = std::this_thread::get_id();
+  {
+    std::lock_guard<std::mutex> guard(m.lock);
+    for (const auto& own : m.classifiers) {
+      if (own.first == me) {
+        return *own.second;
+      }
+    }
+  }
+  auto built = std::make_unique<BRepTopAdaptor_FClass2d>(f, BRep_Tool::Tolerance(f));
+  const BRepTopAdaptor_FClass2d& mine = *built;
+  std::lock_guard<std::mutex> guard(m.lock);
+  m.classifiers.emplace_back(me, std::move(built));
+  return mine;
+}
+
+// `BRepAdaptor_Surface surf(f)` (restricted to the face's UV bounds), with the bounds given:
+// BRepAdaptor_Surface::Initialize(f, Standard_True) is Initialize(f, Standard_False) — face,
+// transformation — and a GeomAdaptor_Surface loaded with the bounds in place of the
+// unbounded one. The face is a plain one (its surface is not null).
+static void restricted_surface(BRepAdaptor_Surface& surf, const TopoDS_Face& f, const double* uv) {
+  surf.Initialize(f, Standard_False);
+  TopLoc_Location loc;
+  const Handle(Geom_Surface)& surface = BRep_Tool::Surface(f, loc);
+  surf.ChangeSurface() = GeomAdaptor_Surface(surface, uv[0], uv[1], uv[2], uv[3]);
+}
+
+// BRepExtrema_DistanceSS's TRI_SOLUTION: `p` is not within Precision::Confusion() of a
+// point already found.
+static bool new_point(const std::vector<gp_Pnt>& found, const gp_Pnt& p) {
+  for (const gp_Pnt& q : found) {
+    if (q.Distance(p) <= Precision::Confusion()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// BRepExtrema_DistanceSS's isOnBoundary.
+static bool on_edge_boundary(const TopoDS_Edge& e, const gp_Pnt& p, double t, double ptol) {
+  for (TopoDS_Iterator it(e); it.More(); it.Next()) {
+    const TopoDS_Vertex& v = TopoDS::Vertex(it.Value());
+    const double vt = BRep_Tool::Parameter(v, e);
+    if (Abs(vt - t) < ptol && BRep_Tool::Pnt(v).Distance(p) < BRep_Tool::Tolerance(v)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// One BRepExtrema_DistanceSS: in, the reference distance; out, DistValue(), IsDone() and the
+// distances of Seq1Value() in order (all the final count of solutions depends on).
+struct PairResult {
+  double dist = 0.0;
+  bool done = false;
+  std::vector<double> sols;
+};
+
+static void occt_pair(const TopoDS_Shape& s1, const TopoDS_Shape& s2, const Bnd_Box& b1,
+                      const Bnd_Box& b2, PairResult& r) {
+  BRepExtrema_DistanceSS tool(s1, s2, b1, b2, r.dist, kEps);
+  r.dist = tool.DistValue();
+  r.done = tool.IsDone();
+  if (r.done) {
+    for (BRepExtrema_SeqOfSolution::Iterator it(tool.Seq1Value()); it.More(); it.Next()) {
+      r.sols.push_back(it.Value().Dist());
+    }
+  }
+}
+
+// BRepExtrema_ExtPF(point, face, MINMAX, Grad): the point-surface extrema on the face's UV
+// bounds the face holds (ON or IN).
+struct PointFace {
+  bool done = false;
+  std::vector<double> sq;
+  std::vector<Extrema_POnSurf> points;
+};
+
+static void point_face(const gp_Pnt& p, const TopoDS_Face& f, const double* uv, PointFace& out) {
+  BRepAdaptor_Surface surf;
+  surf.Initialize(f, Standard_False);
+  const double tol = Min(BRep_Tool::Tolerance(f), Precision::Confusion());
+  const double tol_u = Max(surf.UResolution(tol), Precision::PConfusion());
+  const double tol_v = Max(surf.VResolution(tol), Precision::PConfusion());
+  Extrema_ExtPS ext;
+  ext.SetFlag(Extrema_ExtFlag_MINMAX);
+  ext.SetAlgo(Extrema_ExtAlgo_Grad);
+  ext.Initialize(surf, uv[0], uv[1], uv[2], uv[3], tol_u, tol_v);
+  ext.Perform(p);
+  out.done = ext.IsDone();
+  if (!out.done) {
+    return;
+  }
+  BRepClass_FaceClassifier classifier;
+  const double face_tol = BRep_Tool::Tolerance(f);
+  for (int i = 1; i <= ext.NbExt(); ++i) {
+    double u = 0.0, v = 0.0;
+    ext.Point(i).Parameter(u, v);
+    classifier.Perform(f, gp_Pnt2d(u, v), face_tol);
+    const TopAbs_State state = classifier.State();
+    if (state == TopAbs_ON || state == TopAbs_IN) {
+      out.sq.push_back(ext.SquareDistance(i));
+      out.points.push_back(ext.Point(i));
+    }
+  }
+}
+
+// The smallest square distance, as a distance (DistanceSS's "Search minimum distance").
+static double least(const std::vector<double>& sq) {
+  double d = sq[0];
+  for (std::size_t i = 1; i < sq.size(); ++i) {
+    if (sq[i] < d) {
+      d = sq[i];
+    }
+  }
+  return sqrt(d);
+}
+
+// BRepExtrema_DistanceSS::Perform(vertex, face).
+static void vertex_face(const TopoDS_Vertex& vertex, const TopoDS_Face& f, FaceMemo& m,
+                        PairResult& r) {
+  PointFace ext;
+  point_face(BRep_Tool::Pnt(vertex), f, uv_bounds(m, f), ext);
+  if (!ext.done || ext.sq.empty()) {
+    return;
+  }
+  const double dmin = least(ext.sq);
+  if (!((dmin < r.dist - kEps) || (fabs(dmin - r.dist) < kEps))) {
+    return;
+  }
+  BRepClass_FaceClassifier classifier;
+  const double tol = BRep_Tool::Tolerance(f);
+  std::vector<gp_Pnt> on_face;
+  for (std::size_t i = 0; i < ext.sq.size(); ++i) {
+    if (fabs(dmin - sqrt(ext.sq[i])) < kEps) {
+      const gp_Pnt pt = ext.points[i].Value();
+      if (new_point(on_face, pt)) {
+        double u = 0.0, v = 0.0;
+        ext.points[i].Parameter(u, v);
+        classifier.Perform(f, gp_Pnt2d(u, v), tol);
+        if (classifier.State() == TopAbs_IN) {
+          if (r.dist > dmin) {
+            r.dist = dmin;
+          }
+          r.done = true;
+          r.sols.push_back(dmin);
+          on_face.push_back(pt);
+        }
+      }
+    }
+  }
+}
+
+// BRepExtrema_DistanceSS::Perform(edge, face) — the edge not degenerated, geometric, with a
+// 3D curve; the face plain and not trimmed by TRIM_INFINIT_FACE.
+static void edge_face(const TopoDS_Edge& e, const TopoDS_Face& f, FaceMemo& m, PairResult& r) {
+  BRepClass_FaceClassifier classifier;
+  const double* uv = uv_bounds(m, f);
+
+  // BRepExtrema_ExtCF ext(e, f): Initialize ...
+  BRepAdaptor_Surface surf;
+  restricted_surface(surf, f, uv);
+  BRepAdaptor_Curve edge_curve(e);
+  Handle(BRepAdaptor_Surface) hs = new BRepAdaptor_Surface(surf);
+  double tol_s = Min(BRep_Tool::Tolerance(f), Precision::Confusion());
+  tol_s = Min(surf.UResolution(tol_s), surf.VResolution(tol_s));
+  tol_s = Max(tol_s, Precision::PConfusion());
+  double tol_c = Min(BRep_Tool::Tolerance(e), Precision::Confusion());
+  tol_c = edge_curve.Resolution(tol_c);
+  tol_c = Max(tol_c, Precision::PConfusion());
+  Extrema_ExtCS ext;
+  ext.Initialize(*hs, uv[0], uv[1], uv[2], uv[3], tol_c, tol_s);
+  // ... and Perform.
+  double c1 = 0.0, c2 = 0.0;
+  BRep_Tool::Range(e, c1, c2);
+  BRepAdaptor_Curve curve(e);
+  Handle(BRepAdaptor_Curve) hc = new BRepAdaptor_Curve(curve);
+  ext.Perform(*hc, c1, c2);
+  std::vector<double> sq;
+  std::vector<Extrema_POnCurv> on_c;
+  std::vector<Extrema_POnSurf> on_s;
+  if (ext.IsDone() && !ext.IsParallel()) {
+    const BRepTopAdaptor_FClass2d& holds = face_classifier(m, f);
+    for (int i = 1; i <= ext.NbExt(); ++i) {
+      Extrema_POnCurv p1;
+      Extrema_POnSurf p2;
+      ext.Points(i, p1, p2);
+      double u = 0.0, v = 0.0;
+      p2.Parameter(u, v);
+      const TopAbs_State state = holds.Perform(gp_Pnt2d(u, v), Standard_False);
+      if (state == TopAbs_ON || state == TopAbs_IN) {
+        sq.push_back(ext.SquareDistance(i));
+        on_c.push_back(p1);
+        on_s.push_back(p2);
+      }
+    }
+  }
+
+  if (!sq.empty()) {
+    const double dmin = least(sq);
+    if ((dmin < r.dist - kEps) || (fabs(dmin - r.dist) < kEps)) {
+      const double tol = BRep_Tool::Tolerance(f);
+      std::vector<gp_Pnt> found_e, found_f;
+      for (std::size_t i = 0; i < sq.size(); ++i) {
+        if (fabs(dmin - sqrt(sq[i])) < kEps) {
+          const gp_Pnt pt1 = on_c[i].Value();
+          const gp_Pnt pt2 = on_s[i].Value();
+          if (new_point(found_e, pt1) || new_point(found_f, pt2)) {
+            const double t1 = on_c[i].Parameter();
+            if (!on_edge_boundary(e, pt1, t1, Precision::PConfusion())) {
+              double u = 0.0, v = 0.0;
+              on_s[i].Parameter(u, v);
+              classifier.Perform(f, gp_Pnt2d(u, v), tol);
+              if (classifier.State() == TopAbs_IN) {
+                if (r.dist > dmin) {
+                  r.dist = dmin;
+                }
+                r.done = true;
+                r.sols.push_back(dmin);
+                found_e.push_back(pt1);
+                found_f.push_back(pt2);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // A C0 edge: its C1 breaks against the face too.
+  double first = 0.0, last = 0.0;
+  const Handle(Geom_Curve) c3d = BRep_Tool::Curve(e, first, last);
+  if (c3d->Continuity() != GeomAbs_C0) {
+    return;
+  }
+  std::vector<double> c0;
+  GeomAdaptor_Curve gc(c3d, first, last);
+  const int intervals = gc.NbIntervals(GeomAbs_C1);
+  TColStd_Array1OfReal breaks(1, 1 + intervals);
+  gc.Intervals(breaks, GeomAbs_C1);
+  const double tol = BRep_Tool::Tolerance(f);
+  for (int i = 1; i <= breaks.Length(); ++i) {
+    const gp_Pnt p = gc.Value(breaks(i));
+    PointFace pf;
+    point_face(p, f, uv, pf);
+    if (!pf.done || pf.sq.empty()) {
+      continue;
+    }
+    const double dmin = least(pf.sq);
+    if ((dmin < r.dist - kEps) || (fabs(dmin - r.dist) < kEps)) {
+      for (std::size_t k = 0; k < pf.sq.size(); ++k) {
+        if (fabs(dmin - sqrt(pf.sq[k])) < kEps) {
+          double u = 0.0, v = 0.0;
+          pf.points[k].Parameter(u, v);
+          classifier.Perform(f, gp_Pnt2d(u, v), tol);
+          if (classifier.State() == TopAbs_IN) {
+            if (r.dist > dmin) {
+              r.dist = dmin;
+            }
+            r.done = true;
+            c0.push_back(dmin);
+          }
+        }
+      }
+    }
+  }
+  for (const double d : c0) { // MIN_SOLUTION
+    if (fabs(d - r.dist) < kEps) {
+      r.sols.push_back(d);
+    }
+  }
+}
+
+// BRepExtrema_DistanceSS::Perform(face, face) — both faces plain.
+static void face_face(const TopoDS_Face& f1, FaceMemo& m1, const TopoDS_Face& f2, FaceMemo& m2,
+                      PairResult& r) {
+  // BRepExtrema_ExtFF ext(f1, f2): Initialize(f2) ...
+  const double* uv2 = uv_bounds(m2, f2);
+  BRepAdaptor_Surface surf2;
+  restricted_surface(surf2, f2, uv2);
+  Handle(BRepAdaptor_Surface) hs2 = new BRepAdaptor_Surface(surf2);
+  double tol = Min(BRep_Tool::Tolerance(f2), Precision::Confusion());
+  tol = Min(surf2.UResolution(tol), surf2.VResolution(tol));
+  tol = Max(tol, Precision::PConfusion());
+  Extrema_ExtSS ext;
+  ext.Initialize(*hs2, uv2[0], uv2[1], uv2[2], uv2[3], tol);
+  // ... and Perform(f1, f2).
+  const double* uv1 = uv_bounds(m1, f1);
+  BRepAdaptor_Surface surf1;
+  restricted_surface(surf1, f1, uv1);
+  Handle(BRepAdaptor_Surface) hs1 = new BRepAdaptor_Surface(surf1);
+  double tol1 = Min(BRep_Tool::Tolerance(f1), Precision::Confusion());
+  tol1 = Min(surf1.UResolution(tol1), surf1.VResolution(tol1));
+  tol1 = Max(tol1, Precision::PConfusion());
+  ext.Perform(*hs1, uv1[0], uv1[1], uv1[2], uv1[3], tol1);
+  if (!ext.IsDone() || ext.IsParallel()) {
+    return;
+  }
+  std::vector<double> sq;
+  std::vector<Extrema_POnSurf> on_1, on_2;
+  {
+    BRepClass_FaceClassifier classifier;
+    const double tol2 = BRep_Tool::Tolerance(f2);
+    for (int i = 1; i <= ext.NbExt(); ++i) {
+      Extrema_POnSurf p1, p2;
+      ext.Points(i, p1, p2);
+      double u = 0.0, v = 0.0;
+      p1.Parameter(u, v);
+      classifier.Perform(f1, gp_Pnt2d(u, v), tol1);
+      const TopAbs_State state1 = classifier.State();
+      if (state1 == TopAbs_ON || state1 == TopAbs_IN) {
+        p2.Parameter(u, v);
+        classifier.Perform(f2, gp_Pnt2d(u, v), tol2);
+        const TopAbs_State state2 = classifier.State();
+        if (state2 == TopAbs_ON || state2 == TopAbs_IN) {
+          sq.push_back(ext.SquareDistance(i));
+          on_1.push_back(p1);
+          on_2.push_back(p2);
+        }
+      }
+    }
+  }
+  if (sq.empty()) {
+    return;
+  }
+  const double dmin = least(sq);
+  if (!((dmin < r.dist - kEps) || (fabs(dmin - r.dist) < kEps))) {
+    return;
+  }
+  const double tol_1 = BRep_Tool::Tolerance(f1);
+  const double tol_2 = BRep_Tool::Tolerance(f2);
+  BRepClass_FaceClassifier classifier;
+  std::vector<gp_Pnt> found_1, found_2;
+  for (std::size_t i = 0; i < sq.size(); ++i) {
+    if (fabs(dmin - sqrt(sq[i])) < kEps) {
+      const gp_Pnt pt1 = on_1[i].Value();
+      const gp_Pnt pt2 = on_2[i].Value();
+      if (new_point(found_1, pt1) || new_point(found_2, pt2)) {
+        double u1 = 0.0, v1 = 0.0;
+        on_1[i].Parameter(u1, v1);
+        classifier.Perform(f1, gp_Pnt2d(u1, v1), tol_1);
+        if (classifier.State() == TopAbs_IN) {
+          double u2 = 0.0, v2 = 0.0;
+          on_2[i].Parameter(u2, v2);
+          classifier.Perform(f2, gp_Pnt2d(u2, v2), tol_2);
+          if (classifier.State() == TopAbs_IN) {
+            if (r.dist > dmin) {
+              r.dist = dmin;
+            }
+            r.done = true;
+            r.sols.push_back(dmin);
+            found_1.push_back(pt1);
+            found_2.push_back(pt2);
+          }
+        }
+      }
+    }
+  }
+}
+
+// TRIM_INFINIT_FACE would replace the face (or the edge has no 3D curve, or the face is not
+// plain): BRepExtrema_DistanceSS measures this edge-face pair itself.
+static bool edge_face_to_occt(const TopoDS_Edge& e, const TopoDS_Face& f, FaceMemo& m) {
+  if (!m.plain || !BRep_Tool::IsGeometric(e)) {
+    return true;
+  }
+  TopLoc_Location loc;
+  double first = 0.0, last = 0.0;
+  if (BRep_Tool::Curve(e, loc, first, last).IsNull()) {
+    return true;
+  }
+  if (m.natural) {
+    return m.natural_infinite;
+  }
+  const double* uv = uv_bounds(m, f);
+  return Precision::IsInfinite(uv[0]) && Precision::IsInfinite(uv[1]) &&
+         Precision::IsInfinite(uv[2]) && Precision::IsInfinite(uv[3]);
+}
+
+// BRepExtrema_DistanceSS(s1, s2, b1, b2, r.dist, kEps) for sub-shape `i1` of `a` (kind `k1`)
+// and `i2` of `b`.
+static void measure(const Side& a, Kind k1, int i1, const Side& b, Kind k2, int i2,
+                    PairResult& r) {
+  const TopoDS_Shape& s1 = a.map(k1)(i1);
+  const TopoDS_Shape& s2 = b.map(k2)(i2);
+  const Bnd_Box& b1 = a.box_list(k1)[static_cast<std::size_t>(i1 - 1)];
+  const Bnd_Box& b2 = b.box_list(k2)[static_cast<std::size_t>(i2 - 1)];
+  if (k1 != Kind::Face && k2 != Kind::Face) {
+    occt_pair(s1, s2, b1, b2, r);
+    return;
+  }
+  if (b1.Distance(b2) - r.dist > kEps) {
+    return;
+  }
+  if (k1 == Kind::Face && k2 == Kind::Face) {
+    FaceMemo& m1 = a.memo(i1);
+    FaceMemo& m2 = b.memo(i2);
+    if (!m1.plain || !m2.plain) {
+      occt_pair(s1, s2, b1, b2, r);
+      return;
+    }
+    face_face(TopoDS::Face(s1), m1, TopoDS::Face(s2), m2, r);
+    return;
+  }
+  // One face, and a vertex or an edge.
+  const bool face_first = k1 == Kind::Face;
+  const TopoDS_Face& f = TopoDS::Face(face_first ? s1 : s2);
+  const TopoDS_Shape& other = face_first ? s2 : s1;
+  FaceMemo& m = face_first ? a.memo(i1) : b.memo(i2);
+  if ((face_first ? k2 : k1) == Kind::Vertex) {
+    if (!m.plain) {
+      occt_pair(s1, s2, b1, b2, r);
+      return;
+    }
+    vertex_face(TopoDS::Vertex(other), f, m, r);
+    return;
+  }
+  const TopoDS_Edge& e = TopoDS::Edge(other);
+  if (BRep_Tool::Degenerated(e)) {
+    return;
+  }
+  if (edge_face_to_occt(e, f, m)) {
+    occt_pair(s1, s2, b1, b2, r);
+    return;
+  }
+  edge_face(e, f, m, r);
+}
+
+// OSD_Parallel::For over `tasks`, or a plain loop.
+template <typename F> static void for_tasks(int tasks, bool parallel, const F& body) {
+  OSD_Parallel::For(0, tasks, body, !parallel);
+}
+
+// BRepExtrema_DistShapeShape::DistanceVertVert.
+static void vertex_vertex(const Side& a, const Side& b, int threads, bool parallel, double& ref,
+                          std::vector<double>& sols) {
+  const int n1 = a.vertices.Extent();
+  const int n2 = b.vertices.Extent();
+  const int min_task = n1 < 10 ? n1 : 10;
+  int tasks = threads;
+  int task_size = static_cast<int>(Ceiling(static_cast<double>(n1) / tasks));
+  if (task_size < min_task) {
+    task_size = min_task;
+    tasks = static_cast<int>(Ceiling(static_cast<double>(n1) / task_size));
+  }
+  std::vector<std::pair<int, int>> bands(static_cast<std::size_t>(tasks));
+  int first = 1;
+  for (auto& band : bands) {
+    if (n1 < first + task_size - 1) {
+      task_size = n1 - first + 1;
+    }
+    band = {first, first + task_size - 1};
+    first += task_size;
+  }
+  std::vector<gp_Pnt> p2;
+  p2.reserve(static_cast<std::size_t>(n2));
+  for (int i = 1; i <= n2; ++i) {
+    p2.push_back(BRep_Tool::Pnt(TopoDS::Vertex(b.vertices(i))));
+  }
+  const double start = ref;
+  std::vector<double> dist(static_cast<std::size_t>(tasks), start);
+  std::vector<std::vector<double>> found(static_cast<std::size_t>(tasks));
+  for_tasks(tasks, parallel, [&](int t) {
+    const std::size_t ti = static_cast<std::size_t>(t);
+    double d_ref = start;
+    std::vector<double>& mine = found[ti];
+    for (int i1 = bands[ti].first; i1 <= bands[ti].second; ++i1) {
+      const gp_Pnt p1 = BRep_Tool::Pnt(TopoDS::Vertex(a.vertices(i1)));
+      for (const gp_Pnt& q : p2) {
+        const double d = p1.Distance(q);
+        if (d < d_ref - kEps) {
+          mine.assign(1, d);
+          d_ref = d;
+        } else if (Abs(d - d_ref) < kEps) {
+          mine.push_back(d);
+          if (d_ref > d) {
+            d_ref = d;
+          }
+        }
+      }
+    }
+    dist[ti] = d_ref;
+  });
+  for (std::size_t t = 0; t < dist.size(); ++t) {
+    const double d = dist[t];
+    if (d < ref - kEps) {
+      sols = found[t];
+      ref = d;
+    } else if (Abs(d - ref) < kEps) {
+      sols.insert(sols.end(), found[t].begin(), found[t].end());
+      ref = d;
+    }
+  }
+}
+
+// BRepExtrema_DistShapeShape::DistanceMapMap.
+static void map_map(const Side& a, Kind k1, const Side& b, Kind k2, int threads, bool parallel,
+                    double& ref, std::vector<double>& sols) {
+  const int n1 = a.map(k1).Extent();
+  const int n2 = b.map(k2).Extent();
+  if (n1 == 0 || n2 == 0) {
+    return;
+  }
+  struct Check {
+    int i1;
+    int i2;
+    double d;
+  };
+  // DistancePairFunctor's bands, concatenated in order: every (i1, i2) in lexicographic order.
+  const std::vector<Bnd_Box>& boxes1 = a.box_list(k1);
+  const std::vector<Bnd_Box>& boxes2 = b.box_list(k2);
+  std::vector<Check> checks;
+  for (int i1 = 1; i1 <= n1; ++i1) {
+    const Bnd_Box& x = boxes1[static_cast<std::size_t>(i1 - 1)];
+    for (int i2 = 1; i2 <= n2; ++i2) {
+      const Bnd_Box& y = boxes2[static_cast<std::size_t>(i2 - 1)];
+      if (x.IsVoid() || y.IsVoid()) {
+        continue;
+      }
+      const double d = x.Distance(y);
+      if (d - ref < kEps) {
+        checks.push_back({i1, i2, d});
+      }
+    }
+  }
+  if (checks.empty()) {
+    return;
+  }
+  std::stable_sort(checks.begin(), checks.end(),
+                   [](const Check& l, const Check& r) { return l.d < r.d; });
+  // Dealt one by one, nearest first, to min(size, threads) tasks.
+  const int size = static_cast<int>(checks.size());
+  const int tasks = size < threads ? size : threads;
+  const double start = ref;
+  std::vector<double> dist(static_cast<std::size_t>(tasks), start);
+  std::vector<std::vector<double>> found(static_cast<std::size_t>(tasks));
+  for_tasks(tasks, parallel, [&](int t) {
+    const std::size_t ti = static_cast<std::size_t>(t);
+    double d_ref = start;
+    std::vector<double>& mine = found[ti];
+    PairResult r;
+    for (int k = t; k < size; k += tasks) {
+      const Check& c = checks[static_cast<std::size_t>(k)];
+      if (c.d > d_ref + kEps) {
+        break; // early search termination
+      }
+      r.dist = d_ref;
+      r.done = false;
+      r.sols.clear();
+      measure(a, k1, c.i1, b, k2, c.i2, r);
+      if (r.done) {
+        if (r.dist < d_ref - kEps) {
+          mine = r.sols;
+          d_ref = r.dist;
+        } else if (Abs(r.dist - d_ref) < kEps) {
+          mine.insert(mine.end(), r.sols.begin(), r.sols.end());
+          if (d_ref > r.dist) {
+            d_ref = r.dist;
+          }
+        }
+      }
+    }
+    dist[ti] = d_ref;
+  });
+  for (std::size_t t = 0; t < dist.size(); ++t) {
+    const double d = dist[t];
+    if (d < ref - kEps) {
+      sols = found[t];
+      ref = d;
+    } else if (Abs(d - ref) < kEps) {
+      sols.insert(sols.end(), found[t].begin(), found[t].end());
+      if (ref > d) {
+        ref = d;
+      }
+    }
+  }
+}
+
+// What the engine can measure: two shapes with vertices and no bare solid among them.
+static bool handles(const TopoDS_Shape& s1, const TopoDS_Shape& s2) {
+  for (const TopoDS_Shape* s : {&s1, &s2}) {
+    if (s->IsNull()) {
+      return false;
+    }
+    const TopAbs_ShapeEnum t = s->ShapeType();
+    if (t == TopAbs_SOLID || t == TopAbs_COMPSOLID || !TopExp_Explorer(*s, TopAbs_VERTEX).More()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+struct Gap {
+  bool done = false;
+  double value = 0.0;
+};
+
+// BRepExtrema_DistShapeShape(s1, s2).Perform(): IsDone() and Value(), for shapes `handles`
+// accepts. `parallel` is its SetMultiThread (the value does not depend on it).
+static Gap perform(const TopoDS_Shape& s1, const TopoDS_Shape& s2, bool parallel) {
+  const Side a(s1);
+  const Side b(s2);
+  const int threads = OSD_ThreadPool::DefaultPool()->NbThreads();
+  double ref = BRep_Tool::Pnt(TopoDS::Vertex(a.vertices(1)))
+                 .Distance(BRep_Tool::Pnt(TopoDS::Vertex(b.vertices(1))));
+  std::vector<double> sols;
+  vertex_vertex(a, b, threads, parallel, ref, sols);
+  map_map(a, Kind::Vertex, b, Kind::Edge, threads, parallel, ref, sols);
+  map_map(a, Kind::Edge, b, Kind::Vertex, threads, parallel, ref, sols);
+  map_map(a, Kind::Vertex, b, Kind::Face, threads, parallel, ref, sols);
+  map_map(a, Kind::Face, b, Kind::Vertex, threads, parallel, ref, sols);
+  map_map(a, Kind::Edge, b, Kind::Edge, threads, parallel, ref, sols);
+  map_map(a, Kind::Edge, b, Kind::Face, threads, parallel, ref, sols);
+  map_map(a, Kind::Face, b, Kind::Edge, threads, parallel, ref, sols);
+  if (Abs(ref) > kEps) {
+    map_map(a, Kind::Face, b, Kind::Face, threads, parallel, ref, sols);
+  }
+  // The final pass drops solutions above the distance — and, removing one, steps over the
+  // next (OCCT's loop does the same).
+  for (std::size_t i = 0; i < sols.size(); ++i) {
+    if (sols[i] > ref + kEps) {
+      sols.erase(sols.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+  }
+  return Gap{!sols.empty(), ref};
+}
+
+} // namespace gap_engine
+#endif
+
+// BRepExtrema_DistShapeShape(s1, s2) (SetMultiThread(parallel)).Value(), or the exception it
+// throws when it finds no distance — through the gap engine where it applies.
+static double extrema_distance(const TopoDS_Shape& s1, const TopoDS_Shape& s2, bool parallel) {
+#if DATUM_GAP_ENGINE
+  if (!t_gap_reference && gap_engine::handles(s1, s2)) {
+    bool measured = false;
+    gap_engine::Gap gap;
+    try {
+      gap = gap_engine::perform(s1, s2, parallel);
+      measured = true;
+    } catch (...) {
+      // Rerun in OCCT below: its own value, or its own exception.
+    }
+    if (measured) {
+      ++t_gap_engine_queries;
+      if (!gap.done) {
+        throw std::runtime_error("distance computation did not converge");
+      }
+      return gap.value;
+    }
+  }
+#endif
+  BRepExtrema_DistShapeShape dss;
+  dss.SetMultiThread(parallel ? Standard_True : Standard_False);
+  dss.LoadS1(s1);
+  dss.LoadS2(s2);
+  dss.Perform();
+  if (!dss.IsDone()) {
+    throw std::runtime_error("distance computation did not converge");
+  }
+  return dss.Value();
+}
+
 // The gap between the BOUNDARIES of `a` and `b` — BRepExtrema's distance WITHOUT its
 // "inner solution". Handed a bare SOLID, BRepExtrema_DistShapeShape first classifies EVERY
 // vertex of the other shape against it (SolidTreatment: one ray-cast classification per
@@ -6562,34 +7384,19 @@ static double boundary_gap(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     builder.Add(c, s);
     return c;
   };
-  BRepExtrema_DistShapeShape dss;
-  dss.SetMultiThread(Standard_True);
-  dss.LoadS1(wrapped(a));
-  dss.LoadS2(wrapped(b));
-  dss.Perform();
-  if (!dss.IsDone()) {
-    throw std::runtime_error("distance computation did not converge");
-  }
-  return dss.Value();
+  return extrema_distance(wrapped(a), wrapped(b), t_kernel_parallel);
 }
 
 // `distance` of two resolved shapes (its body; the caller translates the exceptions).
 // BRepExtrema_DistShapeShape computes the minimal distance between two shapes; Value() is
-// 0 when they touch or overlap. Its sub-shape pairs are measured in PARALLEL: the value is
-// their minimum, the same whatever order the threads take (a big curved track segment
-// against a link: ~5 s on one thread, ~0.6 s on 24) — its tasks are cut by the size of
-// OCCT's default thread pool, never by which threads are free, so the value is the same
-// when several run at once (`pair_query`).
+// 0 when they touch or overlap (`extrema_distance`: through the gap engine). Its sub-shape
+// pairs are measured in PARALLEL (unless this thread is a busy batch's worker:
+// `t_kernel_parallel`): the value is their minimum, the same whatever order the threads take
+// (a big curved track segment against a link: ~5 s on one thread, ~0.6 s on 24) — its tasks
+// are cut by the size of OCCT's default thread pool, never by which threads are free, so
+// the value is the same when several run at once (`pair_query`) or one runs alone.
 static double distance_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-  BRepExtrema_DistShapeShape dss;
-  dss.SetMultiThread(Standard_True);
-  dss.LoadS1(a);
-  dss.LoadS2(b);
-  dss.Perform();
-  if (!dss.IsDone()) {
-    throw std::runtime_error("distance computation did not converge");
-  }
-  return dss.Value();
+  return extrema_distance(a, b, t_kernel_parallel);
 }
 
 // ---- boundaries apart: `boundary_gap(a, b) > eps` decided locally ----------------------
@@ -8422,7 +9229,10 @@ void OcctCtx::exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const st
   for (std::size_t k = 0; k < n; ++k) {
     cost[k] = face_count(*this, a[k], faces) + face_count(*this, b[k], faces);
   }
+  // Several pairs at once keep the cores busy: each measures its distances on its own thread.
+  const bool alone = std::min(threads, n) <= 1;
   run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
+    const KernelParallel parallel(alone);
     Measured& m = out[k];
     if (apart_first[k] != 0) {
       try {
@@ -8499,7 +9309,8 @@ static bool pair_step(const char* what, F&& f, double& value, rust::String& erro
 
 PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
                                   rust::Slice<const double> place, std::uint8_t measure,
-                                  double apart_above) const {
+                                  double apart_above, bool inner_parallel) const {
+  const KernelParallel parallel(inner_parallel);
   PairAnswerRaw out;
   out.first_ok = false;
   out.first = 0.0;
