@@ -369,7 +369,7 @@ fn diagnostic(
     }
 }
 
-fn member_pair(
+pub(crate) fn member_pair(
     design: &Design,
     id: SpringSiteId,
     m: SpringMembers,
@@ -677,6 +677,43 @@ fn wire_limits(preload: Limit, strength: [Limit; 3]) -> Result<(f64, f64), wire_
         .into_iter()
         .max_by(|a, b| (a.value / a.bound).total_cmp(&(b.value / b.bound)))
         .map_or((0.0, 0.0), |l| (l.value, l.bound)))
+}
+
+/// Every pose's [`GeneralPose::lower_world`] and then its [`GeneralPose::bearing`]: each
+/// pose's solid, or the first of the two failures — the verdicts of measuring one pose after
+/// the other, with the printed coils' kernel measurements batched
+/// ([`printed::CoilBearings`]). The other poses' bearings follow in their order (they read
+/// nothing a coil's bearing writes: only that coil's own edges).
+pub(crate) fn lower_and_bear(
+    design: &Design,
+    poses: &[GeneralPose],
+    handles: &[Option<Handle>],
+    backend: &mut impl GeometryBackend,
+) -> Vec<Result<Handle, Diagnostic>> {
+    let bodies: Vec<Result<Handle, Diagnostic>> = poses
+        .iter()
+        .map(|pose| pose.lower_world(design, backend))
+        .collect();
+    let items: Vec<(&GeneralPose, Handle)> = poses
+        .iter()
+        .zip(&bodies)
+        .filter_map(|(pose, body)| Some((pose, *body.as_ref().ok()?)))
+        .collect();
+    let coils = printed::CoilBearings::start(design, &items, handles, backend);
+    let answers = crate::geom::measure_jobs(backend, &coils.jobs);
+    let mut verdicts = coils.finish(design, &answers, backend).into_iter();
+    poses
+        .iter()
+        .zip(bodies)
+        .map(|(pose, body)| {
+            let body = body?;
+            match verdicts.next().flatten() {
+                Some(verdict) => verdict,
+                None => pose.bearing(design, body, handles, backend),
+            }
+            .map(|()| body)
+        })
+        .collect()
 }
 
 pub(crate) fn seat_offsets(

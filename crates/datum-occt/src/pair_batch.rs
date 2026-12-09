@@ -48,7 +48,7 @@ const WORKER_STACK_BYTES: usize = 256 * 1024 * 1024;
 /// `RAYON_NUM_THREADS` bounds it too), each with a [`WORKER_STACK_BYTES`] stack. `None`
 /// when it cannot be built: the batches then run on the calling thread, one query after
 /// the other (the same answers).
-fn pool() -> Option<&'static rayon::ThreadPool> {
+pub(crate) fn pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()

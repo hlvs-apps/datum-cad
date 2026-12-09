@@ -955,7 +955,64 @@ pub(crate) fn spring_pairs_traced(
                 .map(|h| (p.site, h, band.clone(), WireClearance::default()))
         })
         .collect();
-    for pose in &poses.general {
+    // The general springs' solids first. A printed coil's kernel measurements then run as two
+    // concurrent batches over every coil ([`spring_pose::printed::CoilBearings`]): its ground
+    // ends, then its radial fit and guide together with its clearance overlaps
+    // ([`OverlapPlan`]) — every answer exactly the serial call's, every verdict and
+    // diagnostic read below in the same order as before. Any other kind is measured below
+    // in its turn, call by call.
+    let bodies: Vec<Result<Handle, Diagnostic>> = poses
+        .general
+        .iter()
+        .map(|pose| pose.lower_world(design, backend))
+        .collect();
+    let items: Vec<_> = poses
+        .general
+        .iter()
+        .zip(&bodies)
+        .filter_map(|(pose, body)| Some((pose, *body.as_ref().ok()?)))
+        .collect();
+    let mut coils = spring_pose::printed::CoilBearings::start(design, &items, members, backend);
+    // Each coil's overlaps in the order `measure` asks them below: every member, every
+    // fastener, every spring before it (the elements' bodies, then the general ones).
+    let mut earlier: Vec<Handle> = additional.iter().map(|a| a.1).collect();
+    let mut planned: Vec<Option<(Option<BBox>, Vec<OverlapPlan>)>> = Vec::new();
+    for (pose, body) in poses.general.iter().zip(&bodies) {
+        let Ok(body) = *body else {
+            planned.push(None);
+            continue;
+        };
+        if matches!(pose.body, spring_pose::general::Body::PrintedCoil(_)) {
+            let body_box = member_box(backend, body);
+            let obstacles = members
+                .iter()
+                .zip(&boxes)
+                .map(|(&other, &other_box)| (other, other_box))
+                .chain(
+                    hardware
+                        .iter()
+                        .map(|h| (h.handle.as_ref().ok().copied(), None)),
+                )
+                .chain(earlier.iter().map(|&other| (Some(other), None)));
+            let mut plans = Vec::new();
+            for (other, other_box) in obstacles {
+                plans.push(OverlapPlan::new(
+                    body,
+                    body_box,
+                    other,
+                    other_box,
+                    &mut coils.jobs,
+                ));
+            }
+            planned.push(Some((body_box, plans)));
+        } else {
+            planned.push(None);
+        }
+        earlier.push(body);
+    }
+    let answers = crate::geom::measure_jobs(backend, &coils.jobs);
+    let mut bearings = coils.finish(design, &answers, backend).into_iter();
+    for ((pose, body), planned) in poses.general.iter().zip(bodies).zip(planned) {
         if let Some(r) = reach.as_deref_mut() {
             // The kinds whose proofs (`bearing` here, `finish` before) read only their
             // seats and guide. Any other (a wire spring's pin search scans every member)
@@ -985,10 +1042,14 @@ pub(crate) fn spring_pairs_traced(
             corrected_stress: pose.stress.map_or(0.0, |s| s.0),
             stress_limit: pose.stress.map_or(0.0, |s| s.1),
         };
-        match pose.lower_world(design, backend) {
+        match body {
             Err(d) => out.diagnostics.push(d),
             Ok(body) => {
-                match pose.bearing(design, body, members, backend) {
+                let bearing = match bearings.next().flatten() {
+                    Some(batched) => batched,
+                    None => pose.bearing(design, body, members, backend),
+                };
+                match bearing {
                     Ok(()) => row.bearing = Status::Pass,
                     Err(d) => {
                         row.bearing = if d.severity == crate::diag::Severity::Error {
@@ -999,7 +1060,10 @@ pub(crate) fn spring_pairs_traced(
                         out.diagnostics.push(d);
                     }
                 }
-                let body_box = member_box(backend, body);
+                let (body_box, mut prefetched) = match planned {
+                    Some((body_box, plans)) => (body_box, Some(plans.into_iter())),
+                    None => (member_box(backend, body), None),
+                };
                 let service = (pose.effort == spring_pose::Effort::GeometryOnly).then(|| {
                     pose.clearance_body(body, backend).and_then(|h| {
                         member_box(backend, h)
@@ -1041,7 +1105,10 @@ pub(crate) fn spring_pairs_traced(
                                    seat,
                                    other_band: Option<&ActiveBand>,
                                    other_stock: &WireClearance| {
-                    let exact = spring_overlap(backend, body, body_box, other, other_box, None);
+                    let exact = match prefetched.as_mut().and_then(Iterator::next) {
+                        Some(plan) => plan.answer(&answers),
+                        None => spring_overlap(backend, body, body_box, other, other_box, None),
+                    };
                     let status = match &exact {
                         Ok(v) if *v > SPRING_OVERLAP_EPS => {
                             let mut d = diagnostic(
@@ -1343,25 +1410,86 @@ fn spring_overlap(
     other_box: Option<BBox>,
     mask: Option<Handle>,
 ) -> GeometryResult<f64> {
-    use crate::geom::GeometryError;
-    let other = other.ok_or_else(|| GeometryError::new("obstacle solid is unavailable"))?;
-    if box_gap(&bounds, &other_box).is_some() {
-        return Ok(0.0);
-    }
-    let overlap = |backend: &mut _, a, b| {
-        let v = GeometryBackend::common_volume(backend, a, b)?;
-        if v.is_finite() && v >= 0.0 {
-            Ok(v)
-        } else {
-            Err(GeometryError::new("invalid spring overlap measurement"))
-        }
+    let other = match OverlapPlan::prefilter(bounds, other, other_box) {
+        Ok(other) => other,
+        Err(known) => return known,
     };
-    let measured = overlap(backend, body, other)?;
+    let measured = checked_overlap(backend.common_volume(body, other))?;
     if let Some(mask) = mask.filter(|_| measured > SPRING_OVERLAP_EPS) {
         let outside = backend.cut(other, mask)?;
-        return overlap(backend, body, outside);
+        return checked_overlap(backend.common_volume(body, outside));
     }
     Ok(measured)
+}
+
+/// A measured spring overlap, when it is one (finite, not negative).
+fn checked_overlap(v: GeometryResult<f64>) -> GeometryResult<f64> {
+    let v = v?;
+    if v.is_finite() && v >= 0.0 {
+        Ok(v)
+    } else {
+        Err(crate::geom::GeometryError::new(
+            "invalid spring overlap measurement",
+        ))
+    }
+}
+
+/// [`spring_overlap`] without a mask, planned for a measurement batch: decided by its
+/// prefilter, or the index of its common-volume job — the same value either way.
+enum OverlapPlan {
+    Known(GeometryResult<f64>),
+    Job(usize),
+}
+
+impl OverlapPlan {
+    /// [`spring_overlap`]'s answer before any kernel call: the obstacle to measure, or the
+    /// answer itself (no obstacle solid, or the boxes proven apart).
+    fn prefilter(
+        bounds: Option<BBox>,
+        other: Option<Handle>,
+        other_box: Option<BBox>,
+    ) -> Result<Handle, GeometryResult<f64>> {
+        let other = other.ok_or_else(|| {
+            Err(crate::geom::GeometryError::new(
+                "obstacle solid is unavailable",
+            ))
+        })?;
+        if box_gap(&bounds, &other_box).is_some() {
+            return Err(Ok(0.0));
+        }
+        Ok(other)
+    }
+
+    /// The overlap of `body` (box `bounds`) with `other`, its common volume a job pushed onto
+    /// `jobs` when the prefilter does not decide it.
+    fn new(
+        body: Handle,
+        bounds: Option<BBox>,
+        other: Option<Handle>,
+        other_box: Option<BBox>,
+        jobs: &mut Vec<crate::geom::MeasureJob>,
+    ) -> Self {
+        match Self::prefilter(bounds, other, other_box) {
+            Err(known) => OverlapPlan::Known(known),
+            Ok(other) => {
+                jobs.push(crate::geom::MeasureJob::CommonVolume(body, other));
+                OverlapPlan::Job(jobs.len() - 1)
+            }
+        }
+    }
+
+    /// The overlap, from the batch's `answers`.
+    fn answer(self, answers: &[crate::geom::MeasureAnswer]) -> GeometryResult<f64> {
+        match self {
+            OverlapPlan::Known(known) => known,
+            OverlapPlan::Job(i) => checked_overlap(match answers.get(i) {
+                Some(crate::geom::MeasureAnswer::Value(v)) => v.clone(),
+                _ => Err(crate::geom::GeometryError::new(
+                    "a spring overlap was left unmeasured",
+                )),
+            }),
+        }
+    }
 }
 
 fn record_spring_pair(

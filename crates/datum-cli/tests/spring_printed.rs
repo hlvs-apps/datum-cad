@@ -62,6 +62,51 @@ fn printed_examples_check_assemble_and_count_only_the_separate_coil() {
     assert!(report.contains("z 0.0000..14.0000"), "{report}");
 }
 
+// Value: protects=the batched printed-coil measurements (`CoilBearings`, the kernel's
+// concurrent `measure_chains`): several coils measured at once keep each coil's own verdict
+// and diagnostic, in the coils' order, and the whole report is the same text on one kernel
+// thread (every batch answered on the caller's thread) and on many; fails_when=a batch answer
+// lands at another coil, a failing coil's verdict leaks into its neighbour, or a result depends
+// on the thread count or schedule; why_new=the bearings of all coils became one batch (#28
+// speed round 2); seam=the OCCT backend's worker pool; no_claim=the speed-up.
+#[test]
+fn printed_coils_measured_together_keep_their_own_verdicts_on_any_thread_count() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/spring-batch/three_printed_coils.datum");
+    let report = |threads: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_datum"));
+        command
+            .arg("assembly")
+            .arg(&source)
+            .env("DATUM_GATE_CACHE", "off")
+            .env("DATUM_FEM_CACHE", "off")
+            .env("DATUM_GEOM_CACHE", "off")
+            .env("NO_COLOR", "1");
+        if let Some(threads) = threads {
+            command.env("RAYON_NUM_THREADS", threads);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (stdout, stderr) = report(Some("1"));
+    let rows: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("spring #"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{stdout}");
+    assert!(rows[0].starts_with("spring #0 (printed coil)"), "{stdout}");
+    assert!(rows[0].contains("bearing PASS, clearance PASS"), "{stdout}");
+    assert!(rows[1].starts_with("spring #1 (printed coil)"), "{stdout}");
+    assert!(rows[1].contains("bearing FAIL, clearance PASS"), "{stdout}");
+    assert!(stderr.contains("[E0837]"), "{stderr}");
+    assert!(stderr.contains("[E0838]"), "{stderr}");
+    assert_eq!(report(None), (stdout, stderr));
+}
+
 #[test]
 fn detached_thin_and_obstructed_leaves_fail_on_the_finished_geometry() {
     let dir = tempfile::tempdir().unwrap();

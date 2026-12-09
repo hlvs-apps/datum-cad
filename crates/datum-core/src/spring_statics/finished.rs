@@ -113,18 +113,21 @@ impl FinishedStatics {
                     .push(pose.diagnostic(design, e.message, "W0831"));
             }
         }
-        for pose in &poses.general {
-            let mark = backend.arena_mark();
-            if let Err(d) = pose
-                .lower_world(design, backend)
-                .and_then(|body| pose.bearing(design, body, members, backend))
-            {
+        // Every general pose's solid and bearing, the printed coils measured in concurrent
+        // batches; the poses' shapes are released together (a truncate of a fresh mark only
+        // fails on an exhausted arena generation counter: then every pose reports it).
+        let general_mark = backend.arena_mark();
+        let bearings =
+            spring_pose::general::lower_and_bear(design, &poses.general, members, backend);
+        let released = backend.arena_truncate(general_mark);
+        for (pose, bearing) in poses.general.iter().zip(bearings) {
+            if let Err(d) = bearing {
                 proof.diagnostics.push(d);
             }
-            if let Err(e) = backend.arena_truncate(mark) {
+            if let Err(e) = &released {
                 proof
                     .diagnostics
-                    .push(pose.diagnostic(design, e.message, "W0831"));
+                    .push(pose.diagnostic(design, e.message.clone(), "W0831"));
             }
         }
         let mut finished = Self {

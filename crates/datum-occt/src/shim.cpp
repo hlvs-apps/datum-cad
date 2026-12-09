@@ -8837,9 +8837,26 @@ static std::vector<TopoDS_Face> bearing_faces(const TopoDS_Shape& shape,
   return result;
 }
 
-std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
-                                   rust::Slice<const double> plane, double tolerance,
-                                   double& area, double& offset) {
+// The body of `planar_bearing`: the area, the offset and the mask (pushed by the method,
+// dropped by `planar_bearing_measure`). It READS the arena and writes only edges and
+// vertices a prism of the mask sweeps: `BRepPrimAPI_MakePrism` (no copy) records the new
+// lateral faces' curves on the edges of the face it extrudes, and points on its vertices.
+// * The probe prisms extrude faces of `coil`: those writes stay on the coil's own edges.
+// * Each mask prism extrudes a face of the non-destructive common of a SEAT face with a
+//   probe prism. That face keeps the seat's unsplit edges (or IS the seat face), so the
+//   prism would write the SEAT, which other coils of a measurement batch read at the same
+//   time. With `private_mask` (the measurement, whose mask is dropped) the prism extrudes a
+//   private copy of the face (`BRepBuilderAPI_Copy`: the same geometry, tolerances and
+//   sub-shape order, no shared TShape), so the seat is only READ. The area and the offset
+//   are measured before any mask prism, and the extrusion of the copy succeeds or fails
+//   exactly as the face's own would (the same sweep on the same geometry), so the values and
+//   errors are the method's (a copy that fails, never seen, is an error of its own). Only the
+//   dropped mask's curves are no longer left on the seat: they name surfaces of that
+//   discarded mask alone, so no lookup by face ever finds them.
+static TopoDS_Compound planar_bearing_mask(const OcctCtx& ctx, std::size_t coil,
+                                           std::size_t seat, rust::Slice<const double> plane,
+                                           double tolerance, bool private_mask, double& area,
+                                           double& offset) {
   try {
     if (plane.size() != 9 || !std::isfinite(tolerance) || tolerance <= 0.0) {
       throw std::runtime_error("invalid spring bearing plane");
@@ -8848,8 +8865,8 @@ std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
     const gp_Dir axis(plane[3], plane[4], plane[5]);
     const gp_Dir inward(plane[6], plane[7], plane[8]);
     constexpr double eps = 1e-6;
-    const auto pads = bearing_faces(at(coil), axis, 1.0 - 1e-10);
-    const auto seats = bearing_faces(at(seat), inward.Reversed(), std::cos(M_PI / 1800.0));
+    const auto pads = bearing_faces(ctx.at(coil), axis, 1.0 - 1e-10);
+    const auto seats = bearing_faces(ctx.at(seat), inward.Reversed(), std::cos(M_PI / 1800.0));
     TopoDS_Compound mask;
     BRep_Builder builder;
     builder.MakeCompound(mask);
@@ -8895,20 +8912,52 @@ std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
               throw std::runtime_error("finished spring bearing has more than one height");
             }
             offset = signed_offset;
-            builder.Add(mask, bearing_prism(f.Current(), axis, tolerance));
+            if (private_mask) {
+              BRepBuilderAPI_Copy copier(f.Current(), /*copyGeom=*/Standard_True,
+                                         /*copyMesh=*/Standard_False);
+              if (!copier.IsDone() || copier.Shape().IsNull()) {
+                throw std::runtime_error("spring bearing patch could not be copied");
+              }
+              builder.Add(mask, bearing_prism(copier.Shape(), axis, tolerance));
+            } else {
+              builder.Add(mask, bearing_prism(f.Current(), axis, tolerance));
+            }
             area += patch_area;
           }
         }
       }
     }
-    return area > 0.0 ? push(mask) : 0;
+    return mask;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT spring bearing: ") + e.GetMessageString());
   }
 }
 
+std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
+                                   rust::Slice<const double> plane, double tolerance,
+                                   double& area, double& offset) {
+  const TopoDS_Compound mask = planar_bearing_mask(*this, coil, seat, plane, tolerance,
+                                                   /*private_mask=*/false, area, offset);
+  return area > 0.0 ? push(mask) : 0;
+}
+
+bool OcctCtx::planar_bearing_measure(std::size_t coil, std::size_t seat,
+                                     rust::Slice<const double> plane, double tolerance,
+                                     double& area, double& offset) const {
+  try {
+    planar_bearing_mask(*this, coil, seat, plane, tolerance, /*private_mask=*/true, area,
+                        offset);
+    return area > 0.0;
+  } catch (const std::exception&) {
+    throw;  // the method's own error, exactly
+  } catch (...) {
+    // A batch worker must never let a foreign exception escape (cxx would terminate).
+    throw std::runtime_error("OCCT spring bearing: unknown C++ exception");
+  }
+}
+
 rust::Vec<double> OcctCtx::cylindrical_spans(std::size_t member, double nominal_radius,
-                                             bool bore) {
+                                             bool bore) const {
   try {
     struct Cylinder {
       double radius;
@@ -9048,6 +9097,11 @@ rust::Vec<double> OcctCtx::cylindrical_spans(std::size_t member, double nominal_
     return result;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT spring guide: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;  // already a clear std::runtime_error (e.g. a stale arena handle)
+  } catch (...) {
+    // Never let a foreign exception reach cxx (it would terminate; also on a batch worker).
+    throw std::runtime_error("OCCT spring guide: unknown C++ exception");
   }
 }
 
@@ -9087,7 +9141,7 @@ static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb) {
   return pairwise_common(fa, fb, nullptr, nullptr);
 }
 
-double OcctCtx::common_volume(std::size_t a, std::size_t b) {
+double OcctCtx::common_volume(std::size_t a, std::size_t b) const {
   try {
     return common_volume_of(at(a), at(b));
   } catch (...) {
@@ -9475,7 +9529,7 @@ rust::Vec<double> OcctCtx::interference_within(std::size_t h) {
   }
 }
 
-double OcctCtx::volume(std::size_t h) {
+double OcctCtx::volume(std::size_t h) const {
   try {
     // Volume of a single solid via the same GProp machinery common_volume uses
     // (BRepGProp::VolumeProperties + GProp_GProps::Mass). A null shape has no

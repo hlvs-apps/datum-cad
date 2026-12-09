@@ -24,6 +24,7 @@ mod brep;
 mod display;
 mod fem;
 mod geom_cache;
+mod measure_batch;
 mod pair_batch;
 
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
@@ -442,7 +443,9 @@ mod ffi {
             b: usize,
             eps: f64,
         ) -> Result<bool>;
-        fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        /// READS the context only (a measurement batch calls it on several threads at once
+        /// while nothing mutates it; see `shim.h` and `measure_batch.rs`).
+        fn common_volume(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
         /// One independent pair query of a batch, READING the context only (safe to call
         /// on several threads at once while nothing mutates it; see `shim.h`).
         /// `inner_parallel`: whether its distances may also use OCCT's thread pool.
@@ -482,13 +485,26 @@ mod ffi {
             area: &mut f64,
             offset: &mut f64,
         ) -> Result<usize>;
+        /// `planar_bearing`'s area and offset, its mask dropped: pushes nothing and only
+        /// reads `seat` (measurement batches; see `shim.h`).
+        fn planar_bearing_measure(
+            self: &OcctCtx,
+            coil: usize,
+            seat: usize,
+            plane: &[f64],
+            tolerance: f64,
+            area: &mut f64,
+            offset: &mut f64,
+        ) -> Result<bool>;
+        /// READS the context only (measurement batches).
         fn cylindrical_spans(
-            self: Pin<&mut OcctCtx>,
+            self: &OcctCtx,
             member: usize,
             nominal_radius: f64,
             bore: bool,
         ) -> Result<Vec<f64>>;
-        fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
+        /// READS the context only (measurement batches).
+        fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
@@ -1061,6 +1077,24 @@ impl Default for OcctBackend {
 /// [`GeometryError`].
 fn err(e: cxx::Exception) -> GeometryError {
     GeometryError::new(e.what())
+}
+
+/// The shim's flat `cylindrical_spans` rows (8 numbers each) as spans.
+fn decode_spans(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::CylindricalSpan>> {
+    spans
+        .chunks(8)
+        .map(|row| match row {
+            [r, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::CylindricalSpan {
+                radius: *r,
+                origin: [*x, *y, 0.0],
+                axis: [*nx, *ny, *nz],
+                axial: [*lo, *hi],
+            }),
+            _ => Err(GeometryError::new(
+                "could not read cylindrical spring guide",
+            )),
+        })
+        .collect()
 }
 
 /// Map a `measure_mate` shim exception to a [`GeometryError`], extracting the E-code the
@@ -2525,7 +2559,7 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
-        self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
+        self.ctx.common_volume(a.0, b.0).map_err(err)
     }
 
     fn pair_queries_until(
@@ -2534,6 +2568,14 @@ impl GeometryBackend for OcctBackend {
         stop: &(dyn Fn(&datum_core::geom::PairAnswer) -> bool + Sync),
     ) -> Vec<Option<datum_core::geom::PairAnswer>> {
         pair_batch::answer_until(&mut self.ctx, queries, stop)
+    }
+
+    fn measure_chains(
+        &mut self,
+        chains: &[Vec<datum_core::geom::MeasureJob>],
+        stop: &(dyn Fn(&datum_core::geom::MeasureAnswer) -> bool + Sync),
+    ) -> Vec<Vec<datum_core::geom::MeasureAnswer>> {
+        measure_batch::answer_chains(&mut self.ctx, chains, stop)
     }
 
     fn exact_pairs(
@@ -2587,27 +2629,13 @@ impl GeometryBackend for OcctBackend {
     ) -> GeometryResult<Vec<datum_core::geom::CylindricalSpan>> {
         let spans = self
             .ctx
-            .pin_mut()
             .cylindrical_spans(member.0, nominal_radius, bore)
             .map_err(err)?;
-        spans
-            .chunks(8)
-            .map(|row| match row {
-                [r, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::CylindricalSpan {
-                    radius: *r,
-                    origin: [*x, *y, 0.0],
-                    axis: [*nx, *ny, *nz],
-                    axial: [*lo, *hi],
-                }),
-                _ => Err(GeometryError::new(
-                    "could not read cylindrical spring guide",
-                )),
-            })
-            .collect()
+        decode_spans(&spans)
     }
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-        self.ctx.pin_mut().volume(h.0).map_err(err)
+        self.ctx.volume(h.0).map_err(err)
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
@@ -3073,6 +3101,74 @@ mod tests {
                 "operand `{name}` was modified in place"
             );
         }
+    }
+
+    // Value: protects=the measurement batch's write rule for SEATS (parallel coils share their seats and are measured concurrently, so a measuring planar bearing may only READ its seat) and the bit-exactness of its area / offset against planar_bearing's; fails_when=planar_bearing_measure extrudes the seat's own patch faces again (the mask prism records curves on the seat's bore edge, written by several workers at once) or the private copies change an area / offset; why_new=a review found the mask prisms writing a seat whose bore runs under the pad; seam=none; no_claim=the coil side (the probe prisms still write the coil's own edges: private_coils keeps a coil to one chain) and the pushing planar_bearing (it still writes the seat, as before).
+    #[test]
+    fn a_measured_bearing_only_reads_its_shared_seat() {
+        use datum_core::geom::{MeasureAnswer, MeasureJob};
+
+        let mut b = OcctBackend::new();
+        // Two annular ground ends (r 8.5..11.5) on one lid whose two bores (r 9.5) run under
+        // the pads: the common of the lid's top face with a pad keeps the lid's bore edge.
+        let mut coils = Vec::new();
+        let lid = b.box3(80.0, 40.0, 3.0).expect("lid");
+        let mut seat = b.translate(lid, -20.0, -20.0, -3.0).expect("move");
+        for x in [0.0, 40.0] {
+            let outer = b.cylinder(23.0, 5.0).expect("pad");
+            let inner = b.cylinder(17.0, 7.0).expect("hole");
+            let inner = b.translate(inner, 0.0, 0.0, -1.0).expect("move");
+            let coil = b.cut(outer, inner).expect("ring");
+            coils.push(b.translate(coil, x, 0.0, 0.0).expect("move"));
+            let bore = b.cylinder(19.0, 5.0).expect("bore");
+            let bore = b.translate(bore, x, 0.0, -4.0).expect("move");
+            seat = b.cut(seat, bore).expect("drill");
+        }
+        b.compound(&[seat]).expect("compound");
+        let down = [0.0, 0.0, -1.0];
+        let job = |coil, x| MeasureJob::PlanarBearing {
+            coil,
+            seat,
+            center: [x, 0.0, 0.0],
+            coil_outward: down,
+            seat_inward: down,
+            tolerance: 0.025,
+        };
+        let chains = vec![vec![job(coils[0], 0.0)], vec![job(coils[1], 40.0)]];
+        let before = exact_bytes(&mut b, seat);
+
+        let measured = b.measure_chains(&chains, &|_| false);
+        assert!(
+            exact_bytes(&mut b, seat) == before,
+            "a measured bearing wrote its seat"
+        );
+
+        // The method's own values, bit for bit (it pushes its mask, built on the seat itself).
+        let pushed: Vec<_> = [(coils[0], 0.0), (coils[1], 40.0)]
+            .into_iter()
+            .map(|(coil, x)| {
+                b.planar_bearing(coil, seat, [x, 0.0, 0.0], down, down, 0.025)
+                    .expect("bearing")
+                    .map(|(area, _, offset)| (area.to_bits(), offset.to_bits()))
+            })
+            .collect();
+        let measured: Vec<_> = measured
+            .iter()
+            .map(|chain| match chain[..] {
+                [MeasureAnswer::Bearing(Ok(found))] => {
+                    found.map(|(area, offset)| (area.to_bits(), offset.to_bits()))
+                }
+                ref other => panic!("not one bearing answer: {other:?}"),
+            })
+            .collect();
+        assert_eq!(measured, pushed);
+        assert!(measured.iter().all(Option::is_some), "both ends bear");
+        // The case is one where the seat WOULD be written: the pushed mask is extruded from
+        // the seat's own patches, and its prisms add curves to the bore edges.
+        assert!(
+            exact_bytes(&mut b, seat) != before,
+            "the pushing bearing no longer writes the seat: this test lost its case"
+        );
     }
 
     // Value: protects=the geometry cache's trust model for the blends and the shell (fillet, chamfer, fillet_edges, chamfer_edges, fillet_in, chamfer_in, shell are cached without the memo's closed-subtree rule, so a shared input is built without them on a warm run); fails_when=one of them runs on the arena shape itself and the kernel raises a tolerance or adds a pcurve on its input in place, so whatever else uses that input writes other bytes cold than warm; why_new=the operand test above covered only the measurements and the sweeps; seam=none; no_claim=every OCCT blend / offset path (only these inputs: a box, a cylinder, a drilled block).

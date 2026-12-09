@@ -510,7 +510,9 @@ struct OcctCtx {
   // pairs whose boxes come within `eps` only (`boundaries_apart`).
   bool separation_exceeds(std::size_t a, std::size_t b, double eps);
   // Volume of the boolean intersection (common part) of two solids.
-  double common_volume(std::size_t a, std::size_t b);
+  // `const`: it only READS the arena and its operands (every boolean is non-destructive),
+  // so a measurement batch (`measure_batch.rs`) may call it on several threads at once.
+  double common_volume(std::size_t a, std::size_t b) const;
   // ONE INDEPENDENT PAIR QUERY of a batch (`OcctBackend::pair_queries_until`): shape `a`,
   // moved like `locate` when `place[0] != 0` (`place[1..8]`: axis, angle, translation),
   // against `b` (likewise `place[8..16]`), measured by `measure` — 0 `distance`,
@@ -544,9 +546,17 @@ struct OcctCtx {
   bool valid_single_solid(std::size_t body);
   std::size_t planar_bearing(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
                              double tolerance, double& area, double& offset);
-  rust::Vec<double> cylindrical_spans(std::size_t member, double nominal_radius, bool bore);
-  // Volume of a single solid (M5 mass objective). Finite and non-negative.
-  double volume(std::size_t h);
+  // `planar_bearing`'s area and offset without its mask (built from private copies of the
+  // seat's patches, never pushed): EXACTLY its values and errors. `const` — it pushes
+  // nothing — for a measurement batch: `seat` is only read; the only shapes it may write
+  // are the faces of `coil` it extrudes (one chain of the batch per coil).
+  bool planar_bearing_measure(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
+                              double tolerance, double& area, double& offset) const;
+  // `const` (measurement batches): reads the arena and `member` only.
+  rust::Vec<double> cylindrical_spans(std::size_t member, double nominal_radius, bool bore) const;
+  // Volume of a single solid (M5 mass objective). Finite and non-negative. `const`
+  // (measurement batches): reads the arena and the shape only.
+  double volume(std::size_t h) const;
   // Total face area of shape `h` (mm^2; BRepGProp::SurfaceProperties on the exact
   // geometry — no triangulation, so the shape is not touched). Finite and
   // non-negative; the FEM automatic mesh size uses volume / area (W4b).
