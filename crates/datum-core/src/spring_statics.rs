@@ -760,10 +760,21 @@ fn solve_root(
         return Ok(None);
     };
     let walk = StaticsWalk::new(design, graph, overrides, span)?;
+    let observed = observed_coordinates(&walk, graph.parts.len(), &springs, &stops, &loads);
+    #[cfg(test)]
+    let observed = {
+        tests::UNOBSERVED.with(|u| u.set(observed.iter().filter(|o| !**o).count()));
+        if tests::OBSERVE_ALL.with(Cell::get) {
+            vec![true; observed.len()]
+        } else {
+            observed
+        }
+    };
     let model = Model {
         design,
         graph,
         walk: &walk,
+        observed: &observed,
         springs,
         stops,
         loads,
@@ -786,6 +797,43 @@ fn solve_root(
     result.map(Some)
 }
 
+/// Per statics coordinate (joint coordinates, then virtual ones): whether a sample's
+/// measured numbers — its constraint rows, spring deformations, stop frames and gaps, load
+/// frames — can depend on it. The members of every spring, stop and load site are watched
+/// ([`mechanism::StaticsWalk::observes`]); a pivot spring's wind also reads its joint's
+/// coordinate itself. An unobserved coordinate (a part set down on a `rest` that nothing
+/// else touches, say) moves only members no measured number reads.
+fn observed_coordinates(
+    walk: &StaticsWalk,
+    parts: usize,
+    springs: &[Elastic],
+    stops: &[Stop],
+    loads: &[Load],
+) -> Vec<bool> {
+    let mut watched = vec![false; parts];
+    let members = springs
+        .iter()
+        .flat_map(|s| s.sites)
+        .chain(stops.iter().flat_map(|s| s.sites))
+        .chain(loads.iter().map(|l| l.site))
+        .map(|site| site.member);
+    for m in members {
+        if let Some(w) = watched.get_mut(m) {
+            *w = true;
+        }
+    }
+    let pivots: Vec<usize> = springs.iter().filter_map(|s| s.pivot.map(|(j, _)| j)).collect();
+    (0..walk.coordinates.len() + walk.virtual_count)
+        .map(|i| {
+            walk.observes(i, &watched)
+                || walk
+                    .coordinates
+                    .get(i)
+                    .is_some_and(|(joint, _)| pivots.contains(joint))
+        })
+        .collect()
+}
+
 /// One statics problem. Cheap to copy (the walk is shared): a parallel step runs each of
 /// its independent probes on its own copy ([`Model::parallel`]).
 #[derive(Clone)]
@@ -793,6 +841,8 @@ struct Model<'a> {
     design: &'a Design,
     graph: &'a AssemblyGraph,
     walk: &'a StaticsWalk,
+    /// [`observed_coordinates`] of this model.
+    observed: &'a [bool],
     springs: Vec<Elastic>,
     stops: Vec<Stop>,
     loads: Vec<Load>,
@@ -801,6 +851,7 @@ struct Model<'a> {
     sample_budget: Cell<usize>,
 }
 
+#[derive(Clone)]
 struct Sample {
     constraints: Vec<(StaticsConstraint, f64)>,
     lengths: Vec<AxialGap>,
@@ -865,6 +916,75 @@ impl Model<'_> {
         out
     }
 
+    /// [`Self::parallel`] over steps whose result is a function of `key(item)` alone: each
+    /// distinct key's step runs once (on the first item with that key) and every item gets
+    /// its representative's result and sample charge — exactly what running it would have
+    /// given, the same computation from the same budget. Deterministic as `parallel`.
+    fn parallel_by_key<T: Send, K: Ord, R: Send + Clone + PartialEq + std::fmt::Debug>(
+        &self,
+        items: Vec<T>,
+        key: impl Fn(&T) -> K,
+        f: impl Fn(&Model<'_>, T) -> R + Sync,
+        failed: impl Fn(&R) -> bool,
+    ) -> Vec<R> {
+        use rayon::prelude::*;
+        let mut first: BTreeMap<K, usize> = BTreeMap::new();
+        let mut representative = Vec::with_capacity(items.len());
+        let mut unique = Vec::new();
+        #[cfg(debug_assertions)]
+        let mut repeated = Vec::new();
+        for item in items {
+            let next = unique.len();
+            let k = *first.entry(key(&item)).or_insert(next);
+            if k == next {
+                unique.push(item);
+            } else {
+                #[cfg(debug_assertions)]
+                repeated.push((k, item));
+            }
+            representative.push(k);
+        }
+        let left = self.sample_budget.get();
+        let tasks: Vec<(Model<'_>, T)> = unique.into_iter().map(|t| (self.clone(), t)).collect();
+        let done: Vec<(R, usize)> = tasks
+            .into_par_iter()
+            .map(|(model, item)| {
+                let r = f(&model, item);
+                (r, left - model.sample_budget.get())
+            })
+            .collect();
+        // Debug builds run every repeated step too and check it against its representative.
+        #[cfg(debug_assertions)]
+        for (k, item) in repeated {
+            let model = self.clone();
+            let r = f(&model, item);
+            let used = left - model.sample_budget.get();
+            debug_assert!(
+                done.get(k) == Some(&(r, used)),
+                "a statics step differs from the one with its key"
+            );
+        }
+        let mut out = Vec::with_capacity(representative.len());
+        let mut rest = left;
+        for k in representative {
+            let Some((r, used)) = done.get(k) else {
+                break;
+            };
+            let Some(after) = rest.checked_sub(*used) else {
+                self.sample_budget.set(0);
+                return out;
+            };
+            rest = after;
+            let stop = failed(r);
+            out.push(r.clone());
+            if stop {
+                break;
+            }
+        }
+        self.sample_budget.set(rest);
+        out
+    }
+
     fn sample(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Sample> {
         self.charge(base.len())?;
         let q = self.expand(base, x);
@@ -913,6 +1033,48 @@ impl Model<'_> {
         self.sample_budget.set(remaining);
         stats::SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(())
+    }
+
+    /// Whether a sample at `x` measures exactly what one at `at` does: the two agree, bit
+    /// for bit, in every observed coordinate ([`observed_coordinates`]). Every number of a
+    /// [`Sample`] but its placements is then the same, bit for bit.
+    fn measures_as(&self, x: &[f64], at: &[f64]) -> bool {
+        x.len() == at.len()
+            && x.len() == self.observed.len()
+            && self
+                .observed
+                .iter()
+                .zip(x.iter().zip(at))
+                .all(|(&observed, (a, b))| !observed || a.to_bits() == b.to_bits())
+    }
+
+    /// The sample at `x` (from `base`), or `at`'s own sample (taken at `at.0` from the same
+    /// `base`) when [`Self::measures_as`] says it measures the same numbers: charged to the
+    /// sampling budget either way. Only for a sample whose placements are not read (they
+    /// are `at`'s), never as the start of [`Self::sample_moved`].
+    fn sample_near<'s>(
+        &self,
+        base: &[Vec<f64>],
+        x: &[f64],
+        (at, sample): (&[f64], &'s Sample),
+    ) -> Option<std::borrow::Cow<'s, Sample>> {
+        if self.measures_as(x, at) {
+            self.charge(base.len())?;
+            // Debug builds check the reuse against the sample it stands for.
+            #[cfg(debug_assertions)]
+            {
+                let budget = self.sample_budget.get();
+                self.sample_budget.set(usize::MAX);
+                let full = self.sample(base, x);
+                self.sample_budget.set(budget);
+                debug_assert!(
+                    full.is_some_and(|full| same_measure(&full, sample)),
+                    "a statics sample reused across unobserved coordinates differs"
+                );
+            }
+            return Some(std::borrow::Cow::Borrowed(sample));
+        }
+        self.sample(base, x).map(std::borrow::Cow::Owned)
     }
 
     /// The springs, stops and loads at `placements` (all of them: there are few), and the
@@ -989,11 +1151,45 @@ impl Model<'_> {
             .zip(&sample.lengths)
             .map(|(s, g)| s.effort(g.length))
             .collect::<Vec<_>>();
+        // A coordinate no measured number observes ([`observed_coordinates`]) leaves both
+        // of its samples measuring exactly what `sample` does, so every entry of its column
+        // computes to the +0 it starts at: `(p - p) / 2h` for a row or a gap, `+0 + ±0` for
+        // the work (its terms are `±0` products of finite numbers), a cross product of a
+        // frame axis with itself for a load's turn. Such a column is only charged — when the
+        // numbers it multiplies are finite, as those identities need.
+        let skip_unobserved = force.iter().all(|f| f.is_finite())
+            && self.loads.iter().zip(&sample.loads).all(|(load, frame)| {
+                load.spec
+                    .force
+                    .iter()
+                    .chain(&load.spec.couple)
+                    .chain(frame.rot.iter().flatten())
+                    .all(|v| v.is_finite())
+            });
         let mut perturbed = x.to_vec();
         let mut q = self.expand(base, x);
         for (j, &v) in x.iter().enumerate() {
             if v + FD == v || v - FD == v {
                 return None;
+            }
+            if skip_unobserved && !self.observed.get(j).copied().unwrap_or(true) {
+                self.charge(q.len())?;
+                self.charge(q.len())?;
+                // Debug builds check that both samples measure what `sample` does.
+                #[cfg(debug_assertions)]
+                for value in [v + FD, v - FD] {
+                    let budget = self.sample_budget.get();
+                    self.sample_budget.set(usize::MAX);
+                    perturbed[j] = value;
+                    let full = self.sample(base, &perturbed);
+                    perturbed[j] = v;
+                    self.sample_budget.set(budget);
+                    debug_assert!(
+                        full.is_some_and(|full| same_measure(&full, sample)),
+                        "an unobserved statics coordinate {j} changes a measured number"
+                    );
+                }
+                continue;
             }
             // Each column moves one coordinate from `sample` (taken at `x`).
             // (`expand` skips a coordinate without a slot; so does this.)
@@ -1084,6 +1280,40 @@ impl Model<'_> {
                 (sum + work, max.max(work.abs()))
             })
     }
+}
+
+/// Whether two samples measure the same numbers, bit for bit (their placements aside).
+#[cfg(any(test, debug_assertions))]
+fn same_measure(a: &Sample, b: &Sample) -> bool {
+    let bits = |t: &Transform| {
+        t.rot
+            .iter()
+            .flatten()
+            .chain(&t.trans)
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    };
+    a.constraints.len() == b.constraints.len()
+        && a.constraints
+            .iter()
+            .zip(&b.constraints)
+            .all(|(x, y)| x.0 == y.0 && x.1.to_bits() == y.1.to_bits())
+        && a.gaps.len() == b.gaps.len()
+        && a.gaps.iter().zip(&b.gaps).all(|(x, y)| x.to_bits() == y.to_bits())
+        && a.lengths.len() == b.lengths.len()
+        && a.lengths.iter().zip(&b.lengths).all(|(x, y)| {
+            [x.length, x.lateral, x.tilt]
+                .iter()
+                .zip([y.length, y.lateral, y.tilt])
+                .all(|(u, v)| u.to_bits() == v.to_bits())
+        })
+        && a.stops.len() == b.stops.len()
+        && a.stops
+            .iter()
+            .zip(&b.stops)
+            .all(|(x, y)| x.iter().zip(y).all(|(u, v)| bits(u) == bits(v)))
+        && a.loads.len() == b.loads.len()
+        && a.loads.iter().zip(&b.loads).all(|(u, v)| bits(u) == bits(v))
 }
 
 fn sub([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
@@ -1357,7 +1587,7 @@ impl Model<'_> {
             let tangent = critical_tangent(&diff, &system);
             if !tangent.is_empty() {
                 let reduced = self
-                    .reduced_hessian(&ramp, &x, &system, &tangent)
+                    .reduced_hessian(&ramp, (&x, &sample), &system, &tangent)
                     .ok_or_else(|| fail("the continuation stiffness could not be evaluated"))?;
                 if numeric::semidefinite_null(&reduced).is_none_or(|modes| !modes.is_empty()) {
                     return Err(self.error(
@@ -1536,9 +1766,11 @@ impl Model<'_> {
                 .basis
                 .correction(&system.rows, &system.constraints, x.len())?;
             if !free.is_empty() {
-                let mut reduced = self.reduced_hessian(ramp, x, &system, &free)?;
+                let mut reduced =
+                    self.reduced_hessian(ramp, (x.as_slice(), &sample), &system, &free)?;
                 let scale = reduced.iter().map(|r| inf_norm(r)).fold(1.0_f64, f64::max);
-                let shifted_gradient = self.hessian_product(ramp, x, &system, &free, &step)?;
+                let shifted_gradient =
+                    self.hessian_product(ramp, (x.as_slice(), &sample), &system, &free, &step)?;
                 let rhs: Vec<_> = free
                     .iter()
                     .zip(shifted_gradient)
@@ -1603,11 +1835,12 @@ impl Model<'_> {
     }
 
     /// Differentiate the Lagrangian gradient along one direction. Closed
-    /// loops can leave only a few free modes among many coordinates.
+    /// loops can leave only a few free modes among many coordinates. `at` is the sample at
+    /// `x`: a probe that measures what it does reuses it ([`Self::sample_near`]).
     fn hessian_product(
         &self,
         ramp: &Ramp<'_>,
-        x: &[f64],
+        (x, at): (&[f64], &Sample),
         system: &System<'_>,
         axes: &[Vec<f64>],
         direction: &[f64],
@@ -1617,7 +1850,7 @@ impl Model<'_> {
             return Some(vec![0.0; axes.len()]);
         }
         let projected_gradient = |q: &[f64]| -> Option<Vec<f64>> {
-            let sample = self.sample(ramp.base, q)?;
+            let sample = self.sample_near(ramp.base, q, (x, at))?;
             let force: Vec<_> = self
                 .springs
                 .iter()
@@ -1633,10 +1866,10 @@ impl Model<'_> {
                 .map(|axis| {
                     let mut probe = q.to_vec();
                     add_scaled(&mut probe, axis, FD);
-                    let plus = self.sample(ramp.base, &probe)?;
+                    let plus = self.sample_near(ramp.base, &probe, (q, &sample))?;
                     probe.copy_from_slice(q);
                     add_scaled(&mut probe, axis, -FD);
-                    let minus = self.sample(ramp.base, &probe)?;
+                    let minus = self.sample_near(ramp.base, &probe, (q, &sample))?;
                     let equality = plus
                         .constraints
                         .iter()
@@ -1674,16 +1907,17 @@ impl Model<'_> {
         )
     }
 
+    /// `at` is the sample at `x` (see [`Self::hessian_product`]).
     fn reduced_hessian(
         &self,
         ramp: &Ramp<'_>,
-        x: &[f64],
+        (x, at): (&[f64], &Sample),
         system: &System<'_>,
         axes: &[Vec<f64>],
     ) -> Option<Vec<Vec<f64>>> {
         let columns = self.parallel(
             axes.iter().collect(),
-            |model, axis| model.hessian_product(ramp, x, system, axes, axis),
+            |model, axis| model.hessian_product(ramp, (x, at), system, axes, axis),
             Option::is_none,
         );
         if columns.len() < axes.len() {
@@ -2035,7 +2269,7 @@ impl Model<'_> {
         }
         self.check_branch_rank(ramp, x, &tangent, system)?;
         let reduced = self
-            .reduced_hessian(ramp, x, system, &tangent)
+            .reduced_hessian(ramp, (x, base_sample), system, &tangent)
             .ok_or_else(|| {
                 ambiguous("could not determine the second variation at the settled pose")
             })?;
@@ -2169,18 +2403,40 @@ impl Model<'_> {
             None
         };
         let expected = x.len() - tangent.len();
-        let probes: Vec<(&Vec<f64>, f64)> = tangent
+        let probes: Vec<Vec<f64>> = tangent
             .iter()
-            .flat_map(|axis| [(axis, -0.01), (axis, 0.01)])
+            .flat_map(|axis| {
+                [-0.01, 0.01].map(|step| {
+                    let mut trial = x.to_vec();
+                    add_scaled(&mut trial, axis, step);
+                    trial
+                })
+            })
             .collect();
         let count = probes.len();
-        let ranks = self.parallel(
+        // A probe is a function of its start's observed coordinates (its samples measure
+        // nothing else: [`Self::measures_as`]) as long as every unobserved one passes the
+        // difference's step test — a correction moves an unobserved coordinate by `+0` at
+        // most (its Jacobian column is zero, so is every basis axis there), or makes it NaN
+        // with the observed ones. Probes along directions only unobserved coordinates take
+        // (a part set down on a `rest`, turned or slid) are the same computation: run once.
+        let ranks = self.parallel_by_key(
             probes,
-            |model, (axis, step)| {
-                let mut trial = x.to_vec();
-                add_scaled(&mut trial, axis, step);
-                probe_rank(model, &mut trial)
+            |trial| {
+                let unobserved_ok = trial.len() == self.observed.len()
+                    && trial
+                        .iter()
+                        .zip(self.observed)
+                        .all(|(&v, &observed)| observed || (v + FD != v && v - FD != v));
+                let key: Vec<u64> = trial
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| !unobserved_ok || self.observed.get(i) == Some(&true))
+                    .map(|(_, v)| v.to_bits())
+                    .collect();
+                (unobserved_ok, key)
             },
+            |model, mut trial| probe_rank(model, &mut trial),
             |rank| *rank != Some(expected),
         );
         if ranks.len() < count || ranks.iter().any(|r| *r != Some(expected)) {
@@ -2202,7 +2458,9 @@ impl Model<'_> {
         for step in [-0.1, -0.01, 0.01, 0.1] {
             let mut q = x.to_vec();
             add_scaled(&mut q, mode, step);
-            let trial = self.sample(ramp.base, &q).ok_or_else(ambiguous)?;
+            let trial = self
+                .sample_near(ramp.base, &q, (x, base))
+                .ok_or_else(ambiguous)?;
             let changed_scalar =
                 |a: f64, b: f64| (a - b).abs() > 1e-8 * (a.abs().max(b.abs()).max(1.0));
             let closure_changed = base
@@ -2335,5 +2593,66 @@ impl Model<'_> {
             lower,
             upper: Some(upper),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::build_graph_for;
+
+    thread_local! {
+        /// Settle with every coordinate observed — none of the shortcuts an unobserved one
+        /// allows — as the reference those shortcuts must reproduce bit for bit.
+        pub(super) static OBSERVE_ALL: Cell<bool> = const { Cell::new(false) };
+        /// How many coordinates the last model built on this thread left unobserved.
+        pub(super) static UNOBSERVED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    const PLUNGER: &str = include_str!("../tests/fixtures/spring_statics_plunger.datum");
+
+    /// The plunger with a block set down on its base: the rest's three coordinates (its
+    /// slide and turn on the base) move a part no spring, stop, load or loop reads.
+    fn plunger_with_resting_block() -> (Design, AssemblyGraph) {
+        let source = PLUNGER.replace(
+            "return assembly(base, moving, cap);",
+            "let shelf = move(box(1mm, 1mm, 1mm), 2mm, 2mm, 4mm);
+             let block = box(4mm, 4mm, 3mm);
+             rest(provide(base.shelf, Seat { d: 1mm }, shelf), provide(block.foot, Seat { d: 1mm }, block));
+             return assembly(base, moving, cap, block);",
+        );
+        let report = crate::pipeline::compile(&source);
+        assert!(!report.has_errors(), "{:?}", report.diagnostics);
+        let design = report.design.unwrap();
+        let graph = build_graph_for(&design, report.emits[0].shape.unwrap());
+        (design, graph)
+    }
+
+    /// The settle's every number, `-0` included.
+    fn bits(result: &Result<Option<Equilibrium>, Diagnostic>) -> String {
+        format!("{result:?}")
+    }
+
+    #[test]
+    fn unobserved_coordinates_settle_bit_for_bit_as_observed_ones() {
+        let (design, graph) = plunger_with_resting_block();
+        let rail = design
+            .mech_joints
+            .iter()
+            .position(|j| j.kind == MechKind::Rail)
+            .unwrap();
+        for overrides in [vec![], vec![(rail, 0, 2.5)], vec![(rail, 0, 6.0)]] {
+            let fast = solve(&design, &graph, &overrides);
+            assert_eq!(UNOBSERVED.with(Cell::get), 3);
+            OBSERVE_ALL.with(|o| o.set(true));
+            let reference = solve(&design, &graph, &overrides);
+            OBSERVE_ALL.with(|o| o.set(false));
+            assert_eq!(bits(&fast), bits(&reference));
+            let settled = fast.unwrap().unwrap();
+            assert!(matches!(
+                settled.stability,
+                Stability::DecoupledNeutral { modes } if modes >= 3
+            ));
+        }
     }
 }

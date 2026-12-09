@@ -941,6 +941,33 @@ impl StaticsWalk {
             .flat_map(|r| r.edges.iter().map(|&e| self.walk.tree[e].child))
     }
 
+    /// Whether the rows of [`Self::constraints`] can depend on coordinate `index` (a joint
+    /// coordinate of [`Self::coordinates`], or past them a virtual one), or it can move one
+    /// of the `watched` members: it is virtual (its own row), a driver (its own row), or it
+    /// moves a member of a loop-closing cut or a watched one. A coordinate for which this is
+    /// `false` moves only members no row reads — every row and every watched member's
+    /// placement is the same, bit for bit, whatever its value (a placement is composed
+    /// along the tree path from the root, and such a coordinate turns no edge on the path to
+    /// any of them).
+    pub fn observes(&self, index: usize, watched: &[bool]) -> bool {
+        let Some(&(joint, component)) = self.coordinates.get(index) else {
+            return true;
+        };
+        let Some(reach) = self.reach.get(index) else {
+            return true;
+        };
+        self.drivers
+            .iter()
+            .any(|&(j, c, _)| (j, c) == (joint, component))
+            || !reach.cuts.is_empty()
+            || reach.edges.iter().any(|&e| {
+                self.walk
+                    .tree
+                    .get(e)
+                    .is_none_or(|edge| watched.get(edge.child).copied().unwrap_or(true))
+            })
+    }
+
     /// The placements and constraints after coordinate `index` (a joint coordinate of
     /// [`Self::coordinates`], or past them a virtual one) alone moved from the sample
     /// `base_p` / `base_rows` was taken at: `q` / `virtual_q` are the moved coordinates.

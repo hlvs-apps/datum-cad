@@ -10,8 +10,13 @@ pub(super) fn inf_norm(a: &[f64]) -> f64 {
     a.iter().fold(0.0_f64, |m, v| m.max(v.abs()))
 }
 
+/// The Euclidean length, accumulated by `hypot` in index order. A zero entry is skipped:
+/// `hypot(m, ±0) = |m|` (C99 Annex F), and the running `m` is never negative — the same
+/// result, bit for bit, without a `hypot` per structural zero of a sparse row.
 fn norm(a: &[f64]) -> f64 {
-    a.iter().fold(0.0_f64, |m, v| m.hypot(*v))
+    a.iter()
+        .filter(|v| **v != 0.0)
+        .fold(0.0_f64, |m, v| m.hypot(*v))
 }
 
 pub(super) fn add_scaled(x: &mut [f64], y: &[f64], scale: f64) {
@@ -55,11 +60,26 @@ impl Linearization {
 /// and a projection runs over those alone. That is the dense computation exactly: a term
 /// `x·0` adds a zero, which leaves every nonzero partial sum unchanged (only the sign of
 /// an exact zero result may differ, and no decision reads that sign).
+///
+/// A projection also skips, exactly, every axis none of whose nonzero entries meets a
+/// nonzero entry of the vector ([`Basis::project`]): most of them, on a sparse Jacobian.
 #[derive(Default)]
 pub(super) struct Basis {
     axes: Vec<Vec<f64>>,
     support: Vec<Vec<usize>>,
+    /// Each axis's support as a bit set, 64 coordinates a word; `None` for an axis with a
+    /// non-finite entry, which is never skipped (`0·∞` is NaN).
+    mask: Vec<Option<Vec<u64>>>,
     selected: Vec<usize>,
+}
+
+/// The bit set of `support` over `n` coordinates.
+fn bit_set(support: &[usize], n: usize) -> Vec<u64> {
+    let mut set = vec![0; n.div_ceil(64)];
+    for &i in support {
+        set[i / 64] |= 1 << (i % 64);
+    }
+    set
 }
 
 /// `Σ x[i]·axis[i]` over the axis's nonzero entries, in index order.
@@ -86,8 +106,13 @@ impl Basis {
             return false;
         }
         let axis: Vec<f64> = free.into_iter().map(|x| x / length).collect();
-        self.support
-            .push((0..axis.len()).filter(|&i| axis[i] != 0.0).collect());
+        let support: Vec<usize> = (0..axis.len()).filter(|&i| axis[i] != 0.0).collect();
+        self.mask.push(
+            axis.iter()
+                .all(|v| v.is_finite())
+                .then(|| bit_set(&support, axis.len())),
+        );
+        self.support.push(support);
         self.axes.push(axis);
         true
     }
@@ -96,13 +121,33 @@ impl Basis {
         self.axes.len()
     }
 
+    /// Subtract every axis's component, twice. A finite axis whose support holds only zeros
+    /// of `x` is skipped: its sum `Σ x[i]·axis[i]` is a signed zero and adding `±0·axis[i]`
+    /// to a `+0` entry leaves `+0` — unchanged, bit for bit, as long as `x` holds no `-0`.
+    /// It never gets one (a sum is `-0` only of two `-0`s), so a vector that starts
+    /// without one is projected on the axes it meets alone; one that does not takes every
+    /// axis. Which entries may be nonzero is tracked as a bit set (a superset: an entry an
+    /// update leaves zero stays in it, which only computes a skippable axis).
     pub fn project(&self, x: &mut [f64]) {
+        let negative_zero = x.iter().any(|v| v.to_bits() == (-0.0_f64).to_bits());
+        let mut nonzero = {
+            let support: Vec<usize> = (0..x.len()).filter(|&i| x[i] != 0.0).collect();
+            bit_set(&support, x.len())
+        };
         // Reorthogonalize to avoid artificially independent redundant rows.
         for _ in 0..2 {
-            for (axis, support) in self.axes.iter().zip(&self.support) {
+            for ((axis, support), mask) in self.axes.iter().zip(&self.support).zip(&self.mask) {
+                if let Some(mask) = mask {
+                    if !negative_zero && !mask.iter().zip(&nonzero).any(|(a, b)| a & b != 0) {
+                        continue;
+                    }
+                }
                 let scale = -sparse_dot(x, axis, support);
                 for &i in support {
                     x[i] += scale * axis[i];
+                    if x[i] != 0.0 {
+                        nonzero[i / 64] |= 1 << (i % 64);
+                    }
                 }
             }
         }
@@ -112,6 +157,7 @@ impl Basis {
         let mut basis = Self {
             axes: self.axes.clone(),
             support: self.support.clone(),
+            mask: self.mask.clone(),
             selected: Vec::new(),
         };
         for i in 0..n {
@@ -212,4 +258,136 @@ pub(super) fn semidefinite_null(matrix: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
         }
     }
     Some(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The projection before its exact skips: every axis, every time, and a `hypot` per
+    /// entry — the reference the fast [`Basis`] must reproduce bit for bit.
+    #[derive(Default)]
+    struct Reference {
+        axes: Vec<Vec<f64>>,
+        support: Vec<Vec<usize>>,
+        selected: Vec<usize>,
+    }
+
+    fn dense_norm(a: &[f64]) -> f64 {
+        a.iter().fold(0.0_f64, |m, v| m.hypot(*v))
+    }
+
+    impl Reference {
+        fn new(rows: &[&[f64]]) -> Self {
+            let mut basis = Self::default();
+            for (i, row) in rows.iter().enumerate() {
+                if basis.add(row) {
+                    basis.selected.push(i);
+                }
+            }
+            basis
+        }
+
+        fn add(&mut self, row: &[f64]) -> bool {
+            let mut free = row.to_vec();
+            for _ in 0..2 {
+                for (axis, support) in self.axes.iter().zip(&self.support) {
+                    let scale = -sparse_dot(&free, axis, support);
+                    for &i in support {
+                        free[i] += scale * axis[i];
+                    }
+                }
+            }
+            let length = dense_norm(&free);
+            if length <= RANK_TOL * dense_norm(row).max(1.0) {
+                return false;
+            }
+            let axis: Vec<f64> = free.into_iter().map(|x| x / length).collect();
+            self.support
+                .push((0..axis.len()).filter(|&i| axis[i] != 0.0).collect());
+            self.axes.push(axis);
+            true
+        }
+
+        fn null(&self, n: usize) -> Vec<Vec<f64>> {
+            let mut basis = Self {
+                axes: self.axes.clone(),
+                support: self.support.clone(),
+                selected: Vec::new(),
+            };
+            for i in 0..n {
+                let axis: Vec<_> = (0..n).map(|j| f64::from(i == j)).collect();
+                basis.add(&axis);
+            }
+            basis.axes.into_iter().skip(self.axes.len()).collect()
+        }
+    }
+
+    fn bits(v: &[Vec<f64>]) -> Vec<Vec<u64>> {
+        v.iter()
+            .map(|r| r.iter().map(|x| x.to_bits()).collect())
+            .collect()
+    }
+
+    /// Sparse rows in loop-like blocks: a few nonzeros near a block's coordinates, repeated
+    /// and combined rows (rank deficiency), negative zeros, an occasional dense row and an
+    /// occasional NaN or infinity.
+    fn matrix(seed: u64, m: usize, n: usize) -> Vec<Vec<f64>> {
+        let mut s = seed | 1;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let mut rows: Vec<Vec<f64>> = Vec::new();
+        for r in 0..m {
+            let mut row = vec![0.0; n];
+            match next() % 23 {
+                0 if r > 1 => {
+                    let a = (next() % r as u64) as usize;
+                    let b = (next() % r as u64) as usize;
+                    for i in 0..n {
+                        row[i] = rows[a][i] - 0.5 * rows[b][i];
+                    }
+                }
+                1 if r > 0 => row = rows[(next() % r as u64) as usize].clone(),
+                2 => row.iter_mut().for_each(|v| *v = (next() % 1000) as f64 / 7.0 - 70.0),
+                _ => {
+                    let block = (next() % (n as u64 / 8).max(1)) as usize * 8;
+                    for _ in 0..1 + next() % 5 {
+                        let i = (block + (next() % 12) as usize).min(n - 1);
+                        row[i] = f64::from_bits(0x3ff0_0000_0000_0000 | (next() >> 12))
+                            * if next() % 2 == 0 { 1.0 } else { -1e-3 };
+                    }
+                }
+            }
+            match next() % 41 {
+                0 => row[(next() % n as u64) as usize] = -0.0,
+                1 if seed.is_multiple_of(3) => row[(next() % n as u64) as usize] = f64::NAN,
+                2 if seed.is_multiple_of(5) => row[(next() % n as u64) as usize] = f64::INFINITY,
+                _ => {}
+            }
+            rows.push(row);
+        }
+        rows
+    }
+
+    #[test]
+    fn basis_skips_are_bit_identical_to_the_dense_projection() {
+        for seed in 1..60_u64 {
+            let (m, n) = (5 + (seed as usize * 7) % 90, 3 + (seed as usize * 13) % 70);
+            let rows = matrix(seed, m, n);
+            let rows: Vec<&[f64]> = rows.iter().map(Vec::as_slice).collect();
+            let fast = Basis::new(&rows);
+            let reference = Reference::new(&rows);
+            assert_eq!(bits(&fast.axes), bits(&reference.axes), "seed {seed}");
+            assert_eq!(fast.support, reference.support, "seed {seed}");
+            assert_eq!(fast.selected, reference.selected, "seed {seed}");
+            assert_eq!(bits(&fast.null(n)), bits(&reference.null(n)), "seed {seed}");
+            for row in &rows {
+                assert_eq!(norm(row).to_bits(), dense_norm(row).to_bits(), "seed {seed}");
+            }
+        }
+    }
 }
