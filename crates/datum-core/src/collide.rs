@@ -464,6 +464,21 @@ impl MeshInstance {
     }
 }
 
+/// The collision mesh of a part's SOLIDS alone, for a part that also holds NON-SOLID
+/// geometry (free shells — open or closed —, loose faces, free edges or vertices), which
+/// therefore has no collision mesh of its own
+/// ([`crate::geom::GeometryBackend::solids_collision_mesh`]). The mesh says nothing of that
+/// geometry; it lies inside `loose`, a PROVEN box (every atom of it boxed by its geometry and
+/// grown by its tolerance), so the mesh stands for the whole part only in a region provably
+/// apart from `loose` — where a boolean of the part with that region keeps pieces of its
+/// solids alone (the motion check's clip of a still body).
+#[derive(Clone, Debug)]
+pub struct SolidsMesh {
+    pub mesh: MeshInstance,
+    /// World box enclosing all of the part's non-solid geometry.
+    pub loose: BBox,
+}
+
 impl CollisionMesh {
     /// Build a collision mesh from raw per-face triangles (`positions`, `tris` wound
     /// counter-clockwise seen from outside) and the measured `deviation` (mm). Coincident

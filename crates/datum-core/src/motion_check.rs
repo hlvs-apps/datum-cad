@@ -1645,15 +1645,13 @@ fn check_pairs(
     // kernel measures only the samples the meshes leave to it, and the intervals the
     // samples cannot certify are subdivided ([`certify`]). Deterministic: the verdicts are
     // collected by pair index, the subdivision runs in pair order.
-    let meshes: Vec<Option<(crate::collide::MeshInstance, crate::collide::MeshInstance)>> = tasks
+    let meshes: Vec<Option<PairMeshes>> = tasks
         .iter()
         .map(|t| {
             if !crate::collide::enabled() {
                 return None;
             }
-            let mi = backend.collision_mesh(t.m)?;
-            let si = backend.collision_mesh(t.s)?;
-            Some((mi, si))
+            pair_meshes(backend, t)
         })
         .collect();
     let judged: Vec<Option<Vec<MeshSample>>> = {
@@ -1661,7 +1659,7 @@ fn check_pairs(
         tasks
             .par_iter()
             .zip(meshes.par_iter())
-            .map(|(t, m)| m.as_ref().map(|(mi, si)| mesh_samples(t, mi, si)))
+            .map(|(t, m)| m.as_ref().map(|m| mesh_samples(t, m)))
             .collect()
     };
     let ctx = PairContext {
@@ -1706,10 +1704,15 @@ fn check_pairs(
         let mut clips = ClipCache::new();
         for (k, p, contacts) in touching {
             let t_pair = std::time::Instant::now();
+            // (A solids-only still mesh stands for the clip alone: split as without meshes.)
+            let whole = meshes[k]
+                .as_ref()
+                .filter(|m| m.within.is_none())
+                .map(|m| (m.moving.clone(), m.still.clone()));
             let split = split_contacts(
                 backend,
                 &tasks[k],
-                meshes[k].as_ref(),
+                whole.as_ref(),
                 p,
                 &contacts,
                 &ctx,
@@ -2120,17 +2123,24 @@ struct PanelNuts {
 /// The pair's probe at the moving body's relative pose `r` when it needs no kernel: the
 /// boxes' gap when they are apart, else the meshes' verdict when there are meshes and they
 /// decide it (pure: runs in parallel). `None`: the kernel measures it ([`kernel_probes`]).
-fn quick_probe(
-    t: &PairTask,
-    mesh: Option<&(crate::collide::MeshInstance, crate::collide::MeshInstance)>,
-    r: &Transform,
-) -> Option<Probe> {
+fn quick_probe(t: &PairTask, mesh: Option<&PairMeshes>, r: &Transform) -> Option<Probe> {
     let mb = moved_box(&t.mbox, r);
     if boxes_apart(&mb, &t.sbox, 0.1) {
         return Some(Probe::apart(box_gap(&mb, &t.sbox), None));
     }
-    let (mi, si) = mesh?;
-    mesh_probe(&mi.moved(r), si)
+    let m = mesh?;
+    match m.within {
+        None => mesh_probe(&m.moving.moved(r), &m.still),
+        // A solids-only still mesh: only inside the clip box, read as the clip is read.
+        Some(col) => {
+            let reach = clip_reach(&mb, &col);
+            if reach > 0.0 {
+                mesh_probe(&m.moving.moved(r), &m.still).map(|p| capped(p, reach))
+            } else {
+                None
+            }
+        }
+    }
 }
 
 /// The meshes' verdict on two placed bodies as a probe, `None` when they leave it to the
@@ -2306,10 +2316,7 @@ fn still_probes(
         .iter()
         .map(|r| {
             if let Some((c, col)) = clip {
-                let mb = moved_box(&t.mbox, r);
-                let reach = (0..3)
-                    .map(|k| (mb.min[k] - col.min[k]).min(col.max[k] - mb.max[k]))
-                    .fold(f64::INFINITY, f64::min);
+                let reach = clip_reach(&moved_box(&t.mbox, r), &col);
                 if reach > 0.0 {
                     caps.push(Some(reach));
                     return (t.m, c, *r);
@@ -2323,23 +2330,113 @@ fn still_probes(
         .into_iter()
         .zip(caps)
         .map(|(p, cap)| {
-            p.map(|p| match (cap, p) {
-                (
-                    Some(reach),
-                    Probe::Clear {
-                        bound,
-                        seen,
-                        overlap,
-                    },
-                ) => Probe::Clear {
-                    bound: bound.min(reach),
-                    seen: seen.filter(|&s| s <= reach),
-                    overlap,
-                },
-                (_, p) => p,
+            p.map(|p| match cap {
+                Some(reach) => capped(p, reach),
+                None => p,
             })
         })
         .collect()
+}
+
+/// How far the box `mb` lies inside the box `col` (the least gap from one of its faces to
+/// the facing face of `col`; not positive when it is not inside).
+fn clip_reach(mb: &BBox, col: &BBox) -> f64 {
+    (0..3)
+        .map(|k| (mb.min[k] - col.min[k]).min(col.max[k] - mb.max[k]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A probe of a CLIP read for the whole body ([`still_probes`]): material outside the clip
+/// box is at least `reach` away, so a separation is capped at `reach` and a farther one is no
+/// measured nearest.
+fn capped(p: Probe, reach: f64) -> Probe {
+    match p {
+        Probe::Clear {
+            bound,
+            seen,
+            overlap,
+        } => Probe::Clear {
+            bound: bound.min(reach),
+            seen: seen.filter(|&s| s <= reach),
+            overlap,
+        },
+        p => p,
+    }
+}
+
+/// The margin (mm) by which a still body's non-solid geometry must lie outside a pair's clip
+/// box for the mesh of its solids to stand for that clip ([`PairMeshes`]): far above any
+/// B-rep tolerance (the boxes already include those) the clip's boolean could join it by.
+const LOOSE_MARGIN_MM: f64 = 0.1;
+
+/// The box pair `t`'s kernel probes clip its still body to — the moving body's swept box
+/// grown by 1 mm plus its slack between samples (at most 10 mm) — and whether that clip is
+/// cut at all (the still body's box more than twice its volume).
+fn clip_box(t: &PairTask) -> (BBox, bool) {
+    let m = 1.0 + t.slack.min(10.0);
+    let col = BBox {
+        min: std::array::from_fn(|k| t.swept.min[k] - m),
+        max: std::array::from_fn(|k| t.swept.max[k] + m),
+    };
+    let vol = |b: &BBox| {
+        (0..3)
+            .map(|k| (b.max[k] - b.min[k]).max(0.0))
+            .product::<f64>()
+    };
+    let worth = vol(&t.sbox) > 2.0 * vol(&col);
+    (col, worth)
+}
+
+/// Pair `t`'s collision meshes ([`PairMeshes`]): the moving body's and the still body's own,
+/// else — a still body with non-solid geometry has no mesh of its own — where its kernel
+/// probes measure its clip, the mesh of its SOLIDS, provided all of its non-solid geometry
+/// lies provably outside the clip box; else none (the kernel measures every sample the boxes
+/// leave).
+fn pair_meshes(backend: &mut impl GeometryBackend, t: &PairTask) -> Option<PairMeshes> {
+    let moving = backend.collision_mesh(t.m)?;
+    if let Some(still) = backend.collision_mesh(t.s) {
+        return Some(PairMeshes {
+            moving,
+            still,
+            within: None,
+        });
+    }
+    let (col, worth) = clip_box(t);
+    if !worth {
+        return None;
+    }
+    let solids = backend.solids_collision_mesh(t.s)?;
+    boxes_apart(&solids.loose, &col, LOOSE_MARGIN_MM).then_some(PairMeshes {
+        moving,
+        still: solids.mesh,
+        within: Some(col),
+    })
+}
+
+/// A moving pair's collision meshes ([`check_pairs`]): the moving body's and the still
+/// body's.
+///
+/// `within: Some(col)`: the still body holds NON-SOLID geometry (free shells, loose faces,
+/// free edges), so it has no mesh of its own, and `still` is the mesh of its SOLIDS alone
+/// ([`crate::collide::SolidsMesh`]), all of whose non-solid geometry lies provably (its
+/// proven box, [`LOOSE_MARGIN_MM`] apart) outside `col`, the box the pair's kernel probes
+/// clip it to ([`clip_box`]). Without meshes such a pair's probes measure that CLIP wherever
+/// the moving body's box lies inside `col` ([`still_probes`]); a boolean keeps no face, edge
+/// or vertex that does not meet the box, so the clip holds the still body's solids inside
+/// `col` and nothing else — the solids the mesh is of — and the moving body lies inside `col`
+/// too. So exactly there (and only there: elsewhere the kernel measures the whole body, its
+/// non-solid geometry included) the mesh judges such a pose as it judges any meshed pair,
+/// its separation capped at the reach as the clip's is ([`capped`]). The rest of the pair
+/// runs as without meshes: the clip cut up front (the pair measured without meshes when it
+/// cannot be cut, passed when nothing is left of it), the growth certificate on the kernel's
+/// surface area, a contact split without meshes ([`resolve_pair`]). And as the non-solid
+/// geometry's box lies wholly on one side of `col`, no closed free shell can surround any
+/// part of it either.
+#[derive(Clone)]
+struct PairMeshes {
+    moving: crate::collide::MeshInstance,
+    still: crate::collide::MeshInstance,
+    within: Option<BBox>,
 }
 
 /// The kernel side of a pair's probes: the still body clipped to the space the moving one
@@ -2408,7 +2505,7 @@ fn pose_pts(
 struct PairSampler<'a, B: GeometryBackend> {
     backend: &'a mut B,
     t: &'a PairTask,
-    mesh: Option<&'a (crate::collide::MeshInstance, crate::collide::MeshInstance)>,
+    mesh: Option<&'a PairMeshes>,
     ctx: &'a PairContext<'a>,
     pose_at: &'a mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
     kernel: &'a mut KernelSide,
@@ -2449,8 +2546,9 @@ impl<B: GeometryBackend> Sampler for PairSampler<'_, B> {
 
     fn near_area(&mut self, p: &Pt, reach: f64) -> Option<f64> {
         let r = p.rel?;
-        if let Some((mi, si)) = self.mesh {
-            return crate::collide::near_area(&mi.moved(&r), si, reach);
+        // (A solids-only still mesh stands for the clip alone: the area as without meshes.)
+        if let Some(m) = self.mesh.filter(|m| m.within.is_none()) {
+            return crate::collide::near_area(&m.moving.moved(&r), &m.still, reach);
         }
         if self.area.is_none() {
             self.area = Some(
@@ -2479,7 +2577,7 @@ enum Resolved {
 fn resolve_pair<B: GeometryBackend>(
     backend: &mut B,
     t: &PairTask,
-    mesh: Option<&(crate::collide::MeshInstance, crate::collide::MeshInstance)>,
+    mesh: Option<&PairMeshes>,
     judged: Option<Vec<MeshSample>>,
     ctx: &PairContext<'_>,
     pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
@@ -2497,30 +2595,29 @@ fn resolve_pair<B: GeometryBackend>(
     // The kernel probes measure the still body clipped to the swept box (+1 mm, + the
     // moving body's slack between samples, at most 10 mm), capped at its margin
     // ([`still_probes`]). Without meshes the clip is cut here; with meshes only once a sample
-    // the meshes leave undecided needs the kernel (most pairs never do).
-    let m = 1.0 + t.slack.min(10.0);
-    let col = BBox {
-        min: std::array::from_fn(|k| t.swept.min[k] - m),
-        max: std::array::from_fn(|k| t.swept.max[k] + m),
-    };
-    let vol = |b: &BBox| {
-        (0..3)
-            .map(|k| (b.max[k] - b.min[k]).max(0.0))
-            .product::<f64>()
-    };
-    let worth = vol(&t.sbox) > 2.0 * vol(&col);
+    // the meshes leave undecided needs the kernel (most pairs never do). A mesh of the still
+    // body's solids alone stands for that clip only ([`PairMeshes`]): the pair runs as
+    // without meshes, the clip cut here — measured without meshes when it cannot be.
+    let (col, worth) = clip_box(t);
+    let solids_only = mesh.is_some_and(|m| m.within.is_some());
+    let (mut mesh, mut judged) = (mesh, judged);
     let mut kernel = KernelSide {
         clip: None,
-        pending: worth && judged.is_some(),
+        pending: worth && judged.is_some() && !solids_only,
         col,
     };
-    if worth && judged.is_none() {
-        if let Some((c, empty)) = clip_still(backend, t.s, &col) {
-            if empty {
-                let _ = backend.arena_truncate(mark);
-                return Resolved::Done(result); // nothing of the still body where the other one moves
+    if worth && (judged.is_none() || solids_only) {
+        match clip_still(backend, t.s, &col) {
+            Some((c, empty)) => {
+                if empty {
+                    let _ = backend.arena_truncate(mark);
+                    return Resolved::Done(result); // nothing of the still body where the other one moves
+                }
+                kernel.clip = Some((c, col));
             }
-            kernel.clip = Some((c, col));
+            None => {
+                (mesh, judged) = (None, None);
+            }
         }
     }
     let mut pts: Vec<Pt> = Vec::with_capacity(t.rel.len());
@@ -2537,6 +2634,7 @@ fn resolve_pair<B: GeometryBackend>(
                 (None, _) | (_, Some(MeshSample::Missing)) => Some(Probe::Unmeasured),
                 (Some(_), Some(MeshSample::BoxApart(g))) => Some(Probe::apart(g, None)),
                 (Some(_), Some(MeshSample::Apart(d))) => Some(Probe::apart(d, Some(d))),
+                (Some(_), Some(MeshSample::Capped(reach))) => Some(Probe::apart(reach, None)),
                 (Some(_), Some(MeshSample::Touch(v))) => Some(Probe::contact(v)),
                 (Some(_), Some(MeshSample::Kernel)) => None,
                 (Some(r), None) => quick_probe(t, None, r),
@@ -3265,6 +3363,9 @@ enum MeshSample {
     BoxApart(f64),
     /// The meshes are this far apart (mm; the cap when farther).
     Apart(f64),
+    /// A solids-only still mesh ([`PairMeshes`]) farther than the clip's reach: apart by at
+    /// least that reach (mm), no measured nearest ([`capped`]).
+    Capped(f64),
     /// A contact within the band, the common volume at most this (mm³, proven).
     Touch(f64),
     /// A proven collision or an undecided sample: the kernel measures it.
@@ -3272,11 +3373,7 @@ enum MeshSample {
 }
 
 /// The mesh verdict of every sample of `t` (pure: runs in parallel over the pairs).
-fn mesh_samples(
-    t: &PairTask,
-    mi: &crate::collide::MeshInstance,
-    si: &crate::collide::MeshInstance,
-) -> Vec<MeshSample> {
+fn mesh_samples(t: &PairTask, m: &PairMeshes) -> Vec<MeshSample> {
     use crate::collide::Verdict;
     t.rel
         .iter()
@@ -3288,13 +3385,26 @@ fn mesh_samples(
             if boxes_apart(&mb, &t.sbox, 0.1) {
                 return MeshSample::BoxApart(box_gap(&mb, &t.sbox));
             }
+            // A solids-only still mesh: only inside the clip box, read as the clip is read
+            // ([`quick_probe`]).
+            let reach = match m.within {
+                None => None,
+                Some(col) => match clip_reach(&mb, &col) {
+                    reach if reach > 0.0 => Some(reach),
+                    _ => return MeshSample::Kernel,
+                },
+            };
             match crate::collide::judge_overlap(
-                &mi.moved(r),
-                si,
+                &m.moving.moved(r),
+                &m.still,
                 MOTION_ALLOWANCE_MM3,
                 MOTION_DISTANCE_CAP_MM,
             ) {
-                (Verdict::Apart(d), _) => MeshSample::Apart(d),
+                (Verdict::Apart(d), _) => match reach {
+                    None => MeshSample::Apart(d),
+                    Some(reach) if d <= reach => MeshSample::Apart(d),
+                    Some(reach) => MeshSample::Capped(reach),
+                },
                 (Verdict::Touch, v) => MeshSample::Touch(v),
                 (Verdict::Collide | Verdict::Unsure, _) => MeshSample::Kernel,
             }
@@ -4269,6 +4379,324 @@ fn main() {
         let (p, probed, clip, _) = run(MeshSample::Apart(1.0));
         assert!(clip.is_none() && probed.is_empty(), "{p:?}");
         assert_eq!(p.min_separation, Some(1.0));
+    }
+
+    /// The collision mesh of the box `lo..hi` (12 outward triangles, exact: deviation 0).
+    fn box_mesh(lo: [f64; 3], hi: [f64; 3]) -> crate::collide::MeshInstance {
+        let p: Vec<[f64; 3]> = (0..8)
+            .map(|i| {
+                [
+                    if i & 1 == 0 { lo[0] } else { hi[0] },
+                    if i & 2 == 0 { lo[1] } else { hi[1] },
+                    if i & 4 == 0 { lo[2] } else { hi[2] },
+                ]
+            })
+            .collect();
+        let tris = [
+            [0, 2, 3],
+            [0, 3, 1],
+            [4, 5, 7],
+            [4, 7, 6],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 6, 7],
+            [2, 7, 3],
+            [0, 4, 6],
+            [0, 6, 2],
+            [1, 3, 7],
+            [1, 7, 5],
+        ];
+        crate::collide::MeshInstance {
+            mesh: std::sync::Arc::new(
+                crate::collide::CollisionMesh::new(&p, &tris, 0.0).expect("a closed box"),
+            ),
+            pose: Transform::IDENTITY,
+        }
+    }
+
+    /// A still body with NON-SOLID geometry: no mesh of its own, a mesh of its solids (the
+    /// slab `-50..50 × -50..50 × -10..0`; its whole box up to 40 mm over it) with the
+    /// scripted box `loose` of the rest, and a
+    /// scripted kernel — the separation `clip_sep` from a clip of it, `whole_sep` from it
+    /// whole (every probe recorded); its clip fails (`clip_fails`) or is empty (`empty`).
+    struct LooseStill {
+        inner: StubBackend,
+        still: Handle,
+        moving: Handle,
+        loose: BBox,
+        clip: Option<Handle>,
+        clip_fails: bool,
+        empty: bool,
+        clip_sep: f64,
+        whole_sep: f64,
+        probed: Vec<Handle>,
+    }
+
+    impl LooseStill {
+        fn new(loose: BBox) -> LooseStill {
+            let mut inner = StubBackend::new();
+            let still = inner.box3(100.0, 100.0, 10.0).expect("still");
+            let moving = inner.box3(1.0, 1.0, 1.0).expect("moving");
+            LooseStill {
+                inner,
+                still,
+                moving,
+                loose,
+                clip: None,
+                clip_fails: false,
+                empty: false,
+                clip_sep: 0.4,
+                whole_sep: 1.5,
+                probed: Vec::new(),
+            }
+        }
+
+        /// The pair: the unit cube moving over the slab at the relative poses `rel` (its
+        /// swept box the unit cube's: the clip box `-1..2` each way).
+        fn task(&self, rel: Vec<Option<Transform>>) -> PairTask {
+            let unit = BBox {
+                min: [0.0; 3],
+                max: [1.0; 3],
+            };
+            PairTask {
+                i: 0,
+                j: 1,
+                s: self.still,
+                m: self.moving,
+                // The whole body's box: the slab and its non-solid geometry far over it.
+                sbox: BBox {
+                    min: [-50.0, -50.0, -10.0],
+                    max: [50.0, 50.0, 40.0],
+                },
+                mbox: unit,
+                swept: unit,
+                rel,
+                inv: false,
+                slack: 0.0,
+            }
+        }
+    }
+
+    impl GeometryBackend for LooseStill {
+        fn cylinder(&mut self, d: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(
+            &mut self,
+            h: Handle,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+        ) -> crate::geom::GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn locate(
+            &mut self,
+            h: Handle,
+            axis: [f64; 3],
+            angle: f64,
+            trans: [f64; 3],
+        ) -> crate::geom::GeometryResult<Handle> {
+            self.inner.locate(h, axis, angle, trans)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> crate::geom::GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn separation(&mut self, _a: Handle, b: Handle) -> crate::geom::GeometryResult<f64> {
+            self.probed.push(b);
+            Ok(if Some(b) == self.clip {
+                self.clip_sep
+            } else {
+                self.whole_sep
+            })
+        }
+        fn intersect(&mut self, _a: Handle, _b: Handle) -> crate::geom::GeometryResult<Handle> {
+            if self.clip_fails {
+                return Err(crate::geom::GeometryError::new("the clip failed"));
+            }
+            let c = self.inner.box3(3.0, 3.0, 3.0)?;
+            self.clip = Some(c);
+            Ok(c)
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<f64> {
+            self.inner.common_volume(a, b)
+        }
+        fn volume(&mut self, h: Handle) -> crate::geom::GeometryResult<f64> {
+            if self.empty && Some(h) == self.clip {
+                return Ok(0.0);
+            }
+            self.inner.volume(h)
+        }
+        fn bounding_extent(
+            &mut self,
+            h: Handle,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+        ) -> crate::geom::GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn collision_mesh(&mut self, h: Handle) -> Option<crate::collide::MeshInstance> {
+            (h == self.moving).then(|| box_mesh([0.0; 3], [1.0; 3]))
+        }
+        fn solids_collision_mesh(&mut self, h: Handle) -> Option<crate::collide::SolidsMesh> {
+            (h == self.still).then(|| crate::collide::SolidsMesh {
+                mesh: box_mesh([-50.0, -50.0, -10.0], [50.0, 50.0, 0.0]),
+                loose: self.loose,
+            })
+        }
+        fn write_step(
+            &mut self,
+            h: Handle,
+            p: &std::path::Path,
+        ) -> crate::geom::GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(
+            &mut self,
+            h: Handle,
+            p: &std::path::Path,
+            d: f64,
+        ) -> crate::geom::GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    fn bbox(min: [f64; 3], max: [f64; 3]) -> BBox {
+        BBox { min, max }
+    }
+
+    // Value: protects=a still body with non-solid geometry is judged on the mesh of its SOLIDS only where its clip holds nothing else — every bit of that geometry (open sheets and closed free shells alike, one box round all of it) provably outside the clip box, and only for the poses inside the clip box, its separation capped at the reach as the clip's is; fails_when=the solids' mesh is used while a sheet or a closed shell reaches into (or surrounds) the clip box — a pose the kernel cannot measure (INDETERMINATE) or measures as a collision with the shell passed on the meshes —, or for a pose outside the clip box (where the kernel measures the whole body, its sheets included), or a separation farther than the reach is quoted as measured; why_new=the elevator reference (#220) is an open surface model whose every motion sample went to the kernel; seam=pair_meshes → mesh_samples / quick_probe; no_claim=the shim's proven box (a_part_with_loose_geometry_has_a_solids_mesh_and_a_proven_box_of_the_rest).
+    #[test]
+    fn a_solids_only_mesh_judges_only_inside_the_clip_box_its_loose_geometry_stays_out_of() {
+        let far = bbox([30.0; 3], [40.0; 3]);
+        let mut b = LooseStill::new(far);
+        let at = |z: f64| Some(Transform::translation(0.0, 0.0, z));
+        let t = b.task(vec![at(0.5), at(0.8), at(1.5), None]);
+        let (col, worth) = clip_box(&t);
+        assert!(worth);
+        assert_eq!((col.min, col.max), ([-1.0; 3], [2.0; 3]));
+        let m = pair_meshes(&mut b, &t).expect("the solids' mesh stands for the clip");
+        assert_eq!(m.within.map(|c| (c.min, c.max)), Some(([-1.0; 3], [2.0; 3])));
+        // Inside the clip box and nearer than its reach: the meshes' distance (0.5 mm, the
+        // reach is 0.5 mm too); 0.8 mm over the slab only 0.2 mm inside the box: capped at that,
+        // no measured nearest; 1.5 mm over it the cube leaves the box: the kernel's.
+        let judged = mesh_samples(&t, &m);
+        assert!(
+            matches!(
+                judged.as_slice(),
+                [
+                    MeshSample::Apart(a),
+                    MeshSample::Capped(c),
+                    MeshSample::Kernel,
+                    MeshSample::Missing
+                ] if (*a - 0.5).abs() < 1e-12 && (*c - 0.2).abs() < 1e-12
+            ),
+            "{judged:?}"
+        );
+        // The same reading pose by pose (the subdivision's samples).
+        let probe = |r: &Option<Transform>| r.as_ref().and_then(|r| quick_probe(&t, Some(&m), r));
+        assert_eq!(probe(&t.rel[0]), Some(Probe::apart(0.5, Some(0.5))));
+        assert_eq!(probe(&t.rel[1]), Some(Probe::apart(2.0 - 1.8, None)));
+        assert_eq!(probe(&t.rel[2]), None);
+        // Any of the non-solid geometry reaching the clip box (a sheet across it; a closed
+        // shell round it; within the margin of it): no mesh, every sample the kernel's.
+        for loose in [
+            bbox([0.0, 0.0, 1.0], [5.0, 5.0, 1.0]),
+            bbox([-20.0; 3], [20.0; 3]),
+            bbox([2.05, -1.0, -1.0], [3.0, 2.0, 2.0]),
+        ] {
+            let mut b = LooseStill::new(loose);
+            let t = b.task(vec![at(0.5)]);
+            assert!(pair_meshes(&mut b, &t).is_none(), "{loose:?}");
+        }
+        // Beyond the margin it stands again.
+        let mut b = LooseStill::new(bbox([2.11, -1.0, -1.0], [3.0, 2.0, 2.0]));
+        let t = b.task(vec![at(0.5)]);
+        assert!(pair_meshes(&mut b, &t).is_some());
+        // A still body no clip is cut of (its box not twice the clip box): no mesh.
+        let mut b = LooseStill::new(far);
+        let mut t = b.task(vec![at(0.5)]);
+        t.sbox = bbox([-1.0; 3], [2.0, 2.0, 4.0]);
+        assert!(pair_meshes(&mut b, &t).is_none());
+    }
+
+    // Value: protects=a pair judged on a solids-only still mesh runs otherwise exactly as without meshes: its clip cut up front, the whole pair measured by the kernel on the WHOLE body when the clip cannot be cut (as without meshes, never on the meshes), passed when nothing of the still body is left in the clip, the samples the meshes leave measured against the clip; fails_when=a failed clip leaves the meshes judging the samples (the kernel would have measured the whole body, sheets and all: INDETERMINATE becomes PASS), or an empty clip is judged on the meshes instead of passed as without them; why_new=no pair had a mesh standing for its clip alone; seam=resolve_pair; no_claim=the kernel's clip (OCCT).
+    #[test]
+    fn a_solids_only_pair_runs_as_without_meshes_but_for_the_samples_inside_its_clip() {
+        // The cube 0.5 mm over the slab at driver 0, rising 1 mm per unit of the driver.
+        let place = |q: f64| vec![Some(Transform::IDENTITY), Some(Transform::translation(0.0, 0.0, 0.5 + q))];
+        let (p0, p1) = (place(0.0), place(1.0));
+        let names = ["a".to_string(), "b".to_string()];
+        let ctx = PairContext {
+            qs: &[0.0, 1.0],
+            poses: &[&p0, &p1],
+            local_boxes: &[None, None],
+            base: &[Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
+            names: &names,
+            carried: &[false, false],
+        };
+        let far = bbox([30.0; 3], [40.0; 3]);
+        // `meshed`: on the solids' mesh, else as without meshes.
+        let run = |meshed: bool, configure: &dyn Fn(&mut LooseStill)| {
+            let mut b = LooseStill::new(far);
+            configure(&mut b);
+            // 0.5 mm over the slab (inside the clip box), then 1.5 mm (out of it: the
+            // kernel's, the whole body), the midpoint 1 mm (on its face: the whole body).
+            let at = |z: f64| Some(Transform::translation(0.0, 0.0, z));
+            let t = b.task(vec![at(0.5), at(1.5)]);
+            let m = meshed.then(|| pair_meshes(&mut b, &t).expect("the solids' mesh"));
+            let judged = m.as_ref().map(|m| mesh_samples(&t, m));
+            let mut pose_at = |q: f64| Some(place(q));
+            let p = match resolve_pair(&mut b, &t, m.as_ref(), judged, &ctx, &mut pose_at) {
+                Resolved::Done(p) | Resolved::Contacts(p, _) => p,
+            };
+            (p, b.probed, b.clip)
+        };
+        let fmt = |p: &PairMotion| format!("{p:?}");
+        // The clip is cut up front; the meshes decide the sample inside it, the kernel the
+        // others — against the whole body, exactly as without meshes; without meshes the
+        // sample inside is measured against the clip.
+        let (p, probed, clip) = run(true, &|_| {});
+        let clip = clip.expect("the clip was cut");
+        let (q, probed_old, _) = run(false, &|_| {});
+        assert!(!probed.is_empty() && !probed.contains(&clip), "{p:?} {probed:?}");
+        assert!(probed_old.contains(&clip), "{q:?} {probed_old:?}");
+        let outside: Vec<Handle> = probed_old.iter().copied().filter(|h| *h != clip).collect();
+        assert_eq!(probed, outside);
+        assert_eq!((p.status, p.certified), (q.status, q.certified), "{p:?} {q:?}");
+        assert_eq!(p.status, Status::Pass, "{p:?}");
+        // The clip cannot be cut: exactly the pair without meshes (the whole body for every
+        // sample), never the meshes.
+        let fails = |b: &mut LooseStill| b.clip_fails = true;
+        let (p, probed, clip) = run(true, &fails);
+        let (q, probed_old, _) = run(false, &fails);
+        assert!(clip.is_none());
+        assert_eq!(fmt(&p), fmt(&q));
+        assert_eq!(probed, probed_old);
+        assert!(probed.len() >= 2, "{probed:?}");
+        // Nothing of the still body in the clip: passed, as without meshes, nothing probed.
+        let empty = |b: &mut LooseStill| b.empty = true;
+        let (p, probed, _) = run(true, &empty);
+        let (q, probed_old, _) = run(false, &empty);
+        assert_eq!(fmt(&p), fmt(&q));
+        assert!(probed.is_empty() && probed_old.is_empty());
+        assert_eq!(p.status, Status::Pass);
     }
 
     /// The stub with a kernel that finds every pair in contact (separation 0) and reports

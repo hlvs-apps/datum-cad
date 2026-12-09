@@ -13659,6 +13659,130 @@ void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs, double deflect
   }
 }
 
+// The NON-SOLID geometry of `shape`: every face outside its solids (free shells, closed or
+// open, and loose faces), every edge outside its faces and every vertex outside its edges —
+// what a boolean of `shape` with another body may keep besides pieces of its solids, and
+// what the kernel's separation measures besides their boundaries. Into `out`: [1 when there
+// is any / 0, 1 when every one of its atoms (each such face, edge and vertex, and the edges
+// and vertices of each such face and edge) has a PROVEN box (`sound_atom_box`, grown by its
+// tolerance) / 0, then the union of those boxes (xmin, ymin, zmin, xmax, ymax, zmax) in
+// the frame `shape` is placed in]. Reads only `shape`.
+static void loose_geometry_of(const TopoDS_Shape& shape, std::vector<double>& out) {
+  if (shape.IsNull()) {
+    throw std::runtime_error("loose_geometry: base shape is null");
+  }
+  bool any = false, proven = true;
+  double box[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  auto add = [&](const TopoDS_Shape& x, int kind) {
+    if (kind == 1 && BRep_Tool::Degenerated(TopoDS::Edge(x))) {
+      return;  // a point: its vertex is boxed as a vertex
+    }
+    std::array<double, 6> r{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    if (!proven || !sound_atom_box(x, kind, r)) {
+      proven = false;
+      return;
+    }
+    for (int k = 0; k < 3; ++k) {
+      box[k] = any ? std::min(box[k], r[k]) : r[k];
+      box[k + 3] = any ? std::max(box[k + 3], r[k + 3]) : r[k + 3];
+    }
+    any = true;
+  };
+  bool found = false;
+  for (TopExp_Explorer ef(shape, TopAbs_FACE, TopAbs_SOLID); ef.More(); ef.Next()) {
+    found = true;
+    add(ef.Current(), 2);
+    for (TopExp_Explorer ee(ef.Current(), TopAbs_EDGE); ee.More(); ee.Next()) {
+      add(ee.Current(), 1);
+    }
+    for (TopExp_Explorer ev(ef.Current(), TopAbs_VERTEX); ev.More(); ev.Next()) {
+      add(ev.Current(), 0);
+    }
+  }
+  for (TopExp_Explorer ee(shape, TopAbs_EDGE, TopAbs_FACE); ee.More(); ee.Next()) {
+    found = true;
+    add(ee.Current(), 1);
+    for (TopExp_Explorer ev(ee.Current(), TopAbs_VERTEX); ev.More(); ev.Next()) {
+      add(ev.Current(), 0);
+    }
+  }
+  for (TopExp_Explorer ev(shape, TopAbs_VERTEX, TopAbs_EDGE); ev.More(); ev.Next()) {
+    found = true;
+    add(ev.Current(), 0);
+  }
+  // Non-solid geometry that is all degenerate (no atom boxed) has no proven box either.
+  proven = proven && (!found || any);
+  out.push_back(found ? 1.0 : 0.0);
+  out.push_back(found && proven ? 1.0 : 0.0);
+  for (double v : box) {
+    out.push_back(found && proven ? v : 0.0);
+  }
+}
+
+void OcctCtx::loose_geometry(std::size_t h, rust::Vec<double>& out) {
+  try {
+    std::vector<double> v;
+    loose_geometry_of(at(h), v);
+    for (double x : v) {
+      out.push_back(x);
+    }
+  } catch (...) {
+    throw std::runtime_error(kernel_error("loose_geometry"));
+  }
+}
+
+// The COLLISION MESH of the SOLIDS of shape `h` alone (`collision_mesh` of a compound of
+// every solid of it, at the shape's own location: the same frame, pose and outputs), its
+// non-solid geometry (`loose_geometry`) left out. An error for a shape without a solid.
+double OcctCtx::solids_collision_mesh(std::size_t h, double deflection,
+                                      rust::Vec<double>& out_positions,
+                                      rust::Vec<std::uint32_t>& out_indices,
+                                      rust::Vec<double>& out_pose, rust::Vec<double>& out_faces,
+                                      rust::Vec<std::uint32_t>& out_tri_faces) {
+  try {
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("solids_collision_mesh: base shape is null");
+    }
+    // The solids in the shape's own frame (its location taken off, its orientation kept,
+    // as `collision_mesh_of` meshes the shape), then placed where the shape is.
+    const TopoDS_Shape local = shape.Located(TopLoc_Location());
+    TopoDS_Compound solids;
+    BRep_Builder bb;
+    bb.MakeCompound(solids);
+    std::size_t n = 0;
+    for (TopExp_Explorer ex(local, TopAbs_SOLID); ex.More(); ex.Next()) {
+      bb.Add(solids, ex.Current());
+      ++n;
+    }
+    if (n == 0) {
+      throw std::runtime_error("solids_collision_mesh: the shape has no solid");
+    }
+    std::vector<double> positions, pose, faces;
+    std::vector<std::uint32_t> indices, tri_faces;
+    const double deviation = collision_mesh_of(solids.Located(shape.Location()), deflection,
+                                               positions, indices, pose, faces, tri_faces);
+    for (double v : positions) {
+      out_positions.push_back(v);
+    }
+    for (std::uint32_t v : indices) {
+      out_indices.push_back(v);
+    }
+    for (double v : pose) {
+      out_pose.push_back(v);
+    }
+    for (double v : faces) {
+      out_faces.push_back(v);
+    }
+    for (std::uint32_t v : tri_faces) {
+      out_tri_faces.push_back(v);
+    }
+    return deviation;
+  } catch (...) {
+    throw std::runtime_error(kernel_error("solids_collision_mesh"));
+  }
+}
+
 // ---- kernel signal handling --------------------------------------------------------
 // `OSD::SetSignal` installs PROCESS-WIDE handlers for SIGFPE, SIGHUP, SIGINT, SIGQUIT,
 // SIGILL, SIGBUS, SIGSYS and SIGSEGV. This OCCT is built with OCC_CONVERT_SIGNALS: its

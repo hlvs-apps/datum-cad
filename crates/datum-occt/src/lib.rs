@@ -669,6 +669,24 @@ mod ffi {
             out_faces: &mut Vec<f64>,
             out_tri_faces: &mut Vec<u32>,
         ) -> Result<f64>;
+        // The NON-SOLID geometry of shape `h` (faces outside its solids, edges outside its
+        // faces, vertices outside its edges) into `out`: [1 any / 0, 1 every atom of it has a
+        // PROVEN box / 0, the union of those boxes, each grown by its tolerance (xmin, ymin,
+        // zmin, xmax, ymax, zmax), where the shape is placed].
+        fn loose_geometry(self: Pin<&mut OcctCtx>, h: usize, out: &mut Vec<f64>) -> Result<()>;
+        // `collision_mesh` of the SOLIDS of shape `h` alone (a compound of them at the shape's
+        // location: the same frame and outputs); an error for a shape without a solid.
+        #[allow(clippy::too_many_arguments)]
+        fn solids_collision_mesh(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            deflection: f64,
+            out_positions: &mut Vec<f64>,
+            out_indices: &mut Vec<u32>,
+            out_pose: &mut Vec<f64>,
+            out_faces: &mut Vec<f64>,
+            out_tri_faces: &mut Vec<u32>,
+        ) -> Result<f64>;
         // `collision_mesh` of every handle of `hs` at `deflection`, on up to `threads`
         // threads. In handle order: the positions, indices, poses, face bands and triangle
         // faces concatenated, and per handle `meta` [1 meshed / 0 failed, the deviation, its
@@ -745,6 +763,9 @@ pub struct OcctBackend {
     /// The collision meshes (`datum_core::collide`) by handle: `None` for a handle that
     /// could not be meshed (not retried). A handle moved from a meshed one shares its mesh.
     meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::MeshInstance>>,
+    /// The solids-only collision meshes (`GeometryBackend::solids_collision_mesh`) by handle:
+    /// `None` for a handle that has none (not retried).
+    solid_meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::SolidsMesh>>,
     /// The designs lowered on this backend (`datum_core::geom::LoweringMemo`).
     lowering: datum_core::geom::LoweringMemo,
     /// Whether this backend's lowerings hand independent sub-trees to worker backends
@@ -930,6 +951,7 @@ impl OcctBackend {
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
             meshes: std::collections::BTreeMap::new(),
+            solid_meshes: std::collections::BTreeMap::new(),
             lowering: datum_core::geom::LoweringMemo::default(),
             parallel_lowering: true,
         }
@@ -961,16 +983,54 @@ impl OcctBackend {
         h: Handle,
         deflection: f64,
     ) -> Option<datum_core::collide::MeshInstance> {
+        self.build_mesh_at(h, deflection, false)
+    }
+
+    /// The SOLIDS-ONLY collision mesh of `h` (see `GeometryBackend::solids_collision_mesh`):
+    /// only for a shape WITH non-solid geometry whose every atom has a proven box; its solids
+    /// meshed as [`Self::build_collision_mesh`] meshes a shape (once more at a quarter of the
+    /// deflection when the first is refused).
+    fn build_solids_collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::SolidsMesh> {
+        let mut loose: Vec<f64> = Vec::new();
+        self.ctx.pin_mut().loose_geometry(h.0, &mut loose).ok()?;
+        // [any, proven, xmin, ymin, zmin, xmax, ymax, zmax]: a shape without non-solid
+        // geometry has its own mesh (or none), one without a proven box of it has none here.
+        let &[1.0, 1.0, x0, y0, z0, x1, y1, z1] = loose.as_slice() else {
+            return None;
+        };
+        let box_ = datum_core::geom::BBox {
+            min: [x0, y0, z0],
+            max: [x1, y1, z1],
+        };
+        if !(0..3).all(|k| {
+            box_.min[k].is_finite() && box_.max[k].is_finite() && box_.min[k] <= box_.max[k]
+        }) {
+            return None;
+        }
+        let coarse = datum_core::collide::MESH_DEFLECTION_MM;
+        let mesh = self
+            .build_mesh_at(h, coarse, true)
+            .or_else(|| self.build_mesh_at(h, 0.25 * coarse, true))?;
+        Some(datum_core::collide::SolidsMesh { mesh, loose: box_ })
+    }
+
+    /// The collision mesh of `h` (`solids`: of its solids alone) from the kernel's meshing at
+    /// `deflection` ([`Self::collision_instance`]).
+    fn build_mesh_at(
+        &mut self,
+        h: Handle,
+        deflection: f64,
+        solids: bool,
+    ) -> Option<datum_core::collide::MeshInstance> {
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut pose: Vec<f64> = Vec::new();
         let mut faces: Vec<f64> = Vec::new();
         let mut tri_faces: Vec<u32> = Vec::new();
         let t0 = std::time::Instant::now();
-        let deviation = self
-            .ctx
-            .pin_mut()
-            .collision_mesh(
+        let ctx = self.ctx.pin_mut();
+        let deviation = if solids {
+            ctx.solids_collision_mesh(
                 h.0,
                 deflection,
                 &mut positions,
@@ -979,7 +1039,18 @@ impl OcctBackend {
                 &mut faces,
                 &mut tri_faces,
             )
-            .map_err(|e| e.what().to_string());
+        } else {
+            ctx.collision_mesh(
+                h.0,
+                deflection,
+                &mut positions,
+                &mut indices,
+                &mut pose,
+                &mut faces,
+                &mut tri_faces,
+            )
+        }
+        .map_err(|e| e.what().to_string());
         let seconds = t0.elapsed().as_secs_f64();
         Self::collision_instance(
             h,
@@ -2550,6 +2621,8 @@ impl GeometryBackend for OcctBackend {
         // Released slots: their meshes go too (a reused slot has a new generation, so a
         // stale entry could never be hit — this only frees the memory).
         self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.solid_meshes
+            .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         Ok(())
     }
 
@@ -2592,6 +2665,8 @@ impl GeometryBackend for OcctBackend {
             .map_err(err)?;
         // The released slots' meshes go too, as on `arena_truncate`.
         self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.solid_meshes
+            .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         Ok((
             datum_core::geom::ArenaBundle(Box::new(SendBundle(bundle))),
             handles.into_iter().map(Handle).collect(),
@@ -2622,6 +2697,24 @@ impl GeometryBackend for OcctBackend {
                 .fetch_add(b.mesh.triangle_count() as u64, Ordering::Relaxed);
         }
         self.meshes.insert(h.0, built.clone());
+        built
+    }
+
+    fn solids_collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::SolidsMesh> {
+        if let Some(e) = self.solid_meshes.get(&h.0) {
+            return e.clone();
+        }
+        let t0 = std::time::Instant::now();
+        let built = self.build_solids_collision_mesh(h);
+        use std::sync::atomic::Ordering;
+        datum_core::collide::stats::MESH_MICROS
+            .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if let Some(b) = &built {
+            datum_core::collide::stats::MESHED.fetch_add(1, Ordering::Relaxed);
+            datum_core::collide::stats::TRIANGLES
+                .fetch_add(b.mesh.mesh.triangle_count() as u64, Ordering::Relaxed);
+        }
+        self.solid_meshes.insert(h.0, built.clone());
         built
     }
 
@@ -4048,6 +4141,94 @@ mod tests {
         );
         let tray = b.compound(&[cube, floor, left, right]).expect("compound");
         assert!(b.collision_mesh(tray).is_none());
+    }
+
+    // Value: protects=a part with non-solid geometry beside its solids (a loose face, an open tray, a closed free shell) gets a mesh of its SOLIDS alone together with a PROVEN box enclosing ALL of that geometry — the closed shell and its every face, edge and vertex included — in the frame the part is placed in, the mesh exactly the solid's own (the same triangles, the same deviation), while a part without non-solid geometry gets none (its own mesh is the whole part's); fails_when=a free face, edge or closed shell is missed by the box (the motion check would then let the solids' mesh stand for a clip that holds it: a pose the kernel cannot measure, or measures as a collision with a closed shell, passed on the meshes), the box is taken before the placement, or a solid part gets a solids-only mesh beside its own; why_new=no part had a solids-only mesh before; seam=OcctBackend::solids_collision_mesh → loose_geometry / solids_collision_mesh (shim); no_claim=does not prove sound_atom_box itself (the separation engine's).
+    #[test]
+    fn a_part_with_loose_geometry_has_a_solids_mesh_and_a_proven_box_of_the_rest() {
+        use datum_core::geom::GeometryBackend;
+        let mut b = OcctBackend::new();
+        let patch = |b: &mut OcctBackend, p: [[f64; 3]; 4]| b.surface_patch(2, &p).expect("patch");
+        let inside = |outer: &datum_core::geom::BBox, inner: [[f64; 3]; 2]| {
+            (0..3).all(|k| outer.min[k] <= inner[0][k] && inner[1][k] <= outer.max[k])
+        };
+        // A solid alone: no solids-only mesh (its own mesh is the whole part's).
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let own = b.collision_mesh(cube).expect("a cube's mesh");
+        assert!(b.solids_collision_mesh(cube).is_none());
+        // A cube with a loose 2 x 10 face beside it: no mesh of its own; the cube's mesh and
+        // a box round the face (not reaching the cube).
+        let loose = patch(
+            &mut b,
+            [[12.0, 0.0, 5.0], [14.0, 0.0, 5.0], [12.0, 10.0, 5.0], [14.0, 10.0, 5.0]],
+        );
+        let part = b.compound(&[cube, loose]).expect("compound");
+        assert!(b.collision_mesh(part).is_none());
+        let s = b.solids_collision_mesh(part).expect("a solids-only mesh");
+        assert_eq!(s.mesh.mesh.triangle_count(), own.mesh.triangle_count());
+        assert_eq!(s.mesh.mesh.deviation, own.mesh.deviation);
+        assert!(inside(&s.loose, [[12.0, 0.0, 5.0], [14.0, 10.0, 5.0]]), "{:?}", s.loose);
+        assert!(s.loose.min[0] > 11.0 && s.loose.max[0] < 15.0, "{:?}", s.loose);
+        // Placed elsewhere: the box moves with the part, the mesh is the moved part's.
+        let moved = b.translate(part, 100.0, -50.0, 7.0).expect("move");
+        let m = b.solids_collision_mesh(moved).expect("a solids-only mesh");
+        assert!(
+            inside(&m.loose, [[112.0, -50.0, 12.0], [114.0, -40.0, 12.0]]),
+            "{:?}",
+            m.loose
+        );
+        assert!(m.loose.min[0] > 111.0 && m.loose.max[0] < 115.0, "{:?}", m.loose);
+        let wb = m.mesh.world_box();
+        assert!(
+            (wb.min[0] - 100.0).abs() < 1e-9 && (wb.max[2] - 17.0).abs() < 1e-9,
+            "{wb:?}"
+        );
+        // A closed free shell (a watertight STL: a sewn shell, no solid) far from the cube,
+        // and the loose face: the box covers both, the shell's every face.
+        let dir = std::env::temp_dir().join(format!("datum_solids_mesh_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let stl = dir.join("shell.stl");
+        let quad = |c: [[f64; 3]; 4], n: [f64; 3]| {
+            let mut s = String::new();
+            for tri in [[c[0], c[1], c[2]], [c[0], c[2], c[3]]] {
+                s.push_str(&format!("facet normal {} {} {}\n outer loop\n", n[0], n[1], n[2]));
+                for v in tri {
+                    s.push_str(&format!("  vertex {} {} {}\n", v[0], v[1], v[2]));
+                }
+                s.push_str(" endloop\nendfacet\n");
+            }
+            s
+        };
+        let (x0, y0, z0, x1, y1, z1) = (40.0, 40.0, 40.0, 50.0, 60.0, 70.0);
+        let mut text = String::from("solid shell\n");
+        for (c, n) in [
+            ([[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]], [0.0, 0.0, -1.0]),
+            ([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0.0, 0.0, 1.0]),
+            ([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0.0, -1.0, 0.0]),
+            ([[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]], [0.0, 1.0, 0.0]),
+            ([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1.0, 0.0, 0.0]),
+            ([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], [1.0, 0.0, 0.0]),
+        ] {
+            text.push_str(&quad(c, n));
+        }
+        text.push_str("endsolid shell\n");
+        std::fs::write(&stl, text).expect("write STL");
+        let (shell, _) = b.import_stl(&stl).expect("import STL");
+        let part = b.compound(&[cube, loose, shell]).expect("compound");
+        assert!(b.collision_mesh(part).is_none());
+        let s = b.solids_collision_mesh(part).expect("a solids-only mesh");
+        assert_eq!(s.mesh.mesh.triangle_count(), own.mesh.triangle_count());
+        assert!(
+            inside(&s.loose, [[12.0, 0.0, 5.0], [50.0, 60.0, 70.0]]),
+            "{:?}",
+            s.loose
+        );
+        // The closed shell alone beside the cube: still non-solid geometry, boxed whole.
+        let part = b.compound(&[cube, shell]).expect("compound");
+        let s = b.solids_collision_mesh(part).expect("a solids-only mesh");
+        assert!(inside(&s.loose, [[40.0, 40.0, 40.0], [50.0, 60.0, 70.0]]), "{:?}", s.loose);
+        assert!(s.loose.min[0] > 39.0, "{:?}", s.loose);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----

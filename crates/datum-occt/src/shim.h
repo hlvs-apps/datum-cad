@@ -652,6 +652,18 @@ struct OcctCtx {
                         rust::Vec<double>& out_pose,
                         rust::Vec<double>& out_faces,
                         rust::Vec<std::uint32_t>& out_tri_faces);
+  // The NON-SOLID geometry of shape `h` (faces outside its solids, edges outside its faces,
+  // vertices outside its edges): [1 any / 0, 1 every atom has a proven box / 0, the union of
+  // those boxes (xmin, ymin, zmin, xmax, ymax, zmax) where the shape is placed].
+  void loose_geometry(std::size_t h, rust::Vec<double>& out);
+  // `collision_mesh` of the SOLIDS of shape `h` alone (a compound of them at the shape's
+  // location; the same outputs); an error for a shape without a solid.
+  double solids_collision_mesh(std::size_t h, double deflection,
+                               rust::Vec<double>& out_positions,
+                               rust::Vec<std::uint32_t>& out_indices,
+                               rust::Vec<double>& out_pose,
+                               rust::Vec<double>& out_faces,
+                               rust::Vec<std::uint32_t>& out_tri_faces);
 
   // Bounds- and generation-checked arena access (throws std::runtime_error if the
   // handle is out of range or stale).
