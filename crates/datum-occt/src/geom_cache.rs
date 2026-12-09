@@ -161,6 +161,17 @@ impl GeomCache {
         self.stats
     }
 
+    /// The directory and size cap, for a cache configured like this one.
+    pub(crate) fn settings(&self) -> (Option<PathBuf>, u64) {
+        (self.dir.clone(), self.max_bytes)
+    }
+
+    /// Whether an entry is stored under `key` (validity is checked on [`GeomCache::load`];
+    /// this neither counts nor refreshes anything).
+    pub(crate) fn contains(&self, key: &[u8; 32]) -> bool {
+        self.entry_path(key).is_some_and(|p| p.is_file())
+    }
+
     /// The payload (BRep bytes) stored under `key`, if a valid entry exists. A hit
     /// refreshes the entry's time (least-recently-used eviction).
     pub(crate) fn load(&mut self, key: &[u8; 32]) -> Option<Vec<u8>> {

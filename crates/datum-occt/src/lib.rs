@@ -124,6 +124,8 @@ mod ffi {
         include!("src/shim.h");
 
         type OcctCtx;
+        /// Shapes moved out of one context's arena, on their way into another's.
+        type ShapeBundle;
 
         fn new_ctx() -> UniquePtr<OcctCtx>;
 
@@ -396,6 +398,19 @@ mod ffi {
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
         fn brep_bytes(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<u8>>;
         fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8]) -> Result<usize>;
+        // Parallel lowering: the shapes made since a mark MOVED out into a bundle (their
+        // handles written to `handles`; the arena truncated to the mark), and a bundle's
+        // shapes pushed into another context's arena (their new handles, in order).
+        fn arena_export(
+            self: Pin<&mut OcctCtx>,
+            len: usize,
+            epoch: u64,
+            handles: &mut Vec<usize>,
+        ) -> Result<UniquePtr<ShapeBundle>>;
+        fn arena_import(
+            self: Pin<&mut OcctCtx>,
+            bundle: UniquePtr<ShapeBundle>,
+        ) -> Result<Vec<usize>>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn interference_within(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
         fn compound_children(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
@@ -482,6 +497,18 @@ mod ffi {
             product: &str,
             snapshot: &[u8],
             reusable: &mut bool,
+        ) -> Result<ImportResult>;
+        // `import_step_product`, also reading each of `others` from the same transfer as
+        // exact B-rep bytes (concatenated; `u64::MAX` length = not available).
+        fn import_step_product_with(
+            ctx: Pin<&mut OcctCtx>,
+            path: &str,
+            product: &str,
+            snapshot: &[u8],
+            others: &[String],
+            reusable: &mut bool,
+            other_bytes: &mut Vec<u8>,
+            other_lens: &mut Vec<u64>,
         ) -> Result<ImportResult>;
         fn import_stl(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
         // Resolve + measure a mate feature (Pillar 5 Phase 3). A FREE function (like the
@@ -591,6 +618,31 @@ mod ffi {
     }
 }
 
+/// The persistent-cache key of STEP product `product` read from the file bytes `snapshot`.
+fn step_product_key(product: &str, snapshot: &[u8]) -> GeomDigest {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"datum:step-product:v1");
+    h.update((product.len() as u64).to_le_bytes());
+    h.update(product.as_bytes());
+    h.update(snapshot);
+    GeomDigest::from(h.finalize())
+}
+
+/// One STEP product transfer at a time in this process, from the cache lookup after a
+/// miss to the store (see `import_step_product_among`).
+static STEP_PRODUCT_IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A [`ffi::ShapeBundle`] on its way between two backends' arenas
+/// ([`GeometryBackend::arena_export`] / [`GeometryBackend::arena_import`]).
+struct SendBundle(cxx::UniquePtr<ffi::ShapeBundle>);
+
+// SAFETY: a bundle owns its shapes exclusively. `arena_export` released them from the
+// exporting arena (whose kept memo shapes are deep copies sharing no TShape with them), so
+// no other thread holds a reference to any of their B-rep data; OCCT's reference counts
+// are atomic, and the bundle is only ever touched by the one thread that holds it.
+unsafe impl Send for SendBundle {}
+
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
@@ -611,6 +663,10 @@ pub struct OcctBackend {
     meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::MeshInstance>>,
     /// The designs lowered on this backend (`datum_core::geom::LoweringMemo`).
     lowering: datum_core::geom::LoweringMemo,
+    /// Whether this backend's lowerings hand independent sub-trees to worker backends
+    /// (`datum_core::geom::parallel`; on unless switched off here or by
+    /// `DATUM_PARALLEL_LOWERING=off`).
+    parallel_lowering: bool,
 }
 
 impl OcctBackend {
@@ -706,6 +762,7 @@ impl OcctBackend {
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
             meshes: std::collections::BTreeMap::new(),
             lowering: datum_core::geom::LoweringMemo::default(),
+            parallel_lowering: true,
         }
     }
 
@@ -933,6 +990,20 @@ impl OcctBackend {
     /// Results are identical either way; only the kernel work differs.
     pub fn set_lowering_memo(&mut self, enabled: bool) {
         self.lowering = datum_core::geom::LoweringMemo::new(enabled);
+    }
+
+    /// Switch parallel lowering (`datum_core::geom::parallel`) on or off for this backend's
+    /// later lowerings; `DATUM_PARALLEL_LOWERING=off` switches it off for every backend.
+    /// Results are identical either way; only the threads doing the kernel work differ.
+    pub fn set_parallel_lowering(&mut self, enabled: bool) {
+        self.parallel_lowering = enabled;
+    }
+
+    /// The exact B-rep bytes of `h` (the persistent geometry cache's representation: they
+    /// read back to a shape that writes the same bytes), for comparing two shapes bit for
+    /// bit. An error for a shape that does not read back exactly.
+    pub fn exact_brep_bytes(&mut self, h: Handle) -> GeometryResult<Vec<u8>> {
+        self.ctx.pin_mut().brep_bytes(h.0).map_err(err)
     }
 }
 
@@ -2212,6 +2283,52 @@ impl GeometryBackend for OcctBackend {
         self.ctx.arena_mark_live(mark.len, mark.epoch)
     }
 
+    fn lowering_fork(&self) -> Option<datum_core::geom::LoweringFork<Self>> {
+        if !self.parallel_lowering {
+            return None;
+        }
+        // A worker is configured like this backend: its geometry memo, its persistent cache
+        // (directory, size cap, store threshold). Nothing else carries over.
+        let (dir, max_bytes) = self.geom_cache.settings();
+        let min_build = self.geom_cache_min_build;
+        let memo = self.memo.enabled();
+        Some(Box::new(move || {
+            let mut worker = OcctBackend::new();
+            worker.geom_cache =
+                geom_cache::GeomCache::new(dir.clone(), max_bytes, &ffi::occt_version());
+            worker.geom_cache_min_build = min_build;
+            worker.memo.set_enabled(memo);
+            worker
+        }))
+    }
+
+    fn arena_export(
+        &mut self,
+        mark: ArenaMark,
+    ) -> GeometryResult<(datum_core::geom::ArenaBundle, Vec<Handle>)> {
+        let mut handles: Vec<usize> = Vec::new();
+        let bundle = self
+            .ctx
+            .pin_mut()
+            .arena_export(mark.len, mark.epoch, &mut handles)
+            .map_err(err)?;
+        // The released slots' meshes go too, as on `arena_truncate`.
+        self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        Ok((
+            datum_core::geom::ArenaBundle(Box::new(SendBundle(bundle))),
+            handles.into_iter().map(Handle).collect(),
+        ))
+    }
+
+    fn arena_import(&mut self, bundle: datum_core::geom::ArenaBundle) -> GeometryResult<Vec<Handle>> {
+        let bundle = bundle
+            .0
+            .downcast::<SendBundle>()
+            .map_err(|_| GeometryError::new("arena_import: the shapes come from another kind of backend"))?;
+        let handles = self.ctx.pin_mut().arena_import(bundle.0).map_err(err)?;
+        Ok(handles.into_iter().map(Handle).collect())
+    }
+
     fn collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
         if let Some(e) = self.meshes.get(&h.0) {
             return e.clone();
@@ -2521,6 +2638,15 @@ impl GeometryBackend for OcctBackend {
         path: &Path,
         product: &str,
     ) -> GeometryResult<(Handle, String)> {
+        self.import_step_product_among(path, product, &[])
+    }
+
+    fn import_step_product_among(
+        &mut self,
+        path: &Path,
+        product: &str,
+        others: &[String],
+    ) -> GeometryResult<(Handle, String)> {
         let p = path_str(path)?;
         // Cache exact product B-reps from self-contained STEP files. Read one
         // bounded snapshot so the key and OCCT transfer see the same bytes,
@@ -2539,32 +2665,90 @@ impl GeometryBackend for OcctBackend {
         } else {
             None
         };
-        let key = snapshot.as_ref().map(|bytes| {
-            use sha2::{Digest, Sha256};
-            let mut h = Sha256::new();
-            h.update(b"datum:step-product:v1");
-            h.update((product.len() as u64).to_le_bytes());
-            h.update(product.as_bytes());
-            h.update(bytes);
-            GeomDigest::from(h.finalize())
-        });
+        let key = snapshot
+            .as_ref()
+            .map(|bytes| step_product_key(product, bytes));
         if let (Some(key), Some(bytes)) = (&key, &snapshot) {
             if let Some(handle) = self.geom_cache_load(key) {
                 return Ok((handle, datum_core::geom::fnv1a_hex(bytes)));
             }
         }
+        // A miss transfers the file, one transfer at a time in this process (the kernel's
+        // exchange layer runs them one at a time anyway). Another thread — a check lane, a
+        // lowering worker — may have been transferring this very file meanwhile and stored
+        // the product: then it is read back, exactly as a later run would read it.
+        let _one_at_a_time = STEP_PRODUCT_IMPORT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let (Some(key), Some(bytes)) = (&key, &snapshot) {
+            if self.geom_cache.contains(key) {
+                if let Some(handle) = self.geom_cache_load(key) {
+                    return Ok((handle, datum_core::geom::fnv1a_hex(bytes)));
+                }
+            }
+        }
+        // The other products are only worth reading when they can be kept, and only those
+        // not kept already.
+        let others: Vec<String> = match (&snapshot, self.geom_cache_enabled()) {
+            (Some(bytes), true) => others
+                .iter()
+                .filter(|o| o.as_str() != product)
+                .filter(|o| !self.geom_cache.contains(&step_product_key(o, bytes)))
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut reusable = false;
-        let r = ffi::import_step_product(
-            self.ctx.pin_mut(),
-            p,
-            product,
-            snapshot.as_deref().unwrap_or_default(),
-            &mut reusable,
-        )
+        let mut other_bytes: Vec<u8> = Vec::new();
+        let mut other_lens: Vec<u64> = Vec::new();
+        let r = if others.is_empty() {
+            ffi::import_step_product(
+                self.ctx.pin_mut(),
+                p,
+                product,
+                snapshot.as_deref().unwrap_or_default(),
+                &mut reusable,
+            )
+        } else {
+            ffi::import_step_product_with(
+                self.ctx.pin_mut(),
+                p,
+                product,
+                snapshot.as_deref().unwrap_or_default(),
+                &others,
+                &mut reusable,
+                &mut other_bytes,
+                &mut other_lens,
+            )
+        }
         .map_err(err)?;
         let handle = Handle(r.handle);
         if let Some(key) = key.filter(|_| reusable) {
             self.geom_cache_store(&key, handle);
+        }
+        // Each other product the transfer read, under the key its own import looks up (the
+        // same snapshot bytes): that import reads it back instead of transferring again.
+        if let Some(bytes) = &snapshot {
+            if other_lens.len() == others.len() {
+                let mut at = 0usize;
+                for (other, &len) in others.iter().zip(&other_lens) {
+                    if len == u64::MAX {
+                        continue;
+                    }
+                    let Some(end) = usize::try_from(len)
+                        .ok()
+                        .and_then(|n| at.checked_add(n))
+                        .filter(|&end| end <= other_bytes.len())
+                    else {
+                        break;
+                    };
+                    self.geom_cache
+                        .store(&step_product_key(other, bytes), &other_bytes[at..end]);
+                    at = end;
+                }
+            }
         }
         // The path reader hashes the file itself. For a stream transfer the
         // hash always describes the supplied snapshot, including uncached meshes.
