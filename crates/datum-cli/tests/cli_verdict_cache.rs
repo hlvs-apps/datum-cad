@@ -184,15 +184,28 @@ fn a_repeat_run_replays_every_report_byte_for_byte() {
                 a2.profile
             );
         }
-        assert!(a1.stored() >= 1, "{case}: the assembly stores its report\n{}", a1.profile);
+        assert!(
+            a1.stored() >= 1,
+            "{case}: the assembly stores its report\n{}",
+            a1.profile
+        );
         assert_eq!(a1.reused(), 0, "{case}: a cold cache reuses nothing");
-        assert!(a2.reused() >= 1, "{case}: the second assembly reuses\n{}", a2.profile);
+        assert!(
+            a2.reused() >= 1,
+            "{case}: the second assembly reuses\n{}",
+            a2.profile
+        );
         assert_eq!(a2.stored(), 0, "{case}: and stores nothing\n{}", a2.profile);
         if case.contains("spring") {
             // `datum assembly` stored the spring check of every root it checked: the verify
             // right after it measures none of them.
             assert!(v1.reused() >= 1, "{case}: verify reuses\n{}", v1.profile);
-            assert_eq!(v1.stored(), 0, "{case}: verify stores nothing\n{}", v1.profile);
+            assert_eq!(
+                v1.stored(),
+                0,
+                "{case}: verify stores nothing\n{}",
+                v1.profile
+            );
         }
     }
 }
@@ -212,12 +225,22 @@ fn an_export_after_an_assembly_writes_the_same_files() {
     let assembly = datum(&["assembly", case], Some(&cache), &[]);
     assert!(assembly.stored() >= 2, "{}", assembly.profile);
     let warm = dir.join("warm");
-    let export = datum(&["export", case, "-o", warm.to_str().unwrap()], Some(&cache), &[]);
+    let export = datum(
+        &["export", case, "-o", warm.to_str().unwrap()],
+        Some(&cache),
+        &[],
+    );
     assert!(export.reused() >= 1, "{}", export.profile);
     let normalize = |s: &str, d: &Path| s.replace(&d.display().to_string(), "<OUT>");
     assert_eq!(export.code, fresh.code);
-    assert_eq!(normalize(&export.stdout, &warm), normalize(&fresh.stdout, &cold));
-    assert_eq!(normalize(&export.stderr, &warm), normalize(&fresh.stderr, &cold));
+    assert_eq!(
+        normalize(&export.stdout, &warm),
+        normalize(&fresh.stdout, &cold)
+    );
+    assert_eq!(
+        normalize(&export.stderr, &warm),
+        normalize(&fresh.stderr, &cold)
+    );
     let files = |d: &Path| {
         let mut v: Vec<String> = std::fs::read_dir(d)
             .expect("the export directory")
@@ -265,7 +288,11 @@ fn any_change_of_the_design_the_source_or_a_switch_misses() {
     }
     // A trace switch neither reads nor writes the cache.
     let before = entries(&cache);
-    let r = datum(&["assembly", &path], Some(&cache), &[("DATUM_MESH_DEBUG", "1")]);
+    let r = datum(
+        &["assembly", &path],
+        Some(&cache),
+        &[("DATUM_MESH_DEBUG", "1")],
+    );
     assert_eq!((r.reused(), r.stored()), (0, 0), "{}", r.profile);
     assert_eq!(entries(&cache), before);
     // A source-only change (a comment: diagnostics quote the source) and a design change.
@@ -317,6 +344,247 @@ fn a_corrupt_entry_is_a_miss() {
         assert!(again.reused() >= 1, "{damage}: {}", again.profile);
         assert!(again.same_report(&first), "{damage}");
     }
+}
+
+/// `datum <args>` through `sh` with stdout and stderr on ONE pipe (`2>&1`, as a terminal or an
+/// agent's shell shows them), pinned to one CPU when `taskset` exists (the readers of a
+/// capture and the program then compete for it), with the cache at `cache` (`None`: `off`),
+/// profile off: (exit code, the combined output without the gate cache's own note).
+#[cfg(unix)]
+fn datum_merged(
+    args: &[&str],
+    cache: Option<&Path>,
+    env: &[(&str, &str)],
+) -> (Option<i32>, String) {
+    let pin = Path::new("/usr/bin/taskset").is_file() || Path::new("/bin/taskset").is_file();
+    let script = if pin {
+        "exec taskset -c 0 \"$0\" \"$@\" 2>&1"
+    } else {
+        "exec \"$0\" \"$@\" 2>&1"
+    };
+    let mut c = Command::new("sh");
+    c.arg("-c")
+        .arg(script)
+        .arg(env!("CARGO_BIN_EXE_datum"))
+        .args(args)
+        .current_dir(workspace())
+        .env_remove("DATUM_ASSEMBLY_PROFILE")
+        .env_remove("DATUM_EXPORT_PROFILE")
+        .env_remove("DATUM_CONCURRENT_PHASES");
+    match cache {
+        Some(dir) => c.env("DATUM_GATE_CACHE", dir),
+        None => c.env("DATUM_GATE_CACHE", "off"),
+    };
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let out = c.output().expect("run datum through sh");
+    assert!(out.stderr.is_empty(), "everything went to the one pipe");
+    let text: String = String::from_utf8_lossy(&out.stdout)
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("note: gate verdict reused from cache"))
+        .collect();
+    (out.status.code(), text)
+}
+
+// Value: protects=with stdout and stderr on ONE destination (`2>&1`, a terminal) the combined
+// output of a first (recording) run and of a replay is exactly a cache-off run's — every
+// stderr line where the program wrote it, however the threads are scheduled — and a `datum
+// verify` after the assembly replays the spring checks stored silently in that mode;
+// fails_when=the two streams are recorded on separate pipes (their readers then reorder an
+// `error:` line against the report lines it sums up, and the replay freezes that order);
+// why_new=merged-stream capture; seam=none; no_claim=two different terminals
+#[cfg(unix)]
+#[test]
+fn one_destination_keeps_the_program_write_order_cold_and_warm() {
+    let dir = tmp("merged");
+    for (n, case) in [
+        // `error: … loose …` after the `NO-ORDER:` line it sums up
+        "examples/loose_bracket.datum",
+        // a settled spring report, a silent spring-root entry stored by the assembly
+        "examples/spring_plunger.datum",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let fresh = datum_merged(&["assembly", case], None, &[]);
+        let fresh_verify = datum_merged(&["verify", case], None, &[]);
+        // Several runs at once, each with its own cache: cold (recording), then warm.
+        let runs = 6;
+        let caches: Vec<PathBuf> = (0..runs)
+            .map(|i| dir.join(format!("cache{n}-{i}")))
+            .collect();
+        for phase in ["a cold", "a warm"] {
+            let outs: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
+                let handles: Vec<_> = caches
+                    .iter()
+                    .map(|c| s.spawn(move || datum_merged(&["assembly", case], Some(c), &[])))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("a run"))
+                    .collect()
+            });
+            for (i, out) in outs.iter().enumerate() {
+                assert_eq!(out.0, fresh.0, "{case}: {phase} run {i}: exit code");
+                assert!(
+                    out.1 == fresh.1,
+                    "{case}: {phase} run {i} differs from the cache-off run: {}",
+                    first_difference(&out.1, &fresh.1)
+                );
+            }
+        }
+        assert!(
+            !entries(&caches[0]).is_empty(),
+            "{case}: merged output is stored"
+        );
+        // The warm runs replayed (the profile, merged into the output, says so: a replay
+        // needs no capture).
+        let (_, profiled) = datum_merged(
+            &["assembly", case],
+            Some(&caches[0]),
+            &[("DATUM_ASSEMBLY_PROFILE", "1")],
+        );
+        assert!(
+            profiled.contains("] verdict cache: assembly `") && profiled.contains(" reused (key "),
+            "{case}: the assembly is reused\n{profiled}"
+        );
+        let verify = datum_merged(&["verify", case], Some(&caches[0]), &[]);
+        assert_eq!(verify.0, fresh_verify.0, "{case}: verify exit code");
+        assert!(
+            verify.1 == fresh_verify.1,
+            "{case}: a verify after the assembly differs: {}",
+            first_difference(&verify.1, &fresh_verify.1)
+        );
+        if case.contains("spring") {
+            let (_, profiled) = datum_merged(
+                &["verify", case],
+                Some(&caches[1]),
+                &[("DATUM_ASSEMBLY_PROFILE", "1")],
+            );
+            assert!(
+                profiled.contains("spring checks of emitted root #1 reused"),
+                "{case}: the spring checks the assembly stored are reused\n{profiled}"
+            );
+        }
+    }
+}
+
+// Value: protects=a report stored while profiling (its profile lines shown, never stored)
+// replays without them when the profile is off — exactly a fresh unprofiled run;
+// fails_when=a profile line, or a byte next to one, is stored; why_new=review: no test
+// stored with the profile on and replayed with it off; seam=none; no_claim=-
+#[cfg(unix)]
+#[test]
+fn a_report_stored_while_profiling_replays_exactly_without_the_profile() {
+    let dir = tmp("profile");
+    let cache = dir.join("cache");
+    let case = "examples/compression_spring_travel.datum";
+    let plain = |cache: Option<&Path>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
+        c.args(["assembly", case])
+            .current_dir(workspace())
+            .env_remove("DATUM_ASSEMBLY_PROFILE")
+            .env(
+                "DATUM_GATE_CACHE",
+                cache.map_or("off".into(), |c| c.display().to_string()),
+            );
+        c.output().expect("run datum")
+    };
+    let fresh = plain(None);
+    let stored = datum(&["assembly", case], Some(&cache), &[]);
+    assert!(stored.stored() >= 1, "{}", stored.profile);
+    let entries = entries(&cache);
+    // A hit refreshes an entry's modification time; a miss could not store (the directory
+    // is read-only): the times say the unprofiled run replayed.
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    for e in &entries {
+        std::fs::File::options()
+            .write(true)
+            .open(e)
+            .and_then(|f| f.set_modified(old))
+            .expect("age the entry");
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |m: u32| std::fs::Permissions::from_mode(m);
+    std::fs::set_permissions(&cache, mode(0o555)).expect("read-only cache");
+    let replayed = plain(Some(&cache));
+    std::fs::set_permissions(&cache, mode(0o755)).expect("writable cache");
+    let refreshed = entries
+        .iter()
+        .filter(|e| {
+            std::fs::metadata(e)
+                .and_then(|m| m.modified())
+                .expect("mtime")
+                > old
+        })
+        .count();
+    assert!(
+        refreshed >= 1,
+        "the unprofiled run reused the stored report"
+    );
+    assert_eq!(replayed.status.code(), fresh.status.code());
+    assert_eq!(
+        String::from_utf8_lossy(&replayed.stdout),
+        String::from_utf8_lossy(&fresh.stdout)
+    );
+    let stderr: String = String::from_utf8_lossy(&replayed.stderr)
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("note: gate verdict reused from cache"))
+        .collect();
+    assert_eq!(stderr, String::from_utf8_lossy(&fresh.stderr));
+    assert!(!stderr.contains("-profile]"), "{stderr}");
+}
+
+// Value: protects=a capture that cannot start (no descriptor left: `ulimit -n`) never
+// changes the output and never poisons an entry — a silent unit (the spring checks the
+// assembly stores) is then skipped, not run printing; fails_when=the silent unit runs
+// uncaptured inside the assembly's capture (its report printed twice, and stored twice for
+// every later run); why_new=review: reproduced with ulimit -n 10..14; seam=none;
+// no_claim=thread-spawn failures (the same path)
+#[cfg(unix)]
+#[test]
+fn a_capture_that_cannot_start_never_changes_or_poisons_the_output() {
+    let dir = tmp("ulimit");
+    let case = "examples/spring_plunger.datum";
+    let fresh = datum(&["assembly", case], None, &[]);
+    let mut skipped = 0;
+    for n in 6..=20 {
+        let cache = dir.join(format!("cache{n}"));
+        let mut c = Command::new("sh");
+        c.arg("-c")
+            .arg(format!("ulimit -n {n} && exec \"$0\" \"$@\""))
+            .arg(env!("CARGO_BIN_EXE_datum"))
+            .args(["assembly", case])
+            .current_dir(workspace())
+            .env("DATUM_ASSEMBLY_PROFILE", "1")
+            .env("DATUM_GATE_CACHE", &cache);
+        let out = c.output().expect("run datum under a descriptor limit");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if out.status.code() == fresh.code {
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                fresh.stdout,
+                "ulimit -n {n}: the limited run's report"
+            );
+            let verdicts: String = stderr
+                .split_inclusive('\n')
+                .filter(|l| !l.starts_with("[assembly-profile]"))
+                .filter(|l| !l.starts_with("note: gate verdict reused from cache"))
+                .collect();
+            assert_eq!(
+                verdicts, fresh.stderr,
+                "ulimit -n {n}: the limited run's stderr"
+            );
+        }
+        if stderr.contains("not recorded: its output could not be captured") {
+            skipped += 1;
+        }
+        // Whatever the limited run stored, a normal run reports what a fresh one does.
+        let after = datum(&["assembly", case], Some(&cache), &[]);
+        assert_same(case, &format!("a run after ulimit -n {n}"), &after, &fresh);
+    }
+    assert!(skipped >= 1, "some limit made the silent capture fail");
 }
 
 /// Every example program and the spring fixtures (the concurrent-phases corpus).
@@ -397,10 +665,7 @@ fn every_example_and_fixture_replays_exactly() {
                         .cloned()
                         .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
                         .unwrap_or_default();
-                    failures
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .push(msg);
+                    failures.lock().unwrap_or_else(|p| p.into_inner()).push(msg);
                 }
             });
         }

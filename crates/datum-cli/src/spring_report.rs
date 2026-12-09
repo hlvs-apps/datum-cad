@@ -134,11 +134,15 @@ pub(crate) fn check_roots(
         return status;
     }
     // Measured at once (printing nothing but profile lines: a measurement that printed more
-    // stores no report, which would lack it), then reported in root order.
-    let (measured, printed) = crate::verdict_cache::capture(true, || {
-        measure_roots(design, &todo, mounting, threads)
-    });
-    let storable = printed.is_some_and(|p| p.is_empty());
+    // stores no report, which would lack it), then reported in root order. Captured only when
+    // a report may be stored.
+    let measure = || measure_roots(design, &todo, mounting, threads);
+    let (measured, storable) = if units.iter().any(Option::is_some) {
+        let (measured, printed) = crate::verdict_cache::capture(measure);
+        (measured, printed.is_some_and(|p| p.is_empty()))
+    } else {
+        (measure(), false)
+    };
     let mut measured = measured.into_iter();
     for (n, hit) in hits.into_iter().enumerate() {
         if let Some(hit) = hit {
@@ -309,7 +313,6 @@ fn release_previous_root() {
     #[cfg(feature = "occt")]
     crate::release_check_backend();
 }
-
 
 /// Whether root `scoped` (its `graph`) gets its spring checks measured at all — else
 /// [`measure_root`] reports nothing, before measuring anything.

@@ -340,12 +340,22 @@ of `export` / `build -o`), plus `datum assembly`'s laser plate verification. `da
 checked, built from its own measurements where each value is PROVABLY what `check_roots` would
 measure (the same calls on the same inputs, or an equal value: `spring_report::prefill_from_assembly`),
 so an export after an assembly reuses it. An entry holds the exact bytes the unit printed on
-stdout and stderr, in order, and its exit code / status; they are recorded while it runs by
-pointing descriptors 1 and 2 at pipes whose readers copy everything on live (Unix only;
-`[assembly-profile]` / `[export-profile]` lines are shown, never stored). The key is the gate
+stdout and stderr and its exit code / status; they are recorded while it runs by pointing
+descriptors 1 and 2 at pipes whose readers copy everything on live (Unix only). When both
+streams reach ONE destination (a terminal, `2>&1`, one pipe) both descriptors point at ONE
+pipe, so the combined output keeps the program's write order cold and warm (replayed to
+stdout; not stored while a profile switch is set); with two destinations each stream is
+recorded on its own; when neither can be proven (one file through two descriptions, two
+terminals that may be one) nothing is cached. `[assembly-profile]` / `[export-profile]` lines
+and the gate cache's notes on its own state (`note: motion verdict reused from cache …`) are
+shown, never stored. Only a WHOLE transcript is stored: a capture that cannot start (no
+descriptor or thread left) runs a live unit uncaptured and skips a silent one (the stored
+spring check) instead of letting it print; a failed reader or a closed destination (`| head`:
+the unit's next write then fails as without the cache) stores nothing. The key is the gate
 cache's trust model plus everything a report reads: the datum version, the source hash (now
 also the workspace `Cargo.lock` and the crates' manifests: ariadne renders the diagnostics), the
-build (debug / release), the OpenCascade version, the exact IR with every field its `Debug`
+build (debug / release, the `occt` feature), how the output is recorded (one destination or
+two), the OpenCascade version, the exact IR with every field its `Debug`
 omits, the imported assets' contents, the SOURCE MAP (paths and texts: diagnostics quote them),
 the unit's inputs (root, name, joint rows, gate orders, force / FEM status, root index) and every
 switch in the gate's list. `DATUM_CONCURRENT_PHASES`, `DATUM_SPRING_ROOT_THREADS`,
@@ -355,7 +365,9 @@ with a trace switch (`DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG`, `DATUM_JOINT_P
 SHA-256 of its bytes: a truncated or corrupt entry is a miss. A reuse or a failed store is said
 only in the profile (`[assembly-profile] verdict cache: … reused (key …)`), so a repeat run's
 output is byte-identical to a fresh one — which also means a profile of a hit shows no check
-phases: measure the checks with `DATUM_GATE_CACHE=off`. Tests `crates/datum-cli/tests/cli_verdict_cache.rs`.
+phases: measure the checks with `DATUM_GATE_CACHE=off`. A debug build caches only in a
+directory `DATUM_GATE_CACHE` names (the CLI tests never fill the default cache). Tests
+`crates/datum-cli/tests/cli_verdict_cache.rs`.
 
 Export knob (read by the CLI only): `DATUM_EXPORT_PROFILE=1` prints, on stderr, how long
 `datum export` spent compiling, lowering each part, in the pre-write gate (the joint proofs +
