@@ -449,8 +449,10 @@ memo back (`retention::adopt_thread_memo`), and the halves are merged in sweep o
 (`datum-occt/tests/motion_lanes.rs`). Each lane runs its parallel batches on a rayon pool of
 its own: rayon's workers take a job injected from outside their pool only once no worker has
 stealable work left, so a lane sharing the global pool would wait for the motion sweep's
-batches. It costs one lowered view per running lane in memory (about 2.8 GB more for the
-side lane on the 228-part Verschalung), so `datum assembly` runs as many lanes as the
+batches. It costs one lowered view per running lane in memory (2 - 3 GB more for the side
+lane on the 228-part Verschalung; warm, on a busy 24-core box: every lane 109 - 119 s, peak
+10.6 - 11.3 GB; the insertion lane only 113 - 120 s, 9.5 GB; none 162 - 187 s, 8.5 - 9.1 GB),
+so `datum assembly` runs as many lanes as the
 available memory holds (`phases::plan`, `memory::lanes_that_fit`: the checks assumed to hold
 `CHECKS_BYTES_PER_PART` per part, each lane `LANE_BYTES_PER_PART` more, all within three
 quarters of `MemAvailable`; memory that cannot be read keeps every lane). The insertion search's
@@ -463,8 +465,9 @@ serializer), built once per process by whichever backend claims the key first �
 wait for it, or build their own claims meanwhile — and handed to every backend at its own pose
 (an `Arc`, held weakly by the share: it never keeps a mesh alive by itself). Only an outcome
 that is a function of the key is shared (the mesh, or a measured refusal); a kernel failure
-releases the claim. `DATUM_SHARED_MESHES=off` (or `0` / `false` / `no`; in the gate key) has
-every backend mesh its own parts (`datum-occt` `shared_meshes_are_exactly_the_meshes_each_backend_builds`).
+releases the claim (the Verschalung: 290 meshes built instead of 770 - 840, about 8 % less
+CPU). `DATUM_SHARED_MESHES=off` (or `0` / `false` / `no`; in the gate key) has every backend
+mesh its own parts (`datum-occt` `shared_meshes_are_exactly_the_meshes_each_backend_builds`).
 `DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`)
 runs every check on the main thread in report order (also the way to get a debug trace —
 `DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG` — that is not interleaved with the other

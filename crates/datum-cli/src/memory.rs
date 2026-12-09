@@ -70,14 +70,17 @@ pub(crate) fn concurrent_jobs(needs: &[u64], memory: &Memory, cores: usize) -> u
 }
 
 /// What `datum assembly`'s checks are assumed to hold at most with no lane, per part of the
-/// design (`crate::phases::Plan`).
+/// design (`crate::phases::Plan`): the 228-part Verschalung peaked at 8.5 GiB in sequence
+/// (≈ 38 MiB per part, a 3 GiB meshing transient of one part included).
 pub(crate) const CHECKS_BYTES_PER_PART: u64 = 40 << 20;
 
 /// What each lane of `datum assembly` is assumed to add at most, per part, in the order a
 /// plan takes them (`crate::phases::Plan::first`): the insertion search (the check view
 /// lowered on its own backend), the collision check (the same, and the dovetails' view),
-/// the motion check's spring half (the design itself lowered again).
-pub(crate) const LANE_BYTES_PER_PART: [u64; crate::phases::LANES] = [8 << 20, 8 << 20, 16 << 20];
+/// the motion check's spring half (the design itself lowered again). About twice what the
+/// Verschalung's lanes added (0.4 GiB the insertion lane, 1.4 – 2 GiB all three: ≈ 2, 2 and
+/// 4 MiB per part).
+pub(crate) const LANE_BYTES_PER_PART: [u64; crate::phases::LANES] = [4 << 20, 4 << 20, 8 << 20];
 
 /// How many lanes `datum assembly` runs for a design of `parts` parts: the most whose
 /// assumed needs ([`LANE_BYTES_PER_PART`], in plan order) fit together with the checks'
@@ -175,7 +178,7 @@ mod tests {
     // memory keeps every lane (the schedule before the bound); fails_when=the bound ignores
     // the checks' own memory, sums the lanes in another order, overflows on a huge design,
     // or drops the lanes on a machine whose memory it cannot read; why_new=the lanes ran
-    // unconditionally (10.4 GB on the Verschalung, a 16 GB laptop's whole memory);
+    // unconditionally (10.4 - 12.3 GB on the Verschalung, a 16 GB laptop's memory);
     // seam=`lanes_that_fit`; no_claim=what a lane really holds (the per-part figures are
     // assumptions).
     #[test]
@@ -193,6 +196,9 @@ mod tests {
         };
         // The 228-part Verschalung.
         assert_eq!(lanes_that_fit(228, &free(48)), 3, "a big workstation");
+        assert_eq!(lanes_that_fit(228, &free(16)), 2, "a 24 GB machine");
+        assert_eq!(lanes_that_fit(228, &free(14)), 1, "a quiet 16 GB laptop");
+        assert_eq!(lanes_that_fit(228, &free(12)), 0, "a busy 16 GB laptop");
         assert_eq!(lanes_that_fit(228, &Memory::default()), 3, "unknown memory");
         for lanes in 0..=3 {
             // Exactly enough for `lanes` lanes: `lanes` run, one byte less, one fewer.
