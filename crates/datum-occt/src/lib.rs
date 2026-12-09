@@ -563,7 +563,10 @@ mod ffi {
         ) -> Result<()>;
         // The COLLISION MESH of shape `h` (datum_core::collide): a copy meshed at
         // `deflection`, the triangles in the shape's own frame, `out_pose` its location
-        // (row-major 3x4); returns the measured deviation (mm).
+        // (row-major 3x4), each face in `out_faces` ([1 proven / 0 not, normal, inplane, tol]
+        // — its `datum_core::collide::FaceBand` —, then 1 when it belongs to no solid of the
+        // shape, a sheet, else 0) and each triangle's face in `out_tri_faces`; returns the
+        // measured deviation (mm).
         fn collision_mesh(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -571,11 +574,14 @@ mod ffi {
             out_positions: &mut Vec<f64>,
             out_indices: &mut Vec<u32>,
             out_pose: &mut Vec<f64>,
+            out_faces: &mut Vec<f64>,
+            out_tri_faces: &mut Vec<u32>,
         ) -> Result<f64>;
         // `collision_mesh` of every handle of `hs` at `deflection`, on up to `threads`
-        // threads. In handle order: the positions, indices and poses concatenated, and per
-        // handle `meta` [1 meshed / 0 failed, the deviation, its position and index counts,
-        // its seconds] and `errors` (the failure, or empty).
+        // threads. In handle order: the positions, indices, poses, face bands and triangle
+        // faces concatenated, and per handle `meta` [1 meshed / 0 failed, the deviation, its
+        // position, index, face-band value and triangle-face counts, its seconds] and
+        // `errors` (the failure, or empty).
         #[allow(clippy::too_many_arguments)]
         fn collision_meshes(
             self: Pin<&mut OcctCtx>,
@@ -585,10 +591,23 @@ mod ffi {
             positions: &mut Vec<f64>,
             indices: &mut Vec<u32>,
             poses: &mut Vec<f64>,
+            faces: &mut Vec<f64>,
+            tri_faces: &mut Vec<u32>,
             meta: &mut Vec<f64>,
             errors: &mut Vec<String>,
         ) -> Result<()>;
     }
+}
+
+/// One shape's collision meshing as the shim returns it (`collision_mesh`): the node
+/// positions, the triangles, the shape's location (row-major 3x4), each face (five values:
+/// its band, then whether it is a sheet) and each triangle's face.
+struct MeshData<'a> {
+    positions: &'a [f64],
+    indices: &'a [u32],
+    pose: &'a [f64],
+    faces: &'a [f64],
+    tri_faces: &'a [u32],
 }
 
 /// A real OpenCascade geometry backend.
@@ -738,15 +757,35 @@ impl OcctBackend {
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut pose: Vec<f64> = Vec::new();
+        let mut faces: Vec<f64> = Vec::new();
+        let mut tri_faces: Vec<u32> = Vec::new();
         let t0 = std::time::Instant::now();
         let deviation = self
             .ctx
             .pin_mut()
-            .collision_mesh(h.0, deflection, &mut positions, &mut indices, &mut pose)
+            .collision_mesh(
+                h.0,
+                deflection,
+                &mut positions,
+                &mut indices,
+                &mut pose,
+                &mut faces,
+                &mut tri_faces,
+            )
             .map_err(|e| e.what().to_string());
         let seconds = t0.elapsed().as_secs_f64();
         Self::collision_instance(
-            h, deflection, deviation, &positions, &indices, &pose, seconds,
+            h,
+            deflection,
+            deviation,
+            MeshData {
+                positions: &positions,
+                indices: &indices,
+                pose: &pose,
+                faces: &faces,
+                tri_faces: &tri_faces,
+            },
+            seconds,
         )
     }
 
@@ -780,6 +819,8 @@ impl OcctBackend {
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut poses: Vec<f64> = Vec::new();
+        let mut faces: Vec<f64> = Vec::new();
+        let mut tri_faces: Vec<u32> = Vec::new();
         let mut meta: Vec<f64> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         let threads = rayon::current_num_threads().max(1);
@@ -790,20 +831,34 @@ impl OcctBackend {
             &mut positions,
             &mut indices,
             &mut poses,
+            &mut faces,
+            &mut tri_faces,
             &mut meta,
             &mut errors,
         );
         // Each handle's slices of the concatenated output; any inconsistency (the batch
         // itself failed) measures the handles one by one instead.
-        let mut slices = Vec::with_capacity(hs.len());
-        let (mut p, mut i, mut q) = (0usize, 0usize, 0usize);
+        type Slices = (
+            Result<f64, String>,
+            [std::ops::Range<usize>; 5],
+            f64,
+        );
+        let mut slices: Vec<Slices> = Vec::with_capacity(hs.len());
+        let mut at = [0usize; 5];
+        let lens = [
+            positions.len(),
+            indices.len(),
+            poses.len(),
+            faces.len(),
+            tri_faces.len(),
+        ];
         let mut consistent =
-            batch.is_ok() && meta.len() == 5 * hs.len() && errors.len() == hs.len();
+            batch.is_ok() && meta.len() == 7 * hs.len() && errors.len() == hs.len();
         if consistent {
-            for (k, m) in meta.as_chunks::<5>().0.iter().enumerate() {
-                let (np, ni) = (m[2] as usize, m[3] as usize);
+            for (k, m) in meta.as_chunks::<7>().0.iter().enumerate() {
                 let nq = if m[0] == 1.0 { 12 } else { 0 };
-                if p + np > positions.len() || i + ni > indices.len() || q + nq > poses.len() {
+                let counts = [m[2] as usize, m[3] as usize, nq, m[4] as usize, m[5] as usize];
+                if (0..5).any(|s| at[s] + counts[s] > lens[s]) {
                     consistent = false;
                     break;
                 }
@@ -812,10 +867,12 @@ impl OcctBackend {
                 } else {
                     Err(errors[k].clone())
                 };
-                slices.push((deviation, p..p + np, i..i + ni, q..q + nq, m[4]));
-                p += np;
-                i += ni;
-                q += nq;
+                let ranges: [std::ops::Range<usize>; 5] =
+                    std::array::from_fn(|s| at[s]..at[s] + counts[s]);
+                for s in 0..5 {
+                    at[s] += counts[s];
+                }
+                slices.push((deviation, ranges, m[6]));
             }
         }
         if !consistent {
@@ -826,14 +883,18 @@ impl OcctBackend {
         }
         hs.par_iter()
             .zip(slices.into_par_iter())
-            .map(|(&h, (deviation, pr, ir, qr, seconds))| {
+            .map(|(&h, (deviation, [pr, ir, qr, fr, tr], seconds))| {
                 Self::collision_instance(
                     h,
                     deflection,
                     deviation,
-                    &positions[pr],
-                    &indices[ir],
-                    &poses[qr],
+                    MeshData {
+                        positions: &positions[pr],
+                        indices: &indices[ir],
+                        pose: &poses[qr],
+                        faces: &faces[fr],
+                        tri_faces: &tri_faces[tr],
+                    },
                     seconds,
                 )
             })
@@ -843,16 +904,21 @@ impl OcctBackend {
     /// The collision mesh of `h` from the kernel's meshing at `deflection` (its measured
     /// `deviation`, or the failure): `None` when it failed, its deviation exceeds
     /// [`datum_core::collide::MAX_MESH_DEVIATION_MM`] or the triangles make no collision
-    /// mesh.
+    /// mesh. The planar faces' proven bands ([`datum_core::collide::FaceBand`]) go with it.
     fn collision_instance(
         h: Handle,
         deflection: f64,
         deviation: Result<f64, String>,
-        positions: &[f64],
-        indices: &[u32],
-        pose: &[f64],
+        data: MeshData<'_>,
         seconds: f64,
     ) -> Option<datum_core::collide::MeshInstance> {
+        let MeshData {
+            positions,
+            indices,
+            pose,
+            faces,
+            tri_faces,
+        } = data;
         let debug = std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1");
         let deviation = match deviation {
             Ok(d) => d,
@@ -881,7 +947,29 @@ impl OcctBackend {
         }
         let pts: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
         let tris: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
-        let mesh = datum_core::collide::CollisionMesh::new(&pts, &tris, deviation)?;
+        // Each face: [1 proven / 0 not, normal, inplane, tol, 1 sheet / 0 not] (faces that do
+        // not come in fives, or a triangle-face list not one per triangle, give every triangle
+        // the mesh-wide deviation and no sheet — `with_faces`).
+        let faces: Vec<datum_core::collide::MeshFace> = if faces.len().is_multiple_of(5) {
+            faces
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .map(|f| datum_core::collide::MeshFace {
+                    band: (f[0] == 1.0).then_some(datum_core::collide::FaceBand {
+                        normal: f[1],
+                        inplane: f[2],
+                        tol: f[3],
+                    }),
+                    sheet: f[4] == 1.0,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mesh = datum_core::collide::CollisionMesh::with_faces(
+            &pts, &tris, deviation, &faces, tri_faces,
+        )?;
         let pose = datum_core::assembly::Transform {
             rot: [
                 [pose[0], pose[1], pose[2]],
@@ -3459,6 +3547,68 @@ mod tests {
             "a sphere's deviation is real: {}",
             m.mesh.deviation
         );
+    }
+
+    // Value: protects=the collision mesh carries each planar face's PROVEN band and each loose face as a SHEET from the kernel: a big flat face resting flush on another is a contact on the meshes even when a curved face elsewhere gives the mesh a real deviation, and a solid with a loose face beside it keeps a mesh that is judged apart only; fails_when=the shim's face bands or sheet flags are lost or misaligned with the triangles (the flush pose stays undecided, the part with a loose face has no mesh, or a pose touching its sheet is passed); why_new=the Verschalung's boards resting on its head and its elevator reference with free faces went to the kernel at every motion sample; seam=collision_mesh_of → collision_instance → CollisionMesh::with_faces; no_claim=does not prove the bands' values (planar_face_bound's).
+    #[test]
+    fn collision_meshes_carry_face_bands_and_sheets() {
+        use datum_core::collide::{judge, judge_overlap, Verdict};
+        use datum_core::geom::GeometryBackend;
+        let mut b = OcctBackend::new();
+        // A 100 x 100 x 10 plate with a ball on a far corner (a curved face: a real
+        // deviation), an 80 x 80 board resting flush on it.
+        let plate = b.box3(100.0, 100.0, 10.0).expect("box");
+        let ball = b.sphere(6.0).expect("sphere");
+        let ball = b.translate(ball, 100.0, 100.0, 10.0).expect("move");
+        let plate = b.fuse(plate, ball).expect("fuse");
+        let board = b.box3(80.0, 80.0, 10.0).expect("box");
+        let board = b.translate(board, 10.0, 10.0, 10.0).expect("move");
+        let mp = b.collision_mesh(plate).expect("plate mesh");
+        let mb = b.collision_mesh(board).expect("board mesh");
+        assert!(mp.mesh.deviation > 1e-4, "{}", mp.mesh.deviation);
+        for (x, y) in [(&mb, &mp), (&mp, &mb)] {
+            let (v, bound) = judge_overlap(x, y, 1e-2, 2.0);
+            assert_eq!(v, Verdict::Touch);
+            assert!(bound <= 1e-2, "{bound}");
+        }
+        // A 10 mm cube with a loose 2 x 10 face 2 mm beside it (a compound: the face belongs
+        // to no solid).
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let sheet = b
+            .surface_patch(
+                2,
+                &[
+                    [12.0, 0.0, 5.0],
+                    [14.0, 0.0, 5.0],
+                    [12.0, 10.0, 5.0],
+                    [14.0, 10.0, 5.0],
+                ],
+            )
+            .expect("patch");
+        let part = b.compound(&[cube, sheet]).expect("compound");
+        let m = b
+            .collision_mesh(part)
+            .expect("a solid with a loose face keeps its collision mesh");
+        assert!(m.mesh.has_sheets());
+        for (x, gap) in [(20.0, 6.0), (14.5, 0.5)] {
+            let other = b.box3(5.0, 10.0, 10.0).expect("box");
+            let other = b.translate(other, x, 0.0, 0.0).expect("move");
+            let mo = b.collision_mesh(other).expect("box mesh");
+            let kernel = b.separation(part, other).expect("separation");
+            assert!((kernel - gap).abs() < 1e-6, "{kernel}");
+            for (p, q) in [(&m, &mo), (&mo, &m)] {
+                match judge(p, q, 1.0, 100.0) {
+                    Verdict::Apart(d) => assert!(d <= kernel && d > kernel - 0.05, "{d}"),
+                    v => panic!("{v:?} at {x}"),
+                }
+            }
+        }
+        // Touching the loose face: the kernel's.
+        let other = b.box3(5.0, 10.0, 10.0).expect("box");
+        let other = b.translate(other, 14.0, 0.0, 0.0).expect("move");
+        let mo = b.collision_mesh(other).expect("box mesh");
+        assert_eq!(judge(&m, &mo, 1.0, 100.0), Verdict::Unsure);
+        assert_eq!(judge(&mo, &m, 1.0, 100.0), Verdict::Unsure);
     }
 
     // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----
