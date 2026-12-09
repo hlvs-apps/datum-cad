@@ -267,6 +267,45 @@ pub fn check_motion_in_view(
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
 ) -> MotionReport {
+    check_motion_on_lanes::<crate::geom::StubBackend>(design, actual, graph, backend, None)
+}
+
+/// The stack of the motion check's side lane (virtual memory, committed only as touched):
+/// it lowers the design, which recurses over the design's shape tree as on the compile
+/// thread.
+const SIDE_LANE_STACK_BYTES: usize = 256 * 1024 * 1024;
+
+/// [`check_motion_in_view`] with its SPRING HALF on a side lane of its own when `side` is
+/// given (`side` makes that lane's kernel backend, on the lane's thread).
+///
+/// A sweep has two halves. The RIGID half — the samples, their midpoints and every moving
+/// pair — runs on `backend`, on this thread. The SPRING half — the spring scene, and for
+/// every sweep its spring checks and its statics bounds — reads nothing of the rigid half
+/// but the finished statics model and each sweep's samples (and the pure poses between
+/// them), and the rigid half reads nothing of it until the sweeps are merged at the end
+/// (the scene's bounded motion and the settled branch decide which passing pairs keep their
+/// pass). So with a side lane the spring half runs beside the rigid one: started once this
+/// thread has lowered the views (a cold run's side lane then reads them back from the
+/// geometry cache instead of building them again), it lowers the spring view on its own
+/// backend, builds the scene while this thread measures the finished statics, and takes
+/// each sweep's samples as this thread solves them — this thread meanwhile measures the
+/// sweep's pairs, and goes on to the next sweep.
+///
+/// The report is the same either way, number for number: without a side lane every step
+/// runs on `backend` in the order of [`check_motion_in_view`]'s reference sequence; with
+/// one, each half is a deterministic function of its inputs — the spring half's poses are
+/// solved by the same pure solves (the model's settles are shared), and what a fresh backend
+/// lowers, measures and memoizes is exactly what a backend shared with the rigid half would —
+/// and the halves are merged in sweep order. Only the profile lines (and the wall time)
+/// differ. A side lane that cannot be started leaves its half to this thread; a panic on it
+/// is raised here.
+pub fn check_motion_on_lanes<S: GeometryBackend>(
+    design: &Design,
+    actual: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    side: Option<&(dyn Fn() -> S + Sync)>,
+) -> MotionReport {
     let t_fn = crate::profile::Stamp::now();
     let mut report = MotionReport::default();
     let wants_statics = crate::spring_statics::requested(actual);
@@ -357,341 +396,692 @@ pub fn check_motion_in_view(
     } else {
         handles.clone()
     };
-    let note = |label: &str, t0: crate::profile::Stamp| {
-        if crate::ride_assembly::profiling() {
-            eprintln!(
-                "[assembly-profile]   motion: {label}: {}; statics {}",
-                t0.report(),
-                crate::spring_statics::stats::summary()
-            );
-        }
-    };
-    note("the geometry", t_fn);
-    let t_sub = crate::profile::Stamp::now();
-    let finished = if wants_statics {
-        let (finished, proof) = crate::spring_statics::FinishedStatics::measure(
-            actual,
-            graph,
-            &base_solved,
-            &spring_handles,
-            backend,
-        );
-        report.statics = proof;
-        if report.statics.status() != Status::Pass {
-            return report;
-        }
-        finished
-    } else {
-        None
-    };
-    if finished.is_some() {
-        // A passive range limits an equilibrium coordinate. It is not a driver
-        // and must never be imposed during a sweep.
-        ranged.retain(|&j| {
-            design
-                .mech_joints
-                .get(j)
-                .is_some_and(|j| j.at.is_some() || matches!(j.kind, MechKind::Flexure { .. }))
-        });
-        if ranged.is_empty()
-            && report
-                .statics
-                .equilibrium
-                .as_ref()
-                .is_some_and(|e| e.stability != crate::spring_statics::Stability::StrictMinimum)
-        {
-            report
-                .spring_diagnostics
-                .push(crate::spring_statics::proof_location(
+    note_motion("the geometry", t_fn);
+    // The finished statics model, once measured: read by the side lane's sweeps as well.
+    let finished_cell: std::sync::OnceLock<Option<FinishedStatics>> = std::sync::OnceLock::new();
+    let base_solved = &base_solved;
+    std::thread::scope(|scope| {
+        // The spring half's lane: only where there are springs (a scene to build) and a
+        // motion to sweep beside it.
+        let lane = side
+            .filter(|_| !actual.spring_sites.is_empty() && !ranged.is_empty())
+            .and_then(|make| {
+                let (plans, inbox) = std::sync::mpsc::channel::<SweepPlan>();
+                let lane = SideLane {
+                    design,
                     actual,
                     graph,
-                    "a neutral statics mode has no certified motion bound",
-                    "W0830",
-                ));
-        }
-    }
-    if !actual.printed_leaves.is_empty() {
-        let poses = crate::spring_pose::resolve_finished_poses(
-            actual,
-            graph,
-            &base_solved,
-            &spring_handles,
-            backend,
-        );
-        match crate::spring_pose::printed::leaf_views(
-            actual,
-            &base_solved.placements,
-            &poses.general,
-            &spring_handles,
-            backend,
-        ) {
-            Ok(views) => {
-                for view in views {
-                    if let Some(h) = handles.get_mut(view.member) {
-                        *h = Some(view.rigid);
-                    }
-                }
-            }
-            Err(d) => {
-                report.spring_diagnostics.push(d);
+                    base: base_solved,
+                    ranged: ranged.clone(),
+                    finished: &finished_cell,
+                    answers: backend.geom_memo().map(|memo| memo.answers()),
+                };
+                std::thread::Builder::new()
+                    .name("datum-motion-springs".into())
+                    .stack_size(SIDE_LANE_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        // On a rayon pool of its own: the half's parallel batches are never
+                        // queued behind the rigid half's (rayon's workers take a job injected
+                        // from outside their pool only once no worker has stealable work).
+                        let run = move || lane.run(inbox, &mut make());
+                        match rayon::ThreadPoolBuilder::new()
+                            .num_threads(rayon::current_num_threads())
+                            .stack_size(SIDE_LANE_STACK_BYTES)
+                            .thread_name(|i| format!("datum-motion-springs-{i}"))
+                            .build()
+                        {
+                            Ok(pool) => pool.install(run),
+                            Err(_) => run(),
+                        }
+                    })
+                    .ok()
+                    .map(|joined| (plans, joined))
+            });
+        let t_sub = crate::profile::Stamp::now();
+        let finished = if wants_statics {
+            let (finished, proof) = crate::spring_statics::FinishedStatics::measure(
+                actual,
+                graph,
+                base_solved,
+                &spring_handles,
+                backend,
+            );
+            report.statics = proof;
+            if report.statics.status() != Status::Pass {
                 return report;
             }
-        }
-    }
-    // A `panel_mount(hole, part, nut)`'s NUT is no member, but it moves with its panel: the
-    // panel's body for the sweep is the panel with its nuts, placed at the build pose as the
-    // collision check places them — so every moving pair of the panel measures its nuts too.
-    // A nut that cannot be placed leaves its panel unmeasured (its moving pairs
-    // INDETERMINATE), never swept without it.
-    let mut nuts = PanelNuts {
-        trouble: vec![None; n],
-        carried: vec![false; n],
-    };
-    for site in crate::assembly_export::panel_nut_sites(design, graph) {
-        let p = site.panel;
-        let Some(Some(panel)) = handles.get(p).copied() else {
-            continue; // the panel itself is unresolved: its pairs are unmeasured anyway
-        };
-        match crate::assembly_export::place_panel_nut(design, graph, &base_solved, &site, backend)
-            .and_then(|nut| backend.compound(&[panel, nut]).map_err(|e| e.message))
-        {
-            Ok(c) => {
-                handles[p] = Some(c);
-                nuts.carried[p] = true;
-            }
-            Err(why) => nuts.trouble[p] = Some(why),
-        }
-    }
-    // Each member's box at the build pose, and the same box in its own frame.
-    let world_boxes: Vec<Option<BBox>> = handles
-        .iter()
-        .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
-        .collect();
-    note("finished statics + boxes", t_sub);
-    let t_sub = crate::profile::Stamp::now();
-    let base_pl: Vec<Option<Transform>> = base_solved.placements.clone();
-    let spring_scene = springs::Scene::new(actual, graph, &base_solved, &spring_handles, backend);
-    if finished.is_none() {
-        if let Some(scene) = &spring_scene {
-            report.spring_diagnostics = scene.unswept(&ranged);
-        }
-    }
-    note("the spring scene", t_sub);
-    let local_boxes: Vec<Option<BBox>> = (0..n)
-        .map(|m| match (world_boxes[m], base_pl[m]) {
-            (Some(b), Some(p)) => Some(moved_box(&b, &p.inverse())),
-            _ => None,
-        })
-        .collect();
-    // Each settled sample has its own dense solve budget. Bound the total
-    // number of driver slices as well when a design exposes many drivers.
-    const MAX_SETTLED_SWEEPS: usize = 8;
-    let mut covered: Vec<usize> = Vec::new();
-    // The free pivots some sweep turns (their angle differs from the build pose's at a
-    // sample): moved with a swept joint, so their turn is checked with it.
-    let mut free_turned = vec![false; design.mech_joints.len()];
-    let turned = |a: f64, b: f64| {
-        let d = (a - b).rem_euclid(std::f64::consts::TAU);
-        d.min(std::f64::consts::TAU - d) > 1e-6
-    };
-    for &j in &ranged {
-        if covered.contains(&j) {
-            continue;
-        }
-        // A parallel guide swept through the same coordinate by the loop
-        // solver is already covered. Charge only independent settled sweeps.
-        if finished.is_some() && report.sweeps.len() >= MAX_SETTLED_SWEEPS {
-            report.spring_diagnostics.push(
-                crate::diag::Diagnostic::warning(
-                    format!("settled motion exceeds the {MAX_SETTLED_SWEEPS}-driver sweep budget"),
-                    design.mech_joints[j].span,
-                )
-                .with_code("W0830"),
-            );
-            break;
-        }
-        let spring_motion = spring_scene
-            .as_ref()
-            .and_then(|scene| scene.bounded_motion(j));
-        let affine_translation = finished.is_some()
-            && spring_motion.as_ref().is_some_and(|motion| {
-                motion.translates_loads(design.mech_joints[j].kind, actual, graph)
-            });
-        let (lo, hi) = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
-        // Which ranged joints move with this one: probe it at the sweep's 17 starting samples
-        // with the others free — a joint that comes back to where it was at the far end (a
-        // slider-crank's slide over a symmetric crank range, a pivot turned a full turn) still
-        // moves with it in between. A pivot's turn is compared modulo a full turn.
-        let poses_at = |overrides: &[crate::mechanism::CoordOverride]| {
-            if let Some(model) = &finished {
-                let result = model.settle(actual, graph, overrides);
-                if let Ok(Some(settled)) = result {
-                    return (Some(settled.solved.placements.clone()), settled.solved);
-                }
-                return (None, base_solved.clone());
-            }
-            placements_at(design, graph, overrides)
-        };
-        let t_sub = crate::profile::Stamp::now();
-        let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
-        let initial_poses: Vec<_> = {
-            use rayon::prelude::*;
-            qs.par_iter().map(|&v| poses_at(&[(j, 0, v)])).collect()
-        };
-        let probes: Vec<_> = initial_poses
-            .iter()
-            .map(|(_, solved)| crate::mechanism::joint_values(design, graph, solved))
-            .collect();
-        let moved_with: Vec<usize> = ranged
-            .iter()
-            .copied()
-            .filter(|&k| {
-                k == j || {
-                    let at: Vec<f64> = probes
-                        .iter()
-                        .filter_map(|p| {
-                            p.get(k).cloned().flatten().and_then(|v| v.first().copied())
-                        })
-                        .collect();
-                    let pivot = design.mech_joints[k].kind.is_angular();
-                    at.iter().any(|&b| {
-                        at.first().is_some_and(|&a| {
-                            if pivot {
-                                turned(a, b)
-                            } else {
-                                (a - b).abs() > 1e-6
-                            }
-                        })
-                    })
-                }
-            })
-            .collect();
-        covered.extend(moved_with.iter().copied());
-        // The other ranged joints stay at their pose.
-        let mut fixed: Vec<crate::mechanism::CoordOverride> = Vec::new();
-        for &k in &ranged {
-            if finished.is_some() || moved_with.contains(&k) {
-                continue;
-            }
-            if let Some(v) = base_values
-                .get(k)
-                .cloned()
-                .flatten()
-                .and_then(|v| v.first().copied())
-            {
-                fixed.push((k, 0, v));
-            }
-        }
-        let at = |v: f64| {
-            let mut o = fixed.clone();
-            o.push((j, 0, v));
-            poses_at(&o)
-        };
-        // Samples: 17 even, refined until no part moves more than the step (widest first).
-        let mut poses = if fixed.is_empty() {
-            initial_poses
+            finished
         } else {
-            use rayon::prelude::*;
-            qs.par_iter().map(|&q| at(q)).collect()
+            None
         };
-        let travel =
-            |a: &Option<Vec<Option<Transform>>>, b: &Option<Vec<Option<Transform>>>| -> f64 {
-                let (Some(a), Some(b)) = (a, b) else {
-                    return 0.0;
-                };
-                let mut d: f64 = 0.0;
-                // A member without a box does not refine the samples: none of its moving pairs
-                // is measured (each reads INDETERMINATE in `check_pairs`), so no verdict rests
-                // on its sampling.
-                for m in 0..n {
-                    if let (Some(lb), Some(ta), Some(tb)) = (local_boxes[m], a[m], b[m]) {
-                        d = d.max(corner_travel(&lb, &ta, &tb));
+        let finished: Option<&FinishedStatics> = finished_cell.get_or_init(|| finished).as_ref();
+        if finished.is_some() {
+            // A passive range limits an equilibrium coordinate. It is not a driver
+            // and must never be imposed during a sweep.
+            ranged.retain(|&j| {
+                design
+                    .mech_joints
+                    .get(j)
+                    .is_some_and(|j| j.at.is_some() || matches!(j.kind, MechKind::Flexure { .. }))
+            });
+            if ranged.is_empty()
+                && report
+                    .statics
+                    .equilibrium
+                    .as_ref()
+                    .is_some_and(|e| e.stability != crate::spring_statics::Stability::StrictMinimum)
+            {
+                report
+                    .spring_diagnostics
+                    .push(crate::spring_statics::proof_location(
+                        actual,
+                        graph,
+                        "a neutral statics mode has no certified motion bound",
+                        "W0830",
+                    ));
+            }
+        }
+        if !actual.printed_leaves.is_empty() {
+            let poses = crate::spring_pose::resolve_finished_poses(
+                actual,
+                graph,
+                base_solved,
+                &spring_handles,
+                backend,
+            );
+            match crate::spring_pose::printed::leaf_views(
+                actual,
+                &base_solved.placements,
+                &poses.general,
+                &spring_handles,
+                backend,
+            ) {
+                Ok(views) => {
+                    for view in views {
+                        if let Some(h) = handles.get_mut(view.member) {
+                            *h = Some(view.rigid);
+                        }
                     }
                 }
-                d
-            };
-        refine(&mut qs, &mut poses, &at, &|a, b| {
-            travel(&a.0, &b.0)
-        });
-        note(&format!("joint {j}: samples ({} poses)", qs.len()), t_sub);
-        let t_sub = crate::profile::Stamp::now();
-        let mut sweep = Sweep {
-            joint: j,
-            lo,
-            hi,
-            moved_with: moved_with.clone(),
-            samples: qs.len(),
-            pairs: Vec::new(),
-            out_of_range: Vec::new(),
-            unsolved: Vec::new(),
-            springs: Vec::new(),
-            statics: Vec::new(),
-            spring_diagnostics: Vec::new(),
+                Err(d) => {
+                    report.spring_diagnostics.push(d);
+                    return report;
+                }
+            }
+        }
+        // A `panel_mount(hole, part, nut)`'s NUT is no member, but it moves with its panel:
+        // the panel's body for the sweep is the panel with its nuts, placed at the build pose
+        // as the collision check places them — so every moving pair of the panel measures its
+        // nuts too. A nut that cannot be placed leaves its panel unmeasured (its moving pairs
+        // INDETERMINATE), never swept without it.
+        let mut nuts = PanelNuts {
+            trouble: vec![None; n],
+            carried: vec![false; n],
         };
-        // Loops that did not close, joints out of range, free pivots this sweep turns.
-        let values: Vec<Option<Vec<Option<Vec<f64>>>>> = poses
+        for site in crate::assembly_export::panel_nut_sites(design, graph) {
+            let p = site.panel;
+            let Some(Some(panel)) = handles.get(p).copied() else {
+                continue; // the panel itself is unresolved: its pairs are unmeasured anyway
+            };
+            match crate::assembly_export::place_panel_nut(design, graph, base_solved, &site, backend)
+                .and_then(|nut| backend.compound(&[panel, nut]).map_err(|e| e.message))
+            {
+                Ok(c) => {
+                    handles[p] = Some(c);
+                    nuts.carried[p] = true;
+                }
+                Err(why) => nuts.trouble[p] = Some(why),
+            }
+        }
+        // Each member's box at the build pose, and the same box in its own frame.
+        let world_boxes: Vec<Option<BBox>> = handles
             .iter()
-            .map(|(pl, solved)| {
-                pl.as_ref()
-                    .map(|_| crate::mechanism::joint_values(design, graph, solved))
+            .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
+            .collect();
+        note_motion("finished statics + boxes", t_sub);
+        let base_pl: Vec<Option<Transform>> = base_solved.placements.clone();
+        // Without a side lane the spring scene is built here, on this backend.
+        let inline_scene = if lane.is_none() {
+            let t_sub = crate::profile::Stamp::now();
+            let scene = springs::Scene::new(actual, graph, base_solved, &spring_handles, backend);
+            note_motion("the spring scene", t_sub);
+            scene
+        } else {
+            None
+        };
+        let local_boxes: Vec<Option<BBox>> = (0..n)
+            .map(|m| match (world_boxes[m], base_pl[m]) {
+                (Some(b), Some(p)) => Some(moved_box(&b, &p.inverse())),
+                _ => None,
             })
             .collect();
-        let turns = continuous_turns(design, j, &qs, &values, &base_values);
-        for (s, (q, v)) in qs.iter().zip(values).enumerate() {
-            let Some(v) = v else {
-                sweep.unsolved.push(*q);
+        let inline_side = SpringSide {
+            actual,
+            graph,
+            base: base_solved,
+            members: &spring_handles,
+            scene: inline_scene.as_ref(),
+            finished,
+        };
+        // Each settled sample has its own dense solve budget. Bound the total
+        // number of driver slices as well when a design exposes many drivers.
+        const MAX_SETTLED_SWEEPS: usize = 8;
+        let mut covered: Vec<usize> = Vec::new();
+        // The free pivots some sweep turns (their angle differs from the build pose's at a
+        // sample): moved with a swept joint, so their turn is checked with it.
+        let mut free_turned = vec![false; design.mech_joints.len()];
+        let turned = |a: f64, b: f64| {
+            let d = (a - b).rem_euclid(std::f64::consts::TAU);
+            d.min(std::f64::consts::TAU - d) > 1e-6
+        };
+        // Every sweep's rigid half in sweep order, with its spring half (`None`: on the side
+        // lane, merged at the end).
+        let mut sweeps: Vec<(Sweep, Option<SpringSweep>)> = Vec::new();
+        for &j in &ranged {
+            if covered.contains(&j) {
                 continue;
+            }
+            // A parallel guide swept through the same coordinate by the loop
+            // solver is already covered. Charge only independent settled sweeps.
+            if finished.is_some() && sweeps.len() >= MAX_SETTLED_SWEEPS {
+                report.spring_diagnostics.push(
+                    crate::diag::Diagnostic::warning(
+                        format!(
+                            "settled motion exceeds the {MAX_SETTLED_SWEEPS}-driver sweep budget"
+                        ),
+                        design.mech_joints[j].span,
+                    )
+                    .with_code("W0830"),
+                );
+                break;
+            }
+            let (lo, hi) = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
+            // Which ranged joints move with this one: probe it at the sweep's 17 starting
+            // samples with the others free — a joint that comes back to where it was at the far
+            // end (a slider-crank's slide over a symmetric crank range, a pivot turned a full
+            // turn) still moves with it in between. A pivot's turn is compared modulo a full
+            // turn.
+            let poses_at = |overrides: &[crate::mechanism::CoordOverride]| {
+                settled_pose(design, actual, graph, base_solved, finished, overrides)
             };
-            for (k, v) in v.into_iter().enumerate() {
-                if let (Some(v), Some(b)) = (&v, base_values.get(k).cloned().flatten()) {
-                    if report.unswept_free.contains(&k) && turned(v[0], b[0]) {
-                        free_turned[k] = true;
+            let t_sub = crate::profile::Stamp::now();
+            let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
+            let initial_poses: Vec<_> = {
+                use rayon::prelude::*;
+                qs.par_iter().map(|&v| poses_at(&[(j, 0, v)])).collect()
+            };
+            let probes: Vec<_> = initial_poses
+                .iter()
+                .map(|(_, solved)| crate::mechanism::joint_values(design, graph, solved))
+                .collect();
+            let moved_with: Vec<usize> = ranged
+                .iter()
+                .copied()
+                .filter(|&k| {
+                    k == j || {
+                        let at: Vec<f64> = probes
+                            .iter()
+                            .filter_map(|p| {
+                                p.get(k).cloned().flatten().and_then(|v| v.first().copied())
+                            })
+                            .collect();
+                        let pivot = design.mech_joints[k].kind.is_angular();
+                        at.iter().any(|&b| {
+                            at.first().is_some_and(|&a| {
+                                if pivot {
+                                    turned(a, b)
+                                } else {
+                                    (a - b).abs() > 1e-6
+                                }
+                            })
+                        })
                     }
+                })
+                .collect();
+            covered.extend(moved_with.iter().copied());
+            // The other ranged joints stay at their pose.
+            let mut fixed: Vec<crate::mechanism::CoordOverride> = Vec::new();
+            for &k in &ranged {
+                if finished.is_some() || moved_with.contains(&k) {
+                    continue;
                 }
-                let (Some(v), Some((lo_k, hi_k))) = (v, design.mech_joints[k].range) else {
+                if let Some(v) = base_values
+                    .get(k)
+                    .cloned()
+                    .flatten()
+                    .and_then(|v| v.first().copied())
+                {
+                    fixed.push((k, 0, v));
+                }
+            }
+            let at = |v: f64| {
+                let mut o = fixed.clone();
+                o.push((j, 0, v));
+                poses_at(&o)
+            };
+            // Samples: 17 even, refined until no part moves more than the step (widest first).
+            let mut poses = if fixed.is_empty() {
+                initial_poses
+            } else {
+                use rayon::prelude::*;
+                qs.par_iter().map(|&q| at(q)).collect()
+            };
+            let travel =
+                |a: &Option<Vec<Option<Transform>>>, b: &Option<Vec<Option<Transform>>>| -> f64 {
+                    let (Some(a), Some(b)) = (a, b) else {
+                        return 0.0;
+                    };
+                    let mut d: f64 = 0.0;
+                    // A member without a box does not refine the samples: none of its moving
+                    // pairs is measured (each reads INDETERMINATE in `check_pairs`), so no
+                    // verdict rests on its sampling.
+                    for m in 0..n {
+                        if let (Some(lb), Some(ta), Some(tb)) = (local_boxes[m], a[m], b[m]) {
+                            d = d.max(corner_travel(&lb, &ta, &tb));
+                        }
+                    }
+                    d
+                };
+            refine(&mut qs, &mut poses, &at, &|a, b| travel(&a.0, &b.0));
+            note_motion(&format!("joint {j}: samples ({} poses)", qs.len()), t_sub);
+            let t_sub = crate::profile::Stamp::now();
+            let mut sweep = Sweep {
+                joint: j,
+                lo,
+                hi,
+                moved_with: moved_with.clone(),
+                samples: qs.len(),
+                pairs: Vec::new(),
+                out_of_range: Vec::new(),
+                unsolved: Vec::new(),
+                springs: Vec::new(),
+                statics: Vec::new(),
+                spring_diagnostics: Vec::new(),
+            };
+            // Loops that did not close, joints out of range, free pivots this sweep turns.
+            let values: Vec<Option<Vec<Option<Vec<f64>>>>> = poses
+                .iter()
+                .map(|(pl, solved)| {
+                    pl.as_ref()
+                        .map(|_| crate::mechanism::joint_values(design, graph, solved))
+                })
+                .collect();
+            let turns = continuous_turns(design, j, &qs, &values, &base_values);
+            for (s, (q, v)) in qs.iter().zip(values).enumerate() {
+                let Some(v) = v else {
+                    sweep.unsolved.push(*q);
                     continue;
                 };
-                // A pivot's turn as it runs along the sweep (not wrapped into ±180°).
-                let x = turns
-                    .get(s)
-                    .and_then(|t| t.get(k).copied().flatten())
-                    .unwrap_or(v[0]);
-                if (x < lo_k - 1e-6 || x > hi_k + 1e-6)
-                    && !sweep.out_of_range.iter().any(|(kk, _, _)| *kk == k)
+                for (k, v) in v.into_iter().enumerate() {
+                    if let (Some(v), Some(b)) = (&v, base_values.get(k).cloned().flatten()) {
+                        if report.unswept_free.contains(&k) && turned(v[0], b[0]) {
+                            free_turned[k] = true;
+                        }
+                    }
+                    let (Some(v), Some((lo_k, hi_k))) = (v, design.mech_joints[k].range) else {
+                        continue;
+                    };
+                    // A pivot's turn as it runs along the sweep (not wrapped into ±180°).
+                    let x = turns
+                        .get(s)
+                        .and_then(|t| t.get(k).copied().flatten())
+                        .unwrap_or(v[0]);
+                    if (x < lo_k - 1e-6 || x > hi_k + 1e-6)
+                        && !sweep.out_of_range.iter().any(|(kk, _, _)| *kk == k)
+                    {
+                        sweep.out_of_range.push((k, *q, x));
+                    }
+                }
+            }
+            let mut plan = SweepPlan {
+                joint: j,
+                lo,
+                hi,
+                fixed: fixed.clone(),
+                drivers: ranged.clone(),
+                first_unsolved: sweep.unsolved.first().copied(),
+                qs: qs.clone(),
+                poses: Vec::new(),
+                known: std::collections::BTreeMap::new(),
+                answers: if lane.is_some() {
+                    backend.geom_memo().map(|memo| memo.answers())
+                } else {
+                    None
+                },
+            };
+            // A living hinge's sweep is certified whole by its spring half.
+            if crate::spring::flexure::sweep::site_for_joint(actual, j).is_some() {
+                let springs = match &lane {
+                    Some((plans, _)) => {
+                        // A lane that is gone panicked: raised when it is joined, below.
+                        let _ = plans.send(plan);
+                        None
+                    }
+                    None => Some(inline_side.sweep(&plan, &mut |_| None, backend)),
+                };
+                sweeps.push((sweep, springs));
+                continue;
+            }
+            let pls: Vec<&Vec<Option<Transform>>> =
+                poses.iter().filter_map(|(p, _)| p.as_ref()).collect();
+            let qv: Vec<f64> = qs
+                .iter()
+                .zip(poses.iter())
+                .filter(|(_, (p, _))| p.is_some())
+                .map(|(q, _)| *q)
+                .collect();
+            // Share every subdivided placement between rigid pairs and springs.
+            let mut solved_at: std::collections::BTreeMap<u64, Option<Vec<Option<Transform>>>> =
+                std::collections::BTreeMap::new();
+            if pls.len() >= 2 {
+                // Every interval's midpoint is posed by every pair that is not apart over the
+                // whole sweep ([`interval_travel`]): solved up front, in parallel (each a pure
+                // solve of its driver value).
                 {
-                    sweep.out_of_range.push((k, *q, x));
+                    use rayon::prelude::*;
+                    let mids: Vec<(f64, Option<Vec<Option<Transform>>>)> = qv
+                        .par_windows(2)
+                        .map(|w| {
+                            let q = 0.5 * (w[0] + w[1]);
+                            (q, at(q).0)
+                        })
+                        .collect();
+                    solved_at.extend(mids.into_iter().map(|(q, p)| (q.to_bits(), p)));
+                }
+            }
+            // The side lane takes the samples and the solved midpoints now; without one the
+            // spring half runs here once the pairs are measured.
+            let inline_plan = match &lane {
+                Some((plans, _)) => {
+                    plan.poses = poses.clone();
+                    plan.known = solved_at.clone();
+                    let _ = plans.send(plan);
+                    None
+                }
+                None => Some(plan),
+            };
+            let mut pose_at = |q: f64| {
+                solved_at
+                    .entry(q.to_bits())
+                    .or_insert_with(|| at(q).0)
+                    .clone()
+            };
+            note_motion(&format!("joint {j}: midpoints"), t_sub);
+            let t_sub = crate::profile::Stamp::now();
+            if pls.len() >= 2 {
+                sweep.pairs = check_pairs(
+                    backend,
+                    &handles,
+                    &world_boxes,
+                    &local_boxes,
+                    &base_pl,
+                    &pls,
+                    &qv,
+                    design,
+                    graph,
+                    &nuts,
+                    &untraced,
+                    &mut pose_at,
+                );
+            }
+            note_motion(&format!("joint {j}: pairs"), t_sub);
+            let springs = inline_plan.map(|mut plan| {
+                plan.poses = poses;
+                inline_side.sweep(&plan, &mut pose_at, backend)
+            });
+            sweeps.push((sweep, springs));
+        }
+        // The side lane's halves, in sweep order (it took every plan sent, in order); and
+        // the retention its scene measured, for this thread's retention proofs to reuse.
+        let mut unswept = inline_scene
+            .as_ref()
+            .filter(|_| finished.is_none())
+            .map(|scene| scene.unswept(&ranged));
+        let mut from_lane = Vec::new().into_iter();
+        if let Some((plans, joined)) = lane {
+            drop(plans);
+            match joined.join() {
+                Ok(done) => {
+                    from_lane = done.sweeps.into_iter();
+                    unswept = done.unswept;
+                    if let Some(memo) = done.retention {
+                        crate::retention::adopt_thread_memo(memo);
+                    }
+                }
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        for (mut sweep, springs) in sweeps {
+            let kind = design.mech_joints[sweep.joint].kind;
+            match springs.or_else(|| from_lane.next()) {
+                Some(springs) => springs.merge_into(&mut sweep, kind),
+                // Never happens (the lane answers every plan): unmeasured, never a pass.
+                None => {
+                    report.error = Some("the spring checks of a sweep did not run".into());
+                }
+            }
+            report.sweeps.push(sweep);
+        }
+        // Without settled statics the scene's springs no sweep drives are reported.
+        if let Some(unswept) = unswept {
+            report.spring_diagnostics = unswept;
+        }
+        // Only the free pivots no sweep turned stay unchecked.
+        report.unswept_free.retain(|&k| !free_turned[k]);
+        report.independent = report.sweeps.len();
+        for p in report.sweeps.iter_mut().flat_map(|s| s.pairs.iter_mut()) {
+            if p.status != Status::Pass {
+                continue;
+            }
+            if let Some(note) = crate::mechanism::untraced_note(&untraced, &[p.a, p.b]) {
+                p.status = Status::Indeterminate;
+                p.certified = false;
+                p.detail = format!(
+                    "{}; but {note}: not proven clear at every angle, left indeterminate",
+                    p.detail
+                );
+            }
+        }
+        if crate::ride_assembly::profiling() {
+            use std::sync::atomic::Ordering;
+            eprintln!(
+                "[assembly-profile] motion: {}; {} motion kernel probes, {:.1} s",
+                crate::collide::stats::summary(),
+                KERNEL_PROBES.load(Ordering::Relaxed),
+                KERNEL_PROBE_MICROS.load(Ordering::Relaxed) as f64 * 1e-6
+            );
+        }
+        report
+    })
+}
+
+/// A motion-check profile line (`DATUM_ASSEMBLY_PROFILE=1`): `label`, the time since `t0`
+/// and the statics counters.
+fn note_motion(label: &str, t0: crate::profile::Stamp) {
+    if crate::ride_assembly::profiling() {
+        eprintln!(
+            "[assembly-profile]   motion: {label}: {}; statics {}",
+            t0.report(),
+            crate::spring_statics::stats::summary()
+        );
+    }
+}
+
+use crate::spring_statics::FinishedStatics;
+
+/// A sample of a sweep: every member's placement (`None`: the loops did not close) and the
+/// solve.
+type SweepSample = (Option<Vec<Option<Transform>>>, crate::assembly::SolveResult);
+
+/// The pose at the driver `overrides`: settled on the finished statics model when there is
+/// one (`None` placements where it does not settle), else solved by the loops. A pure function
+/// of its arguments (the model keeps every settle).
+fn settled_pose(
+    design: &Design,
+    actual: &Design,
+    graph: &AssemblyGraph,
+    base: &crate::assembly::SolveResult,
+    finished: Option<&FinishedStatics>,
+    overrides: &[crate::mechanism::CoordOverride],
+) -> SweepSample {
+    if let Some(model) = finished {
+        let result = model.settle(actual, graph, overrides);
+        if let Ok(Some(settled)) = result {
+            return (Some(settled.solved.placements.clone()), settled.solved);
+        }
+        return (None, base.clone());
+    }
+    placements_at(design, graph, overrides)
+}
+
+/// What a sweep's spring half reads of its rigid half: the driver and its range, the other
+/// drivers' fixed values, the drivers, the samples (and the first that did not solve) and the
+/// poses already solved between them.
+#[derive(Clone)]
+struct SweepPlan {
+    joint: usize,
+    lo: f64,
+    hi: f64,
+    /// The other ranged joints at their pose (the sweep's poses are solved with them).
+    fixed: Vec<crate::mechanism::CoordOverride>,
+    /// The ranged joints (the statics bounds' drivers).
+    drivers: Vec<usize>,
+    first_unsolved: Option<f64>,
+    qs: Vec<f64>,
+    /// The samples' poses (empty for a living hinge, whose half reads none).
+    poses: Vec<SweepSample>,
+    /// Placements already solved, by driver-value bits (the midpoints).
+    known: std::collections::BTreeMap<u64, Option<Vec<Option<Transform>>>>,
+    /// The rigid half's content-keyed kernel answers so far (the finished statics' spring
+    /// fits): adopted by a side lane's backend, which then need not measure them again
+    /// ([`crate::geom::memo::GeomMemo::adopt_answers`]; `None` without a side lane).
+    answers: Option<crate::geom::memo::MemoAnswers>,
+}
+
+/// A sweep's spring half, as [`SpringSweep::merge_into`] folds it into the sweep.
+#[derive(Default)]
+struct SpringSweep {
+    /// Samples the living hinge's certification probed (added to the sweep's).
+    probes: usize,
+    /// A living hinge's certified pairs (they replace the sweep's).
+    pairs: Option<Vec<PairMotion>>,
+    springs: Vec<SpringRange>,
+    statics: Vec<StaticsRange>,
+    spring_diagnostics: Vec<crate::diag::Diagnostic>,
+    /// The scene's bounded motion of the driver.
+    motion: Option<springs::BoundedMotion>,
+    /// The settled relative travel has no certified bound: a passing pair keeps its pass
+    /// only where the bounded motion translates both its members.
+    unbounded: bool,
+}
+
+impl SpringSweep {
+    fn merge_into(self, sweep: &mut Sweep, kind: MechKind) {
+        sweep.samples += self.probes;
+        if let Some(pairs) = self.pairs {
+            sweep.pairs = pairs;
+        }
+        if self.unbounded {
+            for pair in &mut sweep.pairs {
+                if pair.status == Status::Pass
+                    && !self
+                        .motion
+                        .as_ref()
+                        .is_some_and(|motion| motion.translates_pair(kind, pair.a, pair.b))
+                {
+                    pair.status = Status::Indeterminate;
+                    pair.certified = false;
+                    pair.detail = "settled relative travel has no certified bound".into();
                 }
             }
         }
+        sweep.springs = self.springs;
+        sweep.statics = self.statics;
+        sweep.spring_diagnostics = self.spring_diagnostics;
+    }
+}
+
+/// What a sweep's spring half runs on: the deliverable's design (`actual`), its graph and
+/// build pose, the spring view's members on the half's backend, the scene and the finished
+/// statics model.
+struct SpringSide<'s, 'a> {
+    actual: &'a Design,
+    graph: &'a AssemblyGraph,
+    base: &'a crate::assembly::SolveResult,
+    members: &'s [Option<Handle>],
+    scene: Option<&'s springs::Scene<'s>>,
+    finished: Option<&'s FinishedStatics>,
+}
+
+impl SpringSide<'_, '_> {
+    /// The statics context of a sweep of `drivers` on this half's members.
+    fn context<'c>(
+        &'c self,
+        model: &'c FinishedStatics,
+        drivers: &'c [usize],
+        affine_translation: bool,
+    ) -> statics::SweepContext<'c> {
+        statics::SweepContext {
+            design: self.actual,
+            graph: self.graph,
+            model,
+            base: self.base,
+            members: self.members,
+            drivers,
+            affine_translation,
+        }
+    }
+
+    /// The spring half of `plan`'s sweep: a living hinge certified whole, else the scene's
+    /// spring checks over the samples (`pose_at` solving any pose between them) and the
+    /// statics bounds — the steps and the order of the reference sequence.
+    fn sweep(
+        &self,
+        plan: &SweepPlan,
+        pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
+        backend: &mut impl GeometryBackend,
+    ) -> SpringSweep {
+        let (actual, graph, j) = (self.actual, self.graph, plan.joint);
+        let (lo, hi) = (plan.lo, plan.hi);
+        let kind = actual.mech_joints[j].kind;
+        let mut out = SpringSweep::default();
+        let spring_motion = self.scene.and_then(|scene| scene.bounded_motion(j));
+        let affine_translation = self.finished.is_some()
+            && spring_motion
+                .as_ref()
+                .is_some_and(|motion| motion.translates_loads(kind, actual, graph));
+        let context = |model| self.context(model, &plan.drivers, affine_translation);
         if let Some(site) = crate::spring::flexure::sweep::site_for_joint(actual, j) {
             match crate::spring::flexure::sweep::certify(
                 actual,
                 graph,
-                &base_solved,
-                &spring_handles,
+                self.base,
+                self.members,
                 site,
                 [lo, hi],
                 backend,
             ) {
                 Ok(proof) => {
                     let [min, max] = proof.effort;
-                    sweep.samples += proof.probes;
-                    sweep.pairs = proof
-                        .pairs
-                        .into_iter()
-                        .map(|(a, b)| PairMotion {
-                            a,
-                            b,
-                            status: Status::Pass,
-                            certified: true,
-                            min_separation: None,
-                            at: None,
-                            detail:
-                                "clear between living-hinge poses within the curved travel bound"
-                                    .into(),
-                        })
-                        .collect();
-                    sweep.springs.push(SpringRange {
+                    out.probes = proof.probes;
+                    out.pairs = Some(
+                        proof
+                            .pairs
+                            .into_iter()
+                            .map(|(a, b)| PairMotion {
+                                a,
+                                b,
+                                status: Status::Pass,
+                                certified: true,
+                                min_separation: None,
+                                at: None,
+                                detail:
+                                    "clear between living-hinge poses within the curved travel bound"
+                                        .into(),
+                            })
+                            .collect(),
+                    );
+                    out.springs.push(SpringRange {
                         site: proof.site,
                         length: [lo, hi],
                         force: [min, max],
@@ -702,18 +1092,9 @@ pub fn check_motion_in_view(
                         certified: true,
                     });
                 }
-                Err(diagnostic) => sweep.spring_diagnostics.push(diagnostic),
+                Err(diagnostic) => out.spring_diagnostics.push(diagnostic),
             }
-            if let Some(model) = &finished {
-                let context = statics::SweepContext {
-                    design: actual,
-                    graph,
-                    model,
-                    base: &base_solved,
-                    members: &spring_handles,
-                    drivers: &ranged,
-                    affine_translation,
-                };
+            if let Some(model) = self.finished {
                 if actual.obligations.iter().any(|o| {
                     o.predicate.as_ref().is_some_and(|p| {
                         matches!(
@@ -723,125 +1104,45 @@ pub fn check_motion_in_view(
                     })
                 }) {
                     let (bounds, diagnostics) =
-                        context.check(j, &qs, sweep.unsolved.first().copied(), false, backend);
-                    sweep.statics = bounds;
-                    sweep.spring_diagnostics.extend(diagnostics);
+                        context(model).check(j, &plan.qs, plan.first_unsolved, false, backend);
+                    out.statics = bounds;
+                    out.spring_diagnostics.extend(diagnostics);
                 }
             }
-            report.sweeps.push(sweep);
-            continue;
+            return out;
         }
-        let pls: Vec<&Vec<Option<Transform>>> =
-            poses.iter().filter_map(|(p, _)| p.as_ref()).collect();
-        let qv: Vec<f64> = qs
-            .iter()
-            .zip(poses.iter())
-            .filter(|(_, (p, _))| p.is_some())
-            .map(|(q, _)| *q)
-            .collect();
-        // Share every subdivided placement between rigid pairs and springs.
-        let mut solved_at: std::collections::BTreeMap<u64, Option<Vec<Option<Transform>>>> =
-            std::collections::BTreeMap::new();
-        if pls.len() >= 2 {
-            // Every interval's midpoint is posed by every pair that is not apart over the
-            // whole sweep ([`interval_travel`]): solved up front, in parallel (each a pure
-            // solve of its driver value).
-            {
-                use rayon::prelude::*;
-                let mids: Vec<(f64, Option<Vec<Option<Transform>>>)> = qv
-                    .par_windows(2)
-                    .map(|w| {
-                        let q = 0.5 * (w[0] + w[1]);
-                        (q, at(q).0)
-                    })
-                    .collect();
-                solved_at.extend(mids.into_iter().map(|(q, p)| (q.to_bits(), p)));
-            }
-        }
-        let mut pose_at = |q: f64| {
-            solved_at
-                .entry(q.to_bits())
-                .or_insert_with(|| at(q).0)
-                .clone()
-        };
-        note(&format!("joint {j}: midpoints"), t_sub);
-        let t_sub = crate::profile::Stamp::now();
-        if pls.len() >= 2 {
-            sweep.pairs = check_pairs(
-                backend,
-                &handles,
-                &world_boxes,
-                &local_boxes,
-                &base_pl,
-                &pls,
-                &qv,
-                design,
-                graph,
-                &nuts,
-                &untraced,
-                &mut pose_at,
-            );
-        }
-        note(&format!("joint {j}: pairs"), t_sub);
         let t_sub = crate::profile::Stamp::now();
         // A settled branch that is the kinematic one at every sample and midpoint (no
         // spring, stop or load decides where any part is) moves like a loop the solver
         // closes: the samples' travel bounds hold for it as they do for any loop — for every
         // member a neutral mode does not move (`determined`).
-        let determined: Option<Vec<bool>> = finished.as_ref().and_then(|model| {
-            let context = statics::SweepContext {
-                design: actual,
-                graph,
-                model,
-                base: &base_solved,
-                members: &spring_handles,
-                drivers: &ranged,
-                affine_translation,
-            };
+        let determined: Option<Vec<bool>> = self.finished.and_then(|model| {
             (lo != hi)
-                .then(|| context.kinematic_branch(j, &qs))
+                .then(|| context(model).kinematic_branch(j, &plan.qs))
                 .flatten()
         });
-        if let Some(scene) = &spring_scene {
-            (sweep.springs, sweep.spring_diagnostics) = scene.check_sweep(
+        if let Some(scene) = self.scene {
+            (out.springs, out.spring_diagnostics) = scene.check_sweep(
                 j,
                 spring_motion.as_ref(),
-                (&qs, &poses),
+                (&plan.qs, &plan.poses),
                 determined.as_deref(),
-                &mut pose_at,
+                pose_at,
                 backend,
             );
         }
-        note(&format!("joint {j}: springs"), t_sub);
+        note_motion(&format!("joint {j}: springs"), t_sub);
         let t_sub = crate::profile::Stamp::now();
-        if let Some(model) = &finished {
-            let context = statics::SweepContext {
-                design: actual,
-                graph,
-                model,
-                base: &base_solved,
-                members: &spring_handles,
-                drivers: &ranged,
-                affine_translation,
-            };
+        if let Some(model) = self.finished {
+            let context = context(model);
             let kinematic = determined.is_some();
             if lo != hi && !context.affine_rail(j) && !kinematic {
-                for pair in &mut sweep.pairs {
-                    if pair.status == Status::Pass
-                        && !spring_motion.as_ref().is_some_and(|motion| {
-                            motion.translates_pair(design.mech_joints[j].kind, pair.a, pair.b)
-                        })
-                    {
-                        pair.status = Status::Indeterminate;
-                        pair.certified = false;
-                        pair.detail = "settled relative travel has no certified bound".into();
-                    }
-                }
+                out.unbounded = true;
                 // Printed intervals bound both seats kinematically and enclose
                 // the full travel of every other body, including passive ones.
                 // Their clearance and force proof is independent of whether
                 // the reactions in the rest of the mechanism have a bound.
-                for range in &mut sweep.springs {
+                for range in &mut out.springs {
                     let printed = actual
                         .spring_sites
                         .get(range.site.0)
@@ -859,39 +1160,120 @@ pub fn check_motion_in_view(
                 }
             }
             let (bounds, diagnostics) =
-                context.check(j, &qs, sweep.unsolved.first().copied(), kinematic, backend);
-            sweep.statics = bounds;
-            sweep.spring_diagnostics.extend(diagnostics);
+                context.check(j, &plan.qs, plan.first_unsolved, kinematic, backend);
+            out.statics = bounds;
+            out.spring_diagnostics.extend(diagnostics);
         }
-        note(&format!("joint {j}: statics bounds"), t_sub);
-        report.sweeps.push(sweep);
+        note_motion(&format!("joint {j}: statics bounds"), t_sub);
+        out.motion = spring_motion;
+        out
     }
-    // Only the free pivots no sweep turned stay unchecked.
-    report.unswept_free.retain(|&k| !free_turned[k]);
-    report.independent = report.sweeps.len();
-    for p in report.sweeps.iter_mut().flat_map(|s| s.pairs.iter_mut()) {
-        if p.status != Status::Pass {
-            continue;
+}
+
+/// Let `backend`'s geometry memo adopt `answers` (another backend's content-keyed kernel
+/// answers, [`crate::geom::memo::GeomMemo::adopt_answers`]).
+fn adopt_answers(
+    backend: &mut impl GeometryBackend,
+    answers: Option<&crate::geom::memo::MemoAnswers>,
+) {
+    if let (Some(answers), Some(memo)) = (answers, backend.geom_memo()) {
+        memo.adopt_answers(answers);
+    }
+}
+
+/// The motion check's side lane: the spring half of every sweep, on a backend of its own.
+struct SideLane<'a> {
+    design: &'a Design,
+    actual: &'a Design,
+    graph: &'a AssemblyGraph,
+    base: &'a crate::assembly::SolveResult,
+    /// The ranged joints before the finished statics retire any (the scene's unswept
+    /// springs are read against them when nothing settles).
+    ranged: Vec<usize>,
+    finished: &'a std::sync::OnceLock<Option<FinishedStatics>>,
+    /// The rigid half's content-keyed kernel answers when the lane started (adopted before
+    /// it lowers anything).
+    answers: Option<crate::geom::memo::MemoAnswers>,
+}
+
+/// What the side lane hands back: every plan's spring half in plan order, the scene's
+/// unswept springs (when nothing settled) and the retention its scene measured.
+struct SideOutcome {
+    sweeps: Vec<SpringSweep>,
+    unswept: Option<Vec<crate::diag::Diagnostic>>,
+    retention: Option<crate::retention::ThreadMemo>,
+}
+
+impl SideLane<'_> {
+    /// Lower the spring view on `backend` (its members are those the rigid half's spring
+    /// handles are), build the scene, then the spring half of every plan as it arrives, until
+    /// the rigid half drops its sender.
+    fn run<S: GeometryBackend>(
+        self,
+        plans: std::sync::mpsc::Receiver<SweepPlan>,
+        backend: &mut S,
+    ) -> SideOutcome {
+        let t_lane = crate::profile::Stamp::now();
+        adopt_answers(backend, self.answers.as_ref());
+        let view = if self.design.check_view && !std::ptr::eq(self.design, self.actual) {
+            self.actual
+        } else {
+            self.design
+        };
+        let lowered = lower_with_placements_with_warnings(view, backend).ok();
+        let members: Vec<Option<Handle>> = self
+            .graph
+            .parts
+            .iter()
+            .map(|p| {
+                lowered
+                    .as_ref()
+                    .and_then(|l| placement_of(&l.placements, p.shape))
+            })
+            .collect();
+        note_motion("side lane: the spring view lowered", t_lane);
+        let t_sub = crate::profile::Stamp::now();
+        let scene = springs::Scene::new(self.actual, self.graph, self.base, &members, backend);
+        note_motion("the spring scene", t_sub);
+        let mut sweeps = Vec::new();
+        for mut plan in plans {
+            adopt_answers(backend, plan.answers.as_ref());
+            let finished = self.finished.get().and_then(Option::as_ref);
+            let side = SpringSide {
+                actual: self.actual,
+                graph: self.graph,
+                base: self.base,
+                members: &members,
+                scene: scene.as_ref(),
+                finished,
+            };
+            let mut known = std::mem::take(&mut plan.known);
+            let mut pose_at = |q: f64| {
+                known
+                    .entry(q.to_bits())
+                    .or_insert_with(|| {
+                        let mut o = plan.fixed.clone();
+                        o.push((plan.joint, 0, q));
+                        settled_pose(self.design, self.actual, self.graph, self.base, finished, &o)
+                            .0
+                    })
+                    .clone()
+            };
+            sweeps.push(side.sweep(&plan, &mut pose_at, backend));
         }
-        if let Some(note) = crate::mechanism::untraced_note(&untraced, &[p.a, p.b]) {
-            p.status = Status::Indeterminate;
-            p.certified = false;
-            p.detail = format!(
-                "{}; but {note}: not proven clear at every angle, left indeterminate",
-                p.detail
-            );
+        // The rigid half has measured the finished statics (or stopped before it): the scene's
+        // unswept springs count only when nothing settles.
+        let unswept = scene
+            .as_ref()
+            .filter(|_| self.finished.get().is_some_and(Option::is_none))
+            .map(|scene| scene.unswept(&self.ranged));
+        note_motion("side lane: done", t_lane);
+        SideOutcome {
+            sweeps,
+            unswept,
+            retention: crate::retention::take_thread_memo(),
         }
     }
-    if crate::ride_assembly::profiling() {
-        use std::sync::atomic::Ordering;
-        eprintln!(
-            "[assembly-profile] motion: {}; {} motion kernel probes, {:.1} s",
-            crate::collide::stats::summary(),
-            KERNEL_PROBES.load(Ordering::Relaxed),
-            KERNEL_PROBE_MICROS.load(Ordering::Relaxed) as f64 * 1e-6
-        );
-    }
-    report
 }
 
 /// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1` prints them): the motion sweep's kernel
