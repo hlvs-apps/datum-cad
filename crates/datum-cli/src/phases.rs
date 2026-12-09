@@ -20,18 +20,26 @@
 //! `datum-insertion` (the insertion-order search). A later check that needs a lane of its own
 //! (the spring checks of an emitted root beside its motion check, say) adds a [`Lane`] and
 //! reads its [`Job`] where it reports it; a view shared between lanes would be handed in where
-//! a lane's backend is made.
+//! a lane's backend is made. The backends share their collision meshes already: a part's mesh
+//! is built once per process and handed to every backend that meshes the same content
+//! (`datum_occt::shared_meshes`).
+//!
+//! Each lane holds its own lowered views, so the lanes cost memory: a [`Plan`] runs as many
+//! as the available memory holds (`crate::memory::lanes_that_fit`; `DATUM_ASSEMBLY_LANES`
+//! sets the count) — the insertion search's lane last given up, the spring half's first —
+//! and every check without a lane runs on the main thread at its place in the report.
 //!
 //! The report is identical either way: every check is a deterministic function of its
 //! inputs, and what a backend keeps between checks (the lowering memo, the geometry memo,
 //! the collision meshes, the persistent geometry cache) is exact — a check on a fresh
 //! backend computes exactly what it computes on one shared with the checks before it
-//! (`crates/datum-cli/tests/cli_concurrent_phases.rs` compares both modes on every
-//! example, byte for byte). Only the wall time differs, and the peak memory (the views each
-//! running lane lowered).
+//! (`crates/datum-cli/tests/cli_concurrent_phases.rs` compares every lane, one lane and the
+//! sequence with the sequential reference on every example, byte for byte). Only the wall
+//! time differs, and the peak memory (the views each running lane lowered).
 //!
 //! `DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`) runs every check on the main
-//! thread at its place in the report, exactly as before — the reference mode.
+//! thread at its place in the report, exactly as before — the reference mode (with
+//! `DATUM_SHARED_MESHES=off`, every backend also meshes its own parts).
 
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{channel, Receiver};
@@ -58,6 +66,80 @@ pub fn concurrent_from(value: Option<&str>) -> bool {
         value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
         Some("off" | "0" | "false" | "no")
     )
+}
+
+/// The environment variable that sets how many lanes `datum assembly` runs beside the main
+/// thread ([`Plan::first`]: `0` – `3`, more is `3`, an unreadable value `0`); unset or
+/// `auto`: as many as the available memory holds ([`crate::memory::lanes_that_fit`]).
+/// Scheduling only: the report is the same for every value.
+pub const ASSEMBLY_LANES_ENV: &str = "DATUM_ASSEMBLY_LANES";
+
+/// Which of `datum assembly`'s independent checks run on a lane of their own beside the main
+/// thread; every other one runs on the main thread at its place in the report. The report is
+/// the same for every plan (each check computes on a fresh backend exactly what it computes
+/// on a shared one) — only the wall time and the memory differ.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// The insertion-order search, on `datum-insertion`.
+    pub insertion: bool,
+    /// The collision check, then the dovetail proofs, on `datum-collision`.
+    pub collision: bool,
+    /// The motion check's spring half, on its side lane (`crate::lane_backend`).
+    pub springs: bool,
+}
+
+/// The lanes a [`Plan`] can run.
+pub const LANES: usize = 3;
+
+impl Plan {
+    /// The first `lanes` lanes in the order they are given up last: the insertion search
+    /// (alone a longer check than any other), the collision check (which also meshes every
+    /// part for the others), the spring half (the lane holding the most: it lowers the
+    /// design itself again, beside the main thread's).
+    pub fn first(lanes: usize) -> Plan {
+        Plan {
+            insertion: lanes >= 1,
+            collision: lanes >= 2,
+            springs: lanes >= 3,
+        }
+    }
+
+    /// How many lanes run.
+    pub fn lanes(self) -> usize {
+        usize::from(self.insertion) + usize::from(self.collision) + usize::from(self.springs)
+    }
+
+    /// Whether a check of the report (not only the motion check's spring half) runs on a
+    /// lane: then the main thread runs its own checks before it waits on the lanes, and the
+    /// check view is lowered ahead.
+    pub fn checks_on_lanes(self) -> bool {
+        self.insertion || self.collision
+    }
+}
+
+/// The plan of `datum assembly` for a design of `parts` parts: no lane when
+/// [`concurrent`] is off; else [`ASSEMBLY_LANES_ENV`] lanes, or as many as the available memory
+/// holds ([`crate::memory::lanes_that_fit`]).
+pub fn plan(parts: usize) -> Plan {
+    plan_from(
+        concurrent(),
+        std::env::var(ASSEMBLY_LANES_ENV).ok().as_deref(),
+        || crate::memory::lanes_that_fit(parts, &crate::memory::Memory::now()),
+    )
+}
+
+/// [`plan`] for explicit switches (`asked`: the [`ASSEMBLY_LANES_ENV`] value) and the memory
+/// bound `fit`.
+pub fn plan_from(concurrent: bool, asked: Option<&str>, fit: impl FnOnce() -> usize) -> Plan {
+    if !concurrent {
+        return Plan::default();
+    }
+    let lanes = match asked.map(str::trim) {
+        // An unreadable value is the choice that needs the least memory: no lane.
+        Some(v) if !v.is_empty() && !v.eq_ignore_ascii_case("auto") => v.parse().unwrap_or(0),
+        _ => fit(),
+    };
+    Plan::first(lanes.min(LANES))
 }
 
 /// A check's work: callable from its lane or, when the lane never ran it, from the reader.
@@ -226,6 +308,54 @@ mod tests {
         assert!(concurrent_from(Some("1")));
         for off in ["off", "0", "false", "no", " OFF ", "No"] {
             assert!(!concurrent_from(Some(off)), "{off}");
+        }
+    }
+
+    // Value: protects=the lanes `datum assembly` runs: none in sequence, the asked count
+    // (clamped to the three lanes, an unreadable count the least memory: none) or the memory
+    // bound, given up springs first, then the collision check, the insertion search last;
+    // fails_when=an explicit count is ignored or the memory bound is read when a count is
+    // given, a count over three or a bad one starts lanes it should not, or the order of the
+    // lanes changes; why_new=the lanes ran unconditionally before; seam=`plan_from`;
+    // no_claim=the memory bound itself (`memory::lanes_that_fit`).
+    #[test]
+    fn the_plan_takes_the_asked_lanes_else_what_the_memory_holds() {
+        let all = Plan {
+            insertion: true,
+            collision: true,
+            springs: true,
+        };
+        let never = || -> usize { panic!("the memory is not read for an explicit count") };
+        assert_eq!(plan_from(false, None, never), Plan::default());
+        assert_eq!(plan_from(false, Some("3"), never), Plan::default());
+        assert_eq!(plan_from(true, Some("3"), never), all);
+        assert_eq!(plan_from(true, Some(" 7 "), never), all);
+        assert_eq!(plan_from(true, Some("0"), never), Plan::default());
+        assert_eq!(plan_from(true, Some("lots"), never), Plan::default());
+        assert_eq!(plan_from(true, Some("-1"), never), Plan::default());
+        assert_eq!(plan_from(true, None, || 3), all);
+        assert_eq!(plan_from(true, Some("auto"), || 9), all);
+        assert_eq!(plan_from(true, Some(""), || 0), Plan::default());
+        assert_eq!(
+            plan_from(true, None, || 1),
+            Plan {
+                insertion: true,
+                ..Plan::default()
+            }
+        );
+        let two = plan_from(true, Some("2"), never);
+        assert_eq!(
+            two,
+            Plan {
+                insertion: true,
+                collision: true,
+                springs: false
+            }
+        );
+        assert!(two.checks_on_lanes());
+        for n in 0..=LANES {
+            assert_eq!(Plan::first(n).lanes(), n);
+            assert_eq!(Plan::first(n).checks_on_lanes(), n > 0);
         }
     }
 

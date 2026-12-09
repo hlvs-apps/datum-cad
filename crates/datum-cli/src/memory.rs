@@ -1,6 +1,8 @@
 //! The machine's memory as the CLI's schedulers see it: how much is still available. Read
 //! from `/proc/meminfo` (Linux); unknown elsewhere — a scheduler then takes the choice that
-//! needs the least memory. Scheduling only: no verdict, file or printed result depends on it.
+//! needs the least memory, except `datum assembly`'s lanes, which keep the schedule they had
+//! before they were bounded ([`lanes_that_fit`]). Scheduling only: no verdict, file or printed
+//! result depends on it.
 
 /// A snapshot of the machine's memory, in bytes (`None`: unknown).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +69,40 @@ pub(crate) fn concurrent_jobs(needs: &[u64], memory: &Memory, cores: usize) -> u
     fit.min(cores / 4).max(1)
 }
 
+/// What `datum assembly`'s checks are assumed to hold at most with no lane, per part of the
+/// design (`crate::phases::Plan`).
+pub(crate) const CHECKS_BYTES_PER_PART: u64 = 40 << 20;
+
+/// What each lane of `datum assembly` is assumed to add at most, per part, in the order a
+/// plan takes them (`crate::phases::Plan::first`): the insertion search (the check view
+/// lowered on its own backend), the collision check (the same, and the dovetails' view),
+/// the motion check's spring half (the design itself lowered again).
+pub(crate) const LANE_BYTES_PER_PART: [u64; crate::phases::LANES] = [8 << 20, 8 << 20, 16 << 20];
+
+/// How many lanes `datum assembly` runs for a design of `parts` parts: the most whose
+/// assumed needs ([`LANE_BYTES_PER_PART`], in plan order) fit together with the checks'
+/// ([`CHECKS_BYTES_PER_PART`]) into three quarters of the memory `memory` says is available.
+/// Every lane when the available memory is unknown: the lanes ran unconditionally before
+/// the bound, and a machine whose memory cannot be read keeps that schedule.
+pub(crate) fn lanes_that_fit(parts: usize, memory: &Memory) -> usize {
+    let Some(available) = memory.available else {
+        return crate::phases::LANES;
+    };
+    let budget = available / 4 * 3;
+    let parts = u64::try_from(parts).unwrap_or(u64::MAX);
+    let mut held = parts.saturating_mul(CHECKS_BYTES_PER_PART);
+    if held > budget {
+        return 0;
+    }
+    LANE_BYTES_PER_PART
+        .iter()
+        .take_while(|&&lane| {
+            held = held.saturating_add(parts.saturating_mul(lane));
+            held <= budget
+        })
+        .count()
+}
+
 /// The value of the `key` line (`key   1234 kB`) of a `/proc` table, in bytes.
 fn kib_field(table: &str, key: &str) -> Option<u64> {
     let line = table.lines().find(|l| l.starts_with(key))?;
@@ -131,6 +167,55 @@ mod tests {
         );
         assert_eq!(concurrent_jobs(&[], &free(64), 24), 1, "never zero");
         assert_eq!(job_bytes(usize::MAX), u64::MAX, "saturates");
+    }
+
+    // Value: protects=the memory bound of `datum assembly`'s lanes: a lane runs only when it
+    // fits, with the checks and the lanes before it, into three quarters of the available
+    // memory, the spring half's lane given up first and the insertion search's last; unknown
+    // memory keeps every lane (the schedule before the bound); fails_when=the bound ignores
+    // the checks' own memory, sums the lanes in another order, overflows on a huge design,
+    // or drops the lanes on a machine whose memory it cannot read; why_new=the lanes ran
+    // unconditionally (10.4 GB on the Verschalung, a 16 GB laptop's whole memory);
+    // seam=`lanes_that_fit`; no_claim=what a lane really holds (the per-part figures are
+    // assumptions).
+    #[test]
+    fn the_assembly_lanes_fit_the_available_memory() {
+        const GIB: u64 = 1 << 30;
+        let free = |gib: u64| Memory {
+            available: Some(gib * GIB),
+        };
+        let need = |parts: u64, lanes: usize| {
+            parts * CHECKS_BYTES_PER_PART
+                + LANE_BYTES_PER_PART[..lanes]
+                    .iter()
+                    .map(|l| parts * l)
+                    .sum::<u64>()
+        };
+        // The 228-part Verschalung.
+        assert_eq!(lanes_that_fit(228, &free(48)), 3, "a big workstation");
+        assert_eq!(lanes_that_fit(228, &Memory::default()), 3, "unknown memory");
+        for lanes in 0..=3 {
+            // Exactly enough for `lanes` lanes: `lanes` run, one byte less, one fewer.
+            let budget = need(228, lanes);
+            let exact = Memory {
+                available: Some(budget.div_ceil(3) * 4),
+            };
+            assert_eq!(lanes_that_fit(228, &exact), lanes, "{lanes} lanes fit");
+            if lanes > 0 {
+                let short = Memory {
+                    available: Some((budget - 1) / 3 * 4),
+                };
+                assert_eq!(lanes_that_fit(228, &short), lanes - 1, "{lanes} lanes miss");
+            }
+        }
+        assert_eq!(
+            lanes_that_fit(228, &free(1)),
+            0,
+            "too little for the checks alone"
+        );
+        assert_eq!(lanes_that_fit(10, &free(1)), 3, "a small design");
+        assert_eq!(lanes_that_fit(0, &free(0)), 3, "nothing to hold");
+        assert_eq!(lanes_that_fit(usize::MAX, &free(1 << 20)), 0, "saturates");
     }
 
     #[test]

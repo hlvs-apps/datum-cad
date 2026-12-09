@@ -53,6 +53,7 @@ const OTHER_SOURCES: &[(&str, &[u8])] = &[
     ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
     ("src/measure_batch.rs", include_bytes!("measure_batch.rs")),
     ("src/pair_batch.rs", include_bytes!("pair_batch.rs")),
+    ("src/shared_meshes.rs", include_bytes!("shared_meshes.rs")),
 ];
 
 /// The hash of every source that decides what a construction builds (see the module docs):

@@ -640,18 +640,24 @@ struct OcctCtx {
   // matrix, and the result is the MEASURED deviation (mm) of the mesh from the surface.
   // `out_faces` receives each face's PROVEN band (`datum_core::collide::FaceBand`) as
   // [1 proven / 0 not, normal, inplane, tol], and `out_tri_faces` each triangle's face.
-  // `collision_mesh` of many handles at once, on up to `threads` threads.
-  void collision_meshes(rust::Slice<const std::size_t> hs, double deflection, std::size_t threads,
-                        rust::Vec<double>& positions, rust::Vec<std::uint32_t>& indices,
-                        rust::Vec<double>& poses, rust::Vec<double>& faces,
-                        rust::Vec<std::uint32_t>& tri_faces, rust::Vec<double>& meta,
-                        rust::Vec<rust::String>& errors);
+  // Reads only the arena and the shape (it meshes a private copy), so meshes of several
+  // handles may be built at once from several threads.
   double collision_mesh(std::size_t h, double deflection,
                         rust::Vec<double>& out_positions,
                         rust::Vec<std::uint32_t>& out_indices,
                         rust::Vec<double>& out_pose,
                         rust::Vec<double>& out_faces,
-                        rust::Vec<std::uint32_t>& out_tri_faces);
+                        rust::Vec<std::uint32_t>& out_tri_faces) const;
+  // The faces of every handle of `hs` (0 for a stale one): a meshing batch's cost estimate.
+  rust::Vec<std::size_t> face_counts(rust::Slice<const std::size_t> hs) const;
+  // The CONTENT KEY of every handle's collision mesh (src/shared_meshes.rs), on up to
+  // `threads` threads: per handle `digests` gets 32 bytes (the SHA-256 of the exact bytes
+  // of the shape at the identity, `exact_brep_write`), `poses` its location as
+  // `collision_mesh` returns it (row-major 3x4) and `ok` 1 — or 0 (zeros in its slots) for
+  // a handle without a key. Reads the shapes only.
+  void mesh_keys(rust::Slice<const std::size_t> hs, std::size_t threads,
+                 rust::Vec<std::uint8_t>& digests, rust::Vec<double>& poses,
+                 rust::Vec<std::uint8_t>& ok) const;
 
   // Bounds- and generation-checked arena access (throws std::runtime_error if the
   // handle is out of range or stale).

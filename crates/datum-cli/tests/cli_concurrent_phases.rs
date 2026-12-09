@@ -1,12 +1,15 @@
 //! `datum assembly` runs its independent checks side by side (`src/phases.rs`): the
 //! collision check, the insertion-order search and the dovetail proofs each on their own
 //! thread with their own kernel backend, while the main thread runs the motion check and
-//! the retention proofs. `DATUM_CONCURRENT_PHASES=off` runs every check on the main thread
-//! in report order, the reference. The report must be the same, byte for byte — stdout,
-//! stderr and exit code — on every example, every W5 joint golden and the spring fixtures
-//! (settled motion, printed springs, flexures, retention, dovetails, mechanisms). Requires
-//! the default `occt` feature. Each `datum` run is its own process, so the runs are
-//! parallelized.
+//! the retention proofs — as many of those lanes as the available memory holds
+//! (`DATUM_ASSEMBLY_LANES` caps them). The backends share their collision meshes through the
+//! process-wide mesh share (`datum_occt::shared_meshes`). `DATUM_CONCURRENT_PHASES=off` with
+//! `DATUM_SHARED_MESHES=off` runs every check on the main thread in report order, each mesh
+//! built by the backend that needs it: the reference. The report must be the same, byte for
+//! byte — stdout, stderr and exit code — with every lane, with one lane, and in sequence with
+//! the share, on every example, every W5 joint golden and the spring fixtures (settled
+//! motion, printed springs, flexures, retention, dovetails, mechanisms). Requires the default
+//! `occt` feature. Each `datum` run is its own process, so the runs are parallelized.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -82,19 +85,37 @@ fn fixtures() -> Vec<PathBuf> {
     out
 }
 
-/// One `datum assembly` run with the checks concurrent or not: (exit code, stdout,
-/// stderr).
-fn assemble(path: &Path, concurrent: bool) -> (Option<i32>, String, String) {
+/// How a run spreads its checks and builds its meshes.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Every lane, meshes shared (the default).
+    Lanes,
+    /// One lane (the insertion search; the collision check after the motion check on the
+    /// main thread), meshes shared.
+    OneLane,
+    /// In sequence, meshes shared.
+    Sequential,
+    /// In sequence, every mesh built by the backend that needs it: the reference.
+    Reference,
+}
+
+/// One `datum assembly` run in `mode`: (exit code, stdout, stderr).
+fn assemble(path: &Path, mode: Mode) -> (Option<i32>, String, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
     c.arg("assembly").arg(path).current_dir(workspace());
-    // Both modes must really compute (never a gate verdict cached by another test), and
+    // Every mode must really compute (never a gate verdict cached by another test), and
     // print no profile lines (their order is the only thing concurrency changes).
+    let (phases, lanes, shared) = match mode {
+        Mode::Lanes => ("on", "3", "on"),
+        Mode::OneLane => ("on", "1", "on"),
+        Mode::Sequential => ("off", "3", "on"),
+        Mode::Reference => ("off", "3", "off"),
+    };
     c.env("DATUM_GATE_CACHE", "off")
         .env_remove("DATUM_ASSEMBLY_PROFILE")
-        .env(
-            "DATUM_CONCURRENT_PHASES",
-            if concurrent { "on" } else { "off" },
-        );
+        .env("DATUM_CONCURRENT_PHASES", phases)
+        .env("DATUM_ASSEMBLY_LANES", lanes)
+        .env("DATUM_SHARED_MESHES", shared);
     let out = c.output().expect("run datum assembly");
     (
         out.status.code(),
@@ -107,20 +128,20 @@ fn assemble(path: &Path, concurrent: bool) -> (Option<i32>, String, String) {
 fn first_difference(a: &str, b: &str) -> String {
     for (i, (x, y)) in a.lines().zip(b.lines()).enumerate() {
         if x != y {
-            return format!(
-                "line {}: concurrent `{x}`\n          sequential `{y}`",
-                i + 1
-            );
+            return format!("line {}: `{x}`\n          reference `{y}`", i + 1);
         }
     }
     format!("{} vs {} lines", a.lines().count(), b.lines().count())
 }
 
 // Value: protects=running `datum assembly`'s independent checks on their own threads and
-// backends changes no byte of the report or the exit code; fails_when=a check reads state
-// another check left on the shared backend (a memo that is not exact, a handle numbering
-// that reaches a verdict), the report prints a job's result out of order, or a job is lost;
-// why_new=the checks ran only sequentially before; seam=none; no_claim=the speed-up itself
+// backends — all lanes or fewer — and sharing the collision meshes between them changes no
+// byte of the report or the exit code; fails_when=a check reads state another check left on
+// the shared backend (a memo that is not exact, a handle numbering that reaches a verdict),
+// the report prints a job's result out of order, a job is lost, a lane count reaches a
+// verdict, or a shared mesh is not the mesh its backend would build; why_new=the checks ran
+// only sequentially before, every backend meshed its own parts, and every lane always ran;
+// seam=none; no_claim=the speed-up itself
 #[test]
 fn the_concurrent_checks_report_exactly_what_the_sequential_checks_report() {
     let mut cases = example_programs();
@@ -141,17 +162,29 @@ fn the_concurrent_checks_report_exactly_what_the_sequential_checks_report() {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(path) = cases.get(i) else { break };
-                let (cc, co, ce) = assemble(path, true);
-                let (sc, so, se) = assemble(path, false);
+                let (sc, so, se) = assemble(path, Mode::Reference);
                 let mut f = Vec::new();
-                if cc != sc {
-                    f.push(format!("exit code {cc:?} vs {sc:?}"));
-                }
-                if co != so {
-                    f.push(format!("stdout differs: {}", first_difference(&co, &so)));
-                }
-                if ce != se {
-                    f.push(format!("stderr differs: {}", first_difference(&ce, &se)));
+                for (name, mode) in [
+                    ("all lanes", Mode::Lanes),
+                    ("one lane", Mode::OneLane),
+                    ("in sequence, shared meshes", Mode::Sequential),
+                ] {
+                    let (cc, co, ce) = assemble(path, mode);
+                    if cc != sc {
+                        f.push(format!("{name}: exit code {cc:?} vs {sc:?}"));
+                    }
+                    if co != so {
+                        f.push(format!(
+                            "{name}: stdout differs: {}",
+                            first_difference(&co, &so)
+                        ));
+                    }
+                    if ce != se {
+                        f.push(format!(
+                            "{name}: stderr differs: {}",
+                            first_difference(&ce, &se)
+                        ));
+                    }
                 }
                 if !f.is_empty() {
                     failures
@@ -166,7 +199,7 @@ fn the_concurrent_checks_report_exactly_what_the_sequential_checks_report() {
     failures.sort();
     assert!(
         failures.is_empty(),
-        "the concurrent checks diverged from the sequential reference:\n{}",
+        "the checks diverged from the sequential reference:\n{}",
         failures.join("\n")
     );
 }

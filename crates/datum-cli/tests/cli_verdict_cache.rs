@@ -72,6 +72,8 @@ fn datum(args: &[&str], cache: Option<&Path>, env: &[(&str, &str)]) -> Run {
         "DATUM_MESH_COLLISION",
         "DATUM_LOWERING_MEMO",
         "DATUM_CONCURRENT_PHASES",
+        "DATUM_ASSEMBLY_LANES",
+        "DATUM_SHARED_MESHES",
     ] {
         c.env_remove(v);
     }

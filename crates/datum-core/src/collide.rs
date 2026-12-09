@@ -114,12 +114,16 @@ pub mod stats {
     pub static MESHED: AtomicU64 = AtomicU64::new(0);
     pub static TRIANGLES: AtomicU64 = AtomicU64::new(0);
     pub static MESH_MICROS: AtomicU64 = AtomicU64::new(0);
+    /// Meshes a backend took from the process-wide share instead of building them.
+    pub static SHARED: AtomicU64 = AtomicU64::new(0);
+    /// Time spent computing the share's content keys.
+    pub static KEY_MICROS: AtomicU64 = AtomicU64::new(0);
 
     /// One line: the verdict counts and the meshing work so far.
     pub fn summary() -> String {
         let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
         format!(
-            "mesh judge: {} apart, {} touch, {} deep, {} collide, {} unsure, {} by volume estimate; {} kernel sweeps; {} meshes, {} triangles, {:.1} s meshing",
+            "mesh judge: {} apart, {} touch, {} deep, {} collide, {} unsure, {} by volume estimate; {} kernel sweeps; {} meshes, {} triangles, {:.1} s meshing; {} shared, {:.1} s keys",
             g(&APART),
             g(&TOUCH),
             g(&DEEP),
@@ -129,7 +133,9 @@ pub mod stats {
             g(&KERNEL),
             g(&MESHED),
             g(&TRIANGLES),
-            g(&MESH_MICROS) as f64 * 1e-6
+            g(&MESH_MICROS) as f64 * 1e-6,
+            g(&SHARED),
+            g(&KEY_MICROS) as f64 * 1e-6
         )
     }
 
