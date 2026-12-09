@@ -29,6 +29,7 @@ struct ImportResult;
 struct MateResult;
 struct BBoxResult;
 struct CentroidResult;
+struct PairAnswerRaw;
 
 struct OcctCtx {
   // The shape arena. A handle is `(generation << 32) | slot`: `slot` indexes `shapes`,
@@ -507,6 +508,20 @@ struct OcctCtx {
   double separation(std::size_t a, std::size_t b);
   // Volume of the boolean intersection (common part) of two solids.
   double common_volume(std::size_t a, std::size_t b);
+  // ONE INDEPENDENT PAIR QUERY of a batch (`OcctBackend::pair_queries_until`): shape `a`,
+  // moved like `locate` when `place[0] != 0` (`place[1..8]`: axis, angle, translation),
+  // against `b` (likewise `place[8..16]`), measured by `measure` — 0 `distance`,
+  // 1 `separation`, 2 `common_volume`, 3 `separation` and then, unless it is a finite value
+  // above `apart_above`, `common_volume`. The answer is EXACTLY what `locate` + those
+  // methods give (the same values bit for bit, the same error messages), but nothing is
+  // pushed: the arena is only READ, so any number of calls may run CONCURRENTLY on one
+  // context while nothing else touches it. That holds for the kernel work too: the
+  // distance (BRepExtrema), the classifiers, the box and mass properties only read the
+  // shared TShapes, every boolean is non-destructive and single-threaded (it copies what
+  // it would modify), and nothing meshes (BRepMesh writes triangulations into shared faces
+  // — never run here). Never throws: an error is the answer's message.
+  PairAnswerRaw pair_query(std::size_t a, std::size_t b, rust::Slice<const double> place,
+                           std::uint8_t measure, double apart_above) const;
   bool valid_single_solid(std::size_t body);
   std::size_t planar_bearing(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
                              double tolerance, double& area, double& offset);

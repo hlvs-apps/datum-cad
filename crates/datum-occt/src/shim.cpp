@@ -1734,30 +1734,45 @@ std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
   }
 }
 
+// `locate`'s rigid motion: rotated by `angle` about the axis (ax, ay, az) through the
+// origin, then translated by (dx, dy, dz). Throws (the messages `locate` reports) for a
+// non-finite argument or a zero axis with a non-zero angle.
+static gp_Trsf locate_trsf(double ax, double ay, double az, double angle, double dx,
+                           double dy, double dz) {
+  if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az) ||
+      !std::isfinite(angle) || !std::isfinite(dx) || !std::isfinite(dy) ||
+      !std::isfinite(dz)) {
+    throw std::runtime_error("locate: arguments must be finite");
+  }
+  gp_Trsf r;
+  if (angle != 0.0) {
+    double len = std::sqrt(ax * ax + ay * ay + az * az);
+    if (len < 1e-12) {
+      throw std::runtime_error("locate: the rotation axis must be non-zero");
+    }
+    r.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(ax, ay, az)), angle);
+  }
+  gp_Trsf t;
+  t.SetTranslation(gp_Vec(dx, dy, dz));
+  // First the rotation, then the translation: t * r.
+  return t.Multiplied(r);
+}
+
+// `shape` moved by `m` WITHOUT copying its geometry (a location on the shared TShape) —
+// `locate`'s result.
+static TopoDS_Shape locate_moved(const TopoDS_Shape& shape, const gp_Trsf& m) {
+  TopoDS_Shape s = shape.Moved(TopLoc_Location(m));
+  if (s.IsNull()) {
+    throw std::runtime_error("locate: the move produced a null shape");
+  }
+  return s;
+}
+
 std::size_t OcctCtx::locate(std::size_t h, double ax, double ay, double az,
                             double angle, double dx, double dy, double dz) {
   try {
-    if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az) ||
-        !std::isfinite(angle) || !std::isfinite(dx) || !std::isfinite(dy) ||
-        !std::isfinite(dz)) {
-      throw std::runtime_error("locate: arguments must be finite");
-    }
-    gp_Trsf r;
-    if (angle != 0.0) {
-      double len = std::sqrt(ax * ax + ay * ay + az * az);
-      if (len < 1e-12) {
-        throw std::runtime_error("locate: the rotation axis must be non-zero");
-      }
-      r.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(ax, ay, az)), angle);
-    }
-    gp_Trsf t;
-    t.SetTranslation(gp_Vec(dx, dy, dz));
-    // First the rotation, then the translation: t * r.
-    gp_Trsf m = t.Multiplied(r);
-    TopoDS_Shape s = at(h).Moved(TopLoc_Location(m));
-    if (s.IsNull()) {
-      throw std::runtime_error("locate: the move produced a null shape");
-    }
+    const gp_Trsf m = locate_trsf(ax, ay, az, angle, dx, dy, dz);
+    TopoDS_Shape s = locate_moved(at(h), m);
     return push(s);
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT locate: ") + e.GetMessageString());
@@ -6490,21 +6505,43 @@ static double boundary_gap(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   return dss.Value();
 }
 
+// `distance` of two resolved shapes (its body; the caller translates the exceptions).
+// BRepExtrema_DistShapeShape computes the minimal distance between two shapes; Value() is
+// 0 when they touch or overlap. Its sub-shape pairs are measured in PARALLEL: the value is
+// their minimum, the same whatever order the threads take (a big curved track segment
+// against a link: ~5 s on one thread, ~0.6 s on 24) — its tasks are cut by the size of
+// OCCT's default thread pool, never by which threads are free, so the value is the same
+// when several run at once (`pair_query`).
+static double distance_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  BRepExtrema_DistShapeShape dss;
+  dss.SetMultiThread(Standard_True);
+  dss.LoadS1(a);
+  dss.LoadS2(b);
+  dss.Perform();
+  if (!dss.IsDone()) {
+    throw std::runtime_error("distance computation did not converge");
+  }
+  return dss.Value();
+}
+
+// `separation` of two resolved shapes (its body; the caller translates the exceptions):
+// the gap between the BOUNDARIES (`boundary_gap`: BRepExtrema without its per-vertex inner
+// solution), then 0 when one shape lies wholly inside the other — a solid in a COMPOUND
+// (every boolean result, a clipped body) as much as a bare solid. A separation is 0 for
+// NESTED solids too — the proof that two bodies share no volume.
+static double separation_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  const double v = boundary_gap(a, b);
+  if (v > 1.0e-7 && (holds_inside(a, b) || holds_inside(b, a))) {
+    return 0.0;
+  }
+  return v;
+}
+
 double OcctCtx::distance(std::size_t a, std::size_t b) {
   try {
-    // BRepExtrema_DistShapeShape computes the minimal distance between two
-    // shapes; Value() is 0 when they touch or overlap. Its sub-shape pairs are measured
-    // in PARALLEL: the value is their minimum, the same whatever order the threads take
-    // (a big curved track segment against a link: ~5 s on one thread, ~0.6 s on 24).
-    BRepExtrema_DistShapeShape dss;
-    dss.SetMultiThread(Standard_True);
-    dss.LoadS1(at(a));
-    dss.LoadS2(at(b));
-    dss.Perform();
-    if (!dss.IsDone()) {
-      throw std::runtime_error("distance computation did not converge");
-    }
-    return dss.Value();
+    const TopoDS_Shape& sa = at(a);
+    const TopoDS_Shape& sb = at(b);
+    return distance_of(sa, sb);
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT distance: ") +
                              e.GetMessageString());
@@ -6517,15 +6554,7 @@ double OcctCtx::distance(std::size_t a, std::size_t b) {
 
 double OcctCtx::separation(std::size_t a, std::size_t b) {
   try {
-    // The gap between the BOUNDARIES (`boundary_gap`: BRepExtrema without its per-vertex
-    // inner solution), then 0 when one shape lies wholly inside the other — a solid in a
-    // COMPOUND (every boolean result, a clipped body) as much as a bare solid. A separation
-    // is 0 for NESTED solids too — the proof that two bodies share no volume.
-    const double v = boundary_gap(at(a), at(b));
-    if (v > 1.0e-7 && (holds_inside(at(a), at(b)) || holds_inside(at(b), at(a)))) {
-      return 0.0;
-    }
-    return v;
+    return separation_of(at(a), at(b));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT separation: ") +
                              e.GetMessageString());
@@ -7229,41 +7258,49 @@ rust::Vec<double> OcctCtx::cylindrical_spans(std::size_t member, double nominal_
   }
 }
 
+// `common_volume` of two resolved shapes (its body; the caller translates the exceptions).
+// Every boolean here is NON-DESTRUCTIVE (its operands are never modified) and runs on one
+// thread, so it only READS the operands' shared TShapes: several may run at once on
+// shapes that share them (`pair_query`).
+static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb) {
+  // Two compounds (80 screws against a yoke): SOLID BY SOLID, each pair whose boxes
+  // overlap — one boolean of the whole compounds intersects every face pair at once
+  // and ran out of memory.
+  std::vector<PathSolid> as = path_solids(sa);
+  std::vector<PathSolid> bs = path_solids(sb);
+  // A mesh (an imported STL: faces, no solid) is measured by the solid it bounds, never by
+  // a boolean of its faces: their common is faces again, whose divergence integral is no
+  // volume (and 0 for a body wholly inside the mesh).
+  if (as.size() <= 1 && bs.size() <= 1 && !has_mesh(as) && !has_mesh(bs)) {
+    return checked_common(sa, sb, nullptr);
+  }
+  std::vector<std::vector<std::size_t>> a_hits(bs.size()), b_hits(as.size());
+  const double total = pairwise_common(as, bs, &a_hits, &b_hits);
+  // The sum equals the compounds' common only when no two solids of one operand overlap
+  // each other INSIDE the other operand (a `union` compound's members may overlap): such
+  // an overlap would count once per pair — a containment check (`v - common`) could then
+  // pass on lost material. Two solids can only overlap inside a solid of the other operand
+  // both of them share volume with, so only those pairs are measured; every group that
+  // does overlap is fused first (an n-ary General Fuse treats its operands' overlaps
+  // exactly) and the pieces are summed again — now disjoint inside the other operand.
+  std::vector<std::size_t> pa, pb;
+  const bool grouped_a = group_overlaps(as, a_hits, pa);
+  const bool grouped_b = group_overlaps(bs, b_hits, pb);
+  if (!grouped_a && !grouped_b) {
+    return total;
+  }
+  const std::vector<PathSolid> fa = grouped_a ? fuse_groups(as, pa) : as;
+  const std::vector<PathSolid> fb = grouped_b ? fuse_groups(bs, pb) : bs;
+  return pairwise_common(fa, fb, nullptr, nullptr);
+}
+
 double OcctCtx::common_volume(std::size_t a, std::size_t b) {
   try {
     // Boolean intersection (common part), then measure its volume. A failed or
     // empty intersection has zero volume (no interference).
     const TopoDS_Shape& sa = at(a);
     const TopoDS_Shape& sb = at(b);
-    // Two compounds (80 screws against a yoke): SOLID BY SOLID, each pair whose boxes
-    // overlap — one boolean of the whole compounds intersects every face pair at once
-    // and ran out of memory.
-    std::vector<PathSolid> as = path_solids(sa);
-    std::vector<PathSolid> bs = path_solids(sb);
-    // A mesh (an imported STL: faces, no solid) is measured by the solid it bounds, never by
-    // a boolean of its faces: their common is faces again, whose divergence integral is no
-    // volume (and 0 for a body wholly inside the mesh).
-    if (as.size() <= 1 && bs.size() <= 1 && !has_mesh(as) && !has_mesh(bs)) {
-      return checked_common(sa, sb, nullptr);
-    }
-    std::vector<std::vector<std::size_t>> a_hits(bs.size()), b_hits(as.size());
-    const double total = pairwise_common(as, bs, &a_hits, &b_hits);
-    // The sum equals the compounds' common only when no two solids of one operand overlap
-    // each other INSIDE the other operand (a `union` compound's members may overlap): such
-    // an overlap would count once per pair — a containment check (`v - common`) could then
-    // pass on lost material. Two solids can only overlap inside a solid of the other operand
-    // both of them share volume with, so only those pairs are measured; every group that
-    // does overlap is fused first (an n-ary General Fuse treats its operands' overlaps
-    // exactly) and the pieces are summed again — now disjoint inside the other operand.
-    std::vector<std::size_t> pa, pb;
-    const bool grouped_a = group_overlaps(as, a_hits, pa);
-    const bool grouped_b = group_overlaps(bs, b_hits, pb);
-    if (!grouped_a && !grouped_b) {
-      return total;
-    }
-    const std::vector<PathSolid> fa = grouped_a ? fuse_groups(as, pa) : as;
-    const std::vector<PathSolid> fb = grouped_b ? fuse_groups(bs, pb) : bs;
-    return pairwise_common(fa, fb, nullptr, nullptr);
+    return common_volume_of(sa, sb);
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT common_volume: ") +
                              e.GetMessageString());
@@ -7272,6 +7309,107 @@ double OcctCtx::common_volume(std::size_t a, std::size_t b) {
   } catch (...) {
     throw std::runtime_error("OCCT common_volume: unknown C++ exception");
   }
+}
+
+// Run one step of a `pair_query` (`f` returns its value) and report a failure EXACTLY as
+// the method named by `what` reports it through cxx: a kernel failure as
+// `OCCT <what>: <message>`, a `std::exception` (a stale handle, a refused argument) with its
+// own message, anything else as `OCCT <what>: unknown C++ exception` — the message read up
+// to its first NUL and converted lossily, as cxx converts a thrown exception. Whether it
+// succeeded; never throws.
+template <typename F>
+static bool pair_step(const char* what, F&& f, double& value, rust::String& error) {
+  const std::string prefix = std::string("OCCT ") + what + ": ";
+  try {
+    value = f();
+    return true;
+  } catch (const Standard_Failure& e) {
+    error = rust::String::lossy(std::runtime_error(prefix + e.GetMessageString()).what());
+  } catch (const std::exception& e) {
+    error = rust::String::lossy(e.what());
+  } catch (...) {
+    error = rust::String::lossy(std::runtime_error(prefix + "unknown C++ exception").what());
+  }
+  return false;
+}
+
+PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
+                                  rust::Slice<const double> place, std::uint8_t measure,
+                                  double apart_above) const {
+  PairAnswerRaw out;
+  out.first_ok = false;
+  out.first = 0.0;
+  out.then_state = 0;
+  out.then = 0.0;
+  if (place.size() != 16 || measure > 3) {
+    out.first_error = rust::String("pair_query: a malformed query");
+    return out;
+  }
+  // The placed operands first, `a` then `b` — as the serial calls `locate` them before the
+  // measurement — each moved exactly as `locate` moves it (a location on the shared shape).
+  const std::size_t handles[2] = {a, b};
+  TopoDS_Shape moved[2];
+  for (int k = 0; k < 2; ++k) {
+    const double* p = place.data() + 8 * k;
+    if (p[0] == 0.0) {
+      continue;
+    }
+    double unused = 0.0;
+    const bool placed = pair_step(
+        "locate",
+        [&]() {
+          const gp_Trsf m = locate_trsf(p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+          moved[k] = locate_moved(at(handles[k]), m);
+          return 0.0;
+        },
+        unused, out.first_error);
+    if (!placed) {
+      return out;
+    }
+  }
+  // An unplaced operand is resolved inside the measurement, as the method resolves it.
+  auto operand = [&](int k) -> const TopoDS_Shape& {
+    return place[8 * k] != 0.0 ? moved[k] : at(handles[k]);
+  };
+  switch (measure) {
+    case 0:
+      out.first_ok = pair_step(
+          "distance",
+          [&]() {
+            const TopoDS_Shape& sa = operand(0);
+            const TopoDS_Shape& sb = operand(1);
+            return distance_of(sa, sb);
+          },
+          out.first, out.first_error);
+      break;
+    case 2:
+      out.first_ok = pair_step(
+          "common_volume",
+          [&]() {
+            const TopoDS_Shape& sa = operand(0);
+            const TopoDS_Shape& sb = operand(1);
+            return common_volume_of(sa, sb);
+          },
+          out.first, out.first_error);
+      break;
+    default:
+      out.first_ok = pair_step(
+          "separation", [&]() { return separation_of(operand(0), operand(1)); }, out.first,
+          out.first_error);
+      break;
+  }
+  if (measure == 3 && !(out.first_ok && std::isfinite(out.first) && out.first > apart_above)) {
+    const bool ok = pair_step(
+        "common_volume",
+        [&]() {
+          const TopoDS_Shape& sa = operand(0);
+          const TopoDS_Shape& sb = operand(1);
+          return common_volume_of(sa, sb);
+        },
+        out.then, out.then_error);
+    out.then_state = ok ? 1 : 2;
+  }
+  return out;
 }
 
 // The direct children of compound `h` in order (a union read back from the geometry cache
