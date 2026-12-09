@@ -28,8 +28,8 @@
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
 //!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`,
-//!   `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE` (a memo or cache switched off must not be
-//!   defeated by a warm entry stored with it on). (`--allow-indeterminate` does not
+//!   `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`, `DATUM_PARALLEL_LOWERING` (a memo, cache or
+//!   parallel path switched off must not be defeated by a warm entry stored with it on). (`--allow-indeterminate` does not
 //!   change a verdict — only whether an INDETERMINATE one may be written — so it is not
 //!   part of the key.)
 //!
@@ -84,7 +84,7 @@ pub(crate) const DATUM_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST
 /// The proof switches read from the environment (part of the key) — every memo and cache
 /// switch included: a run with one switched off must compute, never reuse an entry stored
 /// with it on.
-pub(crate) const SWITCHES: [&str; 7] = [
+pub(crate) const SWITCHES: [&str; 8] = [
     "DATUM_JOINT_KERNEL",
     "DATUM_JOINT_MEMO",
     "DATUM_INSERTION_EXHAUSTIVE",
@@ -92,6 +92,7 @@ pub(crate) const SWITCHES: [&str; 7] = [
     "DATUM_MESH_COLLISION",
     datum_core::geom::LOWERING_MEMO_ENV,
     "DATUM_GEOM_CACHE",
+    datum_core::geom::parallel::PARALLEL_LOWERING_ENV,
 ];
 
 /// A gate verdict: what the gate cannot recompute cheaply.
@@ -866,6 +867,7 @@ mod tests {
             "DATUM_GEOM_CACHE",
             "DATUM_GEOM_MEMO",
             "DATUM_JOINT_MEMO",
+            "DATUM_PARALLEL_LOWERING",
         ] {
             assert!(SWITCHES.contains(&v), "{v}");
         }

@@ -70,8 +70,9 @@
 //!   force / FEM status, the root's index and whether several roots are reported;
 //! - every switch a check reads — [`crate::gate_cache::SWITCHES`] (`DATUM_JOINT_KERNEL`,
 //!   `DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`,
-//!   `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`): a memo or cache
-//!   switched off is never defeated by an entry stored with it on.
+//!   `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`,
+//!   `DATUM_PARALLEL_LOWERING`): a memo, cache or parallel path switched off is never
+//!   defeated by an entry stored with it on.
 //!
 //! NOT part of the key, because they provably change no printed byte and no verdict:
 //! `DATUM_CONCURRENT_PHASES` (scheduling: `cli_concurrent_phases.rs` compares both modes),
