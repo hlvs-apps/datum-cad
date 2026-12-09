@@ -249,20 +249,47 @@ impl CoilPose {
             }
         }
         let envelope = self.envelope(p.length);
-        let local = place(backend, body, &p.frame.inverse()).map_err(measure)?;
-        let bounds = backend.measure_bbox_tight(local).map_err(measure)?;
-        if bounds.min[2] < -1e-5 || bounds.max[2] > p.length + 1e-5 {
+        // The fit reads nothing but `body` (the solid `lower_world` built: `p`'s own solid,
+        // by content digest, placed at `p.frame`), `p.frame` and the envelope, so the same
+        // kernel calls on the same inputs are kept by the geometry memo under every bit of
+        // them ([`measured_fit`]): a coil at one length and placement (one spring in each
+        // check of a run) is measured once. The calls and their order are unchanged.
+        let digest = p.local_digest(design, backend);
+        let mut key: Vec<u64> = p
+            .frame
+            .rot
+            .iter()
+            .flatten()
+            .chain(&p.frame.trans)
+            .map(|x| x.to_bits())
+            .collect();
+        let ends = measured_fit(backend, digest, "coil_end_planes", key.clone(), |b| {
+            let local = place(b, body, &p.frame.inverse())?;
+            let bounds = b.measure_bbox_tight(local)?;
+            Ok([bounds.min[2], bounds.max[2]])
+        })
+        .map_err(measure)?;
+        if ends[0] < -1e-5 || ends[1] > p.length + 1e-5 {
             return Err(p.diagnostic(
                 design,
                 "printed coil extends beyond its end planes",
                 "E0845",
             ));
         }
-        let band = envelope.build(backend, &p.frame).map_err(measure)?;
-        if backend.volume(body).map_err(measure)?
-            - backend.common_volume(body, band).map_err(measure)?
-            > 1e-4
-        {
+        key.extend(
+            [
+                envelope.inner_radius,
+                envelope.outer_radius,
+                envelope.length,
+            ]
+            .map(f64::to_bits),
+        );
+        let [outside] = measured_fit(backend, digest, "coil_outside_envelope", key, |b| {
+            let band = envelope.build(b, &p.frame)?;
+            Ok([b.volume(body)? - b.common_volume(body, band)?])
+        })
+        .map_err(measure)?;
+        if outside > 1e-4 {
             return Err(p.diagnostic(
                 design,
                 "printed coil does not fit its radial envelope",
@@ -335,6 +362,35 @@ impl CoilPose {
         }
         Ok(())
     }
+}
+
+/// The values `run` measures, kept by the geometry memo ([`crate::geom::GeomMemo::measured`])
+/// under the content digest `digest` of the measured spring's own solid, the measurement's
+/// name `what` and `key` — which must carry every other input of `run` by its bits (the
+/// placement, any tool dimensions). A failed measurement is not kept (it runs again, and
+/// fails the same way). Without a digest (the memo off) `run` always runs.
+fn measured_fit<B: GeometryBackend, const N: usize>(
+    backend: &mut B,
+    digest: Option<crate::geom::memo::GeomDigest>,
+    what: &'static str,
+    key: Vec<u64>,
+    run: impl FnOnce(&mut B) -> crate::geom::GeometryResult<[f64; N]>,
+) -> crate::geom::GeometryResult<[f64; N]> {
+    let Some(digest) = digest else {
+        return run(backend);
+    };
+    let known = backend
+        .geom_memo()
+        .and_then(|memo| memo.measured(&digest, what, &key))
+        .and_then(|values| <[f64; N]>::try_from(values).ok());
+    if let Some(known) = known {
+        return Ok(known);
+    }
+    let values = run(backend)?;
+    if let Some(memo) = backend.geom_memo() {
+        memo.record_measured(digest, what, key, values.to_vec());
+    }
+    Ok(values)
 }
 
 pub(crate) fn gap_check(
