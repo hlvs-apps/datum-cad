@@ -372,7 +372,11 @@ ids, assembly membership, connectors and placements are untouched — 128 identi
 stay 128 members. On by default for the OCCT backend; `DATUM_GEOM_MEMO=off` (or `0` /
 `false` / `no`) turns it off. Results are identical either way (the
 `datum-occt/tests/geom_memo.rs` + `datum-cli/tests/cli_geom_memo.rs` gates compare
-both modes on every example, byte for byte), only the kernel time differs.
+both modes on every example, byte for byte), only the kernel time differs. The same switch
+covers the spring checks' reuse: a lowered spring body's single-solid check by content digest,
+and a motion sweep's finished-pose spring measurement reused where only members the springs'
+proofs never reach moved (`motion_check/springs.rs` `MeasureRecord`; gate
+`datum-cli/tests/spring_sweep_reuse.rs`).
 
 Geometry cache (P4, `crates/datum-occt/src/geom_cache.rs`): built shapes are kept ON DISK
 across processes, so a re-run of `check` → `verify` → `export` on a design whose parts did not

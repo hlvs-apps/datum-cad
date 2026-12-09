@@ -133,6 +133,10 @@ pub struct GeomMemo {
     intern: BTreeMap<Vec<Atom>, StructId>,
     kept: BTreeMap<StructId, MemoSlot>,
     stats: MemoStats,
+    /// [`super::GeometryBackend::valid_single_solid`] of a freshly lowered shape, by its
+    /// content digest ([`shape_digests`]): the same digest is the same geometry built the
+    /// same way, so the same answer ([`Self::single_solid`]).
+    single_solids: BTreeMap<GeomDigest, bool>,
 }
 
 impl GeomMemo {
@@ -248,6 +252,25 @@ impl GeomMemo {
     /// Count one instance served from a kept shape.
     pub(crate) fn note_hit(&mut self) {
         self.stats.hits += 1;
+    }
+
+    /// Whether a shape lowered (and not touched since) from content digest `digest` is one
+    /// valid solid, when a shape of that digest was checked before. Two lowerings of one
+    /// digest build the same shape — the geometry cache serves either as the other, byte
+    /// for byte — and the check reads nothing else. `None` when never checked or the memo
+    /// is off.
+    pub(crate) fn single_solid(&self, digest: &GeomDigest) -> Option<bool> {
+        self.enabled
+            .then(|| self.single_solids.get(digest).copied())
+            .flatten()
+    }
+
+    /// Record [`Self::single_solid`]'s answer for `digest` (bounded by [`MAX_KEPT_SHAPES`]
+    /// answers; beyond it a shape is simply checked again).
+    pub(crate) fn record_single_solid(&mut self, digest: GeomDigest, valid: bool) {
+        if self.enabled && self.single_solids.len() < MAX_KEPT_SHAPES {
+            self.single_solids.insert(digest, valid);
+        }
     }
 
     /// Count one refused memo operation; a refused instance also forgets the entry so the
@@ -815,5 +838,24 @@ mod tests {
         for off in ["off", "OFF", " Off ", "0", "false", "no"] {
             assert!(!env_enables(Some(off)), "{off:?} disables the memo");
         }
+    }
+
+    // Value: protects=a lowered spring body's single-solid check is answered from the memo only for a digest checked before and only while the memo is on; fails_when=an unchecked digest gets an answer, a recorded answer is changed, or the memo answers while switched off; why_new=the single-solid memo is new; seam=GeomMemo::single_solid / record_single_solid; no_claim=does not pin which shapes general.rs records
+    #[test]
+    fn single_solid_answers_follow_the_digest_and_the_switch() {
+        let (one, two) = ([1u8; 32], [2u8; 32]);
+        let mut memo = GeomMemo::new(true);
+        assert_eq!(memo.single_solid(&one), None);
+        memo.record_single_solid(one, true);
+        memo.record_single_solid(two, false);
+        assert_eq!(memo.single_solid(&one), Some(true));
+        assert_eq!(memo.single_solid(&two), Some(false));
+        memo.set_enabled(false);
+        assert_eq!(memo.single_solid(&one), None, "off: always checked again");
+
+        let mut off = GeomMemo::new(false);
+        off.record_single_solid(one, true);
+        off.set_enabled(true);
+        assert_eq!(off.single_solid(&one), None, "nothing recorded while off");
     }
 }

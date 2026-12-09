@@ -115,7 +115,29 @@ impl GeneralPose {
                 "E0845",
             )
         })?;
-        match backend.valid_single_solid(body) {
+        // Three equal coils, or one coil at the same length in every check of a run, are the
+        // same solid: checked once ([`crate::geom::GeomMemo::single_solid`]).
+        let digest = backend
+            .geom_memo()
+            .is_some_and(|memo| memo.enabled())
+            .then(|| {
+                crate::geom::memo::shape_digests(&scratch)
+                    .get(id.0)
+                    .copied()
+                    .flatten()
+            })
+            .flatten();
+        let known = digest.and_then(|d| backend.geom_memo().and_then(|m| m.single_solid(&d)));
+        let valid = match known {
+            Some(valid) => Ok(valid),
+            None => backend.valid_single_solid(body),
+        };
+        if let (Some(d), Ok(v), None) = (digest, &valid, known) {
+            if let Some(memo) = backend.geom_memo() {
+                memo.record_single_solid(d, *v);
+            }
+        }
+        match valid {
             Ok(true) => Ok(body),
             Ok(false) => Err(self.diagnostic(
                 design,
