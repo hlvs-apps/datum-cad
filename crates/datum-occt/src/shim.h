@@ -604,15 +604,20 @@ struct OcctCtx {
   // export meshes exactly as before), its triangles come back in the shape's OWN frame
   // (outward winding), `out_pose` receives the shape's location as a row-major 3x4
   // matrix, and the result is the MEASURED deviation (mm) of the mesh from the surface.
+  // `out_faces` receives each face's PROVEN band (`datum_core::collide::FaceBand`) as
+  // [1 proven / 0 not, normal, inplane, tol], and `out_tri_faces` each triangle's face.
   // `collision_mesh` of many handles at once, on up to `threads` threads.
   void collision_meshes(rust::Slice<const std::size_t> hs, double deflection, std::size_t threads,
                         rust::Vec<double>& positions, rust::Vec<std::uint32_t>& indices,
-                        rust::Vec<double>& poses, rust::Vec<double>& meta,
+                        rust::Vec<double>& poses, rust::Vec<double>& faces,
+                        rust::Vec<std::uint32_t>& tri_faces, rust::Vec<double>& meta,
                         rust::Vec<rust::String>& errors);
   double collision_mesh(std::size_t h, double deflection,
                         rust::Vec<double>& out_positions,
                         rust::Vec<std::uint32_t>& out_indices,
-                        rust::Vec<double>& out_pose);
+                        rust::Vec<double>& out_pose,
+                        rust::Vec<double>& out_faces,
+                        rust::Vec<std::uint32_t>& out_tri_faces);
 
   // Bounds- and generation-checked arena access (throws std::runtime_error if the
   // handle is out of range or stale).

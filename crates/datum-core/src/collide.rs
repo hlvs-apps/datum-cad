@@ -48,6 +48,15 @@
 //! - [`Verdict::Unsure`] — none of these: the caller decides that sample with the exact
 //!   kernel boolean, as before.
 //!
+//! ## Face bands
+//!
+//! A pose the mesh-wide band leaves undecided may still be a contact on the planar faces'
+//! own PROVEN bands ([`FaceBand`], [`fine_touch`]): two flat faces resting flush on each
+//! other differ from their meshes only by the thin slabs of those bands. Asked only where the
+//! verdict would be [`Verdict::Unsure`], so every other verdict stands as before — and a
+//! contact only where the REAL bodies provably touch too ([`real_contact`]): the kernel would
+//! have read that pose as a contact as well, never as apart.
+//!
 //! ## Determinism
 //!
 //! Pure `f64` arithmetic in fixed orders; `Vec`s and `BTreeSet`s, never a hash map. The
@@ -366,6 +375,45 @@ struct Component {
     bb: Aabb,
 }
 
+/// The PROVEN band of one PLANAR face of a part around its triangles (the kernel's
+/// `planar_face_bound`, split by direction): the face's real surface and its triangles lie
+/// within `normal` mm of one plane (the farthest B-spline pole, or `0` for a true plane, plus
+/// the farthest mesh node), the real face's boundary lies within `inplane` mm (in that plane)
+/// of the triangles' boundary (the edge polygons against their edges), and the face's
+/// geometry is exact up to its B-rep tolerance `tol` (the largest of its face, edge and vertex
+/// tolerances) — which blurs only its boundary (its edges and vertices), never the plane.
+///
+/// What it bounds ([`CollisionMesh::with_bands`], [`fine_overlap_bound`]): the real surface
+/// and the mesh are joined by a straight-line HOMOTOPY, face by face — each point of a planar
+/// face's triangles moved ALONG THE PLANE'S NORMAL onto the real face (both lie over the same
+/// region of the plane, as `planar_face_bound` measures them — its mesh-wide figure rests on
+/// the same), only a triangle along the face's boundary also moved IN the plane, by a cone
+/// from its far vertex onto the real edge (both faces of an edge move it the same way, so the
+/// pieces glue). The set it sweeps holds every point where the real solid and the mesh solid
+/// differ (a point it never meets keeps its winding number). For a triangle of a planar face
+/// that set lies within `normal` of the plane and within `inplane` (in the plane) of the
+/// triangle, plus the `tol` tube round its edges, so its VOLUME is at most
+/// `2·normal·(A + inplane·P + π·inplane²) + π·tol²·P + 4/3·π·tol³` (area `A`, perimeter `P`):
+/// a flat face's in-plane offset sweeps no volume. A triangle of any other face takes the
+/// mesh-wide [`CollisionMesh::deviation`] all round (its Steiner volume), as every triangle
+/// did before. Every point of a planar face's triangle moves by at most `normal + inplane +
+/// tol` ([`CollisionMesh::reach`]) on its way to the real face.
+///
+/// The band is measured on the kernel's nodes; the mesh's welding ([`WELD_MM`]) then snaps a
+/// node to the first node of its weld cell, up to `√3·WELD_MM` away. That displacement — the
+/// largest of the face's own nodes, as welded — is added to `normal` and to `inplane` when the
+/// mesh is built ([`CollisionMesh::with_bands`]): the welded triangles lie within it of the
+/// kernel's (a straight-line homotopy between the two moves no point farther).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceBand {
+    pub normal: f64,
+    pub inplane: f64,
+    pub tol: f64,
+}
+
+/// A triangle without a [`FaceBand`]: the mesh-wide deviation bounds it.
+const NO_BAND: u32 = u32::MAX;
+
 /// A part's collision mesh: welded vertices, outward-wound triangles, a BVH and the
 /// measured deviation from the real surface. In the part's own frame (a
 /// [`MeshInstance`] places it).
@@ -383,6 +431,11 @@ pub struct CollisionMesh {
     /// The largest distance (mm) between the mesh and the real surface, as measured.
     pub deviation: f64,
     bb: Aabb,
+    /// Each triangle's [`FaceBand`] (an index into `bands`), or [`NO_BAND`].
+    tri_band: Vec<u32>,
+    bands: Vec<FaceBand>,
+    /// The largest [`Self::reach`] of any triangle.
+    max_reach: f64,
 }
 
 /// A mesh at a pose: `pose` maps the mesh's frame to the world.
@@ -418,6 +471,23 @@ impl CollisionMesh {
     /// non-finite input or an OPEN surface (an edge not crossed as often one way as the
     /// other: no inside to judge — the kernel measures such a part).
     pub fn new(positions: &[V], tris: &[[u32; 3]], deviation: f64) -> Option<CollisionMesh> {
+        Self::with_bands(positions, tris, deviation, &[], &[])
+    }
+
+    /// [`Self::new`], with the PROVEN [`FaceBand`] of each planar face: `bands[f]` is face
+    /// `f`'s (`None`: the mesh-wide deviation bounds it) and `tri_face[k]` input triangle `k`'s
+    /// face. A band that is no measurement (negative or not finite) and a face index out of
+    /// range give their triangles the mesh-wide deviation; `tri_face` not one per triangle
+    /// gives it every triangle. Each band grows by its face's weld displacement ([`FaceBand`]).
+    /// The triangles, the welding, the `deviation`, the refusal of an open surface and every
+    /// query but [`fine_overlap_bound`] and [`fine_touch`] are exactly [`Self::new`]'s.
+    pub fn with_bands(
+        positions: &[V],
+        tris: &[[u32; 3]],
+        deviation: f64,
+        bands: &[Option<FaceBand>],
+        tri_face: &[u32],
+    ) -> Option<CollisionMesh> {
         if positions.is_empty()
             || tris.is_empty()
             || !deviation.is_finite()
@@ -454,7 +524,10 @@ impl CollisionMesh {
         // shell's edges pair up; touching member shells of a union may share an edge four
         // times). An open surface (a tray without its lid) has no inside — its winding number
         // reads the tray's contents as outside, so a pose would be judged apart without the
-        // kernel: it is not meshed at all (the kernel measures it).
+        // kernel: it is not meshed at all (the kernel measures it). That holds for a part with
+        // a loose face or a free shell beside its solids too: what the kernel measures of
+        // those (a closed group as a solid, an open one not at all — it fails a measurement
+        // whose boxes meet it) is no mesh query.
         let mut edges: Vec<(u32, u32, i8)> = Vec::with_capacity(3 * tris.len());
         for t in tris {
             let w = [
@@ -482,9 +555,53 @@ impl CollisionMesh {
                 return None;
             }
         }
+        // The faces with a band that is a measurement, compacted, each grown by the weld
+        // displacement of its own nodes ([`FaceBand`]); each input triangle's.
+        let banded = tri_face.len() == tris.len();
+        let mut face_band: Vec<u32> = vec![NO_BAND; if banded { bands.len() } else { 0 }];
+        let mut kept: Vec<FaceBand> = Vec::new();
+        for (f, band) in bands.iter().enumerate().filter(|_| banded) {
+            if let Some(b) = band.filter(|b| {
+                [b.normal, b.inplane, b.tol]
+                    .iter()
+                    .all(|v| v.is_finite() && *v >= 0.0)
+            }) {
+                face_band[f] = kept.len() as u32;
+                kept.push(b);
+            }
+        }
+        let tri_band_of = |k: usize| -> u32 {
+            if banded {
+                face_band
+                    .get(tri_face[k] as usize)
+                    .copied()
+                    .unwrap_or(NO_BAND)
+            } else {
+                NO_BAND
+            }
+        };
+        if !kept.is_empty() {
+            let mut moved = vec![0.0_f64; kept.len()];
+            for (k, t) in tris.iter().enumerate() {
+                let b = tri_band_of(k);
+                if b == NO_BAND {
+                    continue;
+                }
+                for &i in t {
+                    let welded = verts[remap[i as usize] as usize];
+                    let d = norm2(sub(welded, positions[i as usize])).sqrt();
+                    moved[b as usize] = moved[b as usize].max(d);
+                }
+            }
+            for (b, d) in kept.iter_mut().zip(&moved) {
+                b.normal += d;
+                b.inplane += d;
+            }
+        }
         let mut out_tris: Vec<[u32; 3]> = Vec::with_capacity(tris.len());
         let mut normals: Vec<V> = Vec::with_capacity(tris.len());
-        for t in tris {
+        let mut tri_band: Vec<u32> = Vec::with_capacity(tris.len());
+        for (k, t) in tris.iter().enumerate() {
             let w = [
                 remap[t[0] as usize],
                 remap[t[1] as usize],
@@ -503,7 +620,9 @@ impl CollisionMesh {
             };
             out_tris.push(w);
             normals.push(n);
+            tri_band.push(tri_band_of(k));
         }
+        let bands = kept;
         if out_tris.is_empty() {
             return None;
         }
@@ -627,7 +746,7 @@ impl CollisionMesh {
             .collect();
         let bvh = Bvh::build(&boxes, &cent);
         let bb = bvh.nodes[0].bb;
-        Some(CollisionMesh {
+        let mut mesh = CollisionMesh {
             verts,
             tris: out_tris,
             normals,
@@ -639,7 +758,53 @@ impl CollisionMesh {
             tri_comp,
             deviation: deviation.max(0.0),
             bb,
-        })
+            tri_band,
+            bands,
+            max_reach: 0.0,
+        };
+        mesh.max_reach = (0..mesh.tris.len() as u32)
+            .map(|t| mesh.reach(t))
+            .fold(0.0, f64::max);
+        Some(mesh)
+    }
+
+    /// Whether some triangle has a [`FaceBand`] of its own.
+    fn has_bands(&self) -> bool {
+        !self.bands.is_empty()
+    }
+
+    /// How far (mm) the real surface swept from triangle `t` ([`FaceBand`]) can lie from it:
+    /// its band's `normal + inplane + tol`, else the mesh-wide deviation.
+    fn reach(&self, t: u32) -> f64 {
+        match self.bands.get(self.tri_band[t as usize] as usize) {
+            Some(b) => b.normal + b.inplane + b.tol,
+            None => self.deviation,
+        }
+    }
+
+    /// A bound (mm³) on the volume swept between triangle `t` and its piece of the real
+    /// surface ([`FaceBand`]): for a planar face's triangle the slab of its band, for any
+    /// other the Steiner volume of the triangle grown by the mesh-wide deviation.
+    fn band_volume(&self, t: u32) -> f64 {
+        let tri = self.tri(t);
+        let area = 0.5 * norm2(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]))).sqrt();
+        let perimeter = (0..3)
+            .map(|i| norm2(sub(tri[(i + 1) % 3], tri[i])).sqrt())
+            .sum::<f64>();
+        let pi = std::f64::consts::PI;
+        match self.bands.get(self.tri_band[t as usize] as usize) {
+            Some(b) => {
+                2.0 * b.normal * (area + b.inplane * perimeter + pi * b.inplane * b.inplane)
+                    + pi * b.tol * b.tol * perimeter
+                    + 4.0 / 3.0 * pi * b.tol * b.tol * b.tol
+            }
+            None => {
+                let r = self.deviation;
+                2.0 * r * area
+                    + std::f64::consts::FRAC_PI_2 * r * r * perimeter
+                    + 4.0 / 3.0 * pi * r * r * r
+            }
+        }
     }
 
     /// The number of triangles.
@@ -2126,8 +2291,14 @@ fn judge_inner(
         // is within the allowance — over the region of the degenerate contacts too
         // ([`degenerate_region`]); a far larger ESTIMATE is a collision, anything else the
         // kernel's.
+        //
+        // A pose the mesh-wide band leaves to the kernel may still be a contact on the face
+        // bands ([`fine_touch`]: a flat face resting on a flat face) — asked only where the
+        // verdict would be UNSURE, so every other verdict stands as before.
         let crossed = if xs.is_empty() { Aabb::EMPTY } else { region };
-        let bound = real_overlap_bound(ma, mb, &rel, &clip_to_both(ma, mb, &rel, &crossed));
+        let crossed = clip_to_both(ma, mb, &rel, &crossed);
+        let bound = real_overlap_bound(ma, mb, &rel, &crossed);
+        let mut seeded: Option<Aabb> = None;
         let region = if bound <= allowance {
             match degenerate_region(ma, mb, &rel, &inv, &xs) {
                 Degenerate::None => {
@@ -2140,17 +2311,22 @@ fn judge_inner(
                         *touch = bound;
                         return Done(Verdict::Touch);
                     }
+                    seeded = Some(region);
                     region
                 }
                 Degenerate::Unbounded => return Done(Verdict::Unsure),
             }
         } else if xs.is_empty() {
+            if let Some(v) = fine_touch(ma, mb, &rel, &inv, &xs, &crossed, None, allowance) {
+                *touch = v;
+                return Done(Verdict::Touch);
+            }
             unsure_note(|| {
                 format!("contact without a crossing, real overlap bound {bound:.4} mm³ over {allowance} mm³")
             });
             return Done(Verdict::Unsure);
         } else {
-            clip_to_both(ma, mb, &rel, &crossed)
+            crossed
         };
         return Done(match estimate_in(ma, mb, &inv, &region) {
             Some(est)
@@ -2161,6 +2337,12 @@ fn judge_inner(
                 Verdict::Collide
             }
             est => {
+                if let Some(v) =
+                    fine_touch(ma, mb, &rel, &inv, &xs, &crossed, seeded.as_ref(), allowance)
+                {
+                    *touch = v;
+                    return Done(Verdict::Touch);
+                }
                 unsure_note(|| {
                     format!("shallow contact, estimate {est:?} mm³, bound {bound:.4} mm³, allowance {allowance} mm³")
                 });
@@ -2196,6 +2378,8 @@ fn judge_inner(
         unsure_note(|| "deep contact, the overlap region cannot be bounded".to_string());
         return Done(Verdict::Unsure);
     };
+    let crossed = region;
+    let mut seeded: Option<Aabb> = None;
     let bound = if unknown {
         f64::INFINITY
     } else {
@@ -2210,6 +2394,7 @@ fn judge_inner(
             }
             Degenerate::Region(more) => {
                 region = more;
+                seeded = Some(more);
                 let bound = real_overlap_bound(ma, mb, &rel, &region);
                 if bound <= allowance {
                     *touch = bound;
@@ -2227,12 +2412,235 @@ fn judge_inner(
             Done(Verdict::Collide)
         }
         est => {
+            // (A component whose side is undecided may add to the region: never passed.)
+            if !unknown {
+                if let Some(v) =
+                    fine_touch(ma, mb, &rel, &inv, &xs, &crossed, seeded.as_ref(), allowance)
+                {
+                    *touch = v;
+                    return Done(Verdict::Touch);
+                }
+            }
             unsure_note(|| {
                 format!("estimate {est:?} mm³, bound {bound:.4} mm³, allowance {allowance} mm³")
             });
             Done(Verdict::Unsure)
         }
     }
+}
+
+/// The CONTACT certificate on the face bands ([`FaceBand`], [`fine_overlap_bound`]) of a pose
+/// the mesh-wide band leaves to the kernel: the proven bound over `crossed` (frame of `a`,
+/// clipped: the region holding all of the meshes' overlap reached from the crossings) within
+/// `allowance`, and — as for every contact ([`degenerate_region`]) — over the region the
+/// degenerate contacts add (`seeded` when already flooded) too. That bound, or `None` (no
+/// face bands on both meshes, a bound above the allowance, degenerate contacts that cannot be
+/// bounded, or real bodies not proven to touch).
+///
+/// A contact here is the kernel's reading of the pose too, never an apart one: the REAL
+/// bodies provably come within [`REAL_CONTACT_MM`] of each other ([`real_contact`]) — below
+/// any separation a caller reads as apart (the motion check's `1e-6` mm) — so the kernel
+/// measures their common volume, a contact by the bound (the real overlap is at most the
+/// bound, which keeps clear of the allowance by twice the motion check's knife-edge margin,
+/// [`crate::discharge::NEAR_BOUNDARY_EPSILON`]). Meshes that touch while the real bodies may
+/// not (a chord of a bore standing out of its wall; two flat faces meeting only at their
+/// edges) stay the kernel's.
+#[allow(clippy::too_many_arguments)]
+fn fine_touch(
+    ma: &CollisionMesh,
+    mb: &CollisionMesh,
+    rel: &Transform,
+    inv: &Transform,
+    xs: &[Crossing],
+    crossed: &Aabb,
+    seeded: Option<&Aabb>,
+    allowance: f64,
+) -> Option<f64> {
+    if !(ma.has_bands() && mb.has_bands()) {
+        return None;
+    }
+    let within = |bound: f64| bound <= allowance - 2.0 * crate::discharge::NEAR_BOUNDARY_EPSILON;
+    let bound = fine_overlap_bound(ma, mb, rel, crossed);
+    if !within(bound) {
+        return None;
+    }
+    let region = match seeded {
+        Some(r) => Some(*r),
+        None => match degenerate_region(ma, mb, rel, inv, xs) {
+            Degenerate::None => None,
+            Degenerate::Region(r) => Some(r),
+            Degenerate::Unbounded => return None,
+        },
+    };
+    let bound = match region {
+        None => bound,
+        Some(region) => fine_overlap_bound(ma, mb, rel, &region),
+    };
+    (within(bound) && real_contact(ma, mb, rel)).then_some(bound)
+}
+
+/// How near (mm) the REAL bodies must provably come for a contact on the face bands
+/// ([`fine_touch`]): the kernel's own point tolerance (`Precision::Confusion`), a tenth of the
+/// separation above which a caller reads two bodies as apart (the motion check's and the
+/// collision table's `1e-6` mm).
+const REAL_CONTACT_MM: f64 = 1.0e-7;
+
+/// Whether the REAL bodies of `ma` and `mb` (`rel`: `mb`'s frame → `ma`'s) provably come
+/// within [`REAL_CONTACT_MM`] of each other: two triangles of planar faces with a band
+/// ([`FaceBand`]) lying flush — `tb` within `g` of `ta`'s plane — with a point `x` of `ta`
+/// over a point `x'` of `tb` (`|x − x'| ≤ g`, `x` the projection of `x'` onto `ta`'s plane)
+/// deeper inside both triangles than their faces' `inplane + tol + normal`, and
+/// `normal_a + normal_b + g` within [`REAL_CONTACT_MM`].
+///
+/// Why that is a real contact: `x` lies farther than `inplane + tol` from the boundary of its
+/// face's triangles (a point of a triangle is at least as far from the boundary of the region
+/// the face's triangles tile — they never fold, `planar_face_bound` — as from the triangle's
+/// own edges). The real face's boundary loops lie within `inplane + tol` of the triangles'
+/// (the edge polygons against their edges): the straight-line homotopy taking each real edge
+/// point to its nearest polygon point never passes `x`, so `x` has the same winding number
+/// for both loops — inside the triangles' region, so inside the real face's. The real face
+/// lies within `normal` of the plane over all of its region, the triangles too, so the real
+/// face has a point within `normal_a` of `x`; likewise within `normal_b` of `x'` (projecting
+/// onto `ta`'s plane moves no point farther from `tb`'s edges: `x` deep inside `tb`'s
+/// projection is as deep inside `tb`). The real faces — and the bodies — are then within
+/// `normal_a + g + normal_b`. (The faces' `normal`, a few ulps for a true plane, also absorbs
+/// the slight tilt of a triangle against its face's plane in the in-plane margins.) At most
+/// [`MAX_BAND_PAIRS`] triangle pairs are tried: past that, not proven.
+fn real_contact(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform) -> bool {
+    let reach2 = REAL_CONTACT_MM * REAL_CONTACT_MM;
+    let mut tested = 0usize;
+    let mut stack: Vec<(u32, u32)> = vec![(0, 0)];
+    while let Some((ia, ib)) = stack.pop() {
+        let na = ma.bvh.nodes[ia as usize];
+        let nb = mb.bvh.nodes[ib as usize];
+        let bbb = nb.bb.moved(rel);
+        if na.bb.dist2(&bbb) > reach2 {
+            continue;
+        }
+        match (na.count > 0, nb.count > 0) {
+            (true, true) => {
+                for &tb in &mb.bvh.idx[nb.start as usize..(nb.start + nb.count) as usize] {
+                    let Some(band_b) = mb.bands.get(mb.tri_band[tb as usize] as usize) else {
+                        continue;
+                    };
+                    let tbw = moved_tri(rel, mb.tri(tb));
+                    for &ta in &ma.bvh.idx[na.start as usize..(na.start + na.count) as usize] {
+                        let Some(band_a) = ma.bands.get(ma.tri_band[ta as usize] as usize) else {
+                            continue;
+                        };
+                        tested += 1;
+                        if tested > MAX_BAND_PAIRS {
+                            return false;
+                        }
+                        if flush_inside(&ma.tri(ta), ma.normals[ta as usize], band_a, &tbw, band_b)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            (a_leaf, b_leaf) => {
+                if !a_leaf && (b_leaf || na.bb.surface() >= bbb.surface()) {
+                    stack.push((na.start, ib));
+                    stack.push((na.start + 1, ib));
+                } else {
+                    stack.push((ia, nb.start));
+                    stack.push((ia, nb.start + 1));
+                }
+            }
+        }
+    }
+    false
+}
+
+/// [`real_contact`]'s test of one triangle pair: `ta` (unit normal `n`, band `band_a`) and
+/// `tb` (band `band_b`, in `ta`'s frame).
+fn flush_inside(ta: &[V; 3], n: V, band_a: &FaceBand, tb: &[V; 3], band_b: &FaceBand) -> bool {
+    // Rounding: a margin far above the arithmetic's error at these coordinates, far below
+    // any band that matters.
+    let scale = ta
+        .iter()
+        .chain(tb)
+        .flat_map(|p| p.iter())
+        .fold(1.0_f64, |m, c| m.max(c.abs()));
+    let fuzz = 1e-12 * scale;
+    let off: [f64; 3] = std::array::from_fn(|i| dot(n, sub(tb[i], ta[0])));
+    let g = off.iter().fold(0.0_f64, |m, d| m.max(d.abs()));
+    // (NaN-safe: a value that is no number proves nothing.)
+    let close = band_a.normal + band_b.normal + g + fuzz <= REAL_CONTACT_MM;
+    if !close {
+        return false;
+    }
+    // In `ta`'s plane: `e1` along its first edge, `e2 = n × e1`.
+    let Some(e1) = unit(sub(ta[1], ta[0])) else {
+        return false;
+    };
+    let e2 = cross(n, e1);
+    let flat = |p: V| -> [f64; 2] {
+        let d = sub(p, ta[0]);
+        [dot(d, e1), dot(d, e2)]
+    };
+    let a2: [[f64; 2]; 3] = std::array::from_fn(|i| flat(ta[i]));
+    let b2: [[f64; 2]; 3] = std::array::from_fn(|i| flat(tb[i]));
+    let (Some(a2), Some(b2)) = (
+        shrink2(&a2, band_a.inplane + band_a.tol + band_a.normal + fuzz),
+        shrink2(&b2, band_b.inplane + band_b.tol + band_b.normal + fuzz),
+    ) else {
+        return false;
+    };
+    overlap2(&a2, &b2, fuzz)
+}
+
+/// The points of the plane triangle `t` farther than `r` from its edges — the triangle shrunk
+/// about its incentre by `(ρ − r)/ρ` (`ρ` its inradius) —, or `None` when none are.
+fn shrink2(t: &[[f64; 2]; 3], r: f64) -> Option<[[f64; 2]; 3]> {
+    let len = |p: [f64; 2], q: [f64; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+    // Side lengths opposite each vertex.
+    let s = [len(t[1], t[2]), len(t[2], t[0]), len(t[0], t[1])];
+    let perimeter = s[0] + s[1] + s[2];
+    let area2 = ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+        - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]))
+        .abs();
+    if !(perimeter > 0.0 && area2.is_finite()) {
+        return None;
+    }
+    let rho = area2 / perimeter;
+    let room = rho > r;
+    if !room {
+        return None;
+    }
+    let inc: [f64; 2] =
+        std::array::from_fn(|k| (s[0] * t[0][k] + s[1] * t[1][k] + s[2] * t[2][k]) / perimeter);
+    let f = (rho - r) / rho;
+    Some(std::array::from_fn(|i| {
+        std::array::from_fn(|k| inc[k] + (t[i][k] - inc[k]) * f)
+    }))
+}
+
+/// Whether the plane triangles `a` and `b` share a point, proven with `margin` to spare: no
+/// edge direction of either separates them (convex sets apart are separated by one), each
+/// projection overlapping by more than `margin` times the axis' length.
+fn overlap2(a: &[[f64; 2]; 3], b: &[[f64; 2]; 3], margin: f64) -> bool {
+    for t in [a, b] {
+        for i in 0..3 {
+            let (p, q) = (t[i], t[(i + 1) % 3]);
+            let axis = [q[1] - p[1], p[0] - q[0]];
+            let span = |u: &[[f64; 2]; 3]| -> (f64, f64) {
+                u.iter()
+                    .map(|v| v[0] * axis[0] + v[1] * axis[1])
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                        (lo.min(x), hi.max(x))
+                    })
+            };
+            let ((alo, ahi), (blo, bhi)) = (span(a), span(b));
+            let pad = margin * (axis[0] * axis[0] + axis[1] * axis[1]).sqrt();
+            let overlaps = ahi.min(bhi) - alo.max(blo) > pad;
+            if !overlaps {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// At most this many triangle pairs are tested by one [`real_overlap_bound`] (a bound
@@ -2342,6 +2750,112 @@ fn real_overlap_bound(
         .map(|t| steiner(mb.tri(t as u32), eb))
         .sum();
     held + band_a + band_b
+}
+
+/// [`real_overlap_bound`] with each triangle's own band ([`FaceBand`]): a PROVEN upper bound
+/// (mm³) of the REAL solids' common volume, given `region` (frame of `a`, clipped) that holds
+/// all of the MESHES' common volume (empty when they share none).
+///
+/// Each triangle `t` of either mesh sweeps, joining it to its piece of the real surface, a
+/// set `S(t)` within [`CollisionMesh::reach`] `r(t)` of it and of volume at most
+/// [`CollisionMesh::band_volume`] `V(t)`; the real solid differs from its mesh solid only
+/// inside the union of its triangles' `S(t)` ([`FaceBand`]). So a real common point `p`
+/// outside mesh `A` lies in `S(t)` of some triangle `t` of `A` that the real solid `B`
+/// reaches; `B` lies within mesh `B` and the sets `S(t')` of `B`'s triangles, so either `t`
+/// comes within `r(t) + r(t')` of a triangle `t'` of `B` (they are NEAR), or `t` lies inside
+/// mesh `B` — in the meshes' overlap, so it meets `region`. The same for `p` outside mesh `B`.
+/// The bound is therefore the region's volume (the meshes' overlap) plus `V(t)` of every
+/// triangle of either mesh that is near the other or meets the region. [`f64::INFINITY`]
+/// when the near triangle pairs are too many to enumerate.
+fn fine_overlap_bound(
+    ma: &CollisionMesh,
+    mb: &CollisionMesh,
+    rel: &Transform,
+    region: &Aabb,
+) -> f64 {
+    let (mut near_a, mut near_b) = (vec![false; ma.tris.len()], vec![false; mb.tris.len()]);
+    let reach = ma.max_reach + mb.max_reach;
+    let reach2 = reach * reach;
+    let mut tested = 0usize;
+    let mut stack: Vec<(u32, u32)> = vec![(0, 0)];
+    while let Some((ia, ib)) = stack.pop() {
+        let na = ma.bvh.nodes[ia as usize];
+        let nb = mb.bvh.nodes[ib as usize];
+        let bbb = nb.bb.moved(rel);
+        if na.bb.dist2(&bbb) > reach2 {
+            continue;
+        }
+        match (na.count > 0, nb.count > 0) {
+            (true, true) => {
+                for &tb in &mb.bvh.idx[nb.start as usize..(nb.start + nb.count) as usize] {
+                    let tbw = moved_tri(rel, mb.tri(tb));
+                    let rb = mb.reach(tb);
+                    for &ta in &ma.bvh.idx[na.start as usize..(na.start + na.count) as usize] {
+                        if near_a[ta as usize] && near_b[tb as usize] {
+                            continue;
+                        }
+                        tested += 1;
+                        if tested > MAX_BAND_PAIRS {
+                            return f64::INFINITY;
+                        }
+                        let r = ma.reach(ta) + rb;
+                        if tri_tri_dist2(&ma.tri(ta), &tbw) <= r * r {
+                            near_a[ta as usize] = true;
+                            near_b[tb as usize] = true;
+                        }
+                    }
+                }
+            }
+            (a_leaf, b_leaf) => {
+                if !a_leaf && (b_leaf || na.bb.surface() >= bbb.surface()) {
+                    stack.push((na.start, ib));
+                    stack.push((na.start + 1, ib));
+                } else {
+                    stack.push((ia, nb.start));
+                    stack.push((ia, nb.start + 1));
+                }
+            }
+        }
+    }
+    let non_empty = (0..3).all(|k| region.min[k] <= region.max[k]);
+    if non_empty {
+        // The triangles meeting the region (their boxes do: a superset).
+        let inv = rel.inverse();
+        for (me, box_in_me, near) in [
+            (ma, *region, &mut near_a),
+            (mb, region.moved(&inv), &mut near_b),
+        ] {
+            let mut stack = vec![0u32];
+            while let Some(ni) = stack.pop() {
+                let node = me.bvh.nodes[ni as usize];
+                if node.bb.dist2(&box_in_me) > 0.0 {
+                    continue;
+                }
+                if node.count > 0 {
+                    for &t in &me.bvh.idx[node.start as usize..(node.start + node.count) as usize]
+                    {
+                        let mut tb = Aabb::EMPTY;
+                        for p in me.tri(t) {
+                            tb.grow(p);
+                        }
+                        if tb.dist2(&box_in_me) <= 0.0 {
+                            near[t as usize] = true;
+                        }
+                    }
+                } else {
+                    stack.push(node.start);
+                    stack.push(node.start + 1);
+                }
+            }
+        }
+    }
+    let band = |me: &CollisionMesh, near: &[bool]| -> f64 {
+        (0..me.tris.len() as u32)
+            .filter(|&t| near[t as usize])
+            .map(|t| me.band_volume(t))
+            .sum()
+    };
+    box_volume(region) + band(ma, &near_a) + band(mb, &near_b)
 }
 
 /// Flood the surface of each mesh from its crossing and degenerate-contact seed triangles
@@ -2614,6 +3128,12 @@ mod tests {
 
     /// An axis-aligned box mesh `[x0, x1] × [y0, y1] × [z0, z1]`, outward-wound.
     fn boxm(lo: V, hi: V) -> CollisionMesh {
+        let (pos, tris) = box_raw(lo, hi);
+        CollisionMesh::new(&pos, &tris, 0.0).expect("box mesh")
+    }
+
+    /// [`boxm`]'s raw input: its corners and triangles (face `k` is triangles `2k`, `2k + 1`).
+    fn box_raw(lo: V, hi: V) -> (Vec<V>, Vec<[u32; 3]>) {
         let p = |i: usize| -> V {
             [
                 if i & 1 == 0 { lo[0] } else { hi[0] },
@@ -2635,7 +3155,7 @@ mod tests {
             tris.push([q[0], q[1], q[2]]);
             tris.push([q[0], q[2], q[3]]);
         }
-        CollisionMesh::new(&pos, &tris, 0.0).expect("box mesh")
+        (pos, tris)
     }
 
     fn inst(m: CollisionMesh) -> MeshInstance {
@@ -3228,5 +3748,277 @@ mod tests {
             (hits[0][0] - 5.0).abs() < 1e-9 && (hits[0][1] - 15.0).abs() < 1e-9,
             "{hits:?}"
         );
+    }
+
+    /// A box mesh of `deviation` (as if its part had curved faces elsewhere) whose six flat
+    /// faces carry `band` (`None`: none).
+    fn banded_box(lo: V, hi: V, deviation: f64, band: Option<FaceBand>) -> CollisionMesh {
+        let (pos, tris) = box_raw(lo, hi);
+        let tri_face: Vec<u32> = (0..12).map(|k| k / 2).collect();
+        CollisionMesh::with_bands(&pos, &tris, deviation, &[band; 6], &tri_face).expect("box mesh")
+    }
+
+    const EXACT: FaceBand = FaceBand {
+        normal: 0.0,
+        inplane: 0.0,
+        tol: 1e-7,
+    };
+
+    /// The poses of a box against `(0..10)³` the face-band tests judge: apart, flush,
+    /// sliding, shallow, deep, nested, stacked.
+    fn probe_boxes() -> Vec<(V, V)> {
+        vec![
+            ([12.5, 0.0, 0.0], [20.0, 10.0, 10.0]),
+            ([10.0, 2.0, 2.0], [20.0, 8.0, 8.0]),
+            ([-5.0, 3.0, 10.0], [4.0, 30.0, 12.0]),
+            ([9.99, 2.0, 2.0], [20.0, 8.0, 8.0]),
+            ([8.0, 2.0, 2.0], [20.0, 8.0, 8.0]),
+            ([2.0, 2.0, 2.0], [8.0, 8.0, 8.0]),
+            ([0.0, 0.0, 10.0], [10.0, 10.0, 20.0]),
+        ]
+    }
+
+    // Faces given without a band build the very mesh `new` builds: every
+    // verdict and every touch bound bit for bit, the undecided ones too.
+    #[test]
+    fn faces_without_bands_judge_exactly_as_new() {
+        for dev in [0.0, 0.005] {
+            let (pos, tris) = box_raw([0.0; 3], [10.0; 3]);
+            let plain = inst(CollisionMesh::new(&pos, &tris, dev).expect("box"));
+            let faced = inst(banded_box([0.0; 3], [10.0; 3], dev, None));
+            for (lo, hi) in probe_boxes() {
+                let (pb, tb) = box_raw(lo, hi);
+                let other = inst(CollisionMesh::new(&pb, &tb, dev).expect("box"));
+                let other_faced = inst(banded_box(lo, hi, dev, None));
+                for allowance in [1.0, 1e-2] {
+                    let x = judge_overlap(&plain, &other, allowance, 2.0);
+                    let y = judge_overlap(&faced, &other_faced, allowance, 2.0);
+                    assert_eq!(x.0, y.0, "{lo:?}..{hi:?} at {dev}");
+                    assert_eq!(x.1.to_bits(), y.1.to_bits(), "{lo:?}..{hi:?} at {dev}");
+                    assert_eq!(
+                        judge_quick(&plain, &other, allowance, 2.0),
+                        judge_quick(&faced, &other_faced, allowance, 2.0)
+                    );
+                }
+            }
+        }
+    }
+
+    // The face bands only ever turn an UNSURE pose into a contact: every verdict the
+    // mesh-wide deviation decides stands, with its touch bound, bit for bit.
+    #[test]
+    fn face_bands_change_no_decided_verdict() {
+        for dev in [0.0, 0.002, 0.005] {
+            let (pos, tris) = box_raw([0.0; 3], [10.0; 3]);
+            let plain = inst(CollisionMesh::new(&pos, &tris, dev).expect("box"));
+            let banded = inst(banded_box([0.0; 3], [10.0; 3], dev, Some(EXACT)));
+            for (lo, hi) in probe_boxes() {
+                let (pb, tb) = box_raw(lo, hi);
+                let other = inst(CollisionMesh::new(&pb, &tb, dev).expect("box"));
+                let other_banded = inst(banded_box(lo, hi, dev, Some(EXACT)));
+                for allowance in [1.0, 1e-2] {
+                    let x = judge_overlap(&plain, &other, allowance, 2.0);
+                    let y = judge_overlap(&banded, &other_banded, allowance, 2.0);
+                    if x.0 == Verdict::Unsure {
+                        assert!(matches!(y.0, Verdict::Unsure | Verdict::Touch));
+                        assert!(y.1 <= allowance);
+                    } else {
+                        assert_eq!(x.0, y.0, "{lo:?}..{hi:?} at {dev}");
+                        assert_eq!(x.1.to_bits(), y.1.to_bits(), "{lo:?}..{hi:?} at {dev}");
+                    }
+                }
+            }
+        }
+    }
+
+    // Two big flat faces resting flush on each other (a board on its head): the mesh-wide
+    // deviation band over their whole area is far above the motion check's allowance, so
+    // the pose was the kernel's; the faces' own proven bands bound the overlap by the
+    // contact's slab alone — a contact. A band that is no exact plane still leaves it
+    // undecided.
+    #[test]
+    fn flush_planar_faces_touch_on_their_bands() {
+        let allowance = 1e-2;
+        let dev = 0.005;
+        let (lo_a, hi_a) = ([0.0, 0.0, 0.0], [100.0, 100.0, 10.0]);
+        let (lo_b, hi_b) = ([10.0, 10.0, 10.0], [90.0, 90.0, 20.0]);
+        let (pa, ta) = box_raw(lo_a, hi_a);
+        let (pb, tb) = box_raw(lo_b, hi_b);
+        let a = inst(CollisionMesh::new(&pa, &ta, dev).expect("box"));
+        let b = inst(CollisionMesh::new(&pb, &tb, dev).expect("box"));
+        assert_eq!(judge(&a, &b, allowance, 2.0), Verdict::Unsure);
+        let a = inst(banded_box(lo_a, hi_a, dev, Some(EXACT)));
+        let b = inst(banded_box(lo_b, hi_b, dev, Some(EXACT)));
+        let (v, bound) = judge_overlap(&a, &b, allowance, 2.0);
+        assert_eq!(v, Verdict::Touch);
+        assert!(bound <= allowance, "{bound}");
+        assert_eq!(judge_overlap(&b, &a, allowance, 2.0).0, Verdict::Touch);
+        // Lifted 0.1 mm it is apart, as before.
+        let up = b.moved(&Transform::translation(0.0, 0.0, 0.1));
+        assert!(matches!(judge(&a, &up, allowance, 2.0), Verdict::Apart(_)));
+        // A face only known within 5 µm of its plane: 2 · 5 µm over 6400 mm² is no contact.
+        let loose = FaceBand {
+            normal: dev,
+            ..EXACT
+        };
+        let a = inst(banded_box(lo_a, hi_a, dev, Some(loose)));
+        let b = inst(banded_box(lo_b, hi_b, dev, Some(loose)));
+        assert_eq!(judge(&a, &b, allowance, 2.0), Verdict::Unsure);
+    }
+
+    /// A face-band contact asks for REAL contact ([`real_contact`]): a board whose bottom
+    /// overlaps the top of a plate only in a 0.01 mm strip along the plate's edge touches it
+    /// on the meshes, but the plate's real edge may lie up to its band's `inplane` inside the
+    /// mesh's — 0.02 mm leaves the real faces maybe apart (the kernel's), exact edges a contact.
+    /// A board meeting the plate along one edge only proves no contact either.
+    #[test]
+    fn face_band_contact_needs_real_contact() {
+        let allowance = 1e-2;
+        let dev = 0.005;
+        let plate = |band| inst(banded_box([0.0; 3], [100.0, 100.0, 10.0], dev, Some(band)));
+        let board = |x0: f64, band| {
+            inst(banded_box(
+                [x0, 10.0, 10.0],
+                [x0 + 20.0, 90.0, 20.0],
+                dev,
+                Some(band),
+            ))
+        };
+        let strip = 100.0 - 0.01;
+        // Exact edges: the strip is a real contact.
+        let (v, bound) = judge_overlap(&plate(EXACT), &board(strip, EXACT), allowance, 2.0);
+        assert_eq!(v, Verdict::Touch);
+        assert!(bound <= allowance, "{bound}");
+        // Real edges up to 0.02 mm inside the mesh's: not proven.
+        let blurred = FaceBand {
+            inplane: 0.02,
+            ..EXACT
+        };
+        for (p, q) in [
+            (plate(blurred), board(strip, blurred)),
+            (board(strip, blurred), plate(blurred)),
+        ] {
+            assert_eq!(judge_overlap(&p, &q, allowance, 2.0), (Verdict::Unsure, 0.0));
+        }
+        // The plate's top edge against the board's bottom edge only: not proven.
+        for (p, q) in [
+            (plate(EXACT), board(100.0, EXACT)),
+            (board(100.0, EXACT), plate(EXACT)),
+        ] {
+            assert_eq!(judge_overlap(&p, &q, allowance, 2.0).0, Verdict::Unsure);
+        }
+        // Flush but lifted 2e-7 mm: the meshes are apart, within the band — the kernel's.
+        let up = board(50.0, EXACT).moved(&Transform::translation(0.0, 0.0, 2e-7));
+        assert_eq!(judge(&plate(EXACT), &up, allowance, 2.0), Verdict::Unsure);
+    }
+
+    // The contact test of one triangle pair ([`flush_inside`]): flush and overlapping deep
+    // inside both is a contact; off the plane by more than [`REAL_CONTACT_MM`], overlapping
+    // only within the bands' margins, or the bands too loose along the normal, is not.
+    #[test]
+    fn flush_triangles_prove_contact_only_deep_inside() {
+        let ta = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let n = [0.0, 0.0, 1.0];
+        let tb = |dx: f64, dz: f64| -> [V; 3] {
+            [[dx, 0.0, dz], [dx, 10.0, dz], [dx + 10.0, 0.0, dz]]
+        };
+        let band = |inplane: f64, normal: f64| FaceBand {
+            normal,
+            inplane,
+            tol: 1e-7,
+        };
+        let exact = band(0.0, 0.0);
+        assert!(flush_inside(&ta, n, &exact, &tb(1.0, 0.0), &exact));
+        assert!(flush_inside(&ta, n, &exact, &tb(1.0, 5e-8), &exact));
+        assert!(!flush_inside(&ta, n, &exact, &tb(1.0, 2e-7), &exact));
+        assert!(!flush_inside(&ta, n, &band(0.0, 6e-8), &tb(1.0, 0.0), &band(0.0, 6e-8)));
+        // `tb` reaches 1 mm into `ta` (its corner at x = 9): deep enough for 0.1 mm bands,
+        // not for 0.4 mm ones (each triangle shrinks by its own).
+        assert!(flush_inside(&ta, n, &band(0.1, 0.0), &tb(9.0, 0.0), &band(0.1, 0.0)));
+        assert!(!flush_inside(&ta, n, &band(0.4, 0.0), &tb(9.0, 0.0), &band(0.4, 0.0)));
+        // Apart in the plane.
+        assert!(!flush_inside(&ta, n, &exact, &tb(10.5, 0.0), &exact));
+    }
+
+    // The weld snaps a node to the first of its weld cell: the face whose node moved takes the
+    // move into its band (along the normal and in the plane), every other face keeps its own.
+    #[test]
+    fn weld_displacement_grows_the_bands() {
+        let (mut pos, mut tris) = box_raw([0.0; 3], [10.0; 3]);
+        // A second copy of the corner (10, 10, 10), 4e-7 mm higher (one weld cell), used by
+        // the face x = 10 (face 5: triangles 10 and 11).
+        let corner = pos
+            .iter()
+            .position(|p| *p == [10.0, 10.0, 10.0])
+            .expect("corner") as u32;
+        let copy = pos.len() as u32;
+        pos.push([10.0, 10.0, 10.0 + 4e-7]);
+        for t in tris.iter_mut().skip(10) {
+            for v in t.iter_mut() {
+                if *v == corner {
+                    *v = copy;
+                }
+            }
+        }
+        let tri_face: Vec<u32> = (0..12).map(|k| k / 2).collect();
+        let m = CollisionMesh::with_bands(&pos, &tris, 0.0, &[Some(EXACT); 6], &tri_face)
+            .expect("box mesh");
+        assert_eq!(m.verts.len(), 8);
+        for t in 0..12u32 {
+            let b = m.bands[m.tri_band[t as usize] as usize];
+            let moved = if t >= 10 { 4e-7 } else { 0.0 };
+            assert!((b.normal - moved).abs() < 1e-12, "{t}: {b:?}");
+            assert!((b.inplane - moved).abs() < 1e-12, "{t}: {b:?}");
+            assert_eq!(b.tol, EXACT.tol);
+        }
+    }
+
+    /// The cube `(0..10)³` (faces 0..6) and `extra` more faces as `(corners, face)` quads.
+    fn cube_and(extra: &[[V; 4]]) -> (Vec<V>, Vec<[u32; 3]>, Vec<u32>) {
+        let (mut pos, mut tris) = box_raw([0.0; 3], [10.0; 3]);
+        let mut tri_face: Vec<u32> = (0..12).map(|k| k / 2).collect();
+        for (f, q) in extra.iter().enumerate() {
+            let n = pos.len() as u32;
+            pos.extend(q);
+            tris.push([n, n + 1, n + 2]);
+            tris.push([n, n + 2, n + 3]);
+            tri_face.extend([6 + f as u32; 2]);
+        }
+        (pos, tris, tri_face)
+    }
+
+    // A part whose surface is open anywhere — a loose face beside its solid, an open tray, a
+    // closed free shell next to an open face — has no collision mesh, face bands or not: what
+    // the kernel measures of such pieces (a closed group as a solid, an open one not at all)
+    // is no mesh query, so every pose of it is the kernel's.
+    #[test]
+    fn an_open_surface_has_no_mesh_even_with_bands() {
+        let quad = |x0: f64, x1: f64, z: f64| -> [V; 4] {
+            [[x0, 0.0, z], [x1, 0.0, z], [x1, 10.0, z], [x0, 10.0, z]]
+        };
+        // A loose face beside the cube.
+        let loose = cube_and(&[quad(12.0, 14.0, 5.0)]);
+        // An open tray (a floor and two walls) beside it.
+        let tray = cube_and(&[
+            quad(20.0, 30.0, 0.0),
+            [[20.0, 0.0, 0.0], [20.0, 0.0, 10.0], [20.0, 10.0, 10.0], [20.0, 10.0, 0.0]],
+            [[30.0, 0.0, 0.0], [30.0, 10.0, 0.0], [30.0, 10.0, 10.0], [30.0, 0.0, 10.0]],
+        ]);
+        // A closed box surface (no solid of its own) beside it, and one loose face more.
+        let (mut pos, mut tris) = box_raw([20.0, 0.0, 0.0], [50.0, 30.0, 30.0]);
+        let (pc, tc, _) = cube_and(&[quad(60.0, 62.0, 5.0)]);
+        let n = pos.len() as u32;
+        pos.extend(&pc);
+        tris.extend(tc.iter().map(|t| t.map(|v| v + n)));
+        let tri_face: Vec<u32> = (0..tris.len() as u32).map(|k| k / 2).collect();
+        let shell = (pos, tris, tri_face);
+        for (pos, tris, tri_face) in [loose, tray, shell] {
+            let faces = tri_face.iter().max().map_or(0, |f| *f as usize + 1);
+            assert!(CollisionMesh::new(&pos, &tris, 0.0).is_none());
+            for band in [None, Some(EXACT)] {
+                let bands = vec![band; faces];
+                assert!(CollisionMesh::with_bands(&pos, &tris, 0.0, &bands, &tri_face).is_none());
+            }
+        }
     }
 }

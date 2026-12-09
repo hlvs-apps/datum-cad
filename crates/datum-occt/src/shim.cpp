@@ -12930,10 +12930,14 @@ void OcctCtx::triangulate(std::size_t h, double deflection,
 //   BRepMesh's edge figure and the edge tolerance on top) of a triangle edge.
 // So every point of the real face lies within pole_off + node_off + the worst edge offset
 // (+ the face tolerance) of the triangulation (along the plane's normal, then in it).
+// `out_normal` and `out_inplane` receive the two directions apart: the face and its triangles
+// lie within `pole_off + node_off` of the plane (along its normal), and the real face's
+// boundary within the worst edge offset of the triangles' (in the plane) — the face band of
+// `datum_core::collide::FaceBand` (its tolerance is `face_tolerance`'s).
 static bool planar_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface)& surf,
                               const gp_Trsf& strsf, const Handle(Poly_Triangulation)& tri,
                               const TopLoc_Location& loc, const std::vector<gp_Pnt>& nodes,
-                              double& out) {
+                              double& out, double& out_normal, double& out_inplane) {
   // A patch whose poles leave one plane by more than this (mm) is not taken for planar.
   constexpr double kPlanarTol = 1.0e-3;
   if (surf.IsNull()) {
@@ -13052,16 +13056,35 @@ static bool planar_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface
     }
   }
   out = pole_off + node_off + edge_off + BRep_Tool::Tolerance(face);
-  return std::isfinite(out);
+  out_normal = pole_off + node_off;
+  out_inplane = edge_off;
+  return std::isfinite(out) && std::isfinite(out_normal) && std::isfinite(out_inplane);
+}
+
+// The largest B-rep tolerance of `face`: its own, its edges' and its vertices' (the face
+// band's `tol`, `datum_core::collide::FaceBand`).
+static double face_tolerance(const TopoDS_Face& face) {
+  double tol = BRep_Tool::Tolerance(face);
+  for (TopExp_Explorer ee(face, TopAbs_EDGE); ee.More(); ee.Next()) {
+    tol = std::max(tol, BRep_Tool::Tolerance(TopoDS::Edge(ee.Current())));
+  }
+  for (TopExp_Explorer ev(face, TopAbs_VERTEX); ev.More(); ev.Next()) {
+    tol = std::max(tol, BRep_Tool::Tolerance(TopoDS::Vertex(ev.Current())));
+  }
+  return tol;
 }
 
 // The COLLISION MESH of `shape` (`collision_mesh`), appended to `out_positions` /
-// `out_indices` / `out_pose`; returns the measured deviation. Reads only `shape` (it meshes a
-// private copy), so meshes of several shapes may be built at once.
+// `out_indices` / `out_pose`, each face's band to `out_faces` (4 values: 1 when its planar
+// bound is proven else 0, normal, inplane, tol) and each triangle's face (its index in the
+// shape's faces, in explorer order) to `out_tri_faces`; returns the measured deviation. Reads
+// only `shape` (it meshes a private copy), so meshes of several shapes may be built at once.
 static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
                                 std::vector<double>& out_positions,
                                 std::vector<std::uint32_t>& out_indices,
-                                std::vector<double>& out_pose) {
+                                std::vector<double>& out_pose,
+                                std::vector<double>& out_faces,
+                                std::vector<std::uint32_t>& out_tri_faces) {
   if (!std::isfinite(deflection) || deflection <= 0.0) {
     throw std::runtime_error(
         "collision_mesh: linear deflection must be positive and finite");
@@ -13078,7 +13101,8 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
   double deviation = 0.0;
   std::size_t total = 0;
   bool face_reported = false;
-  for (TopExp_Explorer ex(local, TopAbs_FACE); ex.More(); ex.Next()) {
+  std::uint32_t face_index = 0;
+  for (TopExp_Explorer ex(local, TopAbs_FACE); ex.More(); ex.Next(), ++face_index) {
     const TopoDS_Face face = TopoDS::Face(ex.Current());
     TopLoc_Location loc;
     Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
@@ -13151,14 +13175,22 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
       out_indices.push_back(base + static_cast<std::uint32_t>(n1 - 1));
       out_indices.push_back(base + static_cast<std::uint32_t>(n2 - 1));
       out_indices.push_back(base + static_cast<std::uint32_t>(n3 - 1));
+      out_tri_faces.push_back(face_index);
     }
     {
       // BRepMesh's figure, or for a planar face the proven bound when that is smaller (a
       // planar face whose figure is already smaller keeps it, as before).
-      double planar = 0.0;
-      const bool proven = planar_face_bound(face, surf, strsf, tri, loc, nodes, planar);
+      double planar = 0.0, normal = 0.0, inplane = 0.0;
+      const bool proven =
+          planar_face_bound(face, surf, strsf, tri, loc, nodes, planar, normal, inplane);
       const double figure = tri->Deflection();
       deviation = std::max(deviation, proven ? std::min(figure, planar) : figure);
+      // The face's own band: the proven planar bound by direction (else none: the mesh-wide
+      // deviation bounds the face).
+      out_faces.push_back(proven ? 1.0 : 0.0);
+      out_faces.push_back(proven ? normal : 0.0);
+      out_faces.push_back(proven ? inplane : 0.0);
+      out_faces.push_back(proven ? face_tolerance(face) : 0.0);
     }
     total += static_cast<std::size_t>(nb_tris);
     if (std::getenv("DATUM_MESH_DEBUG") != nullptr && deviation > 0.0125 && !face_reported) {
@@ -13200,11 +13232,13 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
 double OcctCtx::collision_mesh(std::size_t h, double deflection,
                                rust::Vec<double>& out_positions,
                                rust::Vec<std::uint32_t>& out_indices,
-                               rust::Vec<double>& out_pose) {
+                               rust::Vec<double>& out_pose, rust::Vec<double>& out_faces,
+                               rust::Vec<std::uint32_t>& out_tri_faces) {
   try {
-    std::vector<double> positions, pose;
-    std::vector<std::uint32_t> indices;
-    const double deviation = collision_mesh_of(at(h), deflection, positions, indices, pose);
+    std::vector<double> positions, pose, faces;
+    std::vector<std::uint32_t> indices, tri_faces;
+    const double deviation =
+        collision_mesh_of(at(h), deflection, positions, indices, pose, faces, tri_faces);
     for (double v : positions) {
       out_positions.push_back(v);
     }
@@ -13214,6 +13248,12 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
     for (double v : pose) {
       out_pose.push_back(v);
     }
+    for (double v : faces) {
+      out_faces.push_back(v);
+    }
+    for (std::uint32_t v : tri_faces) {
+      out_tri_faces.push_back(v);
+    }
     return deviation;
   } catch (...) {
     throw std::runtime_error(kernel_error("collision_mesh"));
@@ -13221,33 +13261,36 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
 }
 
 // `collision_mesh` of every handle of `hs` at `deflection`, on up to `threads` threads (each
-// meshes a private copy of its shape). In handle order: `positions` / `indices` / `poses`
-// concatenated, and per handle `meta` [1 meshed / 0 failed, the deviation, its position and
-// index counts, its seconds] and `errors` (the failure, or empty).
+// meshes a private copy of its shape). In handle order: `positions` / `indices` / `poses` /
+// `faces` / `tri_faces` concatenated, and per handle `meta` [1 meshed / 0 failed, the
+// deviation, its position, index, face-band value and triangle-face counts, its seconds] and
+// `errors` (the failure, or empty).
 void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs, double deflection,
                                std::size_t threads, rust::Vec<double>& positions,
                                rust::Vec<std::uint32_t>& indices, rust::Vec<double>& poses,
+                               rust::Vec<double>& faces, rust::Vec<std::uint32_t>& tri_faces,
                                rust::Vec<double>& meta, rust::Vec<rust::String>& errors) {
   struct Built {
     bool ok = false;
     double deviation = 0.0;
     double seconds = 0.0;
-    std::vector<double> positions, pose;
-    std::vector<std::uint32_t> indices;
+    std::vector<double> positions, pose, faces;
+    std::vector<std::uint32_t> indices, tri_faces;
     std::string error;
   };
   const std::size_t n = hs.size();
   std::vector<Built> out(n);
-  std::map<std::size_t, std::size_t> faces;
+  std::map<std::size_t, std::size_t> face_counts;
   std::vector<std::size_t> cost(n);
   for (std::size_t k = 0; k < n; ++k) {
-    cost[k] = face_count(*this, hs[k], faces);
+    cost[k] = face_count(*this, hs[k], face_counts);
   }
   run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
     Built& m = out[k];
     const auto t0 = std::chrono::steady_clock::now();
     try {
-      m.deviation = collision_mesh_of(at(hs[k]), deflection, m.positions, m.indices, m.pose);
+      m.deviation = collision_mesh_of(at(hs[k]), deflection, m.positions, m.indices, m.pose,
+                                      m.faces, m.tri_faces);
       m.ok = true;
     } catch (...) {
       m.ok = false;
@@ -13255,6 +13298,8 @@ void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs, double deflect
       m.positions.clear();
       m.indices.clear();
       m.pose.clear();
+      m.faces.clear();
+      m.tri_faces.clear();
     }
     m.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   });
@@ -13268,10 +13313,18 @@ void OcctCtx::collision_meshes(rust::Slice<const std::size_t> hs, double deflect
     for (double v : m.pose) {
       poses.push_back(v);
     }
+    for (double v : m.faces) {
+      faces.push_back(v);
+    }
+    for (std::uint32_t v : m.tri_faces) {
+      tri_faces.push_back(v);
+    }
     meta.push_back(m.ok ? 1.0 : 0.0);
     meta.push_back(m.deviation);
     meta.push_back(static_cast<double>(m.positions.size()));
     meta.push_back(static_cast<double>(m.indices.size()));
+    meta.push_back(static_cast<double>(m.faces.size()));
+    meta.push_back(static_cast<double>(m.tri_faces.size()));
     meta.push_back(m.seconds);
     errors.push_back(
         rust::String::lossy(!m.ok && m.error.empty() ? fallback_error("collision_mesh") : m.error));
