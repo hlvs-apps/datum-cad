@@ -106,6 +106,25 @@ pub(crate) fn lanes_that_fit(parts: usize, memory: &Memory) -> usize {
         .count()
 }
 
+/// Return the heap memory freed so far to the system (glibc's `malloc_trim`; a no-op
+/// elsewhere). A check that ends on a lane thread (`crate::phases::Lane`) frees its
+/// shapes, meshes and kernel scratch into the malloc arenas of the threads that allocated
+/// them, and glibc keeps those pages for the same arenas — so the checks still running
+/// would grow on top of them. Memory only: nothing computed or printed depends on it.
+pub(crate) fn give_back_freed() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: `malloc_trim` only returns free heap pages to the system; it takes no
+        // pointer and is safe to call from any thread at any time.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
 /// The value of the `key` line (`key   1234 kB`) of a `/proc` table, in bytes.
 fn kib_field(table: &str, key: &str) -> Option<u64> {
     let line = table.lines().find(|l| l.starts_with(key))?;

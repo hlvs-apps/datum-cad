@@ -225,13 +225,20 @@ impl<'scope> Lane<'scope> {
             .spawn_scoped(scope, move || {
                 let run = move || {
                     for task in tasks {
-                        if !task() {
+                        let ok = task();
+                        // What the check freed goes back to the system, not on top of the
+                        // checks still running (`memory::give_back_freed`).
+                        crate::memory::give_back_freed();
+                        if !ok {
                             break;
                         }
                     }
                     // The lane's backend goes with its checks (not with its thread).
                     #[cfg(feature = "occt")]
-                    crate::release_check_backend();
+                    {
+                        crate::release_check_backend();
+                        crate::memory::give_back_freed();
+                    }
                 };
                 match lane_pool(&pool_name) {
                     Some(pool) => pool.install(run),

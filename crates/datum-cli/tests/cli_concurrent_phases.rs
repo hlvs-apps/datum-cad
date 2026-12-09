@@ -6,10 +6,11 @@
 //! process-wide mesh share (`datum_occt::shared_meshes`). `DATUM_CONCURRENT_PHASES=off` with
 //! `DATUM_SHARED_MESHES=off` runs every check on the main thread in report order, each mesh
 //! built by the backend that needs it: the reference. The report must be the same, byte for
-//! byte — stdout, stderr and exit code — with every lane, with one lane, and in sequence with
-//! the share, on every example, every W5 joint golden and the spring fixtures (settled
-//! motion, printed springs, flexures, retention, dovetails, mechanisms). Requires the default
-//! `occt` feature. Each `datum` run is its own process, so the runs are parallelized.
+//! byte — stdout, stderr and exit code — with every lane, with two, with one, and in
+//! sequence with the share, on every example, every W5 joint golden and the spring fixtures
+//! (settled motion, printed springs, flexures, retention, dovetails, mechanisms). Requires
+//! the default `occt` feature. Each `datum` run is its own process, so the runs are
+//! parallelized.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -90,6 +91,9 @@ fn fixtures() -> Vec<PathBuf> {
 enum Mode {
     /// Every lane, meshes shared (the default).
     Lanes,
+    /// Two lanes (the insertion search and the collision check; the spring half of the
+    /// motion check on the main thread), meshes shared.
+    TwoLanes,
     /// One lane (the insertion search; the collision check after the motion check on the
     /// main thread), meshes shared.
     OneLane,
@@ -107,6 +111,7 @@ fn assemble(path: &Path, mode: Mode) -> (Option<i32>, String, String) {
     // print no profile lines (their order is the only thing concurrency changes).
     let (phases, lanes, shared) = match mode {
         Mode::Lanes => ("on", "3", "on"),
+        Mode::TwoLanes => ("on", "2", "on"),
         Mode::OneLane => ("on", "1", "on"),
         Mode::Sequential => ("off", "3", "on"),
         Mode::Reference => ("off", "3", "off"),
@@ -166,6 +171,7 @@ fn the_concurrent_checks_report_exactly_what_the_sequential_checks_report() {
                 let mut f = Vec::new();
                 for (name, mode) in [
                     ("all lanes", Mode::Lanes),
+                    ("two lanes", Mode::TwoLanes),
                     ("one lane", Mode::OneLane),
                     ("in sequence, shared meshes", Mode::Sequential),
                 ] {

@@ -34,14 +34,31 @@
 //!   when asked (the same mesh). Refusals are kept (a few bytes each).
 //! - A key being built is CLAIMED: another backend asking for it waits for that build
 //!   instead of starting the same one (the same mesh, built once — a part whose meshing takes
-//!   seconds and gigabytes is never meshed by two lanes at once). A backend first builds and
-//!   publishes everything it claimed and only then waits, so no two backends wait on each
-//!   other; a claim whose build ends without a shareable outcome (a kernel failure, a panic)
-//!   is released, and a waiter then claims and builds it.
+//!   seconds and gigabytes is never meshed by two lanes at once). A backend NEVER WAITS
+//!   WHILE HOLDING A CLAIM: it first builds and publishes everything it claimed, and a claim
+//!   that passes to it while it waits (the builder released it, or every holder dropped the
+//!   mesh) is built and settled at once, before its next wait ([`wait_each`]; [`wait`]
+//!   releases any claim still held before it blocks). So no two backends wait on each other,
+//!   in whatever order their keys come. A claim whose build ends without a shareable outcome
+//!   (a kernel failure, a panic) is released, and a waiter then claims and builds it.
+//!
+//! ## Refusals remembered across runs
+//!
+//! A refusal is also kept in the PERSISTENT geometry cache (`geom_cache`, when it is on) as
+//! a record under [`refusal_key`] of the mesh key — and the cache mixes the OpenCascade and
+//! datum versions and the hash of every source deciding a build (the mesher, its deflections
+//! and bound, `CollisionMesh` among them) into every entry's name. A later run that claims
+//! the key settles it as refused without meshing: the outcome the mesher would measure
+//! again, under the trust model the cache already rests on (a cached shape is served as the
+//! shape that was built). It is the costly outcome to repeat — a B-spline part meshed at two
+//! deflections, both above the bound (one part of the Verschalung: about 19 s of meshing
+//! and a transient of about 3.5 GB, in every run). Meshes themselves are not stored. Only
+//! outcomes measured by the mesher are recorded (never a kernel failure), and a damaged or
+//! foreign record is no record (the key is meshed).
 //!
 //! `DATUM_SHARED_MESHES=off` (or `0` / `false` / `no`) switches the share off: every handle
-//! is meshed by its own backend, as before — the reference mode the equivalence tests
-//! compare against. Read once per process.
+//! is meshed by its own backend, as before (no refusal is read or recorded either) — the
+//! reference mode the equivalence tests compare against. Read once per process.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -58,6 +75,22 @@ const KEY_DOMAIN: &[u8] = b"datum collision mesh key 1\n";
 
 /// A collision mesh's content key: the SHA-256 of its shape's exact bytes at the identity.
 pub(crate) type MeshKey = [u8; 32];
+
+/// The domain of a refusal record's key ([`refusal_key`]).
+const REFUSAL_DOMAIN: &[u8] = b"datum collision mesh refusal 1\n";
+
+/// The payload of a refusal record in the persistent geometry cache: anything else under a
+/// refusal key is no record.
+pub(crate) const REFUSAL_RECORD: &[u8] = b"datum: the mesher refused this shape\n";
+
+/// The persistent geometry cache key of the refusal record of the shape with mesh key
+/// `key` (domain-separated from every shape entry's key).
+pub(crate) fn refusal_key(key: &MeshKey) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(REFUSAL_DOMAIN);
+    h.update(key);
+    h.finalize().into()
+}
 
 /// Whether the share is on ([`SHARED_MESHES_ENV`] unset or anything but an explicit off).
 pub fn enabled() -> bool {
@@ -181,9 +214,13 @@ pub(crate) fn lookup(key: &MeshKey, claims: &mut Claims) -> Lookup {
 }
 
 /// Wait until `key` is no longer being built: its outcome, or its claim for the caller
-/// (its builder released it, or every backend dropped its mesh). Call only once every claim
-/// the caller holds is published or released (so no two callers wait on each other).
+/// (its builder released it, or every backend dropped its mesh). A caller never waits while
+/// holding a claim — two callers holding each other's next key would wait forever — so any
+/// claim `claims` still holds is RELEASED first (whoever needs that key next builds it: the
+/// same mesh). Callers settle their claims before they wait ([`wait_each`]); this makes the
+/// rule hold whatever a caller does.
 pub(crate) fn wait(key: &MeshKey, claims: &mut Claims) -> Lookup {
+    claims.release_all();
     let mut map = slots();
     loop {
         match lookup_locked(&mut map, key) {
@@ -199,6 +236,30 @@ pub(crate) fn wait(key: &MeshKey, claims: &mut Claims) -> Lookup {
     }
 }
 
+/// Wait for each key of `pending` (`(i, key)`: the caller's item `i` stands for `key`) in
+/// turn, never holding a claim while waiting: `each(i, Some(outcome))` for a key another
+/// backend settled; `each(i, None)` when the key's claim passed to the caller (its builder
+/// released it, or every backend dropped its mesh) — `each` builds it and publishes it (or
+/// releases it) right there, BEFORE the next wait; a claim it leaves unsettled is released
+/// by that wait. `claims` is locked only while waiting, so `each` may publish through it.
+/// Two callers waiting on the same keys in opposite orders therefore never wait on each
+/// other: neither holds a claim while it waits.
+pub(crate) fn wait_each(
+    pending: &[(usize, MeshKey)],
+    claims: &Mutex<Claims>,
+    mut each: impl FnMut(usize, Option<Outcome>),
+) {
+    for (i, key) in pending {
+        let got = wait(key, &mut claims.lock().unwrap_or_else(|e| e.into_inner()));
+        match got {
+            Lookup::Done(outcome) => each(*i, Some(outcome)),
+            // (`wait` never returns `Pending`; were it to, the caller builds the key on its
+            // own, unshared — the same mesh.)
+            Lookup::Claimed | Lookup::Pending => each(*i, None),
+        }
+    }
+}
+
 /// The keys a caller has claimed and not yet published: released (for another backend to
 /// build) when dropped unpublished — a build that failed or panicked never leaves a waiter
 /// stuck.
@@ -208,6 +269,14 @@ pub(crate) struct Claims {
 }
 
 impl Claims {
+    /// Release every claim still held (another backend asking for one of these keys builds
+    /// it).
+    fn release_all(&mut self) {
+        for key in std::mem::take(&mut self.held) {
+            settle(&key, None);
+        }
+    }
+
     /// Settle the claim on `key`: share `outcome`, or release the key when `None` (a build
     /// whose result is not a function of the key: a kernel failure).
     pub(crate) fn publish(&mut self, key: &MeshKey, outcome: Option<&Outcome>) {
@@ -221,9 +290,7 @@ impl Claims {
 
 impl Drop for Claims {
     fn drop(&mut self) {
-        for key in std::mem::take(&mut self.held) {
-            settle(&key, None);
-        }
+        self.release_all();
     }
 }
 
@@ -265,6 +332,12 @@ fn prune(map: &mut BTreeMap<MeshKey, Slot>) {
 #[cfg(test)]
 pub(crate) fn len() -> usize {
     slots().len()
+}
+
+/// Drop `key` from the share, as a new process starts without it — for tests.
+#[cfg(test)]
+pub(crate) fn forget(key: &MeshKey) {
+    slots().remove(key);
 }
 
 #[cfg(test)]
@@ -376,6 +449,93 @@ mod tests {
             waiter.join().expect("the waiter ends"),
             "the waiter claims the key"
         );
+    }
+
+    /// The claims one caller (a third backend) holds pass to two waiters that wait for them
+    /// in OPPOSITE orders, and each build fails (released, as a kernel failure is): each
+    /// waiter builds a claim that passes to it before its next wait, so neither ever waits
+    /// on the other. (Collecting such claims to build after the last wait hung here: each
+    /// waiter took one key and then waited for the other's.)
+    #[test]
+    fn waiters_in_opposite_orders_never_wait_on_each_other() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        for round in 0..64u8 {
+            let at = |n: u8| {
+                let mut k = [0xC3u8; 32];
+                k[0] = round;
+                k[1] = n;
+                k
+            };
+            let (x, y) = (at(0), at(1));
+            let mut holder = Claims::default();
+            assert!(matches!(lookup(&x, &mut holder), Lookup::Claimed));
+            assert!(matches!(lookup(&y, &mut holder), Lookup::Claimed));
+            let (tx, rx) = mpsc::channel();
+            for order in [[x, y], [y, x]] {
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let claims = Mutex::new(Claims::default());
+                    let pending: Vec<(usize, MeshKey)> =
+                        order.iter().copied().enumerate().collect();
+                    let mut built = 0usize;
+                    wait_each(&pending, &claims, |i, got| {
+                        if got.is_none() {
+                            // The build fails in the kernel: the claim is released.
+                            built += 1;
+                            claims
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .publish(&pending[i].1, None);
+                        }
+                    });
+                    let held = claims.lock().unwrap_or_else(|e| e.into_inner()).held.len();
+                    let _ = tx.send((built, held));
+                });
+            }
+            drop(tx);
+            std::thread::sleep(Duration::from_millis(2));
+            // Both keys released at once (a failed batch's claims, dropped together).
+            drop(holder);
+            for _ in 0..2 {
+                let (built, held) = rx
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("a waiter ends: no two waiters wait on each other");
+                assert!(built <= 2);
+                assert_eq!(held, 0, "a waiter ends holding no claim");
+            }
+        }
+    }
+
+    /// `wait` releases a claim the caller still holds before it blocks: a caller can never
+    /// wait while holding a claim, whatever it does with its claims.
+    #[test]
+    fn wait_releases_the_callers_claims_first() {
+        let (mine, theirs) = (key(6), key(7));
+        let mut other = Claims::default();
+        assert!(matches!(lookup(&theirs, &mut other), Lookup::Claimed));
+        let mut c = Claims::default();
+        assert!(matches!(lookup(&mine, &mut c), Lookup::Claimed));
+        let waiter = std::thread::spawn(move || {
+            let got = wait(&theirs, &mut c);
+            (matches!(got, Lookup::Done(Outcome::Refused)), c.held.len())
+        });
+        // The waiter released `mine` before blocking: another caller claims it.
+        let mut third = Claims::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match lookup(&mine, &mut third) {
+                Lookup::Claimed => break,
+                Lookup::Pending if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                _ => panic!("the waiter's claim is released"),
+            }
+        }
+        third.publish(&mine, None);
+        other.publish(&theirs, Some(&Outcome::Refused));
+        let (refused, held) = waiter.join().expect("the waiter ends");
+        assert!(refused && held == 0);
     }
 
     /// Waiters get the builder's outcome, whatever the threads' timing.

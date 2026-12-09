@@ -674,8 +674,8 @@ mod ffi {
             out_tri_faces: &mut Vec<u32>,
         ) -> Result<f64>;
         // The faces of every handle of `hs` (0 for a stale one): the cost a meshing batch
-        // starts its dearest work by.
-        fn face_counts(self: &OcctCtx, hs: &[usize]) -> Vec<usize>;
+        // starts its dearest work by (an `Err` — out of memory — leaves the input order).
+        fn face_counts(self: &OcctCtx, hs: &[usize]) -> Result<Vec<usize>>;
         // The content key of every handle's collision mesh (`shared_meshes`), on up to
         // `threads` threads: per handle 32 bytes of `digests` (the SHA-256 of the exact
         // bytes of the shape at the identity), 12 of `poses` (its location, row-major 3x4,
@@ -1086,7 +1086,8 @@ impl OcctBackend {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let n = hs.len();
         let idx: Vec<usize> = hs.iter().map(|h| h.0).collect();
-        let cost = self.ctx.face_counts(&idx);
+        // The order only spreads the work: without the counts, the input order.
+        let cost = self.ctx.face_counts(&idx).unwrap_or_default();
         let mut order: Vec<usize> = (0..n).collect();
         if cost.len() == n {
             order.sort_by(|&x, &y| cost[y].cmp(&cost[x]).then(x.cmp(&y)));
@@ -1166,7 +1167,9 @@ impl OcctBackend {
     /// `threads` threads. Through the process-wide [`shared_meshes`] when it is on: a handle
     /// whose shape has the content of one meshed — or being meshed — by any backend gets
     /// that mesh at its own pose; the others are claimed, built here and published one by one
-    /// as each is built. Off, every handle is built here.
+    /// as each is built — or, for a key whose refusal an earlier run recorded in the
+    /// persistent geometry cache, settled as refused without meshing (and a refusal measured
+    /// here is recorded). Off, every handle is built here.
     fn obtain_meshes(
         &mut self,
         hs: &[Handle],
@@ -1223,6 +1226,23 @@ impl OcctBackend {
                 }
             }
         }
+        // A claimed key whose refusal an earlier run recorded in the persistent geometry
+        // cache: settled as refused without meshing (`shared_meshes`, *Refusals remembered
+        // across runs*).
+        let remembered = |this: &Self, i: usize, out: &mut [Option<BuiltMesh>]| {
+            let Some(k) = &keyed[i] else { return false };
+            if !this.refusal_remembered(&k.key) {
+                return false;
+            }
+            claims
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .publish(&k.key, Some(&Outcome::Refused));
+            out[i] = Some((None, true));
+            datum_core::collide::stats::REMEMBERED.fetch_add(1, Ordering::Relaxed);
+            true
+        };
+        build.retain(|&i| !remembered(self, i, &mut out));
         // Build `which` here, publishing each claimed key's outcome the moment it is built
         // (or releasing the claim when the kernel failed: not the key's outcome).
         let share = |this: &Self, which: &[usize], out: &mut [Option<BuiltMesh>]| {
@@ -1246,16 +1266,29 @@ impl OcctBackend {
         // What this backend claimed (and the handles without a key), built and published
         // BEFORE it waits on any other backend's build.
         share(self, &build, &mut out);
-        let mut again: Vec<usize> = Vec::new();
-        for &i in &pending {
-            let Some(k) = &keyed[i] else { continue };
-            let mut claims = claims.lock().unwrap_or_else(|e| e.into_inner());
-            match shared_meshes::wait(&k.key, &mut claims) {
-                Lookup::Done(outcome) => out[i] = Some((shared_at(&outcome, k), true)),
-                Lookup::Claimed | Lookup::Pending => again.push(i),
+        // Then each key another backend is building, in turn; a claim that passes to this
+        // backend meanwhile is built and settled at once, before the next wait — a backend
+        // never waits holding a claim, so no two backends wait on each other.
+        let waits: Vec<(usize, shared_meshes::MeshKey)> = pending
+            .iter()
+            .filter_map(|&i| keyed[i].as_ref().map(|k| (i, k.key)))
+            .collect();
+        let mut built_late: Vec<usize> = Vec::new();
+        shared_meshes::wait_each(&waits, &claims, |i, got| match (got, &keyed[i]) {
+            (Some(outcome), Some(k)) => out[i] = Some((shared_at(&outcome, k), true)),
+            _ => {
+                if !remembered(self, i, &mut out) {
+                    share(self, &[i], &mut out);
+                    built_late.push(i);
+                }
+            }
+        });
+        // Every refusal the mesher measured here, recorded for later runs.
+        for &i in build.iter().chain(&built_late) {
+            if let (Some(k), Some((None, true))) = (&keyed[i], &out[i]) {
+                self.remember_refusal(&k.key);
             }
         }
-        share(self, &again, &mut out);
         // Every other handle of a key: its first handle's outcome at its own pose — unless
         // that build failed in the kernel (then each is built on its own, as it would be).
         let mut alone: Vec<usize> = Vec::new();
@@ -1283,6 +1316,27 @@ impl OcctBackend {
             out[i] = Some(built);
         }
         out.into_iter().map(|b| b.and_then(|b| b.0)).collect()
+    }
+
+    /// Whether the persistent geometry cache holds the refusal record of the shape with mesh
+    /// key `key` (`shared_meshes`, *Refusals remembered across runs*).
+    fn refusal_remembered(&self, key: &shared_meshes::MeshKey) -> bool {
+        self.geom_cache.enabled()
+            && self
+                .geom_cache
+                .peek(&shared_meshes::refusal_key(key))
+                .is_some_and(|p| p == shared_meshes::REFUSAL_RECORD)
+    }
+
+    /// Record in the persistent geometry cache (when it is on) that the mesher refused the
+    /// shape with mesh key `key` (best effort).
+    fn remember_refusal(&self, key: &shared_meshes::MeshKey) {
+        if self.geom_cache.enabled() {
+            self.geom_cache.record(
+                &shared_meshes::refusal_key(key),
+                shared_meshes::REFUSAL_RECORD,
+            );
+        }
     }
 
     /// The collision mesh of `h` from the kernel's meshing at `deflection` (its measured
@@ -6045,51 +6099,166 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&arc(&from_a[1]), &arc(&from_a[3])));
     }
 
+    // Value: protects=a refusal the mesher measured is recorded in the persistent geometry
+    // cache and a later run (a fresh share: a new process) settles that key as refused without
+    // meshing — exactly the outcome its own build gives — while a meshable part, a missing or
+    // damaged record and another cache directory are meshed as before; fails_when=a refusal
+    // is not recorded or not read back (the costly meshing repeats every run), a kernel
+    // failure or a mesh is recorded as a refusal, a damaged record is trusted, or a record
+    // reaches a key it was not written for; why_new=refusals are remembered across runs now;
+    // seam=the geometry cache's entry format and salt (its own tests); no_claim=that the
+    // mesher's measure is the same in another build (the cache's trust model).
+    #[test]
+    fn refusals_are_remembered_across_runs_through_the_geometry_cache() {
+        use datum_core::geom::GeometryBackend;
+        let dir = tempfile::tempdir().expect("a cache directory");
+        let other = tempfile::tempdir().expect("another cache directory");
+        let backend = |at: &std::path::Path| {
+            let mut b = OcctBackend::new();
+            b.set_geom_cache_dir(Some(at.to_path_buf()));
+            b
+        };
+        // An open surface (one planar face): the mesher refuses it, measured. Odd sizes: no
+        // other test meshes these shapes.
+        let face = |b: &mut OcctBackend| {
+            b.profile(&[(0.0, 0.0), (17.375, 0.0), (17.375, 9.8125), (0.0, 9.8125)])
+                .expect("a face")
+        };
+        let mut a = backend(dir.path());
+        let fa = face(&mut a);
+        let key = a.mesh_keys(&[fa], 1)[0].clone().expect("a key").key;
+        assert!(!a.refusal_remembered(&key));
+        let own = OcctBackend::build_collision_mesh(&a.ctx, fa);
+        assert!(own.0.is_none() && own.1, "a measured refusal");
+        assert!(a.collision_mesh(fa).is_none());
+        assert!(a.refusal_remembered(&key), "the refusal is recorded");
+        assert!(!backend(other.path()).refusal_remembered(&key));
+        // A new run: settled from the record, the outcome its own build gives.
+        shared_meshes::forget(&key);
+        let mut c = backend(dir.path());
+        let fc = face(&mut c);
+        assert!(c.collision_mesh(fc).is_none());
+        assert_eq!(
+            mesh_text(&c.collision_mesh(fc)),
+            mesh_text(&OcctBackend::build_collision_mesh(&c.ctx, fc).0)
+        );
+        // The record decides (it is the mesher's outcome, under the cache's trust model): a
+        // record planted for a meshable box settles it as refused; a damaged record is no
+        // record, and the box is meshed.
+        let boxed = |b: &mut OcctBackend| b.box3(13.0625, 7.4375, 3.1875).expect("a box");
+        let mut d = backend(dir.path());
+        let bd = boxed(&mut d);
+        let box_key = d.mesh_keys(&[bd], 1)[0].clone().expect("a key").key;
+        d.geom_cache.record(
+            &shared_meshes::refusal_key(&box_key),
+            b"datum: something else\n",
+        );
+        assert!(
+            !d.refusal_remembered(&box_key),
+            "a damaged record is no record"
+        );
+        let meshed = d.collision_mesh(bd);
+        assert!(meshed.is_some());
+        assert_eq!(
+            mesh_text(&meshed),
+            mesh_text(&OcctBackend::build_collision_mesh(&d.ctx, bd).0)
+        );
+        drop(meshed);
+        drop(d);
+        shared_meshes::forget(&box_key);
+        let mut e = backend(dir.path());
+        let be = boxed(&mut e);
+        e.remember_refusal(&box_key);
+        assert!(e.collision_mesh(be).is_none(), "the planted record is read");
+        shared_meshes::forget(&box_key);
+        shared_meshes::forget(&key);
+    }
+
     // Value: protects=backends meshing the same shapes AT THE SAME TIME (the lanes of
     // `datum assembly`) each get exactly their own build's meshes, whoever builds and whoever
-    // waits; fails_when=a waiter gets a half-built or another key's mesh, a claim is never
-    // settled (a hang), or the result depends on the threads' timing; why_new=the share's
-    // claims and waits are new; seam=none; no_claim=how many builds the share saves.
+    // waits — also for parts whose meshing FAILS in the kernel (claims released, passed to
+    // waiters), with batches waiting in opposite orders beside a third batch and a single-path
+    // caller; fails_when=a waiter gets a half-built or another key's mesh, a claim is never
+    // settled, two backends wait on each other (a hang: the timeout), or the result depends
+    // on the threads' timing; why_new=the share's claims and waits are new; seam=none;
+    // no_claim=how many builds the share saves.
     #[test]
     fn backends_meshing_at_once_get_their_own_builds_meshes() {
-        let texts: Vec<Vec<(String, String)>> = std::thread::scope(|s| {
-            let runs: Vec<_> = (0..3)
-                .map(|t| {
-                    s.spawn(move || {
-                        let mut b = OcctBackend::new();
-                        let mut hs = share_parts(&mut b);
-                        if t == 1 {
-                            hs.reverse();
-                        }
-                        let got = if t == 2 {
-                            hs.iter().map(|&h| b.collision_mesh(h)).collect()
-                        } else {
-                            b.collision_meshes(&hs)
-                        };
-                        let mut pairs: Vec<(String, String)> = hs
-                            .iter()
-                            .zip(&got)
-                            .map(|(&h, m)| {
-                                let own = OcctBackend::build_collision_mesh(&b.ctx, h).0;
-                                (mesh_text(m), mesh_text(&own))
-                            })
-                            .collect();
-                        if t == 1 {
-                            pairs.reverse();
-                        }
-                        pairs
-                    })
+        use datum_core::geom::GeometryBackend;
+        use std::sync::mpsc;
+        // Parts the kernel cannot mesh (no faces: "the shape produced no triangles"), each
+        // with a key of its own.
+        fn failing_parts(b: &mut OcctBackend) -> Vec<Handle> {
+            let empty = b
+                .build_brep(&datum_core::geom::brep::BrepDesc::default())
+                .expect("an empty compound");
+            let nested = b.compound(&[empty]).expect("a compound of it");
+            let twice = b.compound(&[empty, nested]).expect("a compound of both");
+            vec![empty, nested, twice]
+        }
+        // They are keyed (so they go through claims and their release), each its own key.
+        let mut b = OcctBackend::new();
+        let failing = failing_parts(&mut b);
+        let keys: Vec<shared_meshes::MeshKey> = b
+            .mesh_keys(&failing, 1)
+            .into_iter()
+            .map(|k| k.expect("a faceless part has a key").key)
+            .collect();
+        assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
+        assert!(failing
+            .iter()
+            .all(|&h| !OcctBackend::build_collision_mesh(&b.ctx, h).1));
+        for round in 0..4 {
+            let (tx, rx) = mpsc::channel();
+            for t in 0..4 {
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let mut b = OcctBackend::new();
+                    let mut hs = failing_parts(&mut b);
+                    hs.extend(share_parts(&mut b));
+                    hs.extend(failing_parts(&mut b));
+                    // Opposite orders on two batches; a third batch; a single-path caller.
+                    let reversed = (t + round) % 4 == 1;
+                    if reversed {
+                        hs.reverse();
+                    }
+                    let got = if t == 2 {
+                        hs.iter().map(|&h| b.collision_mesh(h)).collect()
+                    } else {
+                        b.collision_meshes(&hs)
+                    };
+                    let mut pairs: Vec<(String, String)> = hs
+                        .iter()
+                        .zip(&got)
+                        .map(|(&h, m)| {
+                            let own = OcctBackend::build_collision_mesh(&b.ctx, h).0;
+                            (mesh_text(m), mesh_text(&own))
+                        })
+                        .collect();
+                    if reversed {
+                        pairs.reverse();
+                    }
+                    let _ = tx.send(pairs);
+                });
+            }
+            drop(tx);
+            let texts: Vec<Vec<(String, String)>> = (0..4)
+                .map(|_| {
+                    rx.recv_timeout(std::time::Duration::from_secs(300))
+                        .expect("every backend ends: none waits on another for ever")
                 })
                 .collect();
-            runs.into_iter()
-                .map(|r| r.join().expect("a backend ends"))
-                .collect()
-        });
-        for run in &texts {
-            for (got, own) in run {
-                assert_eq!(got, own);
+            for run in &texts {
+                for (got, own) in run {
+                    assert_eq!(got, own);
+                }
+                assert_eq!(run, &texts[0], "every backend meshes the view alike");
+                assert_eq!(
+                    run.iter().filter(|(got, _)| got == "None").count(),
+                    6,
+                    "the faceless parts have no mesh, every other part has one"
+                );
             }
-            assert_eq!(run, &texts[0], "every backend meshes the view alike");
         }
     }
 }

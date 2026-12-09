@@ -118,12 +118,14 @@ pub mod stats {
     pub static SHARED: AtomicU64 = AtomicU64::new(0);
     /// Time spent computing the share's content keys.
     pub static KEY_MICROS: AtomicU64 = AtomicU64::new(0);
+    /// Shapes settled as refused from a record of an earlier run instead of being meshed.
+    pub static REMEMBERED: AtomicU64 = AtomicU64::new(0);
 
     /// One line: the verdict counts and the meshing work so far.
     pub fn summary() -> String {
         let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
         format!(
-            "mesh judge: {} apart, {} touch, {} deep, {} collide, {} unsure, {} by volume estimate; {} kernel sweeps; {} meshes, {} triangles, {:.1} s meshing; {} shared, {:.1} s keys",
+            "mesh judge: {} apart, {} touch, {} deep, {} collide, {} unsure, {} by volume estimate; {} kernel sweeps; {} meshes, {} triangles, {:.1} s meshing; {} shared, {} refusals remembered, {:.1} s keys",
             g(&APART),
             g(&TOUCH),
             g(&DEEP),
@@ -135,6 +137,7 @@ pub mod stats {
             g(&TRIANGLES),
             g(&MESH_MICROS) as f64 * 1e-6,
             g(&SHARED),
+            g(&REMEMBERED),
             g(&KEY_MICROS) as f64 * 1e-6
         )
     }
