@@ -286,6 +286,7 @@ pub fn check_collisions_in_view(
         }
     };
 
+    let t_step = crate::profile::Stamp::now();
     let relaxed = (!actual.printed_leaves.is_empty()).then(|| placements.clone());
     if relaxed.is_some() {
         let solved = crate::assembly::solve(design, graph);
@@ -300,7 +301,9 @@ pub fn check_collisions_in_view(
         );
     }
 
+    crate::ride_assembly::note("  collision: printed leaves' working members", t_step);
     let n = graph.parts.len();
+    let t_step = crate::profile::Stamp::now();
     // Each member's conservative box, measured ONCE (n box queries instead of n²
     // booleans). `None` — unmeasurable, or the exhaustive reference run — means the
     // member's pairs always take the exact path.
@@ -316,6 +319,7 @@ pub fn check_collisions_in_view(
     // Printed screws: a screw and its hole part may overlap only inside the thread zone, by
     // the screw's thread.
     let zones = screw_zones(design, graph, backend);
+    crate::ride_assembly::note("  collision: boxes + screw zones", t_step);
     // The pairs the boxes leave to the exact path are judged on the collision MESHES first,
     // all at once and in parallel (pure queries): an apart pair, or a contact whose common
     // volume the meshes bound within the allowance, needs no kernel boolean
@@ -332,6 +336,7 @@ pub fn check_collisions_in_view(
     // Every row in pair order: decided here, or left to the kernel — whose measurements are
     // then made all at once (`exact_pairs`: pure queries, which the backend may run in
     // parallel) and finished into their rows in the same order.
+    let t_step = crate::profile::Stamp::now();
     let mut rows: Vec<PairRow> = Vec::new();
     let mut exact: Vec<(Handle, Handle, bool)> = Vec::new();
     for i in 0..n {
@@ -340,7 +345,9 @@ pub fn check_collisions_in_view(
                 .iter()
                 .find(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
             {
-                rows.push(PairRow::Done(measure_screw_pair(
+                // The screw without its thread region, cut now; its common volume with the
+                // hole part joins the kernel's measurements below.
+                match plan_screw_pair(
                     graph,
                     &placements,
                     i,
@@ -349,7 +356,18 @@ pub fn check_collisions_in_view(
                     *screw_m,
                     ex.clone(),
                     backend,
-                )));
+                ) {
+                    Err(row) => rows.push(PairRow::Done(row)),
+                    Ok(plan) => {
+                        exact.push((plan.outside, plan.hole, false));
+                        rows.push(PairRow::Screw {
+                            i,
+                            j,
+                            plan,
+                            task: exact.len() - 1,
+                        });
+                    }
+                }
                 continue;
             }
             // A pair directly mated by a COAXIAL connector (shaft seated INTO a bore)
@@ -402,7 +420,11 @@ pub fn check_collisions_in_view(
             }
         }
     }
-    let t_exact = std::time::Instant::now();
+    crate::ride_assembly::note(
+        "  collision: the pair plans (screw pairs, unjudged meshes)",
+        t_step,
+    );
+    let t_exact = crate::profile::Stamp::now();
     let measured = backend.exact_pairs(&exact, APART_EPS);
     crate::ride_assembly::note(
         &format!("  collision: {} pairs measured by the kernel", exact.len()),
@@ -412,6 +434,18 @@ pub fn check_collisions_in_view(
     for row in rows {
         pairs.push(match row {
             PairRow::Done(p) => p,
+            PairRow::Screw { i, j, plan, task } => {
+                // `exact_pairs` answers every task in order; a missing answer is unmeasured.
+                let cv = measured
+                    .get(task)
+                    .and_then(|m| m.common.clone())
+                    .unwrap_or_else(|| {
+                        Err(crate::geom::GeometryError::new(
+                            "the kernel returned no measurement",
+                        ))
+                    });
+                finish_screw_pair(i, j, plan, cv, backend)
+            }
             PairRow::Exact { i, j, seated, task } => {
                 // `exact_pairs` answers every task in order; a missing answer (a backend
                 // breaking that contract) is unmeasured, never a pass.
@@ -419,9 +453,11 @@ pub fn check_collisions_in_view(
             }
         });
     }
+    let t_step = crate::profile::Stamp::now();
     let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
     let (mut washers, mut bolt_hardware) =
         check_washers(design, graph, Ok(&placements), &boxes, backend);
+    crate::ride_assembly::note("  collision: nuts + washers", t_step);
     // A screwed part the view could not turn stands at its modeled angle: clear there is
     // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
     // envelope, which would collide too).
@@ -449,16 +485,19 @@ pub fn check_collisions_in_view(
             );
         }
     }
+    let t_step = crate::profile::Stamp::now();
+    let springs = check_spring_collisions_in_view(
+        design,
+        actual,
+        graph,
+        relaxed.as_ref().unwrap_or(&placements),
+        backend,
+    );
+    crate::ride_assembly::note("  collision: springs", t_step);
     CollisionReport {
         pairs,
         nuts,
-        springs: check_spring_collisions_in_view(
-            design,
-            actual,
-            graph,
-            relaxed.as_ref().unwrap_or(&placements),
-            backend,
-        ),
+        springs,
         washers,
         bolt_hardware,
         untraced,
@@ -1885,8 +1924,24 @@ fn screw_zones(
 /// and without every place the screw's other material takes) — inside it is the engaged
 /// thread (proven by the `screw` connector's own checks). An overlap there that cannot be
 /// shown to be the thread's (the screw's other material is unbounded) is indeterminate.
+///
+/// [`plan_screw_pair`] cuts the thread region from the screw; the common volume of the rest
+/// with the hole part is measured with the other pairs' ([`GeometryBackend::exact_pairs`]:
+/// exactly the [`GeometryBackend::common_volume`] call), and [`finish_screw_pair`] decides.
+struct ScrewPlan {
+    /// The hole part (placed).
+    hole: Handle,
+    /// The screw (placed).
+    screw: Handle,
+    /// The screw without its thread region.
+    outside: Handle,
+    ex: crate::mechanism::ThreadExemption,
+}
+
+/// The [`ScrewPlan`] of the screw pair `(i, j)`, or its row when the screw, its hole part or
+/// its thread zone cannot be built or cut (indeterminate).
 #[allow(clippy::too_many_arguments)]
-fn measure_screw_pair(
+fn plan_screw_pair(
     graph: &AssemblyGraph,
     placements: &crate::geom::Placements,
     i: usize,
@@ -1895,7 +1950,7 @@ fn measure_screw_pair(
     screw_m: usize,
     ex: Option<crate::mechanism::ThreadExemption>,
     backend: &mut impl GeometryBackend,
-) -> PairCollision {
+) -> Result<ScrewPlan, PairCollision> {
     let unmeasured = |why: String| PairCollision {
         a: i,
         b: j,
@@ -1908,27 +1963,53 @@ fn measure_screw_pair(
         placement_of(placements, graph.parts[screw_m].shape),
         ex,
     ) else {
-        return unmeasured(
+        return Err(unmeasured(
             "the screw, its hole part or its thread zone could not be built; left indeterminate"
                 .to_string(),
-        );
+        ));
     };
-    let outside = match backend.cut(hs, ex.region) {
-        Ok(h) => h,
-        Err(e) => {
-            return unmeasured(format!(
-                "could not cut the thread zone from the screw: {}; left indeterminate",
-                e.message
-            ))
-        }
-    };
-    let v = match backend.common_volume(outside, hh) {
+    match backend.cut(hs, ex.region) {
+        Ok(outside) => Ok(ScrewPlan {
+            hole: hh,
+            screw: hs,
+            outside,
+            ex,
+        }),
+        Err(e) => Err(unmeasured(format!(
+            "could not cut the thread zone from the screw: {}; left indeterminate",
+            e.message
+        ))),
+    }
+}
+
+/// The row of the screw pair `(i, j)` from `cv`, the common volume of the screw outside its
+/// thread region with the hole part ([`plan_screw_pair`]).
+fn finish_screw_pair(
+    i: usize,
+    j: usize,
+    plan: ScrewPlan,
+    cv: GeometryResult<f64>,
+    backend: &mut impl GeometryBackend,
+) -> PairCollision {
+    let ScrewPlan {
+        hole: hh,
+        screw: hs,
+        ex,
+        ..
+    } = plan;
+    let v = match cv {
         Ok(v) => v,
         Err(e) => {
-            return unmeasured(format!(
-                "could not measure common volume: {}; left indeterminate, not silently passed",
-                e.message
-            ))
+            return PairCollision {
+                a: i,
+                b: j,
+                measured: None,
+                status: Status::Indeterminate,
+                detail: format!(
+                    "could not measure common volume: {}; left indeterminate, not silently passed",
+                    e.message
+                ),
+            }
         }
     };
     let mut status = decide(v);
@@ -2024,7 +2105,17 @@ fn judge_on_meshes(
         }
     }
     // Their meshes, all at once (the backend may build them in parallel).
+    let t_step = crate::profile::Stamp::now();
     let built = backend.collision_meshes(&handles);
+    crate::ride_assembly::note(
+        &format!(
+            "  collision: {} meshes for {} pairs",
+            handles.len(),
+            tasks.len()
+        ),
+        t_step,
+    );
+    let t_step = crate::profile::Stamp::now();
     let mut meshes: Vec<Option<crate::collide::MeshInstance>> = vec![None; n];
     for (m, slot) in meshes.iter_mut().enumerate() {
         if !needed[m] {
@@ -2053,13 +2144,21 @@ fn judge_on_meshes(
             out.insert(pair, v);
         }
     }
+    crate::ride_assembly::note("  collision: the mesh judge", t_step);
     out
 }
 
 /// A row of the pair table: decided without the kernel, or its kernel task's index in
-/// [`GeometryBackend::exact_pairs`].
+/// [`GeometryBackend::exact_pairs`] (for a screw and its hole part: the common volume of the
+/// screw outside its thread region with the hole part, [`finish_screw_pair`]).
 enum PairRow {
     Done(PairCollision),
+    Screw {
+        i: usize,
+        j: usize,
+        plan: ScrewPlan,
+        task: usize,
+    },
     Exact {
         i: usize,
         j: usize,

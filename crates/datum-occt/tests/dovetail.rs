@@ -443,3 +443,66 @@ fn a_stacked_lap_printed_upright_without_support_is_e0798() {
         assert!(row.kernel.bed.fix.contains("supported"), "{table}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The BATCHED report (every site's kernel measurements at once, each half measured once)
+// against the serial reference (every measurement one by one, where its proof reads it).
+// ---------------------------------------------------------------------------------------------
+
+/// The report in `measuring` on a fresh backend, the batches on `threads` threads.
+fn report_measured(
+    d: &datum_core::ir::Design,
+    measuring: datum_core::dovetail::Measuring,
+    threads: usize,
+) -> datum_core::dovetail::DovetailReport {
+    let graph = build_graph(d);
+    let solved = solve(d, &graph);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .expect("thread pool");
+    pool.install(|| {
+        let mut backend = OcctBackend::new();
+        datum_core::dovetail::report_with(d, &graph, &solved, &mut backend, measuring)
+    })
+}
+
+#[test]
+fn the_batched_report_is_the_serial_one_bit_for_bit() {
+    use datum_core::dovetail::Measuring;
+    // Passing and failing joints: every proof's measurements, including the attachment's
+    // cut, the halves shared by two tails, and the beds.
+    let fixtures = [
+        SPLIT.to_string(),
+        variant(
+            "    socket_half.material = pla;\n",
+            "    let socket_half = fuse(socket_half, move(box(4mm, 6mm, 8mm), 2mm, 12mm, 1mm));\n    \
+             socket_half.material = pla;\n",
+        ),
+        variant(
+            "move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm)",
+            "move(box(30mm, 60mm, 10mm), -32mm, -30mm, 0mm)",
+        ),
+        variant(
+            "pilot), t1, t2);",
+            "pilot), t1, t2, move(box(2mm, 2mm, 2mm), -50mm, 0mm, 0mm));",
+        ),
+        variant(
+            "move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm)",
+            "move(box(30mm, 60mm, 12mm), -30mm, -30mm, -2mm)",
+        ),
+        LAP.to_string(),
+        lap_variant("60N, supported)", "60N)"),
+    ];
+    for src in &fixtures {
+        let d = design(src);
+        let serial = report_measured(&d, Measuring::Serial, 1);
+        let want = format!("{:?}", serial.rows);
+        assert!(!serial.rows.is_empty());
+        for threads in [1, 4] {
+            let batched = report_measured(&d, Measuring::Batched, threads);
+            assert_eq!(format!("{:?}", batched.rows), want, "{threads} threads");
+            assert_eq!(batched.render_table(), serial.render_table());
+        }
+    }
+}

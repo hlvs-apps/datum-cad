@@ -1525,40 +1525,57 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
   }
 }
 
-std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
+// The boolean difference `a − b` (`cut`'s body): reads only its two operands and keeps
+// nothing, so `cut_measures` runs it on many pairs at once. Throws on any failure.
+static TopoDS_Shape cut_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  // Build the boolean difference and REQUIRE it to report success before reading
+  // the result: an un-checked .Shape() on a failed BRepAlgoAPI_Cut hands back a
+  // null or half-built shape that a later op silently consumes (a no-silent-failure
+  // violation). Surface a failed/null difference as a clean Err instead.
+  BRepAlgoAPI_Cut op;
+  {
+    TopTools_ListOfShape objects, tools;
+    objects.Append(a);
+    tools.Append(b);
+    op.SetArguments(objects);
+    op.SetTools(tools);
+  }
+  // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
+  // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
+  op.SetNonDestructive(Standard_True);
+  op.Build();
+  if (!op.IsDone()) {
+    throw std::runtime_error("cut: the boolean difference failed");
+  }
+  TopoDS_Shape s = op.Shape();
+  if (s.IsNull()) {
+    throw std::runtime_error("cut: produced a null shape");
+  }
+  return s;
+}
+
+// `cut`'s message for the exception being handled (call it only from a catch clause).
+static std::string cut_error() {
   try {
-    // Build the boolean difference and REQUIRE it to report success before reading
-    // the result: an un-checked .Shape() on a failed BRepAlgoAPI_Cut hands back a
-    // null or half-built shape that a later op silently consumes (a no-silent-failure
-    // violation). Surface a failed/null difference as a clean Err instead.
-    BRepAlgoAPI_Cut op;
-    {
-      TopTools_ListOfShape objects, tools;
-      objects.Append(at(a));
-      tools.Append(at(b));
-      op.SetArguments(objects);
-      op.SetTools(tools);
-    }
-    // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
-    // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
-    op.SetNonDestructive(Standard_True);
-    op.Build();
-    if (!op.IsDone()) {
-      throw std::runtime_error("cut: the boolean difference failed");
-    }
-    TopoDS_Shape s = op.Shape();
-    if (s.IsNull()) {
-      throw std::runtime_error("cut: produced a null shape");
-    }
-    return push(s);
+    throw;
   } catch (const Standard_Failure& e) {
-    throw std::runtime_error(std::string("OCCT cut: ") + e.GetMessageString());
+    return std::string("OCCT cut: ") + e.GetMessageString();
   } catch (const std::exception& e) {
     // Preserve cut's own validation messages (a std::runtime_error is not a
     // Standard_Failure, so without this it would be masked as "unknown").
-    throw std::runtime_error(std::string("cut: ") + e.what());
+    return std::string("cut: ") + e.what();
   } catch (...) {
-    throw std::runtime_error("OCCT cut: unknown C++ exception");
+    return "OCCT cut: unknown C++ exception";
+  }
+}
+
+std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
+  try {
+    const TopoDS_Shape& sa = at(a);  // `a` first: its error is the one a stale pair reports
+    const TopoDS_Shape& sb = at(b);
+    return push(cut_of(sa, sb));
+  } catch (...) {
+    throw std::runtime_error(cut_error());
   }
 }
 
@@ -9529,27 +9546,31 @@ rust::Vec<double> OcctCtx::interference_within(std::size_t h) {
   }
 }
 
+// `volume`'s measure of `shape` (its body): reads only the shape. Throws on a failure.
+static double volume_of(const TopoDS_Shape& shape) {
+  // Volume of a single solid via the same GProp machinery common_volume uses
+  // (BRepGProp::VolumeProperties + GProp_GProps::Mass). A null shape has no
+  // volume.
+  if (shape.IsNull()) {
+    return 0.0;
+  }
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(shape, props);
+  double vol = props.Mass();
+  // Orientation/degeneracy can make the measure come back marginally negative;
+  // clamp to a clean non-negative measure (callers expect >= 0). Guard NaN/Inf
+  // BEFORE it crosses the FFI as a "successful" non-finite number: a non-finite
+  // volume would corrupt the optimizer's mass objective. A non-finite measure is
+  // a measurement failure, surfaced as a Rust Err.
+  if (!std::isfinite(vol)) {
+    throw std::runtime_error("volume: measured a non-finite value");
+  }
+  return vol > 0.0 ? vol : 0.0;
+}
+
 double OcctCtx::volume(std::size_t h) const {
   try {
-    // Volume of a single solid via the same GProp machinery common_volume uses
-    // (BRepGProp::VolumeProperties + GProp_GProps::Mass). A null shape has no
-    // volume.
-    const TopoDS_Shape& shape = at(h);
-    if (shape.IsNull()) {
-      return 0.0;
-    }
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(shape, props);
-    double vol = props.Mass();
-    // Orientation/degeneracy can make the measure come back marginally negative;
-    // clamp to a clean non-negative measure (callers expect >= 0). Guard NaN/Inf
-    // BEFORE it crosses the FFI as a "successful" non-finite number: a non-finite
-    // volume would corrupt the optimizer's mass objective. A non-finite measure is
-    // a measurement failure, surfaced as a Rust Err.
-    if (!std::isfinite(vol)) {
-      throw std::runtime_error("volume: measured a non-finite value");
-    }
-    return vol > 0.0 ? vol : 0.0;
+    return volume_of(at(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT volume: ") + e.GetMessageString());
   } catch (const std::exception&) {
@@ -9559,28 +9580,160 @@ double OcctCtx::volume(std::size_t h) const {
   }
 }
 
+// `surface_area`'s measure of `shape` (its body): reads only the shape. Throws on a failure.
+static double surface_area_of(const TopoDS_Shape& shape) {
+  // The exact face area (the GProp machinery `volume` uses, on the faces). It never
+  // meshes the shape, so it leaves no triangulation behind (a later STEP export of
+  // the same shape is unaffected).
+  if (shape.IsNull()) {
+    return 0.0;
+  }
+  GProp_GProps props;
+  BRepGProp::SurfaceProperties(shape, props);
+  const double area = props.Mass();
+  if (!std::isfinite(area)) {
+    throw std::runtime_error("surface_area: measured a non-finite value");
+  }
+  return area > 0.0 ? area : 0.0;
+}
+
 double OcctCtx::surface_area(std::size_t h) {
   try {
-    // The exact face area (the GProp machinery `volume` uses, on the faces). It never
-    // meshes the shape, so it leaves no triangulation behind (a later STEP export of
-    // the same shape is unaffected).
-    const TopoDS_Shape& shape = at(h);
-    if (shape.IsNull()) {
-      return 0.0;
-    }
-    GProp_GProps props;
-    BRepGProp::SurfaceProperties(shape, props);
-    const double area = props.Mass();
-    if (!std::isfinite(area)) {
-      throw std::runtime_error("surface_area: measured a non-finite value");
-    }
-    return area > 0.0 ? area : 0.0;
+    return surface_area_of(at(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT surface_area: ") + e.GetMessageString());
   } catch (const std::exception&) {
     throw;  // already a clear std::runtime_error (e.g. a stale arena handle)
   } catch (...) {
     throw std::runtime_error("OCCT surface_area: unknown C++ exception");
+  }
+}
+
+// `volume` and `surface_area` of one shape, measured in a batch worker: each 0 not measured,
+// 1 measured, 3 failed (with the message the serial method reports).
+struct VolumeArea {
+  int volume = 0, area = 0;
+  double v = 0.0, s = 0.0;
+  std::string volume_error, area_error;
+};
+
+// `volume` and then `surface_area` of `shape` into `m`, as the serial methods measure it.
+// NEVER throws (it runs in a batch worker).
+static void measure_volume_area(const TopoDS_Shape& shape, VolumeArea& m) noexcept {
+  try {
+    m.v = volume_of(shape);
+    m.volume = 1;
+  } catch (...) {
+    m.volume = 3;
+    kernel_error_into("volume", m.volume_error);
+  }
+  try {
+    m.s = surface_area_of(shape);
+    m.area = 1;
+  } catch (...) {
+    m.area = 3;
+    kernel_error_into("surface_area", m.area_error);
+  }
+}
+
+// `m` onto a batch's results: codes [volume code, the volume, area code, the area], errors
+// [volume message, area message].
+static void push_volume_area(const VolumeArea& m, rust::Vec<double>& codes,
+                             rust::Vec<rust::String>& errors) {
+  codes.push_back(static_cast<double>(m.volume));
+  codes.push_back(m.v);
+  codes.push_back(static_cast<double>(m.area));
+  codes.push_back(m.s);
+  errors.push_back(rust::String::lossy(m.volume == 3 && m.volume_error.empty()
+                                           ? fallback_error("volume")
+                                           : m.volume_error));
+  errors.push_back(rust::String::lossy(m.area == 3 && m.area_error.empty()
+                                           ? fallback_error("surface_area")
+                                           : m.area_error));
+}
+
+// `cut(a[k], b[k])` and then, when it succeeded, `volume` and `surface_area` of that
+// difference, for every pair on up to `threads` threads. The differences are never kept
+// (the arena is not touched) and each pair reads only its two shapes (the boolean is
+// non-destructive, the measures read-only), so each result and failure message is exactly
+// that of the three calls made one by one, whatever the threads. Per pair `codes` gets
+// [cut: 1 done, 3 failed; then the difference's `push_volume_area` codes] and `errors`
+// [cut message, then its `push_volume_area` messages].
+void OcctCtx::cut_measures(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
+                           std::size_t threads, rust::Vec<double>& codes,
+                           rust::Vec<rust::String>& errors) {
+  const std::size_t n = a.size();
+  if (b.size() != n) {
+    throw std::runtime_error("cut_measures: the pair lists differ in length");
+  }
+  struct Measured {
+    int cut = 0;
+    std::string cut_error;
+    VolumeArea rest;
+  };
+  std::vector<Measured> out(n);
+  // The dearest pairs first (most faces), so a big boolean does not start last.
+  std::map<std::size_t, std::size_t> faces;
+  std::vector<std::size_t> cost(n);
+  for (std::size_t k = 0; k < n; ++k) {
+    cost[k] = face_count(*this, a[k], faces) + face_count(*this, b[k], faces);
+  }
+  run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
+    Measured& m = out[k];
+    TopoDS_Shape rest;
+    try {
+      const TopoDS_Shape& sa = at(a[k]);  // `a` first, as `cut` reads them
+      const TopoDS_Shape& sb = at(b[k]);
+      rest = cut_of(sa, sb);
+      m.cut = 1;
+    } catch (...) {
+      m.cut = 3;
+      try {
+        m.cut_error = cut_error();
+      } catch (...) {
+        m.cut_error.clear();  // no room for the message: the batch reports a fixed one
+      }
+      return;
+    }
+    measure_volume_area(rest, m.rest);
+  });
+  for (const Measured& m : out) {
+    codes.push_back(static_cast<double>(m.cut));
+    errors.push_back(rust::String::lossy(m.cut == 3 && m.cut_error.empty() ? fallback_error("cut")
+                                                                            : m.cut_error));
+    push_volume_area(m.rest, codes, errors);
+  }
+}
+
+// `volume` and `surface_area` of every shape `h[k]` on up to `threads` threads: each reads
+// only its shape, so each result and failure message is exactly that of the two calls made
+// one by one. Per shape `push_volume_area`'s codes and messages.
+void OcctCtx::shape_measures(rust::Slice<const std::size_t> h, std::size_t threads,
+                             rust::Vec<double>& codes, rust::Vec<rust::String>& errors) {
+  const std::size_t n = h.size();
+  std::vector<VolumeArea> out(n);
+  std::map<std::size_t, std::size_t> faces;
+  std::vector<std::size_t> cost(n);
+  for (std::size_t k = 0; k < n; ++k) {
+    cost[k] = face_count(*this, h[k], faces);
+  }
+  run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
+    VolumeArea& m = out[k];
+    const TopoDS_Shape* shape = nullptr;
+    try {
+      shape = &at(h[k]);
+    } catch (...) {
+      // A stale handle: both serial methods report the arena's message.
+      m.volume = 3;
+      kernel_error_into("volume", m.volume_error);
+      m.area = 3;
+      kernel_error_into("surface_area", m.area_error);
+      return;
+    }
+    measure_volume_area(*shape, m);
+  });
+  for (const VolumeArea& m : out) {
+    push_volume_area(m, codes, errors);
   }
 }
 

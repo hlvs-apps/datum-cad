@@ -475,6 +475,28 @@ mod ffi {
             codes: &mut Vec<f64>,
             errors: &mut Vec<String>,
         ) -> Result<()>;
+        // `cut` of every pair `(a[k], b[k])` and, when it succeeded, `volume` and
+        // `surface_area` of the difference (never kept), on up to `threads` threads. Per pair
+        // `codes` gets [cut: 1 done, 3 failed; volume: 0 not measured, 1 measured, 3 failed;
+        // the volume; area: the same; the area] and `errors` [cut, volume, area message].
+        fn cut_measures(
+            self: Pin<&mut OcctCtx>,
+            a: &[usize],
+            b: &[usize],
+            threads: usize,
+            codes: &mut Vec<f64>,
+            errors: &mut Vec<String>,
+        ) -> Result<()>;
+        // `volume` and `surface_area` of every shape `h[k]`, on up to `threads` threads. Per
+        // shape `codes` gets [volume: 0 not measured, 1 measured, 3 failed; the volume; area:
+        // the same; the area] and `errors` [volume, area message].
+        fn shape_measures(
+            self: Pin<&mut OcctCtx>,
+            h: &[usize],
+            threads: usize,
+            codes: &mut Vec<f64>,
+            errors: &mut Vec<String>,
+        ) -> Result<()>;
         fn valid_single_solid(self: Pin<&mut OcctCtx>, body: usize) -> Result<bool>;
         fn planar_bearing(
             self: Pin<&mut OcctCtx>,
@@ -735,6 +757,91 @@ impl OcctBackend {
                 ExactPair { apart, common }
             })
             .collect()
+    }
+
+    /// [`GeometryBackend::cut_measures`] on up to `threads` threads (the same results on any
+    /// number of them).
+    pub fn cut_measures_on(
+        &mut self,
+        pairs: &[(Handle, Handle)],
+        threads: usize,
+    ) -> Vec<GeometryResult<datum_core::geom::VolumeArea>> {
+        use datum_core::geom::cut_measure_serial;
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        let a: Vec<usize> = pairs.iter().map(|p| p.0 .0).collect();
+        let b: Vec<usize> = pairs.iter().map(|p| p.1 .0).collect();
+        let mut codes: Vec<f64> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let batch =
+            self.ctx
+                .pin_mut()
+                .cut_measures(&a, &b, threads.max(1), &mut codes, &mut errors);
+        if batch.is_err() || codes.len() != 5 * pairs.len() || errors.len() != 3 * pairs.len() {
+            // The batch itself failed: the same measurements, one by one.
+            return pairs
+                .iter()
+                .map(|&(a, b)| cut_measure_serial(self, a, b))
+                .collect();
+        }
+        let mut out = Vec::with_capacity(pairs.len());
+        for ((c, e), &(a, b)) in codes
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .zip(errors.as_chunks::<3>().0)
+            .zip(pairs)
+        {
+            let rest = (c[0] == 1.0)
+                .then(|| batch_volume_area(&c[1..], &e[1..]))
+                .flatten();
+            out.push(if c[0] == 3.0 {
+                Err(GeometryError::new(e[0].as_str()))
+            } else if let Some(rest) = rest {
+                Ok(rest)
+            } else {
+                // A pair its worker left unmeasured (against the batch's contract): measured
+                // here, one call after the other.
+                cut_measure_serial(self, a, b)
+            });
+        }
+        out
+    }
+
+    /// [`GeometryBackend::shape_measures`] on up to `threads` threads (the same results on
+    /// any number of them).
+    pub fn shape_measures_on(
+        &mut self,
+        shapes: &[Handle],
+        threads: usize,
+    ) -> Vec<datum_core::geom::VolumeArea> {
+        use datum_core::geom::VolumeArea;
+        if shapes.is_empty() {
+            return Vec::new();
+        }
+        let h: Vec<usize> = shapes.iter().map(|h| h.0).collect();
+        let mut codes: Vec<f64> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let batch = self
+            .ctx
+            .pin_mut()
+            .shape_measures(&h, threads.max(1), &mut codes, &mut errors);
+        let complete =
+            batch.is_ok() && codes.len() == 4 * shapes.len() && errors.len() == 2 * shapes.len();
+        let mut out = Vec::with_capacity(shapes.len());
+        for (k, &shape) in shapes.iter().enumerate() {
+            let measured = complete
+                .then(|| batch_volume_area(&codes[4 * k..4 * k + 4], &errors[2 * k..2 * k + 2]))
+                .flatten();
+            // A failed batch, or a shape its worker left unmeasured: measured here, one call
+            // after the other.
+            out.push(measured.unwrap_or_else(|| VolumeArea {
+                volume: self.volume(shape),
+                area: self.surface_area(shape),
+            }));
+        }
+        out
     }
 
     fn point_sweep(&mut self, profiles: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
@@ -1075,6 +1182,28 @@ impl Default for OcctBackend {
 
 /// Map a cxx exception (an OCCT failure surfaced across the FFI) to a datum
 /// [`GeometryError`].
+/// One shape's `volume` and `surface_area` from a batch's results (the shim's
+/// `push_volume_area`: codes [volume code, the volume, area code, the area] — 1 measured, 3
+/// failed — and errors [volume, area message]); `None` when either was left unmeasured.
+fn batch_volume_area(codes: &[f64], errors: &[String]) -> Option<datum_core::geom::VolumeArea> {
+    let one = |code: f64, value: f64, error: &str| {
+        if code == 1.0 {
+            Some(Ok(value))
+        } else if code == 3.0 {
+            Some(Err(GeometryError::new(error)))
+        } else {
+            None
+        }
+    };
+    match (codes, errors) {
+        ([vc, v, ac, a], [ve, ae]) => Some(datum_core::geom::VolumeArea {
+            volume: one(*vc, *v, ve)?,
+            area: one(*ac, *a, ae)?,
+        }),
+        _ => None,
+    }
+}
+
 fn err(e: cxx::Exception) -> GeometryError {
     GeometryError::new(e.what())
 }
@@ -2586,6 +2715,19 @@ impl GeometryBackend for OcctBackend {
         // As many threads as the process's parallel work uses (`RAYON_NUM_THREADS`): the
         // results do not depend on it.
         self.exact_pairs_on(pairs, eps, rayon::current_num_threads())
+    }
+
+    fn cut_measures(
+        &mut self,
+        pairs: &[(Handle, Handle)],
+    ) -> Vec<GeometryResult<datum_core::geom::VolumeArea>> {
+        // As many threads as the process's parallel work uses (`RAYON_NUM_THREADS`): the
+        // results do not depend on it.
+        self.cut_measures_on(pairs, rayon::current_num_threads())
+    }
+
+    fn shape_measures(&mut self, shapes: &[Handle]) -> Vec<datum_core::geom::VolumeArea> {
+        self.shape_measures_on(shapes, rayon::current_num_threads())
     }
 
     fn valid_single_solid(&mut self, body: Handle) -> GeometryResult<bool> {

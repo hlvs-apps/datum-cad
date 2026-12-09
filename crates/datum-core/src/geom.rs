@@ -806,6 +806,38 @@ pub struct ExactPair {
     pub common: Option<GeometryResult<f64>>,
 }
 
+/// A shape's [`GeometryBackend::volume`] and [`GeometryBackend::surface_area`]: one shape's
+/// results from [`GeometryBackend::shape_measures`], or one pair's difference from
+/// [`GeometryBackend::cut_measures`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolumeArea {
+    /// [`GeometryBackend::volume`] of the shape.
+    pub volume: GeometryResult<f64>,
+    /// [`GeometryBackend::surface_area`] of the shape.
+    pub area: GeometryResult<f64>,
+}
+
+/// [`GeometryBackend::cut`]`(a, b)` and, when it succeeded, the [`GeometryBackend::volume`]
+/// and the [`GeometryBackend::surface_area`] of that difference, released again
+/// ([`GeometryBackend::arena_truncate`]). [`GeometryBackend::cut_measures`] measures each
+/// pair exactly like this (the same values bit for bit, the same errors) — the default
+/// implementation IS this, one pair after the other.
+pub fn cut_measure_serial<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    a: Handle,
+    b: Handle,
+) -> GeometryResult<VolumeArea> {
+    let mark = backend.arena_mark();
+    let out = backend.cut(a, b).map(|rest| VolumeArea {
+        volume: backend.volume(rest),
+        area: backend.surface_area(rest),
+    });
+    // Only the difference made here is released (an older mark of the caller's stays valid);
+    // a refused truncate only keeps it alive — the measurements stand either way.
+    let _ = backend.arena_truncate(mark);
+    out
+}
+
 /// A failure from a geometry backend (a kernel error, an unsupported operation,
 /// or an export I/O failure).
 ///
@@ -2107,6 +2139,30 @@ pub trait GeometryBackend {
                 let apart = apart_first.then(|| self.separation_exceeds(a, b, eps));
                 let common = (!matches!(apart, Some(Ok(true)))).then(|| self.common_volume(a, b));
                 ExactPair { apart, common }
+            })
+            .collect()
+    }
+
+    /// What [`Self::cut`]`(a, b)` leaves of `a`, measured, for many pairs in order: exactly
+    /// [`cut_measure_serial`] of each (each reads only its two shapes, and no difference is
+    /// kept), so a backend may measure the pairs in parallel; the default measures them one
+    /// by one.
+    fn cut_measures(&mut self, pairs: &[(Handle, Handle)]) -> Vec<GeometryResult<VolumeArea>> {
+        pairs
+            .iter()
+            .map(|&(a, b)| cut_measure_serial(self, a, b))
+            .collect()
+    }
+
+    /// [`Self::volume`] and then [`Self::surface_area`] of many shapes, in order: exactly the
+    /// results of those calls made one by one (each reads only its shape), so a backend may
+    /// measure the shapes in parallel; the default measures them one by one.
+    fn shape_measures(&mut self, shapes: &[Handle]) -> Vec<VolumeArea> {
+        shapes
+            .iter()
+            .map(|&h| VolumeArea {
+                volume: self.volume(h),
+                area: self.surface_area(h),
             })
             .collect()
     }

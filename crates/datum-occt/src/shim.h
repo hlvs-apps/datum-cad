@@ -543,6 +543,14 @@ struct OcctCtx {
   void exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
                    rust::Slice<const std::uint8_t> apart_first, double eps, std::size_t threads,
                    rust::Vec<double>& codes, rust::Vec<rust::String>& errors);
+  // `cut` and then `volume` and `surface_area` of the difference (never kept) of many pairs,
+  // on up to `threads` threads.
+  void cut_measures(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
+                    std::size_t threads, rust::Vec<double>& codes,
+                    rust::Vec<rust::String>& errors);
+  // `volume` and `surface_area` of many shapes, on up to `threads` threads.
+  void shape_measures(rust::Slice<const std::size_t> h, std::size_t threads,
+                      rust::Vec<double>& codes, rust::Vec<rust::String>& errors);
   bool valid_single_solid(std::size_t body);
   std::size_t planar_bearing(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
                              double tolerance, double& area, double& offset);
