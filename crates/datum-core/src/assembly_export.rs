@@ -1165,12 +1165,24 @@ pub fn write_named_assembly(
     path: &std::path::Path,
     backend: &mut impl GeometryBackend,
 ) -> Result<usize, Vec<Diagnostic>> {
+    let plan = plan_named_assembly(design, graph, backend)?;
+    write_named_plan(&plan, top_name, path, backend)?;
+    Ok(plan.members)
+}
+
+/// The plan [`write_named_assembly`] writes — every member lowered at its solved pose, the
+/// hardware and the operating springs — built through `backend` WITHOUT writing anything (the
+/// export plans it while its pre-write gate runs and writes it with [`write_named_plan`], on
+/// the same backend, only once the gate admitted the design).
+pub fn plan_named_assembly(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+) -> Result<ExportPlan, Vec<Diagnostic>> {
     let solved = crate::assembly::solve(design, graph);
     // Per-part export accepts manually positioned members of a compound even
     // when the solver has no connector path to them.
-    let (plan, _) = plan_assembly_with_warnings(design, graph, &solved, None, backend)?;
-    write_named_plan(&plan, top_name, path, backend)?;
-    Ok(plan.members)
+    plan_assembly_with_warnings(design, graph, &solved, None, backend).map(|(plan, _)| plan)
 }
 
 /// Write a previously lowered assembly plan as a named, grouped STEP.

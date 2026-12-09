@@ -4970,32 +4970,6 @@ fn with_check_backend<R>(f: impl FnOnce(&mut datum_occt::OcctBackend) -> R) -> R
     })
 }
 
-/// Write a mechanism assembly's global named STEP with the real kernel.
-#[cfg(feature = "occt")]
-fn named_assembly_step(
-    design: &datum_core::ir::Design,
-    graph: &datum_core::assembly::AssemblyGraph,
-    top: &str,
-    out: &Path,
-) -> Result<usize, Vec<datum_core::Diagnostic>> {
-    let mut backend = datum_occt::OcctBackend::new();
-    datum_core::assembly_export::write_named_assembly(design, graph, top, out, &mut backend)
-}
-
-#[cfg(not(feature = "occt"))]
-fn named_assembly_step(
-    _design: &datum_core::ir::Design,
-    _graph: &datum_core::assembly::AssemblyGraph,
-    _top: &str,
-    _out: &Path,
-) -> Result<usize, Vec<datum_core::Diagnostic>> {
-    Err(vec![datum_core::Diagnostic::error(
-        "this `datum` was built without OCCT; the assembled STEP needs the `occt` feature",
-        datum_core::Span::new(0, 0),
-    )
-    .with_code("E0502")])
-}
-
 /// The motion check (see `datum_core::motion_check`) with the real kernel.
 #[cfg(feature = "occt")]
 fn motion_report(

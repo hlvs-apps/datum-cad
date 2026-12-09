@@ -335,7 +335,14 @@ writing each STEP / STL. For a Fusion export it reports compilation, geometry va
 the gate, obligation discharge, model lowering, each parameter check and script generation.
 `datum export` lowers each structurally IDENTICAL construction once
 (`joint::Canon`) and writes every copy from that solid — the files are byte-identical to
-separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.)
+separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.) The gate's spring
+checks (`spring_report::check_roots`: spring poses, motion, mounting order, settled retention
+— per emitted root, e.g. each pose of a machine) MEASURE every root concurrently, one thread
+and kernel backend each (the root's results are a function of that root alone, a fresh
+backend's), then PRINT them one after another in root order: the output is byte-identical
+whatever the scheduling. A mechanism's global assembly STEPs are PLANNED (members lowered at
+their solved poses, one thread and fresh backend each) while the gate runs and WRITTEN only
+once it admitted the design (`part_export::AssemblySteps`; nothing reaches the disk before).
 `DATUM_FUSION_CALL_BYTES=<n>` (read by the CLI only) is the size of one script call for
 `datum export --target fusion` (default 30000, the Fusion MCP's limit): a larger script moves its
 frozen bodies' data into `<design>.fusion.data-NN.ts` (`datum-param` `emit_calls`).
