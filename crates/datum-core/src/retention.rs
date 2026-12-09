@@ -573,6 +573,7 @@ fn measure<B: GeometryBackend>(
     confirm_rest_gaps(design, graph, backend, &mut rests);
     let cluster = rigid_clusters(design, graph);
     let mut shared = AxialShared::default();
+    let t_claims = std::time::Instant::now();
     let mut probes: Vec<Probe> = Vec::new();
     for &(member, ref claim) in claims {
         let t_claim = std::time::Instant::now();
@@ -620,19 +621,39 @@ fn measure<B: GeometryBackend>(
             use std::sync::atomic::Ordering::Relaxed;
             crate::ride_assembly::note(
                 &format!(
-                    "  retention claim part #{member} {:?} (partner #{}, axis {:?}): hits {:?}, tainted {}; sweep kernel {} booleans {:.1} s so far",
+                    "  retention claim part #{member} {:?} (partner #{}, axis {:?}): hits {:?}, tainted {}; sweep kernel {} booleans {:.1} s, {} clear windows {:.1} s for {} samples, at rest {} booleans {:.1} s so far",
                     claim.kind,
                     claim.partner,
                     claim.axis,
                     probe.hits,
                     probe.tainted,
                     SWEEP_KERNEL.load(Relaxed),
-                    SWEEP_KERNEL_MICROS.load(Relaxed) as f64 * 1e-6
+                    SWEEP_KERNEL_MICROS.load(Relaxed) as f64 * 1e-6,
+                    SWEEP_WINDOWS.load(Relaxed),
+                    SWEEP_WINDOW_MICROS.load(Relaxed) as f64 * 1e-6,
+                    SWEEP_WINDOW_SAMPLES.load(Relaxed),
+                    REST_KERNEL.load(Relaxed),
+                    REST_KERNEL_MICROS.load(Relaxed) as f64 * 1e-6
                 ),
                 t_claim,
             );
         }
         probes.push(probe);
+    }
+    if crate::ride_assembly::profiling() {
+        use std::sync::atomic::Ordering::Relaxed;
+        eprintln!(
+            "[assembly-profile]   retention: {} claims measured: {:.3} s; so far sweep kernel {} booleans {:.1} s, {} clear windows {:.1} s for {} samples, at rest {} booleans {:.1} s",
+            claims.len(),
+            t_claims.elapsed().as_secs_f64(),
+            SWEEP_KERNEL.load(Relaxed),
+            SWEEP_KERNEL_MICROS.load(Relaxed) as f64 * 1e-6,
+            SWEEP_WINDOWS.load(Relaxed),
+            SWEEP_WINDOW_MICROS.load(Relaxed) as f64 * 1e-6,
+            SWEEP_WINDOW_SAMPLES.load(Relaxed),
+            REST_KERNEL.load(Relaxed),
+            REST_KERNEL_MICROS.load(Relaxed) as f64 * 1e-6
+        );
     }
     Ok(Measured {
         rests,
@@ -1668,7 +1689,17 @@ fn axial_sweep_once(
     if !(travel.is_finite() && step.is_finite() && step > 0.0) {
         return (Vec::new(), true);
     }
+    let pieces = if parts.len() > 1 { pieces } else { Vec::new() };
+    let sweep = Sweep {
+        h,
+        pieces: &pieces,
+        d,
+        start: LIFT_EPSILON_MM,
+        travel,
+        step,
+    };
     let mut candidates: Vec<(usize, Handle, BBox)> = Vec::new();
+    let mut windows: Vec<ClearWindow> = Vec::new();
     for &c in theirs {
         let (Some(ch), Some(cb)) = (
             handles.get(c).copied().flatten(),
@@ -1677,12 +1708,17 @@ fn axial_sweep_once(
             tainted = true;
             continue;
         };
+        let mut window = ClearWindow::default();
         // A part of the partner that already overlaps the cluster at rest is not a stop.
         if boxes_overlap(&bb, &cb) {
-            let at_rest = *shared
-                .rest
-                .entry((h, ch))
-                .or_insert_with(|| backend.common_volume(h, ch).map_err(|_| ()));
+            let at_rest = match shared.rest.get(&(h, ch)) {
+                Some(&v) => v,
+                None => {
+                    let v = rest_overlap(backend, &sweep, (ch, &cb), &mut window);
+                    shared.rest.insert((h, ch), v);
+                    v
+                }
+            };
             match at_rest {
                 Ok(v) if v.is_finite() && v <= MOTION_CLEARANCE_ALLOWANCE => {}
                 Ok(v) if v.is_finite() => continue,
@@ -1693,19 +1729,9 @@ fn axial_sweep_once(
             }
         }
         candidates.push((c, ch, cb));
+        windows.push(window);
     }
-    let pieces = if parts.len() > 1 { pieces } else { Vec::new() };
-    let (hits, swept_tainted) = mesh_lift_sweep(
-        backend,
-        (h, &pieces),
-        &bb,
-        d,
-        &candidates,
-        LIFT_EPSILON_MM,
-        travel,
-        step,
-        true,
-    );
+    let (hits, swept_tainted) = mesh_lift_sweep(backend, &sweep, &bb, &candidates, windows, true);
     (hits, tainted || swept_tainted)
 }
 
@@ -1753,9 +1779,18 @@ fn probe_lift(
         probe.tainted = true;
         return probe;
     }
+    let sweep = Sweep {
+        h,
+        pieces: &[],
+        d,
+        start: LIFT_EPSILON_MM,
+        travel,
+        step,
+    };
     // Candidates: every other member except the nest partner, minus any that already
     // overlaps the seated part (an interference would read as a block everywhere).
-    let mut candidates: Vec<usize> = Vec::new();
+    let mut cands: Vec<(usize, Handle, BBox)> = Vec::new();
+    let mut windows: Vec<ClearWindow> = Vec::new();
     for (c, (ch, cb)) in handles.iter().zip(bboxes.iter()).enumerate() {
         // A nest's own pocket never retains (it is open toward the lift); a pin's part
         // may stop its hub (a shoulder screw's head does).
@@ -1766,8 +1801,9 @@ fn probe_lift(
             probe.tainted = true;
             continue;
         };
+        let mut window = ClearWindow::default();
         if boxes_overlap(&bb, &cb) {
-            match backend.common_volume(h, ch) {
+            match rest_overlap(backend, &sweep, (ch, &cb), &mut window) {
                 Ok(v) if v.is_finite() && v <= MOTION_CLEARANCE_ALLOWANCE => {}
                 Ok(v) if v.is_finite() => continue, // pre-existing overlap: never a blocker
                 _ => {
@@ -1776,23 +1812,10 @@ fn probe_lift(
                 }
             }
         }
-        candidates.push(c);
+        cands.push((c, ch, cb));
+        windows.push(window);
     }
-    let cands: Vec<(usize, Handle, BBox)> = candidates
-        .iter()
-        .filter_map(|&c| Some((c, handles[c]?, bboxes[c]?)))
-        .collect();
-    let (hits, tainted) = mesh_lift_sweep(
-        backend,
-        (h, &[]),
-        &bb,
-        d,
-        &cands,
-        LIFT_EPSILON_MM,
-        travel,
-        step,
-        false,
-    );
+    let (hits, tainted) = mesh_lift_sweep(backend, &sweep, &bb, &cands, windows, false);
     probe.hits = hits;
     probe.tainted |= tainted;
     probe.hits.sort_unstable();
@@ -1870,49 +1893,266 @@ pub(crate) fn lift_sweep(
     (hits, tainted)
 }
 
+/// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1`): the kernel booleans of the mesh
+/// sweeps and their time, the separations of their clear windows ([`ClearWindow`]), their
+/// time and the samples the windows decided, and the kernel booleans of the at-rest overlap
+/// test ([`rest_overlap`]) and their time. Counters only — never read by a decision.
+static SWEEP_KERNEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SWEEP_KERNEL_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SWEEP_WINDOWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SWEEP_WINDOW_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SWEEP_WINDOW_SAMPLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REST_KERNEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REST_KERNEL_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How far (mm) inside its measured separation a [`ClearWindow`] ends: far above the
+/// kernel's distance accuracy, so every offset it clears is a positive distance from the
+/// candidate.
+const CLEAR_WINDOW_MARGIN_MM: f64 = 1.0e-3;
+
+/// The stretch of a sweep PROVEN clear of one candidate the meshes cannot judge (it has no
+/// collision mesh), so that its samples need no kernel boolean each.
+///
+/// The moving members that can reach the candidate anywhere in the sweep or at rest (`body`:
+/// every one whose box, swept from rest to one step past the last sample, meets the
+/// candidate's) are measured at the offset `s0` that needs it: their SEPARATION `g` from the
+/// candidate (0 for touching, overlapping or nested bodies, so a positive one proves them
+/// apart). A translation by `t` moves every point by `|t|`, so at any offset `s` with
+/// `|s − s0| ≤ g − m` ([`CLEAR_WINDOW_MARGIN_MM`]) they are still at least `m` apart — and the
+/// members a sample would measure (those whose moved box meets the candidate's) are among
+/// them. They share no volume with it: the sample is clear, which is what its common volume
+/// (0, below the press-fit allowance) decides. A separation of 0 or one that cannot be measured
+/// proves nothing; the samples are measured by the kernel as before (the next separation is
+/// tried 2, then 4, 8, … samples later, so bodies in contact pay a few probes, not one per
+/// sample).
+#[derive(Clone, Default)]
+struct ClearWindow {
+    /// The offsets proven clear, `[lo, hi]`.
+    clear: Option<[f64; 2]>,
+    /// The members that can reach the candidate, as one shape at offset 0 (`Err`: none, or it
+    /// could not be built).
+    body: Option<Result<Handle, ()>>,
+    /// The first sample at which a new separation may be tried, and the samples to wait
+    /// after the next one that proves nothing.
+    next: usize,
+    backoff: usize,
+}
+
+/// One translation sweep of a moving body: the body `h` (with its `pieces` and their boxes
+/// when it is a compound of several members), the unit direction `d`, and its samples from
+/// `start` to `travel` mm every `step` mm.
+#[derive(Clone, Copy)]
+struct Sweep<'a> {
+    h: Handle,
+    pieces: &'a [(Handle, BBox)],
+    d: [f64; 3],
+    start: f64,
+    travel: f64,
+    step: f64,
+}
+
+impl ClearWindow {
+    /// Whether the sample `sample` at `offset` is proven clear of the candidate `(ch, cb)` —
+    /// by the window so far, or by a new separation measured there.
+    fn clears(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        sweep: &Sweep,
+        cand: (Handle, &BBox),
+        sample: usize,
+        offset: f64,
+    ) -> bool {
+        if let Some([lo, hi]) = self.clear {
+            if lo <= offset && offset <= hi {
+                SWEEP_WINDOW_SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
+        }
+        if sample < self.next {
+            return false;
+        }
+        if self.measure(backend, sweep, cand, offset) {
+            SWEEP_WINDOW_SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return true;
+        }
+        self.proved_nothing(sample);
+        false
+    }
+
+    /// A separation at sample `sample` proved nothing: wait twice as long as last time.
+    fn proved_nothing(&mut self, sample: usize) {
+        self.backoff = (2 * self.backoff).max(2);
+        self.next = sample + self.backoff;
+    }
+
+    /// Measure the separation of the reaching members at `offset` from the candidate: on a
+    /// positive one the window becomes the offsets it proves clear (`offset` among them).
+    fn measure(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        sweep: &Sweep,
+        (ch, cb): (Handle, &BBox),
+        offset: f64,
+    ) -> bool {
+        let d = sweep.d;
+        let body = *self.body.get_or_insert_with(|| {
+            if sweep.pieces.is_empty() {
+                return Ok(sweep.h);
+            }
+            // Every member whose box meets the candidate's at rest or at some sample: its box
+            // swept from rest to one step past the last sample.
+            let a = sweep.start.min(sweep.travel).min(0.0);
+            let b = sweep.start.max(sweep.travel).max(0.0) + sweep.step;
+            let reach: Vec<Handle> = sweep
+                .pieces
+                .iter()
+                .filter(|(_, pb)| {
+                    let swept = BBox {
+                        min: std::array::from_fn(|i| {
+                            (pb.min[i] + a * d[i]).min(pb.min[i] + b * d[i])
+                        }),
+                        max: std::array::from_fn(|i| {
+                            (pb.max[i] + a * d[i]).max(pb.max[i] + b * d[i])
+                        }),
+                    };
+                    boxes_overlap(&swept, cb)
+                })
+                .map(|(p, _)| *p)
+                .collect();
+            match reach.len() {
+                0 => Err(()),
+                n if n == sweep.pieces.len() => Ok(sweep.h),
+                _ => backend.compound(&reach).map_err(|_| ()),
+            }
+        });
+        let t = std::time::Instant::now();
+        let shift = [d[0] * offset, d[1] * offset, d[2] * offset];
+        let gap = body
+            .ok()
+            .and_then(|b| backend.locate(b, [0.0; 3], 0.0, shift).ok())
+            .and_then(|moved| backend.separation(moved, ch).ok());
+        SWEEP_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        SWEEP_WINDOW_MICROS.fetch_add(
+            t.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        match gap {
+            Some(g) if g.is_finite() && g > CLEAR_WINDOW_MARGIN_MM => {
+                let r = g - CLEAR_WINDOW_MARGIN_MM;
+                self.clear = Some([offset - r, offset + r]);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The members of `pieces` whose box, moved by `shift`, meets the candidate's box `cb`.
+fn pieces_near(pieces: &[(Handle, BBox)], shift: [f64; 3], cb: &BBox) -> Vec<Handle> {
+    pieces
+        .iter()
+        .filter(|(_, b)| {
+            let moved = BBox {
+                min: std::array::from_fn(|i| b.min[i] + shift[i]),
+                max: std::array::from_fn(|i| b.max[i] + shift[i]),
+            };
+            boxes_overlap(&moved, cb)
+        })
+        .map(|(p, _)| *p)
+        .collect()
+}
+
+/// The common volume of the moving body AT REST and the candidate `(ch, cb)` — the test that
+/// leaves out a candidate already overlapping it (an interference would read as a block all
+/// along the sweep). When the sweep judges on the collision meshes (the body has one), a pair
+/// proven apart shares nothing: meshes apart beyond both deviations, or — for a candidate
+/// without a mesh — a positive separation, which also opens the candidate's first clear window
+/// (`window`, reused by the sweep). Both are the 0 a boolean of two disjoint solids measures;
+/// any other pair is the kernel's boolean, as before.
+fn rest_overlap(
+    backend: &mut impl GeometryBackend,
+    sweep: &Sweep,
+    (ch, cb): (Handle, &BBox),
+    window: &mut ClearWindow,
+) -> Result<f64, ()> {
+    if !sweep.pieces.is_empty() && pieces_near(sweep.pieces, [0.0; 3], cb).is_empty() {
+        // No member's box meets the candidate's: the kernel's own box test skips every solid
+        // pair, and its common volume is 0.
+        return Ok(0.0);
+    }
+    if crate::collide::enabled() {
+        if let Some(mesh) = backend.collision_mesh(sweep.h) {
+            match backend.collision_mesh(ch) {
+                Some(cm) => {
+                    let v =
+                        crate::collide::judge_verdict(&mesh, &cm, MOTION_CLEARANCE_ALLOWANCE, 1.0);
+                    if matches!(v, crate::collide::Verdict::Apart(_)) {
+                        return Ok(0.0);
+                    }
+                }
+                None => {
+                    if window.measure(backend, sweep, (ch, cb), 0.0) {
+                        return Ok(0.0);
+                    }
+                    window.proved_nothing(0);
+                }
+            }
+        }
+    }
+    let t = std::time::Instant::now();
+    let v = backend.common_volume(sweep.h, ch).map_err(|_| ());
+    REST_KERNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    REST_KERNEL_MICROS.fetch_add(
+        t.elapsed().as_micros() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    v
+}
+
 /// [`lift_sweep`] for the retention proof, judged on the COLLISION MESHES
 /// ([`crate::collide`]) first: the same offsets, candidates and hit order; a pose whose
 /// meshes are apart or only in contact is clear, a proven overlap above the press-fit
 /// allowance is a block, and an undecided one is measured by the kernel as before. Without
 /// meshes (or with [`crate::collide::MESH_ENV`] off) it is exactly [`lift_sweep`].
-#[allow(clippy::too_many_arguments)]
-/// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1`): the kernel booleans of the mesh
-/// sweeps and their time. Counters only — never read by a decision.
-static SWEEP_KERNEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static SWEEP_KERNEL_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// `(h, pieces)`: the moving body and, when it is a compound of several members, each of
-/// them with its box — a sample the meshes leave to the kernel then measures only the members
+///
+/// The sweep's `pieces`: when the moving body is a compound of several members, each of them
+/// with its box — a sample the meshes leave to the kernel then measures only the members
 /// whose moved box meets the candidate's (every other solid pair is out of the kernel's own box
 /// test and adds nothing, so the volume is the same), instead of moving the whole compound.
-#[allow(clippy::too_many_arguments)]
+///
+/// A candidate is meshed when a sample first meets its box (one the sweep never reaches is
+/// never meshed — a candidate's mesh is the same whenever it is asked for). A candidate WITHOUT
+/// a mesh is cleared over whole stretches of the sweep by one separation each (its
+/// [`ClearWindow`] in `windows`, one per candidate, perhaps opened at rest by [`rest_overlap`])
+/// before any sample of it is measured by a boolean.
 fn mesh_lift_sweep(
     backend: &mut impl GeometryBackend,
-    (h, pieces): (Handle, &[(Handle, BBox)]),
+    sweep: &Sweep,
     bb: &BBox,
-    axis: [f64; 3],
     candidates: &[(usize, Handle, BBox)],
-    start: f64,
-    travel: f64,
-    step: f64,
+    mut windows: Vec<ClearWindow>,
     first_hit: bool,
 ) -> (Vec<usize>, bool) {
     use crate::collide::Verdict;
+    let Sweep {
+        h,
+        pieces,
+        d,
+        start,
+        travel,
+        step,
+    } = *sweep;
     let mesh = if crate::collide::enabled() {
         backend.collision_mesh(h)
     } else {
         None
     };
     let Some(mesh) = mesh else {
-        return lift_sweep(
-            backend, h, bb, axis, candidates, start, travel, step, first_hit,
-        );
+        return lift_sweep(backend, h, bb, d, candidates, start, travel, step, first_hit);
     };
-    let meshes: Vec<Option<crate::collide::MeshInstance>> = candidates
-        .iter()
-        .map(|(_, ch, _)| backend.collision_mesh(*ch))
-        .collect();
-    let d = axis;
+    let mut meshes: Vec<Option<Option<crate::collide::MeshInstance>>> =
+        vec![None; candidates.len()];
+    windows.resize_with(candidates.len(), ClearWindow::default);
     let mut hits = Vec::new();
     let mut tainted = false;
     let mut remaining: Vec<usize> = (0..candidates.len()).collect();
@@ -1920,6 +2160,7 @@ fn mesh_lift_sweep(
         return (hits, true);
     }
     let mut offset = start;
+    let mut sample = 0usize;
     while offset <= travel + 1e-9 && !remaining.is_empty() {
         let shift = [d[0] * offset, d[1] * offset, d[2] * offset];
         let moved_bb = BBox {
@@ -1945,26 +2186,26 @@ fn mesh_lift_sweep(
         let mut kernel_moved: Option<Result<Handle, ()>> = None;
         for k in touching {
             let (c, ch, cb) = candidates[k];
+            let near = pieces_near(pieces, shift, &cb);
+            if !pieces.is_empty() && near.is_empty() {
+                // No member reaches the candidate: nothing in common, clear (each member's
+                // mesh lies inside its box, so the meshes are apart too) — neither judged nor
+                // meshed.
+                continue;
+            }
             let verdict = meshes[k]
+                .get_or_insert_with(|| backend.collision_mesh(ch))
                 .as_ref()
                 .map(|cm| crate::collide::judge_verdict(&moved_mesh, cm, PRESS_FIT_ALLOWANCE, 1.0));
             let status = match verdict {
                 Some(Verdict::Apart(_) | Verdict::Touch) => Status::Pass,
                 Some(Verdict::Collide) => Status::Fail,
                 Some(Verdict::Unsure) | None => {
-                    let near: Vec<Handle> = pieces
-                        .iter()
-                        .filter(|(_, b)| {
-                            let moved = BBox {
-                                min: std::array::from_fn(|i| b.min[i] + shift[i]),
-                                max: std::array::from_fn(|i| b.max[i] + shift[i]),
-                            };
-                            boxes_overlap(&moved, &cb)
-                        })
-                        .map(|(p, _)| *p)
-                        .collect();
-                    if !pieces.is_empty() && near.is_empty() {
-                        // No member reaches the candidate: nothing in common, clear.
+                    // Meshes that overlap deeper than their contact band are no separation:
+                    // only a candidate the meshes cannot judge at all is windowed.
+                    if verdict.is_none()
+                        && windows[k].clears(backend, sweep, (ch, &cb), sample, offset)
+                    {
                         continue;
                     }
                     let moved = if pieces.is_empty() || near.len() == pieces.len() {
@@ -2017,6 +2258,7 @@ fn mesh_lift_sweep(
             }
         }
         offset += step;
+        sample += 1;
     }
     (hits, tainted)
 }
