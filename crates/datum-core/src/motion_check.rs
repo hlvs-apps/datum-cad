@@ -895,7 +895,8 @@ pub fn check_motion_in_view(
 }
 
 /// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1` prints them): the motion sweep's kernel
-/// probes ([`kernel_probe`]) and their time. Counters only — never read by a decision.
+/// probes ([`kernel_probes`]) and the wall time of their batches. Counters only — never read
+/// by a decision.
 static KERNEL_PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static KERNEL_PROBE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1736,7 +1737,7 @@ struct PanelNuts {
 
 /// The pair's probe at the moving body's relative pose `r` when it needs no kernel: the
 /// boxes' gap when they are apart, else the meshes' verdict when there are meshes and they
-/// decide it (pure: runs in parallel). `None`: the kernel measures it ([`kernel_probe`]).
+/// decide it (pure: runs in parallel). `None`: the kernel measures it ([`kernel_probes`]).
 fn quick_probe(
     t: &PairTask,
     mesh: Option<&(crate::collide::MeshInstance, crate::collide::MeshInstance)>,
@@ -1765,23 +1766,11 @@ fn mesh_probe(
     }
 }
 
-/// The kernel's measurement of `moving` placed at `r` against `still`: the separation when
-/// positive, else the common volume (a collision above the allowance, else a contact).
-fn kernel_probe(
-    backend: &mut impl GeometryBackend,
-    moving: Handle,
-    still: Handle,
-    r: &Transform,
-) -> Probe {
-    let started = std::time::Instant::now();
-    let probe = kernel_probe_untimed(backend, moving, still, r);
-    use std::sync::atomic::Ordering;
-    KERNEL_PROBES.fetch_add(1, Ordering::Relaxed);
-    KERNEL_PROBE_MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
-    probe
-}
-
-/// [`kernel_probe`] without its profiling counters.
+/// ONE kernel probe by the serial calls — the reference [`kernel_probes`] reads exactly as:
+/// `moving` placed at `r`, its separation from `still` when that is positive (above
+/// [`PROBE_APART_MM`]), else their common volume ([`volume_probe`]), the placed copy released
+/// again.
+#[cfg(test)]
 fn kernel_probe_untimed(
     backend: &mut impl GeometryBackend,
     moving: Handle,
@@ -1808,13 +1797,15 @@ fn kernel_probe_untimed(
 }
 
 /// The separation above which a kernel probe reads two bodies as apart without measuring
-/// their common volume ([`kernel_probe`]).
+/// their common volume ([`kernel_probes`]).
 const PROBE_APART_MM: f64 = 1e-6;
 
-/// Many INDEPENDENT kernel probes at once (`jobs`: moving body, still body, the moving one's
-/// relative pose), in order — each exactly [`kernel_probe`]'s: the backend answers the batch
-/// ([`GeometryBackend::pair_queries_until`]) as the serial calls would, whatever it runs
-/// concurrently. A pose that is no proper rotation is unmeasured without a query (as
+/// The kernel's measurements of many INDEPENDENT probes at once (`jobs`: moving body, still
+/// body, the moving one's relative pose), in order: each the moving body placed at its pose,
+/// its separation from the still one when positive, else their common volume (a collision
+/// above the allowance, else a contact). The backend answers the batch
+/// ([`GeometryBackend::pair_queries_until`]) exactly as the serial calls would, whatever it
+/// runs concurrently. A pose that is no proper rotation is unmeasured without a query (as
 /// [`crate::mechanism::place`] refuses it). `until_collision`: the caller reads the probes
 /// in order only up to the first collision — every probe up to it is `Some`, a probe after
 /// it may be `None` (not measured); otherwise every probe is `Some`.
@@ -1865,7 +1856,7 @@ fn kernel_probes(
     probes
 }
 
-/// A kernel probe's answer read as [`kernel_probe_untimed`] reads its calls: apart by the
+/// A kernel probe's answer read as the serial calls are read: apart by the
 /// separation when that is a finite value above [`PROBE_APART_MM`], else the common volume
 /// ([`volume_probe`]); unmeasured when the moving body could not be placed or the common
 /// volume could not be measured.
@@ -2461,11 +2452,21 @@ impl<B: GeometryBackend> Sampler for SplitSampler<'_, B> {
             }
             _ => vec![None; pts.len()],
         };
+        // The samples the meshes leave undecided: measured by the kernel all at once.
+        let jobs: Vec<(Handle, Handle, Transform)> = pts
+            .iter()
+            .zip(&quick)
+            .filter_map(|(p, q)| match (p.rel, q) {
+                (Some(r), None) => Some((self.moving.0, self.still.0, r)),
+                _ => None,
+            })
+            .collect();
+        let mut measured = kernel_probes(self.backend, &jobs, false).into_iter();
         for (p, quick) in pts.iter_mut().zip(quick) {
             p.probe = match (p.rel, quick) {
                 (None, _) => Probe::Unmeasured,
                 (Some(_), Some(q)) => q,
-                (Some(r), None) => kernel_probe(self.backend, self.moving.0, self.still.0, &r),
+                (Some(_), None) => measured.next().flatten().unwrap_or(Probe::Unmeasured),
             };
         }
     }
@@ -4155,7 +4156,7 @@ fn main() {
     // measurement, a pose that is no rigid motion), in order, also when the backend answers
     // the batch in another order, and when read until the first collision every probe up to it
     // is measured; fails_when=an answer is mapped to another sample, the batch reads a
-    // separation or a volume differently from kernel_probe, or a probe before the first
+    // separation or a volume differently from the serial calls, or a probe before the first
     // collision is left unmeasured (a collision found later than the serial loop finds it);
     // why_new=the batched dispatch is new; seam=GeometryBackend::pair_queries_until;
     // no_claim=the OCCT backend's concurrency (datum-occt tests/pair_batch.rs)
