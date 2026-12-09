@@ -15,14 +15,18 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
-    /// The memory now (`/proc/meminfo`, bounded by `/proc/self/cgroup`'s limits).
+    /// The memory now (`/proc/meminfo`, bounded by `/proc/self/cgroup`'s limits where
+    /// `/proc/self/mountinfo` mounts them).
     pub(crate) fn now() -> Memory {
         let host = std::fs::read_to_string("/proc/meminfo")
             .ok()
             .and_then(|t| kib_field(&t, "MemAvailable:"));
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+            .map(|t| cgroup_mounts(&t))
+            .unwrap_or_default();
         let cgroups = std::fs::read_to_string("/proc/self/cgroup")
             .ok()
-            .and_then(|t| cgroup_headroom(&t, std::path::Path::new("/sys/fs/cgroup")));
+            .and_then(|t| cgroup_headroom(&t, &mounts));
         Memory {
             available: match (host, cgroups) {
                 (Some(host), Some(cgroups)) => Some(host.min(cgroups)),
@@ -32,12 +36,71 @@ impl Memory {
     }
 }
 
+/// A mounted cgroup filesystem that holds memory limits ([`cgroup_mounts`]).
+#[derive(Clone, Debug, PartialEq)]
+struct CgroupMount {
+    /// cgroup v2 (`cgroup2`); else the v1 hierarchy with the memory controller.
+    unified: bool,
+    /// The cgroup the mount shows at its mount point (`/` unless a subtree is mounted).
+    root: std::path::PathBuf,
+    /// Where it is mounted.
+    point: std::path::PathBuf,
+}
+
+/// The cgroup filesystems `mountinfo` (`/proc/self/mountinfo`) lists that can hold memory
+/// limits: every `cgroup2` mount and every v1 `cgroup` mount with the memory controller,
+/// each with the cgroup at its mount point (a container's own subtree, say) and the place.
+fn cgroup_mounts(mountinfo: &str) -> Vec<CgroupMount> {
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            let (head, tail) = line.split_once(" - ")?;
+            let head: Vec<&str> = head.split(' ').collect();
+            let mut tail = tail.split(' ');
+            let unified = match (tail.next()?, tail.nth(1).unwrap_or("")) {
+                ("cgroup2", _) => true,
+                ("cgroup", options) if options.split(',').any(|o| o == "memory") => false,
+                _ => return None,
+            };
+            Some(CgroupMount {
+                unified,
+                root: mount_path(head.get(3)?),
+                point: mount_path(head.get(4)?),
+            })
+        })
+        .collect()
+}
+
+/// A `mountinfo` path field: its octal escapes (`\040` for a space) decoded.
+fn mount_path(field: &str) -> std::path::PathBuf {
+    let mut out = Vec::with_capacity(field.len());
+    let mut rest = field.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        let code = tail
+            .get(..3)
+            .filter(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)))
+            .and_then(|d| u8::from_str_radix(std::str::from_utf8(d).ok()?, 8).ok());
+        match (byte, code) {
+            (b'\\', Some(code)) => {
+                out.push(code);
+                rest = &tail[3..];
+            }
+            _ => {
+                out.push(byte);
+                rest = tail;
+            }
+        }
+    }
+    std::path::PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+}
+
 /// What the memory limits of the cgroups `proc_cgroup` (`/proc/self/cgroup`) names still
-/// allow, under the cgroup filesystem `root`: the least headroom (limit − usage) of the
-/// process's cgroup and every ancestor — cgroup v2's `memory.max` − `memory.current`, v1's
-/// `memory.limit_in_bytes` − `memory.usage_in_bytes`. `None` when no cgroup sets a limit
-/// (`max`) or none can be read: the host's memory is then the bound.
-fn cgroup_headroom(proc_cgroup: &str, root: &std::path::Path) -> Option<u64> {
+/// allow, where `mounts` ([`cgroup_mounts`]) shows them: the least headroom of the process's
+/// cgroup and every ancestor its mount shows (a container sees its own subtree) — cgroup v2's
+/// `memory.max` − `memory.current`, v1's `memory.limit_in_bytes` − `memory.usage_in_bytes`.
+/// `None` when no cgroup sets a limit (`max`) or none can be read: the host's memory is then
+/// the bound.
+fn cgroup_headroom(proc_cgroup: &str, mounts: &[CgroupMount]) -> Option<u64> {
     let mut least: Option<u64> = None;
     for line in proc_cgroup.lines() {
         let mut fields = line.splitn(3, ':');
@@ -46,28 +109,36 @@ fn cgroup_headroom(proc_cgroup: &str, root: &std::path::Path) -> Option<u64> {
         else {
             continue;
         };
-        let (base, limit_file, usage_file) = if controllers.is_empty() {
-            (root.to_path_buf(), "memory.max", "memory.current")
+        let unified = if controllers.is_empty() {
+            true
         } else if controllers.split(',').any(|c| c == "memory") {
-            (
-                root.join("memory"),
-                "memory.limit_in_bytes",
-                "memory.usage_in_bytes",
-            )
+            false
         } else {
             continue;
         };
-        let own = std::path::Path::new(path.trim_start_matches('/'));
-        for depth in 0..=own.components().count() {
-            let dir = base.join(own.components().take(depth).collect::<std::path::PathBuf>());
-            let read = |file: &str| {
-                std::fs::read_to_string(dir.join(file))
-                    .ok()
-                    .and_then(|t| t.trim().parse::<u64>().ok())
+        let (limit_file, usage_file) = if unified {
+            ("memory.max", "memory.current")
+        } else {
+            ("memory.limit_in_bytes", "memory.usage_in_bytes")
+        };
+        for mount in mounts.iter().filter(|m| m.unified == unified) {
+            // The process's cgroup below the mount's root; one outside it is not shown here.
+            let Ok(own) = std::path::Path::new(path).strip_prefix(&mount.root) else {
+                continue;
             };
-            if let (Some(limit), Some(usage)) = (read(limit_file), read(usage_file)) {
-                let room = limit.saturating_sub(usage);
-                least = Some(least.map_or(room, |l| l.min(room)));
+            for depth in 0..=own.components().count() {
+                let dir = mount
+                    .point
+                    .join(own.components().take(depth).collect::<std::path::PathBuf>());
+                let read = |file: &str| {
+                    std::fs::read_to_string(dir.join(file))
+                        .ok()
+                        .and_then(|t| t.trim().parse::<u64>().ok())
+                };
+                if let (Some(limit), Some(usage)) = (read(limit_file), read(usage_file)) {
+                    let room = limit.saturating_sub(usage);
+                    least = Some(least.map_or(room, |l| l.min(room)));
+                }
             }
         }
     }
@@ -297,11 +368,12 @@ mod tests {
 
     // Value: protects=a memory-limited container or CI job schedules by what its cgroups still
     // allow, not by the host's free memory: the least headroom of the process's cgroup and its
-    // ancestors, v2 and v1, and no bound at all when every limit is `max`; fails_when=the
-    // headroom ignores an ancestor's limit, the usage, or a v1 hierarchy (several large jobs
-    // start on a roomy host and the container is OOM-killed); why_new=a review found the
-    // schedulers reading only `/proc/meminfo`; seam=none; no_claim=`memory.high` (throttles,
-    // never kills) and swap.
+    // ancestors, v2 and v1, found where `mountinfo` mounts them (a container's own subtree
+    // too), and no bound at all when every limit is `max`; fails_when=the headroom ignores an
+    // ancestor's limit, the usage, a v1 hierarchy or a subtree mount (several large jobs start
+    // on a roomy host and the container is OOM-killed); why_new=reviews found the schedulers
+    // reading only `/proc/meminfo`, then the limits looked up under a fixed mount; seam=none;
+    // no_claim=`memory.high` (throttles, never kills), swap and the page cache.
     #[test]
     fn cgroup_limits_bound_the_headroom() {
         let dir = tempfile::tempdir().expect("dir");
@@ -311,34 +383,96 @@ mod tests {
             std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
             std::fs::write(path, text).expect("write");
         };
+        let mount = |unified: bool, cgroup: &str, at: &str| CgroupMount {
+            unified,
+            root: cgroup.into(),
+            point: root.join(at),
+        };
+        let mounts = [mount(true, "/", "v2"), mount(false, "/", "v1")];
         // v2: the job's own cgroup is unlimited, its parent allows 1000 and uses 400.
-        put("memory.max", "max\n");
-        put("memory.current", "9000\n");
-        put("ci/memory.max", "1000\n");
-        put("ci/memory.current", "400\n");
-        put("ci/job/memory.max", "max\n");
-        put("ci/job/memory.current", "300\n");
-        assert_eq!(cgroup_headroom("0::/ci/job\n", root), Some(600));
-        assert_eq!(cgroup_headroom("0::/\n", root), None, "no limit: no bound");
+        put("v2/memory.max", "max\n");
+        put("v2/memory.current", "9000\n");
+        put("v2/ci/memory.max", "1000\n");
+        put("v2/ci/memory.current", "400\n");
+        put("v2/ci/job/memory.max", "max\n");
+        put("v2/ci/job/memory.current", "300\n");
+        assert_eq!(cgroup_headroom("0::/ci/job\n", &mounts), Some(600));
+        assert_eq!(
+            cgroup_headroom("0::/\n", &mounts),
+            None,
+            "no limit: no bound"
+        );
         // v1 (and a hybrid listing): the memory controller's hierarchy, the least of both.
-        put("memory/docker/x/memory.limit_in_bytes", "2000\n");
-        put("memory/docker/x/memory.usage_in_bytes", "1500\n");
-        put("memory/memory.limit_in_bytes", "9223372036854771712\n");
-        put("memory/memory.usage_in_bytes", "100\n");
+        put("v1/docker/x/memory.limit_in_bytes", "2000\n");
+        put("v1/docker/x/memory.usage_in_bytes", "1500\n");
+        put("v1/memory.limit_in_bytes", "9223372036854771712\n");
+        put("v1/memory.usage_in_bytes", "100\n");
         assert_eq!(
-            cgroup_headroom("4:cpu,memory:/docker/x\n3:pids:/docker/x\n", root),
+            cgroup_headroom("4:cpu,memory:/docker/x\n3:pids:/docker/x\n", &mounts),
             Some(500)
         );
         assert_eq!(
-            cgroup_headroom("4:memory:/docker/x\n0::/ci/job\n", root),
+            cgroup_headroom("4:memory:/docker/x\n0::/ci/job\n", &mounts),
             Some(500)
         );
+        // A container that sees its own subtree: `/tenant` mounted at `sub`, the job's limit
+        // under `sub/job`, not `sub/tenant/job`; a cgroup outside the mount is not shown.
+        put("sub/memory.max", "5000\n");
+        put("sub/memory.current", "1000\n");
+        put("sub/job/memory.max", "800\n");
+        put("sub/job/memory.current", "500\n");
+        let tenant = [mount(true, "/tenant", "sub")];
+        assert_eq!(cgroup_headroom("0::/tenant/job\n", &tenant), Some(300));
+        assert_eq!(cgroup_headroom("0::/other\n", &tenant), None);
         // Usage over the limit leaves no headroom; unreadable files are no bound.
-        put("tight/memory.max", "100\n");
-        put("tight/memory.current", "150\n");
-        assert_eq!(cgroup_headroom("0::/tight\n", root), Some(0));
-        assert_eq!(cgroup_headroom("0::/missing\n", root), None);
-        assert_eq!(cgroup_headroom("", root), None);
+        put("v2/tight/memory.max", "100\n");
+        put("v2/tight/memory.current", "150\n");
+        assert_eq!(cgroup_headroom("0::/tight\n", &mounts), Some(0));
+        assert_eq!(cgroup_headroom("0::/missing\n", &mounts), None);
+        assert_eq!(cgroup_headroom("", &mounts), None);
+        assert_eq!(
+            cgroup_headroom("0::/ci/job\n", &[]),
+            None,
+            "nothing mounted"
+        );
+    }
+
+    // Value: protects=the cgroup limits are looked up where `/proc/self/mountinfo` mounts
+    // them: v2 mounts and the v1 memory hierarchy, with their root and an escaped mount point;
+    // fails_when=another filesystem, a v1 hierarchy without memory, or the optional fields
+    // read as a cgroup mount, or a mount point with a space is not decoded; why_new=the
+    // headroom no longer assumes `/sys/fs/cgroup`; seam=none; no_claim=the kernel's real file.
+    #[test]
+    fn cgroup_mounts_come_from_mountinfo() {
+        let info = "\
+22 1 0:21 / /proc rw,nosuid shared:12 - proc proc rw
+30 25 0:26 / /sys/fs/cgroup rw,nosuid shared:4 - cgroup2 cgroup2 rw,nsdelegate
+31 25 0:27 /tenant /my\\040cgroups rw - cgroup2 cgroup2 rw
+40 30 0:35 / /sys/fs/cgroup/cpu rw shared:7 - cgroup cgroup rw,cpu,cpuacct
+41 30 0:36 /docker/x /sys/fs/cgroup/memory rw shared:8 master:2 - cgroup cgroup rw,memory
+50 1 8:1 / / rw - ext4 /dev/sda1 rw
+";
+        assert_eq!(
+            cgroup_mounts(info),
+            vec![
+                CgroupMount {
+                    unified: true,
+                    root: "/".into(),
+                    point: "/sys/fs/cgroup".into(),
+                },
+                CgroupMount {
+                    unified: true,
+                    root: "/tenant".into(),
+                    point: "/my cgroups".into(),
+                },
+                CgroupMount {
+                    unified: false,
+                    root: "/docker/x".into(),
+                    point: "/sys/fs/cgroup/memory".into(),
+                },
+            ]
+        );
+        assert_eq!(cgroup_mounts(""), vec![]);
     }
 
     #[test]

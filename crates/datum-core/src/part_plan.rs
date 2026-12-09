@@ -263,24 +263,48 @@ struct MachinePrints<'d> {
     coils: Vec<(CoilKey<'d>, usize)>,
     /// Every purchased item the machine installs ([`purchased_inventory`]), by its BOM line.
     purchased: Vec<(crate::bom::LineKey, usize)>,
-    /// How many glued joints the machine bonds (the BOM's adhesive consumables line).
-    glued: usize,
+    /// Every glued joint the machine bonds (the BOM's adhesive consumables line), grouped by
+    /// the prints it bonds ([`Bond`]), counted.
+    glued: Vec<(Bond, usize)>,
 }
 
-/// How many glued joints `graph` bonds: its `glue` connectors, each once.
-fn glued_joints(design: &Design, graph: &crate::assembly::AssemblyGraph) -> usize {
-    graph
-        .edges
-        .iter()
-        .map(|edge| edge.connector)
-        .filter(|&c| {
-            design
-                .connectors
-                .get(c)
-                .is_some_and(|c| c.kind == crate::ir::ConnectorKind::Glued)
-        })
-        .collect::<BTreeSet<usize>>()
-        .len()
+/// One glued joint as the prints see it: the prints of the two parts it bonds (`None`: a part
+/// without a digest), either way round — the same bond in another pose of the machine, another
+/// bond when it joins other parts.
+#[derive(Clone, Copy)]
+struct Bond(Option<PrintKey>, Option<PrintKey>);
+
+impl PartialEq for Bond {
+    fn eq(&self, other: &Self) -> bool {
+        (self.0 == other.0 && self.1 == other.1) || (self.0 == other.1 && self.1 == other.0)
+    }
+}
+
+/// The glued joints `graph` bonds — its `glue` connectors, each once — by the prints they bond
+/// ([`Bond`]), counted, in order of first appearance.
+fn glued_joints(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    keys: &PrintKeys<'_>,
+) -> Vec<(Bond, usize)> {
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    let mut out: Vec<(Bond, usize)> = Vec::new();
+    for edge in &graph.edges {
+        let glued = design
+            .connectors
+            .get(edge.connector)
+            .is_some_and(|c| c.kind == crate::ir::ConnectorKind::Glued);
+        if !glued || !seen.insert(edge.connector) {
+            continue;
+        }
+        let print = |member: usize| graph.parts.get(member).and_then(|p| keys.key(p.shape));
+        let bond = Bond(print(edge.a), print(edge.b));
+        match out.iter_mut().find(|(b, _)| *b == bond) {
+            Some((_, n)) => *n += 1,
+            None => out.push((bond, 1)),
+        }
+    }
+    out
 }
 
 /// The purchased items `graph` installs — each bolt's fastener and washer (an edge of the
@@ -388,7 +412,8 @@ fn coil_inventory<'d>(sites: &[CoilSite<'d>]) -> Vec<(CoilKey<'d>, usize)> {
 /// Whether two deliverables are the SAME machine (another pose of it): the same digested
 /// prints, each as often, as many prints without a digest, the same living hinges, the same
 /// printed coils and the same purchased items (fasteners, washers, norm panel nuts, metal
-/// springs), each as often, and as many glued joints. Prints without a digest cannot be
+/// springs), each as often, and the same glued joints (by the prints they bond), each as
+/// often. Prints without a digest cannot be
 /// compared, so a matching pose still plans them again (an extra file rather than a lost part).
 fn same_machine(keys: &PrintKeys<'_>, a: &MachinePrints<'_>, b: &MachinePrints<'_>) -> bool {
     a.undigested == b.undigested
@@ -401,7 +426,7 @@ fn same_machine(keys: &PrintKeys<'_>, a: &MachinePrints<'_>, b: &MachinePrints<'
         })
         && same_counts(&a.coils, &b.coils)
         && same_counts(&a.purchased, &b.purchased)
-        && a.glued == b.glued
+        && same_counts(&a.glued, &b.glued)
 }
 
 /// An emit that is ANOTHER POSE of a mechanism an earlier emit planned ([`same_machine`]: the
@@ -591,7 +616,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 hinges: here_hinges,
                 coils: coil_inventory(&emit_coils[e]),
                 purchased: purchased_inventory(design, &graph),
-                glued: glued_joints(design, &graph),
+                glued: glued_joints(design, &graph, keys),
             };
             let same_pose = machines.iter().any(|m| same_machine(keys, m, &prints));
             repeated_pose[e] = same_pose;
@@ -1667,7 +1692,7 @@ mod tests {
     // ignores the glued joints, so the second machine counts as another pose and the BOM drops
     // its screw, coil, nut and its bonds (adhesive for 2 bonded joints instead of 3);
     // why_new=a review found the glued joints missing from the machine comparison; seam=none;
-    // no_claim=WHICH parts a bond joins (two machines with as many bonds elsewhere are one).
+    // no_claim=which parts a bond joins ([`a_bond_between_other_parts_is_another_machine`]).
     #[test]
     fn another_bond_is_another_machine() {
         let src = nut_machines(
@@ -1705,6 +1730,56 @@ mod tests {
             glued, 3,
             "the pressed machine's two bonds and the released one's"
         );
+        assert_eq!(
+            parts,
+            counted(&[("deckel", 2), ("feder", 2), ("grundplatte", 2)])
+        );
+    }
+
+    // Value: protects=two emits with the same prints, coils, purchased items and as many glued
+    // joints, but a bond between OTHER parts, are two machines: the BOM counts both machines'
+    // screws, coils, nuts and bonds, the export both machines' prints; fails_when=`same_machine`
+    // compares only how many joints are glued, so the second machine counts as another pose
+    // and the BOM drops its screw, coil, nut and bond; why_new=a review found a bond's parts
+    // missing from the machine comparison; seam=none; no_claim=two bonds between the same
+    // prints at other places (one machine).
+    #[test]
+    fn a_bond_between_other_parts_is_another_machine() {
+        let src = nut_machines(
+            "fn main() {
+                process fdm;
+                let pressed = plunger(10N, 24mm, 7, cap_screw(M2, 6), hex_nut(M10));
+                let released = plunger(0N, 24mm, 7, cap_screw(M2, 6), hex_nut(M10));
+                emit pressed;
+                emit released;
+            }",
+        );
+        let to_base = "glue(provide(base.g, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 2mm, 2mm, 4mm)),
+                     provide(glued.g, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 2mm, 2mm, 0mm)));";
+        assert!(src.contains(to_base), "the nut machine changed");
+        // The pressed machine bonds the block onto its cap, the released one onto its base.
+        let src = src.replace(
+            to_base,
+            &format!(
+                "if press > 5N {{
+                    glue(provide(cap.g, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 40mm, 12mm, 4mm)),
+                         provide(glued.g, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 2mm, 2mm, 0mm)));
+                }}
+                if press < 5N {{
+                    {to_base}
+                }}"
+            ),
+        );
+        let (bom, glued, parts, _) = machine_counts(&src);
+        assert_eq!(
+            bom,
+            [
+                (2, "M10".to_string()),
+                (2, "M2x6".to_string()),
+                (2, COIL_LINE.to_string())
+            ]
+        );
+        assert_eq!(glued, 2, "each machine's bond");
         assert_eq!(
             parts,
             counted(&[("deckel", 2), ("feder", 2), ("grundplatte", 2)])

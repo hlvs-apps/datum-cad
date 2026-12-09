@@ -755,15 +755,21 @@ impl GateCache {
         out
     }
 
-    /// Delete the least recently used entries (never `keep`) until the total fits.
+    /// Delete the least recently used entries (never `keep`) until the total fits. A file
+    /// with an entry's name that does not hold one ([`holds_entry`]: another tool's, in a
+    /// configured directory) is never deleted and, once seen, no longer counted.
     fn evict(&self, keep: &Path) -> std::io::Result<()> {
         let entries = self.entries();
         let mut total: u64 = entries.iter().map(|e| e.2).sum();
-        for (_, _, size, path) in &entries {
+        for (_, name, size, path) in &entries {
             if total <= self.max_bytes {
                 break;
             }
             if path == keep {
+                continue;
+            }
+            if !holds_entry(path, name) {
+                total = total.saturating_sub(*size);
                 continue;
             }
             match std::fs::remove_file(path) {
@@ -786,6 +792,26 @@ fn is_entry_name(name: &str) -> bool {
             && stem.len() == 64
             && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
+}
+
+/// Whether the file `path`, named `name` ([`is_entry_name`]), holds what this cache writes —
+/// read from its first bytes only: a [`crate::verdict_cache`] entry's magic, or a gate
+/// entry's opening JSON (its format, then its key material naming the datum version). A
+/// configured directory's other files of such a name are never evicted.
+fn holds_entry(path: &Path, name: &str) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(256);
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.take(256).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if name.ends_with(&format!(".{BLOB_EXTENSION}")) {
+        return head.starts_with(crate::verdict_cache::MAGIC);
+    }
+    const MATERIAL: &[u8] = br#"\"datum_version\":\""#;
+    head.starts_with(br#"{"format":"#) && head.windows(MATERIAL.len()).any(|w| w == MATERIAL)
 }
 
 /// `$XDG_CACHE_HOME/datum/gate`, else `$HOME/.cache/datum/gate`; `None` when neither
@@ -1106,6 +1132,8 @@ mod tests {
         assert!(cache.load(&ka).is_none(), "an empty cache misses");
         cache.store(&ka, &empty_verdict()).unwrap();
         assert_eq!(cache.load(&ka), Some(empty_verdict()));
+        // The stored file is the cache's own: eviction may delete it.
+        assert!(holds_entry(&cache.path(&ka), &format!("{}.json", ka.hex)));
         // A joint entry is no motion verdict.
         assert!(cache.load_motion(&ka).is_none());
         // A's entry placed under B's name is foreign: a miss.
@@ -1136,20 +1164,27 @@ mod tests {
 
     // Value: protects=after a store the least recently used entries go first until the total
     // fits the cap, the entry just stored is never evicted, and files the cache does not own
-    // (a configured directory's other `.verdict` / `.json` files) are never deleted;
-    // fails_when=the eviction order flips, it skips the cap check, it deletes the new entry or
-    // an older foreign file; why_new=evict() had no test, and a review found it deleting any
-    // `*.verdict` file; seam=none; no_claim=filesystems whose modification times cannot be set
+    // (a configured directory's other `.verdict` / `.json` files, even named like an entry)
+    // are never deleted; fails_when=the eviction order flips, it skips the cap check, it
+    // deletes the new entry or an older foreign file; why_new=evict() had no test, and reviews
+    // found it deleting any `*.verdict` file, then any file named like an entry; seam=none;
+    // no_claim=filesystems whose modification times cannot be set
     #[test]
     fn a_store_evicts_the_least_recently_used_entries_down_to_the_cap() {
         let dir = tempfile::tempdir().unwrap();
         let cache = GateCache {
             dir: dir.path().to_path_buf(),
-            max_bytes: 25,
+            max_bytes: 50,
+        };
+        // A verdict-cache entry: its magic, then (here) padding — 20 bytes.
+        let entry = |fill: u8| {
+            let mut b = crate::verdict_cache::MAGIC.to_vec();
+            b.resize(20, fill);
+            b
         };
         let names = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
         for (i, n) in names.iter().enumerate() {
-            std::fs::write(cache.blob_path(n), [b'x'; 10]).unwrap();
+            std::fs::write(cache.blob_path(n), entry(b'x')).unwrap();
             let age = std::time::Duration::from_secs(1_000 * (3 - i as u64));
             let t = SystemTime::UNIX_EPOCH + age;
             std::fs::File::options()
@@ -1164,10 +1199,12 @@ mod tests {
             "notes.verdict",
             "settings.json",
             &format!("{}.json", "A".repeat(64)),
+            &format!("{}.json", "5".repeat(64)),
+            &format!("{}.{BLOB_EXTENSION}", "6".repeat(64)),
         ];
         for name in foreign {
             let path = cache.dir.join(name);
-            std::fs::write(&path, [b'z'; 10]).unwrap();
+            std::fs::write(&path, br#"{"tool":"other"}"#).unwrap();
             std::fs::File::options()
                 .write(true)
                 .open(&path)
@@ -1175,13 +1212,18 @@ mod tests {
                 .set_modified(SystemTime::UNIX_EPOCH)
                 .unwrap();
         }
-        // 30 bytes stored, 10 new: the two oldest (names[2], then names[1]) go.
+        // 60 bytes stored, 20 new: the two oldest (names[2], then names[1]) go.
         let new = "4".repeat(64);
-        cache.store_blob(&new, &[b'y'; 10]).unwrap();
+        cache.store_blob(&new, &entry(b'y')).unwrap();
         for name in foreign {
             assert!(cache.dir.join(name).exists(), "{name} was deleted");
         }
-        let mut kept: Vec<String> = cache.entries().into_iter().map(|e| e.1).collect();
+        let mut kept: Vec<String> = cache
+            .entries()
+            .into_iter()
+            .filter(|e| holds_entry(&e.3, &e.1))
+            .map(|e| e.1)
+            .collect();
         kept.sort();
         let mut want = vec![
             format!("{}.{BLOB_EXTENSION}", names[0]),
@@ -1189,6 +1231,6 @@ mod tests {
         ];
         want.sort();
         assert_eq!(kept, want);
-        assert_eq!(cache.load_blob(&new).as_deref(), Some(&[b'y'; 10][..]));
+        assert_eq!(cache.load_blob(&new), Some(entry(b'y')));
     }
 }

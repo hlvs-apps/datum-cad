@@ -68,7 +68,8 @@
 //! - the exact IR: SHA-256 of the design's `Debug` rendering plus every field it omits
 //!   (the manufacturing record, the member-name tables, the view flags), and the content of
 //!   every imported asset ([`asset_digest`]: read through the import's guard; nothing is
-//!   cached in a run whose STEP asset names other files, which the kernel's import reads too);
+//!   cached in a run whose STEP asset names other files, which the kernel's import reads too,
+//!   and no unit is stored once an asset's file changed since: [`changed_asset`]);
 //! - the SOURCE MAP (every file's path and text: diagnostics are rendered from it);
 //! - the unit's own inputs (`Debug`, exact: floats print their shortest round-trip form):
 //!   the deliverable's root and name, its joint rows and the gate's insertion orders, the
@@ -114,8 +115,8 @@ use crate::gate_cache::{hex, sha_hex, GateCache};
 /// Bump when the stored form changes (the source hash covers every code change).
 pub(crate) const FORMAT: u32 = 2;
 
-/// The first bytes of every entry.
-const MAGIC: &[u8] = b"datum-verdict\n";
+/// The first bytes of every entry (eviction deletes no `.verdict` file without them).
+pub(crate) const MAGIC: &[u8] = b"datum-verdict\n";
 
 /// Debug TRACE switches: a run with any of them set prints lines of its own, so it neither
 /// reads nor writes the cache.
@@ -269,6 +270,9 @@ fn design_sha(design: &Design) -> String {
 pub(crate) struct Digest {
     design: String,
     assets: Vec<(String, String)>,
+    /// Each imported asset's file as it was fingerprinted ([`FileStamp`]): a unit is not
+    /// stored when one changed since ([`Unit::store`]).
+    stamps: Vec<(String, FileStamp)>,
     source: String,
 }
 
@@ -280,9 +284,13 @@ impl Digest {
         cache()?;
         let t0 = datum_core::profile::Stamp::now();
         let mut assets = Vec::with_capacity(design.imported_assets.len());
+        let mut stamps = Vec::with_capacity(design.imported_assets.len());
         for a in &design.imported_assets {
             match asset_digest(a) {
-                Ok(content) => assets.push((a.path.clone(), content)),
+                Ok((content, stamp)) => {
+                    assets.push((a.path.clone(), content));
+                    stamps.push((a.path.clone(), stamp));
+                }
                 Err(why) => {
                     profile(format_args!(
                         "off for this run: the imported `{}` {why}",
@@ -295,6 +303,7 @@ impl Digest {
         let digest = Digest {
             design: design_sha(design),
             assets,
+            stamps,
             source: debug_sha(source),
         };
         datum_core::ride_assembly::note("verdict cache: the key digests", t0);
@@ -306,14 +315,16 @@ impl Digest {
 /// build-time asset gate): a regular file (a FIFO or a device is never opened: the read could
 /// block), inside the project root the loader recorded (a symlink swapped in since cannot
 /// point the read elsewhere). `Err` (why) when the asset cannot be fingerprinted WHOLE: the
-/// guard refuses it, it cannot be read, or it is a STEP file that names other files
-/// ([`names_other_files`]: the kernel's import reads those too, and no key holds their bytes).
-fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<String, String> {
+/// guard refuses it, it cannot be read, it changed while it was read, or it is a STEP file
+/// that names other files ([`names_other_files`]: the kernel's import reads those too, and no
+/// key holds their bytes). With the digest, the file's [`FileStamp`] from before the read.
+fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<(String, FileStamp), String> {
     let path = std::path::Path::new(&asset.path);
     let meta = std::fs::metadata(path).map_err(|e| format!("cannot be read: {e}"))?;
     if !meta.is_file() {
         return Err("is not a regular file".into());
     }
+    let stamp = FileStamp::of(&meta);
     if let Some(root) = &asset.root {
         let real = std::fs::canonicalize(path).map_err(|e| format!("cannot be resolved: {e}"))?;
         if datum_core::module::asset_escapes_root(std::path::Path::new(root), &real) {
@@ -321,20 +332,60 @@ fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<String, String>
         }
     }
     let bytes = std::fs::read(path).map_err(|e| format!("cannot be read: {e}"))?;
+    if FileStamp::now(path).as_ref() != Some(&stamp) {
+        return Err("changed while it was read".into());
+    }
     if asset.format == datum_core::ir::AssetFormat::Step && names_other_files(&bytes) {
         return Err("references other files (STEP external references)".into());
     }
-    Ok(sha_hex(&bytes))
+    Ok((sha_hex(&bytes), stamp))
+}
+
+/// What an imported asset's file looked like: its size, its modification time and (unix)
+/// its device, inode and status-change time. A file replaced (renamed over) or rewritten
+/// since differs — the run's geometry may then have read other bytes than its key holds.
+#[derive(Clone, Debug, PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    node: (u64, u64, i64, i64),
+}
+
+impl FileStamp {
+    fn of(meta: &std::fs::Metadata) -> FileStamp {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            node: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+
+    /// The stamp of `path` now; `None` when it cannot be read.
+    fn now(path: &std::path::Path) -> Option<FileStamp> {
+        std::fs::metadata(path).ok().map(|m| FileStamp::of(&m))
+    }
+}
+
+/// The first asset of `stamps` whose file is no longer as it was fingerprinted.
+fn changed_asset(stamps: &[(String, FileStamp)]) -> Option<&str> {
+    stamps
+        .iter()
+        .find(|(path, stamp)| FileStamp::now(std::path::Path::new(path)).as_ref() != Some(stamp))
+        .map(|(path, _)| path.as_str())
 }
 
 /// Whether STEP `bytes` hold a `DOCUMENT_FILE` entity: the external file reference OpenCASCADE's
 /// STEP reader resolves (`STEPConstruct_ExternRefs`), reading another file. Case-insensitive,
 /// anywhere in the file: a match in a name or a comment only turns the cache off for the run.
 fn names_other_files(bytes: &[u8]) -> bool {
-    const KEY: &[u8] = b"DOCUMENT_FILE";
+    const ENTITY: &[u8] = b"DOCUMENT_FILE";
     bytes
-        .windows(KEY.len())
-        .any(|w| w.eq_ignore_ascii_case(KEY))
+        .windows(ENTITY.len())
+        .any(|w| w.eq_ignore_ascii_case(ENTITY))
 }
 
 /// The key material of a unit (one JSON object, canonical: every field a string or a list);
@@ -641,6 +692,8 @@ pub(crate) struct Unit {
     cache: GateCache,
     hex: String,
     material: String,
+    /// The imported assets as they were fingerprinted ([`Digest::stamps`]).
+    stamps: Vec<(String, FileStamp)>,
     /// What the profile lines call it.
     what: String,
 }
@@ -661,6 +714,7 @@ impl Unit {
             cache,
             hex: sha_hex(material.as_bytes()),
             material,
+            stamps: digest.stamps.clone(),
             what,
         })
     }
@@ -677,8 +731,17 @@ impl Unit {
         })
     }
 
-    /// Store `transcript` and `outcome` (best effort: a failure is a profile line).
+    /// Store `transcript` and `outcome` (best effort: a failure is a profile line) — not
+    /// when an imported asset changed since it was fingerprinted ([`changed_asset`]): the
+    /// verdict may hold another revision's geometry than its key names.
     fn store<T: Outcome>(&self, transcript: &Transcript, outcome: &T) {
+        if let Some(path) = changed_asset(&self.stamps) {
+            profile(format_args!(
+                "{} not stored: the imported `{path}` changed during the run",
+                self.what
+            ));
+            return;
+        }
         let Some(code) = outcome.encode() else {
             return;
         };
@@ -1466,6 +1529,7 @@ mod tests {
         Digest {
             design: design_sha(d),
             assets: Vec::new(),
+            stamps: Vec::new(),
             source: debug_sha(source),
         }
     }
@@ -1726,12 +1790,15 @@ mod tests {
 
     // Value: protects=the verdict key's asset fingerprint covers EVERYTHING the import reads,
     // read only through the import's own guard: a STEP that names other files, a FIFO and a
-    // symlink out of the project root stand the cache down instead of being keyed;
-    // fails_when=a STEP with external references is keyed by its own bytes only (a changed
-    // referenced component serves a stale PASS), the digest opens a FIFO (the command blocks)
-    // or follows a symlink out of the root; why_new=a review found the digest reading assets
-    // unguarded and blind to STEP external references; seam=none; no_claim=the import's own
-    // handling of those files (geom.rs's E0445 / E0458, the kernel's ExternRefs).
+    // symlink out of the project root stand the cache down instead of being keyed, and a file
+    // replaced since it was fingerprinted stores nothing; fails_when=a STEP with external
+    // references is keyed by its own bytes only (a changed referenced component serves a
+    // stale PASS), the digest opens a FIFO (the command blocks) or follows a symlink out of
+    // the root, or a verdict on a file replaced mid-run is stored under the old revision's
+    // key; why_new=reviews found the digest reading assets unguarded, blind to STEP external
+    // references and to a replacement during the run; seam=none; no_claim=the import's own
+    // handling of those files (geom.rs's E0445 / E0458, the kernel's ExternRefs), and a file
+    // replaced before the digest is taken.
     #[cfg(unix)]
     #[test]
     fn an_asset_is_fingerprinted_whole_through_the_import_guard() {
@@ -1743,8 +1810,20 @@ mod tests {
             "ISO-10303-21;\nDATA;\n#1=PRODUCT('a','a','',());\nENDSEC;\n",
         )
         .expect("write");
-        let digest = asset_digest(&asset(&plain, &root)).expect("a plain STEP is keyed");
+        let (digest, stamp) = asset_digest(&asset(&plain, &root)).expect("a plain STEP is keyed");
         assert_eq!(digest, sha_hex(&std::fs::read(&plain).expect("read")));
+        // Replaced since it was fingerprinted (another revision renamed over it, the same
+        // size): its verdict is not stored.
+        let stamps = [(plain.to_string_lossy().into_owned(), stamp)];
+        assert_eq!(changed_asset(&stamps), None, "unchanged");
+        let next = root.join("next.step");
+        std::fs::write(
+            &next,
+            "ISO-10303-21;\nDATA;\n#1=PRODUCT('b','b','',());\nENDSEC;\n",
+        )
+        .expect("write");
+        std::fs::rename(&next, &plain).expect("replace");
+        assert_eq!(changed_asset(&stamps), Some(stamps[0].0.as_str()));
 
         let external = root.join("external.step");
         std::fs::write(

@@ -1394,7 +1394,8 @@ fn hub_turn_clear(
 }
 
 /// How many offsets [`approach_gaps_meet`] measures at most for one approach: past it the
-/// sampled sweep's verdict stands (a long near-contact the splitting cannot finish).
+/// approach is taken to meet the spring (a long near-contact the splitting cannot finish is
+/// not proven clear).
 const GAP_PROBES: usize = 64;
 
 /// How far (mm) beyond the spring's box [`approach_gaps_meet`] keeps the member it measures.
@@ -1419,8 +1420,9 @@ const GAP_SLACK: f64 = 1e-6;
 /// measured CLIPPED to the part that can come within [`GAP_CLIP_MM`] of the spring's box at
 /// some offset (as [`crate::insertion::sweep_pair`] clips), so its separation, capped at that
 /// margin, is still a lower bound and its common volume the whole member's. Stretches of
-/// [`GAP_MIN_STEP`] are decided by their ends. `Ok(false)` — the sampled verdict stands —
-/// also when a separation cannot be measured or [`GAP_PROBES`] offsets were not enough.
+/// [`GAP_MIN_STEP`] are decided by their ends. A stretch left unproven — a separation that
+/// cannot be measured, or [`GAP_PROBES`] offsets not enough — is `Ok(true)`: the box's verdict
+/// stands, as for a sampled sweep that cannot be certified.
 fn approach_gaps_meet<B: GeometryBackend>(
     backend: &mut B,
     (member, mbox): (Handle, &BBox),
@@ -1434,7 +1436,7 @@ fn approach_gaps_meet<B: GeometryBackend>(
         Clear(f64),
         /// The member overlaps the spring there.
         Meets,
-        /// Not measurable, or out of probes: the sampled verdict stands.
+        /// Not measurable, or out of probes: unproven, so the approach meets the spring.
         Unknown,
     }
     let mark = backend.arena_mark();
@@ -1520,7 +1522,10 @@ fn approach_gaps_meet<B: GeometryBackend>(
                     meets = true;
                     break 'split;
                 }
-                Probe::Unknown => break 'split,
+                Probe::Unknown => {
+                    meets = true;
+                    break 'split;
+                }
             }
         }
         if ends[0] + ends[1] + GAP_SLACK >= b - a || b - a <= GAP_MIN_STEP {
@@ -1709,12 +1714,13 @@ mod tests {
 
     // Value: protects=a member's later approach past an installed general spring is certified
     // between the sampled sweep's samples: a member thinner than the sample step crossing a wire
-    // the samples straddle meets the spring, while a path that stays clear does not;
-    // fails_when=`approach_meets` keeps the sampled verdict alone (`sweep_pair` passes the
-    // crossing: no sample lands on the wire); why_new=a review found the sampled approach
+    // the samples straddle meets the spring, while a path that stays clear does not, and a path
+    // the probes cannot certify counts as meeting it; fails_when=`approach_meets` keeps the
+    // sampled verdict alone (`sweep_pair` passes the crossing: no sample lands on the wire), or
+    // an unfinished certification reads as clear; why_new=reviews found the sampled approach
     // check passing a thin member through a coil wire between samples; seam=none (the
     // analytic box backend measures exactly); no_claim=OCCT's separation on curved bodies and
-    // a near-contact the probe budget cannot finish (the sampled verdict then stands).
+    // how conservative a near-contact the probe budget cannot finish is (it is taken to meet).
     #[test]
     fn a_thin_member_crossing_a_wire_between_samples_meets_the_spring() {
         let mut b = Boxes::default();
@@ -1759,6 +1765,16 @@ mod tests {
         assert!(
             !approach_gaps_meet(&mut b, (member, &mbox), axis, travel, (behind, &bbox))
                 .expect("measured")
+        );
+        // A rail the member slides along, touching it all the way: no offset proves the next
+        // one clear, so the probes run out before the path is certified — it meets.
+        let rail = b.box3(13.0, 1.0, 1.0).expect("box");
+        let rail = b.translate(rail, -1.0, 1.0, 0.0).expect("move");
+        let rbox = b.at(rail).expect("bounds");
+        assert!(
+            approach_gaps_meet(&mut b, (member, &mbox), axis, travel, (rail, &rbox))
+                .expect("measured"),
+            "an approach the probes cannot certify is taken to meet the spring"
         );
     }
 }
