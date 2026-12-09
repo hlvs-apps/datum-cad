@@ -46,6 +46,15 @@ pub(crate) fn allow_write(status: Status) -> Result<(), ExitCode> {
     }
 }
 
+/// The spring checks of every emitted root (`roots`, or the whole design when there is
+/// none), each reported in root order under `Springs in emitted pose #N:` when there are
+/// several. `mounting`: the gate's joint report and insertion orders (`verify` and the
+/// pre-write gate), else no mounting order and no settled retention is checked.
+///
+/// The roots are MEASURED concurrently ([`measure_roots`]: one thread and one kernel backend
+/// each — a root's results are a function of that root alone, exactly those of a fresh
+/// backend) and then REPORTED one after another in root order, so the output is the same
+/// byte for byte whatever the scheduling.
 pub(crate) fn check_roots(
     design: &Design,
     roots: &[ShapeId],
@@ -55,109 +64,214 @@ pub(crate) fn check_roots(
     if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
         return Status::Pass;
     }
-    let mut status = Status::Pass;
     let mut seen = std::collections::BTreeSet::new();
-    let roots = if roots.is_empty() {
+    let roots: Vec<Option<ShapeId>> = if roots.is_empty() {
         vec![None]
     } else {
         roots.iter().copied().map(Some).collect()
     };
-    for (i, root) in roots
+    let several = roots.len() > 1;
+    let distinct: Vec<(usize, Option<ShapeId>)> = roots
         .iter()
         .copied()
         .enumerate()
         .filter(|(_, r)| seen.insert(*r))
+        .collect();
+    let mut status = Status::Pass;
+    for check in measure_roots(design, &distinct, mounting)
+        .into_iter()
+        .flatten()
     {
-        let scoped = joint::scoped_design(design, root);
-        let graph = assembly::build_graph(&scoped);
-        let settled = datum_core::spring_statics::requested(&scoped);
-        if graph.parts.is_empty() || (!settled && graph.parts.len() < 2) {
-            continue;
-        }
-        let bindings = SpringBindings::new(&scoped, &graph);
-        if !settled
-            && scoped
-                .spring_sites
-                .iter()
-                .all(|s| matches!(bindings.resolve(s), Ok(None)))
-        {
-            continue;
-        }
-        let check = datum_core::mechanism::check_view(&scoped);
-        #[cfg(feature = "occt")]
-        let springs = crate::with_check_backend(|backend| {
-            measure_spring_collisions(&scoped, &graph, backend)
-        });
-        #[cfg(not(feature = "occt"))]
-        let springs =
-            measure_spring_collisions(&scoped, &graph, &mut datum_core::geom::StubBackend::new());
-        let motion = crate::motion_report(&check, &scoped, &graph);
-        if springs.poses.is_empty()
-            && springs.diagnostics.is_empty()
-            && !motion.statics.applies()
-            && (!settled || motion.error.is_none())
-        {
-            continue;
-        }
-        if roots.len() > 1 {
-            println!("Springs in emitted pose #{}:", i + 1);
-        }
-        let order = mounting.map(|(joints, orders)| {
-            if let Some((_, order)) = orders.iter().find(|(i, _)| {
-                joints
-                    .scopes
-                    .get(*i)
-                    .is_some_and(|s| s.root == root && s.graph == graph)
-            }) {
-                return order.clone();
-            }
-            let solved = assembly::solve(&scoped, &graph);
-            let joints = joints.for_deliverable(root, i == 0);
-            crate::insertion_order_with(
-                &check,
-                &graph,
-                &solved,
-                &crate::uncertified_joints(&joints),
-            )
-        });
-        if !motion.sweeps.is_empty() {
-            crate::print_motion(&scoped, &graph, &motion);
-        }
-        if mounting.is_some() && motion.statics.equilibrium.is_some() {
-            let solved = assembly::solve(&scoped, &graph);
-            let mut loose =
-                assembly::loose_parts_with_preload(&scoped, &graph, &solved, &motion.statics.stops);
-            let retained = crate::retention_report(
-                &datum_core::mechanism::retention_view(&scoped),
-                &graph,
-                &solved,
-                &loose,
-            );
-            datum_core::retention::apply_retention(&mut loose, &retained);
-            let mut diagnostics = datum_core::retention::retention_diagnostics(&scoped, &retained);
-            diagnostics.extend(datum_core::retention::preload_diagnostics(
-                &scoped,
-                &graph,
-                &loose,
-                &retained,
-                &motion.statics,
-            ));
-            if !diagnostics.is_empty() {
-                eprint!("{}", render_all_mapped(&diagnostics, source));
-            }
-            if loose.has_definite_loose() {
-                eprintln!("error: the settled assembly has loose parts");
-                status = Status::Fail;
-            } else if loose.has_pending() {
-                status = joint::worst(status, Status::Indeterminate);
-            }
-        }
-        status = joint::worst(
-            status,
-            render(&scoped, source, &springs, &motion, order.as_ref()),
-        );
+        status = joint::worst(status, check.report(source, several));
     }
     status
+}
+
+/// One emitted root's spring checks, MEASURED: everything [`RootCheck::report`] prints.
+#[derive(Debug)]
+struct RootCheck<'d> {
+    /// The root's index among the emitted roots (`Springs in emitted pose #index+1`).
+    index: usize,
+    /// The design scoped to the root, and its graph.
+    scoped: std::borrow::Cow<'d, Design>,
+    graph: assembly::AssemblyGraph,
+    springs: SpringCollisionReport,
+    motion: MotionReport,
+    /// The mounting order (with the gate's `mounting` only).
+    order: Option<InsertionOrder>,
+    /// The settled retention (with the gate's `mounting` and a settled equilibrium only).
+    retention: Option<SettledRetention>,
+}
+
+/// The settled assembly's retention verdict: its diagnostics, and whether a part is
+/// definitely loose or still pending.
+#[derive(Debug)]
+struct SettledRetention {
+    diagnostics: Vec<datum_core::Diagnostic>,
+    definite_loose: bool,
+    pending: bool,
+}
+
+/// Measure every root of `roots` (index, root), each on its own thread (the first on this
+/// one), and return the checks in the order of `roots` (`None`: nothing to report for that
+/// root). Each thread has its own kernel backend ([`crate::with_check_backend`] is
+/// thread-local), its own retention memo and a stack as large as the compile thread's; a
+/// root whose thread cannot be spawned is measured here, after the first. A panic is
+/// re-raised unchanged.
+fn measure_roots<'d>(
+    design: &'d Design,
+    roots: &[(usize, Option<ShapeId>)],
+    mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
+) -> Vec<Option<RootCheck<'d>>> {
+    let Some((&(first, first_root), rest)) = roots.split_first() else {
+        return Vec::new();
+    };
+    std::thread::scope(|scope| {
+        let spawned: Vec<_> = rest
+            .iter()
+            .map(|&(i, root)| {
+                std::thread::Builder::new()
+                    .name(format!("datum-springs-{}", i + 1))
+                    .stack_size(crate::COMPILE_STACK_BYTES)
+                    .spawn_scoped(scope, move || measure_root(design, i, root, mounting))
+            })
+            .collect();
+        let mut out = Vec::with_capacity(roots.len());
+        out.push(measure_root(design, first, first_root, mounting));
+        for (handle, &(i, root)) in spawned.into_iter().zip(rest) {
+            out.push(match handle {
+                Ok(handle) => match handle.join() {
+                    Ok(check) => check,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                },
+                Err(_) => measure_root(design, i, root, mounting),
+            });
+        }
+        out
+    })
+}
+
+/// Measure root `root` (the `i`-th emitted root): its spring poses, its motion, its mounting
+/// order and settled retention (with `mounting`). `None` when the root has no spring check
+/// to report.
+fn measure_root<'d>(
+    design: &'d Design,
+    i: usize,
+    root: Option<ShapeId>,
+    mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
+) -> Option<RootCheck<'d>> {
+    let scoped = joint::scoped_design(design, root);
+    let graph = assembly::build_graph(&scoped);
+    let settled = datum_core::spring_statics::requested(&scoped);
+    if graph.parts.is_empty() || (!settled && graph.parts.len() < 2) {
+        return None;
+    }
+    let bindings = SpringBindings::new(&scoped, &graph);
+    if !settled
+        && scoped
+            .spring_sites
+            .iter()
+            .all(|s| matches!(bindings.resolve(s), Ok(None)))
+    {
+        return None;
+    }
+    let check = datum_core::mechanism::check_view(&scoped);
+    #[cfg(feature = "occt")]
+    let springs =
+        crate::with_check_backend(|backend| measure_spring_collisions(&scoped, &graph, backend));
+    #[cfg(not(feature = "occt"))]
+    let springs =
+        measure_spring_collisions(&scoped, &graph, &mut datum_core::geom::StubBackend::new());
+    let motion = crate::motion_report(&check, &scoped, &graph);
+    if springs.poses.is_empty()
+        && springs.diagnostics.is_empty()
+        && !motion.statics.applies()
+        && (!settled || motion.error.is_none())
+    {
+        return None;
+    }
+    let order = mounting.map(|(joints, orders)| {
+        if let Some((_, order)) = orders.iter().find(|(i, _)| {
+            joints
+                .scopes
+                .get(*i)
+                .is_some_and(|s| s.root == root && s.graph == graph)
+        }) {
+            return order.clone();
+        }
+        let solved = assembly::solve(&scoped, &graph);
+        let joints = joints.for_deliverable(root, i == 0);
+        crate::insertion_order_with(&check, &graph, &solved, &crate::uncertified_joints(&joints))
+    });
+    let retention = (mounting.is_some() && motion.statics.equilibrium.is_some()).then(|| {
+        let solved = assembly::solve(&scoped, &graph);
+        let mut loose =
+            assembly::loose_parts_with_preload(&scoped, &graph, &solved, &motion.statics.stops);
+        let retained = crate::retention_report(
+            &datum_core::mechanism::retention_view(&scoped),
+            &graph,
+            &solved,
+            &loose,
+        );
+        datum_core::retention::apply_retention(&mut loose, &retained);
+        let mut diagnostics = datum_core::retention::retention_diagnostics(&scoped, &retained);
+        diagnostics.extend(datum_core::retention::preload_diagnostics(
+            &scoped,
+            &graph,
+            &loose,
+            &retained,
+            &motion.statics,
+        ));
+        SettledRetention {
+            diagnostics,
+            definite_loose: loose.has_definite_loose(),
+            pending: loose.has_pending(),
+        }
+    });
+    Some(RootCheck {
+        index: i,
+        scoped,
+        graph,
+        springs,
+        motion,
+        order,
+        retention,
+    })
+}
+
+impl RootCheck<'_> {
+    /// Print the measured root (its header when `several` roots were emitted) and return
+    /// its verdict.
+    fn report(&self, source: &SourceMap, several: bool) -> Status {
+        if several {
+            println!("Springs in emitted pose #{}:", self.index + 1);
+        }
+        if !self.motion.sweeps.is_empty() {
+            crate::print_motion(&self.scoped, &self.graph, &self.motion);
+        }
+        let mut status = Status::Pass;
+        if let Some(retention) = &self.retention {
+            if !retention.diagnostics.is_empty() {
+                eprint!("{}", render_all_mapped(&retention.diagnostics, source));
+            }
+            if retention.definite_loose {
+                eprintln!("error: the settled assembly has loose parts");
+                status = Status::Fail;
+            } else if retention.pending {
+                status = Status::Indeterminate;
+            }
+        }
+        joint::worst(
+            status,
+            render(
+                &self.scoped,
+                source,
+                &self.springs,
+                &self.motion,
+                self.order.as_ref(),
+            ),
+        )
+    }
 }
 
 /// Print the build pose and certified travel using the same evidence in every command.
@@ -561,5 +675,68 @@ mod tests {
         assert_eq!(d.code.as_deref(), Some("W0830"));
         assert_eq!(d.severity, datum_core::Severity::Warning);
         assert_eq!(d.span, stop);
+    }
+
+    // Value: protects=the spring checks of several emitted roots, measured CONCURRENTLY (one
+    // thread and kernel backend each), equal those measured one after another on one thread,
+    // and come back in root order — with and without the gate's mounting order and settled
+    // retention; fails_when=a root's measurement reads state another root's thread left (a
+    // shared backend, memo or global) or the threads' results are collected out of order;
+    // why_new=`measure_roots`; seam=the per-thread check backend; no_claim=the printed text
+    // (`RootCheck::report` prints it from exactly these values).
+    #[test]
+    fn roots_measured_concurrently_equal_roots_measured_in_turn() {
+        let source = include_str!("../../../examples/spring_plunger.datum");
+        let two = source.replace(
+            "emit plunger(10N);",
+            "emit plunger(10N);\n    emit plunger(4N);",
+        );
+        assert_ne!(two, source, "the example's emit moved");
+        let result = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || datum_core::pipeline::compile(&two))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(result.accepted(), "{:?}", result.diagnostics);
+        let design = result.design.expect("the two plungers compile");
+        let roots: Vec<(usize, Option<datum_core::ir::ShapeId>)> = result
+            .emits
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (i, e.shape))
+            .collect();
+        assert_eq!(roots.len(), 2);
+        let joints = datum_core::joint::JointReport::default();
+        for mounting in [None, Some((&joints, &[][..]))] {
+            let concurrent = format!("{:?}", super::measure_roots(&design, &roots, mounting));
+            // In turn, on one fresh thread (a fresh check backend, like the first root's).
+            let in_turn = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(crate::COMPILE_STACK_BYTES)
+                    .spawn_scoped(scope, || {
+                        let checks: Vec<_> = roots
+                            .iter()
+                            .map(|&(i, root)| super::measure_root(&design, i, root, mounting))
+                            .collect();
+                        format!("{checks:?}")
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            });
+            assert!(concurrent.contains("index: 1"), "both roots measured");
+            assert_eq!(
+                concurrent.contains("order: Some("),
+                mounting.is_some(),
+                "the mounting order with the gate's mounting only"
+            );
+            assert_eq!(
+                concurrent.contains("retention: Some("),
+                mounting.is_some(),
+                "the settled retention with the gate's mounting only"
+            );
+            assert_eq!(concurrent, in_turn, "mounting: {}", mounting.is_some());
+        }
     }
 }
