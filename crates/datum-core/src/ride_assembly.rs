@@ -69,13 +69,11 @@ pub fn profiling() -> bool {
     std::env::var("DATUM_ASSEMBLY_PROFILE").is_ok_and(|v| v == "1")
 }
 
-/// Print one profile line (`label`, seconds since `t0`) when profiling.
-pub fn note(label: &str, t0: std::time::Instant) {
+/// Print one profile line (`label`, seconds since `t0`, and the process CPU seconds since
+/// then when `t0` is a [`crate::profile::Stamp`] that read them) when profiling.
+pub fn note(label: &str, t0: impl Into<crate::profile::Stamp>) {
     if profiling() {
-        eprintln!(
-            "[assembly-profile] {label}: {:.3} s",
-            t0.elapsed().as_secs_f64()
-        );
+        eprintln!("[assembly-profile] {label}: {}", t0.into().report());
     }
 }
 

@@ -267,7 +267,7 @@ pub fn check_motion_in_view(
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
 ) -> MotionReport {
-    let t_fn = std::time::Instant::now();
+    let t_fn = crate::profile::Stamp::now();
     let mut report = MotionReport::default();
     let wants_statics = crate::spring_statics::requested(actual);
     if graph.parts.is_empty()
@@ -313,8 +313,8 @@ pub fn check_motion_in_view(
     let base_values = crate::mechanism::joint_values(design, graph, &base_solved);
     if crate::ride_assembly::profiling() {
         eprintln!(
-            "[assembly-profile]   motion: the build pose: {:.3} s",
-            t_fn.elapsed().as_secs_f64()
+            "[assembly-profile]   motion: the build pose: {}",
+            t_fn.report()
         );
     }
     // A screwed part the view could not turn (W0771) stands at its modeled angle: none of
@@ -337,8 +337,8 @@ pub fn check_motion_in_view(
         .collect();
     if crate::ride_assembly::profiling() {
         eprintln!(
-            "[assembly-profile]   motion: the check view lowered: {:.3} s",
-            t_fn.elapsed().as_secs_f64()
+            "[assembly-profile]   motion: the check view lowered: {}",
+            t_fn.report()
         );
     }
     let spring_handles = if actual.spring_sites.is_empty() && !wants_statics {
@@ -357,17 +357,17 @@ pub fn check_motion_in_view(
     } else {
         handles.clone()
     };
-    let note = |label: &str, t0: std::time::Instant| {
+    let note = |label: &str, t0: crate::profile::Stamp| {
         if crate::ride_assembly::profiling() {
             eprintln!(
-                "[assembly-profile]   motion: {label}: {:.3} s; statics {}",
-                t0.elapsed().as_secs_f64(),
+                "[assembly-profile]   motion: {label}: {}; statics {}",
+                t0.report(),
                 crate::spring_statics::stats::summary()
             );
         }
     };
     note("the geometry", t_fn);
-    let t_sub = std::time::Instant::now();
+    let t_sub = crate::profile::Stamp::now();
     let finished = if wants_statics {
         let (finished, proof) = crate::spring_statics::FinishedStatics::measure(
             actual,
@@ -468,7 +468,7 @@ pub fn check_motion_in_view(
         .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
         .collect();
     note("finished statics + boxes", t_sub);
-    let t_sub = std::time::Instant::now();
+    let t_sub = crate::profile::Stamp::now();
     let base_pl: Vec<Option<Transform>> = base_solved.placements.clone();
     let spring_scene = springs::Scene::new(actual, graph, &base_solved, &spring_handles, backend);
     if finished.is_none() {
@@ -532,7 +532,7 @@ pub fn check_motion_in_view(
             }
             placements_at(design, graph, overrides)
         };
-        let t_sub = std::time::Instant::now();
+        let t_sub = crate::profile::Stamp::now();
         let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
         let initial_poses: Vec<_> = {
             use rayon::prelude::*;
@@ -614,7 +614,7 @@ pub fn check_motion_in_view(
             travel(&a.0, &b.0)
         });
         note(&format!("joint {j}: samples ({} poses)", qs.len()), t_sub);
-        let t_sub = std::time::Instant::now();
+        let t_sub = crate::profile::Stamp::now();
         let mut sweep = Sweep {
             joint: j,
             lo,
@@ -765,7 +765,7 @@ pub fn check_motion_in_view(
                 .clone()
         };
         note(&format!("joint {j}: midpoints"), t_sub);
-        let t_sub = std::time::Instant::now();
+        let t_sub = crate::profile::Stamp::now();
         if pls.len() >= 2 {
             sweep.pairs = check_pairs(
                 backend,
@@ -783,7 +783,7 @@ pub fn check_motion_in_view(
             );
         }
         note(&format!("joint {j}: pairs"), t_sub);
-        let t_sub = std::time::Instant::now();
+        let t_sub = crate::profile::Stamp::now();
         // A settled branch that is the kinematic one at every sample and midpoint (no
         // spring, stop or load decides where any part is) moves like a loop the solver
         // closes: the samples' travel bounds hold for it as they do for any loop — for every
@@ -813,7 +813,7 @@ pub fn check_motion_in_view(
             );
         }
         note(&format!("joint {j}: springs"), t_sub);
-        let t_sub = std::time::Instant::now();
+        let t_sub = crate::profile::Stamp::now();
         if let Some(model) = &finished {
             let context = statics::SweepContext {
                 design: actual,
