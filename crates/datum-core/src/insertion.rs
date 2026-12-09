@@ -5753,6 +5753,7 @@ impl LocatedGeom<'_> {
                     sample_count(l),
                     excused,
                     PRESS_FIT_ALLOWANCE,
+                    1,
                 );
                 if !keep(p1, SweepStart::Seat(moving), a) {
                     return fail;
@@ -5768,6 +5769,7 @@ impl LocatedGeom<'_> {
                     samples,
                     excused,
                     PRESS_FIT_ALLOWANCE,
+                    1,
                 );
                 if !keep(p2, SweepStart::Seat(moving), a) {
                     return fail;
@@ -5788,6 +5790,7 @@ impl LocatedGeom<'_> {
                     sample_count(r),
                     false,
                     PRESS_FIT_ALLOWANCE,
+                    1,
                 );
                 if !keep(
                     p3,
@@ -5812,6 +5815,7 @@ impl LocatedGeom<'_> {
                     sample_count(r),
                     excused,
                     PRESS_FIT_ALLOWANCE,
+                    1,
                 );
                 if !keep(p, SweepStart::Seat(moving), axis) {
                     return fail;
@@ -5828,6 +5832,7 @@ impl LocatedGeom<'_> {
                         samples,
                         excused,
                         PRESS_FIT_ALLOWANCE,
+                        1,
                     );
                     if !keep(p, SweepStart::Seat(moving), axis) {
                         return fail;
@@ -6574,6 +6579,8 @@ impl LocatedGeom<'_> {
             };
             tasks.push((*spec, key, mi, si));
         }
+        // Few plans leave threads idle: each then judges its samples ahead on them.
+        let ahead = (rayon::current_num_threads() / tasks.len().max(1)).clamp(1, MESH_AHEAD_MAX);
         let plans: Vec<MeshSweep> = tasks
             .par_iter()
             .map(|(s, _, mi, si)| {
@@ -6587,6 +6594,7 @@ impl LocatedGeom<'_> {
                     s.samples,
                     s.excused,
                     s.allowance,
+                    ahead,
                 )
             })
             .collect();
@@ -6698,7 +6706,7 @@ fn sweep_pair_from(
         if let Some(mi) = backend.collision_mesh(moving) {
             if let Some(si) = backend.collision_mesh(stat) {
                 let plan = mesh_sweep_plan(
-                    &mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance,
+                    &mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance, 1,
                 );
                 return settle(backend, plan, moving, axis, stat, allowance, resolves);
             }
@@ -6910,6 +6918,13 @@ fn gate_window<'a>(
 /// contact within the band passes; a proven collision fails the sweep. An undecided sample
 /// is returned for the kernel — measured only when the sweep has no proven collision, since
 /// any failing sample fails it (the verdict is the same either way).
+///
+/// The samples are read in sweep order, one after the other, exactly as one scan reads
+/// them; only their JUDGING runs ahead ([`judged_ahead`]): up to `ahead` of the next samples
+/// the scan will judge are judged together, then read in order. A judgement is pure, so a
+/// sample judged ahead reads exactly as one judged when the scan reaches it; one the scan
+/// then skips (a sample read before it proved it clear) or never reaches (the sweep failed
+/// first) is dropped. `ahead = 1` judges each sample when the scan reaches it.
 #[allow(clippy::too_many_arguments)]
 fn mesh_sweep_plan(
     mi: &crate::collide::MeshInstance,
@@ -6921,6 +6936,7 @@ fn mesh_sweep_plan(
     samples: usize,
     excused: bool,
     allowance: f64,
+    ahead: usize,
 ) -> MeshSweep {
     use crate::collide::{Quick, Verdict};
     let Some((gate, window)) = gate_window(mbox, sbox, axis, retraction, samples) else {
@@ -6929,13 +6945,11 @@ fn mesh_sweep_plan(
             indeterminate: false,
         };
     };
+    // The samples the scan judges unless one read before proves them clear: posable (one
+    // that is not leaves the sweep indeterminate), not the excused seat, not apart by the
+    // box gate — none of which depends on what the scan has read.
     let mut indeterminate = false;
-    let mut clear: Option<(f64, f64)> = None;
-    // Deeper than the band, not yet proven: (sample index, how deep, offset).
-    let mut deep: Vec<(usize, f64, f64)> = Vec::new();
-    let mut attempts = 0usize;
-    let mut tried: Vec<usize> = Vec::new();
-    let mut offsets: Vec<f64> = Vec::new();
+    let mut scan: Vec<(usize, f64)> = Vec::new();
     for s in window {
         let offset = sample_offset(retraction, samples, s);
         if !offset.is_finite() {
@@ -6950,61 +6964,122 @@ fn mesh_sweep_plan(
                 continue;
             }
         }
-        if clear.is_some_and(|(lo, hi)| offset > lo && offset < hi) {
-            continue;
-        }
-        let moved = mi.moved(&crate::assembly::Transform::translation(
+        scan.push((s, offset));
+    }
+    let posed = |offset: f64| {
+        mi.moved(&crate::assembly::Transform::translation(
             axis[0] * offset,
             axis[1] * offset,
             axis[2] * offset,
-        ));
-        match crate::collide::judge_quick(&moved, si, allowance, MESH_DISTANCE_CAP_MM) {
-            Quick::Done(Verdict::Apart(d)) => {
-                // `d` is the REAL solids' gap (the judge subtracts both meshes' deviations
-                // from the meshes' gap): a translation shorter than it cannot close it.
-                if d > SWEEP_CLEAR_EPS {
-                    clear = Some((offset - d, offset + d));
-                }
+        ))
+    };
+    let quick = |offset: f64| {
+        crate::collide::judge_quick(&posed(offset), si, allowance, MESH_DISTANCE_CAP_MM)
+    };
+    let proof = |offset: f64| {
+        crate::collide::judge(&posed(offset), si, allowance, MESH_DISTANCE_CAP_MM)
+            == Verdict::Collide
+    };
+    let cleared = |clear: Option<(f64, f64)>, offset: f64| {
+        clear.is_some_and(|(lo, hi)| offset > lo && offset < hi)
+    };
+    let mut clear: Option<(f64, f64)> = None;
+    // Deeper than the band, not yet proven: (sample index, how deep, offset).
+    let mut deep: Vec<(usize, f64, f64)> = Vec::new();
+    let mut attempts = 0usize;
+    let mut tried: Vec<usize> = Vec::new();
+    let mut offsets: Vec<f64> = Vec::new();
+    let mut next = 0;
+    let mut width = 1usize;
+    // The gap the last sample read proved (none after any other verdict).
+    let mut gap: Option<f64> = None;
+    while next < scan.len() {
+        // The next `width` samples the scan will judge, as far as it can be told now: outside
+        // the stretch proven clear so far, each one judged ahead expected to prove the last
+        // gap again (a guess: a sample the scan then skips is dropped, one it judges that was
+        // not judged ahead starts the next round).
+        let mut picks: Vec<usize> = Vec::new();
+        let mut expected = clear;
+        for (j, &(_, offset)) in scan.iter().enumerate().skip(next) {
+            if picks.len() == width {
+                break;
             }
-            Quick::Done(Verdict::Touch) => {}
-            Quick::Done(Verdict::Collide) => return MeshSweep::Fail,
-            Quick::Done(Verdict::Unsure) => offsets.push(offset),
-            Quick::Deep(depth) => {
-                // A deep pose is proven at once (a part driven into another); a shallower one
-                // waits — the sweep's deepest is proven first.
-                if depth > MESH_PROVE_AT_ONCE_MM && attempts < MESH_PROOF_ATTEMPTS {
-                    attempts += 1;
-                    if crate::collide::judge(&moved, si, allowance, MESH_DISTANCE_CAP_MM)
-                        == Verdict::Collide
-                    {
-                        return MeshSweep::Fail;
-                    }
-                    tried.push(s);
-                }
-                deep.push((s, depth, offset));
+            if cleared(expected, offset) {
+                continue;
+            }
+            picks.push(j);
+            if let Some(d) = gap {
+                expected = Some((offset - d, offset + d));
             }
         }
+        let end = picks.last().map_or(scan.len(), |&j| j + 1);
+        let mut judged: Vec<Option<Quick>> = vec![None; end - next];
+        for (j, q) in picks.iter().zip(judged_ahead(&picks, |j| quick(scan[j].1))) {
+            judged[j - next] = Some(q);
+        }
+        // The scan's reading of them, in order. A sample it judges that was not judged
+        // ahead (a stretch proven clear before the round, no longer the last one) starts
+        // the next round.
+        let mut stop = end;
+        for j in next..end {
+            let (s, offset) = scan[j];
+            if cleared(clear, offset) {
+                continue;
+            }
+            let Some(q) = judged[j - next] else {
+                stop = j;
+                break;
+            };
+            gap = None;
+            match q {
+                Quick::Done(Verdict::Apart(d)) => {
+                    // `d` is the REAL solids' gap (the judge subtracts both meshes'
+                    // deviations from the meshes' gap): a translation shorter than it
+                    // cannot close it.
+                    if d > SWEEP_CLEAR_EPS {
+                        clear = Some((offset - d, offset + d));
+                        gap = Some(d);
+                    }
+                }
+                Quick::Done(Verdict::Touch) => {}
+                Quick::Done(Verdict::Collide) => return MeshSweep::Fail,
+                Quick::Done(Verdict::Unsure) => offsets.push(offset),
+                Quick::Deep(depth) => {
+                    // A deep pose is proven at once (a part driven into another); a
+                    // shallower one waits — the sweep's deepest is proven first.
+                    if depth > MESH_PROVE_AT_ONCE_MM && attempts < MESH_PROOF_ATTEMPTS {
+                        attempts += 1;
+                        if proof(offset) {
+                            return MeshSweep::Fail;
+                        }
+                        tried.push(s);
+                    }
+                    deep.push((s, depth, offset));
+                }
+            }
+        }
+        next = stop;
+        width = width.saturating_mul(2).min(ahead.max(1));
     }
     // The deep poses, deepest first: the first proven collision fails the sweep. A pose
     // that cannot be proven — a thin overlap — rarely has a provable shallower neighbour,
-    // so after a few failed proofs the rest go to the kernel.
+    // so after a few failed proofs the rest go to the kernel. The proofs still allowed are
+    // the first ones not tried yet; any one proven fails the sweep, so they are tried
+    // together when judging runs ahead.
     deep.sort_by(|x, y| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0)));
-    for &(s, _, offset) in &deep {
-        if attempts >= MESH_PROOF_ATTEMPTS {
-            break;
-        }
-        if tried.contains(&s) {
-            continue;
-        }
-        attempts += 1;
-        let moved = mi.moved(&crate::assembly::Transform::translation(
-            axis[0] * offset,
-            axis[1] * offset,
-            axis[2] * offset,
-        ));
-        if crate::collide::judge(&moved, si, allowance, MESH_DISTANCE_CAP_MM) == Verdict::Collide {
-            return MeshSweep::Fail;
-        }
+    let proofs: Vec<f64> = deep
+        .iter()
+        .filter(|(s, _, _)| !tried.contains(s))
+        .take(MESH_PROOF_ATTEMPTS.saturating_sub(attempts))
+        .map(|&(_, _, o)| o)
+        .collect();
+    let proven = if ahead > 1 {
+        judged_ahead(&proofs, proof).contains(&true)
+    } else {
+        proofs.iter().any(|&o| proof(o))
+    };
+    if proven {
+        return MeshSweep::Fail;
     }
     // The kernel's samples, the deepest first (any failing one fails the sweep, so the
     // order only decides how soon), then the undecided ones in sweep order.
@@ -7015,6 +7090,20 @@ fn mesh_sweep_plan(
         indeterminate,
     }
 }
+
+/// `judge` of each of `items`, in their order — in parallel when there is more than one
+/// (each judgement is pure, so the results are the serial ones whatever the threads).
+fn judged_ahead<T: Sync + Copy, R: Send>(items: &[T], judge: impl Fn(T) -> R + Sync) -> Vec<R> {
+    use rayon::prelude::*;
+    if items.len() > 1 {
+        items.par_iter().map(|&x| judge(x)).collect()
+    } else {
+        items.iter().map(|&x| judge(x)).collect()
+    }
+}
+
+/// At most this many samples of one mesh sweep judged together ([`mesh_sweep_plan`]).
+const MESH_AHEAD_MAX: usize = 16;
 
 /// At most this many proofs of an overlap per mesh sweep ([`mesh_sweep_plan`]).
 const MESH_PROOF_ATTEMPTS: usize = 2;
@@ -10553,5 +10642,178 @@ fn main() {
             }
         }
         assert_eq!(seen.len(), 3, "every verdict met: {seen:?}");
+    }
+
+    /// The mesh half of a sweep as one scan reads it, each sample judged when the scan
+    /// reaches it — [`mesh_sweep_plan`] before its judging ran ahead, kept as the reference.
+    #[allow(clippy::too_many_arguments)]
+    fn scanned_plan(
+        mi: &crate::collide::MeshInstance,
+        si: &crate::collide::MeshInstance,
+        mbox: Option<&BBox>,
+        sbox: Option<&BBox>,
+        axis: [f64; 3],
+        retraction: f64,
+        samples: usize,
+        excused: bool,
+        allowance: f64,
+    ) -> MeshSweep {
+        use crate::collide::{Quick, Verdict};
+        let Some((gate, window)) = gate_window(mbox, sbox, axis, retraction, samples) else {
+            return MeshSweep::Pending {
+                offsets: Vec::new(),
+                indeterminate: false,
+            };
+        };
+        let mut indeterminate = false;
+        let mut clear: Option<(f64, f64)> = None;
+        // Deeper than the band, not yet proven: (sample index, how deep, offset).
+        let mut deep: Vec<(usize, f64, f64)> = Vec::new();
+        let mut attempts = 0usize;
+        let mut tried: Vec<usize> = Vec::new();
+        let mut offsets: Vec<f64> = Vec::new();
+        for s in window {
+            let offset = sample_offset(retraction, samples, s);
+            if !offset.is_finite() {
+                indeterminate = true;
+                continue;
+            }
+            if offset == 0.0 && excused {
+                continue;
+            }
+            if let Some((a, b)) = gate {
+                if box_separation(&shifted_box(a, axis, offset), b).is_some() {
+                    continue;
+                }
+            }
+            if clear.is_some_and(|(lo, hi)| offset > lo && offset < hi) {
+                continue;
+            }
+            let moved = mi.moved(&crate::assembly::Transform::translation(
+                axis[0] * offset,
+                axis[1] * offset,
+                axis[2] * offset,
+            ));
+            match crate::collide::judge_quick(&moved, si, allowance, MESH_DISTANCE_CAP_MM) {
+                Quick::Done(Verdict::Apart(d)) => {
+                    // `d` is the REAL solids' gap (the judge subtracts both meshes' deviations
+                    // from the meshes' gap): a translation shorter than it cannot close it.
+                    if d > SWEEP_CLEAR_EPS {
+                        clear = Some((offset - d, offset + d));
+                    }
+                }
+                Quick::Done(Verdict::Touch) => {}
+                Quick::Done(Verdict::Collide) => return MeshSweep::Fail,
+                Quick::Done(Verdict::Unsure) => offsets.push(offset),
+                Quick::Deep(depth) => {
+                    // A deep pose is proven at once (a part driven into another); a shallower one
+                    // waits — the sweep's deepest is proven first.
+                    if depth > MESH_PROVE_AT_ONCE_MM && attempts < MESH_PROOF_ATTEMPTS {
+                        attempts += 1;
+                        if crate::collide::judge(&moved, si, allowance, MESH_DISTANCE_CAP_MM)
+                            == Verdict::Collide
+                        {
+                            return MeshSweep::Fail;
+                        }
+                        tried.push(s);
+                    }
+                    deep.push((s, depth, offset));
+                }
+            }
+        }
+        // The deep poses, deepest first: the first proven collision fails the sweep. A pose
+        // that cannot be proven — a thin overlap — rarely has a provable shallower neighbour,
+        // so after a few failed proofs the rest go to the kernel.
+        deep.sort_by(|x, y| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0)));
+        for &(s, _, offset) in &deep {
+            if attempts >= MESH_PROOF_ATTEMPTS {
+                break;
+            }
+            if tried.contains(&s) {
+                continue;
+            }
+            attempts += 1;
+            let moved = mi.moved(&crate::assembly::Transform::translation(
+                axis[0] * offset,
+                axis[1] * offset,
+                axis[2] * offset,
+            ));
+            if crate::collide::judge(&moved, si, allowance, MESH_DISTANCE_CAP_MM)
+                == Verdict::Collide
+            {
+                return MeshSweep::Fail;
+            }
+        }
+        // The kernel's samples, the deepest first (any failing one fails the sweep, so the
+        // order only decides how soon), then the undecided ones in sweep order.
+        let mut out: Vec<f64> = deep.iter().map(|&(_, _, o)| o).collect();
+        out.extend(offsets);
+        MeshSweep::Pending {
+            offsets: out,
+            indeterminate,
+        }
+    }
+
+    // Value: protects=a mesh sweep planned with its samples judged ahead (several judged together, read in order) is the one-at-a-time scan's plan bit for bit — the Fail, the kernel's offsets in their order and the indeterminate flag; fails_when=a sample judged ahead is read where the scan skips it (a stretch proven clear by a sample read before it), a proof is tried that the scan would not try, or a round loses or repeats a sample; why_new=mesh_sweep_plan judged one sample at a time; seam=none; no_claim=does not compare the meshes with the kernel
+    #[test]
+    fn a_plan_judged_ahead_is_the_scanned_plan_bit_for_bit() {
+        let mbox = bx([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+        let mi = box_mesh(&mbox);
+        // Fail, the kernel left samples, clear, indeterminate.
+        let mut kinds = [0usize; 4];
+        for gap in [-6.0, -0.6, -0.2, -0.04, 0.03, 0.4, 2.0, 9.0] {
+            for (zlo, zhi) in [(-5.0, 3.0), (8.0, 60.0), (-20.0, -1.0)] {
+                let sbox = bx([10.0 + gap, 2.0, zlo], [18.0 + gap, 8.0, zhi]);
+                let si = box_mesh(&sbox);
+                for axis in [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8]] {
+                    for (retraction, samples) in [(30.0, 16), (45.0, 7), (f64::INFINITY, 5)] {
+                        for excused in [false, true] {
+                            for allowance in [0.0, PRESS_FIT_ALLOWANCE] {
+                                for gated in [true, false] {
+                                    let (a, b) = match gated {
+                                        true => (Some(&mbox), Some(&sbox)),
+                                        false => (None, None),
+                                    };
+                                    let reference = scanned_plan(
+                                        &mi, &si, a, b, axis, retraction, samples, excused,
+                                        allowance,
+                                    );
+                                    for ahead in [1, 2, 3, 16] {
+                                        let plan = mesh_sweep_plan(
+                                            &mi, &si, a, b, axis, retraction, samples, excused,
+                                            allowance, ahead,
+                                        );
+                                        assert_eq!(
+                                            format!("{plan:?}"),
+                                            format!("{reference:?}"),
+                                            "gap {gap}, z {zlo}..{zhi}, axis {axis:?}, \
+                                             retraction {retraction}, excused {excused}, \
+                                             allowance {allowance}, gated {gated}, ahead {ahead}"
+                                        );
+                                    }
+                                    kinds[match &reference {
+                                        MeshSweep::Fail => 0,
+                                        MeshSweep::Pending { offsets, .. }
+                                            if !offsets.is_empty() =>
+                                        {
+                                            1
+                                        }
+                                        MeshSweep::Pending {
+                                            indeterminate: false,
+                                            ..
+                                        } => 2,
+                                        MeshSweep::Pending { .. } => 3,
+                                    }] += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            kinds.iter().all(|&k| k > 0),
+            "every kind of plan met: {kinds:?}"
+        );
     }
 }
