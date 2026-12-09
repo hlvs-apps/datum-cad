@@ -522,6 +522,16 @@ struct OcctCtx {
   // — never run here). Never throws: an error is the answer's message.
   PairAnswerRaw pair_query(std::size_t a, std::size_t b, rust::Slice<const double> place,
                            std::uint8_t measure, double apart_above) const;
+  // FREEZE every live shape of `handles` before a batch of `pair_query` calls over them:
+  // clear its top-level TShape's `Free` flag, the one shared-state write a query makes
+  // (`TopoDS_Builder::Add` clears it on a shape it puts into a compound — `boundary_gap`
+  // wraps a bare solid, the booleans build their own compounds; every sub-shape is frozen
+  // already, as a member of its parent). Frozen beforehand, every query of the batch writes
+  // back only the value already there, and the shapes end the batch in the same state
+  // whichever queries ran (an early stop skips some by schedule). No result reads the flag.
+  // Stale and out-of-range handles are skipped (their queries answer with the error).
+  // Never throws.
+  void freeze_operands(rust::Slice<const std::size_t> handles);
   bool valid_single_solid(std::size_t body);
   std::size_t planar_bearing(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
                              double tolerance, double& area, double& offset);

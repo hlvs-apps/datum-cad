@@ -419,6 +419,8 @@ mod ffi {
             measure: u8,
             apart_above: f64,
         ) -> PairAnswerRaw;
+        /// Freeze the operands of a batch before its queries run (see `shim.h`).
+        fn freeze_operands(self: Pin<&mut OcctCtx>, handles: &[usize]);
         fn valid_single_solid(self: Pin<&mut OcctCtx>, body: usize) -> Result<bool>;
         fn planar_bearing(
             self: Pin<&mut OcctCtx>,
@@ -2169,7 +2171,7 @@ impl GeometryBackend for OcctBackend {
         queries: &[datum_core::geom::PairQuery],
         stop: &(dyn Fn(&datum_core::geom::PairAnswer) -> bool + Sync),
     ) -> Vec<Option<datum_core::geom::PairAnswer>> {
-        pair_batch::answer_until(&self.ctx, queries, stop)
+        pair_batch::answer_until(&mut self.ctx, queries, stop)
     }
 
     fn valid_single_solid(&mut self, body: Handle) -> GeometryResult<bool> {

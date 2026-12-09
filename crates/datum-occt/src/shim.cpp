@@ -7311,24 +7311,44 @@ double OcctCtx::common_volume(std::size_t a, std::size_t b) {
   }
 }
 
+// Set `error` to a failure's message as cxx reports a thrown exception: `message` behind
+// `OCCT <what>: ` (or bare when `what` is null), read up to its first NUL and converted
+// lossily. NEVER throws — `pair_query` returns no `Result`, so an exception escaping it
+// would abort the process: when building the text itself fails (out of memory), a fixed
+// text stands in (the serial method would report that failure as an error too).
+static void pair_error(rust::String& error, const char* what, const char* message) noexcept {
+  try {
+    if (what == nullptr) {
+      error = rust::String::lossy(message);
+    } else {
+      error = rust::String::lossy(
+          std::runtime_error(std::string("OCCT ") + what + ": " + message).what());
+    }
+  } catch (...) {
+    try {
+      error = rust::String("OCCT pair_query: the failure could not be reported");
+    } catch (...) {
+      // Nothing left to report with: `error` keeps what it held (empty for a new answer).
+    }
+  }
+}
+
 // Run one step of a `pair_query` (`f` returns its value) and report a failure EXACTLY as
 // the method named by `what` reports it through cxx: a kernel failure as
 // `OCCT <what>: <message>`, a `std::exception` (a stale handle, a refused argument) with its
-// own message, anything else as `OCCT <what>: unknown C++ exception` — the message read up
-// to its first NUL and converted lossily, as cxx converts a thrown exception. Whether it
-// succeeded; never throws.
+// own message, anything else as `OCCT <what>: unknown C++ exception` (`pair_error`).
+// Whether it succeeded; never throws.
 template <typename F>
-static bool pair_step(const char* what, F&& f, double& value, rust::String& error) {
-  const std::string prefix = std::string("OCCT ") + what + ": ";
+static bool pair_step(const char* what, F&& f, double& value, rust::String& error) noexcept {
   try {
     value = f();
     return true;
   } catch (const Standard_Failure& e) {
-    error = rust::String::lossy(std::runtime_error(prefix + e.GetMessageString()).what());
+    pair_error(error, what, e.GetMessageString());
   } catch (const std::exception& e) {
-    error = rust::String::lossy(e.what());
+    pair_error(error, nullptr, e.what());
   } catch (...) {
-    error = rust::String::lossy(std::runtime_error(prefix + "unknown C++ exception").what());
+    pair_error(error, what, "unknown C++ exception");
   }
   return false;
 }
@@ -7342,7 +7362,7 @@ PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
   out.then_state = 0;
   out.then = 0.0;
   if (place.size() != 16 || measure > 3) {
-    out.first_error = rust::String("pair_query: a malformed query");
+    pair_error(out.first_error, nullptr, "pair_query: a malformed query");
     return out;
   }
   // The placed operands first, `a` then `b` — as the serial calls `locate` them before the
@@ -7410,6 +7430,19 @@ PairAnswerRaw OcctCtx::pair_query(std::size_t a, std::size_t b,
     out.then_state = ok ? 1 : 2;
   }
   return out;
+}
+
+void OcctCtx::freeze_operands(rust::Slice<const std::size_t> handles) {
+  for (const std::size_t h : handles) {
+    try {
+      const TopoDS_Shape& s = at(h);
+      if (!s.IsNull()) {
+        s.TShape()->Free(Standard_False);
+      }
+    } catch (...) {
+      // A stale or out-of-range handle: nothing to freeze (its query reports it).
+    }
+  }
 }
 
 // The direct children of compound `h` in order (a union read back from the geometry cache

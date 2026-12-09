@@ -895,8 +895,8 @@ pub fn check_motion_in_view(
 }
 
 /// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1` prints them): the motion sweep's kernel
-/// probes ([`kernel_probes`]) and the wall time of their batches. Counters only — never read
-/// by a decision.
+/// probes the kernel answered ([`kernel_probes`]) and the wall time of their batches.
+/// Counters only — never read by a decision.
 static KERNEL_PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static KERNEL_PROBE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1841,7 +1841,11 @@ fn kernel_probes(
     let stop = |a: &crate::geom::PairAnswer| {
         until_collision && matches!(answer_probe(a), Probe::Collide(_))
     };
-    let mut answers = backend.pair_queries_until(&asked, &stop).into_iter();
+    let answers = backend.pair_queries_until(&asked, &stop);
+    // The queries the kernel actually answered (a pose that is no proper rotation never
+    // reaches it; a probe after the first collision may not either).
+    let measured = answers.iter().filter(|a| a.is_some()).count() as u64;
+    let mut answers = answers.into_iter();
     let probes: Vec<Option<Probe>> = queries
         .iter()
         .map(|q| match q {
@@ -1850,7 +1854,6 @@ fn kernel_probes(
         })
         .collect();
     use std::sync::atomic::Ordering;
-    let measured = probes.iter().flatten().count() as u64;
     KERNEL_PROBES.fetch_add(measured, Ordering::Relaxed);
     KERNEL_PROBE_MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
     probes
@@ -2111,7 +2114,7 @@ fn resolve_pair<B: GeometryBackend>(
     };
     // The kernel probes measure the still body clipped to the swept box (+1 mm, + the
     // moving body's slack between samples, at most 10 mm), capped at its margin
-    // ([`still_probe`]). Without meshes the clip is cut here; with meshes only once a sample
+    // ([`still_probes`]). Without meshes the clip is cut here; with meshes only once a sample
     // the meshes leave undecided needs the kernel (most pairs never do).
     let m = 1.0 + t.slack.min(10.0);
     let col = BBox {

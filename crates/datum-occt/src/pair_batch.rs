@@ -11,6 +11,17 @@
 //! and the memo, which hand the same TShapes to later operations). Nothing in a query
 //! meshes: BRepMesh writes triangulations into shared faces and never runs here.
 //!
+//! The ONE write a query makes to shared state is a flag: `TopoDS_Builder::Add` clears the
+//! `Free` flag of a shape it puts into a compound (`boundary_gap` wraps a bare solid, the
+//! booleans build their own compounds), and an operand's top-level TShape is shared by every
+//! query over it (every sub-shape is frozen already, as a member of its parent). No result
+//! reads the flag, but the BRep bytes carry it (a geometry-cache entry written later for a
+//! shape sharing that TShape), and with an early stop WHICH queries ran depends on the
+//! schedule. So the batch freezes every operand BEFORE its workers start
+//! (`OcctCtx::freeze_operands`, on the caller's thread): during the batch every such write
+//! stores back the value already there, and after it the shapes are in the same state
+//! whichever queries ran.
+//!
 //! The answers are DETERMINISTIC whatever the thread count or schedule: each query is
 //! computed whole by one thread from the same inputs, and the answers are stored at their
 //! query's index. BRepExtrema's own parallel distance cuts its work by the size of OCCT's
@@ -56,6 +67,10 @@ struct Shared<'a>(&'a ffi::OcctCtx);
 // single-threaded booleans on the shapes (see the module docs and `shim.h`). The batch
 // borrows the backend mutably for its whole run ([`answer_until`] is only reached through
 // `&mut OcctBackend`), so nothing pushes, truncates or meshes on the context meanwhile.
+// The only write a query makes to a shared TShape is `TopoDS_Builder::Add` clearing its
+// `Free` flag; [`answer_until`] clears it on every operand before the workers start, so
+// those concurrent writes store back the value already there (a formal race on a flag
+// word, as in OCCT's own parallel booleans, that changes no bit), and no result reads it.
 unsafe impl Sync for Shared<'_> {}
 
 impl Shared<'_> {
@@ -99,22 +114,25 @@ impl Shared<'_> {
 /// measured first; once an answer satisfies `stop`, no query after the earliest such one is
 /// started (the answers after it may be `None`). Every query up to that one is answered:
 /// a query is skipped only when a smaller index already stopped, so the first stopping
-/// query — and everything before it — is always measured.
+/// query — and everything before it — is always measured. Every operand is frozen first
+/// (see the module docs), so the shapes end in the same state whichever queries ran.
 ///
 /// [`GeometryBackend::pair_queries_until`]: datum_core::geom::GeometryBackend::pair_queries_until
 pub(crate) fn answer_until(
-    ctx: &cxx::UniquePtr<ffi::OcctCtx>,
+    ctx: &mut cxx::UniquePtr<ffi::OcctCtx>,
     queries: &[PairQuery],
     stop: &(dyn Fn(&PairAnswer) -> bool + Sync),
 ) -> Vec<Option<PairAnswer>> {
-    let Some(ctx) = ctx.as_ref() else {
+    let Some(mut ctx) = ctx.as_mut() else {
         let gone = || PairAnswer {
             first: Err(GeometryError::new("the OCCT context is gone")),
             then: None,
         };
         return queries.iter().map(|_| Some(gone())).collect();
     };
-    let shared = Shared(ctx);
+    let operands: Vec<usize> = queries.iter().flat_map(|q| [q.a.0, q.b.0]).collect();
+    ctx.as_mut().freeze_operands(&operands);
+    let shared = Shared(ctx.into_ref().get_ref());
     let n = queries.len();
     let slots: Vec<OnceLock<PairAnswer>> = (0..n).map(|_| OnceLock::new()).collect();
     let next = AtomicUsize::new(0);
@@ -142,4 +160,65 @@ pub(crate) fn answer_until(
         _ => work(),
     }
     slots.into_iter().map(OnceLock::into_inner).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use datum_core::geom::{GeometryBackend, Handle, PairAnswer, PairMeasure, PairQuery};
+
+    use crate::OcctBackend;
+
+    /// The exact BRep bytes of `h` (the geometry cache's entry format, `Free` flag included).
+    fn bytes(b: &mut OcctBackend, h: Handle) -> Vec<u8> {
+        b.ctx.pin_mut().brep_bytes(h.0).expect("exact bytes")
+    }
+
+    /// A batch of separations, each over two fresh BARE solids of its own (the first two
+    /// overlapping, every other pair apart), answered with an early stop at the first query
+    /// (`stop_first`) or in full; the exact bytes of every operand afterwards, and of one
+    /// fresh solid no query touched.
+    fn operand_bytes_after(stop_first: bool) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let mut b = OcctBackend::new();
+        let mut queries = Vec::new();
+        for i in 0..160 {
+            let x = 30.0 * i as f64;
+            let a = b.box3(10.0, 10.0, 10.0).expect("box");
+            let a = b.translate(a, x, 0.0, 0.0).expect("move");
+            let o = b.box3(10.0, 10.0, 10.0).expect("box");
+            let o = b
+                .translate(o, x, if i == 0 { 5.0 } else { 12.0 }, 0.0)
+                .expect("move");
+            queries.push(PairQuery {
+                a,
+                a_at: None,
+                b: o,
+                b_at: None,
+                measure: PairMeasure::Separation,
+            });
+        }
+        let untouched = b.box3(10.0, 10.0, 10.0).expect("box");
+        let untouched = b.translate(untouched, 0.0, 0.0, 0.0).expect("move");
+        let stop = |a: &PairAnswer| stop_first && matches!(a.first, Ok(v) if v <= 0.0);
+        let answers = b.pair_queries_until(&queries, &stop);
+        assert!(matches!(answers[0].as_ref().map(|a| &a.first), Some(Ok(v)) if *v == 0.0));
+        if !stop_first {
+            assert!(answers.iter().all(Option::is_some));
+        }
+        let ops: Vec<Handle> = queries.iter().flat_map(|q| [q.a, q.b]).collect();
+        let out = ops.into_iter().map(|h| bytes(&mut b, h)).collect();
+        (out, bytes(&mut b, untouched))
+    }
+
+    // Value: protects=determinism of the shapes a batch leaves behind (the bytes a later geometry-cache entry writes): with an early stop, WHICH queries after the stopping one still run depends on the schedule, and a query freezes the bare solids it measures (`TopoDS_Builder::Add` clears their `Free` flag); fails_when=the batch stops freezing its operands up front, so the operands of skipped queries stay free while a full batch freezes them; why_new=the batch is new; seam=none; no_claim=the serial path's state (it freezes only the operands of the queries it ran) and the flags of shapes built later.
+    #[test]
+    fn a_batch_leaves_its_operands_the_same_whichever_queries_ran() {
+        let (stopped, fresh) = operand_bytes_after(true);
+        let (full, _) = operand_bytes_after(false);
+        // The frozen state shows in the bytes (else this test would prove nothing).
+        assert_ne!(full[0], fresh, "a measured operand reads as a fresh solid");
+        assert_eq!(stopped.len(), full.len());
+        for (k, (s, f)) in stopped.iter().zip(&full).enumerate() {
+            assert!(s == f, "operand {k} differs after an early stop");
+        }
+    }
 }

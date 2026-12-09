@@ -51,6 +51,7 @@ const OTHER_SOURCES: &[(&str, &[u8])] = &[
     ("src/brep.rs", include_bytes!("brep.rs")),
     ("src/display.rs", include_bytes!("display.rs")),
     ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
+    ("src/pair_batch.rs", include_bytes!("pair_batch.rs")),
 ];
 
 /// The hash of every source that decides what a construction builds (see the module docs):
