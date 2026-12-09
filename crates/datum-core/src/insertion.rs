@@ -1139,7 +1139,10 @@ fn solve_order_located_on(
     // covers the whole zone). When that material cannot be bounded nothing is exempted (the
     // pair is judged against the whole hole part — never an order passed on an overlap not
     // proven to be the thread's).
-    let mut screw_cuts = Vec::new();
+    // Every screw's regions first, then all the cuts at once ([`GeometryBackend::booleans`]:
+    // exactly the shapes of the calls made one by one — each cut reads only the hole part
+    // and its region).
+    let mut exempt = Vec::new();
     for e in &graph.edges {
         let is_screw = design
             .connectors
@@ -1164,15 +1167,33 @@ fn solve_order_located_on(
         else {
             continue;
         };
-        let Ok(c) = backend.cut(handles[e.a], ex.region) else {
+        // The deeper region's own cut, when it is not the way-out one.
+        let deeper = ex.deeper.map(|r| (r != ex.region).then_some(r));
+        exempt.push((e, axis, ex.region, deeper));
+    }
+    let mut jobs = Vec::new();
+    for &(e, _, region, deeper) in &exempt {
+        jobs.push((crate::geom::BooleanOp::Cut, handles[e.a], region));
+        if let Some(Some(r)) = deeper {
+            jobs.push((crate::geom::BooleanOp::Cut, handles[e.a], r));
+        }
+    }
+    let mut cuts = backend.booleans(&jobs).into_iter();
+    let mut screw_cuts = Vec::new();
+    for (e, axis, _, deeper) in exempt {
+        let out = cuts.next();
+        let deeper_cut = match deeper {
+            Some(Some(_)) => cuts.next(),
+            _ => None,
+        };
+        let Some(Ok(c)) = out else {
             continue;
         };
         let out = (c, member_box(backend, c));
-        let deeper = match ex.deeper {
-            Some(r) if r == ex.region => Some(out),
-            Some(r) => backend
-                .cut(handles[e.a], r)
-                .ok()
+        let deeper = match deeper {
+            Some(None) => Some(out),
+            Some(Some(_)) => deeper_cut
+                .and_then(Result::ok)
                 .map(|c| (c, member_box(backend, c))),
             None => None,
         };
@@ -6367,8 +6388,19 @@ impl LocatedGeom<'_> {
             let _ = corner_of(backend, corners, spec.from);
         }
         let mark = backend.arena_mark();
-        let mut halves: BTreeMap<ResolveKey, std::ops::Range<usize>> = BTreeMap::new();
-        let mut queries = Vec::new();
+        // Each half not judged yet, once, with the clips of its bodies — all the halves'
+        // clips built together ([`clip_bodies`]), then their samples: its key, spec,
+        // offsets and moving body, and where its static and moving bodies' clips are in
+        // `clips` (`None`: measured whole).
+        type Half<'a> = (
+            ResolveKey,
+            &'a SweepSpec,
+            &'a [f64],
+            Handle,
+            [Option<usize>; 2],
+        );
+        let mut todo: Vec<Half> = Vec::new();
+        let mut clips: Vec<(Handle, BBox)> = Vec::new();
         for (spec, offsets) in &open {
             let Some(Ok(moving)) = corners.get(&spec.from).copied().or(match spec.from {
                 SweepFrom::Seat(h) => Some(Ok(h)),
@@ -6377,11 +6409,29 @@ impl LocatedGeom<'_> {
                 continue;
             };
             let key = resolve_key(spec, offsets);
-            if self.resolves.get(&key).is_some() || halves.contains_key(&key) {
+            if self.resolves.get(&key).is_some() || todo.iter().any(|t| t.0 == key) {
                 continue;
             }
             crate::collide::stats::bump(&crate::collide::stats::KERNEL);
-            let (moving, stat) = clip_for_offsets(backend, moving, spec.axis, offsets, spec.stat);
+            let boxes = clip_boxes(backend, moving, spec.axis, offsets, spec.stat);
+            let mut at = [None; 2];
+            for (slot, (body, b)) in at
+                .iter_mut()
+                .zip([(spec.stat, boxes[0]), (moving, boxes[1])])
+            {
+                if let Some(b) = b {
+                    *slot = Some(clips.len());
+                    clips.push((body, b));
+                }
+            }
+            todo.push((key, spec, offsets.as_slice(), moving, at));
+        }
+        let clipped = clip_bodies(backend, &clips);
+        let mut halves: BTreeMap<ResolveKey, std::ops::Range<usize>> = BTreeMap::new();
+        let mut queries = Vec::new();
+        for (key, spec, offsets, moving, [stat_at, moving_at]) in todo {
+            let body = |at: Option<usize>, whole: Handle| at.map_or(whole, |i| clipped[i]);
+            let (moving, stat) = (body(moving_at, moving), body(stat_at, spec.stat));
             let start = queries.len();
             queries.extend(offset_queries(moving, spec.axis, offsets, stat));
             halves.insert(key, start..queries.len());
@@ -6517,15 +6567,35 @@ impl LocatedGeom<'_> {
     /// bodies' meshes (a body without one leaves the sweep to the kernel). A plan that fails
     /// or leaves the kernel nothing decides the sweep ([`settle`]); any other is kept
     /// ([`PlanMemo`]) for its kernel half.
+    ///
+    /// The meshes are those of [`GeometryBackend::collision_mesh`], made for the same bodies:
+    /// the moving body's of each sweep, then the static body's of each whose moving body has
+    /// one. A corner is a moved shape, which borrows its source's mesh when that source is
+    /// meshed by the time the corner is built — so while a corner is still to be built
+    /// here, the sweeps are prepared one by one in order, each meshing its bodies before the
+    /// next one builds; with none to build, the order of the meshing can change no mesh, and
+    /// all of them are made at once ([`GeometryBackend::collision_meshes`], in parallel).
     fn plan_sweeps<'s>(
         &self,
         backend: &mut impl GeometryBackend,
         specs: impl Iterator<Item = &'s SweepSpec>,
         corners: &mut Corners,
     ) {
-        use rayon::prelude::*;
+        let specs: Vec<&SweepSpec> = specs.collect();
+        let builds = specs.iter().any(|s| {
+            matches!(s.from, SweepFrom::Corner(..))
+                && !corners.contains_key(&s.from)
+                && self.corner_meshes.get(&s.from).is_none()
+        });
         let mut seen = std::collections::BTreeSet::new();
         let mut tasks = Vec::new();
+        // With nothing to build: each sweep to mesh, its moving body's mesh or that body.
+        type Ready = (
+            SweepSpec,
+            SweepKey,
+            Result<Option<crate::collide::MeshInstance>, Handle>,
+        );
+        let mut ready: Vec<Ready> = Vec::new();
         for spec in specs {
             let key = spec.key();
             if self.sweeps.get(&key).is_some() || self.plans.has(&key) || !seen.insert(key) {
@@ -6560,16 +6630,24 @@ impl LocatedGeom<'_> {
             if !crate::collide::enabled() {
                 continue;
             }
-            let mi = match (meshed, moving) {
-                (Some(mesh), _) => mesh,
-                (None, Some(h)) => {
+            let moving = match (meshed, moving) {
+                (Some(mesh), _) => Ok(mesh),
+                (None, Some(h)) => Err(h),
+                (None, None) => Ok(None),
+            };
+            if !builds {
+                ready.push((*spec, key, moving));
+                continue;
+            }
+            let mi = match moving {
+                Ok(mesh) => mesh,
+                Err(h) => {
                     let mesh = backend.collision_mesh(h);
                     if let SweepFrom::Corner(..) = spec.from {
                         self.corner_meshes.set(spec.from, mesh.clone());
                     }
                     mesh
                 }
-                (None, None) => None,
             };
             let Some(mi) = mi else {
                 continue;
@@ -6579,6 +6657,43 @@ impl LocatedGeom<'_> {
             };
             tasks.push((*spec, key, mi, si));
         }
+        if !ready.is_empty() {
+            let bodies: Vec<Handle> = ready
+                .iter()
+                .filter_map(|r| r.2.as_ref().err().copied())
+                .collect();
+            let mut made = backend.collision_meshes(&bodies).into_iter();
+            let mut moved = Vec::new();
+            for (spec, key, moving) in ready {
+                let mi = match moving {
+                    Ok(mesh) => mesh,
+                    Err(_) => {
+                        let mesh = made.next().flatten();
+                        if let SweepFrom::Corner(..) = spec.from {
+                            self.corner_meshes.set(spec.from, mesh.clone());
+                        }
+                        mesh
+                    }
+                };
+                if let Some(mi) = mi {
+                    moved.push((spec, key, mi));
+                }
+            }
+            let stats: Vec<Handle> = moved.iter().map(|(spec, _, _)| spec.stat).collect();
+            for ((spec, key, mi), si) in moved.into_iter().zip(backend.collision_meshes(&stats)) {
+                if let Some(si) = si {
+                    tasks.push((spec, key, mi, si));
+                }
+            }
+        }
+        self.plan_tasks(tasks);
+    }
+
+    /// The mesh halves of `tasks` (each a sweep with its two meshes, not judged or planned
+    /// yet), in parallel ([`mesh_sweep_plan`]): a plan that fails or leaves the kernel
+    /// nothing decides its sweep ([`settle`]); any other is kept ([`PlanMemo`]).
+    fn plan_tasks(&self, tasks: Vec<PlanTask>) {
+        use rayon::prelude::*;
         // Few plans leave threads idle: each then judges its samples ahead on them.
         let ahead = (rayon::current_num_threads() / tasks.len().max(1)).clamp(1, MESH_AHEAD_MAX);
         let plans: Vec<MeshSweep> = tasks
@@ -6617,6 +6732,15 @@ impl LocatedGeom<'_> {
         }
     }
 }
+
+/// One sweep [`LocatedGeom::plan_tasks`] plans: its spec and key, its moving body's mesh and
+/// its static body's.
+type PlanTask = (
+    SweepSpec,
+    SweepKey,
+    crate::collide::MeshInstance,
+    crate::collide::MeshInstance,
+);
 
 /// How many unjudged pairs [`LocatedGeom::row_verdict`] plans first; each later batch is
 /// twice the last. A blocked member's first collision usually comes early, so a failing
@@ -7206,7 +7330,8 @@ fn offsets_verdict(answers: &[Option<crate::geom::PairAnswer>], allowance: f64) 
 }
 
 /// The bodies [`resolve_offsets`] measures at `offsets`: `moving` and `stat` CLIPPED to where
-/// they can meet there (new shapes in the arena: the caller truncates).
+/// they can meet there ([`clip_boxes`], [`clip_bodies`]; new shapes in the arena: the caller
+/// truncates).
 fn clip_for_offsets(
     backend: &mut impl GeometryBackend,
     moving: Handle,
@@ -7214,12 +7339,31 @@ fn clip_for_offsets(
     offsets: &[f64],
     stat: Handle,
 ) -> (Handle, Handle) {
-    // Both bodies CLIPPED to where they can meet at these offsets (as the reference sweep
-    // clips them): every sampled pose of the moving body lies inside the static one's
-    // clip box, and no point of the moving body outside its own clip box comes within the
-    // margin of the static box — so each common volume is exactly the unclipped one, and the
-    // kernel works on the part of a big body that can matter.
-    let (mut moving, mut stat) = (moving, stat);
+    let [stat_box, moving_box] = clip_boxes(backend, moving, axis, offsets, stat);
+    let mut clips = Vec::with_capacity(2);
+    clips.extend(stat_box.map(|b| (stat, b)));
+    clips.extend(moving_box.map(|b| (moving, b)));
+    let mut clipped = clip_bodies(backend, &clips).into_iter();
+    let stat = stat_box.and_then(|_| clipped.next()).unwrap_or(stat);
+    let moving = moving_box.and_then(|_| clipped.next()).unwrap_or(moving);
+    (moving, stat)
+}
+
+/// The boxes [`clip_for_offsets`] cuts `stat` and `moving` down to at `offsets`, in that
+/// order (`None`: that body is measured whole). Both bodies CLIPPED to where they can meet
+/// at these offsets (as the reference sweep clips them): every sampled pose of the moving
+/// body lies inside the static one's clip box, and no point of the moving body outside its
+/// own clip box comes within the margin of the static box — so each common volume is
+/// exactly the unclipped one, and the kernel works on the part of a big body that can
+/// matter. A body is clipped only where that leaves well under a quarter of its box.
+fn clip_boxes(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    axis: [f64; 3],
+    offsets: &[f64],
+    stat: Handle,
+) -> [Option<BBox>; 2] {
+    let mut out = [None; 2];
     if let (Some(a), Some(b)) = (member_box(backend, moving), member_box(backend, stat)) {
         let m = SWEEP_CLIP_MARGIN_MM;
         let (t_lo, t_hi) = offsets
@@ -7247,37 +7391,55 @@ fn clip_for_offsets(
         };
         if t_lo.is_finite() && t_hi.is_finite() {
             if vol(&b) > 4.0 * vol(&col) {
-                if let Ok(c) = clip_to(backend, stat, &col) {
-                    stat = c;
-                }
+                out[0] = Some(col);
             }
             if (0..3).all(|k| near.max[k] > near.min[k]) && vol(&a) > 4.0 * vol(&near) {
-                if let Ok(c) = clip_to(backend, moving, &near) {
-                    moving = c;
-                }
+                out[1] = Some(near);
             }
         }
     }
-    (moving, stat)
+    out
 }
 
-/// `h` cut down to the box `b` (a kernel intersect with the box); an error when the clip
-/// cannot be built or leaves nothing measurable (then the whole body is measured).
-fn clip_to(backend: &mut impl GeometryBackend, h: Handle, b: &BBox) -> GeometryResult<Handle> {
-    let c = backend
-        .box3(
-            b.max[0] - b.min[0],
-            b.max[1] - b.min[1],
-            b.max[2] - b.min[2],
-        )
-        .and_then(|bx| backend.translate(bx, b.min[0], b.min[1], b.min[2]))
-        .and_then(|bx| backend.intersect(h, bx))?;
-    match backend.measure_bbox(c) {
-        Ok(cb) if (0..3).all(|k| cb.min[k].is_finite() && cb.max[k] >= cb.min[k]) => Ok(c),
-        _ => Err(crate::geom::GeometryError::new(
-            "the clip is empty or unmeasurable",
-        )),
-    }
+/// Each `(h, b)` of `clips`, in order: `h` cut down to the box `b` (a kernel intersect with
+/// the box), or `h` itself where that clip cannot be built or leaves nothing measurable
+/// (then the whole body is measured). The boxes are built first, then every intersect at
+/// once ([`GeometryBackend::booleans`]: exactly the shapes of the calls made one by one),
+/// each result then checked as built.
+fn clip_bodies(backend: &mut impl GeometryBackend, clips: &[(Handle, BBox)]) -> Vec<Handle> {
+    let tools: Vec<GeometryResult<Handle>> = clips
+        .iter()
+        .map(|(_, b)| {
+            backend
+                .box3(
+                    b.max[0] - b.min[0],
+                    b.max[1] - b.min[1],
+                    b.max[2] - b.min[2],
+                )
+                .and_then(|bx| backend.translate(bx, b.min[0], b.min[1], b.min[2]))
+        })
+        .collect();
+    let jobs: Vec<(crate::geom::BooleanOp, Handle, Handle)> = clips
+        .iter()
+        .zip(&tools)
+        .filter_map(|((h, _), tool)| {
+            Some((crate::geom::BooleanOp::Intersect, *h, *tool.as_ref().ok()?))
+        })
+        .collect();
+    let mut built = backend.booleans(&jobs).into_iter();
+    clips
+        .iter()
+        .zip(&tools)
+        .map(|((h, _), tool)| {
+            let Some(Ok(c)) = tool.as_ref().ok().and_then(|_| built.next()) else {
+                return *h;
+            };
+            match backend.measure_bbox(c) {
+                Ok(cb) if (0..3).all(|k| cb.min[k].is_finite() && cb.max[k] >= cb.min[k]) => c,
+                _ => *h,
+            }
+        })
+        .collect()
 }
 
 /// A mesh sweep's plan settled: a proven collision fails, else the undecided samples go
@@ -10114,6 +10276,8 @@ fn main() {
         booleans: usize,
         /// Whether `intersect` cuts a box down to a box (else it errors, like the default).
         clips: bool,
+        /// Every handle `collision_mesh` was asked to mesh, in order.
+        meshed: Vec<Handle>,
     }
 
     impl BoxWorld {
@@ -10125,6 +10289,7 @@ fn main() {
                 unmeshed: Vec::new(),
                 booleans: 0,
                 clips: false,
+                meshed: Vec::new(),
             };
             let h = boxes
                 .iter()
@@ -10257,6 +10422,7 @@ fn main() {
                 .ok_or_else(|| GeometryError::new("scripted: not a box"))
         }
         fn collision_mesh(&mut self, h: Handle) -> Option<crate::collide::MeshInstance> {
+            self.meshed.push(h);
             if self.unmeshed.contains(&h) {
                 return None;
             }
@@ -10435,6 +10601,232 @@ fn main() {
                 reference,
                 "reference (6, {o})"
             );
+        }
+    }
+
+    /// [`LocatedGeom::plan_sweeps`] as it prepared the sweeps before it meshed them together:
+    /// one by one in order, each building its corner and meshing its bodies before the next
+    /// — the reference of the batch.
+    fn plan_sweeps_one_by_one<'s>(
+        geom: &LocatedGeom,
+        backend: &mut impl GeometryBackend,
+        specs: impl Iterator<Item = &'s SweepSpec>,
+        corners: &mut Corners,
+    ) {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut tasks = Vec::new();
+        for spec in specs {
+            let key = spec.key();
+            if geom.sweeps.get(&key).is_some() || geom.plans.has(&key) || !seen.insert(key) {
+                continue;
+            }
+            let meshed = match spec.from {
+                SweepFrom::Corner(..) => geom.corner_meshes.get(&spec.from),
+                SweepFrom::Seat(_) => None,
+            };
+            let moving = match meshed {
+                Some(_) => None,
+                None => match corner_of(backend, corners, spec.from) {
+                    Ok(h) => Some(h),
+                    Err(()) => {
+                        geom.sweeps.set(key, Status::Indeterminate);
+                        continue;
+                    }
+                },
+            };
+            let open = gate_window(
+                spec.mbox.as_ref(),
+                spec.sbox.as_ref(),
+                spec.axis,
+                spec.travel,
+                spec.samples,
+            );
+            if open.is_none() {
+                geom.sweeps.set(key, Status::Pass);
+                continue;
+            }
+            if !crate::collide::enabled() {
+                continue;
+            }
+            let mi = match (meshed, moving) {
+                (Some(mesh), _) => mesh,
+                (None, Some(h)) => {
+                    let mesh = backend.collision_mesh(h);
+                    if let SweepFrom::Corner(..) = spec.from {
+                        geom.corner_meshes.set(spec.from, mesh.clone());
+                    }
+                    mesh
+                }
+                (None, None) => None,
+            };
+            let Some(mi) = mi else {
+                continue;
+            };
+            let Some(si) = backend.collision_mesh(spec.stat) else {
+                continue;
+            };
+            tasks.push((*spec, key, mi, si));
+        }
+        geom.plan_tasks(tasks);
+    }
+
+    // Value: protects=the mesh plans of a batch of sweeps, their bodies meshed together when nothing is left to build, are the plans of the sweeps prepared one by one — the same verdicts, plans and corner meshes, the same bodies meshed — straight or L-shaped (corners to build: one by one, as before); fails_when=plan_sweeps pairs a mesh with the wrong sweep, meshes a static body the one-by-one order would not (one whose moving body has no mesh), or batches while a corner is still to be built; why_new=the sweeps were meshed one by one; seam=GeometryBackend::collision_meshes; no_claim=the kernel's own mesh batch (datum-occt separation_local.rs)
+    #[test]
+    fn sweeps_meshed_together_plan_as_sweeps_meshed_one_by_one() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let boxes: Vec<BBox> = STAGED_WORLD.iter().map(|&(lo, hi)| bx(lo, hi)).collect();
+        let n = STAGED_WORLD.len();
+        let bent = Candidate {
+            axis: [1.0, 0.0, 0.0],
+            retraction: 30.0,
+            pre: Some(([0.0, 0.0, 1.0], 12.0)),
+        };
+        for slot in [None, Some(bent)] {
+            let world = || {
+                let (mut w, h) = BoxWorld::of(&STAGED_WORLD);
+                w.unmeshed.push(h[2]);
+                w.unmeshed.push(h[1]);
+                (w, h)
+            };
+            let (mut rb, h) = world();
+            let (mut sb, sh) = world();
+            assert_eq!(h, sh, "the two worlds are built alike");
+            let geom = |h: Vec<Handle>| {
+                let mut geom = bare_geom(&d, &g, h, boxes.clone());
+                if let Some(c) = slot {
+                    geom.cands[1] = vec![c];
+                }
+                geom
+            };
+            let (rgeom, sgeom) = (geom(h.clone()), geom(sh));
+            // Member #1 unmeshable first (nothing but gates), then meshed.
+            for unmeshable in [true, false] {
+                if !unmeshable {
+                    rb.unmeshed.retain(|&x| x != h[1]);
+                    sb.unmeshed.retain(|&x| x != h[1]);
+                }
+                let (rmv, smv) = (rgeom.mover(&mut rb, 1), sgeom.mover(&mut sb, 1));
+                let pairs = |geom: &LocatedGeom, mv: &Mover| -> Vec<(usize, PairSpecs)> {
+                    (0..n)
+                        .filter(|&o| o != 1)
+                        .map(|o| (o, geom.mover_specs(mv, 1, 0, o, &[])))
+                        .collect()
+                };
+                let (rp, sp) = (pairs(&rgeom, &rmv), pairs(&sgeom, &smv));
+                let (mut rc, mut sc) = (Corners::new(), Corners::new());
+                let rounds = rp.iter().map(|(_, p)| p.sweeps.len()).max().unwrap_or(0);
+                for round in 0..rounds {
+                    plan_sweeps_one_by_one(
+                        &rgeom,
+                        &mut rb,
+                        rp.iter()
+                            .filter(|(_, p)| rgeom.pair_known(p) != Some(Status::Fail))
+                            .filter_map(|(_, p)| p.sweeps.get(round)),
+                        &mut rc,
+                    );
+                }
+                sgeom.plan_pairs(&mut sb, &sp, &mut sc);
+                let what = format!("{slot:?}, member #1 unmeshable: {unmeshable}");
+                assert_eq!(
+                    *sgeom.sweeps.0.lock().expect("memo"),
+                    *rgeom.sweeps.0.lock().expect("memo"),
+                    "{what}"
+                );
+                assert_eq!(
+                    *sgeom.plans.0.lock().expect("memo"),
+                    *rgeom.plans.0.lock().expect("memo"),
+                    "{what}"
+                );
+                let corner_meshes = |geom: &LocatedGeom| -> Vec<(SweepFrom, Option<usize>)> {
+                    geom.corner_meshes
+                        .0
+                        .lock()
+                        .expect("memo")
+                        .iter()
+                        .map(|(f, m)| (*f, m.as_ref().map(|m| m.mesh.triangle_count())))
+                        .collect()
+                };
+                assert_eq!(corner_meshes(&sgeom), corner_meshes(&rgeom), "{what}");
+                let set =
+                    |v: &[Handle]| v.iter().copied().collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(
+                    set(&sb.meshed),
+                    set(&rb.meshed),
+                    "{what}: the same bodies meshed"
+                );
+                assert!(
+                    unmeshable
+                        || !rgeom.plans.0.lock().expect("memo").is_empty()
+                        || rgeom
+                            .sweeps
+                            .0
+                            .lock()
+                            .expect("memo")
+                            .values()
+                            .any(|s| *s == Status::Fail),
+                    "{what}: the meshes judged something"
+                );
+            }
+        }
+    }
+
+    // Value: protects=the deferred kernel halves' clips, built together through the boolean batch, are the bodies the one-by-one clips gave (a clip that cannot be built or leaves nothing measurable keeps the whole body); fails_when=clip_bodies pairs a result with the wrong body, skips a clip, or keeps a clip the serial check refused; why_new=the clips were built one by one; seam=GeometryBackend::booleans; no_claim=the kernel's own boolean batch (datum-occt boolean_batch.rs)
+    #[test]
+    fn clips_built_together_are_the_clips_built_one_by_one() {
+        let clips_of = |h: &[Handle]| {
+            vec![
+                (h[1], bx([-1.0, -1.0, 5.0], [11.0, 11.0, 20.0])),
+                (h[0], bx([0.0, 0.0, -3.0], [10.0, 10.0, 0.0])),
+                (h[3], bx([200.0, 200.0, 200.0], [201.0, 201.0, 201.0])),
+                (h[6], bx([100.0, 100.0, 0.0], [105.0, 105.0, 10.0])),
+                (h[1], bx([-1.0, -1.0, 5.0], [11.0, 11.0, 20.0])),
+            ]
+        };
+        for clips_on in [true, false] {
+            let (mut rb, h) = BoxWorld::of(&STAGED_WORLD);
+            let (mut sb, sh) = BoxWorld::of(&STAGED_WORLD);
+            rb.clips = clips_on;
+            sb.clips = clips_on;
+            let serial: Vec<(bool, Option<[u64; 6]>)> = clips_of(&h)
+                .iter()
+                .map(|(x, b)| {
+                    let c = clip_to(&mut rb, *x, b).unwrap_or(*x);
+                    (c == *x, rb.measure_bbox(c).ok().as_ref().map(box_bits))
+                })
+                .collect();
+            let clips = clips_of(&sh);
+            let batch: Vec<(bool, Option<[u64; 6]>)> = clip_bodies(&mut sb, &clips)
+                .into_iter()
+                .zip(&clips)
+                .map(|(c, (x, _))| (c == *x, sb.measure_bbox(c).ok().as_ref().map(box_bits)))
+                .collect();
+            assert_eq!(batch, serial, "clips {clips_on}");
+            assert_eq!(
+                serial.iter().filter(|(whole, _)| !whole).count(),
+                if clips_on { 5 } else { 0 },
+                "clips {clips_on}"
+            );
+        }
+    }
+
+    /// `h` cut down to the box `b` by the serial calls (box, move, intersect), as
+    /// [`clip_bodies`] clipped one body after the other before its batch; an error when the
+    /// clip cannot be built or leaves nothing measurable — the reference of the batch.
+    fn clip_to(backend: &mut impl GeometryBackend, h: Handle, b: &BBox) -> GeometryResult<Handle> {
+        let c = backend
+            .box3(
+                b.max[0] - b.min[0],
+                b.max[1] - b.min[1],
+                b.max[2] - b.min[2],
+            )
+            .and_then(|bx| backend.translate(bx, b.min[0], b.min[1], b.min[2]))
+            .and_then(|bx| backend.intersect(h, bx))?;
+        match backend.measure_bbox(c) {
+            Ok(cb) if (0..3).all(|k| cb.min[k].is_finite() && cb.max[k] >= cb.min[k]) => Ok(c),
+            _ => Err(crate::geom::GeometryError::new(
+                "the clip is empty or unmeasurable",
+            )),
         }
     }
 
