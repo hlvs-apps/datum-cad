@@ -370,7 +370,9 @@ backend (`crates/datum-cli/src/phases.rs`); the report waits for each where it p
 stdout, stderr and the exit code are those of the sequential run (`cli_concurrent_phases.rs`
 compares both on every example and the spring fixtures). It costs one lowered view (and its
 meshes) per running check in memory. `DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`)
-runs every check on the main thread in report order. `DATUM_ASSEMBLY_PROFILE=1` prints each
+runs every check on the main thread in report order (also the way to get a debug trace —
+`DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG` — that is not interleaved with the other
+checks'). `DATUM_ASSEMBLY_PROFILE=1` prints each
 phase's wall time AND the process CPU time over it (`12.3 s (cpu 45.6 s)`,
 `datum_core::profile::Stamp`); with concurrent checks a phase's CPU includes the others' over
 the same window — `DATUM_CONCURRENT_PHASES=off` gives the exact per-phase split.
