@@ -12264,10 +12264,9 @@ static double face_tolerance(const TopoDS_Face& face) {
 }
 
 // The COLLISION MESH of `shape` (`collision_mesh`), appended to `out_positions` /
-// `out_indices` / `out_pose`, each face's band to `out_faces` (5 values: 1 when its planar
-// bound is proven else 0, normal, inplane, tol; then 1 when the face belongs to no solid of
-// the shape — a sheet — else 0) and each triangle's face (its index in the shape's faces, in
-// explorer order) to `out_tri_faces`; returns the measured deviation. Reads
+// `out_indices` / `out_pose`, each face's band to `out_faces` (4 values: 1 when its planar
+// bound is proven else 0, normal, inplane, tol) and each triangle's face (its index in the
+// shape's faces, in explorer order) to `out_tri_faces`; returns the measured deviation. Reads
 // only `shape` (it meshes a private copy), so meshes of several shapes may be built at once.
 static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
                                 std::vector<double>& out_positions,
@@ -12288,12 +12287,6 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
                              Standard_False);
   const TopoDS_Shape local = copier.Shape();
   BRepMesh_IncrementalMesh mesher(local, deflection, Standard_False, 0.5, Standard_True);
-  // The faces of the shape's SOLIDS: any other face (a loose face, a free shell's) bounds no
-  // volume — a sheet (`datum_core::collide::MeshFace::sheet`).
-  TopTools_IndexedMapOfShape solid_faces;
-  for (TopExp_Explorer es(local, TopAbs_SOLID); es.More(); es.Next()) {
-    TopExp::MapShapes(es.Current(), TopAbs_FACE, solid_faces);
-  }
   double deviation = 0.0;
   std::size_t total = 0;
   bool face_reported = false;
@@ -12387,7 +12380,6 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
       out_faces.push_back(proven ? normal : 0.0);
       out_faces.push_back(proven ? inplane : 0.0);
       out_faces.push_back(proven ? face_tolerance(face) : 0.0);
-      out_faces.push_back(solid_faces.Contains(face) ? 0.0 : 1.0);
     }
     total += static_cast<std::size_t>(nb_tris);
     if (std::getenv("DATUM_MESH_DEBUG") != nullptr && deviation > 0.0125 && !face_reported) {

@@ -603,9 +603,7 @@ struct OcctCtx {
   // (outward winding), `out_pose` receives the shape's location as a row-major 3x4
   // matrix, and the result is the MEASURED deviation (mm) of the mesh from the surface.
   // `out_faces` receives each face's PROVEN band (`datum_core::collide::FaceBand`) as
-  // [1 proven / 0 not, normal, inplane, tol] followed by 1 when the face belongs to no
-  // solid of the shape (a sheet, `datum_core::collide::MeshFace`) else 0, and
-  // `out_tri_faces` each triangle's face.
+  // [1 proven / 0 not, normal, inplane, tol], and `out_tri_faces` each triangle's face.
   // `collision_mesh` of many handles at once, on up to `threads` threads.
   void collision_meshes(rust::Slice<const std::size_t> hs, double deflection, std::size_t threads,
                         rust::Vec<double>& positions, rust::Vec<std::uint32_t>& indices,

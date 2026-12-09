@@ -563,10 +563,9 @@ mod ffi {
         ) -> Result<()>;
         // The COLLISION MESH of shape `h` (datum_core::collide): a copy meshed at
         // `deflection`, the triangles in the shape's own frame, `out_pose` its location
-        // (row-major 3x4), each face in `out_faces` ([1 proven / 0 not, normal, inplane, tol]
-        // — its `datum_core::collide::FaceBand` —, then 1 when it belongs to no solid of the
-        // shape, a sheet, else 0) and each triangle's face in `out_tri_faces`; returns the
-        // measured deviation (mm).
+        // (row-major 3x4), each face in `out_faces` ([1 proven / 0 not, normal, inplane, tol]:
+        // its `datum_core::collide::FaceBand`) and each triangle's face in `out_tri_faces`;
+        // returns the measured deviation (mm).
         fn collision_mesh(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -600,8 +599,8 @@ mod ffi {
 }
 
 /// One shape's collision meshing as the shim returns it (`collision_mesh`): the node
-/// positions, the triangles, the shape's location (row-major 3x4), each face (five values:
-/// its band, then whether it is a sheet) and each triangle's face.
+/// positions, the triangles, the shape's location (row-major 3x4), each face's band (four
+/// values) and each triangle's face.
 struct MeshData<'a> {
     positions: &'a [f64],
     indices: &'a [u32],
@@ -947,28 +946,28 @@ impl OcctBackend {
         }
         let pts: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
         let tris: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
-        // Each face: [1 proven / 0 not, normal, inplane, tol, 1 sheet / 0 not] (faces that do
-        // not come in fives, or a triangle-face list not one per triangle, give every triangle
-        // the mesh-wide deviation and no sheet — `with_faces`).
-        let faces: Vec<datum_core::collide::MeshFace> = if faces.len().is_multiple_of(5) {
+        // Each face: [1 proven / 0 not, normal, inplane, tol] (faces that do not come in
+        // fours, or a triangle-face list not one per triangle, give every triangle the
+        // mesh-wide deviation — `with_bands`).
+        let bands: Vec<Option<datum_core::collide::FaceBand>> = if faces.len().is_multiple_of(4)
+        {
             faces
-                .as_chunks::<5>()
+                .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|f| datum_core::collide::MeshFace {
-                    band: (f[0] == 1.0).then_some(datum_core::collide::FaceBand {
+                .map(|f| {
+                    (f[0] == 1.0).then_some(datum_core::collide::FaceBand {
                         normal: f[1],
                         inplane: f[2],
                         tol: f[3],
-                    }),
-                    sheet: f[4] == 1.0,
+                    })
                 })
                 .collect()
         } else {
             Vec::new()
         };
-        let mesh = datum_core::collide::CollisionMesh::with_faces(
-            &pts, &tris, deviation, &faces, tri_faces,
+        let mesh = datum_core::collide::CollisionMesh::with_bands(
+            &pts, &tris, deviation, &bands, tri_faces,
         )?;
         let pose = datum_core::assembly::Transform {
             rot: [
@@ -3549,10 +3548,10 @@ mod tests {
         );
     }
 
-    // Value: protects=the collision mesh carries each planar face's PROVEN band and each loose face as a SHEET from the kernel: a big flat face resting flush on another is a contact on the meshes even when a curved face elsewhere gives the mesh a real deviation, and a solid with a loose face beside it keeps a mesh that is judged apart only; fails_when=the shim's face bands or sheet flags are lost or misaligned with the triangles (the flush pose stays undecided, the part with a loose face has no mesh, or a pose touching its sheet is passed); why_new=the Verschalung's boards resting on its head and its elevator reference with free faces went to the kernel at every motion sample; seam=collision_mesh_of → collision_instance → CollisionMesh::with_faces; no_claim=does not prove the bands' values (planar_face_bound's).
+    // Value: protects=the collision mesh carries each planar face's PROVEN band from the kernel: a big flat face resting flush on another is a contact on the meshes even when a curved face elsewhere gives the mesh a real deviation — a real contact, as the kernel's separation says — while a part with a loose face beside its solid still has no mesh at all (every pose of it the kernel's); fails_when=the shim's face bands are lost or misaligned with the triangles (the flush pose stays undecided), or an open surface is meshed after all (a pose the kernel cannot measure or measures as a collision is passed on the meshes); why_new=the Verschalung's boards resting on its head went to the kernel at every motion sample; seam=collision_mesh_of → collision_instance → CollisionMesh::with_bands; no_claim=does not prove the bands' values (planar_face_bound's).
     #[test]
-    fn collision_meshes_carry_face_bands_and_sheets() {
-        use datum_core::collide::{judge, judge_overlap, Verdict};
+    fn collision_meshes_carry_face_bands() {
+        use datum_core::collide::{judge_overlap, Verdict};
         use datum_core::geom::GeometryBackend;
         let mut b = OcctBackend::new();
         // A 100 x 100 x 10 plate with a ball on a far corner (a curved face: a real
@@ -3566,49 +3565,39 @@ mod tests {
         let mp = b.collision_mesh(plate).expect("plate mesh");
         let mb = b.collision_mesh(board).expect("board mesh");
         assert!(mp.mesh.deviation > 1e-4, "{}", mp.mesh.deviation);
+        // The kernel reads the pose as a contact too.
+        let kernel = b.separation(board, plate).expect("separation");
+        assert!(kernel <= 1e-6, "{kernel}");
         for (x, y) in [(&mb, &mp), (&mp, &mb)] {
             let (v, bound) = judge_overlap(x, y, 1e-2, 2.0);
             assert_eq!(v, Verdict::Touch);
             assert!(bound <= 1e-2, "{bound}");
         }
-        // A 10 mm cube with a loose 2 x 10 face 2 mm beside it (a compound: the face belongs
-        // to no solid).
+        // A 10 mm cube with a loose 2 x 10 face beside it (a compound: the face belongs to no
+        // solid), and with an open tray of three faces: no mesh, the kernel's.
+        let patch = |b: &mut OcctBackend, p: [[f64; 3]; 4]| b.surface_patch(2, &p).expect("patch");
         let cube = b.box3(10.0, 10.0, 10.0).expect("box");
-        let sheet = b
-            .surface_patch(
-                2,
-                &[
-                    [12.0, 0.0, 5.0],
-                    [14.0, 0.0, 5.0],
-                    [12.0, 10.0, 5.0],
-                    [14.0, 10.0, 5.0],
-                ],
-            )
-            .expect("patch");
-        let part = b.compound(&[cube, sheet]).expect("compound");
-        let m = b
-            .collision_mesh(part)
-            .expect("a solid with a loose face keeps its collision mesh");
-        assert!(m.mesh.has_sheets());
-        for (x, gap) in [(20.0, 6.0), (14.5, 0.5)] {
-            let other = b.box3(5.0, 10.0, 10.0).expect("box");
-            let other = b.translate(other, x, 0.0, 0.0).expect("move");
-            let mo = b.collision_mesh(other).expect("box mesh");
-            let kernel = b.separation(part, other).expect("separation");
-            assert!((kernel - gap).abs() < 1e-6, "{kernel}");
-            for (p, q) in [(&m, &mo), (&mo, &m)] {
-                match judge(p, q, 1.0, 100.0) {
-                    Verdict::Apart(d) => assert!(d <= kernel && d > kernel - 0.05, "{d}"),
-                    v => panic!("{v:?} at {x}"),
-                }
-            }
-        }
-        // Touching the loose face: the kernel's.
-        let other = b.box3(5.0, 10.0, 10.0).expect("box");
-        let other = b.translate(other, 14.0, 0.0, 0.0).expect("move");
-        let mo = b.collision_mesh(other).expect("box mesh");
-        assert_eq!(judge(&m, &mo, 1.0, 100.0), Verdict::Unsure);
-        assert_eq!(judge(&mo, &m, 1.0, 100.0), Verdict::Unsure);
+        let loose = patch(
+            &mut b,
+            [[12.0, 0.0, 5.0], [14.0, 0.0, 5.0], [12.0, 10.0, 5.0], [14.0, 10.0, 5.0]],
+        );
+        let part = b.compound(&[cube, loose]).expect("compound");
+        assert!(b.collision_mesh(part).is_none());
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let floor = patch(
+            &mut b,
+            [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [20.0, 10.0, 0.0], [30.0, 10.0, 0.0]],
+        );
+        let left = patch(
+            &mut b,
+            [[20.0, 0.0, 0.0], [20.0, 10.0, 0.0], [20.0, 0.0, 10.0], [20.0, 10.0, 10.0]],
+        );
+        let right = patch(
+            &mut b,
+            [[30.0, 0.0, 0.0], [30.0, 10.0, 0.0], [30.0, 0.0, 10.0], [30.0, 10.0, 10.0]],
+        );
+        let tray = b.compound(&[cube, floor, left, right]).expect("compound");
+        assert!(b.collision_mesh(tray).is_none());
     }
 
     // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----
