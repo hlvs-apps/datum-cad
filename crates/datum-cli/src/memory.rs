@@ -21,10 +21,10 @@ impl Memory {
 }
 
 /// What one memory-bounded job (the spring checks of one emitted root, the global STEP of one
-/// mechanism assembly) is assumed to hold at most, per part it lowers: about twice the peak
-/// one pose of the 228-part Verschalung measured (6.9 GiB, ≈ 31 MiB per member; its global
-/// STEP far less — AGENTS.md, "Export knob"), so that an estimate errs towards running the
-/// jobs one after another.
+/// mechanism assembly) is assumed to hold at most, per part it lowers: about twice what one
+/// pose of the 228-part Verschalung grew by (7.1 GiB, ≈ 32 MiB per member; its global STEP
+/// far less — AGENTS.md, "Export knob"), so that an estimate errs towards running the jobs
+/// one after another.
 pub(crate) const JOB_BYTES_PER_PART: u64 = 64 << 20;
 
 /// The least a memory-bounded job is assumed to hold, however few parts it has.

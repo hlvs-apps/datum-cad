@@ -341,13 +341,16 @@ settled retention — per emitted root, e.g. each pose of a machine; `build`, `v
 `simulate` and the export gate) are MEASURED by a bounded pool, a thread and kernel backend
 per worker (a root's results are a function of that root alone, a fresh backend's), then
 PRINTED one after another in root order: the output is byte-identical whatever the scheduling.
-Every concurrent root holds a whole machine's kernel state at once (the 228-part Verschalung
-export, two poses: peak 8.9 GiB in turn, 10.6 GiB at once; gate 2321 s vs 1641 s on a loaded
-24-core box), so the pool is bounded by MEMORY (`memory::concurrent_jobs`): a job is assumed
-to hold `memory::job_bytes` = 64 MiB per leaf member (at least 1 GiB; one Verschalung pose
-peaked at 6.9 GiB, ≈ 31 MiB per member), the largest jobs must fit together into three
-quarters of `MemAvailable`, at most one job per four cores; memory that cannot be read means
-one at a time. On a 16 GB laptop the roots run one after another, as before. Knob (CLI only):
+A thread drops its check backend before it measures another root (`release_previous_root`:
+the last root's view, meshes and probes, nothing the next scoped design could reuse). Every
+concurrent root holds a whole machine's kernel state at once (the 228-part Verschalung export,
+two poses, side by side on a 24-core box: in turn gate 1416 s, peak 10.5 GiB — the whole
+export 8.8 GiB once the previous root's state is dropped; at once gate 1008 s, peak 11.8 GiB),
+so the pool is bounded by MEMORY (`memory::concurrent_jobs`): a job is assumed to hold
+`memory::job_bytes` = 64 MiB per leaf member (at least 1 GiB; one Verschalung pose grew by
+7.1 GiB, ≈ 32 MiB per member), the largest jobs must fit together into three quarters of
+`MemAvailable`, at most one job per four cores; memory that cannot be read means one at a
+time. On a 16 GB laptop the roots run one after another. Knob (CLI only):
 `DATUM_SPRING_ROOT_THREADS=<n>` measures at most `n` roots at once (`1`: in turn, each
 reported before the next is measured — the least memory); unset / `auto` is the memory bound.
 With roots running at once, the process-wide `[assembly-profile]` counters (settles, mesh
