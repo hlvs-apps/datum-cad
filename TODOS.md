@@ -619,6 +619,31 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   to transferring again._  
   _Source: issue #28 /ship final review, Codex (2026-12-10); shipped as an owner-ruled note._
 
+- **[P2] Cache eviction can still delete a foreign file that looks like an entry**  
+  **Priority:** P2  
+  Not fully fixed. Eviction in a configured cache directory (`datum-cli/src/gate_cache.rs`,
+  `is_entry_name` / `holds_entry`) now only deletes files named as 64 lowercase hex digits
+  with `.json` or `.verdict` whose first bytes match a datum entry (`{"format":` plus the key
+  material). A file from another tool that happens to look like that is still deleted
+  once the store passes its size cap. Only data loss in a shared directory; no verdict changes.  
+  _Fix: evict only entries this cache recorded writing (an index, or a marker written with
+  each entry), never by the file's name and contents alone._  
+  _Source: issue #28 /ship re-review of the round-1 fixes, Codex (2026-12-10); not fully
+  fixed, shipped as a disclosed note._
+
+- **[P2] Memory headroom misses a cgroup limit outside the visible tree**  
+  **Priority:** P2  
+  Not fully fixed. `datum-cli/src/memory.rs` takes the smallest headroom of the process's
+  cgroup and every ancestor it can see through the mounts in `/proc/self/mountinfo`, v2 and v1.
+  A limit set on a parent outside that view (a cgroup namespace, or a container that mounts
+  only its own unlimited subtree) cannot be read, so the schedulers fall back to the host's
+  MemAvailable and can start more parallel jobs than fit. The result is an out-of-memory kill,
+  never a wrong verdict.  
+  _Fix: also react to the visible cgroup's `memory.events` / memory pressure (PSI) while jobs
+  run, or accept an explicit limit from the environment._  
+  _Source: issue #28 /ship re-review of the round-1 fixes, Codex (2026-12-10); not fully
+  fixed, shipped as a disclosed note._
+
 ## Completed
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
 - **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.
