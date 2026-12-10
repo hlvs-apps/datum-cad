@@ -544,13 +544,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the issue #28 assembly-speed ship review (2026-12-09)
 
-- **[P3] Spring approach check: a long near-contact can outrun the gap certification**  
+- **[P3] Spring approach check: a long near-contact counts as blocked**  
   **Priority:** P3  
   `approach_meets` (`spring_mount/general.rs`) certifies the stretches between the sampled
   sweep's samples (`approach_gaps_meet`: measured separations must cover each stretch, else it
   is split). A member that slides along a spring with almost no clearance needs many splits;
-  past `GAP_PROBES` (64) offsets the sampled verdict stands, so a thin crossing hidden inside
-  such a stretch is not caught. Confirming on the exact swept solid (`prism_solid`) was tried and
+  past `GAP_PROBES` (64) offsets the stretch is left unproven and counts as meeting the spring,
+  so a withdrawal that is really clear can be blocked and the mounting order not found (safe,
+  but conservative). Confirming on the exact swept solid (`prism_solid`) was tried and
   dropped: OCCT cannot build that prism for a Verschalung member ("could not union a swept side
   wall"), which turned 185/216 verified withdrawals into 176/216.  
   _Fix: a sweep-volume proof that does not need the full prism (the member's faces swept one by
@@ -562,7 +563,7 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   `same_machine` (`part_plan.rs`) compares digested prints, hinges, coils, purchased items and
   glued joints exactly, but prints without a content digest (imports, `pocket_to_fit`, bevels,
   channels, opaque shapes) only by how many there are. Two different machines that differ only
-  in such a print count as two poses of one: the export still plans the print again, but the
+  in such a print count as two poses of one. The export still plans the print again, but the
   BOM and the named-parts list drop the second machine's screws, nuts, springs and bonds.  
   _Fix: give those prints a digest (their exact B-rep bytes after lowering), or treat a machine
   with undigested prints as never the same — the owner decides between an over-count and the
@@ -597,6 +598,26 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   first, as `booleans` does; key the settle cache by content or document the contract; say in
   AGENTS.md that the cache directory is trusted. A prepared patch passed the Verschalung oracle._  
   _Source: issue #28 /ship pre-landing review, Claude adversarial (2026-12-09)._
+
+- **[P3] Verdict cache: an imported file swapped during the run**  
+  **Priority:** P3  
+  `asset_digest` (`datum-cli/src/verdict_cache.rs`) checks an imported file's type and place,
+  then opens it again to read it, so a file swapped in between (for a FIFO, which can block the
+  read, or a link out of the project) is read anyway. A lookup does not re-check the files'
+  stamps either: a file replaced after its digest was taken can still replay the cached PASS
+  while the export writes the replacement (storing already refuses then).  
+  _Fix: read through the one opened handle (`O_NOFOLLOW`, `fstat` on it), and re-stamp the
+  assets before a replayed verdict is used._  
+  _Source: issue #28 /ship final review, Codex (2026-12-10); shipped as owner-ruled notes._
+
+- **[P3] STEP import: the other selected products are buffered without a bound**  
+  **Priority:** P3  
+  `import_step_products` (`datum-occt/src/shim.cpp`) keeps the B-rep bytes of every other
+  selected product (`other_bytes`) in memory before the first cache write. Memory only, no
+  verdict changes; a cold import of a large multi-product STEP can peak high.  
+  _Fix: write each product to the cache as it is transferred, or bound the buffer and fall back
+  to transferring again._  
+  _Source: issue #28 /ship final review, Codex (2026-12-10); shipped as an owner-ruled note._
 
 ## Completed
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.

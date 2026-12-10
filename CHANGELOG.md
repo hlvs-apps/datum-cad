@@ -4,6 +4,51 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.25.0.0] - 2026-12-10
+
+### Changed
+
+- Check large assemblies many times faster. On a 228-part assembly with
+  springs, `datum assembly` fell from 41m 56s to 58 s with a filled geometry
+  cache (1m 26s from empty caches). CPU time fell from 10,260 s to 393 s. The
+  report is byte for byte the same as before.
+- Ask again in under a second: `datum assembly` and `datum export` keep each
+  design's verdicts on disk and replay them when nothing they depend on has
+  changed (the design, imported files, the datum build and every setting that
+  affects a result). An export right after an assembly check no longer redoes
+  the checks. `DATUM_GATE_CACHE=off` turns the cache off. A run whose imported
+  STEP file references other files caches nothing, a verdict is not stored
+  when an imported file changed during the run, and clearing old entries never
+  deletes files the cache did not write.
+- Independent checks (collision, mounting order, dovetails, the spring
+  checks) run side by side, each on its own kernel lane, as many as the free
+  memory allows (inside a container or CI job, its memory limit). Set
+  `DATUM_CONCURRENT_PHASES=off` to run them one after another with less
+  memory (5.5 GB instead of 9 GB on the 228-part assembly).
+- `DATUM_ASSEMBLY_PROFILE=1` now also shows the CPU time of each phase.
+- Fewer spring warnings on real machines. A mechanism whose springs do not
+  decide where any part sits is now checked like a plain linkage: its moving
+  parts are certified clear instead of getting `W0830`. A printed coil beside
+  a linkage the driver moves is cleared from the linkage's sampled travel. A
+  carriage that rides flush on two faces of its guide is certified. A
+  reference drawn over the machine, such as a string, no longer blocks the
+  spring mounting order (`W0832`).
+
+### Fixed
+
+- The bill of materials and the export count a machine emitted in several
+  poses once: printed coils, rigid prints, screws and glue are no longer
+  counted once per pose (a two-pose machine listed 64 levers instead of 32
+  and 6 printed springs instead of 3). Two machines that differ only in what
+  their glue joins, or in how many glued joints they have, are still counted
+  as two.
+- The mounting-order check no longer lets a thin part slip through an
+  installed spring's wire between two of the positions it samples; a path it
+  cannot prove clear counts as blocked.
+- Collision checks now catch contacts on curved walls that the old distance
+  check missed (a bar pressed 0.16 mm into an elliptical wall used to pass).
+  A design that passed before can now fail with a real collision.
+
 ## [0.24.0.0] - 2026-12-08
 
 ### Added
