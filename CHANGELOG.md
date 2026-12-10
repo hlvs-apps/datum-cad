@@ -16,13 +16,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   design's verdicts on disk and replay them when nothing they depend on has
   changed (the design, imported files, the datum build and every setting that
   affects a result). An export right after an assembly check no longer redoes
-  the checks. `DATUM_GATE_CACHE=off` turns the cache off. A run whose imported
-  STEP file references other files caches nothing, a verdict is not stored
-  when an imported file changed during the run, and clearing old entries never
-  deletes files the cache did not write.
+  the checks. `DATUM_GATE_CACHE=off` turns the cache off. When an imported
+  STEP file references other files, no assembly verdict is stored or replayed
+  (the export's joint-proof and insertion-order verdicts are still keyed by the
+  STEP file alone, see TODOS.md). A verdict is not stored when an imported file
+  changed during the run, and clearing old entries only deletes files named and
+  shaped like cache entries.
 - Independent checks (collision, mounting order, dovetails, the spring
   checks) run side by side, each on its own kernel lane, as many as the free
-  memory allows (inside a container or CI job, its memory limit). Set
+  memory allows (inside a container or CI job, the memory limit it can see). Set
   `DATUM_CONCURRENT_PHASES=off` to run them one after another with less
   memory (5.5 GB instead of 9 GB on the 228-part assembly).
 - `DATUM_ASSEMBLY_PROFILE=1` now also shows the CPU time of each phase.

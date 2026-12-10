@@ -378,7 +378,8 @@ only in the profile (`[assembly-profile] verdict cache: … reused (key …)`), 
 output is byte-identical to a fresh one — which also means a profile of a hit shows no check
 phases: measure the checks with `DATUM_GATE_CACHE=off`. A debug build caches only in a
 directory `DATUM_GATE_CACHE` names (the CLI tests never fill the default cache). Tests
-`crates/datum-cli/tests/cli_verdict_cache.rs`.
+`crates/datum-cli/tests/cli_verdict_cache.rs` and `cli_verdict_cache_external_refs.rs` (each
+STEP form that loads another file, the referenced part changed between two cached runs).
 
 Export knob (read by the CLI only): `DATUM_EXPORT_PROFILE=1` prints, on stderr, how long
 `datum export` spent compiling, lowering each part, in the pre-write gate (the joint proofs +
@@ -402,7 +403,8 @@ so the pool is bounded by MEMORY (`memory::concurrent_jobs`): a job is assumed t
 `memory::job_bytes` = 64 MiB per leaf member (at least 1 GiB; one Verschalung pose grew by
 7.1 GiB, ≈ 32 MiB per member), the largest jobs must fit together into three quarters of
 `MemAvailable` (at most what the process's cgroups still allow: a container's or a CI job's
-memory limit, `memory::Memory::now`), at most one job per four cores; memory that cannot be read means one at a
+memory limit — its own cgroup and each ancestor its mount in `/proc/self/mountinfo` shows, v2
+and v1; a limit set outside that view is not seen, TODOS.md — `memory::Memory::now`), at most one job per four cores; memory that cannot be read means one at a
 time. On a 16 GB laptop the roots run one after another. Knob (CLI only):
 `DATUM_SPRING_ROOT_THREADS=<n>` measures at most `n` roots at once (`1`: in turn, each
 reported before the next is measured); unset / `auto` is the memory bound. A measured root with
