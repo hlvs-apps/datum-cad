@@ -570,3 +570,37 @@ fn an_unloaded_pivot_must_clear_the_leaf_over_its_entire_turn() {
         "{report}\n{diagnostics}"
     );
 }
+
+// Value: protects=a fastener on a passive member (a panel nut under a rocker a loop turns) is not cleared from the printed coil by its OWNER's sampled travel: the nut hangs outside the rocker's box, so the coil's interval bound reads uncertified (W0830) when the nut's own reach meets the coil; fails_when=the hardware loop of `printed_interval` clears a fastener with its owner's travelled enclosure, and the nut case certifies its force range like the plain linkage; why_new=no test had hardware on a passive member near a printed coil; seam=motion_check::springs::SweepProbe::printed_interval (the coil branch's hardware loop); no_claim=does not model the nut crossing the coil, and does not pin a bound a fastener of its own would certify
+#[test]
+fn a_nut_on_a_passive_rocker_is_not_cleared_by_the_rockers_travel() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("rocker.datum");
+    let nut = include_str!("fixtures/spring_passive_nut.datum");
+    let plain = nut
+        .replace("    panel_mount(rocker.hole, socket.flange, nut);\n", "")
+        .replace(", lid, socket);", ", lid);");
+    assert_ne!(plain, nut);
+    fs::write(&source, &plain).unwrap();
+    let (report, diagnostics) = run(&source, "assembly", &[], 1);
+    assert!(
+        report.contains("certified force range for rail #0") && !report.contains("uncertified"),
+        "{report}"
+    );
+    assert!(
+        !diagnostics.contains("general spring capture"),
+        "{diagnostics}"
+    );
+    fs::write(&source, nut).unwrap();
+    let (report, diagnostics) = run(&source, "assembly", &[], 1);
+    assert!(
+        report.contains("uncertified force range for rail #0"),
+        "{report}"
+    );
+    assert!(
+        diagnostics.contains(
+            "general spring capture or clearance between these poses has no certified travel bound"
+        ),
+        "{diagnostics}"
+    );
+}

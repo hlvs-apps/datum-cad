@@ -1370,28 +1370,32 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             .map(|k| super::moved_box(&local, &frames[k]))
             .into_iter()
             .reduce(|a, b| super::union_box(&a, &b))?;
-        let clear_passive = |member: usize, bounds: Option<BBox>| -> Option<bool> {
-            if motion.sides.get(member)?.is_some() {
-                return Some(false);
-            }
-            if self
-                .scene
-                .passive_clear(motion, member, &bounds?, &deltas, &local, &frames)
-            {
-                return Some(true);
-            }
-            // Else where the member really went: its sampled poses, each interval grown by
-            // the certified travel between its ends ([`Self::passive_enclosures`]).
-            let went = travelled.get(member).copied().flatten()?;
-            super::boxes_apart(&went, &reach, SEAT_LINEAR_TOLERANCE).then_some(true)
-        };
+        // `went`: where `bounds` really went over the sweep, when that is known.
+        let clear_passive =
+            |member: usize, bounds: Option<BBox>, went: Option<BBox>| -> Option<bool> {
+                if motion.sides.get(member)?.is_some() {
+                    return Some(false);
+                }
+                if self
+                    .scene
+                    .passive_clear(motion, member, &bounds?, &deltas, &local, &frames)
+                {
+                    return Some(true);
+                }
+                super::boxes_apart(&went?, &reach, SEAT_LINEAR_TOLERANCE).then_some(true)
+            };
+        // A member's sampled poses, each interval grown by the certified travel between its
+        // ends ([`Self::passive_enclosures`]). That encloses the member's own box only: its
+        // hardware (a screw head standing out of the plate) has none, so a fastener the
+        // joint bound cannot clear leaves the interval uncertified.
+        let went = |member: usize| travelled.get(member).copied().flatten();
         let mark = self.backend.arena_mark();
         let result = (|| {
             let measures = match a.body {
                 Body::Leaf(leaf) => {
                     let [s_hi, s_lo] = [leaf.check(lo).ok()?.0, leaf.check(hi).ok()?.0];
                     for (i, &h) in self.scene.members.iter().enumerate() {
-                        if clear_passive(i, self.scene.boxes[i])? {
+                        if clear_passive(i, self.scene.boxes[i], went(i))? {
                             continue;
                         }
                         let body = views
@@ -1416,7 +1420,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                         }
                     }
                     for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
-                        if clear_passive(hw.owner?, *bounds)? {
+                        if clear_passive(hw.owner?, *bounds, None)? {
                             continue;
                         }
                         let d = deltas.get(hw.owner?)?;
@@ -1455,7 +1459,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     ];
                     let envelope = coil.envelope(hi);
                     for (i, &h) in self.scene.members.iter().enumerate() {
-                        if clear_passive(i, self.scene.boxes[i])? {
+                        if clear_passive(i, self.scene.boxes[i], went(i))? {
                             continue;
                         }
                         let d = deltas.get(i)?;
@@ -1480,7 +1484,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                         }
                     }
                     for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
-                        if clear_passive(hw.owner?, *bounds)? {
+                        if clear_passive(hw.owner?, *bounds, None)? {
                             continue;
                         }
                         let d = deltas.get(hw.owner?)?;
