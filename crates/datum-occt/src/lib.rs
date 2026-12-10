@@ -19,11 +19,15 @@ use datum_core::geom::{
     PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut,
     Segment2D, SolidOverlap, SpineSample, TriMesh,
 };
+use shared_meshes::MeshOf;
 
 mod brep;
 mod display;
 mod fem;
 mod geom_cache;
+mod measure_batch;
+mod pair_batch;
+pub mod shared_meshes;
 
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
 
@@ -33,6 +37,51 @@ pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
 #[doc(hidden)]
 pub fn xcaf_open_documents() -> usize {
     ffi::xcaf_open_documents()
+}
+
+/// TESTS: `true` measures this thread's boundary gaps and distances (`distance`,
+/// `separation`, the batch's distance queries answered on this thread) with OCCT's
+/// `BRepExtrema_DistShapeShape` itself instead of the shim's gap engine, which computes the
+/// same algorithm with each face's UV bounds and classifier built once per query —
+/// `tests/gap_engine.rs` compares the two bit for bit. `false` (the default) restores the
+/// engine.
+#[doc(hidden)]
+pub fn measure_gaps_by_reference(on: bool) {
+    ffi::set_gap_reference(on);
+}
+
+/// TESTS: `true` measures this thread's common volumes (`common_volume`, `interference`, the
+/// batch queries answered on this thread) WITHOUT the shim's operand facts: every boolean
+/// checks its argument solids for inversion itself and every operand volume is measured anew,
+/// where the facts check each solid and measure each operand once per call or batch —
+/// `tests/common_facts.rs` compares the two bit for bit. `false` (the default) restores the
+/// facts.
+#[doc(hidden)]
+pub fn measure_commons_by_reference(on: bool) {
+    ffi::set_common_reference(on);
+}
+
+/// TESTS: how many common booleans on this thread left their inverted-solid check to the
+/// operand facts (every argument solid known not to be inverted).
+#[doc(hidden)]
+pub fn common_checks_skipped() -> u64 {
+    ffi::common_checks_skipped()
+}
+
+/// TESTS: how many shapes the operand facts last dropped on this thread held — after a batch
+/// of pair queries, the batch's own facts (dropped last, on the calling thread), which hold
+/// only the shapes its queries share, never one per query.
+#[doc(hidden)]
+pub fn last_operand_facts_shapes() -> u64 {
+    ffi::last_facts_shapes()
+}
+
+/// TESTS: how many boundary gaps and distances the shim's gap engine has measured on this
+/// thread (it stays 0 on an OCCT version the engine is not enabled for, where every gap is
+/// `BRepExtrema_DistShapeShape`'s).
+#[doc(hidden)]
+pub fn gap_engine_queries() -> u64 {
+    ffi::gap_engine_queries()
 }
 
 /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
@@ -106,15 +155,52 @@ mod ffi {
         z: f64,
     }
 
+    /// The answer to ONE pair query of a batch (`OcctCtx::pair_query`): the first
+    /// measurement (`first` when `first_ok`, else `first_error`) and, for a separation
+    /// followed by a common volume, the second (`then_state`: 0 none, 1 `then`, 2
+    /// `then_error`). A cxx SHARED struct so both sides see the same definition.
+    struct PairAnswerRaw {
+        first_ok: bool,
+        first: f64,
+        first_error: String,
+        then_state: u8,
+        then: f64,
+        then_error: String,
+    }
+
     unsafe extern "C++" {
         include!("src/shim.h");
 
         type OcctCtx;
+        /// Shapes moved out of one context's arena, on their way into another's.
+        type ShapeBundle;
+        /// The operand facts of one batch of pair queries (`pair_batch.rs`; `SolidFacts` in
+        /// `shim.h`): internally locked, shared by the batch's threads.
+        type SolidFacts;
 
         fn new_ctx() -> UniquePtr<OcctCtx>;
+        fn new_solid_facts() -> UniquePtr<SolidFacts>;
 
         /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`).
         fn occt_version() -> String;
+
+        /// TESTS: `true` sends this thread's boundary gaps and distances to OCCT's
+        /// `BRepExtrema_DistShapeShape` itself instead of the shim's gap engine.
+        fn set_gap_reference(on: bool);
+
+        /// TESTS: how many queries the shim's gap engine has measured on this thread.
+        fn gap_engine_queries() -> u64;
+
+        /// TESTS: `true` measures this thread's common volumes without operand facts (every
+        /// boolean checks its solids itself, every operand volume is measured anew).
+        fn set_common_reference(on: bool);
+
+        /// TESTS: how many booleans on this thread left their inverted-solid check to the
+        /// operand facts.
+        fn common_checks_skipped() -> u64;
+
+        /// TESTS: how many shapes the operand facts last dropped on this thread held.
+        fn last_facts_shapes() -> u64;
 
         /// Whether `render_shaded` draws through X11 / GLX and so needs an X display (the
         /// shim's `DATUM_RENDER_XW`: Linux, FreeBSD); false on macOS (Cocoa / CGL).
@@ -382,6 +468,19 @@ mod ffi {
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
         fn brep_bytes(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<u8>>;
         fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8]) -> Result<usize>;
+        // Parallel lowering: the shapes made since a mark MOVED out into a bundle (their
+        // handles written to `handles`; the arena truncated to the mark), and a bundle's
+        // shapes pushed into another context's arena (their new handles, in order).
+        fn arena_export(
+            self: Pin<&mut OcctCtx>,
+            len: usize,
+            epoch: u64,
+            handles: &mut Vec<usize>,
+        ) -> Result<UniquePtr<ShapeBundle>>;
+        fn arena_import(
+            self: Pin<&mut OcctCtx>,
+            bundle: UniquePtr<ShapeBundle>,
+        ) -> Result<Vec<usize>>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn interference_within(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
         fn compound_children(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
@@ -394,7 +493,85 @@ mod ffi {
         ) -> Result<()>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn separation(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
-        fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        // `separation(a, b) > eps` (for `eps >= 1e-7`), deciding the boundary gap from the
+        // sub-shape pairs whose boxes come within `eps` only.
+        fn separation_exceeds(
+            self: Pin<&mut OcctCtx>,
+            a: usize,
+            b: usize,
+            eps: f64,
+        ) -> Result<bool>;
+        /// READS the context only (a measurement batch calls it on several threads at once
+        /// while nothing mutates it; see `shim.h` and `measure_batch.rs`).
+        fn common_volume(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
+        /// One independent pair query of a batch, READING the context only (safe to call
+        /// on several threads at once while nothing mutates it; see `shim.h`).
+        /// `inner_parallel`: whether its distances may also use OCCT's thread pool.
+        /// `facts`: the batch's operand facts (one per batch, shared by its queries).
+        #[allow(clippy::too_many_arguments)]
+        fn pair_query(
+            self: &OcctCtx,
+            a: usize,
+            b: usize,
+            place: &[f64],
+            measure: u8,
+            apart_above: f64,
+            inner_parallel: bool,
+            facts: &SolidFacts,
+        ) -> PairAnswerRaw;
+        /// Freeze the operands of a batch before its queries run (see `shim.h`).
+        fn freeze_operands(self: Pin<&mut OcctCtx>, handles: &[usize]);
+        // `separation_exceeds` (when `apart_first[k] != 0`) then, unless that proved the pair
+        // apart, `common_volume` of every pair `(a[k], b[k])`, on up to `threads` threads.
+        // Per pair `codes` gets [apart: 0 not asked, 1 no, 2 yes, 3 failed; common: 0 not
+        // measured, 1 measured, 3 failed; the volume] and `errors` [apart, common message].
+        #[allow(clippy::too_many_arguments)]
+        fn exact_pairs(
+            self: Pin<&mut OcctCtx>,
+            a: &[usize],
+            b: &[usize],
+            apart_first: &[u8],
+            eps: f64,
+            threads: usize,
+            codes: &mut Vec<f64>,
+            errors: &mut Vec<String>,
+        ) -> Result<()>;
+        // `cut` (op 0) or `intersect` (op 1) of every pair `(a[k], b[k])` on up to `threads`
+        // threads, each result pushed into the arena in pair order once all are built. Per
+        // pair `ok` gets 1 (its handle next in `handles`) or 0 (its message in `errors`).
+        #[allow(clippy::too_many_arguments)]
+        fn booleans(
+            self: Pin<&mut OcctCtx>,
+            ops: &[u8],
+            a: &[usize],
+            b: &[usize],
+            threads: usize,
+            ok: &mut Vec<u8>,
+            handles: &mut Vec<usize>,
+            errors: &mut Vec<String>,
+        ) -> Result<()>;
+        // `cut` of every pair `(a[k], b[k])` and, when it succeeded, `volume` and
+        // `surface_area` of the difference (never kept), on up to `threads` threads. Per pair
+        // `codes` gets [cut: 1 done, 3 failed; volume: 0 not measured, 1 measured, 3 failed;
+        // the volume; area: the same; the area] and `errors` [cut, volume, area message].
+        fn cut_measures(
+            self: Pin<&mut OcctCtx>,
+            a: &[usize],
+            b: &[usize],
+            threads: usize,
+            codes: &mut Vec<f64>,
+            errors: &mut Vec<String>,
+        ) -> Result<()>;
+        // `volume` and `surface_area` of every shape `h[k]`, on up to `threads` threads. Per
+        // shape `codes` gets [volume: 0 not measured, 1 measured, 3 failed; the volume; area:
+        // the same; the area] and `errors` [volume, area message].
+        fn shape_measures(
+            self: Pin<&mut OcctCtx>,
+            h: &[usize],
+            threads: usize,
+            codes: &mut Vec<f64>,
+            errors: &mut Vec<String>,
+        ) -> Result<()>;
         fn valid_single_solid(self: Pin<&mut OcctCtx>, body: usize) -> Result<bool>;
         fn planar_bearing(
             self: Pin<&mut OcctCtx>,
@@ -405,13 +582,26 @@ mod ffi {
             area: &mut f64,
             offset: &mut f64,
         ) -> Result<usize>;
+        /// `planar_bearing`'s area and offset, its mask dropped: pushes nothing and only
+        /// reads `seat` (measurement batches; see `shim.h`).
+        fn planar_bearing_measure(
+            self: &OcctCtx,
+            coil: usize,
+            seat: usize,
+            plane: &[f64],
+            tolerance: f64,
+            area: &mut f64,
+            offset: &mut f64,
+        ) -> Result<bool>;
+        /// READS the context only (measurement batches).
         fn cylindrical_spans(
-            self: Pin<&mut OcctCtx>,
+            self: &OcctCtx,
             member: usize,
             nominal_radius: f64,
             bore: bool,
         ) -> Result<Vec<f64>>;
-        fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
+        /// READS the context only (measurement batches).
+        fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
@@ -433,6 +623,18 @@ mod ffi {
             product: &str,
             snapshot: &[u8],
             reusable: &mut bool,
+        ) -> Result<ImportResult>;
+        // `import_step_product`, also reading each of `others` from the same transfer as
+        // exact B-rep bytes (concatenated; `u64::MAX` length = not available).
+        fn import_step_product_with(
+            ctx: Pin<&mut OcctCtx>,
+            path: &str,
+            product: &str,
+            snapshot: &[u8],
+            others: &[String],
+            reusable: &mut bool,
+            other_bytes: &mut Vec<u8>,
+            other_lens: &mut Vec<u64>,
         ) -> Result<ImportResult>;
         fn import_stl(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
         // Resolve + measure a mate feature (Pillar 5 Phase 3). A FREE function (like the
@@ -514,17 +716,363 @@ mod ffi {
         ) -> Result<()>;
         // The COLLISION MESH of shape `h` (datum_core::collide): a copy meshed at
         // `deflection`, the triangles in the shape's own frame, `out_pose` its location
-        // (row-major 3x4); returns the measured deviation (mm).
+        // (row-major 3x4), each face in `out_faces` ([1 proven / 0 not, normal, inplane, tol]:
+        // its `datum_core::collide::FaceBand`) and each triangle's face in `out_tri_faces`;
+        // returns the measured deviation (mm).
+        // Reads only the arena and the shape (it meshes a private copy): meshes of several
+        // handles may be built at once (`OcctBackend::build_collision_meshes`).
+        #[allow(clippy::too_many_arguments)]
         fn collision_mesh(
-            self: Pin<&mut OcctCtx>,
+            self: &OcctCtx,
             h: usize,
             deflection: f64,
             out_positions: &mut Vec<f64>,
             out_indices: &mut Vec<u32>,
             out_pose: &mut Vec<f64>,
+            out_faces: &mut Vec<f64>,
+            out_tri_faces: &mut Vec<u32>,
         ) -> Result<f64>;
+        // The NON-SOLID geometry of shape `h` (faces outside its solids, edges outside its
+        // faces, vertices outside its edges) into `out`: [1 any / 0, 1 every atom of it has a
+        // PROVEN box / 0, the union of those boxes, each grown by its tolerance (xmin, ymin,
+        // zmin, xmax, ymax, zmax), where the shape is placed]. Reads the shape only.
+        fn loose_geometry(self: &OcctCtx, h: usize, out: &mut Vec<f64>) -> Result<()>;
+        // `collision_mesh` of the SOLIDS of shape `h` alone (a compound of them at the shape's
+        // location: the same frame and outputs); an error for a shape without a solid. Reads
+        // only the arena and the shape (the compound is built of a private copy's solids, and
+        // meshed as a private copy): built at once with other meshings like `collision_mesh`.
+        #[allow(clippy::too_many_arguments)]
+        fn solids_collision_mesh(
+            self: &OcctCtx,
+            h: usize,
+            deflection: f64,
+            out_positions: &mut Vec<f64>,
+            out_indices: &mut Vec<u32>,
+            out_pose: &mut Vec<f64>,
+            out_faces: &mut Vec<f64>,
+            out_tri_faces: &mut Vec<u32>,
+        ) -> Result<f64>;
+        // The faces of every handle of `hs` (0 for a stale one): the cost a meshing batch
+        // starts its dearest work by (an `Err` — out of memory — leaves the input order).
+        fn face_counts(self: &OcctCtx, hs: &[usize]) -> Result<Vec<usize>>;
+        // The content key of every handle's collision meshes (`shared_meshes`), on up to
+        // `threads` threads: per handle 32 bytes of `digests` (the SHA-256 of the exact
+        // bytes of the shape at the identity), 12 of `poses` (its location, row-major 3x4,
+        // as `collision_mesh` returns it) and one of `ok` (1, or 0 for a handle without a
+        // key: its other slots are zeros) — with `checked`, a key only for a shape whose
+        // bytes read back exactly. Reads the shapes only.
+        fn mesh_keys(
+            self: &OcctCtx,
+            hs: &[usize],
+            checked: bool,
+            threads: usize,
+            digests: &mut Vec<u8>,
+            poses: &mut Vec<f64>,
+            ok: &mut Vec<u8>,
+        ) -> Result<()>;
+        // The exact pairs' memo CONTENT of every shape of `hs`: its exact bytes as placed,
+        // none for a shape without a face or with a mesh; with `checked`, only bytes that
+        // read back exactly. Concatenated into `bytes` in handle order with each one's length
+        // in `lens` (0: none); on up to `threads` threads.
+        fn shape_contents(
+            self: &OcctCtx,
+            hs: &[usize],
+            checked: bool,
+            threads: usize,
+            bytes: &mut Vec<u8>,
+            lens: &mut Vec<u64>,
+        ) -> Result<()>;
+        // Per pair (`a[k]`, `b[k]`): 1 when the two shapes share a TShape (or either cannot be
+        // read), 0 when they share nothing; on up to `threads` threads.
+        fn pairs_share(
+            self: &OcctCtx,
+            a: &[usize],
+            b: &[usize],
+            threads: usize,
+            shared: &mut Vec<u8>,
+        ) -> Result<()>;
+    }
+
+    extern "Rust" {
+        // The content digest of a collision mesh's shape bytes into `out` (32 bytes;
+        // `shared_meshes::digest_into`); false when `out` is not 32 bytes long. Called by
+        // the shim's key batch from its worker threads.
+        fn mesh_key_digest(bytes: &[u8], out: &mut [u8]) -> bool;
     }
 }
+
+/// [`ffi::mesh_key_digest`]: [`shared_meshes::digest_into`].
+fn mesh_key_digest(bytes: &[u8], out: &mut [u8]) -> bool {
+    shared_meshes::digest_into(bytes, out)
+}
+
+/// One shape's collision meshing as the shim returns it (`collision_mesh`): the node
+/// positions, the triangles, the shape's location (row-major 3x4), each face's band (four
+/// values) and each triangle's face.
+struct MeshData<'a> {
+    positions: &'a [f64],
+    indices: &'a [u32],
+    pose: &'a [f64],
+    faces: &'a [f64],
+    tri_faces: &'a [u32],
+}
+
+/// The deflections a part's collision mesh is tried at, in turn: [`MESH_DEFLECTION_MM`], and
+/// — when that meshing gives no collision mesh (its measured deviation above
+/// [`datum_core::collide::MAX_MESH_DEVIATION_MM`]: a cone or a curved patch the mesher leaves
+/// coarser than asked) — a quarter of it, before the part is left to the kernel. Each step is
+/// a meshing of its own, with a key of its own (`shared_meshes::mesh_key`).
+///
+/// [`MESH_DEFLECTION_MM`]: datum_core::collide::MESH_DEFLECTION_MM
+const MESH_LADDER: [f64; 2] = [
+    datum_core::collide::MESH_DEFLECTION_MM,
+    0.25 * datum_core::collide::MESH_DEFLECTION_MM,
+];
+
+/// One meshing's outcome ([`OcctBackend::collision_instance`]).
+#[derive(Clone)]
+enum Meshing {
+    /// The collision mesh.
+    Mesh(datum_core::collide::MeshInstance),
+    /// Measured and refused: the outcome of every shape with this meshing's key.
+    Refused(shared_meshes::Refusal),
+    /// The kernel failed (an exception: out of memory, say): not the key's outcome — another
+    /// build might not meet it.
+    Failed,
+}
+
+impl Meshing {
+    /// The mesh, if any.
+    fn mesh(&self) -> Option<datum_core::collide::MeshInstance> {
+        match self {
+            Meshing::Mesh(m) => Some(m.clone()),
+            Meshing::Refused(_) | Meshing::Failed => None,
+        }
+    }
+
+    /// What the share publishes for it: its key's outcome, or none for a kernel failure (the
+    /// claim is released).
+    fn outcome(&self) -> Option<shared_meshes::Outcome> {
+        match self {
+            Meshing::Mesh(m) => Some(shared_meshes::Outcome::Mesh(std::sync::Arc::clone(&m.mesh))),
+            Meshing::Refused(_) => Some(shared_meshes::Outcome::Refused),
+            Meshing::Failed => None,
+        }
+    }
+}
+
+/// A collision mesh built alone (`OcctBackend::build_collision_mesh`, the tests' reference):
+/// the mesh (or none: the part is left to the kernel) and whether that outcome is the
+/// shape's — the kernel measured every step, so every build of the same shape gives it
+/// (`false`: the kernel failed, an exception another build might not meet).
+#[cfg(test)]
+type BuiltMesh = (Option<datum_core::collide::MeshInstance>, bool);
+
+/// The stack of a meshing worker ([`OcctBackend::build_collision_meshes`]): the compile
+/// thread's, as the kernel batches' workers (virtual memory, committed only as touched).
+const MESH_WORKER_STACK_BYTES: usize = 256 * 1024 * 1024;
+
+/// The context, shared READ-ONLY by the workers of one meshing batch.
+struct MeshCtx<'a>(&'a ffi::OcctCtx);
+
+// SAFETY: the workers call nothing through it but `collision_mesh` and
+// `solids_collision_mesh`, `const` methods that read the arena (`at`) and mesh a PRIVATE copy
+// of the shape (`BRepBuilderAPI_Copy` reads the shared TShapes and builds new ones; the
+// solids' compound is built of the copy's solids, so `BRep_Builder::Add` freezes only private
+// TShapes; `BRepMesh` writes triangulations into the copy only) — the reads the shim's former
+// meshing batch made from its own threads. The batch
+// borrows the backend for its whole run (it is only reached through `&mut OcctBackend`, by
+// way of `obtain_meshes`), so nothing pushes, truncates or meshes on the context meanwhile.
+unsafe impl Sync for MeshCtx<'_> {}
+
+impl MeshCtx<'_> {
+    /// The context (through a method, so a closure captures the whole `MeshCtx`).
+    fn get(&self) -> &ffi::OcctCtx {
+        self.0
+    }
+}
+
+/// A measured refusal to remember (`OcctBackend::record_refusals`): the handle, its shape's
+/// content, what of it was meshed, at which deflection, and why.
+type RefusedMeshing = (
+    Handle,
+    shared_meshes::ContentKey,
+    MeshOf,
+    f64,
+    shared_meshes::Refusal,
+);
+
+/// A handle's content key ([`shared_meshes::ContentKey`]) and its pose.
+#[derive(Clone)]
+struct MeshKeyed {
+    content: shared_meshes::ContentKey,
+    pose: datum_core::assembly::Transform,
+}
+
+/// What one [`OcctBackend::obtain_meshes`] call meshes: its handles, what of their shapes,
+/// their keys (none without the share and the cache), whether it takes part in the share and
+/// reads / records refusals, and its threads.
+struct MeshRound<'a> {
+    hs: &'a [Handle],
+    of: MeshOf,
+    keyed: Vec<Option<MeshKeyed>>,
+    share: bool,
+    remember: bool,
+    threads: usize,
+}
+
+/// A meshing's `outcome` (from the share, a record or a build) at the pose of the handle `k`
+/// describes (counted as a shared mesh when it is one).
+fn shared_at(
+    outcome: &shared_meshes::Outcome,
+    k: &MeshKeyed,
+) -> Option<datum_core::collide::MeshInstance> {
+    let got = outcome
+        .mesh()
+        .map(|mesh| datum_core::collide::MeshInstance { mesh, pose: k.pose });
+    if got.is_some() {
+        datum_core::collide::stats::SHARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    got
+}
+
+/// The transform of a row-major 3x4 matrix (the shim's location layout); identity entries
+/// for a short slice (never produced: the shim writes 12).
+fn pose_from_rows(m: &[f64]) -> datum_core::assembly::Transform {
+    let v = |i: usize| {
+        m.get(i)
+            .copied()
+            .unwrap_or(if i.is_multiple_of(5) { 1.0 } else { 0.0 })
+    };
+    datum_core::assembly::Transform {
+        rot: [[v(0), v(1), v(2)], [v(4), v(5), v(6)], [v(8), v(9), v(10)]],
+        trans: [v(3), v(7), v(11)],
+    }
+}
+
+/// The counters of one of the collision phase's persistent memos: the meshing refusals
+/// ([`OcctBackend::mesh_memo_stats`]) or the exact pairs ([`OcctBackend::pair_memo_stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CollisionMemoStats {
+    /// Work skipped: a meshing refused before, a pair measured before.
+    pub remembered: u64,
+    /// Outcomes written to the cache.
+    pub recorded: u64,
+}
+
+/// The payload of an exact-pair entry: this, then the separation's code (0 not asked, 1 not
+/// apart, 2 apart), the common volume's (0 not measured, 1 measured) and the volume's `f64`
+/// bits (little-endian; 0 when not measured).
+const EXACT_PAIR_MAGIC: &[u8] = b"DATUM-EXACT-PAIR 1\n";
+
+/// One pair's key in the exact pairs' memo ([`OcctBackend::exact_pairs_on`]): the entry's key
+/// and each shape's handle with its content as placed.
+#[derive(Clone, Copy)]
+struct PairKey {
+    key: [u8; 32],
+    a: (Handle, [u8; 32]),
+    b: (Handle, [u8; 32]),
+}
+
+/// The persistent-cache key of the exact pair of the shapes of contents `a` and `b` (as
+/// placed, in that order), measured separation-first or not (`apart_first`) at `eps`. The
+/// cache salts every key with the sources that measure (the shim, this bridge, `datum-core`)
+/// and the OpenCascade version, so a change to any of them is a miss.
+fn exact_pair_key(a: &[u8; 32], b: &[u8; 32], apart_first: bool, eps: f64) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"datum:exact-pair:v1\0");
+    h.update(a);
+    h.update(b);
+    h.update([u8::from(apart_first)]);
+    h.update(eps.to_bits().to_le_bytes());
+    h.finalize().into()
+}
+
+/// The entry's payload for the measured `pair`: none when a measurement failed (a failure is
+/// measured again on every run, its message never stored) or the volume is one
+/// [`parse_exact_pair`] would not accept (not finite, or negative): only what a later run can
+/// read is written.
+fn exact_pair_payload(pair: &datum_core::geom::ExactPair) -> Option<Vec<u8>> {
+    let apart = match pair.apart {
+        None => 0u8,
+        Some(Ok(false)) => 1,
+        Some(Ok(true)) => 2,
+        Some(Err(_)) => return None,
+    };
+    let (common, volume) = match pair.common {
+        None => (0u8, 0.0f64),
+        Some(Ok(v)) if v.is_finite() && v >= 0.0 => (1, v),
+        Some(Ok(_)) | Some(Err(_)) => return None,
+    };
+    let mut payload = EXACT_PAIR_MAGIC.to_vec();
+    payload.extend_from_slice(&[apart, common]);
+    payload.extend_from_slice(&volume.to_bits().to_le_bytes());
+    Some(payload)
+}
+
+/// The pair an entry's payload records for a pair measured separation-first or not
+/// (`apart_first`): `None` for anything but a well-formed entry such a pair can have — a
+/// separation exactly when asked, a common volume exactly when the pair was not proven apart.
+fn parse_exact_pair(payload: &[u8], apart_first: bool) -> Option<datum_core::geom::ExactPair> {
+    let rest = payload.strip_prefix(EXACT_PAIR_MAGIC)?;
+    let [apart, common, volume @ ..] = rest else {
+        return None;
+    };
+    let bits = u64::from_le_bytes(volume.try_into().ok()?);
+    let apart = match (apart_first, *apart) {
+        (false, 0) => None,
+        (true, 1) => Some(Ok(false)),
+        (true, 2) => Some(Ok(true)),
+        _ => return None,
+    };
+    let common = match (&apart, *common) {
+        (Some(Ok(true)), 0) if bits == 0 => None,
+        (Some(Ok(true)), _) => return None,
+        (_, 1) => {
+            let v = f64::from_bits(bits);
+            Some(Ok((v.is_finite() && v >= 0.0).then_some(v)?))
+        }
+        _ => return None,
+    };
+    Some(datum_core::geom::ExactPair { apart, common })
+}
+
+/// The CONTENT of a placed shape for the exact pairs' memo: the SHA-256 of a domain tag and
+/// its exact binary BRep as placed (`shape_contents`). (A collision mesh's content is its
+/// key, [`shared_meshes::ContentKey`].)
+fn content_digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"datum:exact-pair-content:v1\0");
+    h.update(bytes);
+    h.finalize().into()
+}
+
+/// The persistent-cache key of STEP product `product` read from the file bytes `snapshot`.
+fn step_product_key(product: &str, snapshot: &[u8]) -> GeomDigest {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"datum:step-product:v1");
+    h.update((product.len() as u64).to_le_bytes());
+    h.update(product.as_bytes());
+    h.update(snapshot);
+    GeomDigest::from(h.finalize())
+}
+
+/// One STEP product transfer at a time in this process, from the cache lookup after a
+/// miss to the store (see `import_step_product_among`).
+static STEP_PRODUCT_IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A [`ffi::ShapeBundle`] on its way between two backends' arenas
+/// ([`GeometryBackend::arena_export`] / [`GeometryBackend::arena_import`]).
+struct SendBundle(cxx::UniquePtr<ffi::ShapeBundle>);
+
+// SAFETY: a bundle owns its shapes exclusively. `arena_export` released them from the
+// exporting arena (whose kept memo shapes are deep copies sharing no TShape with them), so
+// no other thread holds a reference to any of their B-rep data; OCCT's reference counts
+// are atomic, and the bundle is only ever touched by the one thread that holds it.
+unsafe impl Send for SendBundle {}
 
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
@@ -544,11 +1092,427 @@ pub struct OcctBackend {
     /// The collision meshes (`datum_core::collide`) by handle: `None` for a handle that
     /// could not be meshed (not retried). A handle moved from a meshed one shares its mesh.
     meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::MeshInstance>>,
+    /// Whether this backend takes part in the process-wide mesh share (`shared_meshes`,
+    /// while `DATUM_SHARED_MESHES` is on): true unless a test isolates it.
+    share_meshes: bool,
+    /// The remembered refusals' counters on this backend (`shared_meshes`, *Refusals
+    /// remembered across runs*).
+    mesh_memo_stats: CollisionMemoStats,
+    /// The exact pairs' memo's counters on this backend ([`Self::exact_pairs_on`]).
+    pair_memo_stats: CollisionMemoStats,
+    /// The solids-only collision meshes (`GeometryBackend::solids_collision_mesh`) by handle:
+    /// `None` for a handle that has none (not retried).
+    solid_meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::SolidsMesh>>,
     /// The designs lowered on this backend (`datum_core::geom::LoweringMemo`).
     lowering: datum_core::geom::LoweringMemo,
+    /// Whether this backend's lowerings hand independent sub-trees to worker backends
+    /// (`datum_core::geom::parallel`; on unless switched off here or by
+    /// `DATUM_PARALLEL_LOWERING=off`).
+    parallel_lowering: bool,
 }
 
 impl OcctBackend {
+    /// [`GeometryBackend::exact_pairs`] on up to `threads` threads (the same results on any
+    /// number of them).
+    ///
+    /// While the persistent geometry cache is on, a pair's results are remembered there under
+    /// the CONTENTS of its two shapes as placed (the SHA-256 of each one's exact bytes, its
+    /// location included: `shape_contents`), the order, `eps` and whether its separation was
+    /// asked ([`exact_pair_key`]): a later run answers a pair of the same contents from the
+    /// cache — a part against the base plate is ~8 s of boolean on every run. A pair is
+    /// remembered only when its measurements succeeded, both shapes carry no mesh (bounding
+    /// boxes read a mesh, the bytes hold none), they share no TShape (`pairs_share`: each is
+    /// then wholly described by its own bytes) and both read back exactly to their contents
+    /// (the geometry cache's trust model: a shape and the shape its bytes read back to measure
+    /// the same). The contents are taken before any measurement of the batch; the bytes carry
+    /// a shape's flags too, which a measurement may change (a compound it is put into clears
+    /// its `Free` flag) but never reads — the batch's results do not depend on which pairs ran
+    /// first — so such a change only makes a later key a miss. The results are the
+    /// measurements' either way.
+    pub fn exact_pairs_on(
+        &mut self,
+        pairs: &[(Handle, Handle, bool)],
+        eps: f64,
+        threads: usize,
+    ) -> Vec<datum_core::geom::ExactPair> {
+        use datum_core::geom::ExactPair;
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        let threads = threads.max(1);
+        let keys = self.exact_pair_keys(pairs, eps, threads);
+        let remembered: Vec<Option<ExactPair>> = keys
+            .iter()
+            .zip(pairs)
+            .map(|(key, p)| key.and_then(|k| self.exact_pair_remembered(&k.key, p.2)))
+            .collect();
+        let todo: Vec<usize> = (0..pairs.len())
+            .filter(|&k| remembered[k].is_none())
+            .collect();
+        let sub: Vec<(Handle, Handle, bool)> = todo.iter().map(|&k| pairs[k]).collect();
+        let recordable = self.recordable_pairs(&todo, &keys, threads);
+        let measured = self.measure_exact_pairs(&sub, eps, threads);
+        self.record_exact_pairs(&recordable, &measured);
+        let mut measured = measured.into_iter();
+        remembered
+            .into_iter()
+            .map(|r| {
+                r.or_else(|| measured.next()).unwrap_or_else(|| ExactPair {
+                    apart: None,
+                    common: Some(Err(GeometryError::new(
+                        "exact_pairs: a pair was left unmeasured",
+                    ))),
+                })
+            })
+            .collect()
+    }
+
+    /// The exact pairs' memo key of each pair of `pairs` ([`PairKey`]) while the geometry
+    /// cache is on: `None` for a pair whose shapes share a TShape (`pairs_share`) or either of
+    /// which has no content as placed (a mesh on it, a stale handle).
+    fn exact_pair_keys(
+        &self,
+        pairs: &[(Handle, Handle, bool)],
+        eps: f64,
+        threads: usize,
+    ) -> Vec<Option<PairKey>> {
+        if !self.geom_cache.enabled() || pairs.is_empty() {
+            return vec![None; pairs.len()];
+        }
+        let mut hs: Vec<Handle> = pairs.iter().flat_map(|p| [p.0, p.1]).collect();
+        hs.sort_unstable();
+        hs.dedup();
+        let contents = self.content_digests(&hs, false, threads);
+        let a: Vec<usize> = pairs.iter().map(|p| p.0 .0).collect();
+        let b: Vec<usize> = pairs.iter().map(|p| p.1 .0).collect();
+        let mut shared: Vec<u8> = Vec::new();
+        if self.ctx.pairs_share(&a, &b, threads, &mut shared).is_err()
+            || shared.len() != pairs.len()
+        {
+            return vec![None; pairs.len()];
+        }
+        let content = |h: Handle| contents.get(hs.binary_search(&h).ok()?).copied().flatten();
+        pairs
+            .iter()
+            .zip(&shared)
+            .map(|(&(x, y, apart_first), &share)| {
+                if share != 0 {
+                    return None;
+                }
+                let (cx, cy) = (content(x)?, content(y)?);
+                Some(PairKey {
+                    key: exact_pair_key(&cx, &cy, apart_first, eps),
+                    a: (x, cx),
+                    b: (y, cy),
+                })
+            })
+            .collect()
+    }
+
+    /// The results the cache holds under `key` for a pair measured separation-first or not
+    /// (`apart_first`), when it holds a well-formed entry ([`parse_exact_pair`]).
+    fn exact_pair_remembered(
+        &mut self,
+        key: &[u8; 32],
+        apart_first: bool,
+    ) -> Option<datum_core::geom::ExactPair> {
+        let pair = parse_exact_pair(&self.geom_cache.load_aux(key)?, apart_first)?;
+        self.pair_memo_stats.remembered += 1;
+        Some(pair)
+    }
+
+    /// Of the pairs `todo` about to be measured (their keys in `keys`), the keys the memo may
+    /// record them under: both shapes read back exactly to their contents (`shape_contents`,
+    /// checked — each shape once, all at once). Checked BEFORE the measurements, against the
+    /// contents the keys were made of: a measurement may change a shape's flags, which its
+    /// bytes carry (a compound it is put into clears its `Free` flag).
+    fn recordable_pairs(
+        &self,
+        todo: &[usize],
+        keys: &[Option<PairKey>],
+        threads: usize,
+    ) -> Vec<Option<PairKey>> {
+        let keys: Vec<Option<PairKey>> = todo
+            .iter()
+            .map(|&k| keys.get(k).copied().flatten())
+            .collect();
+        let mut hs: Vec<Handle> = keys.iter().flatten().flat_map(|k| [k.a.0, k.b.0]).collect();
+        if hs.is_empty() {
+            return keys;
+        }
+        hs.sort_unstable();
+        hs.dedup();
+        let exact = self.content_digests(&hs, true, threads);
+        let reads_back = |(h, content): (Handle, [u8; 32])| {
+            hs.binary_search(&h)
+                .is_ok_and(|i| exact.get(i).copied().flatten() == Some(content))
+        };
+        keys.into_iter()
+            .map(|k| k.filter(|k| reads_back(k.a) && reads_back(k.b)))
+            .collect()
+    }
+
+    /// Remember each measured pair `measured[i]` under its key `keys[i]`
+    /// ([`Self::recordable_pairs`]) when all its measurements succeeded
+    /// ([`exact_pair_payload`]).
+    fn record_exact_pairs(
+        &mut self,
+        keys: &[Option<PairKey>],
+        measured: &[datum_core::geom::ExactPair],
+    ) {
+        let entries: Vec<([u8; 32], Vec<u8>)> = keys
+            .iter()
+            .zip(measured)
+            .filter_map(|(k, m)| Some((k.as_ref()?.key, exact_pair_payload(m)?)))
+            .collect();
+        if !entries.is_empty() {
+            self.pair_memo_stats.recorded += self.geom_cache.store_aux_many(&entries);
+        }
+    }
+
+    /// The digests ([`content_digest`]) of the shapes' contents as placed (`shape_contents`:
+    /// none without a face or with a mesh; `checked` to read back exactly), each `None` when
+    /// it has none — all of them when the call fails.
+    fn content_digests(
+        &self,
+        hs: &[Handle],
+        checked: bool,
+        threads: usize,
+    ) -> Vec<Option<[u8; 32]>> {
+        use rayon::prelude::*;
+        if hs.is_empty() {
+            return Vec::new();
+        }
+        let idx: Vec<usize> = hs.iter().map(|h| h.0).collect();
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut lens: Vec<u64> = Vec::new();
+        let read = self
+            .ctx
+            .shape_contents(&idx, checked, threads.max(1), &mut bytes, &mut lens);
+        if read.is_err() || lens.len() != hs.len() || lens.iter().sum::<u64>() != bytes.len() as u64
+        {
+            return vec![None; hs.len()];
+        }
+        let mut ranges = Vec::with_capacity(hs.len());
+        let mut at = 0usize;
+        for &n in &lens {
+            ranges.push(at..at + n as usize);
+            at += n as usize;
+        }
+        ranges
+            .into_par_iter()
+            .map(|r| (!r.is_empty()).then(|| content_digest(&bytes[r])))
+            .collect()
+    }
+
+    /// The measurements of `pairs` themselves (the shim's batch; one by one when the batch
+    /// call itself fails).
+    fn measure_exact_pairs(
+        &mut self,
+        pairs: &[(Handle, Handle, bool)],
+        eps: f64,
+        threads: usize,
+    ) -> Vec<datum_core::geom::ExactPair> {
+        use datum_core::geom::ExactPair;
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        let a: Vec<usize> = pairs.iter().map(|p| p.0 .0).collect();
+        let b: Vec<usize> = pairs.iter().map(|p| p.1 .0).collect();
+        let first: Vec<u8> = pairs.iter().map(|p| u8::from(p.2)).collect();
+        let mut codes: Vec<f64> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let threads = threads.max(1);
+        let batch =
+            self.ctx
+                .pin_mut()
+                .exact_pairs(&a, &b, &first, eps, threads, &mut codes, &mut errors);
+        if batch.is_err() || codes.len() != 3 * pairs.len() || errors.len() != 2 * pairs.len() {
+            // The batch itself failed: the same measurements, one by one.
+            return pairs
+                .iter()
+                .map(|&(a, b, apart_first)| {
+                    let apart = apart_first.then(|| self.separation_exceeds(a, b, eps));
+                    let common =
+                        (!matches!(apart, Some(Ok(true)))).then(|| self.common_volume(a, b));
+                    ExactPair { apart, common }
+                })
+                .collect();
+        }
+        codes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(errors.as_chunks::<2>().0)
+            .map(|(c, e)| {
+                let apart = if c[0] == 1.0 {
+                    Some(Ok(false))
+                } else if c[0] == 2.0 {
+                    Some(Ok(true))
+                } else if c[0] == 3.0 {
+                    Some(Err(GeometryError::new(e[0].as_str())))
+                } else {
+                    None
+                };
+                let common = if c[1] == 1.0 {
+                    Some(Ok(c[2]))
+                } else if c[1] == 3.0 {
+                    Some(Err(GeometryError::new(e[1].as_str())))
+                } else {
+                    None
+                };
+                ExactPair { apart, common }
+            })
+            .collect()
+    }
+
+    /// [`GeometryBackend::booleans`] on up to `threads` threads (the same shapes, messages
+    /// and arena order on any number of them).
+    pub fn booleans_on(
+        &mut self,
+        jobs: &[(datum_core::geom::BooleanOp, Handle, Handle)],
+        threads: usize,
+    ) -> Vec<GeometryResult<Handle>> {
+        use datum_core::geom::{boolean_serial, BooleanOp};
+        if jobs.len() < 2 || threads < 2 {
+            return jobs
+                .iter()
+                .map(|&(op, a, b)| boolean_serial(self, op, a, b))
+                .collect();
+        }
+        let ops: Vec<u8> = jobs
+            .iter()
+            .map(|j| match j.0 {
+                BooleanOp::Cut => 0,
+                BooleanOp::Intersect => 1,
+            })
+            .collect();
+        let a: Vec<usize> = jobs.iter().map(|j| j.1 .0).collect();
+        let b: Vec<usize> = jobs.iter().map(|j| j.2 .0).collect();
+        let mut ok: Vec<u8> = Vec::new();
+        let mut handles: Vec<usize> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let batch =
+            self.ctx
+                .pin_mut()
+                .booleans(&ops, &a, &b, threads, &mut ok, &mut handles, &mut errors);
+        let consistent = batch.is_ok()
+            && ok.len() == jobs.len()
+            && errors.len() == jobs.len()
+            && ok.iter().filter(|&&k| k == 1).count() == handles.len();
+        if !consistent {
+            if ok.is_empty() && handles.is_empty() {
+                // Refused before it built anything: the calls one by one.
+                return jobs
+                    .iter()
+                    .map(|&(op, a, b)| boolean_serial(self, op, a, b))
+                    .collect();
+            }
+            // Failed while handing its results over (out of memory): no handle of it is used.
+            let message = "the boolean batch could not hand over its results";
+            return jobs
+                .iter()
+                .map(|_| Err(GeometryError::new(message)))
+                .collect();
+        }
+        let mut made = handles.into_iter();
+        ok.into_iter()
+            .zip(errors)
+            .map(|(k, e)| match k {
+                1 => made
+                    .next()
+                    .map(Handle)
+                    .ok_or_else(|| GeometryError::new("the boolean batch lost a result")),
+                _ => Err(GeometryError::new(e)),
+            })
+            .collect()
+    }
+
+    /// [`GeometryBackend::cut_measures`] on up to `threads` threads (the same results on any
+    /// number of them).
+    pub fn cut_measures_on(
+        &mut self,
+        pairs: &[(Handle, Handle)],
+        threads: usize,
+    ) -> Vec<GeometryResult<datum_core::geom::VolumeArea>> {
+        use datum_core::geom::cut_measure_serial;
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        let a: Vec<usize> = pairs.iter().map(|p| p.0 .0).collect();
+        let b: Vec<usize> = pairs.iter().map(|p| p.1 .0).collect();
+        let mut codes: Vec<f64> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let batch =
+            self.ctx
+                .pin_mut()
+                .cut_measures(&a, &b, threads.max(1), &mut codes, &mut errors);
+        if batch.is_err() || codes.len() != 5 * pairs.len() || errors.len() != 3 * pairs.len() {
+            // The batch itself failed: the same measurements, one by one.
+            return pairs
+                .iter()
+                .map(|&(a, b)| cut_measure_serial(self, a, b))
+                .collect();
+        }
+        let mut out = Vec::with_capacity(pairs.len());
+        for ((c, e), &(a, b)) in codes
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .zip(errors.as_chunks::<3>().0)
+            .zip(pairs)
+        {
+            let rest = (c[0] == 1.0)
+                .then(|| batch_volume_area(&c[1..], &e[1..]))
+                .flatten();
+            out.push(if c[0] == 3.0 {
+                Err(GeometryError::new(e[0].as_str()))
+            } else if let Some(rest) = rest {
+                Ok(rest)
+            } else {
+                // A pair its worker left unmeasured (against the batch's contract): measured
+                // here, one call after the other.
+                cut_measure_serial(self, a, b)
+            });
+        }
+        out
+    }
+
+    /// [`GeometryBackend::shape_measures`] on up to `threads` threads (the same results on
+    /// any number of them).
+    pub fn shape_measures_on(
+        &mut self,
+        shapes: &[Handle],
+        threads: usize,
+    ) -> Vec<datum_core::geom::VolumeArea> {
+        use datum_core::geom::VolumeArea;
+        if shapes.is_empty() {
+            return Vec::new();
+        }
+        let h: Vec<usize> = shapes.iter().map(|h| h.0).collect();
+        let mut codes: Vec<f64> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let batch = self
+            .ctx
+            .pin_mut()
+            .shape_measures(&h, threads.max(1), &mut codes, &mut errors);
+        let complete =
+            batch.is_ok() && codes.len() == 4 * shapes.len() && errors.len() == 2 * shapes.len();
+        let mut out = Vec::with_capacity(shapes.len());
+        for (k, &shape) in shapes.iter().enumerate() {
+            let measured = complete
+                .then(|| batch_volume_area(&codes[4 * k..4 * k + 4], &errors[2 * k..2 * k + 2]))
+                .flatten();
+            // A failed batch, or a shape its worker left unmeasured: measured here, one call
+            // after the other.
+            out.push(measured.unwrap_or_else(|| VolumeArea {
+                volume: self.volume(shape),
+                area: self.surface_area(shape),
+            }));
+        }
+        out
+    }
+
     fn point_sweep(&mut self, profiles: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
         validate_point_path(path)
             .map_err(|d| GeometryError::new(format!("sweep_point_path: {d}")))?;
@@ -579,7 +1543,12 @@ impl OcctBackend {
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
             meshes: std::collections::BTreeMap::new(),
+            share_meshes: true,
+            mesh_memo_stats: CollisionMemoStats::default(),
+            pair_memo_stats: CollisionMemoStats::default(),
+            solid_meshes: std::collections::BTreeMap::new(),
             lowering: datum_core::geom::LoweringMemo::default(),
+            parallel_lowering: true,
         }
     }
 
@@ -593,59 +1562,659 @@ impl OcctBackend {
         }
     }
 
-    /// Mesh handle `h` for collision queries (see `GeometryBackend::collision_mesh`).
-    fn build_collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
+    /// The SOLIDS-ONLY collision mesh of `h` (see `GeometryBackend::solids_collision_mesh`):
+    /// only for a shape WITH non-solid geometry whose every atom has a proven box; its solids
+    /// meshed along the same [`MESH_LADDER`] as a shape's own mesh ([`Self::obtain_meshes`]
+    /// of [`MeshOf::Solids`]: shared and remembered under keys of their own).
+    fn build_solids_collision_mesh(
+        &mut self,
+        h: Handle,
+    ) -> Option<datum_core::collide::SolidsMesh> {
+        let mut loose: Vec<f64> = Vec::new();
+        self.ctx.loose_geometry(h.0, &mut loose).ok()?;
+        // [any, proven, xmin, ymin, zmin, xmax, ymax, zmax]: a shape without non-solid
+        // geometry has its own mesh (or none), one without a proven box of it has none here.
+        let &[1.0, 1.0, x0, y0, z0, x1, y1, z1] = loose.as_slice() else {
+            return None;
+        };
+        let box_ = datum_core::geom::BBox {
+            min: [x0, y0, z0],
+            max: [x1, y1, z1],
+        };
+        if !(0..3).all(|k| {
+            box_.min[k].is_finite() && box_.max[k].is_finite() && box_.min[k] <= box_.max[k]
+        }) {
+            return None;
+        }
+        let mesh = self
+            .obtain_meshes(&[h], MeshOf::Solids, 1)
+            .pop()
+            .flatten()?;
+        Some(datum_core::collide::SolidsMesh { mesh, loose: box_ })
+    }
+
+    /// One meshing of handle `h` at `deflection`: of the whole shape (the shim's
+    /// `collision_mesh`) or of its solids alone (`solids_collision_mesh`) — `const` methods
+    /// meshing a private copy, so several are built at once by
+    /// [`Self::build_collision_meshes`].
+    fn build_mesh_at(ctx: &ffi::OcctCtx, h: Handle, of: MeshOf, deflection: f64) -> Meshing {
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut pose: Vec<f64> = Vec::new();
-        let debug = std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1");
+        let mut faces: Vec<f64> = Vec::new();
+        let mut tri_faces: Vec<u32> = Vec::new();
         let t0 = std::time::Instant::now();
-        let deviation = match self.ctx.pin_mut().collision_mesh(
-            h.0,
-            datum_core::collide::MESH_DEFLECTION_MM,
-            &mut positions,
-            &mut indices,
-            &mut pose,
-        ) {
+        let deviation = match of {
+            MeshOf::Shape => ctx.collision_mesh(
+                h.0,
+                deflection,
+                &mut positions,
+                &mut indices,
+                &mut pose,
+                &mut faces,
+                &mut tri_faces,
+            ),
+            MeshOf::Solids => ctx.solids_collision_mesh(
+                h.0,
+                deflection,
+                &mut positions,
+                &mut indices,
+                &mut pose,
+                &mut faces,
+                &mut tri_faces,
+            ),
+        }
+        .map_err(|e| e.what().to_string());
+        let seconds = t0.elapsed().as_secs_f64();
+        Self::collision_instance(
+            h,
+            deflection,
+            deviation,
+            MeshData {
+                positions: &positions,
+                indices: &indices,
+                pose: &pose,
+                faces: &faces,
+                tri_faces: &tri_faces,
+            },
+            seconds,
+        )
+    }
+
+    /// The collision mesh of `h` built here alone, the share and the records left aside: the
+    /// [`MESH_LADDER`] of its own meshings — the REFERENCE every mesh from the share or a
+    /// record must equal (tests), and whether that outcome is the shape's (no step failed in
+    /// the kernel).
+    #[cfg(test)]
+    fn build_collision_mesh(ctx: &ffi::OcctCtx, h: Handle) -> BuiltMesh {
+        Self::build_ladder(ctx, h, MeshOf::Shape)
+    }
+
+    /// [`Self::build_collision_mesh`] of `of` the shape of `h` (tests).
+    #[cfg(test)]
+    fn build_ladder(ctx: &ffi::OcctCtx, h: Handle, of: MeshOf) -> BuiltMesh {
+        let mut sure = true;
+        for &deflection in &MESH_LADDER {
+            match Self::build_mesh_at(ctx, h, of, deflection) {
+                Meshing::Mesh(m) => return (Some(m), sure),
+                Meshing::Refused(_) => {}
+                Meshing::Failed => sure = false,
+            }
+        }
+        (None, sure)
+    }
+
+    /// The meshings `tasks` (`(handle, what of it, deflection)`; a handle may come twice, at
+    /// two deflections), the dearest (most faces of the shape, a finer deflection counting as
+    /// that many times more) started first, on up to `threads` threads — each meshing done whole by one
+    /// thread, so exactly the meshing done alone. `done(k, meshing)` is called on the building
+    /// thread as soon as task `k` is meshed (the share publishes it there, before the rest of
+    /// the batch is done). The outcomes in task order.
+    fn build_collision_meshes(
+        &self,
+        tasks: &[(Handle, MeshOf, f64)],
+        threads: usize,
+        done: &(dyn Fn(usize, &Meshing) + Sync),
+    ) -> Vec<Meshing> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let n = tasks.len();
+        let idx: Vec<usize> = tasks.iter().map(|t| t.0 .0).collect();
+        // The order only spreads the work: without the counts, the task order.
+        let faces = self.ctx.face_counts(&idx).unwrap_or_default();
+        let coarsest = tasks.iter().map(|t| t.2).fold(0.0f64, f64::max);
+        let cost: Vec<usize> = faces
+            .iter()
+            .zip(tasks)
+            .map(|(&f, t)| {
+                let times = if t.2 > 0.0 {
+                    (coarsest / t.2).round()
+                } else {
+                    1.0
+                };
+                f.saturating_mul(times.clamp(1.0, 64.0) as usize)
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..n).collect();
+        if cost.len() == n {
+            order.sort_by(|&x, &y| cost[y].cmp(&cost[x]).then(x.cmp(&y)));
+        }
+        let ctx = MeshCtx(&self.ctx);
+        let slots: Vec<std::sync::Mutex<Option<Meshing>>> =
+            (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+        let next = AtomicUsize::new(0);
+        let work = || loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&k) = order.get(at) else { return };
+            let (h, of, deflection) = tasks[k];
+            // A panic (never expected: the kernel's failures are its messages) leaves the
+            // task unmeshed, not shared, and the batch going.
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Self::build_mesh_at(ctx.get(), h, of, deflection)
+            }))
+            .unwrap_or(Meshing::Failed);
+            done(k, &built);
+            *slots[k].lock().unwrap_or_else(|e| e.into_inner()) = Some(built);
+        };
+        let helpers = threads.min(n).saturating_sub(1);
+        std::thread::scope(|scope| {
+            for _ in 0..helpers {
+                // A helper that cannot be started leaves its share to the others.
+                let _ = std::thread::Builder::new()
+                    .name("datum-mesh".into())
+                    .stack_size(MESH_WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, work);
+            }
+            work();
+        });
+        slots
+            .into_iter()
+            .map(|s| {
+                s.into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or(Meshing::Failed)
+            })
+            .collect()
+    }
+
+    /// [`Self::build_collision_meshes`], counted in the profile's meshing figures.
+    fn counted_meshes(
+        &self,
+        tasks: &[(Handle, MeshOf, f64)],
+        threads: usize,
+        done: &(dyn Fn(usize, &Meshing) + Sync),
+    ) -> Vec<Meshing> {
+        use std::sync::atomic::Ordering;
+        if tasks.is_empty() {
+            return Vec::new();
+        }
+        let t0 = std::time::Instant::now();
+        let built = self.build_collision_meshes(tasks, threads, done);
+        datum_core::collide::stats::MESH_MICROS
+            .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+        for b in &built {
+            if let Meshing::Mesh(m) = b {
+                datum_core::collide::stats::MESHED.fetch_add(1, Ordering::Relaxed);
+                datum_core::collide::stats::TRIANGLES
+                    .fetch_add(m.mesh.triangle_count() as u64, Ordering::Relaxed);
+            }
+        }
+        built
+    }
+
+    /// The content keys of the shapes of `hs` ([`shared_meshes::ContentKey`]): per handle its
+    /// key and pose, or `None` (no key: the handle is meshed on its own, nothing remembered).
+    /// With `checked`, a key only for a shape whose bytes read back exactly (a refusal is
+    /// recorded only under such a key).
+    fn mesh_keys(&self, hs: &[Handle], checked: bool, threads: usize) -> Vec<Option<MeshKeyed>> {
+        use std::sync::atomic::Ordering;
+        if hs.is_empty() {
+            return Vec::new();
+        }
+        let t0 = std::time::Instant::now();
+        let idx: Vec<usize> = hs.iter().map(|h| h.0).collect();
+        let mut digests: Vec<u8> = Vec::new();
+        let mut poses: Vec<f64> = Vec::new();
+        let mut ok: Vec<u8> = Vec::new();
+        let batch = self.ctx.mesh_keys(
+            &idx,
+            checked,
+            threads.max(1),
+            &mut digests,
+            &mut poses,
+            &mut ok,
+        );
+        datum_core::collide::stats::KEY_MICROS
+            .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if batch.is_err()
+            || ok.len() != hs.len()
+            || digests.len() != 32 * hs.len()
+            || poses.len() != 12 * hs.len()
+        {
+            return vec![None; hs.len()];
+        }
+        ok.iter()
+            .zip(digests.as_chunks::<32>().0)
+            .zip(poses.as_chunks::<12>().0)
+            .map(|((&ok, digest), pose)| {
+                (ok == 1).then(|| MeshKeyed {
+                    content: *digest,
+                    pose: pose_from_rows(pose),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether this backend takes part in the process-wide mesh share.
+    fn shares_meshes(&self) -> bool {
+        self.share_meshes && shared_meshes::enabled()
+    }
+
+    /// The collision meshes of `hs` (distinct handles this backend has not meshed yet; `of`:
+    /// of each whole shape, or of its solids alone), each exactly what its own [`MESH_LADDER`]
+    /// of meshings makes of it, built at once on up to `threads` threads. Every meshing is
+    /// keyed by all its inputs ([`shared_meshes::mesh_key`]: the shape's content, what of it
+    /// is meshed, the deflection, the acceptance bound) and settled, step by step, from the first of: the process-wide
+    /// [`shared_meshes`] (when this backend takes part: a meshing done — or being done — by
+    /// any backend, its mesh at this handle's own pose); a refusal an earlier run recorded
+    /// in the persistent geometry cache (when it is on: settled as refused without meshing);
+    /// a build here (claimed, and published the moment it is built; a measured refusal is
+    /// recorded for later runs). Without the share and the cache, every handle is built
+    /// here, step by step.
+    fn obtain_meshes(
+        &mut self,
+        hs: &[Handle],
+        of: MeshOf,
+        threads: usize,
+    ) -> Vec<Option<datum_core::collide::MeshInstance>> {
+        let round = MeshRound {
+            hs,
+            of,
+            share: self.shares_meshes(),
+            remember: self.geom_cache.enabled(),
+            keyed: Vec::new(),
+            threads,
+        };
+        let keyed = if round.share || round.remember {
+            self.mesh_keys(hs, false, threads)
+        } else {
+            vec![None; hs.len()]
+        };
+        let round = MeshRound { keyed, ..round };
+        let mut out: Vec<Option<Option<datum_core::collide::MeshInstance>>> = vec![None; hs.len()];
+        let mut todo: Vec<(usize, usize)> = (0..hs.len()).map(|i| (i, 0)).collect();
+        let mut memo = CollisionMemoStats::default();
+        while !todo.is_empty() {
+            todo = self.mesh_round(&round, &todo, &mut out, &mut memo);
+        }
+        self.mesh_memo_stats.remembered += memo.remembered;
+        self.mesh_memo_stats.recorded += memo.recorded;
+        out.into_iter().map(Option::flatten).collect()
+    }
+
+    /// One round of [`Self::obtain_meshes`]: each `(i, step)` of `todo` (handle `hs[i]` at
+    /// [`MESH_LADDER`]`[step]`) followed along its ladder as far as the share and the records
+    /// settle it, then built (what this backend claimed, and the handles without a key), then
+    /// waited for (what another backend is building; a claim passed to this one is built at
+    /// once) — never waiting while holding a claim. Returns the `(i, step)` to settle in the
+    /// next round: a handle refused at a step with a next one, and a handle whose key's build
+    /// failed in the kernel here (it builds that step itself, as it would have).
+    fn mesh_round(
+        &self,
+        r: &MeshRound<'_>,
+        todo: &[(usize, usize)],
+        out: &mut [Option<Option<datum_core::collide::MeshInstance>>],
+        memo: &mut CollisionMemoStats,
+    ) -> Vec<(usize, usize)> {
+        use shared_meshes::{Lookup, Outcome};
+        use std::sync::Mutex;
+        /// A key's state in this round.
+        enum Known {
+            /// Claimed or awaited here: its outcome comes later in the round.
+            InFlight,
+            /// Its outcome.
+            Settled(Outcome),
+            /// Its build here failed in the kernel (the claim released).
+            Failed,
+        }
+        let known_of = |m: &Meshing| m.outcome().map_or(Known::Failed, Known::Settled);
+        let mut next: Vec<(usize, usize)> = Vec::new();
+        let mut known: std::collections::BTreeMap<shared_meshes::MeshKey, Known> =
+            std::collections::BTreeMap::new();
+        let claims = Mutex::new(shared_meshes::Claims::default());
+        // Built here: the handle, its step and its key (none: no key, nothing remembered).
+        let mut build: Vec<(usize, usize, Option<shared_meshes::MeshKey>)> = Vec::new();
+        let mut pending: Vec<(usize, usize, shared_meshes::MeshKey)> = Vec::new();
+        // A key already in flight here: its first handle stands for these.
+        let mut followers: Vec<(usize, usize, shared_meshes::MeshKey)> = Vec::new();
+        for &(i, first_step) in todo {
+            let mut step = first_step;
+            loop {
+                let Some(k) = &r.keyed[i] else {
+                    build.push((i, step, None));
+                    break;
+                };
+                let deflection = MESH_LADDER[step];
+                let key = shared_meshes::mesh_key(&k.content, r.of, deflection);
+                let outcome = if !r.share {
+                    // On its own: a remembered refusal, or a build here.
+                    if r.remember && self.refusal_remembered(r.hs[i], &key, deflection, memo) {
+                        Outcome::Refused
+                    } else {
+                        build.push((i, step, Some(key)));
+                        break;
+                    }
+                } else {
+                    match known.get(&key) {
+                        Some(Known::Settled(o)) => o.clone(),
+                        Some(_) => {
+                            followers.push((i, step, key));
+                            break;
+                        }
+                        None => {
+                            let mut held = claims.lock().unwrap_or_else(|e| e.into_inner());
+                            match shared_meshes::lookup(&key, &mut held) {
+                                Lookup::Done(o) => {
+                                    known.insert(key, Known::Settled(o.clone()));
+                                    o
+                                }
+                                Lookup::Claimed => {
+                                    if r.remember
+                                        && self.refusal_remembered(r.hs[i], &key, deflection, memo)
+                                    {
+                                        held.publish(&key, Some(&Outcome::Refused));
+                                        known.insert(key, Known::Settled(Outcome::Refused));
+                                        Outcome::Refused
+                                    } else {
+                                        known.insert(key, Known::InFlight);
+                                        build.push((i, step, Some(key)));
+                                        break;
+                                    }
+                                }
+                                Lookup::Pending => {
+                                    known.insert(key, Known::InFlight);
+                                    pending.push((i, step, key));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                };
+                match shared_at(&outcome, k) {
+                    Some(m) => {
+                        out[i] = Some(Some(m));
+                        break;
+                    }
+                    None if step + 1 < MESH_LADDER.len() => step += 1,
+                    None => {
+                        out[i] = Some(None);
+                        break;
+                    }
+                }
+            }
+        }
+        // Measured refusals of this round's builds, recorded for later runs.
+        let mut refused: Vec<(usize, shared_meshes::MeshKey, f64, shared_meshes::Refusal)> =
+            Vec::new();
+        // What this backend claimed (and the handles without a key), built and published
+        // BEFORE it waits on any other backend's build.
+        let tasks: Vec<(Handle, MeshOf, f64)> = build
+            .iter()
+            .map(|&(i, step, _)| (r.hs[i], r.of, MESH_LADDER[step]))
+            .collect();
+        let publish = |k: usize, m: &Meshing| {
+            if let Some(key) = &build[k].2 {
+                // (Without the share nothing is held: a no-op.)
+                claims
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .publish(key, m.outcome().as_ref());
+            }
+        };
+        for (&(i, step, key), m) in build
+            .iter()
+            .zip(self.counted_meshes(&tasks, r.threads, &publish))
+        {
+            if let Some(key) = key {
+                if let Meshing::Refused(why) = m {
+                    refused.push((i, key, MESH_LADDER[step], why));
+                }
+                if r.share {
+                    known.insert(key, known_of(&m));
+                }
+            }
+            Self::settle_step(i, step, m.mesh(), out, &mut next);
+        }
+        // Then each key another backend is building, in turn; a claim that passes to this
+        // backend meanwhile is settled at once, before the next wait — a backend never waits
+        // holding a claim, so no two backends wait on each other.
+        let waits: Vec<(usize, shared_meshes::MeshKey)> = pending
+            .iter()
+            .enumerate()
+            .map(|(p, &(_, _, key))| (p, key))
+            .collect();
+        shared_meshes::wait_each(&waits, &claims, |p, got| {
+            let (i, step, key) = pending[p];
+            let deflection = MESH_LADDER[step];
+            let mesh = match got {
+                Some(o) => {
+                    let m = r.keyed[i].as_ref().and_then(|k| shared_at(&o, k));
+                    known.insert(key, Known::Settled(o));
+                    m
+                }
+                None if r.remember && self.refusal_remembered(r.hs[i], &key, deflection, memo) => {
+                    claims
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .publish(&key, Some(&Outcome::Refused));
+                    known.insert(key, Known::Settled(Outcome::Refused));
+                    None
+                }
+                None => {
+                    let publish = |_: usize, m: &Meshing| {
+                        claims
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .publish(&key, m.outcome().as_ref());
+                    };
+                    let m = self
+                        .counted_meshes(&[(r.hs[i], r.of, deflection)], r.threads, &publish)
+                        .pop()
+                        .unwrap_or(Meshing::Failed);
+                    if let Meshing::Refused(why) = m {
+                        refused.push((i, key, deflection, why));
+                    }
+                    known.insert(key, known_of(&m));
+                    m.mesh()
+                }
+            };
+            Self::settle_step(i, step, mesh, out, &mut next);
+        });
+        // Every other handle of a key in flight: its first handle's outcome at its own pose —
+        // unless that build failed in the kernel (then it builds the step itself next round).
+        for (i, step, key) in followers {
+            match (known.get(&key), &r.keyed[i]) {
+                (Some(Known::Settled(o)), Some(k)) => {
+                    Self::settle_step(i, step, shared_at(o, k), out, &mut next);
+                }
+                _ => next.push((i, step)),
+            }
+        }
+        if r.remember && !refused.is_empty() {
+            let records: Vec<RefusedMeshing> = refused
+                .iter()
+                .filter_map(|&(i, _, deflection, why)| {
+                    Some((r.hs[i], r.keyed[i].as_ref()?.content, r.of, deflection, why))
+                })
+                .collect();
+            memo.recorded += self.record_refusals(&records, r.threads);
+        }
+        next
+    }
+
+    /// Handle `i` after its ladder's `step` gave `mesh`: a mesh ends its ladder, so does the
+    /// last step (unmeshed: the kernel decides its poses); otherwise it goes on at the next
+    /// step in the next round.
+    fn settle_step(
+        i: usize,
+        step: usize,
+        mesh: Option<datum_core::collide::MeshInstance>,
+        out: &mut [Option<Option<datum_core::collide::MeshInstance>>],
+        next: &mut Vec<(usize, usize)>,
+    ) {
+        if mesh.is_some() || step + 1 >= MESH_LADDER.len() {
+            out[i] = Some(mesh);
+        } else {
+            next.push((i, step + 1));
+        }
+    }
+
+    /// The refusal the persistent geometry cache records for the meshing with key `key`
+    /// (`shared_meshes`, *Refusals remembered across runs*), if it holds a well-formed one.
+    fn remembered_refusal(&self, key: &shared_meshes::MeshKey) -> Option<shared_meshes::Refusal> {
+        if !self.geom_cache.enabled() {
+            return None;
+        }
+        shared_meshes::parse_refusal(&self.geom_cache.load_aux(&shared_meshes::refusal_key(key))?)
+    }
+
+    /// Whether the meshing of handle `h` at `deflection` with key `key` was refused by an
+    /// earlier run ([`Self::remembered_refusal`]), counted in `memo` and the profile.
+    fn refusal_remembered(
+        &self,
+        h: Handle,
+        key: &shared_meshes::MeshKey,
+        deflection: f64,
+        memo: &mut CollisionMemoStats,
+    ) -> bool {
+        let Some(why) = self.remembered_refusal(key) else {
+            return false;
+        };
+        memo.remembered += 1;
+        datum_core::collide::stats::REMEMBERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1") {
+            eprintln!(
+                "[mesh-debug] handle {} at {deflection} mm: refused before ({why:?})",
+                h.0
+            );
+        }
+        true
+    }
+
+    /// Record each measured refusal `(handle, content, what of it, deflection, refusal)` of
+    /// `refused` in the persistent geometry cache (when it is on) under its meshing's key — only for a
+    /// handle whose shape's bytes read back exactly and are that content (`mesh_keys`,
+    /// checked: the geometry cache's trust model, so any shape with that content meshes as
+    /// this one did), and only for a real refusal ([`shared_meshes::refusal_record`]). How
+    /// many were written.
+    fn record_refusals(&self, refused: &[RefusedMeshing], threads: usize) -> u64 {
+        if !self.geom_cache.enabled() || refused.is_empty() {
+            return 0;
+        }
+        let mut hs: Vec<Handle> = refused.iter().map(|r| r.0).collect();
+        hs.sort_unstable();
+        hs.dedup();
+        let exact = self.mesh_keys(&hs, true, threads);
+        let reads_back = |h: Handle, content: &shared_meshes::ContentKey| {
+            hs.binary_search(&h).is_ok_and(|at| {
+                exact
+                    .get(at)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|k| &k.content == content)
+            })
+        };
+        let entries: Vec<([u8; 32], Vec<u8>)> = refused
+            .iter()
+            .filter(|(h, content, _, _, _)| reads_back(*h, content))
+            .filter_map(|&(_, content, of, deflection, why)| {
+                Some((
+                    shared_meshes::refusal_key(&shared_meshes::mesh_key(&content, of, deflection)),
+                    shared_meshes::refusal_record(why)?,
+                ))
+            })
+            .collect();
+        self.geom_cache.store_aux_many(&entries)
+    }
+
+    /// The outcome of the kernel's meshing of `h` at `deflection` (its measured `deviation`,
+    /// or the failure): [`Meshing::Failed`] when the kernel failed; refused
+    /// ([`shared_meshes::Refusal::Deviation`]) when its deviation exceeds
+    /// [`datum_core::collide::MAX_MESH_DEVIATION_MM`]; refused as unusable when the triangles
+    /// make no collision mesh; else the mesh, the planar faces' proven bands
+    /// ([`datum_core::collide::FaceBand`]) with it.
+    fn collision_instance(
+        h: Handle,
+        deflection: f64,
+        deviation: Result<f64, String>,
+        data: MeshData<'_>,
+        seconds: f64,
+    ) -> Meshing {
+        let MeshData {
+            positions,
+            indices,
+            pose,
+            faces,
+            tri_faces,
+        } = data;
+        let debug = std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1");
+        let deviation = match deviation {
             Ok(d) => d,
             Err(e) => {
                 if debug {
                     eprintln!("[mesh-debug] handle {}: not meshed: {e}", h.0);
                 }
-                return None;
+                return Meshing::Failed;
             }
         };
         if debug {
             eprintln!(
-                "[mesh-debug] handle {}: {} triangles, deviation {:.5} mm, {:.3} s",
+                "[mesh-debug] handle {} at {deflection} mm: {} triangles, deviation {:.5} mm, {:.3} s",
                 h.0,
                 indices.len() / 3,
                 deviation,
-                t0.elapsed().as_secs_f64()
+                seconds
             );
+        }
+        use shared_meshes::Refusal;
+        if deviation.is_finite() && deviation > datum_core::collide::MAX_MESH_DEVIATION_MM {
+            return Meshing::Refused(Refusal::Deviation(deviation));
         }
         if !(deviation.is_finite() && deviation <= datum_core::collide::MAX_MESH_DEVIATION_MM)
             || !positions.len().is_multiple_of(3)
             || !indices.len().is_multiple_of(3)
             || pose.len() != 12
         {
-            return None;
+            return Meshing::Refused(Refusal::Unusable);
         }
         let pts: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
         let tris: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
-        let mesh = datum_core::collide::CollisionMesh::new(&pts, &tris, deviation)?;
-        let pose = datum_core::assembly::Transform {
-            rot: [
-                [pose[0], pose[1], pose[2]],
-                [pose[4], pose[5], pose[6]],
-                [pose[8], pose[9], pose[10]],
-            ],
-            trans: [pose[3], pose[7], pose[11]],
+        // Each face: [1 proven / 0 not, normal, inplane, tol] (faces that do not come in
+        // fours, or a triangle-face list not one per triangle, give every triangle the
+        // mesh-wide deviation — `with_bands`).
+        let bands: Vec<Option<datum_core::collide::FaceBand>> = if faces.len().is_multiple_of(4) {
+            faces
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|f| {
+                    (f[0] == 1.0).then_some(datum_core::collide::FaceBand {
+                        normal: f[1],
+                        inplane: f[2],
+                        tol: f[3],
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
-        Some(datum_core::collide::MeshInstance {
-            mesh: std::sync::Arc::new(mesh),
-            pose,
-        })
+        match datum_core::collide::CollisionMesh::with_bands(
+            &pts, &tris, deviation, &bands, tri_faces,
+        ) {
+            Some(mesh) => Meshing::Mesh(datum_core::collide::MeshInstance {
+                mesh: std::sync::Arc::new(mesh),
+                pose: pose_from_rows(pose),
+            }),
+            None => Meshing::Refused(Refusal::Unusable),
+        }
     }
 
     /// Point the persistent geometry cache at `dir` for later lowerings (`None` switches it
@@ -659,6 +2228,27 @@ impl OcctBackend {
     /// cacheable shape — how the equivalence tests exercise every read-back path.
     pub fn set_geom_cache_min_build(&mut self, min: std::time::Duration) {
         self.geom_cache_min_build = min;
+    }
+
+    /// Whether this backend takes part in the process-wide collision-mesh share
+    /// (`shared_meshes`; default on, and only while `DATUM_SHARED_MESHES` is on). Off, it
+    /// meshes every handle itself — still reading and recording remembered refusals while
+    /// the geometry cache is on — which is how the tests watch one backend's records alone
+    /// beside other tests' backends. The meshes are the same either way.
+    pub fn set_shared_meshes(&mut self, on: bool) {
+        self.share_meshes = on;
+    }
+
+    /// The collision meshing's persistent refusal memo on this backend so far: the meshings
+    /// it skipped and the refusals it recorded.
+    pub fn mesh_memo_stats(&self) -> CollisionMemoStats {
+        self.mesh_memo_stats
+    }
+
+    /// The exact pairs' persistent memo on this backend so far ([`Self::exact_pairs_on`]):
+    /// the pairs it answered and the pairs it recorded.
+    pub fn pair_memo_stats(&self) -> CollisionMemoStats {
+        self.pair_memo_stats
     }
 
     /// The persistent geometry cache's counters so far (hits, misses, stores).
@@ -686,6 +2276,20 @@ impl OcctBackend {
     pub fn set_lowering_memo(&mut self, enabled: bool) {
         self.lowering = datum_core::geom::LoweringMemo::new(enabled);
     }
+
+    /// Switch parallel lowering (`datum_core::geom::parallel`) on or off for this backend's
+    /// later lowerings; `DATUM_PARALLEL_LOWERING=off` switches it off for every backend.
+    /// Results are identical either way; only the threads doing the kernel work differ.
+    pub fn set_parallel_lowering(&mut self, enabled: bool) {
+        self.parallel_lowering = enabled;
+    }
+
+    /// The exact B-rep bytes of `h` (the persistent geometry cache's representation: they
+    /// read back to a shape that writes the same bytes), for comparing two shapes bit for
+    /// bit. An error for a shape that does not read back exactly.
+    pub fn exact_brep_bytes(&mut self, h: Handle) -> GeometryResult<Vec<u8>> {
+        self.ctx.pin_mut().brep_bytes(h.0).map_err(err)
+    }
 }
 
 impl Default for OcctBackend {
@@ -696,8 +2300,48 @@ impl Default for OcctBackend {
 
 /// Map a cxx exception (an OCCT failure surfaced across the FFI) to a datum
 /// [`GeometryError`].
+/// One shape's `volume` and `surface_area` from a batch's results (the shim's
+/// `push_volume_area`: codes [volume code, the volume, area code, the area] — 1 measured, 3
+/// failed — and errors [volume, area message]); `None` when either was left unmeasured.
+fn batch_volume_area(codes: &[f64], errors: &[String]) -> Option<datum_core::geom::VolumeArea> {
+    let one = |code: f64, value: f64, error: &str| {
+        if code == 1.0 {
+            Some(Ok(value))
+        } else if code == 3.0 {
+            Some(Err(GeometryError::new(error)))
+        } else {
+            None
+        }
+    };
+    match (codes, errors) {
+        ([vc, v, ac, a], [ve, ae]) => Some(datum_core::geom::VolumeArea {
+            volume: one(*vc, *v, ve)?,
+            area: one(*ac, *a, ae)?,
+        }),
+        _ => None,
+    }
+}
+
 fn err(e: cxx::Exception) -> GeometryError {
     GeometryError::new(e.what())
+}
+
+/// The shim's flat `cylindrical_spans` rows (8 numbers each) as spans.
+fn decode_spans(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::CylindricalSpan>> {
+    spans
+        .chunks(8)
+        .map(|row| match row {
+            [r, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::CylindricalSpan {
+                radius: *r,
+                origin: [*x, *y, 0.0],
+                axis: [*nx, *ny, *nz],
+                axial: [*lo, *hi],
+            }),
+            _ => Err(GeometryError::new(
+                "could not read cylindrical spring guide",
+            )),
+        })
+        .collect()
 }
 
 /// Map a `measure_mate` shim exception to a [`GeometryError`], extracting the E-code the
@@ -1953,6 +3597,8 @@ impl GeometryBackend for OcctBackend {
         // Released slots: their meshes go too (a reused slot has a new generation, so a
         // stale entry could never be hit — this only frees the memory).
         self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.solid_meshes
+            .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         Ok(())
     }
 
@@ -1964,22 +3610,96 @@ impl GeometryBackend for OcctBackend {
         self.ctx.arena_mark_live(mark.len, mark.epoch)
     }
 
+    fn lowering_fork(&self) -> Option<datum_core::geom::LoweringFork<Self>> {
+        if !self.parallel_lowering {
+            return None;
+        }
+        // A worker is configured like this backend: its geometry memo, its persistent cache
+        // (directory, size cap, store threshold). Nothing else carries over.
+        let (dir, max_bytes) = self.geom_cache.settings();
+        let min_build = self.geom_cache_min_build;
+        let memo = self.memo.enabled();
+        Some(Box::new(move || {
+            let mut worker = OcctBackend::new();
+            worker.geom_cache =
+                geom_cache::GeomCache::new(dir.clone(), max_bytes, &ffi::occt_version());
+            worker.geom_cache_min_build = min_build;
+            worker.memo.set_enabled(memo);
+            worker
+        }))
+    }
+
+    fn arena_export(
+        &mut self,
+        mark: ArenaMark,
+    ) -> GeometryResult<(datum_core::geom::ArenaBundle, Vec<Handle>)> {
+        let mut handles: Vec<usize> = Vec::new();
+        let bundle = self
+            .ctx
+            .pin_mut()
+            .arena_export(mark.len, mark.epoch, &mut handles)
+            .map_err(err)?;
+        // The released slots' meshes go too, as on `arena_truncate`.
+        self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.solid_meshes
+            .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        Ok((
+            datum_core::geom::ArenaBundle(Box::new(SendBundle(bundle))),
+            handles.into_iter().map(Handle).collect(),
+        ))
+    }
+
+    fn arena_import(
+        &mut self,
+        bundle: datum_core::geom::ArenaBundle,
+    ) -> GeometryResult<Vec<Handle>> {
+        let bundle = bundle.0.downcast::<SendBundle>().map_err(|_| {
+            GeometryError::new("arena_import: the shapes come from another kind of backend")
+        })?;
+        let handles = self.ctx.pin_mut().arena_import(bundle.0).map_err(err)?;
+        Ok(handles.into_iter().map(Handle).collect())
+    }
+
     fn collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
         if let Some(e) = self.meshes.get(&h.0) {
             return e.clone();
         }
-        let t0 = std::time::Instant::now();
-        let built = self.build_collision_mesh(h);
-        use std::sync::atomic::Ordering;
-        datum_core::collide::stats::MESH_MICROS
-            .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
-        if let Some(b) = &built {
-            datum_core::collide::stats::MESHED.fetch_add(1, Ordering::Relaxed);
-            datum_core::collide::stats::TRIANGLES
-                .fetch_add(b.mesh.triangle_count() as u64, Ordering::Relaxed);
-        }
+        let built = self.obtain_meshes(&[h], MeshOf::Shape, 1).pop().flatten();
         self.meshes.insert(h.0, built.clone());
         built
+    }
+
+    fn solids_collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::SolidsMesh> {
+        if let Some(e) = self.solid_meshes.get(&h.0) {
+            return e.clone();
+        }
+        // (Its meshings are counted in the profile as every collision mesh's are.)
+        let built = self.build_solids_collision_mesh(h);
+        self.solid_meshes.insert(h.0, built.clone());
+        built
+    }
+
+    fn collision_meshes(
+        &mut self,
+        hs: &[Handle],
+    ) -> Vec<Option<datum_core::collide::MeshInstance>> {
+        // The handles not meshed yet, once each: meshed all at once.
+        let mut todo: Vec<Handle> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for &h in hs {
+            if !self.meshes.contains_key(&h.0) && seen.insert(h.0) {
+                todo.push(h);
+            }
+        }
+        if !todo.is_empty() {
+            let built = self.obtain_meshes(&todo, MeshOf::Shape, rayon::current_num_threads());
+            for (h, b) in todo.iter().zip(built) {
+                self.meshes.insert(h.0, b);
+            }
+        }
+        hs.iter()
+            .map(|h| self.meshes.get(&h.0).cloned().flatten())
+            .collect()
     }
 
     fn arena_len(&self) -> Option<usize> {
@@ -2122,8 +3842,63 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().separation(a.0, b.0).map_err(err)
     }
 
+    fn separation_exceeds(&mut self, a: Handle, b: Handle, eps: f64) -> GeometryResult<bool> {
+        self.ctx
+            .pin_mut()
+            .separation_exceeds(a.0, b.0, eps)
+            .map_err(err)
+    }
+
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
-        self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
+        self.ctx.common_volume(a.0, b.0).map_err(err)
+    }
+
+    fn pair_queries_until(
+        &mut self,
+        queries: &[datum_core::geom::PairQuery],
+        stop: &(dyn Fn(&datum_core::geom::PairAnswer) -> bool + Sync),
+    ) -> Vec<Option<datum_core::geom::PairAnswer>> {
+        pair_batch::answer_until(&mut self.ctx, queries, stop)
+    }
+
+    fn measure_chains(
+        &mut self,
+        chains: &[Vec<datum_core::geom::MeasureJob>],
+        stop: &(dyn Fn(&datum_core::geom::MeasureAnswer) -> bool + Sync),
+    ) -> Vec<Vec<datum_core::geom::MeasureAnswer>> {
+        measure_batch::answer_chains(&mut self.ctx, chains, stop)
+    }
+
+    fn exact_pairs(
+        &mut self,
+        pairs: &[(Handle, Handle, bool)],
+        eps: f64,
+    ) -> Vec<datum_core::geom::ExactPair> {
+        // As many threads as the process's parallel work uses (`RAYON_NUM_THREADS`): the
+        // results do not depend on it.
+        self.exact_pairs_on(pairs, eps, rayon::current_num_threads())
+    }
+
+    fn booleans(
+        &mut self,
+        jobs: &[(datum_core::geom::BooleanOp, Handle, Handle)],
+    ) -> Vec<GeometryResult<Handle>> {
+        // As many threads as the process's parallel work uses (`RAYON_NUM_THREADS`): the
+        // results do not depend on it.
+        self.booleans_on(jobs, rayon::current_num_threads())
+    }
+
+    fn cut_measures(
+        &mut self,
+        pairs: &[(Handle, Handle)],
+    ) -> Vec<GeometryResult<datum_core::geom::VolumeArea>> {
+        // As many threads as the process's parallel work uses (`RAYON_NUM_THREADS`): the
+        // results do not depend on it.
+        self.cut_measures_on(pairs, rayon::current_num_threads())
+    }
+
+    fn shape_measures(&mut self, shapes: &[Handle]) -> Vec<datum_core::geom::VolumeArea> {
+        self.shape_measures_on(shapes, rayon::current_num_threads())
     }
 
     fn valid_single_solid(&mut self, body: Handle) -> GeometryResult<bool> {
@@ -2167,27 +3942,13 @@ impl GeometryBackend for OcctBackend {
     ) -> GeometryResult<Vec<datum_core::geom::CylindricalSpan>> {
         let spans = self
             .ctx
-            .pin_mut()
             .cylindrical_spans(member.0, nominal_radius, bore)
             .map_err(err)?;
-        spans
-            .chunks(8)
-            .map(|row| match row {
-                [r, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::CylindricalSpan {
-                    radius: *r,
-                    origin: [*x, *y, 0.0],
-                    axis: [*nx, *ny, *nz],
-                    axial: [*lo, *hi],
-                }),
-                _ => Err(GeometryError::new(
-                    "could not read cylindrical spring guide",
-                )),
-            })
-            .collect()
+        decode_spans(&spans)
     }
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-        self.ctx.pin_mut().volume(h.0).map_err(err)
+        self.ctx.volume(h.0).map_err(err)
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
@@ -2216,6 +3977,15 @@ impl GeometryBackend for OcctBackend {
         path: &Path,
         product: &str,
     ) -> GeometryResult<(Handle, String)> {
+        self.import_step_product_among(path, product, &[])
+    }
+
+    fn import_step_product_among(
+        &mut self,
+        path: &Path,
+        product: &str,
+        others: &[String],
+    ) -> GeometryResult<(Handle, String)> {
         let p = path_str(path)?;
         // Cache exact product B-reps from self-contained STEP files. Read one
         // bounded snapshot so the key and OCCT transfer see the same bytes,
@@ -2234,32 +4004,90 @@ impl GeometryBackend for OcctBackend {
         } else {
             None
         };
-        let key = snapshot.as_ref().map(|bytes| {
-            use sha2::{Digest, Sha256};
-            let mut h = Sha256::new();
-            h.update(b"datum:step-product:v1");
-            h.update((product.len() as u64).to_le_bytes());
-            h.update(product.as_bytes());
-            h.update(bytes);
-            GeomDigest::from(h.finalize())
-        });
+        let key = snapshot
+            .as_ref()
+            .map(|bytes| step_product_key(product, bytes));
         if let (Some(key), Some(bytes)) = (&key, &snapshot) {
             if let Some(handle) = self.geom_cache_load(key) {
                 return Ok((handle, datum_core::geom::fnv1a_hex(bytes)));
             }
         }
+        // A miss transfers the file, one transfer at a time in this process (the kernel's
+        // exchange layer runs them one at a time anyway). Another thread — a check lane, a
+        // lowering worker — may have been transferring this very file meanwhile and stored
+        // the product: then it is read back, exactly as a later run would read it.
+        let _one_at_a_time = STEP_PRODUCT_IMPORT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let (Some(key), Some(bytes)) = (&key, &snapshot) {
+            if self.geom_cache.contains(key) {
+                if let Some(handle) = self.geom_cache_load(key) {
+                    return Ok((handle, datum_core::geom::fnv1a_hex(bytes)));
+                }
+            }
+        }
+        // The other products are only worth reading when they can be kept, and only those
+        // not kept already.
+        let others: Vec<String> = match (&snapshot, self.geom_cache_enabled()) {
+            (Some(bytes), true) => others
+                .iter()
+                .filter(|o| o.as_str() != product)
+                .filter(|o| !self.geom_cache.contains(&step_product_key(o, bytes)))
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut reusable = false;
-        let r = ffi::import_step_product(
-            self.ctx.pin_mut(),
-            p,
-            product,
-            snapshot.as_deref().unwrap_or_default(),
-            &mut reusable,
-        )
+        let mut other_bytes: Vec<u8> = Vec::new();
+        let mut other_lens: Vec<u64> = Vec::new();
+        let r = if others.is_empty() {
+            ffi::import_step_product(
+                self.ctx.pin_mut(),
+                p,
+                product,
+                snapshot.as_deref().unwrap_or_default(),
+                &mut reusable,
+            )
+        } else {
+            ffi::import_step_product_with(
+                self.ctx.pin_mut(),
+                p,
+                product,
+                snapshot.as_deref().unwrap_or_default(),
+                &others,
+                &mut reusable,
+                &mut other_bytes,
+                &mut other_lens,
+            )
+        }
         .map_err(err)?;
         let handle = Handle(r.handle);
         if let Some(key) = key.filter(|_| reusable) {
             self.geom_cache_store(&key, handle);
+        }
+        // Each other product the transfer read, under the key its own import looks up (the
+        // same snapshot bytes): that import reads it back instead of transferring again.
+        if let Some(bytes) = &snapshot {
+            if other_lens.len() == others.len() {
+                let mut at = 0usize;
+                for (other, &len) in others.iter().zip(&other_lens) {
+                    if len == u64::MAX {
+                        continue;
+                    }
+                    let Some(end) = usize::try_from(len)
+                        .ok()
+                        .and_then(|n| at.checked_add(n))
+                        .filter(|&end| end <= other_bytes.len())
+                    else {
+                        break;
+                    };
+                    self.geom_cache
+                        .store(&step_product_key(other, bytes), &other_bytes[at..end]);
+                    at = end;
+                }
+            }
         }
         // The path reader hashes the file itself. For a stream transfer the
         // hash always describes the supplied snapshot, including uncached meshes.
@@ -2597,6 +4425,123 @@ impl GeometryBackend for OcctBackend {
 mod tests {
     use super::*;
 
+    // Value: protects=a shape whose content the cache remembers as refused at both
+    // deflections is left to the kernel without being meshed, a refusal is recorded only for a
+    // deviation over the limit and under the shape's own content, and an entry counts only when
+    // well-formed; fails_when=an in-limit, malformed or foreign payload counts as a refusal, a
+    // key ignores the deflection, a refusal is stored under another shape's content, or a part
+    // refused at both is meshed again; why_new=the refusal memo is new; seam=OcctBackend::
+    // refusal_remembered / record_refusals, shared_meshes::parse_refusal / refusal_record /
+    // mesh_key; no_claim=the meshes of the parts the memo does not answer
+    // (tests/separation_local.rs).
+    #[test]
+    fn a_remembered_refusal_skips_the_meshing() {
+        use shared_meshes::{mesh_key, parse_refusal, refusal_record, Refusal};
+        let max = datum_core::collide::MAX_MESH_DEVIATION_MM;
+        let (coarse, fine) = (MESH_LADDER[0], MESH_LADDER[1]);
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Each backend on its own (outside the share, which other tests' backends feed): what
+        // it settles without meshing comes from the records alone.
+        let memo = |b: &mut OcctBackend| {
+            b.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+            b.set_shared_meshes(false);
+        };
+        let mut b = OcctBackend::new();
+        memo(&mut b);
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let other = b.box3(10.0, 10.0, 11.0).expect("box");
+        let content = b.mesh_keys(&[cube], false, 1)[0]
+            .clone()
+            .expect("a key")
+            .content;
+        // Not for a deviation within the limit, nor under another shape's content.
+        assert_eq!(
+            b.record_refusals(
+                &[
+                    (
+                        cube,
+                        content,
+                        MeshOf::Shape,
+                        coarse,
+                        Refusal::Deviation(0.5 * max)
+                    ),
+                    (
+                        other,
+                        content,
+                        MeshOf::Shape,
+                        coarse,
+                        Refusal::Deviation(1.0)
+                    ),
+                ],
+                1
+            ),
+            0
+        );
+        assert_eq!(
+            b.record_refusals(
+                &[
+                    (
+                        cube,
+                        content,
+                        MeshOf::Shape,
+                        coarse,
+                        Refusal::Deviation(1.0)
+                    ),
+                    (cube, content, MeshOf::Shape, fine, Refusal::Deviation(1.0)),
+                ],
+                1
+            ),
+            2
+        );
+        // A later backend over that cache never meshes the cube, and still meshes another box.
+        let mut later = OcctBackend::new();
+        memo(&mut later);
+        let cube = later.box3(10.0, 10.0, 10.0).expect("box");
+        let other = later.box3(10.0, 10.0, 11.0).expect("box");
+        assert!(later.collision_mesh(cube).is_none());
+        assert!(later.collision_mesh(other).is_some());
+        assert_eq!(later.mesh_memo_stats().remembered, 2);
+        // Without the cache the cube meshes.
+        let mut plain = OcctBackend::new();
+        plain.set_geom_cache_dir(None);
+        plain.set_shared_meshes(false);
+        let cube = plain.box3(10.0, 10.0, 10.0).expect("box");
+        assert!(plain.collision_mesh(cube).is_some());
+        assert_eq!(plain.mesh_memo_stats(), CollisionMemoStats::default());
+        // The records and keys.
+        let record = |d: f64| refusal_record(Refusal::Deviation(d));
+        assert_eq!(
+            parse_refusal(&record(0.02).expect("a refusal")),
+            Some(Refusal::Deviation(0.02))
+        );
+        assert_eq!(
+            parse_refusal(&refusal_record(Refusal::Unusable).expect("a refusal")),
+            Some(Refusal::Unusable)
+        );
+        for d in [max, 0.5 * max, f64::NAN, f64::INFINITY] {
+            assert!(record(d).is_none(), "{d} is no refusal");
+            // Nor a record forged with it.
+            let mut forged = record(0.02).expect("a refusal");
+            let at = forged.len() - 8;
+            forged[at..].copy_from_slice(&d.to_bits().to_le_bytes());
+            assert_eq!(parse_refusal(&forged), None, "{d}");
+        }
+        let good = record(0.02).expect("a refusal");
+        assert_eq!(parse_refusal(&good[1..]), None);
+        assert_eq!(parse_refusal(&good[..good.len() - 1]), None);
+        let mut long = good.clone();
+        long.push(0);
+        assert_eq!(parse_refusal(&long), None);
+        let mut unusable = refusal_record(Refusal::Unusable).expect("a refusal");
+        unusable.push(0);
+        assert_eq!(parse_refusal(&unusable), None);
+        let shape = |d: f64| mesh_key(&content, MeshOf::Shape, d);
+        assert_ne!(shape(coarse), shape(fine));
+        assert_ne!(shape(coarse), mesh_key(&[0u8; 32], MeshOf::Shape, coarse));
+        assert_ne!(shape(coarse), mesh_key(&content, MeshOf::Solids, coarse));
+        assert_ne!(shape(fine), mesh_key(&content, MeshOf::Solids, fine));
+    }
+
     fn tmp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("datum_occt_test_{name}"))
     }
@@ -2653,6 +4598,141 @@ mod tests {
                 "operand `{name}` was modified in place"
             );
         }
+    }
+
+    // Value: protects=the measurement batch's write rule for SEATS (parallel coils share their seats and are measured concurrently, so a measuring planar bearing may only READ its seat) and the bit-exactness of its area / offset against planar_bearing's; fails_when=planar_bearing_measure extrudes the seat's own patch faces again (the mask prism records curves on the seat's bore edge, written by several workers at once) or the private copies change an area / offset; why_new=a review found the mask prisms writing a seat whose bore runs under the pad; seam=none; no_claim=the coil side (a_measured_bearing_only_reads_its_shared_coil) and the pushing planar_bearing (it still writes the seat, as before).
+    #[test]
+    fn a_measured_bearing_only_reads_its_shared_seat() {
+        use datum_core::geom::{MeasureAnswer, MeasureJob};
+
+        let mut b = OcctBackend::new();
+        // Two annular ground ends (r 8.5..11.5) on one lid whose two bores (r 9.5) run under
+        // the pads: the common of the lid's top face with a pad keeps the lid's bore edge.
+        let mut coils = Vec::new();
+        let lid = b.box3(80.0, 40.0, 3.0).expect("lid");
+        let mut seat = b.translate(lid, -20.0, -20.0, -3.0).expect("move");
+        for x in [0.0, 40.0] {
+            let outer = b.cylinder(23.0, 5.0).expect("pad");
+            let inner = b.cylinder(17.0, 7.0).expect("hole");
+            let inner = b.translate(inner, 0.0, 0.0, -1.0).expect("move");
+            let coil = b.cut(outer, inner).expect("ring");
+            coils.push(b.translate(coil, x, 0.0, 0.0).expect("move"));
+            let bore = b.cylinder(19.0, 5.0).expect("bore");
+            let bore = b.translate(bore, x, 0.0, -4.0).expect("move");
+            seat = b.cut(seat, bore).expect("drill");
+        }
+        b.compound(&[seat]).expect("compound");
+        let down = [0.0, 0.0, -1.0];
+        let job = |coil, x| MeasureJob::PlanarBearing {
+            coil,
+            seat,
+            center: [x, 0.0, 0.0],
+            coil_outward: down,
+            seat_inward: down,
+            tolerance: 0.025,
+        };
+        let chains = vec![vec![job(coils[0], 0.0)], vec![job(coils[1], 40.0)]];
+        let before = exact_bytes(&mut b, seat);
+
+        let measured = b.measure_chains(&chains, &|_| false);
+        assert!(
+            exact_bytes(&mut b, seat) == before,
+            "a measured bearing wrote its seat"
+        );
+
+        // The method's own values, bit for bit (it pushes its mask, built on the seat itself).
+        let pushed: Vec<_> = [(coils[0], 0.0), (coils[1], 40.0)]
+            .into_iter()
+            .map(|(coil, x)| {
+                b.planar_bearing(coil, seat, [x, 0.0, 0.0], down, down, 0.025)
+                    .expect("bearing")
+                    .map(|(area, _, offset)| (area.to_bits(), offset.to_bits()))
+            })
+            .collect();
+        let measured: Vec<_> = measured
+            .iter()
+            .map(|chain| match chain[..] {
+                [MeasureAnswer::Bearing(Ok(found))] => {
+                    found.map(|(area, offset)| (area.to_bits(), offset.to_bits()))
+                }
+                ref other => panic!("not one bearing answer: {other:?}"),
+            })
+            .collect();
+        assert_eq!(measured, pushed);
+        assert!(measured.iter().all(Option::is_some), "both ends bear");
+        // The case is one where the seat WOULD be written: the pushed mask is extruded from
+        // the seat's own patches, and its prisms add curves to the bore edges.
+        assert!(
+            exact_bytes(&mut b, seat) != before,
+            "the pushing bearing no longer writes the seat: this test lost its case"
+        );
+    }
+
+    // Value: protects=the measurement batch's write rule for COILS (two `locate` placements of one coil are two handles over the same edges, so private_coils lets two chains measure them at once: a measuring planar bearing may only READ its coil) and the bit-exactness of its area / offset against planar_bearing's; fails_when=planar_bearing_measure extrudes the coil's own pad faces again (the probe prism records curves on the pad's edges, written by several workers at once) or the private copy changes an area / offset; why_new=a review found the probe prisms writing a coil shared by two placements; seam=none; no_claim=the pushing planar_bearing (it still writes the coil, as before).
+    #[test]
+    fn a_measured_bearing_only_reads_its_shared_coil() {
+        use datum_core::geom::{MeasureAnswer, MeasureJob};
+
+        let mut b = OcctBackend::new();
+        // ONE annular ground end (r 8.5..11.5), placed twice by `locate` (shared edges) on
+        // one lid.
+        let outer = b.cylinder(23.0, 5.0).expect("pad");
+        let inner = b.cylinder(17.0, 7.0).expect("hole");
+        let inner = b.translate(inner, 0.0, 0.0, -1.0).expect("move");
+        let coil = b.cut(outer, inner).expect("ring");
+        let placed: Vec<Handle> = [0.0, 40.0]
+            .into_iter()
+            .map(|x| {
+                b.locate(coil, [0.0, 0.0, 1.0], 0.0, [x, 0.0, 0.0])
+                    .expect("locate")
+            })
+            .collect();
+        let lid = b.box3(80.0, 40.0, 3.0).expect("lid");
+        let seat = b.translate(lid, -20.0, -20.0, -3.0).expect("move");
+        let down = [0.0, 0.0, -1.0];
+        let job = |coil, x| MeasureJob::PlanarBearing {
+            coil,
+            seat,
+            center: [x, 0.0, 0.0],
+            coil_outward: down,
+            seat_inward: down,
+            tolerance: 0.025,
+        };
+        let chains = vec![vec![job(placed[0], 0.0)], vec![job(placed[1], 40.0)]];
+        let before = exact_bytes(&mut b, coil);
+
+        let measured = b.measure_chains(&chains, &|_| false);
+        assert!(
+            exact_bytes(&mut b, coil) == before,
+            "a measured bearing wrote its coil"
+        );
+
+        // The method's own values, bit for bit (its probe prisms extrude the coil's own pads).
+        let pushed: Vec<_> = [(placed[0], 0.0), (placed[1], 40.0)]
+            .into_iter()
+            .map(|(coil, x)| {
+                b.planar_bearing(coil, seat, [x, 0.0, 0.0], down, down, 0.025)
+                    .expect("bearing")
+                    .map(|(area, _, offset)| (area.to_bits(), offset.to_bits()))
+            })
+            .collect();
+        let measured: Vec<_> = measured
+            .iter()
+            .map(|chain| match chain[..] {
+                [MeasureAnswer::Bearing(Ok(found))] => {
+                    found.map(|(area, offset)| (area.to_bits(), offset.to_bits()))
+                }
+                ref other => panic!("not one bearing answer: {other:?}"),
+            })
+            .collect();
+        assert_eq!(measured, pushed);
+        assert!(measured.iter().all(Option::is_some), "both ends bear");
+        // The case is one where the coil WOULD be written: the pushing bearing's probe prisms
+        // extrude the shared pad faces and add curves to their edges.
+        assert!(
+            exact_bytes(&mut b, coil) != before,
+            "the pushing bearing no longer writes the coil: this test lost its case"
+        );
     }
 
     // Value: protects=the geometry cache's trust model for the blends and the shell (fillet, chamfer, fillet_edges, chamfer_edges, fillet_in, chamfer_in, shell are cached without the memo's closed-subtree rule, so a shared input is built without them on a warm run); fails_when=one of them runs on the arena shape itself and the kernel raises a tolerance or adds a pcurve on its input in place, so whatever else uses that input writes other bytes cold than warm; why_new=the operand test above covered only the measurements and the sweeps; seam=none; no_claim=every OCCT blend / offset path (only these inputs: a box, a cylinder, a drilled block).
@@ -3154,6 +5234,208 @@ mod tests {
             "a sphere's deviation is real: {}",
             m.mesh.deviation
         );
+    }
+
+    // Value: protects=the collision mesh carries each planar face's PROVEN band from the kernel: a big flat face resting flush on another is a contact on the meshes even when a curved face elsewhere gives the mesh a real deviation — a real contact, as the kernel's separation says — while a part with a loose face beside its solid still has no mesh at all (every pose of it the kernel's); fails_when=the shim's face bands are lost or misaligned with the triangles (the flush pose stays undecided), or an open surface is meshed after all (a pose the kernel cannot measure or measures as a collision is passed on the meshes); why_new=the Verschalung's boards resting on its head went to the kernel at every motion sample; seam=collision_mesh_of → collision_instance → CollisionMesh::with_bands; no_claim=does not prove the bands' values (planar_face_bound's).
+    #[test]
+    fn collision_meshes_carry_face_bands() {
+        use datum_core::collide::{judge_overlap, Verdict};
+        use datum_core::geom::GeometryBackend;
+        let mut b = OcctBackend::new();
+        // A 100 x 100 x 10 plate with a ball on a far corner (a curved face: a real
+        // deviation), an 80 x 80 board resting flush on it.
+        let plate = b.box3(100.0, 100.0, 10.0).expect("box");
+        let ball = b.sphere(6.0).expect("sphere");
+        let ball = b.translate(ball, 100.0, 100.0, 10.0).expect("move");
+        let plate = b.fuse(plate, ball).expect("fuse");
+        let board = b.box3(80.0, 80.0, 10.0).expect("box");
+        let board = b.translate(board, 10.0, 10.0, 10.0).expect("move");
+        let mp = b.collision_mesh(plate).expect("plate mesh");
+        let mb = b.collision_mesh(board).expect("board mesh");
+        assert!(mp.mesh.deviation > 1e-4, "{}", mp.mesh.deviation);
+        // The kernel reads the pose as a contact too.
+        let kernel = b.separation(board, plate).expect("separation");
+        assert!(kernel <= 1e-6, "{kernel}");
+        for (x, y) in [(&mb, &mp), (&mp, &mb)] {
+            let (v, bound) = judge_overlap(x, y, 1e-2, 2.0);
+            assert_eq!(v, Verdict::Touch);
+            assert!(bound <= 1e-2, "{bound}");
+        }
+        // A 10 mm cube with a loose 2 x 10 face beside it (a compound: the face belongs to no
+        // solid), and with an open tray of three faces: no mesh, the kernel's.
+        let patch = |b: &mut OcctBackend, p: [[f64; 3]; 4]| b.surface_patch(2, &p).expect("patch");
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let loose = patch(
+            &mut b,
+            [
+                [12.0, 0.0, 5.0],
+                [14.0, 0.0, 5.0],
+                [12.0, 10.0, 5.0],
+                [14.0, 10.0, 5.0],
+            ],
+        );
+        let part = b.compound(&[cube, loose]).expect("compound");
+        assert!(b.collision_mesh(part).is_none());
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let floor = patch(
+            &mut b,
+            [
+                [20.0, 0.0, 0.0],
+                [30.0, 0.0, 0.0],
+                [20.0, 10.0, 0.0],
+                [30.0, 10.0, 0.0],
+            ],
+        );
+        let left = patch(
+            &mut b,
+            [
+                [20.0, 0.0, 0.0],
+                [20.0, 10.0, 0.0],
+                [20.0, 0.0, 10.0],
+                [20.0, 10.0, 10.0],
+            ],
+        );
+        let right = patch(
+            &mut b,
+            [
+                [30.0, 0.0, 0.0],
+                [30.0, 10.0, 0.0],
+                [30.0, 0.0, 10.0],
+                [30.0, 10.0, 10.0],
+            ],
+        );
+        let tray = b.compound(&[cube, floor, left, right]).expect("compound");
+        assert!(b.collision_mesh(tray).is_none());
+    }
+
+    // Value: protects=a part with non-solid geometry beside its solids (a loose face, an open tray, a closed free shell) gets a mesh of its SOLIDS alone together with a PROVEN box enclosing ALL of that geometry — the closed shell and its every face, edge and vertex included — in the frame the part is placed in, the mesh exactly the solid's own (the same triangles, the same deviation), while a part without non-solid geometry gets none (its own mesh is the whole part's); fails_when=a free face, edge or closed shell is missed by the box (the motion check would then let the solids' mesh stand for a clip that holds it: a pose the kernel cannot measure, or measures as a collision with a closed shell, passed on the meshes), the box is taken before the placement, or a solid part gets a solids-only mesh beside its own; why_new=no part had a solids-only mesh before; seam=OcctBackend::solids_collision_mesh → loose_geometry / solids_collision_mesh (shim); no_claim=does not prove sound_atom_box itself (the separation engine's).
+    #[test]
+    fn a_part_with_loose_geometry_has_a_solids_mesh_and_a_proven_box_of_the_rest() {
+        use datum_core::geom::GeometryBackend;
+        let mut b = OcctBackend::new();
+        let patch = |b: &mut OcctBackend, p: [[f64; 3]; 4]| b.surface_patch(2, &p).expect("patch");
+        let inside = |outer: &datum_core::geom::BBox, inner: [[f64; 3]; 2]| {
+            (0..3).all(|k| outer.min[k] <= inner[0][k] && inner[1][k] <= outer.max[k])
+        };
+        // A solid alone: no solids-only mesh (its own mesh is the whole part's).
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let own = b.collision_mesh(cube).expect("a cube's mesh");
+        assert!(b.solids_collision_mesh(cube).is_none());
+        // A cube with a loose 2 x 10 face beside it: no mesh of its own; the cube's mesh and
+        // a box round the face (not reaching the cube).
+        let loose = patch(
+            &mut b,
+            [
+                [12.0, 0.0, 5.0],
+                [14.0, 0.0, 5.0],
+                [12.0, 10.0, 5.0],
+                [14.0, 10.0, 5.0],
+            ],
+        );
+        let part = b.compound(&[cube, loose]).expect("compound");
+        assert!(b.collision_mesh(part).is_none());
+        let s = b.solids_collision_mesh(part).expect("a solids-only mesh");
+        assert_eq!(s.mesh.mesh.triangle_count(), own.mesh.triangle_count());
+        assert_eq!(s.mesh.mesh.deviation, own.mesh.deviation);
+        assert!(
+            inside(&s.loose, [[12.0, 0.0, 5.0], [14.0, 10.0, 5.0]]),
+            "{:?}",
+            s.loose
+        );
+        assert!(
+            s.loose.min[0] > 11.0 && s.loose.max[0] < 15.0,
+            "{:?}",
+            s.loose
+        );
+        // Placed elsewhere: the box moves with the part, the mesh is the moved part's.
+        let moved = b.translate(part, 100.0, -50.0, 7.0).expect("move");
+        let m = b.solids_collision_mesh(moved).expect("a solids-only mesh");
+        assert!(
+            inside(&m.loose, [[112.0, -50.0, 12.0], [114.0, -40.0, 12.0]]),
+            "{:?}",
+            m.loose
+        );
+        assert!(
+            m.loose.min[0] > 111.0 && m.loose.max[0] < 115.0,
+            "{:?}",
+            m.loose
+        );
+        let wb = m.mesh.world_box();
+        assert!(
+            (wb.min[0] - 100.0).abs() < 1e-9 && (wb.max[2] - 17.0).abs() < 1e-9,
+            "{wb:?}"
+        );
+        // A closed free shell (a watertight STL: a sewn shell, no solid) far from the cube,
+        // and the loose face: the box covers both, the shell's every face.
+        let dir = std::env::temp_dir().join(format!("datum_solids_mesh_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let stl = dir.join("shell.stl");
+        let quad = |c: [[f64; 3]; 4], n: [f64; 3]| {
+            let mut s = String::new();
+            for tri in [[c[0], c[1], c[2]], [c[0], c[2], c[3]]] {
+                s.push_str(&format!(
+                    "facet normal {} {} {}\n outer loop\n",
+                    n[0], n[1], n[2]
+                ));
+                for v in tri {
+                    s.push_str(&format!("  vertex {} {} {}\n", v[0], v[1], v[2]));
+                }
+                s.push_str(" endloop\nendfacet\n");
+            }
+            s
+        };
+        let (x0, y0, z0, x1, y1, z1) = (40.0, 40.0, 40.0, 50.0, 60.0, 70.0);
+        let mut text = String::from("solid shell\n");
+        for (c, n) in [
+            (
+                [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]],
+                [0.0, 0.0, -1.0],
+            ),
+            (
+                [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+                [0.0, 0.0, 1.0],
+            ),
+            (
+                [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+                [0.0, -1.0, 0.0],
+            ),
+            (
+                [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+                [0.0, 1.0, 0.0],
+            ),
+            (
+                [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+                [-1.0, 0.0, 0.0],
+            ),
+            (
+                [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+                [1.0, 0.0, 0.0],
+            ),
+        ] {
+            text.push_str(&quad(c, n));
+        }
+        text.push_str("endsolid shell\n");
+        std::fs::write(&stl, text).expect("write STL");
+        let (shell, _) = b.import_stl(&stl).expect("import STL");
+        let part = b.compound(&[cube, loose, shell]).expect("compound");
+        assert!(b.collision_mesh(part).is_none());
+        let s = b.solids_collision_mesh(part).expect("a solids-only mesh");
+        assert_eq!(s.mesh.mesh.triangle_count(), own.mesh.triangle_count());
+        assert!(
+            inside(&s.loose, [[12.0, 0.0, 5.0], [50.0, 60.0, 70.0]]),
+            "{:?}",
+            s.loose
+        );
+        // The closed shell alone beside the cube: still non-solid geometry, boxed whole.
+        let part = b.compound(&[cube, shell]).expect("compound");
+        let s = b.solids_collision_mesh(part).expect("a solids-only mesh");
+        assert!(
+            inside(&s.loose, [[40.0, 40.0, 40.0], [50.0, 60.0, 70.0]]),
+            "{:?}",
+            s.loose
+        );
+        assert!(s.loose.min[0] > 39.0, "{:?}", s.loose);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----
@@ -4930,5 +7212,465 @@ mod tests {
                 .is_err(),
             "an out-of-range handle is a clean Err, not a crash"
         );
+    }
+
+    // ---- the process-wide collision-mesh share (`shared_meshes`) ----
+
+    /// A mesh as text: every vertex, triangle, normal, BVH node, band and the deviation by
+    /// their shortest exact digits, and the pose — equal texts are equal meshes, bit for bit.
+    fn mesh_text(m: &Option<datum_core::collide::MeshInstance>) -> String {
+        format!("{m:?}")
+    }
+
+    /// One "view" of parts as a lane lowers it: a cut plate, a ball, a translated copy of it
+    /// (new geometry), a located instance of it (the same geometry at a location), a cone.
+    /// Odd sizes: no other test meshes these shapes.
+    fn share_parts(b: &mut OcctBackend) -> Vec<Handle> {
+        use datum_core::geom::GeometryBackend;
+        let plate = b.box3(41.25, 29.5, 5.75).expect("box");
+        let hole = b.cylinder(6.5, 20.0).expect("cylinder");
+        let hole = b.translate(hole, 20.0, 15.0, -5.0).expect("move");
+        let plate = b.cut(plate, hole).expect("cut");
+        let ball = b.sphere(7.125).expect("sphere");
+        let moved = b.translate(ball, 50.0, 0.0, 0.0).expect("move");
+        let located = b
+            .locate(ball, [0.0, 0.0, 1.0], 0.75, [0.0, 50.0, 3.0])
+            .expect("locate");
+        let cone = b.cone(5.5, 2.25, 8.5).expect("cone");
+        vec![plate, ball, moved, located, cone]
+    }
+
+    // Value: protects=a collision mesh taken from the process-wide share (another backend's
+    // build, or another handle's with the same content) is bit for bit the mesh this
+    // backend's own build of the handle gives — triangles, BVH, bands, deviation and the
+    // handle's own pose — so sharing changes no verdict; fails_when=the key misses an input
+    // of the mesher (two different shapes share a mesh), a shared mesh is placed at the
+    // builder's pose instead of the handle's, the batch and the single path differ, or the
+    // share never hits (every lane meshes again); why_new=the share is new; seam=none;
+    // no_claim=the trust model itself (`exact_brep_write` describes a shape completely, as
+    // the geometry cache already assumes).
+    #[test]
+    fn shared_meshes_are_exactly_the_meshes_each_backend_builds() {
+        use datum_core::geom::GeometryBackend;
+        let mut a = OcctBackend::new();
+        let mut b = OcctBackend::new();
+        let ha = share_parts(&mut a);
+        let hb = share_parts(&mut b);
+        // The keys: the same content in two backends, one key; a located instance, its
+        // shape's key at its own pose; different geometry, a different key.
+        let ka = a.mesh_keys(&ha, false, 2);
+        let kb = b.mesh_keys(&hb, false, 1);
+        let key = |k: &Option<MeshKeyed>| k.as_ref().expect("a key").content;
+        for (x, y) in ka.iter().zip(&kb) {
+            assert_eq!(key(x), key(y));
+        }
+        assert_ne!(
+            key(&ka[1]),
+            key(&ka[2]),
+            "a translated copy is new geometry: a key of its own"
+        );
+        assert_eq!(
+            key(&ka[1]),
+            key(&ka[3]),
+            "a located instance has its shape's key"
+        );
+        assert_ne!(key(&ka[0]), key(&ka[1]));
+        assert_ne!(key(&ka[1]), key(&ka[4]));
+        assert_ne!(
+            format!("{:?}", ka[1].as_ref().map(|k| k.pose)),
+            format!("{:?}", ka[3].as_ref().map(|k| k.pose))
+        );
+        // Meshed through the share: the batch on `a`, one by one on `b`.
+        let from_a = a.collision_meshes(&ha);
+        let from_b: Vec<_> = hb.iter().map(|&h| b.collision_mesh(h)).collect();
+        for (backend, hs, got) in [(&a, &ha, &from_a), (&b, &hb, &from_b)] {
+            for (&h, m) in hs.iter().zip(got) {
+                assert!(m.is_some(), "every part meshes");
+                let own = OcctBackend::build_collision_mesh(&backend.ctx, h);
+                assert!(own.1, "the kernel measured it");
+                assert_eq!(mesh_text(m), mesh_text(&own.0), "handle {}", h.0);
+            }
+        }
+        // Really shared: `b` holds `a`'s meshes, the instances one mesh at their own poses
+        // (with the share switched off for the process, `DATUM_SHARED_MESHES=off`, every
+        // backend builds its own: the equalities above are the whole claim).
+        if !shared_meshes::enabled() {
+            return;
+        }
+        let arc = |m: &Option<datum_core::collide::MeshInstance>| {
+            std::sync::Arc::clone(&m.as_ref().expect("a mesh").mesh)
+        };
+        for (x, y) in from_a.iter().zip(&from_b) {
+            assert!(std::sync::Arc::ptr_eq(&arc(x), &arc(y)));
+        }
+        assert!(std::sync::Arc::ptr_eq(&arc(&from_a[1]), &arc(&from_a[3])));
+    }
+
+    // Value: protects=a refusal the mesher measured is recorded in the persistent geometry
+    // cache, one record per meshing (each deflection of the ladder), and a later run (a fresh
+    // share: a new process) settles those meshings as refused without meshing — exactly the
+    // outcome its own build gives — while a meshable part, a missing or damaged record and
+    // another cache directory are meshed as before; fails_when=a refusal is not recorded or
+    // not read back (the costly meshing repeats every run), a kernel failure or a mesh is
+    // recorded as a refusal, a damaged record is trusted, or a record reaches a key it was not
+    // written for; why_new=refusals are remembered across runs now; seam=the geometry cache's
+    // entry format and salt (its own tests); no_claim=that the mesher's measure is the same in
+    // another build (the cache's trust model).
+    #[test]
+    fn refusals_are_remembered_across_runs_through_the_geometry_cache() {
+        use datum_core::geom::GeometryBackend;
+        use shared_meshes::{mesh_key, MeshKey, Refusal};
+        let dir = tempfile::tempdir().expect("a cache directory");
+        let other = tempfile::tempdir().expect("another cache directory");
+        let backend = |at: &std::path::Path| {
+            let mut b = OcctBackend::new();
+            b.set_geom_cache_dir(Some(at.to_path_buf()));
+            b
+        };
+        let ladder = |b: &OcctBackend, h: Handle| -> (shared_meshes::ContentKey, Vec<MeshKey>) {
+            let content = b.mesh_keys(&[h], false, 1)[0]
+                .clone()
+                .expect("a key")
+                .content;
+            (
+                content,
+                MESH_LADDER
+                    .iter()
+                    .map(|&d| mesh_key(&content, MeshOf::Shape, d))
+                    .collect(),
+            )
+        };
+        let remembered = |b: &OcctBackend, keys: &[MeshKey]| -> Vec<bool> {
+            keys.iter()
+                .map(|k| b.remembered_refusal(k).is_some())
+                .collect()
+        };
+        // An open surface (one planar face): the mesher refuses it, measured. Odd sizes: no
+        // other test meshes these shapes.
+        let face = |b: &mut OcctBackend| {
+            b.profile(&[(0.0, 0.0), (17.375, 0.0), (17.375, 9.8125), (0.0, 9.8125)])
+                .expect("a face")
+        };
+        let mut a = backend(dir.path());
+        let fa = face(&mut a);
+        let (_, keys) = ladder(&a, fa);
+        assert_eq!(remembered(&a, &keys), [false, false]);
+        let own = OcctBackend::build_collision_mesh(&a.ctx, fa);
+        assert!(own.0.is_none() && own.1, "a measured refusal");
+        assert!(a.collision_mesh(fa).is_none());
+        assert_eq!(
+            remembered(&a, &keys),
+            [true, true],
+            "the refusal is recorded at each deflection"
+        );
+        assert_eq!(remembered(&backend(other.path()), &keys), [false, false]);
+        // A new run: settled from the records, the outcome its own build gives.
+        keys.iter().for_each(shared_meshes::forget);
+        let mut c = backend(dir.path());
+        let fc = face(&mut c);
+        assert!(c.collision_mesh(fc).is_none());
+        assert_eq!(c.mesh_memo_stats().remembered, 2);
+        assert_eq!(
+            mesh_text(&c.collision_mesh(fc)),
+            mesh_text(&OcctBackend::build_collision_mesh(&c.ctx, fc).0)
+        );
+        // The record decides (it is the mesher's outcome, under the cache's trust model): a
+        // record planted for a meshable box settles it as refused; a damaged record is no
+        // record, and the box is meshed.
+        let boxed = |b: &mut OcctBackend| b.box3(13.0625, 7.4375, 3.1875).expect("a box");
+        let mut d = backend(dir.path());
+        let bd = boxed(&mut d);
+        let (box_content, box_keys) = ladder(&d, bd);
+        for k in &box_keys {
+            assert!(d
+                .geom_cache
+                .store_aux(&shared_meshes::refusal_key(k), b"datum: something else\n")
+                .is_some());
+        }
+        assert_eq!(
+            remembered(&d, &box_keys),
+            [false, false],
+            "a damaged record is no record"
+        );
+        let meshed = d.collision_mesh(bd);
+        assert!(meshed.is_some());
+        assert_eq!(
+            mesh_text(&meshed),
+            mesh_text(&OcctBackend::build_collision_mesh(&d.ctx, bd).0)
+        );
+        drop(meshed);
+        drop(d);
+        box_keys.iter().for_each(shared_meshes::forget);
+        let mut e = backend(dir.path());
+        let be = boxed(&mut e);
+        let planted: Vec<_> = MESH_LADDER
+            .iter()
+            .map(|&d| (be, box_content, MeshOf::Shape, d, Refusal::Unusable))
+            .collect();
+        assert_eq!(e.record_refusals(&planted, 1), 2);
+        assert!(
+            e.collision_mesh(be).is_none(),
+            "the planted records are read"
+        );
+        box_keys.iter().for_each(shared_meshes::forget);
+        keys.iter().for_each(shared_meshes::forget);
+    }
+
+    // Value: protects=one shape meshed three ways through the process-wide share — its whole
+    // shape at the coarse and at the fine deflection, and its solids alone — gives three
+    // meshings with three keys and three meshes, each exactly its own build, each shared with
+    // other backends under its own key; a refusal remembered for one meshing (one deflection,
+    // or the whole shape) is never taken for another (the other deflection, or the solids
+    // alone), and a part whose whole shape is refused and remembered still gets its solids'
+    // mesh in a later run; fails_when=a meshing's key misses what is meshed or the deflection
+    // (the solids-only mesh served for the whole shape's or the other way round, the fine mesh
+    // for the coarse one, a record settling a meshing it was not measured for, a part's
+    // remembered refusal withholding its solids' mesh); why_new=the solids-only meshes join
+    // the share and the records (one keyed mesh path); seam=shared_meshes::mesh_key /
+    // OcctBackend::obtain_meshes; no_claim=the shim's compound of the solids itself (the loose
+    // geometry test).
+    #[test]
+    fn one_shape_meshed_three_ways_has_three_keys_and_three_meshes() {
+        use datum_core::geom::GeometryBackend;
+        use shared_meshes::{mesh_key, MeshKey, Refusal};
+        let (coarse, fine) = (MESH_LADDER[0], MESH_LADDER[1]);
+        let dir = tempfile::tempdir().expect("a cache directory");
+        let backend = |at: Option<&std::path::Path>| {
+            let mut b = OcctBackend::new();
+            b.set_geom_cache_dir(at.map(std::path::Path::to_path_buf));
+            b
+        };
+        // Every meshing key of a handle's shape: whole at coarse, fine; solids at coarse, fine.
+        let keys_of = |b: &OcctBackend, h: Handle| -> (shared_meshes::ContentKey, Vec<MeshKey>) {
+            let content = b.mesh_keys(&[h], false, 1)[0]
+                .clone()
+                .expect("a key")
+                .content;
+            let keys = [MeshOf::Shape, MeshOf::Solids]
+                .iter()
+                .flat_map(|&of| MESH_LADDER.iter().map(move |&d| (of, d)))
+                .map(|(of, d)| mesh_key(&content, of, d))
+                .collect();
+            (content, keys)
+        };
+        let reference = |b: &OcctBackend, h: Handle, of: MeshOf, d: f64| {
+            mesh_text(&OcctBackend::build_mesh_at(&b.ctx, h, of, d).mesh())
+        };
+        let arc = |m: &Option<datum_core::collide::MeshInstance>| {
+            std::sync::Arc::clone(&m.as_ref().expect("a mesh").mesh)
+        };
+        // Odd sizes: no other test meshes these shapes.
+        let ball = |b: &mut OcctBackend| b.sphere(5.6875).expect("sphere");
+        let mut a = backend(Some(dir.path()));
+        let ha = ball(&mut a);
+        let (content, keys) = keys_of(&a, ha);
+        for (x, kx) in keys.iter().enumerate() {
+            for ky in &keys[x + 1..] {
+                assert_ne!(kx, ky, "every meshing has a key of its own");
+            }
+        }
+        // The whole shape's COARSE meshing remembered as refused: `a` meshes it at the fine
+        // deflection (the record is not taken for that meshing).
+        assert_eq!(
+            a.record_refusals(
+                &[(ha, content, MeshOf::Shape, coarse, Refusal::Unusable)],
+                1
+            ),
+            1
+        );
+        let full_fine = a.obtain_meshes(&[ha], MeshOf::Shape, 1).pop().flatten();
+        assert!(full_fine.is_some(), "the fine meshing is built");
+        assert_eq!(
+            mesh_text(&full_fine),
+            reference(&a, ha, MeshOf::Shape, fine)
+        );
+        assert_eq!(a.mesh_memo_stats().remembered, 1);
+        // The share keeps that refusal for this process; a new process without the record
+        // meshes the whole shape at the coarse deflection.
+        shared_meshes::forget(&keys[0]);
+        let mut c = backend(None);
+        let hc = ball(&mut c);
+        let full_coarse = c.collision_mesh(hc);
+        assert!(full_coarse.is_some());
+        assert_eq!(
+            mesh_text(&full_coarse),
+            reference(&c, hc, MeshOf::Shape, coarse)
+        );
+        assert_ne!(mesh_text(&full_coarse), mesh_text(&full_fine));
+        // Its solids alone: a meshing of its own — neither the whole shape's mesh from the
+        // share nor its refusal from the record.
+        let mut s = backend(Some(dir.path()));
+        let hs = ball(&mut s);
+        let solids = s.obtain_meshes(&[hs], MeshOf::Solids, 1).pop().flatten();
+        assert!(solids.is_some());
+        assert_eq!(
+            mesh_text(&solids),
+            reference(&s, hs, MeshOf::Solids, coarse)
+        );
+        assert_eq!(s.mesh_memo_stats().remembered, 0);
+        for k in &keys[1..] {
+            assert!(
+                s.remembered_refusal(k).is_none(),
+                "one record, for its meshing only"
+            );
+        }
+        // Three meshes; another backend takes each from the share, under its own key (with
+        // the share switched off for the process, `DATUM_SHARED_MESHES=off`, it builds each
+        // itself: the same three meshes).
+        let (af, ac, asl) = (arc(&full_fine), arc(&full_coarse), arc(&solids));
+        assert!(!std::sync::Arc::ptr_eq(&af, &ac));
+        assert!(!std::sync::Arc::ptr_eq(&af, &asl));
+        assert!(!std::sync::Arc::ptr_eq(&ac, &asl));
+        let mut d = backend(None);
+        let hd = ball(&mut d);
+        let got_coarse = d.collision_mesh(hd);
+        assert_eq!(mesh_text(&got_coarse), mesh_text(&full_coarse));
+        let got = d.obtain_meshes(&[hd], MeshOf::Solids, 1).pop().flatten();
+        assert_eq!(mesh_text(&got), mesh_text(&solids));
+        if shared_meshes::enabled() {
+            assert!(std::sync::Arc::ptr_eq(&arc(&got_coarse), &ac));
+            assert!(std::sync::Arc::ptr_eq(&arc(&got), &asl));
+            let mut held = shared_meshes::Claims::default();
+            match shared_meshes::lookup(&keys[1], &mut held) {
+                shared_meshes::Lookup::Done(o) => {
+                    assert!(std::sync::Arc::ptr_eq(&o.mesh().expect("a mesh"), &af));
+                }
+                _ => panic!("the fine meshing is in the share"),
+            }
+            drop(held);
+        }
+        // A part with a loose face beside its solid: its whole shape refused (measured, and
+        // recorded at both deflections) and its solids meshed; a later run settles the whole
+        // shape from the records and still meshes the solids.
+        let part = |b: &mut OcctBackend| {
+            let block = b.box3(9.1875, 6.3125, 4.5625).expect("box");
+            let face = b
+                .surface_patch(
+                    2,
+                    &[
+                        [12.0, 0.0, 2.0],
+                        [14.0, 0.0, 2.0],
+                        [12.0, 6.0, 2.0],
+                        [14.0, 6.0, 2.0],
+                    ],
+                )
+                .expect("patch");
+            b.compound(&[block, face]).expect("compound")
+        };
+        let mut e = backend(Some(dir.path()));
+        let pe = part(&mut e);
+        let (_, pkeys) = keys_of(&e, pe);
+        let own = OcctBackend::build_ladder(&e.ctx, pe, MeshOf::Shape);
+        assert!(
+            own.0.is_none() && own.1,
+            "the whole part is refused, measured"
+        );
+        assert!(e.collision_mesh(pe).is_none());
+        let first = e.solids_collision_mesh(pe).expect("a solids-only mesh");
+        let solids_own = OcctBackend::build_ladder(&e.ctx, pe, MeshOf::Solids).0;
+        assert_eq!(mesh_text(&Some(first.mesh.clone())), mesh_text(&solids_own));
+        let recorded: Vec<bool> = pkeys
+            .iter()
+            .map(|k| e.remembered_refusal(k).is_some())
+            .collect();
+        assert_eq!(recorded, [true, true, false, false]);
+        drop(first);
+        pkeys.iter().for_each(shared_meshes::forget);
+        let mut f = backend(Some(dir.path()));
+        let pf = part(&mut f);
+        assert!(f.collision_mesh(pf).is_none());
+        assert_eq!(f.mesh_memo_stats().remembered, 2);
+        let again = f.solids_collision_mesh(pf).expect("a solids-only mesh");
+        assert_eq!(mesh_text(&Some(again.mesh.clone())), mesh_text(&solids_own));
+        assert_eq!(f.mesh_memo_stats().remembered, 2);
+        keys.iter().chain(&pkeys).for_each(shared_meshes::forget);
+    }
+
+    // Value: protects=backends meshing the same shapes AT THE SAME TIME (the lanes of
+    // `datum assembly`) each get exactly their own build's meshes, whoever builds and whoever
+    // waits — also for parts whose meshing FAILS in the kernel (claims released, passed to
+    // waiters), with batches waiting in opposite orders beside a third batch and a single-path
+    // caller; fails_when=a waiter gets a half-built or another key's mesh, a claim is never
+    // settled, two backends wait on each other (a hang: the timeout), or the result depends
+    // on the threads' timing; why_new=the share's claims and waits are new; seam=none;
+    // no_claim=how many builds the share saves.
+    #[test]
+    fn backends_meshing_at_once_get_their_own_builds_meshes() {
+        use datum_core::geom::GeometryBackend;
+        use std::sync::mpsc;
+        // Parts the kernel cannot mesh (no faces: "the shape produced no triangles"), each
+        // with a key of its own.
+        fn failing_parts(b: &mut OcctBackend) -> Vec<Handle> {
+            let empty = b
+                .build_brep(&datum_core::geom::brep::BrepDesc::default())
+                .expect("an empty compound");
+            let nested = b.compound(&[empty]).expect("a compound of it");
+            let twice = b.compound(&[empty, nested]).expect("a compound of both");
+            vec![empty, nested, twice]
+        }
+        // They are keyed (so they go through claims and their release), each its own key.
+        let mut b = OcctBackend::new();
+        let failing = failing_parts(&mut b);
+        let keys: Vec<shared_meshes::ContentKey> = b
+            .mesh_keys(&failing, false, 1)
+            .into_iter()
+            .map(|k| k.expect("a faceless part has a key").content)
+            .collect();
+        assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
+        assert!(failing
+            .iter()
+            .all(|&h| !OcctBackend::build_collision_mesh(&b.ctx, h).1));
+        for round in 0..4 {
+            let (tx, rx) = mpsc::channel();
+            for t in 0..4 {
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let mut b = OcctBackend::new();
+                    let mut hs = failing_parts(&mut b);
+                    hs.extend(share_parts(&mut b));
+                    hs.extend(failing_parts(&mut b));
+                    // Opposite orders on two batches; a third batch; a single-path caller.
+                    let reversed = (t + round) % 4 == 1;
+                    if reversed {
+                        hs.reverse();
+                    }
+                    let got = if t == 2 {
+                        hs.iter().map(|&h| b.collision_mesh(h)).collect()
+                    } else {
+                        b.collision_meshes(&hs)
+                    };
+                    let mut pairs: Vec<(String, String)> = hs
+                        .iter()
+                        .zip(&got)
+                        .map(|(&h, m)| {
+                            let own = OcctBackend::build_collision_mesh(&b.ctx, h).0;
+                            (mesh_text(m), mesh_text(&own))
+                        })
+                        .collect();
+                    if reversed {
+                        pairs.reverse();
+                    }
+                    let _ = tx.send(pairs);
+                });
+            }
+            drop(tx);
+            let texts: Vec<Vec<(String, String)>> = (0..4)
+                .map(|_| {
+                    rx.recv_timeout(std::time::Duration::from_secs(300))
+                        .expect("every backend ends: none waits on another for ever")
+                })
+                .collect();
+            for run in &texts {
+                for (got, own) in run {
+                    assert_eq!(got, own);
+                }
+                assert_eq!(run, &texts[0], "every backend meshes the view alike");
+                assert_eq!(
+                    run.iter().filter(|(got, _)| got == "None").count(),
+                    6,
+                    "the faceless parts have no mesh, every other part has one"
+                );
+            }
+        }
     }
 }

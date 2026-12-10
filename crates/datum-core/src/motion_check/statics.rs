@@ -35,11 +35,15 @@ pub(super) struct SweepContext<'a> {
 }
 
 impl SweepContext<'_> {
+    /// `kinematic`: the settled branch is certified to be the kinematic one over the
+    /// sweep ([`Self::kinematic_branch`]) — its travel is bounded; only reactions and driver
+    /// efforts can still lack a bound.
     pub(super) fn check(
         &self,
         driver: usize,
         samples: &[f64],
         unsolved: Option<f64>,
+        kinematic: bool,
         backend: &mut impl GeometryBackend,
     ) -> (Vec<StaticsRange>, Vec<Diagnostic>) {
         let design = self.design;
@@ -112,9 +116,18 @@ impl SweepContext<'_> {
             return (Vec::new(), diagnostics);
         }
         if !bounded {
+            // A kinematic branch's travel is bounded; with no stop and no driver effort asked
+            // for, nothing is left without a bound.
+            if kinematic && !self.efforts_asked() {
+                return (Vec::new(), Vec::new());
+            }
             return (Vec::new(), vec![
                 Diagnostic::warning(
-                    format!("settled branch travel and stop reactions have no certified bound over {lo:.6}..{hi:.6}; constrain interacting or unswept coordinates"),
+                    if kinematic {
+                        format!("settled stop reactions and driver efforts have no certified bound over {lo:.6}..{hi:.6}; constrain interacting or unswept coordinates")
+                    } else {
+                        format!("settled branch travel and stop reactions have no certified bound over {lo:.6}..{hi:.6}; constrain interacting or unswept coordinates")
+                    },
                     joint.span,
                 ).with_code("W0830"),
             ]);
@@ -137,6 +150,63 @@ impl SweepContext<'_> {
             });
         }
         (bounds, diagnostics)
+    }
+
+    /// Whether the settled branch of `driver` is the KINEMATIC one at every sample and every
+    /// interval's midpoint: no `spring_stop` (a unilateral contact could switch between
+    /// samples), and at each of them the equilibrium settles with every direction its
+    /// constraints leave free a decoupled neutral mode ([`Equilibrium::kinematic`]). Every
+    /// other coordinate is then fixed by the loops' closure and the driver, so the branch
+    /// moves as the loop solver's would, and the sweep's travel bounds (its samples, their
+    /// midpoints, the subdivision) certify it as they certify any loop. The settles are the
+    /// sweep's own (the model caches them). `Some(determined)`: which members stand where
+    /// the loops and the driver put them — every member no neutral mode moves at any of
+    /// those poses (one a neutral mode moves stands at its modeled coordinate only, and may
+    /// be anywhere along the mode).
+    pub(super) fn kinematic_branch(&self, driver: usize, samples: &[f64]) -> Option<Vec<bool>> {
+        if !self.design.spring_stops.is_empty() || samples.len() < 2 {
+            return None;
+        }
+        let midpoints = samples.windows(2).map(|w| 0.5 * (w[0] + w[1]));
+        let points: Vec<f64> = samples.iter().copied().chain(midpoints).collect();
+        use rayon::prelude::*;
+        let neutral: Vec<Option<Vec<usize>>> = points
+            .par_iter()
+            .map(|&q| {
+                match self
+                    .model
+                    .settle(self.design, self.graph, &[(driver, 0, q)])
+                {
+                    Ok(Some(e)) if e.kinematic() => Some(e.neutral_members),
+                    _ => None,
+                }
+            })
+            .collect();
+        let mut determined = vec![true; self.graph.parts.len()];
+        for members in neutral {
+            for m in members? {
+                if let Some(d) = determined.get_mut(m) {
+                    *d = false;
+                }
+            }
+        }
+        Some(determined)
+    }
+
+    /// Whether any stop reaction or driver effort is asked for: a `spring_stop`, or a
+    /// drive-effort obligation.
+    fn efforts_asked(&self) -> bool {
+        !self.design.spring_stops.is_empty()
+            || self.design.obligations.iter().any(|o| {
+                o.predicate.as_ref().is_some_and(|p| {
+                    matches!(
+                        p.metric,
+                        crate::ir::Metric::DriveForce(..)
+                            | crate::ir::Metric::DriveTorque(..)
+                            | crate::ir::Metric::StopReaction(_)
+                    )
+                })
+            })
     }
 
     pub(super) fn branch_bounded(&self, driver: usize, lo: f64, hi: f64) -> bool {

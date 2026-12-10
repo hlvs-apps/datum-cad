@@ -62,6 +62,9 @@ use crate::span::Span;
 pub mod brep;
 pub mod fem;
 pub mod memo;
+pub mod parallel;
+
+pub use parallel::{ArenaBundle, LoweringFork, PARALLEL_LOWERING_ENV};
 
 pub use brep::{
     BSplineCurve2, BSplineCurve3, BSplineSurface, BrepCoedge, BrepCurve, BrepCurve2d, BrepDesc,
@@ -796,6 +799,70 @@ pub struct ArenaMark {
     pub epoch: u64,
 }
 
+/// The boolean one job of a [`GeometryBackend::booleans`] batch builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BooleanOp {
+    /// [`GeometryBackend::cut`]: `a` with `b` removed.
+    Cut,
+    /// [`GeometryBackend::intersect`]: the material inside both.
+    Intersect,
+}
+
+/// The REFERENCE result of one [`GeometryBackend::booleans`] job: the serial call.
+pub fn boolean_serial<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    op: BooleanOp,
+    a: Handle,
+    b: Handle,
+) -> GeometryResult<Handle> {
+    match op {
+        BooleanOp::Cut => backend.cut(a, b),
+        BooleanOp::Intersect => backend.intersect(a, b),
+    }
+}
+
+/// One pair's results from [`GeometryBackend::exact_pairs`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExactPair {
+    /// [`GeometryBackend::separation_exceeds`] of the pair, when it was asked for.
+    pub apart: Option<GeometryResult<bool>>,
+    /// [`GeometryBackend::common_volume`] of the pair — `None` only when `apart` proved the
+    /// pair apart (`Some(Ok(true))`).
+    pub common: Option<GeometryResult<f64>>,
+}
+
+/// A shape's [`GeometryBackend::volume`] and [`GeometryBackend::surface_area`]: one shape's
+/// results from [`GeometryBackend::shape_measures`], or one pair's difference from
+/// [`GeometryBackend::cut_measures`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolumeArea {
+    /// [`GeometryBackend::volume`] of the shape.
+    pub volume: GeometryResult<f64>,
+    /// [`GeometryBackend::surface_area`] of the shape.
+    pub area: GeometryResult<f64>,
+}
+
+/// [`GeometryBackend::cut`]`(a, b)` and, when it succeeded, the [`GeometryBackend::volume`]
+/// and the [`GeometryBackend::surface_area`] of that difference, released again
+/// ([`GeometryBackend::arena_truncate`]). [`GeometryBackend::cut_measures`] measures each
+/// pair exactly like this (the same values bit for bit, the same errors) — the default
+/// implementation IS this, one pair after the other.
+pub fn cut_measure_serial<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    a: Handle,
+    b: Handle,
+) -> GeometryResult<VolumeArea> {
+    let mark = backend.arena_mark();
+    let out = backend.cut(a, b).map(|rest| VolumeArea {
+        volume: backend.volume(rest),
+        area: backend.surface_area(rest),
+    });
+    // Only the difference made here is released (an older mark of the caller's stays valid);
+    // a refused truncate only keeps it alive — the measurements stand either way.
+    let _ = backend.arena_truncate(mark);
+    out
+}
+
 /// A failure from a geometry backend (a kernel error, an unsupported operation,
 /// or an export I/O failure).
 ///
@@ -859,6 +926,205 @@ impl std::error::Error for GeometryError {}
 
 /// The result type every [`GeometryBackend`] operation returns.
 pub type GeometryResult<T> = Result<T, GeometryError>;
+
+/// A RIGID placement of an operand of a [`PairQuery`]: rotated by `angle` (rad) about
+/// `axis` through the origin, then translated by `trans` — exactly the arguments of
+/// [`GeometryBackend::locate`] (what [`crate::mechanism::place`] hands it for a
+/// [`crate::assembly::Transform`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub axis: [f64; 3],
+    pub angle: f64,
+    pub trans: [f64; 3],
+}
+
+/// What a [`PairQuery`] measures between its two (placed) operands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PairMeasure {
+    /// [`GeometryBackend::distance`].
+    Distance,
+    /// [`GeometryBackend::separation`].
+    Separation,
+    /// [`GeometryBackend::common_volume`].
+    CommonVolume,
+    /// [`GeometryBackend::separation`], and — unless it is a finite value above
+    /// `apart_above` (the pair is proven apart) — then [`GeometryBackend::common_volume`]
+    /// ([`PairAnswer::then`]): the motion check's probe ("how far apart, else how much do
+    /// they share").
+    SeparationThenCommon { apart_above: f64 },
+}
+
+/// One INDEPENDENT kernel query of a batch ([`GeometryBackend::pair_queries`]): operand
+/// `a`, placed by `a_at` when given (as [`GeometryBackend::locate`] places it), against `b`
+/// (placed by `b_at`), measured by `measure`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PairQuery {
+    pub a: Handle,
+    pub a_at: Option<Placement>,
+    pub b: Handle,
+    pub b_at: Option<Placement>,
+    pub measure: PairMeasure,
+}
+
+/// The answer to a [`PairQuery`]: exactly what the serial calls return
+/// ([`pair_query_serial`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PairAnswer {
+    /// The first measurement — or the error of placing an operand (then nothing was
+    /// measured and [`Self::then`] is `None`).
+    pub first: GeometryResult<f64>,
+    /// [`PairMeasure::SeparationThenCommon`]'s common volume, when the separation did not
+    /// prove the pair apart; `None` otherwise.
+    pub then: Option<GeometryResult<f64>>,
+}
+
+/// The REFERENCE answer to `q`: the serial calls on `backend` — each placed operand
+/// [`GeometryBackend::locate`]d (`a` first), the measurement(s), and the placed copies
+/// released again ([`GeometryBackend::arena_truncate`] to the mark taken first). Every
+/// [`GeometryBackend::pair_queries_until`] answers each query exactly like this (the same
+/// values bit for bit, the same errors) — the default implementation IS this, one query
+/// after the other.
+pub fn pair_query_serial<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    q: &PairQuery,
+) -> PairAnswer {
+    let mark = backend.arena_mark();
+    let place = |backend: &mut B, h: Handle, at: Option<Placement>| match at {
+        Some(p) => backend.locate(h, p.axis, p.angle, p.trans),
+        None => Ok(h),
+    };
+    let placed = place(backend, q.a, q.a_at).and_then(|a| Ok((a, place(backend, q.b, q.b_at)?)));
+    let answer = match placed {
+        Err(e) => PairAnswer {
+            first: Err(e),
+            then: None,
+        },
+        Ok((a, b)) => {
+            let first = match q.measure {
+                PairMeasure::Distance => backend.distance(a, b),
+                PairMeasure::Separation | PairMeasure::SeparationThenCommon { .. } => {
+                    backend.separation(a, b)
+                }
+                PairMeasure::CommonVolume => backend.common_volume(a, b),
+            };
+            // The common volume, unless the separation proved the pair apart.
+            let then = match q.measure {
+                PairMeasure::SeparationThenCommon { apart_above } => {
+                    let apart = matches!(first, Ok(d) if d.is_finite() && d > apart_above);
+                    (!apart).then(|| backend.common_volume(a, b))
+                }
+                _ => None,
+            };
+            PairAnswer { first, then }
+        }
+    };
+    let _ = backend.arena_truncate(mark);
+    answer
+}
+
+/// One kernel MEASUREMENT of a batch ([`GeometryBackend::measure_chains`]): a call that only
+/// reads its operands and builds nothing the caller keeps, answered exactly as the method
+/// it names answers it ([`measure_job_serial`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeasureJob {
+    /// [`GeometryBackend::volume`] of the shape.
+    Volume(Handle),
+    /// [`GeometryBackend::common_volume`] of the two shapes.
+    CommonVolume(Handle, Handle),
+    /// [`GeometryBackend::cylindrical_spans`] of `member`.
+    CylindricalSpans {
+        member: Handle,
+        nominal_radius: f64,
+        bore: bool,
+    },
+    /// [`GeometryBackend::planar_bearing`]'s area and offset: its mask is not kept.
+    PlanarBearing {
+        coil: Handle,
+        seat: Handle,
+        center: [f64; 3],
+        coil_outward: [f64; 3],
+        seat_inward: [f64; 3],
+        tolerance: f64,
+    },
+}
+
+/// The answer to a [`MeasureJob`]: exactly what its method returns (the same values bit for
+/// bit, the same errors).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MeasureAnswer {
+    /// [`MeasureJob::Volume`] and [`MeasureJob::CommonVolume`].
+    Value(GeometryResult<f64>),
+    /// [`MeasureJob::CylindricalSpans`].
+    Spans(GeometryResult<Vec<CylindricalSpan>>),
+    /// [`MeasureJob::PlanarBearing`]: `(area, offset)` of a bearing, `None` for none.
+    Bearing(GeometryResult<Option<(f64, f64)>>),
+}
+
+/// The REFERENCE answer to `job`: its method called on `backend` — a planar bearing's mask
+/// released again ([`GeometryBackend::arena_truncate`] to the mark taken first). Every
+/// [`GeometryBackend::measure_chains`] answers each job exactly like this; the default
+/// implementation IS this, one job after the other.
+pub fn measure_job_serial<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    job: &MeasureJob,
+) -> MeasureAnswer {
+    match *job {
+        MeasureJob::Volume(h) => MeasureAnswer::Value(backend.volume(h)),
+        MeasureJob::CommonVolume(a, b) => MeasureAnswer::Value(backend.common_volume(a, b)),
+        MeasureJob::CylindricalSpans {
+            member,
+            nominal_radius,
+            bore,
+        } => MeasureAnswer::Spans(backend.cylindrical_spans(member, nominal_radius, bore)),
+        MeasureJob::PlanarBearing {
+            coil,
+            seat,
+            center,
+            coil_outward,
+            seat_inward,
+            tolerance,
+        } => {
+            let mark = backend.arena_mark();
+            let bearing = backend
+                .planar_bearing(coil, seat, center, coil_outward, seat_inward, tolerance)
+                .map(|b| b.map(|(area, _, offset)| (area, offset)));
+            // Releasing the mask can only fail on an exhausted arena generation counter; then
+            // the job answers with that error (after the bearing's own, should it have one).
+            let released = backend.arena_truncate(mark);
+            MeasureAnswer::Bearing(bearing.and_then(|b| released.map(|()| b)))
+        }
+    }
+}
+
+/// INDEPENDENT jobs at once, each a chain of its own ([`GeometryBackend::measure_chains`]):
+/// one answer per job, in order (exactly [`measure_job_serial`]'s).
+pub fn measure_jobs<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    jobs: &[MeasureJob],
+) -> Vec<MeasureAnswer> {
+    if jobs.is_empty() {
+        return Vec::new();
+    }
+    let chains: Vec<Vec<MeasureJob>> = jobs.iter().map(|&job| vec![job]).collect();
+    backend
+        .measure_chains(&chains, &|_| false)
+        .into_iter()
+        .zip(jobs)
+        .map(|(mut answers, job)| {
+            // One job, no stop: exactly one answer (an error stands in should a batch fail).
+            answers.pop().unwrap_or_else(|| {
+                let e = || GeometryError::new("the measurement batch left this job unanswered");
+                match job {
+                    MeasureJob::Volume(_) | MeasureJob::CommonVolume(..) => {
+                        MeasureAnswer::Value(Err(e()))
+                    }
+                    MeasureJob::CylindricalSpans { .. } => MeasureAnswer::Spans(Err(e())),
+                    MeasureJob::PlanarBearing { .. } => MeasureAnswer::Bearing(Err(e())),
+                }
+            })
+        })
+        .collect()
+}
 
 /// A kernel-agnostic geometry backend.
 ///
@@ -1023,6 +1289,20 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not support intersect (intersect unimplemented)",
         ))
+    }
+
+    /// MANY INDEPENDENT booleans at once (a construction batch): for each `(op, a, b)`, in
+    /// order, exactly what [`Self::cut`] / [`Self::intersect`] of `a` and `b` returns — the
+    /// same shape, the same error — each result added to the arena IN INPUT ORDER, as the
+    /// calls made one after the other add them. Each job reads only its two operands (a job
+    /// never sees another's result), so the caller's later operations on the results are
+    /// those of the serial calls whatever the backend runs concurrently. The default makes
+    /// the calls one by one ([`boolean_serial`]); the OCCT backend runs them on its kernel
+    /// pool.
+    fn booleans(&mut self, jobs: &[(BooleanOp, Handle, Handle)]) -> Vec<GeometryResult<Handle>> {
+        jobs.iter()
+            .map(|&(op, a, b)| boolean_serial(self, op, a, b))
+            .collect()
     }
 
     /// A copy of `h` translated by `(dx, dy, dz)` mm.
@@ -1442,14 +1722,30 @@ pub trait GeometryBackend {
     }
 
     /// The COLLISION MESH of solid `h` at its pose ([`crate::collide`]): meshed once at
-    /// [`crate::collide::MESH_DEFLECTION_MM`] with its MEASURED deviation, cached per
-    /// handle; a handle made by moving a meshed one (`translate`, `rotate`, `locate`)
-    /// reuses that mesh at the moved pose. `None` when the backend has no meshes, the
-    /// shape cannot be meshed, or its measured deviation exceeds
-    /// [`crate::collide::MAX_MESH_DEVIATION_MM`] — the caller then measures with the
-    /// exact kernel. Never changes the shape itself (a later export meshes as before).
+    /// [`crate::collide::MESH_DEFLECTION_MM`] with its MEASURED deviation (once more at a
+    /// quarter of it when that deviation is too large), cached per handle; a handle made by
+    /// moving a meshed one (`translate`, `rotate`, `locate`) reuses that mesh at the moved
+    /// pose. `None` when the backend has no meshes, the shape cannot be meshed, or its
+    /// measured deviation exceeds [`crate::collide::MAX_MESH_DEVIATION_MM`] — the caller
+    /// then measures with the exact kernel. Never changes the shape itself (a later export meshes as before).
     fn collision_mesh(&mut self, _h: Handle) -> Option<crate::collide::MeshInstance> {
         None
+    }
+
+    /// The collision mesh of the SOLIDS of `h` alone, with a PROVEN box of all of its
+    /// non-solid geometry ([`crate::collide::SolidsMesh`]): only for a shape that HAS
+    /// non-solid geometry (so [`Self::collision_mesh`] refuses it as an open surface) and
+    /// whose every non-solid atom has a proven box; meshed and measured as
+    /// [`Self::collision_mesh`] meshes a shape, cached per handle. `None` (the default)
+    /// otherwise. Never changes the shape itself.
+    fn solids_collision_mesh(&mut self, _h: Handle) -> Option<crate::collide::SolidsMesh> {
+        None
+    }
+
+    /// [`Self::collision_mesh`] of every handle of `hs`, in order: the same meshes, which a
+    /// backend may build in parallel. The default builds them one by one.
+    fn collision_meshes(&mut self, hs: &[Handle]) -> Vec<Option<crate::collide::MeshInstance>> {
+        hs.iter().map(|&h| self.collision_mesh(h)).collect()
     }
 
     /// The backend's LOWERING MEMO ([`LoweringMemo`]): a design lowered on this backend
@@ -1776,6 +2072,21 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// [`Self::import_step_product`] of `product`, told the OTHER products of the same
+    /// file the design reads (`others`): a backend with a persistent geometry cache may
+    /// read them all from the one transfer of the file this import makes, and keep each
+    /// where its own later import finds it (the cache entry that import would write), so a
+    /// file with several imported products is transferred once, not once per product. The
+    /// result is that of [`Self::import_step_product`]; the default is exactly that.
+    fn import_step_product_among(
+        &mut self,
+        path: &std::path::Path,
+        product: &str,
+        _others: &[String],
+    ) -> GeometryResult<(Handle, String)> {
+        self.import_step_product(path, product)
+    }
+
     /// Read a foreign STL mesh from `path` (Pillar 5), returning the imported solid's
     /// [`Handle`] AND a deterministic content hash of the file BYTES (§4.2). The OCCT
     /// backend reads it with `RWStl::ReadFile` (gated on success), so a missing/
@@ -1871,6 +2182,55 @@ pub trait GeometryBackend {
         self.distance(a, b)
     }
 
+    /// Whether the [`Self::separation`] of `a` and `b` is finite and above `eps` (mm) — the
+    /// proof that the two share no volume, without the distance itself. Exactly that
+    /// decision; a backend may reach it without measuring the whole distance (OCCT measures
+    /// only the sub-shape pairs whose boxes come within `eps`). The default measures it.
+    fn separation_exceeds(&mut self, a: Handle, b: Handle, eps: f64) -> GeometryResult<bool> {
+        let d = self.separation(a, b)?;
+        Ok(d.is_finite() && d > eps)
+    }
+
+    /// The exact measurements of many pairs, in order. For each `(a, b, apart_first)`:
+    /// [`Self::separation_exceeds`]`(a, b, eps)` when `apart_first`, then — unless that
+    /// proved the pair apart — [`Self::common_volume`]`(a, b)`. Exactly the results of those
+    /// calls made one by one (each reads only its two shapes), so a backend may measure the
+    /// pairs in parallel; the default makes the calls one by one.
+    fn exact_pairs(&mut self, pairs: &[(Handle, Handle, bool)], eps: f64) -> Vec<ExactPair> {
+        pairs
+            .iter()
+            .map(|&(a, b, apart_first)| {
+                let apart = apart_first.then(|| self.separation_exceeds(a, b, eps));
+                let common = (!matches!(apart, Some(Ok(true)))).then(|| self.common_volume(a, b));
+                ExactPair { apart, common }
+            })
+            .collect()
+    }
+
+    /// What [`Self::cut`]`(a, b)` leaves of `a`, measured, for many pairs in order: exactly
+    /// [`cut_measure_serial`] of each (each reads only its two shapes, and no difference is
+    /// kept), so a backend may measure the pairs in parallel; the default measures them one
+    /// by one.
+    fn cut_measures(&mut self, pairs: &[(Handle, Handle)]) -> Vec<GeometryResult<VolumeArea>> {
+        pairs
+            .iter()
+            .map(|&(a, b)| cut_measure_serial(self, a, b))
+            .collect()
+    }
+
+    /// [`Self::volume`] and then [`Self::surface_area`] of many shapes, in order: exactly the
+    /// results of those calls made one by one (each reads only its shape), so a backend may
+    /// measure the shapes in parallel; the default measures them one by one.
+    fn shape_measures(&mut self, shapes: &[Handle]) -> Vec<VolumeArea> {
+        shapes
+            .iter()
+            .map(|&h| VolumeArea {
+                volume: self.volume(h),
+                area: self.surface_area(h),
+            })
+            .collect()
+    }
+
     /// The volume (mm³) of the boolean intersection (common part) of solids `a`
     /// and `b`. `0.0` (or a value within a small epsilon of it) when the two
     /// solids do not interpenetrate. A positive value means they interfere. This
@@ -1880,6 +2240,87 @@ pub trait GeometryBackend {
     /// A backend that cannot measure returns an `Err`, which the discharge engine
     /// maps to an *indeterminate* result — never a silent pass.
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
+
+    /// MANY INDEPENDENT kernel queries at once, answered in INPUT ORDER — each exactly as
+    /// [`pair_query_serial`] answers it (the same values bit for bit, the same errors), so a
+    /// caller's decisions are those of the serial calls whatever the backend runs
+    /// concurrently and in whatever order its threads finish. The placed operands are
+    /// released again: the arena is left as it was (a concurrent backend never adds them).
+    ///
+    /// For the queries a loop would make one after another when each is independent of the
+    /// answers before it: the motion check's probes of a pair's samples, a retention sweep's
+    /// booleans at its distances, the collision pass's pairs, an insertion path's steps.
+    /// The default answers them one by one ([`Self::pair_queries_until`]); the OCCT backend
+    /// runs them on the rayon pool.
+    fn pair_queries(&mut self, queries: &[PairQuery]) -> Vec<PairAnswer> {
+        self.pair_queries_until(queries, &|_| false)
+            .into_iter()
+            .map(|a| {
+                a.unwrap_or_else(|| PairAnswer {
+                    first: Err(GeometryError::new("the batch left this query unanswered")),
+                    then: None,
+                })
+            })
+            .collect()
+    }
+
+    /// [`Self::pair_queries`] for a caller that reads the answers in order only up to the
+    /// FIRST one `stop` holds for (the first colliding sample, the first blocked step): every
+    /// answer up to and including that one is `Some` (exactly [`pair_query_serial`]'s), an
+    /// answer after it may be `None` (left unmeasured — work saved, never a different
+    /// decision). `stop` must be a pure function of the answer. The default answers the
+    /// queries one by one and stops there.
+    fn pair_queries_until(
+        &mut self,
+        queries: &[PairQuery],
+        stop: &(dyn Fn(&PairAnswer) -> bool + Sync),
+    ) -> Vec<Option<PairAnswer>> {
+        let mut out = Vec::with_capacity(queries.len());
+        let mut stopped = false;
+        for q in queries {
+            if stopped {
+                out.push(None);
+                continue;
+            }
+            let a = pair_query_serial(self, q);
+            stopped = stop(&a);
+            out.push(Some(a));
+        }
+        out
+    }
+
+    /// INDEPENDENT CHAINS of kernel measurements at once: each chain's jobs in its order,
+    /// stopping after the first answer `stop` holds for (the later jobs of that chain are
+    /// left out: its answers are a prefix of it), every answer exactly
+    /// [`measure_job_serial`]'s — so the caller's decisions are those of the serial calls
+    /// whatever the backend runs concurrently. A chain is for jobs on the same shapes where
+    /// a later one is only asked when the earlier ones passed (a spring's two ground ends);
+    /// jobs of different chains must not depend on one another. The arena is left as it
+    /// was. `stop` must be a pure function of the answer.
+    ///
+    /// The default answers the chains one after the other; the OCCT backend runs them on
+    /// its kernel pool, one chain per worker.
+    fn measure_chains(
+        &mut self,
+        chains: &[Vec<MeasureJob>],
+        stop: &(dyn Fn(&MeasureAnswer) -> bool + Sync),
+    ) -> Vec<Vec<MeasureAnswer>> {
+        chains
+            .iter()
+            .map(|chain| {
+                let mut out = Vec::with_capacity(chain.len());
+                for job in chain {
+                    let a = measure_job_serial(self, job);
+                    let done = stop(&a);
+                    out.push(a);
+                    if done {
+                        break;
+                    }
+                }
+                out
+            })
+            .collect()
+    }
 
     /// Validate that a derived body is one closed, positive-volume solid.
     fn valid_single_solid(&mut self, _body: Handle) -> GeometryResult<bool> {
@@ -2301,6 +2742,36 @@ pub trait GeometryBackend {
     fn memo_instance(&mut self, _slot: MemoSlot) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend has no geometry memo storage (memo_instance unimplemented)",
+        ))
+    }
+
+    /// PARALLEL LOWERING ([`parallel`]): a factory of fresh, empty backends configured like
+    /// this one (geometry memo, persistent cache), each made ON the worker thread that uses
+    /// it, which lowers independent sub-trees of a design concurrently; their shapes then
+    /// move into this backend ([`arena_export`](Self::arena_export) /
+    /// [`arena_import`](Self::arena_import)). `None` (the default): every lowering is serial.
+    fn lowering_fork(&self) -> Option<LoweringFork<Self>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// PARALLEL LOWERING: MOVE every shape created after `mark` out of this backend's arena,
+    /// in arena order, together with the handles they had here (every one of them is stale
+    /// here afterwards: the arena is truncated to `mark`). The default refuses.
+    fn arena_export(&mut self, _mark: ArenaMark) -> GeometryResult<(ArenaBundle, Vec<Handle>)> {
+        Err(GeometryError::new(
+            "this backend cannot move shapes to another (arena_export unimplemented)",
+        ))
+    }
+
+    /// PARALLEL LOWERING: push every shape of `bundle` (from another backend of the same
+    /// kind's [`arena_export`](Self::arena_export)) into this arena, in order; their new
+    /// handles. The default refuses.
+    fn arena_import(&mut self, _bundle: ArenaBundle) -> GeometryResult<Vec<Handle>> {
+        Err(GeometryError::new(
+            "this backend cannot adopt shapes from another (arena_import unimplemented)",
         ))
     }
 
@@ -5971,6 +6442,7 @@ pub fn member_transforms(
 
 /// Member placements for one assembly graph. A union can be scoped to its deliverable,
 /// while a fuse always uses the design's graph. Nested operations share these poses.
+#[derive(Clone)]
 pub struct MemberTransforms(std::collections::BTreeMap<ShapeId, crate::assembly::Transform>);
 
 impl MemberTransforms {
@@ -6020,12 +6492,12 @@ struct Lowerer<'a, B: GeometryBackend> {
     warnings: Vec<Diagnostic>,
     /// P2: this lowering's structural memo plan ([`memo`]) — `None` when the backend
     /// does not memoize (or its memo is switched off), and then every shape is built.
-    memo: Option<memo::MemoPlan>,
+    memo: Option<std::sync::Arc<memo::MemoPlan>>,
     /// P4: the content digest of every shape the backend's persistent geometry cache may
     /// serve ([`memo::content_digests`]) — `None` when the backend has no cache switched on.
-    digests: Option<Vec<Option<memo::GeomDigest>>>,
+    digests: Option<std::sync::Arc<Vec<Option<memo::GeomDigest>>>>,
     /// Persistent result keys for booleans whose compound operands must still be walked.
-    boolean_digests: Option<Vec<Option<memo::GeomDigest>>>,
+    boolean_digests: Option<std::sync::Arc<Vec<Option<memo::GeomDigest>>>>,
     /// The deliverable this lowering builds ([`lower_root`]'s `root`): its assembly is
     /// PLACED by its own connector graph ([`union_assembly_graph`]) — an emitted
     /// deliverable that is not the design's last-built shape is still solved, never
@@ -6038,6 +6510,11 @@ struct Lowerer<'a, B: GeometryBackend> {
     fuse_members: Option<std::collections::BTreeSet<ShapeId>>,
     /// Roots whose geometry includes a compound with a connector-transformed member.
     transformed_compounds: std::collections::BTreeSet<ShapeId>,
+    /// Whether this walker may hand independent sub-trees to worker backends
+    /// ([`parallel`]): the top-level walker of a lowering, never a worker's own.
+    may_fork: bool,
+    /// The sub-trees worker backends are lowering for this walker right now ([`parallel`]).
+    jobs: Option<parallel::Jobs>,
 }
 
 impl<'a, B: GeometryBackend> Lowerer<'a, B> {
@@ -6047,7 +6524,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
         let memo = backend
             .geom_memo()
             .filter(|m| m.enabled())
-            .map(|m| m.plan(design));
+            .map(|m| std::sync::Arc::new(m.plan(design)));
         let digests = backend
             .geom_cache_enabled()
             .then(|| memo::content_digests(design, &|c| cacheable_compound(design, c)));
@@ -6059,7 +6536,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
                         && digests.get(s.id.0).is_some_and(Option::is_none)
                 })
             })
-            .map(|_| memo::boolean_result_digests(design));
+            .map(|_| std::sync::Arc::new(memo::boolean_result_digests(design)));
         Lowerer {
             design,
             backend,
@@ -6068,7 +6545,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             placements: Vec::new(),
             warnings: Vec::new(),
             memo,
-            digests,
+            digests: digests.map(std::sync::Arc::new),
             boolean_digests,
             root: None,
             union_poses: None,
@@ -6076,6 +6553,8 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             fuse_poses: None,
             fuse_members: None,
             transformed_compounds: std::collections::BTreeSet::new(),
+            may_fork: true,
+            jobs: None,
         }
     }
 }
@@ -6090,6 +6569,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     fn lower_shape(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
         if let Some(Some(h)) = self.cache.get(id.0) {
             return Ok(Some(*h));
+        }
+        // A sub-tree a worker backend lowered for this walk ([`parallel`]): adopted here,
+        // where the walk would have lowered it.
+        if self.jobs.is_some() {
+            if let Some(h) = self.adopt_job(id) {
+                return Ok(Some(h));
+            }
         }
         let sid = self.memo.as_ref().and_then(|plan| plan.struct_of(id));
         if let Some(h) = sid.and_then(|sid| self.memo_instance(sid)) {
@@ -6867,9 +7353,25 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // A `#product` selector reads only that STEP product (E0498 when none has the
         // name).
         if let Some(product) = self.design.asset_products.get(&asset) {
+            // The design's other products of the same file: the backend may read them from
+            // this import's one transfer of it (`import_step_product_among`).
+            let this = self.design.imported_assets.get(asset.0).map(|a| &a.path);
+            let others: Vec<String> = self
+                .design
+                .asset_products
+                .iter()
+                .filter(|&(a, p)| {
+                    *a != asset
+                        && p != product
+                        && self.design.imported_assets.get(a.0).map(|d| &d.path) == this
+                })
+                .map(|(_, p)| p.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
             let (handle, hash) = self
                 .backend
-                .import_step_product(&path, product)
+                .import_step_product_among(&path, product, &others)
                 .map_err(|e| {
                     let span = e.span.unwrap_or(span);
                     let missing = e.message.contains("no product named");
@@ -9088,20 +9590,25 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         {
             self.transformed_compounds.insert(shape.id);
         }
-        let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
-        for (&input, tf) in shape.inputs.iter().zip(poses) {
-            let member = self.lower_shape(input)?.ok_or_else(|| {
-                Diagnostic::error("union member is a construction datum, not a solid", span)
-                    .with_code("E0407")
-            })?;
-            // The solved transform for this member (identity if unsolved).
-            let placed_member = self.apply_transform(member, &tf, span)?;
-            placed.push(placed_member);
-            // Record the member's PLACED handle against the IR shape it was built
-            // from, so the discharge engine / collision check can measure it in
-            // assembly position.
-            self.placements.push((input, placed_member));
-        }
+        // The members' independent sub-trees may be lowered on worker backends meanwhile
+        // ([`parallel`]); the walk below adopts each where it reaches it.
+        let placed = self.with_jobs(shape.id, |this| {
+            let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
+            for (&input, tf) in shape.inputs.iter().zip(poses) {
+                let member = this.lower_shape(input)?.ok_or_else(|| {
+                    Diagnostic::error("union member is a construction datum, not a solid", span)
+                        .with_code("E0407")
+                })?;
+                // The solved transform for this member (identity if unsolved).
+                let placed_member = this.apply_transform(member, &tf, span)?;
+                placed.push(placed_member);
+                // Record the member's PLACED handle against the IR shape it was built
+                // from, so the discharge engine / collision check can measure it in
+                // assembly position.
+                this.placements.push((input, placed_member));
+            }
+            Ok(placed)
+        })?;
         if placed.len() == 1 {
             // A single-member union is just that member.
             return Ok(placed[0]);
@@ -12915,5 +13422,54 @@ mod tests {
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("cut_opt lowers on the stub");
         assert!(matches!(b.node(root), Some(StubNode::Cut { .. })));
+    }
+
+    // Value: protects=the measurement-batch contract every backend shares (the serial default
+    // the OCCT batch must equal): one answer per job in job order, each exactly
+    // `measure_job_serial`'s (errors included), and a chain cut after the first answer its stop
+    // holds for; fails_when=`measure_jobs` reorders or drops answers, or the default
+    // `measure_chains` runs past its stop or stops early; why_new=the batch API is new;
+    // seam=none; no_claim=concurrency (the OCCT backend's own test).
+    #[test]
+    fn measurement_batches_answer_in_order_and_stop_where_told() {
+        let mut b = StubBackend::new();
+        let cube = b.box3(1.0, 2.0, 3.0).expect("box");
+        let gone = Handle(9_999);
+        let jobs = [
+            MeasureJob::Volume(cube),
+            MeasureJob::CommonVolume(cube, gone),
+            MeasureJob::CylindricalSpans {
+                member: cube,
+                nominal_radius: 1.0,
+                bore: true,
+            },
+            MeasureJob::PlanarBearing {
+                coil: cube,
+                seat: gone,
+                center: [0.0; 3],
+                coil_outward: [0.0, 0.0, 1.0],
+                seat_inward: [0.0, 0.0, 1.0],
+                tolerance: 0.025,
+            },
+            MeasureJob::Volume(gone),
+        ];
+        let batch = measure_jobs(&mut b, &jobs);
+        let serial: Vec<_> = jobs.iter().map(|j| measure_job_serial(&mut b, j)).collect();
+        assert_eq!(format!("{batch:?}"), format!("{serial:?}"));
+        assert!(measure_jobs(&mut b, &[]).is_empty());
+
+        let chain = vec![
+            MeasureJob::Volume(cube),
+            MeasureJob::Volume(gone),
+            MeasureJob::Volume(cube),
+        ];
+        let stops_on_gone = |a: &MeasureAnswer| match a {
+            MeasureAnswer::Value(Err(e)) => !e.message.contains("unmeasurable"),
+            _ => false,
+        };
+        let answers = b.measure_chains(&[chain.clone(), chain[..1].to_vec()], &stops_on_gone);
+        assert_eq!(answers.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
+        let answers = b.measure_chains(&[chain], &|_| true);
+        assert_eq!(answers.iter().map(Vec::len).collect::<Vec<_>>(), [1]);
     }
 }

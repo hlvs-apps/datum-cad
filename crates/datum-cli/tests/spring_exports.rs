@@ -125,6 +125,67 @@ fn assembled_exports_use_one_coil_at_each_length_and_bom_counts_one_application(
     assert_eq!(initial, std::fs::read(parts.join("open.step")).unwrap());
 }
 
+// Value: protects=the spring checks of a machine emitted in two poses report the same — every
+// stdout and stderr byte of `verify` and `export`, every exported file — whether the roots
+// are measured in turn (`DATUM_SPRING_ROOT_THREADS=1`: each reported before the next) or at
+// once by the pool (each on its own thread and kernel backend, reported after all were
+// measured); fails_when=the pool changes a verdict, a line or its order, or a written file;
+// why_new=the bounded root pool (`spring_report::measure_roots`); seam=the CLI;
+// no_claim=which schedule `auto` picks (`memory::concurrent_jobs`).
+#[test]
+fn two_poses_report_the_same_measured_in_turn_or_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("spring.datum");
+    std::fs::write(&source, TWO_VIEWS).unwrap();
+    let run_with = |threads: &str, command: &str, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .env("DATUM_SPRING_ROOT_THREADS", threads)
+            .env("DATUM_GATE_CACHE", "off")
+            .arg(command)
+            .arg(&source)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    };
+    let mut seen = Vec::new();
+    for threads in ["1", "2"] {
+        let verify = run_with(threads, "verify", &[]);
+        let parts = dir.path().join(format!("parts-{threads}"));
+        let export = run_with(threads, "export", &["-o", parts.to_str().unwrap()]);
+        let normalize = |s: &str| s.replace(parts.to_str().unwrap(), "<out>");
+        let export = (export.0, normalize(&export.1), normalize(&export.2));
+        let files: BTreeMap<String, Vec<u8>> = std::fs::read_dir(&parts)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name, std::fs::read(e.path()).unwrap())
+            })
+            .collect();
+        seen.push((verify, export, files));
+    }
+    let (verify, export, files) = &seen[0];
+    assert_eq!(verify.0, Some(0), "{verify:?}");
+    assert_eq!(export.0, Some(0), "{export:?}");
+    assert!(
+        verify.1.contains("Springs in emitted pose #2"),
+        "both roots report: {verify:?}"
+    );
+    assert!(files.contains_key("open.step") && files.contains_key("closed.step"));
+    assert!(
+        seen[0] == seen[1],
+        "in turn: {:?}\nat once: {:?}",
+        seen[0].0,
+        seen[1].0
+    );
+}
+
 #[test]
 fn same_site_obligation_reports_its_worst_complete_root() {
     let dir = tempfile::tempdir().unwrap();

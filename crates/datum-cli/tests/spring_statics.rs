@@ -30,6 +30,40 @@ fn run(file: &Path, command: &str, args: &[&str], code: i32) -> (String, String)
     (stdout, stderr)
 }
 
+// Value: protects=a settled sweep whose equilibrium is the kinematic one at every sample (no stop, the only free direction an unloaded flap's neutral turn) certifies its moving pairs like any loop; fails_when=every pair of a settled sweep is "settled relative travel has no certified bound" and the rail gets the settled-branch W0830 though nothing but the driver moves a part; why_new=no test swept a settled mechanism whose spring decides nothing; seam=SweepContext::kinematic_branch reads the cached settles' Equilibrium::kinematic; no_claim=does not pin the flap's retention or the spring's own interval bound
+#[test]
+fn a_settled_sweep_on_its_kinematic_branch_certifies_its_pairs() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("flap.datum");
+    let source = include_str!("../../../examples/compression_spring_travel.datum")
+        .replace(
+            "    let base = fuse(floor, pin, key);",
+            "    let post = move(box(2mm, 2mm, 18mm), -11.5mm, -11.5mm, 4mm);\n    let base = fuse(floor, pin, key, post);",
+        )
+        .replace(
+            "    return assembly(base, plunger, keeper);",
+            r#"    let flap = move(box(2mm, 2mm, 18mm), -11.5mm, -11.5mm, 22mm);
+    let hinge = move(cylinder(2mm, 1mm, datum_z()), -10.5mm, -10.5mm, 22mm);
+    pivot(provide(base.hinge, Seat { d: 2mm }, hinge), provide(flap.hinge, Seat { d: 2.6mm }, hinge));
+    return assembly(base, plunger, keeper, flap);"#,
+        )
+        .replace(
+            "    let extended = plunger_fixture(32mm);\n    let pressed = plunger_fixture(28mm);\n    emit extended;\n    emit pressed;",
+            "    emit plunger_fixture(32mm);",
+        );
+    std::fs::write(&file, source).unwrap();
+    let (out, err) = run(&file, "assembly", &[], 3);
+    assert!(
+        out.contains("(17 samples, 1 joint(s) moving with it): 3 moving pair(s) certified clear"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("settled relative travel has no certified bound"),
+        "{out}"
+    );
+    assert!(!err.contains("settled branch travel"), "{err}");
+}
+
 #[test]
 fn a_plunger_settles_against_a_finished_cap_or_opens_under_load() {
     let dir = tempfile::tempdir().unwrap();

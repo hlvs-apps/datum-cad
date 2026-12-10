@@ -1,0 +1,115 @@
+//! The collision check against a CURVED wall through the real CLI: a square bar turned 45 deg
+//! whose edge presses `depth` mm into the bulge of an extruded ellipse (semi-axes 100 x 50 mm)
+//! turned 11.14 deg. There the wall's x-extreme falls midway between two of the 33 x 33
+//! samples BRepBndLib boxes a surface of extrusion by, so that box ends ~0.47 mm short of the
+//! wall: a decision that trusts it proves the two parts apart and passes a real collision. The
+//! common volume of the 90 deg edge is `depth² x 48 mm`; `datum assembly` must report it, with
+//! the meshes on and with every pair measured by the kernel. Requires the default `occt`
+//! feature.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A process-unique scratch directory in the system temp dir.
+fn scratch() -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "datum_cli_collision_curved_{}_{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    dir
+}
+
+/// The design: the ellipse and the bar with its inner edge `depth` mm inside the wall's
+/// x-extreme (5 x 5 x 48 mm, corner at the origin, turned 45 deg: its -X edge at
+/// `(-5/√2, 5/√2)`).
+fn design(depth: f64) -> String {
+    let theta = 11.14_f64.to_radians();
+    // x(t) = 100 cos t cos θ - 50 sin t sin θ is largest at tan t = -(50 / 100) tan θ.
+    let t = (-0.5 * theta.tan()).atan();
+    let (x, y) = (100.0 * t.cos(), 50.0 * t.sin());
+    let (ex, ey) = (
+        x * theta.cos() - y * theta.sin(),
+        x * theta.sin() + y * theta.cos(),
+    );
+    let c = 5.0 / 2f64.sqrt();
+    format!(
+        r#"fn main() {{
+    let a = rotate(extrude(ellipse_profile(200mm, 100mm), 50mm, datum_z()), 0, 0, 1, 11.14deg);
+    let b = move(rotate(box(5mm, 5mm, 48mm), 0, 0, 1, 45deg), {:.6}mm, {:.6}mm, 1mm);
+    let demo = assembly(a, b);
+    emit demo;
+}}
+"#,
+        ex - depth + c,
+        ey - c
+    )
+}
+
+/// `datum assembly <path>` with the meshes on or off: its stdout.
+fn assemble(path: &Path, meshes: bool) -> String {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
+    c.arg("assembly").arg(path);
+    c.env("DATUM_GATE_CACHE", "off");
+    c.env_remove("DATUM_ASSEMBLY_PROFILE");
+    c.env_remove("DATUM_MESH_DEBUG");
+    c.env("DATUM_MESH_COLLISION", if meshes { "on" } else { "off" });
+    let out = c.output().expect("run datum assembly");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The common volume (mm³) the report's row of parts #0 / #1 prints.
+fn reported_volume(stdout: &str) -> f64 {
+    let line = stdout
+        .lines()
+        .find(|l| l.contains("parts #0 / #1 — common volume "))
+        .unwrap_or_else(|| panic!("no collision row:\n{stdout}"));
+    let rest = line
+        .split("common volume ")
+        .nth(1)
+        .expect("the volume follows");
+    rest.split("mm³")
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no volume in {line}"))
+}
+
+#[test]
+fn a_bar_pressed_into_a_curved_wall_reports_its_common_volume() {
+    let dir = scratch();
+    for (depth, collides) in [(0.25, true), (0.16, true), (0.1, false)] {
+        let path = dir.join(format!("bulge_{depth}.datum"));
+        std::fs::write(&path, design(depth)).expect("write the design");
+        let want = depth * depth * 48.0;
+        for meshes in [true, false] {
+            let out = assemble(&path, meshes);
+            let v = reported_volume(&out);
+            assert!(
+                (v - want).abs() < 0.05 * want,
+                "{depth} mm deep (meshes {meshes}): reported {v} mm³, the edge shares {want}:\n{out}"
+            );
+            let verdict = if collides {
+                "FAIL: parts #0 / #1"
+            } else {
+                "PASS: parts #0 / #1"
+            };
+            assert!(
+                out.contains(verdict),
+                "{depth} mm deep (meshes {meshes}):\n{out}"
+            );
+        }
+    }
+    // The case the review reproduced, byte for byte as before the local decision.
+    let out = assemble(&dir.join("bulge_0.25.datum"), true);
+    assert!(
+        out.contains(
+            "FAIL: parts #0 / #1 — common volume 2.99049mm³ exceeds the intended allowance \
+             (1mm³): parts collide"
+        ),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

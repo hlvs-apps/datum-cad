@@ -27,8 +27,35 @@ namespace datum_occt {
 // the complete definition is included where they are defined / called).
 struct ImportResult;
 struct MateResult;
+
+// Shapes MOVED out of one context's arena (`OcctCtx::arena_export`) into another's
+// (`OcctCtx::arena_import`): how a parallel lowering's worker hands the shapes it built
+// to the context that lowers the design. The bundle owns its shapes exclusively — the
+// exporting arena no longer holds them — so it may cross threads.
+struct ShapeBundle {
+  std::vector<TopoDS_Shape> shapes;
+};
+
+// What `common_volume`'s booleans learn about their operands that depends on the operand alone
+// — whether a solid is inverted, an operand's volume — kept per exact shape for as long as no
+// operand can change: one batch of `pair_query` calls (made by the batch, shared by its
+// threads: internally locked), one `exact_pairs` batch, one `common_volume` call. A batch's
+// facts hold only the shapes its queries share; what one query makes for itself (a placed
+// operand, a mesh's solids) has the call's own. Defined in shim.cpp (`SolidFacts::Impl`, with
+// the exactness argument).
+struct SolidFacts {
+  SolidFacts();
+  ~SolidFacts();
+  SolidFacts(const SolidFacts&) = delete;
+  SolidFacts& operator=(const SolidFacts&) = delete;
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+};
+std::unique_ptr<SolidFacts> new_solid_facts();
+
 struct BBoxResult;
 struct CentroidResult;
+struct PairAnswerRaw;
 
 struct OcctCtx {
   // The shape arena. A handle is `(generation << 32) | slot`: `slot` indexes `shapes`,
@@ -69,6 +96,14 @@ struct OcctCtx {
   // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
   rust::Vec<std::uint8_t> brep_bytes(std::size_t h);
   std::size_t brep_load(rust::Slice<const std::uint8_t> bytes);
+  // Parallel lowering: MOVE every shape created since the mark (len, epoch) out of the
+  // arena into a bundle, in arena order, and write their handles to `handles`; the arena
+  // is then truncated to the mark (every one of those handles is stale here afterwards).
+  // A stale mark throws, like `arena_truncate`.
+  std::unique_ptr<ShapeBundle> arena_export(std::size_t len, std::uint64_t epoch,
+                                            rust::Vec<std::size_t>& handles);
+  // Push every shape of `bundle` into the arena, in its order; their new handles.
+  rust::Vec<std::size_t> arena_import(std::unique_ptr<ShapeBundle> bundle);
 
   // Primitives.
   std::size_t cylinder(double diameter, double height);
@@ -505,14 +540,76 @@ struct OcctCtx {
   // `distance`, but also 0 when one shape lies wholly INSIDE a solid of the other (also
   // a solid inside a compound): a positive value proves the two share no volume.
   double separation(std::size_t a, std::size_t b);
+  // `separation(a, b) > eps` for `eps >= 1e-7`: the boundary gap decided from the sub-shape
+  // pairs whose boxes come within `eps` only (`boundaries_apart`).
+  bool separation_exceeds(std::size_t a, std::size_t b, double eps);
   // Volume of the boolean intersection (common part) of two solids.
-  double common_volume(std::size_t a, std::size_t b);
+  // `const`: it only READS the arena and its operands (every boolean is non-destructive),
+  // so a measurement batch (`measure_batch.rs`) may call it on several threads at once.
+  double common_volume(std::size_t a, std::size_t b) const;
+  // ONE INDEPENDENT PAIR QUERY of a batch (`OcctBackend::pair_queries_until`): shape `a`,
+  // moved like `locate` when `place[0] != 0` (`place[1..8]`: axis, angle, translation),
+  // against `b` (likewise `place[8..16]`), measured by `measure` — 0 `distance`,
+  // 1 `separation`, 2 `common_volume`, 3 `separation` and then, unless it is a finite value
+  // above `apart_above`, `common_volume`. The answer is EXACTLY what `locate` + those
+  // methods give (the same values bit for bit, the same error messages), but nothing is
+  // pushed: the arena is only READ, so any number of calls may run CONCURRENTLY on one
+  // context while nothing else touches it. That holds for the kernel work too: the
+  // distance (BRepExtrema), the classifiers, the box and mass properties only read the
+  // shared TShapes, every boolean is non-destructive and single-threaded (it copies what
+  // it would modify), and nothing meshes (BRepMesh writes triangulations into shared faces
+  // — never run here). Never throws: an error is the answer's message.
+  // `inner_parallel`: whether its distances may also spread over OCCT's thread pool (no
+  // when the batch's workers keep every core busy already; the answer is the same).
+  // `facts`: the BATCH's operand facts (`SolidFacts`, one per batch, shared by its queries:
+  // nothing writes to the operands while the batch runs; the answer is the same).
+  PairAnswerRaw pair_query(std::size_t a, std::size_t b, rust::Slice<const double> place,
+                           std::uint8_t measure, double apart_above, bool inner_parallel,
+                           const SolidFacts& facts) const;
+  // FREEZE every live shape of `handles` before a batch of `pair_query` calls over them:
+  // clear its top-level TShape's `Free` flag, the one shared-state write a query makes
+  // (`TopoDS_Builder::Add` clears it on a shape it puts into a compound — `boundary_gap`
+  // wraps a bare solid, the booleans build their own compounds; every sub-shape is frozen
+  // already, as a member of its parent). Frozen beforehand, every query of the batch writes
+  // back only the value already there, and the shapes end the batch in the same state
+  // whichever queries ran (an early stop skips some by schedule). No result reads the flag.
+  // Stale and out-of-range handles are skipped (their queries answer with the error).
+  // Never throws.
+  void freeze_operands(rust::Slice<const std::size_t> handles);
+  // `separation_exceeds` then `common_volume` of many pairs, on up to `threads` threads.
+  void exact_pairs(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
+                   rust::Slice<const std::uint8_t> apart_first, double eps, std::size_t threads,
+                   rust::Vec<double>& codes, rust::Vec<rust::String>& errors);
+  // `cut` (op 0) or `intersect` (op 1) of many pairs, on up to `threads` threads, each
+  // result pushed into the arena in pair order once all are built (exactly the serial
+  // calls' shapes and messages). Per pair `ok` gets 1 (its handle next in `handles`) or 0
+  // (its message in `errors`; an empty message for a success).
+  void booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const std::size_t> a,
+                rust::Slice<const std::size_t> b, std::size_t threads,
+                rust::Vec<std::uint8_t>& ok, rust::Vec<std::size_t>& handles,
+                rust::Vec<rust::String>& errors);
+  // `cut` and then `volume` and `surface_area` of the difference (never kept) of many pairs,
+  // on up to `threads` threads.
+  void cut_measures(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
+                    std::size_t threads, rust::Vec<double>& codes,
+                    rust::Vec<rust::String>& errors);
+  // `volume` and `surface_area` of many shapes, on up to `threads` threads.
+  void shape_measures(rust::Slice<const std::size_t> h, std::size_t threads,
+                      rust::Vec<double>& codes, rust::Vec<rust::String>& errors);
   bool valid_single_solid(std::size_t body);
   std::size_t planar_bearing(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
                              double tolerance, double& area, double& offset);
-  rust::Vec<double> cylindrical_spans(std::size_t member, double nominal_radius, bool bore);
-  // Volume of a single solid (M5 mass objective). Finite and non-negative.
-  double volume(std::size_t h);
+  // `planar_bearing`'s area and offset without its mask (every prism built from private
+  // copies of the coil's pads and the seat's patches, never pushed): EXACTLY its values and
+  // errors. `const` — it pushes nothing — for a measurement batch: `coil` and `seat` are only
+  // read (two `locate` placements of one coil share their edges).
+  bool planar_bearing_measure(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
+                              double tolerance, double& area, double& offset) const;
+  // `const` (measurement batches): reads the arena and `member` only.
+  rust::Vec<double> cylindrical_spans(std::size_t member, double nominal_radius, bool bore) const;
+  // Volume of a single solid (M5 mass objective). Finite and non-negative. `const`
+  // (measurement batches): reads the arena and the shape only.
+  double volume(std::size_t h) const;
   // Total face area of shape `h` (mm^2; BRepGProp::SurfaceProperties on the exact
   // geometry — no triangulation, so the shape is not touched). Finite and
   // non-negative; the FEM automatic mesh size uses volume / area (W4b).
@@ -570,10 +667,48 @@ struct OcctCtx {
   // export meshes exactly as before), its triangles come back in the shape's OWN frame
   // (outward winding), `out_pose` receives the shape's location as a row-major 3x4
   // matrix, and the result is the MEASURED deviation (mm) of the mesh from the surface.
+  // `out_faces` receives each face's PROVEN band (`datum_core::collide::FaceBand`) as
+  // [1 proven / 0 not, normal, inplane, tol], and `out_tri_faces` each triangle's face.
+  // Reads only the arena and the shape (it meshes a private copy), so meshes of several
+  // handles may be built at once from several threads.
   double collision_mesh(std::size_t h, double deflection,
                         rust::Vec<double>& out_positions,
                         rust::Vec<std::uint32_t>& out_indices,
-                        rust::Vec<double>& out_pose);
+                        rust::Vec<double>& out_pose,
+                        rust::Vec<double>& out_faces,
+                        rust::Vec<std::uint32_t>& out_tri_faces) const;
+  // The faces of every handle of `hs` (0 for a stale one): a meshing batch's cost estimate.
+  rust::Vec<std::size_t> face_counts(rust::Slice<const std::size_t> hs) const;
+  // The CONTENT KEY of every handle's collision mesh (src/shared_meshes.rs), on up to
+  // `threads` threads: per handle `digests` gets 32 bytes (the SHA-256 of the exact bytes
+  // of the shape at the identity, `exact_brep_write`), `poses` its location as
+  // `collision_mesh` returns it (row-major 3x4) and `ok` 1 — or 0 (zeros in its slots) for
+  // a handle without a key. Reads the shapes only.
+  // With `checked`, only for a shape whose bytes read back EXACTLY (`brep_bytes`' check).
+  void mesh_keys(rust::Slice<const std::size_t> hs, bool checked, std::size_t threads,
+                 rust::Vec<std::uint8_t>& digests, rust::Vec<double>& poses,
+                 rust::Vec<std::uint8_t>& ok) const;
+  // The exact bytes of the shapes of `hs` as placed (the exact pairs' memo contents): none for
+  // a shape without a face or with a mesh; with `checked`, only when they read back exactly.
+  void shape_contents(rust::Slice<const std::size_t> hs, bool checked, std::size_t threads,
+                      rust::Vec<std::uint8_t>& bytes, rust::Vec<std::uint64_t>& lens) const;
+  // Per pair, whether its two shapes share a TShape (or either cannot be read).
+  void pairs_share(rust::Slice<const std::size_t> a, rust::Slice<const std::size_t> b,
+                   std::size_t threads, rust::Vec<std::uint8_t>& shared) const;
+  // The NON-SOLID geometry of shape `h` (faces outside its solids, edges outside its faces,
+  // vertices outside its edges): [1 any / 0, 1 every atom has a proven box / 0, the union of
+  // those boxes (xmin, ymin, zmin, xmax, ymax, zmax) where the shape is placed]. Reads the shape
+  // only.
+  void loose_geometry(std::size_t h, rust::Vec<double>& out) const;
+  // `collision_mesh` of the SOLIDS of shape `h` alone (a compound of them at the shape's
+  // location; the same outputs); an error for a shape without a solid. Reads only the arena and
+  // the shape (it meshes a private copy), like `collision_mesh`.
+  double solids_collision_mesh(std::size_t h, double deflection,
+                               rust::Vec<double>& out_positions,
+                               rust::Vec<std::uint32_t>& out_indices,
+                               rust::Vec<double>& out_pose,
+                               rust::Vec<double>& out_faces,
+                               rust::Vec<std::uint32_t>& out_tri_faces) const;
 
   // Bounds- and generation-checked arena access (throws std::runtime_error if the
   // handle is out of range or stale).
@@ -585,6 +720,20 @@ struct OcctCtx {
 };
 
 std::unique_ptr<OcctCtx> new_ctx();
+// TESTS: `true` sends this thread's boundary gaps and distances to BRepExtrema_DistShapeShape
+// itself instead of the shim's gap engine (the same values, bit for bit).
+void set_gap_reference(bool on);
+// TESTS: how many queries the gap engine has measured on this thread (0 where OCCT's version
+// has no engine).
+std::uint64_t gap_engine_queries();
+// TESTS: `true` measures this thread's commons without operand facts (`SolidFacts`): every
+// boolean checks its solids for inversion itself, every operand volume is measured anew (the
+// same values, bit for bit).
+void set_common_reference(bool on);
+// TESTS: how many booleans on this thread left their inverted-solid check to the facts.
+std::uint64_t common_checks_skipped();
+// TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.
+std::uint64_t last_facts_shapes();
 rust::String occt_version();
 // Whether `render_shaded` draws through X11 / GLX (`DATUM_RENDER_XW`: Linux, FreeBSD) and so
 // needs an X display; false where OCCT's GL driver uses the platform's own (macOS: Cocoa).
@@ -607,6 +756,18 @@ ImportResult import_step(OcctCtx& ctx, rust::Str path);
 // One product / sub-assembly of a STEP file, by name (`import_geometry x "f.stp#name";`).
 ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product,
                                  rust::Slice<const std::uint8_t> snapshot, bool& reusable);
+// `import_step_product` of `product` that ALSO reads each product named in `others` from
+// the SAME transfer of the snapshot: for each other product its exact B-rep bytes (the
+// `brep_bytes` format, an exact round trip) are appended to `other_bytes` and their length
+// to `other_lens` — or u64::MAX where that product is not found, holds no solid, is not
+// reusable (as `reusable` is decided for `product`) or does not read back exactly. One
+// transfer of the file instead of one per product; the caller stores each under its
+// product's cache key, so a later import of it reads back what its own import would build.
+ImportResult import_step_product_with(OcctCtx& ctx, rust::Str path, rust::Str product,
+                                      rust::Slice<const std::uint8_t> snapshot,
+                                      rust::Slice<const rust::String> others, bool& reusable,
+                                      rust::Vec<std::uint8_t>& other_bytes,
+                                      rust::Vec<std::uint64_t>& other_lens);
 ImportResult import_stl(OcctCtx& ctx, rust::Str path);
 
 // Resolve + measure a foreign part's dominant MATE feature (Pillar 5 Phase 3). A FREE

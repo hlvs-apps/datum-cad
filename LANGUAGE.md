@@ -3571,7 +3571,13 @@ printed coil has a relaxed STEP/STL pair and an FDM BOM line. Use
 `coil.name = "3-BS-A-2001_Feder";` on its specification to register and name it
 like an ordinary fabricated part ([§7.5](#75-part-names-the-project-file-and-the-name-registry)).
 Each distinct named coil installed in the emitted assemblies gets one relaxed
-STEP/STL pair under its name. Repeated views of the same installation count once.
+STEP/STL pair under its name. Repeated views of the same installation count once,
+and so does the same machine emitted in several poses: the coil is printed at its
+free length, one print in every pose, so a mechanism emit with the same prints,
+hinges and coils as an earlier one (another pose of it) adds no copies, while a
+different machine adds its own. The coils are part of that comparison: two emits
+whose rigid prints match but whose printed coils differ (another spring) are two
+machines, so each also writes its own rigid part files, under stems of its own.
 The assembled STEP product and Fusion component carry the name of the installed
 coil at its working length. Fusion freezes these operating bodies and guards
 their free parameters.

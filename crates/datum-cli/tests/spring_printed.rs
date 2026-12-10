@@ -62,6 +62,51 @@ fn printed_examples_check_assemble_and_count_only_the_separate_coil() {
     assert!(report.contains("z 0.0000..14.0000"), "{report}");
 }
 
+// Value: protects=the batched printed-coil measurements (`CoilBearings`, the kernel's
+// concurrent `measure_chains`): several coils measured at once keep each coil's own verdict
+// and diagnostic, in the coils' order, and the whole report is the same text on one kernel
+// thread (every batch answered on the caller's thread) and on many; fails_when=a batch answer
+// lands at another coil, a failing coil's verdict leaks into its neighbour, or a result depends
+// on the thread count or schedule; why_new=the bearings of all coils became one batch (#28
+// speed round 2); seam=the OCCT backend's worker pool; no_claim=the speed-up.
+#[test]
+fn printed_coils_measured_together_keep_their_own_verdicts_on_any_thread_count() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/spring-batch/three_printed_coils.datum");
+    let report = |threads: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_datum"));
+        command
+            .arg("assembly")
+            .arg(&source)
+            .env("DATUM_GATE_CACHE", "off")
+            .env("DATUM_FEM_CACHE", "off")
+            .env("DATUM_GEOM_CACHE", "off")
+            .env("NO_COLOR", "1");
+        if let Some(threads) = threads {
+            command.env("RAYON_NUM_THREADS", threads);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (stdout, stderr) = report(Some("1"));
+    let rows: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("spring #"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{stdout}");
+    assert!(rows[0].starts_with("spring #0 (printed coil)"), "{stdout}");
+    assert!(rows[0].contains("bearing PASS, clearance PASS"), "{stdout}");
+    assert!(rows[1].starts_with("spring #1 (printed coil)"), "{stdout}");
+    assert!(rows[1].contains("bearing FAIL, clearance PASS"), "{stdout}");
+    assert!(stderr.contains("[E0837]"), "{stderr}");
+    assert!(stderr.contains("[E0838]"), "{stderr}");
+    assert_eq!(report(None), (stdout, stderr));
+}
+
 #[test]
 fn detached_thin_and_obstructed_leaves_fail_on_the_finished_geometry() {
     let dir = tempfile::tempdir().unwrap();
@@ -523,5 +568,39 @@ fn an_unloaded_pivot_must_clear_the_leaf_over_its_entire_turn() {
     assert!(
         diagnostics.contains("W0830") && report.contains("uncertified force range"),
         "{report}\n{diagnostics}"
+    );
+}
+
+// Value: protects=a fastener on a passive member (a panel nut under a rocker a loop turns) is not cleared from the printed coil by its OWNER's sampled travel: the nut hangs outside the rocker's box, so the coil's interval bound reads uncertified (W0830) when the nut's own reach meets the coil; fails_when=the hardware loop of `printed_interval` clears a fastener with its owner's travelled enclosure, and the nut case certifies its force range like the plain linkage; why_new=no test had hardware on a passive member near a printed coil; seam=motion_check::springs::SweepProbe::printed_interval (the coil branch's hardware loop); no_claim=does not model the nut crossing the coil, and does not pin a bound a fastener of its own would certify
+#[test]
+fn a_nut_on_a_passive_rocker_is_not_cleared_by_the_rockers_travel() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("rocker.datum");
+    let nut = include_str!("fixtures/spring_passive_nut.datum");
+    let plain = nut
+        .replace("    panel_mount(rocker.hole, socket.flange, nut);\n", "")
+        .replace(", lid, socket);", ", lid);");
+    assert_ne!(plain, nut);
+    fs::write(&source, &plain).unwrap();
+    let (report, diagnostics) = run(&source, "assembly", &[], 1);
+    assert!(
+        report.contains("certified force range for rail #0") && !report.contains("uncertified"),
+        "{report}"
+    );
+    assert!(
+        !diagnostics.contains("general spring capture"),
+        "{diagnostics}"
+    );
+    fs::write(&source, nut).unwrap();
+    let (report, diagnostics) = run(&source, "assembly", &[], 1);
+    assert!(
+        report.contains("uncertified force range for rail #0"),
+        "{report}"
+    );
+    assert!(
+        diagnostics.contains(
+            "general spring capture or clearance between these poses has no certified travel bound"
+        ),
+        "{diagnostics}"
     );
 }

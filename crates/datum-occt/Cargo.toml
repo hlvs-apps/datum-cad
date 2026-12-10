@@ -16,6 +16,9 @@ tempfile = "3.27.0"
 # POSIX ACLs and posix_fallocate. Also the signal numbers + raise() of the fresh-process
 # signal-disposition tests.
 libc = "0.2"
+# The batched pair queries (`src/pair_batch.rs`) run on a rayon pool.
+# `exact_pairs` / `collision_meshes` run on as many threads as the process's rayon pool.
+rayon.workspace = true
 
 [build-dependencies]
 cxx-build = "1"

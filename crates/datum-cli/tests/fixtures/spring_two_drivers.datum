@@ -1,0 +1,43 @@
+// Two independent driven rails (as `spring-statics/crossing_drivers.datum`) beside a printed
+// coil held between a base and a glued lid (as `examples/printed_coil_spring.datum`), 100 mm
+// away. Neither rail moves the coil or its seats, so every finished-pose spring measurement of
+// both sweeps is the same coil against the same seats. Rail `a` stays far from the coil all the
+// way; rail `b` carries a bar that slides into the coil at the end of its travel (E0839).
+struct Guide { d: Length }
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let base = box(12mm, 12mm, 2mm);
+    let a = move(box(0.1mm, 0.1mm, 200mm), -0.05mm, 4.95mm, 8mm);
+    let b = move(box(38mm, 0.1mm, 0.1mm), 90mm, -4.73mm, 8mm);
+    let x_guide = rotate(cylinder(1mm, 11mm, datum_z()), 0, 1, 0, 90deg);
+    let x_bore = rotate(cylinder(1.6mm, 1mm, datum_z()), 0, 1, 0, 90deg);
+    let y_guide = rotate(cylinder(1mm, 11mm, datum_z()), 1, 0, 0, -90deg);
+    let y_bore = rotate(cylinder(1.6mm, 1mm, datum_z()), 1, 0, 0, -90deg);
+    let p = provide(base.x, Guide { d: 1mm }, x_guide);
+    let q = provide(a.bore, Guide { d: 1.6mm }, x_bore);
+    rail(p, q, 0mm, 9.6mm, 0mm);
+    rail(provide(base.y, Guide { d: 1mm }, y_guide),
+         provide(b.bore, Guide { d: 1.6mm }, y_bore), 0mm, 9.6mm, 0mm);
+    obligation(drive_force(p, q) == 0N, fdm);
+
+    let rod = move(cylinder(16.3mm, 14mm, datum_z()), 115mm, 15mm, 3mm);
+    let post = move(box(5mm, 30mm, 12mm), 129mm, 0mm, 3mm);
+    let holder = fuse(move(box(34mm, 30mm, 3mm), 100mm, 0mm, 0mm), post, rod);
+    let bore = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let lid = cut(box(34mm, 30mm, 3mm), bore);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 131mm, 15mm, 15mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 31mm, 15mm, 0mm);
+    glue(provide(holder.deck, Seat { d: 1mm }, deck), provide(lid.deck, Seat { d: 1mm }, top));
+    let foot = move(cylinder(1mm, 1mm, datum_z()), 110mm, 6mm, 0mm);
+    glue(provide(base.holder, Seat { d: 1mm }, foot), provide(holder.base, Seat { d: 1mm }, foot));
+
+    let s = provide(holder.spring_seat, Seat { d: 20mm }, rod);
+    let t = provide(lid.spring_seat, Seat { d: 20mm }, bore);
+    let guide = spring_rod(provide(holder.rod, Seat { d: 16.3mm }, rod), 0.6mm);
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 2, pla, (0, 0, 1));
+    let bias = spring(s, t, coil, guide);
+    obligation(spring_force(bias) >= 0.05N, fdm);
+    emit assembly(base, a, b, holder, lid);
+}

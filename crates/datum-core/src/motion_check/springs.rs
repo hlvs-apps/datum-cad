@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use super::{box_gap, certify, interval_travel, Probe, Pt, Sampler, MAX_SAMPLES};
 use crate::assembly::{self, AssemblyEdge, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
-    member_box, spring_hardware, spring_pairs_at, SpringHardware, SPRING_OVERLAP_EPS,
+    member_box, spring_hardware, spring_pairs_traced, SpringHardware, SpringReach,
+    SPRING_OVERLAP_EPS,
 };
 use crate::diag::{Diagnostic, Label, Severity};
 use crate::discharge::Status;
@@ -92,9 +93,62 @@ pub(super) struct Scene<'a> {
     hardware_boxes: Vec<Option<BBox>>,
     retention: RetentionReport,
     rigid_clusters: Vec<usize>,
+    /// Every finished-pose measurement so far, of every sweep (see [`MeasureRecord`]).
+    measured: std::cell::RefCell<Vec<MeasureRecord>>,
 }
 
 type Sample = (Option<Vec<Option<Transform>>>, SolveResult);
+
+/// The most measurements one scene keeps for reuse (a bound on its memory; beyond it a
+/// measurement is simply not kept).
+const MAX_MEASURE_RECORDS: usize = 64;
+
+/// One finished-pose spring measurement ([`SweepProbe::measure_one`]: the springs'
+/// bearings, guides and clearances against every member and fastener) kept for reuse.
+///
+/// The measurement is a pure function of the finished spring poses, every member's solid
+/// (the scene's member at its placement) and every fastener's (its owner's placement); the
+/// scene's design, graph and solids are fixed. So a configuration whose finished poses are
+/// the same — every field, every number by its bits — and whose placements are the same
+/// bits gets the same verdict and diagnostics. A member placed elsewhere does not change
+/// them either when the springs' proofs never read its solid: not one they reference, and
+/// its box decides every test of it in both configurations ([`SpringReach`]). A second
+/// driver that moves only parts far from the springs measures the springs again at the
+/// same poses: that is reused, not recomputed.
+struct MeasureRecord {
+    /// The finished poses' exact identity ([`Self::key`]).
+    poses: String,
+    placements: Vec<Option<Transform>>,
+    reach: SpringReach,
+    status: Status,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl MeasureRecord {
+    /// The finished poses' identity: their full `Debug` form, which prints every field and
+    /// every number in its shortest round-trip form (distinct bits, distinct text; `-0.0`
+    /// too). `None` when a number is not a number (NaN payloads all print alike): never
+    /// reused.
+    fn key(poses: &PoseSet) -> Option<String> {
+        let key = format!("{poses:?}");
+        (!key.contains("NaN")).then_some(key)
+    }
+}
+
+/// Two placements by their exact bits.
+fn same_placement(a: &Option<Transform>, b: &Option<Transform>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a
+            .rot
+            .iter()
+            .flatten()
+            .chain(&a.trans)
+            .zip(b.rot.iter().flatten().chain(&b.trans))
+            .all(|(x, y)| x.to_bits() == y.to_bits()),
+        _ => false,
+    }
+}
 
 impl<'a> Scene<'a> {
     pub(super) fn new(
@@ -163,7 +217,58 @@ impl<'a> Scene<'a> {
             hardware_boxes,
             retention,
             rigid_clusters: retention::bilateral_clusters(design, graph),
+            measured: std::cell::RefCell::new(Vec::new()),
         })
+    }
+
+    /// A kept measurement that holds for these finished poses (`key`) at `placements`,
+    /// `members` the scene's members placed there: its verdict and diagnostics. Every
+    /// member placed differently from the kept configuration must be one the springs'
+    /// proofs never read, decided by its box there and here ([`SpringReach::decides`]).
+    fn reuse_measure(
+        &self,
+        key: &str,
+        placements: &[Option<Transform>],
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Option<(Status, Vec<Diagnostic>)> {
+        let records = self.measured.borrow();
+        // Each moved member's box here, measured once (as `spring_pairs_traced` measures it).
+        let mut boxes: BTreeMap<usize, Option<BBox>> = BTreeMap::new();
+        'records: for record in records.iter() {
+            if record.poses != key || record.placements.len() != placements.len() {
+                continue;
+            }
+            for (j, (kept, here)) in record.placements.iter().zip(placements).enumerate() {
+                if same_placement(kept, here) {
+                    continue;
+                }
+                let reach = &record.reach;
+                if !reach.complete || reach.referenced.contains(&j) {
+                    continue 'records;
+                }
+                let here = *boxes.entry(j).or_insert_with(|| {
+                    members
+                        .get(j)
+                        .copied()
+                        .flatten()
+                        .and_then(|h| member_box(backend, h))
+                });
+                let kept = reach.boxes.get(j).copied().flatten();
+                if !reach.decides(kept) || !reach.decides(here) {
+                    continue 'records;
+                }
+            }
+            return Some((record.status, record.diagnostics.clone()));
+        }
+        None
+    }
+
+    fn remember_measure(&self, record: MeasureRecord) {
+        let mut records = self.measured.borrow_mut();
+        if records.len() < MAX_MEASURE_RECORDS {
+            records.push(record);
+        }
     }
 
     pub(super) fn unswept(&self, ranged: &[usize]) -> Vec<Diagnostic> {
@@ -221,8 +326,8 @@ impl<'a> Scene<'a> {
         &self,
         driver: usize,
         motion: Option<&BoundedMotion>,
-        qs: &[f64],
-        samples: &[Sample],
+        (qs, samples): (&[f64], &[Sample]),
+        determined: Option<&[bool]>,
         pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
         backend: &mut impl GeometryBackend,
     ) -> (Vec<SpringRange>, Vec<Diagnostic>) {
@@ -237,12 +342,14 @@ impl<'a> Scene<'a> {
             driver,
             kind: joint.kind,
             motion,
+            determined,
             backend,
             pose_at,
             samples: BTreeMap::new(),
             ranges: BTreeMap::new(),
             diagnostics: Vec::new(),
             pending: BTreeMap::new(),
+            measured: [0; 2],
         };
         let pts: Vec<_> = qs
             .iter()
@@ -853,15 +960,100 @@ struct SweepProbe<'s, 'd, B> {
     driver: usize,
     kind: MechKind,
     motion: Option<&'s BoundedMotion>,
+    /// Which members the sweep's loops and driver place ([`super::statics`]'s kinematic
+    /// branch), when certified: only theirs is a pose the samples bound.
+    determined: Option<&'s [bool]>,
     backend: &'s mut B,
     pose_at: &'s mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
     samples: BTreeMap<u64, (Vec<Option<Transform>>, PoseSet)>,
     ranges: BTreeMap<SpringSiteId, SpringRange>,
     diagnostics: Vec<Diagnostic>,
     pending: BTreeMap<(u64, u64), Diagnostic>,
+    /// Finished-pose measurements of this sweep: `[measured, reused]` ([`MeasureRecord`]).
+    measured: [usize; 2],
 }
 
 impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
+    /// Where each PASSIVE member (on neither rigid side of `motion`: a linkage the driver
+    /// moves) goes over the whole sweep, in world coordinates: its box at every sample,
+    /// grown by how far any of its points travels across the interval to the next sample —
+    /// bounded from the interval's measured midpoint ([`interval_travel`], the bound the
+    /// moving pairs are certified with). Only for a member the sweep's loops and driver are
+    /// certified to place ([`Self::determined`]); `None` for any other, a member on a side,
+    /// or one whose motion the samples do not resolve (an unplaced sample, an unresolved
+    /// interval).
+    fn passive_enclosures(&mut self, motion: &BoundedMotion) -> Vec<Option<BBox>> {
+        let n = self.scene.graph.parts.len();
+        let Some(determined) = self.determined else {
+            return vec![None; n];
+        };
+        let local: Vec<Option<BBox>> = (0..n)
+            .map(|m| {
+                if !motion.sides.get(m).is_some_and(Option::is_none)
+                    || !determined.get(m).copied().unwrap_or(false)
+                {
+                    return None;
+                }
+                let base = self.scene.base.placement(m)?;
+                let world = self.scene.boxes.get(m).copied().flatten()?;
+                Some(super::moved_box(&world, &base.inverse()))
+            })
+            .collect();
+        let mut out: Vec<Option<BBox>> = vec![None; n];
+        let mut known: Vec<bool> = local.iter().map(Option::is_some).collect();
+        let mut qs: Vec<f64> = self.samples.keys().map(|&q| f64::from_bits(q)).collect();
+        qs.sort_by(f64::total_cmp);
+        if qs.len() < 2 {
+            return out;
+        }
+        for w in qs.windows(2) {
+            let (qa, qb) = (w[0], w[1]);
+            let mid = (self.pose_at)(0.5 * (qa + qb));
+            let (Some((pa, _)), Some((pb, _))) = (
+                self.samples.get(&qa.to_bits()),
+                self.samples.get(&qb.to_bits()),
+            ) else {
+                return vec![None; n];
+            };
+            for m in 0..n {
+                let (Some(lb), true) = (local[m], known[m]) else {
+                    continue;
+                };
+                let poses = (
+                    pa.get(m).copied().flatten(),
+                    mid.as_ref().and_then(|p| p.get(m).copied().flatten()),
+                    pb.get(m).copied().flatten(),
+                );
+                let (Some(a), Some(mm), Some(b)) = poses else {
+                    known[m] = false;
+                    continue;
+                };
+                let Some(travel) = interval_travel(&lb, &a, &mm, &b) else {
+                    known[m] = false;
+                    continue;
+                };
+                let grown = |x: BBox| BBox {
+                    min: x.min.map(|v| v - travel),
+                    max: x.max.map(|v| v + travel),
+                };
+                let here = super::union_box(
+                    &grown(super::moved_box(&lb, &a)),
+                    &grown(super::moved_box(&lb, &b)),
+                );
+                out[m] = Some(match out[m] {
+                    Some(o) => super::union_box(&o, &here),
+                    None => here,
+                });
+            }
+        }
+        for m in 0..n {
+            if !known[m] {
+                out[m] = None;
+            }
+        }
+        out
+    }
+
     fn at_driver(&self, mut diagnostic: Diagnostic, a: f64, b: f64) -> Diagnostic {
         let unit = if self.kind == MechKind::Pivot {
             "rad"
@@ -904,6 +1096,15 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
     }
 
     fn finish(mut self, proven: bool) -> (Vec<SpringRange>, Vec<Diagnostic>) {
+        let [measured, reused] = self.measured;
+        // Only sweeps that reached the springs' finished poses (a sweep of a joint that
+        // drives no spring has nothing to report).
+        if crate::ride_assembly::profiling() && measured + reused > 0 {
+            eprintln!(
+                "[assembly-profile]     springs of joint {}: {} finished poses measured, {reused} reused",
+                self.driver, measured
+            );
+        }
         let certified = proven && self.diagnostics.is_empty();
         for r in self.ranges.values_mut() {
             r.certified = certified;
@@ -983,16 +1184,43 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             &members,
             self.backend,
         );
-        let measured = spring_pairs_at(
-            self.scene.design,
-            self.scene.graph,
-            placements,
-            &finished,
-            &members,
-            &hardware,
-            self.backend,
-        );
-        let status = measured.status();
+        // The same finished springs measured before in a configuration that differs only in
+        // members their proofs never reach: the same verdict ([`MeasureRecord`]). The
+        // backend's memo switch (`DATUM_GEOM_MEMO`) turns the reuse off.
+        let memo = self.backend.geom_memo().is_some_and(|m| m.enabled());
+        let key = memo.then(|| MeasureRecord::key(&finished)).flatten();
+        let reused = key.as_deref().and_then(|key| {
+            self.scene
+                .reuse_measure(key, placements, &members, self.backend)
+        });
+        self.measured[usize::from(reused.is_some())] += 1;
+        let (status, diagnostics) = match reused {
+            Some(known) => known,
+            None => {
+                let mut reach = SpringReach::default();
+                let measured = spring_pairs_traced(
+                    self.scene.design,
+                    self.scene.graph,
+                    placements,
+                    &finished,
+                    &members,
+                    &hardware,
+                    self.backend,
+                    Some(&mut reach),
+                );
+                let status = measured.status();
+                if let Some(key) = key {
+                    self.scene.remember_measure(MeasureRecord {
+                        poses: key,
+                        placements: placements.clone(),
+                        reach,
+                        status,
+                        diagnostics: measured.diagnostics.clone(),
+                    });
+                }
+                (status, measured.diagnostics)
+            }
+        };
         let q = p.q;
         for p in &finished.general {
             let value = match p.effort {
@@ -1009,7 +1237,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                 certified: false,
             });
         }
-        for d in measured.diagnostics {
+        for d in diagnostics {
             self.diagnostics.push(self.at_driver(d, p.q, p.q));
         }
         if let Err(e) = self.backend.arena_truncate(mark) {
@@ -1086,6 +1314,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         if motion.free_spin.is_some() {
             return None;
         }
+        let travelled = self.passive_enclosures(motion);
         let samples = [first, middle, last].map(|p| self.samples.get(&p.q.to_bits()));
         let [Some(a), Some(m), Some(b)] = samples else {
             return None;
@@ -1136,21 +1365,37 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         if let Body::PrintedCoil(c) = a.body {
             motion.sides.get(c.guide.member)?.as_ref()?;
         }
-        let clear_passive = |member: usize, bounds: Option<BBox>| -> Option<bool> {
-            if motion.sides.get(member)?.is_some() {
-                return Some(false);
-            }
-            self.scene
-                .passive_clear(motion, member, &bounds?, &deltas, &local, &frames)
-                .then_some(true)
-        };
+        // The spring's whole swept region (world): it translates between its end poses.
+        let reach = [0, 1, 2]
+            .map(|k| super::moved_box(&local, &frames[k]))
+            .into_iter()
+            .reduce(|a, b| super::union_box(&a, &b))?;
+        // `went`: where `bounds` really went over the sweep, when that is known.
+        let clear_passive =
+            |member: usize, bounds: Option<BBox>, went: Option<BBox>| -> Option<bool> {
+                if motion.sides.get(member)?.is_some() {
+                    return Some(false);
+                }
+                if self
+                    .scene
+                    .passive_clear(motion, member, &bounds?, &deltas, &local, &frames)
+                {
+                    return Some(true);
+                }
+                super::boxes_apart(&went?, &reach, SEAT_LINEAR_TOLERANCE).then_some(true)
+            };
+        // A member's sampled poses, each interval grown by the certified travel between its
+        // ends ([`Self::passive_enclosures`]). That encloses the member's own box only: its
+        // hardware (a screw head standing out of the plate) has none, so a fastener the
+        // joint bound cannot clear leaves the interval uncertified.
+        let went = |member: usize| travelled.get(member).copied().flatten();
         let mark = self.backend.arena_mark();
         let result = (|| {
             let measures = match a.body {
                 Body::Leaf(leaf) => {
                     let [s_hi, s_lo] = [leaf.check(lo).ok()?.0, leaf.check(hi).ok()?.0];
                     for (i, &h) in self.scene.members.iter().enumerate() {
-                        if clear_passive(i, self.scene.boxes[i])? {
+                        if clear_passive(i, self.scene.boxes[i], went(i))? {
                             continue;
                         }
                         let body = views
@@ -1175,7 +1420,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                         }
                     }
                     for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
-                        if clear_passive(hw.owner?, *bounds)? {
+                        if clear_passive(hw.owner?, *bounds, None)? {
                             continue;
                         }
                         let d = deltas.get(hw.owner?)?;
@@ -1214,12 +1459,18 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     ];
                     let envelope = coil.envelope(hi);
                     for (i, &h) in self.scene.members.iter().enumerate() {
-                        if clear_passive(i, self.scene.boxes[i])? {
+                        if clear_passive(i, self.scene.boxes[i], went(i))? {
                             continue;
                         }
                         let d = deltas.get(i)?;
                         let relative = std::array::from_fn(|k| d[k].compose(&frames[k]));
-                        if !disc_clear(self.backend, envelope, lengths, relative, h?) {
+                        if !disc_clear(
+                            self.backend,
+                            envelope,
+                            lengths,
+                            relative,
+                            (h?, self.scene.boxes[i]),
+                        ) {
                             return None;
                         }
                         if i == a.members.a || i == a.members.b {
@@ -1233,7 +1484,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                         }
                     }
                     for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
-                        if clear_passive(hw.owner?, *bounds)? {
+                        if clear_passive(hw.owner?, *bounds, None)? {
                             continue;
                         }
                         let d = deltas.get(hw.owner?)?;
@@ -1243,7 +1494,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             envelope,
                             lengths,
                             relative,
-                            *hw.handle.as_ref().ok()?,
+                            (*hw.handle.as_ref().ok()?, *bounds),
                         ) {
                             return None;
                         }
@@ -1454,7 +1705,13 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                 let body = h?;
                 let delta = deltas.get(i)?;
                 let relative = std::array::from_fn(|k| delta[k].compose(&frames[k]));
-                if !disc_clear(self.backend, envelope, lengths, relative, body) {
+                if !disc_clear(
+                    self.backend,
+                    envelope,
+                    lengths,
+                    relative,
+                    (body, self.scene.boxes[i]),
+                ) {
                     return None;
                 }
                 let radius = if i == a.members.a {
@@ -1489,7 +1746,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     return None;
                 }
             }
-            for hw in &self.scene.hardware {
+            for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
                 let delta = deltas.get(hw.owner?)?;
                 let relative = std::array::from_fn(|k| delta[k].compose(&frames[k]));
                 if !disc_clear(
@@ -1497,7 +1754,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     envelope,
                     lengths,
                     relative,
-                    *hw.handle.as_ref().ok()?,
+                    (*hw.handle.as_ref().ok()?, *bounds),
                 ) {
                     return None;
                 }
@@ -1637,12 +1894,14 @@ impl<B: GeometryBackend> Sampler for SweepProbe<'_, '_, B> {
     }
 }
 
+/// `obstacle_box`: the obstacle's box, when known — a tube whose own box is apart from it
+/// shares no volume with it, so the kernel would measure `0`: clear without the boolean.
 fn disc_clear(
     backend: &mut impl GeometryBackend,
     mut tube: Envelope,
     lengths: [f64; 3],
     frames: [Transform; 3],
-    obstacle: Handle,
+    (obstacle, obstacle_box): (Handle, Option<BBox>),
 ) -> bool {
     if !coaxial(&frames) {
         return false;
@@ -1656,10 +1915,14 @@ fn disc_clear(
         .map(|(z, l)| z + l)
         .fold(f64::NEG_INFINITY, f64::max);
     tube.length = high - low;
-    let Ok(bound) = tube.build(
-        backend,
-        &base.compose(&Transform::translation(0.0, 0.0, low)),
-    ) else {
+    let frame = base.compose(&Transform::translation(0.0, 0.0, low));
+    if let Some(b) = obstacle_box {
+        let reach = tube.bounds(&frame);
+        if tube.length.is_finite() && super::boxes_apart(&reach, &b, SEAT_LINEAR_TOLERANCE) {
+            return true;
+        }
+    }
+    let Ok(bound) = tube.build(backend, &frame) else {
         return false;
     };
     backend

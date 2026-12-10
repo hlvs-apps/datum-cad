@@ -17,6 +17,10 @@ cavalier_contours = "0.9"
 # The project file (`datum.toml`) and the name registry: a spanned TOML parse.
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 
+[target.'cfg(unix)'.dependencies]
+# `profile::process_cpu` (getrusage) for the `DATUM_ASSEMBLY_PROFILE` CPU figures.
+libc = "0.2"
+
 # build.rs: the build-time SHA-256 of `src/` (`SOURCE_HASH`).
 [build-dependencies]
 sha2 = "0.11.1"

@@ -87,12 +87,16 @@
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::{Diagnostic, Label};
 use crate::discharge::Status;
+use crate::geom::{
+    BBox, GeometryBackend, GeometryResult, Handle, PairMeasure, PairQuery, VolumeArea,
+};
 use crate::ir::{ConnectorKind, Design, PartManufacturing, ShapeId};
 use crate::joint::{arc_mid, clean_outline, num, OPt, ProofLine};
 use crate::joint_lock::{stress_concentration, StrengthProps, LOCK_ALLOWABLE, LOCK_STRENGTH_SF};
 use crate::process::FdmSettings;
 use crate::span::Span;
 use crate::units::Quantity;
+use std::collections::{BTreeMap, BTreeSet};
 
 // ---------------------------------------------------------------------------
 // Constants (documented engineering choices)
@@ -1495,6 +1499,23 @@ impl DovetailReport {
     }
 }
 
+/// How [`report_with`] makes the kernel measurements of the dovetails' proofs. The report is
+/// the same either way, bit for bit: every measurement is a pure function of the shapes it
+/// reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Measuring {
+    /// Every site's common volumes at once ([`GeometryBackend::pair_queries`]:
+    /// independent queries, answered in order, each exactly as the serial call answers it —
+    /// a backend may run them concurrently), and each half's own measurements (its volume,
+    /// face area and pieces of material, its lowest point along `print_up`) made once per
+    /// report however many tails and sockets it carries. What [`report`] runs.
+    #[default]
+    Batched,
+    /// Every measurement made one by one where its proof reads it, site after site, nothing
+    /// kept between sites: the reference [`Measuring::Batched`] is tested against.
+    Serial,
+}
+
 /// RUN every dovetail's analytic and kernel proofs in ONE deliverable: `design` scoped to
 /// it, `graph` its graph, `solved` its solve. With the dependency-free stub every
 /// measurement is INDETERMINATE — never a pass.
@@ -1502,7 +1523,19 @@ pub fn report(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    backend: &mut impl crate::geom::GeometryBackend,
+    backend: &mut impl GeometryBackend,
+) -> DovetailReport {
+    report_with(design, graph, solved, backend, Measuring::Batched)
+}
+
+/// [`report`] with an explicit [`Measuring`]: [`Measuring::Batched`] (the default) or
+/// [`Measuring::Serial`] (the reference).
+pub fn report_with(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    measuring: Measuring,
 ) -> DovetailReport {
     let sites: Vec<DovetailSite> = sites_over(design, std::slice::from_ref(graph))
         .into_iter()
@@ -1513,15 +1546,22 @@ pub fn report(
     if sites.is_empty() {
         return DovetailReport::default();
     }
+    let t_step = crate::profile::Stamp::now();
     let lowered = crate::geom::lower_with_placements_with_warnings(design, backend);
-    let mut rows = Vec::new();
+    crate::ride_assembly::note("  dovetails: the geometry", t_step);
+    let batched = measuring == Measuring::Batched;
+    let mut parts = PartMeasures::new(batched);
+    // Every site's analytic proof and what its kernel proofs measure, in site order (the
+    // reference measures and finishes each site before it plans the next).
+    let t_step = crate::profile::Stamp::now();
+    let mut planned = Vec::with_capacity(sites.len());
     for site in sites {
         let Some(spec) = design.dovetails.get(site.dovetail) else {
             continue;
         };
         let analytic = prove_analytic(design, spec, &site);
-        let kernel = match &lowered {
-            Ok(l) => prove_kernel(
+        let plan = match &lowered {
+            Ok(l) => match plan_kernel(
                 design,
                 graph,
                 solved,
@@ -1530,8 +1570,22 @@ pub fn report(
                 spec,
                 &site,
                 &analytic,
-            ),
-            Err(diags) => KernelProof::all(ProofLine::indeterminate(
+            ) {
+                Planned::Measure(plan) if !batched => {
+                    let measured = measure_sites(backend, &[&plan], &mut parts)
+                        .into_iter()
+                        .next()
+                        .unwrap_or(SiteMeasures {
+                            volumes: [None; OVERLAPS],
+                            rest: None,
+                        });
+                    Planned::Done(Box::new(finish_kernel(
+                        design, graph, backend, spec, &site, &analytic, &plan, measured, &mut parts,
+                    )))
+                }
+                plan => plan,
+            },
+            Err(diags) => Planned::Done(Box::new(KernelProof::all(ProofLine::indeterminate(
                 format!(
                     "the assembly could not be built: {}",
                     diags
@@ -1540,7 +1594,56 @@ pub fn report(
                         .unwrap_or("unknown")
                 ),
                 String::new(),
-            )),
+            )))),
+        };
+        planned.push((site, spec, analytic, plan));
+    }
+    // The common volumes and cuts of every site left to measure, all at once.
+    let to_measure: Vec<&KernelPlan> = planned
+        .iter()
+        .filter_map(|(_, _, _, p)| match p {
+            Planned::Measure(plan) => Some(&**plan),
+            Planned::Done(_) => None,
+        })
+        .collect();
+    crate::ride_assembly::note(
+        &format!("  dovetails: {} sites planned", planned.len()),
+        t_step,
+    );
+    let t_step = crate::profile::Stamp::now();
+    let measured = measure_sites(backend, &to_measure, &mut parts);
+    if !to_measure.is_empty() {
+        crate::ride_assembly::note(
+            &format!(
+                "  dovetails: {} sites' common volumes, cuts and measures at once",
+                to_measure.len()
+            ),
+            t_step,
+        );
+    }
+    let mut measured = measured.into_iter();
+    let t_step = crate::profile::Stamp::now();
+    let mut rows = Vec::with_capacity(planned.len());
+    for (site, spec, analytic, plan) in planned {
+        let kernel = match plan {
+            Planned::Done(kernel) => *kernel,
+            Planned::Measure(plan) => {
+                let site_measures = measured.next().unwrap_or(SiteMeasures {
+                    volumes: [None; OVERLAPS],
+                    rest: None,
+                });
+                finish_kernel(
+                    design,
+                    graph,
+                    backend,
+                    spec,
+                    &site,
+                    &analytic,
+                    &plan,
+                    site_measures,
+                    &mut parts,
+                )
+            }
         };
         let d = &spec.dims;
         rows.push(DovetailRow {
@@ -1558,22 +1661,217 @@ pub fn report(
             kernel,
         });
     }
+    crate::ride_assembly::note("  dovetails: the proofs finished", t_step);
     DovetailReport { rows }
 }
 
-/// A measured common volume, or `None` when the kernel could not measure it.
-fn overlap(
-    backend: &mut impl crate::geom::GeometryBackend,
-    h: crate::geom::Handle,
-    shift: [f64; 3],
-    other: crate::geom::Handle,
-) -> Option<f64> {
-    let moved = if shift == [0.0; 3] {
-        h
+/// Each half's OWN measurements, kept for the report when `keep` (the batched report): its
+/// volume, face area and pieces of material (keyed by its placed handle, alive for the whole
+/// report — a placed tail's volume and area are kept the same way), and its tight box built
+/// on its own (keyed by its shape). A half carrying several tails and sockets is measured
+/// once. Every entry is a pure function of what it is keyed by — the same shape measured
+/// again gives the same value (or the same error) — so a kept value is the one a new
+/// measurement would give, whether it was measured on its own or in a batch
+/// ([`GeometryBackend::shape_measures`]). Without `keep` every call measures.
+struct PartMeasures {
+    keep: bool,
+    volume: BTreeMap<Handle, GeometryResult<f64>>,
+    area: BTreeMap<Handle, GeometryResult<f64>>,
+    pieces: BTreeMap<Handle, GeometryResult<usize>>,
+    bed_box: BTreeMap<ShapeId, Option<BBox>>,
+}
+
+impl PartMeasures {
+    fn new(keep: bool) -> Self {
+        PartMeasures {
+            keep,
+            volume: BTreeMap::new(),
+            area: BTreeMap::new(),
+            pieces: BTreeMap::new(),
+            bed_box: BTreeMap::new(),
+        }
+    }
+
+    /// [`GeometryBackend::volume`] of the half `h`.
+    fn volume(&mut self, backend: &mut impl GeometryBackend, h: Handle) -> GeometryResult<f64> {
+        if !self.keep {
+            return backend.volume(h);
+        }
+        self.volume
+            .entry(h)
+            .or_insert_with(|| backend.volume(h))
+            .clone()
+    }
+
+    /// [`GeometryBackend::surface_area`] of the half `h`.
+    fn area(&mut self, backend: &mut impl GeometryBackend, h: Handle) -> GeometryResult<f64> {
+        if !self.keep {
+            return backend.surface_area(h);
+        }
+        self.area
+            .entry(h)
+            .or_insert_with(|| backend.surface_area(h))
+            .clone()
+    }
+
+    /// [`GeometryBackend::connected_pieces`] of the half `h`.
+    fn pieces(&mut self, backend: &mut impl GeometryBackend, h: Handle) -> GeometryResult<usize> {
+        if !self.keep {
+            return backend.connected_pieces(h);
+        }
+        self.pieces
+            .entry(h)
+            .or_insert_with(|| backend.connected_pieces(h))
+            .clone()
+    }
+
+    /// The TIGHT box of the half `shape` built on its own (unplaced), `None` when it cannot
+    /// be built or measured — [`bed_proof`]'s bed.
+    fn bed_box(
+        &mut self,
+        design: &Design,
+        backend: &mut impl GeometryBackend,
+        shape: ShapeId,
+    ) -> Option<BBox> {
+        let mut measure = || {
+            crate::geom::lower_shape_to(design, backend, shape)
+                .ok()
+                .and_then(|(h, _)| backend.measure_bbox_tight(h).ok())
+        };
+        if !self.keep {
+            return measure();
+        }
+        *self.bed_box.entry(shape).or_insert_with(measure)
+    }
+}
+
+/// The common volumes of a site's kernel proofs, by their index in
+/// [`KernelPlan::overlaps`]: the tail with its own half (`INSIDE`), the socket cutter with the
+/// socket half (`LEFT_IN_SOCKET`), and the tail against the socket half pulled apart across
+/// the seam, seated, lifted and slid either way along the seam, pushed past its seat.
+const INSIDE: usize = 0;
+const LEFT_IN_SOCKET: usize = 1;
+const PULLED: usize = 2;
+const SEATED: usize = 3;
+const SLID_LEFT: usize = 4;
+const SLID_RIGHT: usize = 5;
+const PUSHED: usize = 6;
+const OVERLAPS: usize = 7;
+
+/// What one site's kernel proofs measure ([`plan_kernel`]).
+struct KernelPlan {
+    tm: usize,
+    sm: usize,
+    tail: Handle,
+    tail_part: Handle,
+    /// How far the tail is pulled apart across the seam (mm).
+    delta: f64,
+    /// How far the tail is pushed past its seat (mm), and what stops it there.
+    push_by: f64,
+    stop_what: &'static str,
+    /// The operands of each common volume (by the indices above); `None` when the tail
+    /// could not be moved there (that measurement fails).
+    overlaps: [Option<(Handle, Handle)>; OVERLAPS],
+}
+
+/// A site's kernel proofs: decided without measuring (a half or a feature could not be
+/// built), or what they measure.
+enum Planned {
+    Done(Box<KernelProof>),
+    Measure(Box<KernelPlan>),
+}
+
+/// `h` moved by `shift` (itself for no shift), `None` when the kernel cannot move it.
+fn moved(backend: &mut impl GeometryBackend, h: Handle, shift: [f64; 3]) -> Option<Handle> {
+    if shift == [0.0; 3] {
+        Some(h)
     } else {
-        backend.translate(h, shift[0], shift[1], shift[2]).ok()?
-    };
-    backend.common_volume(moved, other).ok()
+        backend.translate(h, shift[0], shift[1], shift[2]).ok()
+    }
+}
+
+/// A site's kernel measurements made before its proofs are decided ([`finish_kernel`]).
+struct SiteMeasures {
+    /// The common volumes, by the indices of [`KernelPlan::overlaps`]; `None`: not measured.
+    volumes: [Option<f64>; OVERLAPS],
+    /// What cutting the tail from its half leaves of the half, measured ([`tail_attached`]
+    /// reads it): `None` when the proof makes that cut itself, where it reads it.
+    rest: Option<GeometryResult<VolumeArea>>,
+}
+
+/// The measurements of every plan, in plan order, each common volume `None` when the kernel
+/// could not measure it: all at once for the batched report (`parts.keep`) — the common
+/// volumes through [`GeometryBackend::pair_queries`], the halves left by cutting each tail
+/// from its own through [`GeometryBackend::cut_measures`], and the volume and face area of
+/// every tail and of every half a tail is cut from through
+/// [`GeometryBackend::shape_measures`] (kept in `parts`) — else one
+/// [`GeometryBackend::common_volume`] after the other (and nothing else: the proofs measure
+/// it). The same values either way (`pair_queries` answers each query exactly as that call,
+/// `cut_measures` each pair exactly as [`crate::geom::cut_measure_serial`], which is what
+/// the proof calls, `shape_measures` each shape exactly as `volume` and `surface_area`).
+fn measure_sites(
+    backend: &mut impl GeometryBackend,
+    plans: &[&KernelPlan],
+    parts: &mut PartMeasures,
+) -> Vec<SiteMeasures> {
+    let mut out: Vec<SiteMeasures> = plans
+        .iter()
+        .map(|_| SiteMeasures {
+            volumes: [None; OVERLAPS],
+            rest: None,
+        })
+        .collect();
+    if !parts.keep {
+        for (row, plan) in out.iter_mut().zip(plans) {
+            for (slot, operands) in row.volumes.iter_mut().zip(&plan.overlaps) {
+                *slot = operands.and_then(|(a, b)| backend.common_volume(a, b).ok());
+            }
+        }
+        return out;
+    }
+    let mut queries = Vec::new();
+    let mut slots = Vec::new();
+    for (p, plan) in plans.iter().enumerate() {
+        for (k, operands) in plan.overlaps.iter().enumerate() {
+            if let Some((a, b)) = *operands {
+                queries.push(PairQuery {
+                    a,
+                    a_at: None,
+                    b,
+                    b_at: None,
+                    measure: PairMeasure::CommonVolume,
+                });
+                slots.push((p, k));
+            }
+        }
+    }
+    if !queries.is_empty() {
+        let answers = backend.pair_queries(&queries);
+        for ((p, k), answer) in slots.into_iter().zip(answers) {
+            out[p].volumes[k] = answer.first.ok();
+        }
+    }
+    // Every site's cut, whether or not its proof comes to read it (a tail found not to lie in
+    // its half never does): a pure measurement, made for nothing at worst.
+    let cuts: Vec<(Handle, Handle)> = plans.iter().map(|p| (p.tail_part, p.tail)).collect();
+    for (row, rest) in out.iter_mut().zip(backend.cut_measures(&cuts)) {
+        row.rest = Some(rest);
+    }
+    // Every half a tail is cut from and every tail, once each (in first-seen order), unless
+    // already kept.
+    let mut seen = BTreeSet::new();
+    let shapes: Vec<Handle> = plans
+        .iter()
+        .flat_map(|p| [p.tail_part, p.tail])
+        .filter(|h| {
+            seen.insert(*h) && !(parts.volume.contains_key(h) && parts.area.contains_key(h))
+        })
+        .collect();
+    for (h, m) in shapes.iter().zip(backend.shape_measures(&shapes)) {
+        parts.volume.insert(*h, m.volume);
+        parts.area.insert(*h, m.area);
+    }
+    out
 }
 
 /// THE TAIL'S ATTACHMENT to its half, measured (part of `intact`, `E0799`), once the tail is
@@ -1591,25 +1889,32 @@ fn overlap(
 ///     carries `hold`.
 ///
 /// `Ok(Ok(how))` attached, `Ok(Err(line))` the FAIL, `Err(why)` not measured — INDETERMINATE,
-/// never a pass. The kernel shapes made here are released again.
+/// never a pass. `measured`: the rest of the part (`cut(part, tail)`) measured ahead
+/// ([`GeometryBackend::cut_measures`]), or `None` to measure it here
+/// ([`crate::geom::cut_measure_serial`]); no kernel shape made here outlives the call.
+#[allow(clippy::too_many_arguments)]
 fn tail_attached(
-    backend: &mut impl crate::geom::GeometryBackend,
-    tail: crate::geom::Handle,
-    part: crate::geom::Handle,
+    backend: &mut impl GeometryBackend,
+    tail: Handle,
+    part: Handle,
     inside: f64,
     d: &DovetailDims,
     who: &str,
+    measured: Option<GeometryResult<VolumeArea>>,
+    parts: &mut PartMeasures,
 ) -> Result<Result<String, ProofLine>, String> {
     let need = d.neck * d.bearing_h();
     let mark = backend.arena_mark();
     let res = (|| -> Result<Result<String, ProofLine>, String> {
         let e = |e: crate::geom::GeometryError| e.to_string();
-        let vp = backend.volume(part).map_err(e)?;
+        let vp = parts.volume(backend, part).map_err(e)?;
         // The rest of the part: an empty difference may surface as a kernel error — the part
         // is then the tail alone, which only the volumes may say.
-        let rest = match backend.cut(part, tail) {
-            Ok(h) => {
-                let vr = backend.volume(h).map_err(e)?;
+        let measured =
+            measured.unwrap_or_else(|| crate::geom::cut_measure_serial(backend, part, tail));
+        let rest = match measured {
+            Ok(VolumeArea { volume, area }) => {
+                let vr = volume.map_err(e)?;
                 // The rest and the tail's share (`inside`) must add up to the part, or the cut
                 // is not trusted: a boolean that kept or dropped the tail is off by its volume.
                 let slack = CLEAR_MM3.max(1e-3 * inside).max(1e-6 * vp);
@@ -1622,14 +1927,14 @@ fn tail_attached(
                         num(vp)
                     ));
                 }
-                (vr > CLEAR_MM3).then_some(h)
+                (vr > CLEAR_MM3).then_some(area)
             }
             Err(_) if vp - inside <= CLEAR_MM3 => None,
             Err(x) => return Err(x.to_string()),
         };
-        let Some(rest) = rest else {
+        let Some(rest_area) = rest else {
             // The part IS the tail: nothing to attach to — one piece, or not measured.
-            let pieces = backend.connected_pieces(part).map_err(e)?;
+            let pieces = parts.pieces(backend, part).map_err(e)?;
             return if pieces == 1 {
                 Ok(Ok(
                     "which is the tail alone (one piece, nothing else to attach to)".to_string(),
@@ -1640,9 +1945,9 @@ fn tail_attached(
                 ))
             };
         };
-        let af = backend.surface_area(tail).map_err(e)?;
-        let ar = backend.surface_area(rest).map_err(e)?;
-        let ap = backend.surface_area(part).map_err(e)?;
+        let af = parts.area(backend, tail).map_err(e)?;
+        let ar = rest_area.map_err(e)?;
+        let ap = parts.area(backend, part).map_err(e)?;
         let contact = (af + ar - ap) / 2.0;
         // Round-off of three exact face areas; a contact outside [0, min(A_tail, A_rest)] is an
         // inconsistent measurement (slivers), never a number to trust.
@@ -1669,7 +1974,7 @@ fn tail_attached(
                     .to_string(),
             )));
         }
-        let pieces = backend.connected_pieces(part).map_err(e)?;
+        let pieces = parts.pieces(backend, part).map_err(e)?;
         if pieces == 0 {
             return Err(format!("`{who}` measures no piece of material"));
         }
@@ -1717,19 +2022,27 @@ fn tail_attached(
     res
 }
 
+/// What a site's kernel proofs measure ([`finish_kernel`] decides them): its placed features
+/// and halves, and the operands of its common volumes — the tail moved to each place the
+/// proofs look at. A site whose halves or features cannot be built is decided here
+/// (INDETERMINATE).
 #[allow(clippy::too_many_arguments)]
-fn prove_kernel(
+fn plan_kernel(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    backend: &mut impl crate::geom::GeometryBackend,
+    backend: &mut impl GeometryBackend,
     placements: &crate::geom::Placements,
     spec: &DovetailSpec,
     site: &DovetailSite,
     analytic: &AnalyticProof,
-) -> KernelProof {
-    let undecided =
-        |why: &str| KernelProof::all(ProofLine::indeterminate(why.to_string(), String::new()));
+) -> Planned {
+    let undecided = |why: &str| {
+        Planned::Done(Box::new(KernelProof::all(ProofLine::indeterminate(
+            why.to_string(),
+            String::new(),
+        ))))
+    };
     let (Some(sm), Some(tm)) = (site.socket_member, site.tail_member) else {
         return undecided("the dovetail's halves are not members of this assembly");
     };
@@ -1761,12 +2074,80 @@ fn prove_kernel(
     let d = &spec.dims;
     let n = &analytic.numbers;
 
+    // PULLED: past the worst-case play (midway to where it would pass).
+    let first = d.fit / d.angle.sin();
+    let pass_through = d.depth - d.fillet_reach();
+    let delta = (0.5 * (first + pass_through)).max(n.pull_play.min(pass_through));
+    // FIT: seated; lifted off the ledge and pushed sideways by most of the fit (both ways);
+    // pushed half the ledge further in. The lap variant has no ledge: lifted a little off its
+    // floor; pushed half a millimetre into the floor.
+    let (lift_by, push_by, stop_what) = if d.lap {
+        (LAP_LIFT_MM, (0.5f64).min(0.5 * d.height), "its floor")
+    } else {
+        (d.ledge + d.fit, 0.5 * d.ledge, "the ledge")
+    };
+    let lift = scale(dir([0.0, 0.0, 1.0]), lift_by);
+    let side = |sign: f64| {
+        add(
+            lift,
+            scale(dir([0.0, 1.0, 0.0]), sign * SLIDE_SHARE * d.fit),
+        )
+    };
+    let against_socket =
+        |h: Option<Handle>| -> Option<(Handle, Handle)> { h.map(|h| (h, socket_part)) };
+    let mut overlaps = [None; OVERLAPS];
+    overlaps[INSIDE] = Some((tail, tail_part));
+    overlaps[LEFT_IN_SOCKET] = Some((cutter, socket_part));
+    overlaps[PULLED] = against_socket(moved(backend, tail, scale(dir([-1.0, 0.0, 0.0]), delta)));
+    overlaps[SEATED] = Some((tail, socket_part));
+    overlaps[SLID_LEFT] = against_socket(moved(backend, tail, side(-1.0)));
+    overlaps[SLID_RIGHT] = against_socket(moved(backend, tail, side(1.0)));
+    overlaps[PUSHED] = against_socket(moved(backend, tail, scale(dir([0.0, 0.0, -1.0]), push_by)));
+    Planned::Measure(Box::new(KernelPlan {
+        tm,
+        sm,
+        tail,
+        tail_part,
+        delta,
+        push_by,
+        stop_what,
+        overlaps,
+    }))
+}
+
+/// A site's kernel proofs from its plan and what was measured for it ahead of them.
+#[allow(clippy::too_many_arguments)]
+fn finish_kernel(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    spec: &DovetailSpec,
+    site: &DovetailSite,
+    analytic: &AnalyticProof,
+    plan: &KernelPlan,
+    measured: SiteMeasures,
+    parts: &mut PartMeasures,
+) -> KernelProof {
+    let d = &spec.dims;
+    let n = &analytic.numbers;
+    let SiteMeasures { volumes, rest } = measured;
+    let KernelPlan {
+        tm,
+        sm,
+        tail,
+        tail_part,
+        delta,
+        push_by,
+        stop_what,
+        ..
+    } = *plan;
+
     // INTACT: the tail inside its part AND fused to the rest of it (one piece, over at least
     // its neck section); nothing of the socket half inside the socket.
     let intact = match (
-        backend.volume(tail).ok(),
-        overlap(backend, tail, [0.0; 3], tail_part),
-        overlap(backend, cutter, [0.0; 3], socket_part),
+        parts.volume(backend, tail).ok(),
+        volumes[INSIDE],
+        volumes[LEFT_IN_SOCKET],
     ) {
         (Some(v), Some(inside), Some(left)) => {
             let lost = (v - inside).max(0.0);
@@ -1802,7 +2183,16 @@ fn prove_kernel(
             } else {
                 // Contained is not attached: a tail fused in across a gap is still wholly
                 // material of its half (a compound of separate solids) — and falls off.
-                match tail_attached(backend, tail, tail_part, inside, d, &site.names.1) {
+                match tail_attached(
+                    backend,
+                    tail,
+                    tail_part,
+                    inside,
+                    d,
+                    &site.names.1,
+                    rest,
+                    parts,
+                ) {
                     Ok(Ok(how)) => ProofLine::pass(
                         None,
                         format!(
@@ -1830,15 +2220,7 @@ fn prove_kernel(
 
     // PULLED: past the worst-case play (midway to where it would pass), the tail meets the
     // socket half.
-    let first = d.fit / d.angle.sin();
-    let pass_through = d.depth - d.fillet_reach();
-    let delta = (0.5 * (first + pass_through)).max(n.pull_play.min(pass_through));
-    let pulled = match overlap(
-        backend,
-        tail,
-        scale(dir([-1.0, 0.0, 0.0]), delta),
-        socket_part,
-    ) {
+    let pulled = match volumes[PULLED] {
         Some(v) if v > CLEAR_MM3 => ProofLine::pass(
             Some(v),
             format!(
@@ -1870,31 +2252,14 @@ fn prove_kernel(
     };
 
     // FIT: seated it clears; lifted off the ledge and pushed sideways by most of the fit it
-    // clears (both ways); pushed half the ledge further in it meets the ledge.
-    // The lap variant has no ledge: lifted a little off its floor; pushed half a millimetre
-    // into the floor.
-    let (lift_by, push_by, stop_what) = if d.lap {
-        (LAP_LIFT_MM, (0.5f64).min(0.5 * d.height), "its floor")
-    } else {
-        (d.ledge + d.fit, 0.5 * d.ledge, "the ledge")
-    };
-    let lift = scale(dir([0.0, 0.0, 1.0]), lift_by);
-    let side = |sign: f64| {
-        add(
-            lift,
-            scale(dir([0.0, 1.0, 0.0]), sign * SLIDE_SHARE * d.fit),
-        )
-    };
-    let seated = overlap(backend, tail, [0.0; 3], socket_part);
-    let left = overlap(backend, tail, side(-1.0), socket_part);
-    let right = overlap(backend, tail, side(1.0), socket_part);
-    let pushed = overlap(
-        backend,
-        tail,
-        scale(dir([0.0, 0.0, -1.0]), push_by),
-        socket_part,
-    );
-    let fit = match (seated, left, right, pushed) {
+    // clears (both ways); pushed half the ledge further in it meets the ledge (the lap
+    // variant: lifted a little off its floor; pushed half a millimetre into the floor).
+    let fit = match (
+        volumes[SEATED],
+        volumes[SLID_LEFT],
+        volumes[SLID_RIGHT],
+        volumes[PUSHED],
+    ) {
         (Some(a), Some(b), Some(c), Some(p)) => {
             if a > CLEAR_MM3 {
                 ProofLine::fail(
@@ -1962,7 +2327,7 @@ fn prove_kernel(
 
     // BED: every flat face claimed on the bed lies at its part's lowest point along
     // print_up.
-    let bed = bed_proof(design, graph, backend, spec, site, tm, sm);
+    let bed = bed_proof(design, graph, backend, spec, site, tm, sm, parts);
     KernelProof {
         intact,
         pulled,
@@ -1973,14 +2338,16 @@ fn prove_kernel(
 
 /// Proof 4, measured: a flat face of a feature looking down in its part's print orientation
 /// lies at that part's lowest point along `print_up` (on the bed).
+#[allow(clippy::too_many_arguments)]
 fn bed_proof(
     design: &Design,
     graph: &AssemblyGraph,
-    backend: &mut impl crate::geom::GeometryBackend,
+    backend: &mut impl GeometryBackend,
     spec: &DovetailSpec,
     site: &DovetailSite,
     tm: usize,
     sm: usize,
+    parts: &mut PartMeasures,
 ) -> ProofLine {
     let mut shown = Vec::new();
     for (is_tail, member, mfg, frame, who) in [
@@ -2025,9 +2392,7 @@ fn bed_proof(
         // (`measure_bbox`) boxes B-spline control poles, so a printed thread cut from the
         // bed face (a leg screwed in from below) put the "bed" below the part and every
         // flush tail "above the bed".
-        let bb = crate::geom::lower_shape_to(design, backend, shape)
-            .ok()
-            .and_then(|(h, _)| backend.measure_bbox_tight(h).ok());
+        let bb = parts.bed_box(design, backend, shape);
         let Some(bb) = bb else {
             return ProofLine::indeterminate(
                 format!("`{who}` could not be measured"),

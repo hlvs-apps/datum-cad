@@ -46,8 +46,8 @@ use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::diag::{Diagnostic, Label};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{
-    lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, GeometryResult,
-    Handle, Placements,
+    lower_with_placements_with_warnings, placement_of, BBox, ExactPair, GeometryBackend,
+    GeometryResult, Handle, Placements,
 };
 use crate::ir::Design;
 use crate::span::Span;
@@ -286,6 +286,7 @@ pub fn check_collisions_in_view(
         }
     };
 
+    let t_step = crate::profile::Stamp::now();
     let relaxed = (!actual.printed_leaves.is_empty()).then(|| placements.clone());
     if relaxed.is_some() {
         let solved = crate::assembly::solve(design, graph);
@@ -300,7 +301,9 @@ pub fn check_collisions_in_view(
         );
     }
 
+    crate::ride_assembly::note("  collision: printed leaves' working members", t_step);
     let n = graph.parts.len();
+    let t_step = crate::profile::Stamp::now();
     // Each member's conservative box, measured ONCE (n box queries instead of n²
     // booleans). `None` — unmeasurable, or the exhaustive reference run — means the
     // member's pairs always take the exact path.
@@ -316,14 +319,35 @@ pub fn check_collisions_in_view(
     // Printed screws: a screw and its hole part may overlap only inside the thread zone, by
     // the screw's thread.
     let zones = screw_zones(design, graph, backend);
-    let mut pairs = Vec::new();
+    crate::ride_assembly::note("  collision: boxes + screw zones", t_step);
+    // The pairs the boxes leave to the exact path are judged on the collision MESHES first,
+    // all at once and in parallel (pure queries): an apart pair, or a contact whose common
+    // volume the meshes bound within the allowance, needs no kernel boolean
+    // ([`plan_pair`]). The meshes come from the backend, in pair order.
+    let judged = judge_on_meshes(
+        graph,
+        &placements,
+        &boxes,
+        &zones,
+        &coax,
+        filter == PairFilter::BoundingBox,
+        backend,
+    );
+    // Every row in pair order: decided here, or left to the kernel — whose measurements are
+    // then made all at once (`exact_pairs`: pure queries, which the backend may run in
+    // parallel) and finished into their rows in the same order.
+    let t_step = crate::profile::Stamp::now();
+    let mut rows: Vec<PairRow> = Vec::new();
+    let mut exact: Vec<(Handle, Handle, bool)> = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
             if let Some((hole_m, screw_m, ex)) = zones
                 .iter()
                 .find(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
             {
-                pairs.push(measure_screw_pair(
+                // The screw without its thread region, cut now; its common volume with the
+                // hole part joins the kernel's measurements below.
+                match plan_screw_pair(
                     graph,
                     &placements,
                     i,
@@ -332,7 +356,18 @@ pub fn check_collisions_in_view(
                     *screw_m,
                     ex.clone(),
                     backend,
-                ));
+                ) {
+                    Err(row) => rows.push(PairRow::Done(row)),
+                    Ok(plan) => {
+                        exact.push((plan.outside, plan.hole, false));
+                        rows.push(PairRow::Screw {
+                            i,
+                            j,
+                            plan,
+                            task: exact.len() - 1,
+                        });
+                    }
+                }
                 continue;
             }
             // A pair directly mated by a COAXIAL connector (shaft seated INTO a bore)
@@ -347,51 +382,82 @@ pub fn check_collisions_in_view(
             // always takes the exact path (its verdict is the seat's, not the gap's).
             if !seated {
                 if let Some(gap) = box_gap(&boxes[i], &boxes[j]) {
-                    pairs.push(PairCollision {
+                    rows.push(PairRow::Done(PairCollision {
                         a: i,
                         b: j,
                         measured: Some(0.0),
                         status: Status::Pass,
                         detail: apart_detail(gap),
-                    });
+                    }));
                     continue;
                 }
             }
-            let t_pair = std::time::Instant::now();
             let prove_apart = filter == PairFilter::BoundingBox;
-            pairs.push(measure_pair(
+            match plan_pair(
                 graph,
                 &placements,
                 i,
                 j,
                 seated,
                 prove_apart,
+                judged.get(&(i, j)).copied(),
                 backend,
-            ));
-            if t_pair.elapsed().as_secs_f64() > 1.0 {
-                let vol = |x: &Option<BBox>| {
-                    x.map(|x| {
-                        (0..3)
-                            .map(|k| (x.max[k] - x.min[k]).max(0.0))
-                            .product::<f64>()
-                    })
-                    .unwrap_or(f64::NAN)
-                };
-                crate::ride_assembly::note(
-                    &format!(
-                        "  collision pair #{i} / #{j} ({:?}, box volumes {:.0} / {:.0} cm³)",
-                        pairs.last().map(|p| p.status),
-                        vol(&boxes[i]) / 1000.0,
-                        vol(&boxes[j]) / 1000.0
-                    ),
-                    t_pair,
-                );
+            ) {
+                PairPlan::Done(row) => rows.push(PairRow::Done(row)),
+                PairPlan::Exact {
+                    hi,
+                    hj,
+                    apart_first,
+                } => {
+                    rows.push(PairRow::Exact {
+                        i,
+                        j,
+                        seated,
+                        task: exact.len(),
+                    });
+                    exact.push((hi, hj, apart_first));
+                }
             }
         }
     }
+    crate::ride_assembly::note(
+        "  collision: the pair plans (screw pairs, unjudged meshes)",
+        t_step,
+    );
+    let t_exact = crate::profile::Stamp::now();
+    let measured = backend.exact_pairs(&exact, APART_EPS);
+    crate::ride_assembly::note(
+        &format!("  collision: {} pairs measured by the kernel", exact.len()),
+        t_exact,
+    );
+    let mut pairs = Vec::with_capacity(rows.len());
+    for row in rows {
+        pairs.push(match row {
+            PairRow::Done(p) => p,
+            PairRow::Screw { i, j, plan, task } => {
+                // `exact_pairs` answers every task in order; a missing answer is unmeasured.
+                let cv = measured
+                    .get(task)
+                    .and_then(|m| m.common.clone())
+                    .unwrap_or_else(|| {
+                        Err(crate::geom::GeometryError::new(
+                            "the kernel returned no measurement",
+                        ))
+                    });
+                finish_screw_pair(i, j, plan, cv, backend)
+            }
+            PairRow::Exact { i, j, seated, task } => {
+                // `exact_pairs` answers every task in order; a missing answer (a backend
+                // breaking that contract) is unmeasured, never a pass.
+                finish_pair(i, j, seated, measured.get(task).cloned())
+            }
+        });
+    }
+    let t_step = crate::profile::Stamp::now();
     let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
     let (mut washers, mut bolt_hardware) =
         check_washers(design, graph, Ok(&placements), &boxes, backend);
+    crate::ride_assembly::note("  collision: nuts + washers", t_step);
     // A screwed part the view could not turn stands at its modeled angle: clear there is
     // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
     // envelope, which would collide too).
@@ -419,16 +485,19 @@ pub fn check_collisions_in_view(
             );
         }
     }
+    let t_step = crate::profile::Stamp::now();
+    let springs = check_spring_collisions_in_view(
+        design,
+        actual,
+        graph,
+        relaxed.as_ref().unwrap_or(&placements),
+        backend,
+    );
+    crate::ride_assembly::note("  collision: springs", t_step);
     CollisionReport {
         pairs,
         nuts,
-        springs: check_spring_collisions_in_view(
-            design,
-            actual,
-            graph,
-            relaxed.as_ref().unwrap_or(&placements),
-            backend,
-        ),
+        springs,
         washers,
         bolt_hardware,
         untraced,
@@ -442,10 +511,31 @@ fn check_spring_collisions_in_view(
     placements: &Placements,
     backend: &mut impl GeometryBackend,
 ) -> SpringCollisionReport {
-    if actual.spring_sites.is_empty() || !design.check_view || std::ptr::eq(design, actual) {
+    if !springs_measured_on_finished(design, actual) {
         return check_spring_collisions(actual, graph, placements, backend);
     }
     measure_spring_collisions(actual, graph, backend)
+}
+
+/// Whether the collision check of the analysis view `design` measures the springs of
+/// `actual` by the very call [`measure_spring_collisions`]`(actual, …)`.
+pub fn springs_measured_on_finished(design: &Design, actual: &Design) -> bool {
+    !(actual.spring_sites.is_empty() || !design.check_view || std::ptr::eq(design, actual))
+}
+
+/// Whether the spring report [`check_collisions_in_view`]`(design, actual, graph, …)` returns
+/// is EXACTLY [`measure_spring_collisions`]`(actual, graph, …)` (the CLI's verdict cache then
+/// reuses it for the spring checks of an emitted root): the very call
+/// ([`springs_measured_on_finished`]), or — `design` an equal copy of `actual` (a design
+/// without printed threads has no other check view) with springs and two parts —
+/// [`check_spring_collisions`] on the placements of `design`'s own lowering, never modified
+/// before (the relaxed leaves are applied to a copy), which are those of `actual`'s.
+pub fn springs_as_measured(design: &Design, actual: &Design, graph: &AssemblyGraph) -> bool {
+    springs_measured_on_finished(design, actual)
+        || (!actual.spring_sites.is_empty()
+            && graph.parts.len() >= 2
+            && !design.check_view
+            && design == actual)
 }
 
 /// Measure the build-pose spring pairs on the finished design. Spring-only
@@ -620,6 +710,41 @@ fn check_spring_collisions(
     out
 }
 
+/// What one [`spring_pairs_at`] evaluation needed of the members (see
+/// [`spring_pairs_traced`]): the members whose own placement its proofs read, and the
+/// spring-side boxes every other member's box was tested against. When `complete`, a member
+/// that is not `referenced` and whose box [`decides`](Self::decides) — in the evaluated
+/// configuration and in another — gets the same pair rows (no overlap, pass, no diagnostic)
+/// from the box tests alone in both: the evaluation's verdict and diagnostics hold for the
+/// other configuration as well, wherever that member is.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SpringReach {
+    /// Every member's box as the evaluation measured it, in member order.
+    pub boxes: Vec<Option<BBox>>,
+    /// The spring-side boxes of the member tests, each with the box gap a member's box must
+    /// exceed for the test to return at its box prefilter.
+    pub guards: Vec<(Option<BBox>, f64)>,
+    /// The members whose solids the springs' own proofs use (seats, guides, the owners of
+    /// moved hardware) — never decided by boxes.
+    pub referenced: Vec<usize>,
+    /// `false`: some check read the members in another way (a compression spring's proofs,
+    /// a printed leaf's rigid view, a wire spring's pin search): no member is decided by
+    /// boxes alone.
+    pub complete: bool,
+}
+
+impl SpringReach {
+    /// Whether a member with this box is decided by the guards alone: every test of it
+    /// returns at a box prefilter (overlap 0, pass, no diagnostic).
+    pub(crate) fn decides(&self, member: Option<BBox>) -> bool {
+        member.is_some()
+            && self
+                .guards
+                .iter()
+                .all(|(guard, gap)| box_gap(guard, &member).is_some_and(|g| g > *gap))
+    }
+}
+
 pub(crate) fn spring_pairs_at(
     design: &Design,
     graph: &AssemblyGraph,
@@ -629,10 +754,34 @@ pub(crate) fn spring_pairs_at(
     hardware: &[SpringHardware],
     backend: &mut impl GeometryBackend,
 ) -> SpringCollisionReport {
+    spring_pairs_traced(
+        design, graph, frames, poses, members, hardware, backend, None,
+    )
+}
+
+/// [`spring_pairs_at`], also recording what it needed of the members in `reach`
+/// ([`SpringReach`]). The report is the same with or without `reach`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spring_pairs_traced(
+    design: &Design,
+    graph: &AssemblyGraph,
+    frames: &[Option<crate::assembly::Transform>],
+    poses: &spring_pose::PoseSet,
+    members: &[Option<Handle>],
+    hardware: &[SpringHardware],
+    backend: &mut impl GeometryBackend,
+    mut reach: Option<&mut SpringReach>,
+) -> SpringCollisionReport {
     let mut out = SpringCollisionReport {
         diagnostics: poses.diagnostics.clone(),
         ..Default::default()
     };
+    if let Some(r) = reach.as_deref_mut() {
+        // A printed leaf's rigid view replaces its host member, and a compression spring's
+        // proofs read members through its contact patches and bands: not traced.
+        r.complete = design.printed_leaves.is_empty() && poses.elements.is_empty();
+        r.referenced.extend(hardware.iter().filter_map(|h| h.owner));
+    }
     let mut rigid = Vec::new();
     if !design.printed_leaves.is_empty() {
         match spring_pose::printed::leaf_views(design, frames, &poses.general, members, backend) {
@@ -656,6 +805,9 @@ pub(crate) fn spring_pairs_at(
         .iter()
         .map(|h| h.and_then(|h| member_box(backend, h)))
         .collect();
+    if let Some(r) = reach.as_deref_mut() {
+        r.boxes.clone_from(&boxes);
+    }
     let measured: Vec<_> = poses
         .elements
         .iter()
@@ -863,7 +1015,80 @@ pub(crate) fn spring_pairs_at(
                 .map(|h| (p.site, h, band.clone(), WireClearance::default()))
         })
         .collect();
-    for pose in &poses.general {
+    // The general springs' solids first. A printed coil's kernel measurements then run as two
+    // concurrent batches over every coil ([`spring_pose::printed::CoilBearings`]): its ground
+    // ends, then its radial fit and guide together with its clearance overlaps
+    // ([`OverlapPlan`]) — every answer exactly the serial call's, every verdict and
+    // diagnostic read below in the same order as before. Any other kind is measured below
+    // in its turn, call by call.
+    let bodies: Vec<Result<Handle, Diagnostic>> = poses
+        .general
+        .iter()
+        .map(|pose| pose.lower_world(design, backend))
+        .collect();
+    let items: Vec<_> = poses
+        .general
+        .iter()
+        .zip(&bodies)
+        .filter_map(|(pose, body)| Some((pose, *body.as_ref().ok()?)))
+        .collect();
+    let mut coils = spring_pose::printed::CoilBearings::start(design, &items, members, backend);
+    // Each coil's overlaps in the order `measure` asks them below: every member, every
+    // fastener, every spring before it (the elements' bodies, then the general ones).
+    let mut earlier: Vec<Handle> = additional.iter().map(|a| a.1).collect();
+    let mut planned: Vec<Option<(Option<BBox>, Vec<OverlapPlan>)>> = Vec::new();
+    for (pose, body) in poses.general.iter().zip(&bodies) {
+        let Ok(body) = *body else {
+            planned.push(None);
+            continue;
+        };
+        if matches!(pose.body, spring_pose::general::Body::PrintedCoil(_)) {
+            let body_box = member_box(backend, body);
+            let obstacles = members
+                .iter()
+                .zip(&boxes)
+                .map(|(&other, &other_box)| (other, other_box))
+                .chain(
+                    hardware
+                        .iter()
+                        .map(|h| (h.handle.as_ref().ok().copied(), None)),
+                )
+                .chain(earlier.iter().map(|&other| (Some(other), None)));
+            let mut plans = Vec::new();
+            for (other, other_box) in obstacles {
+                plans.push(OverlapPlan::new(
+                    body,
+                    body_box,
+                    other,
+                    other_box,
+                    &mut coils.jobs,
+                ));
+            }
+            planned.push(Some((body_box, plans)));
+        } else {
+            planned.push(None);
+        }
+        earlier.push(body);
+    }
+    let answers = crate::geom::measure_jobs(backend, &coils.jobs);
+    let mut bearings = coils.finish(design, &answers, backend).into_iter();
+    for ((pose, body), planned) in poses.general.iter().zip(bodies).zip(planned) {
+        if let Some(r) = reach.as_deref_mut() {
+            // The kinds whose proofs (`bearing` here, `finish` before) read only their
+            // seats and guide. Any other (a wire spring's pin search scans every member)
+            // leaves the trace incomplete.
+            match &pose.body {
+                spring_pose::general::Body::PrintedCoil(coil) => {
+                    r.referenced.push(coil.guide.member);
+                }
+                spring_pose::general::Body::Strip(..)
+                | spring_pose::general::Body::Flexure { .. }
+                | spring_pose::general::Body::Ring { .. } => {}
+                _ => r.complete = false,
+            }
+            r.referenced.extend([pose.members.a, pose.members.b]);
+            r.referenced.extend(pose.members.guide);
+        }
         let diagnostic = |message: String, code| pose.diagnostic(design, message, code);
         let mut row = SpringPoseRow {
             general: true,
@@ -877,10 +1102,14 @@ pub(crate) fn spring_pairs_at(
             corrected_stress: pose.stress.map_or(0.0, |s| s.0),
             stress_limit: pose.stress.map_or(0.0, |s| s.1),
         };
-        match pose.lower_world(design, backend) {
+        match body {
             Err(d) => out.diagnostics.push(d),
             Ok(body) => {
-                match pose.bearing(design, body, members, backend) {
+                let bearing = match bearings.next().flatten() {
+                    Some(batched) => batched,
+                    None => pose.bearing(design, body, members, backend),
+                };
+                match bearing {
                     Ok(()) => row.bearing = Status::Pass,
                     Err(d) => {
                         row.bearing = if d.severity == crate::diag::Severity::Error {
@@ -891,7 +1120,10 @@ pub(crate) fn spring_pairs_at(
                         out.diagnostics.push(d);
                     }
                 }
-                let body_box = member_box(backend, body);
+                let (body_box, mut prefetched) = match planned {
+                    Some((body_box, plans)) => (body_box, Some(plans.into_iter())),
+                    None => (member_box(backend, body), None),
+                };
                 let service = (pose.effort == spring_pose::Effort::GeometryOnly).then(|| {
                     pose.clearance_body(body, backend).and_then(|h| {
                         member_box(backend, h)
@@ -916,6 +1148,15 @@ pub(crate) fn spring_pairs_at(
                     None
                 };
                 let empty_stock = WireClearance::default();
+                if let Some(r) = reach.as_deref_mut() {
+                    // Every member test below: the body's box prefilter, then (off the
+                    // seats) the service band's, then the wire clearance's box gap beyond
+                    // the stock growth (a member carries no stock of its own).
+                    r.guards.push((body_box, stock.growth));
+                    if let Some(Ok((_, bounds))) = &service {
+                        r.guards.push((Some(*bounds), 0.0));
+                    }
+                }
                 let mut measure = |obstacle,
                                    name: &str,
                                    span,
@@ -924,7 +1165,10 @@ pub(crate) fn spring_pairs_at(
                                    seat,
                                    other_band: Option<&ActiveBand>,
                                    other_stock: &WireClearance| {
-                    let exact = spring_overlap(backend, body, body_box, other, other_box, None);
+                    let exact = match prefetched.as_mut().and_then(Iterator::next) {
+                        Some(plan) => plan.answer(&answers),
+                        None => spring_overlap(backend, body, body_box, other, other_box, None),
+                    };
                     let status = match &exact {
                         Ok(v) if *v > SPRING_OVERLAP_EPS => {
                             let mut d = diagnostic(
@@ -1226,25 +1470,86 @@ fn spring_overlap(
     other_box: Option<BBox>,
     mask: Option<Handle>,
 ) -> GeometryResult<f64> {
-    use crate::geom::GeometryError;
-    let other = other.ok_or_else(|| GeometryError::new("obstacle solid is unavailable"))?;
-    if box_gap(&bounds, &other_box).is_some() {
-        return Ok(0.0);
-    }
-    let overlap = |backend: &mut _, a, b| {
-        let v = GeometryBackend::common_volume(backend, a, b)?;
-        if v.is_finite() && v >= 0.0 {
-            Ok(v)
-        } else {
-            Err(GeometryError::new("invalid spring overlap measurement"))
-        }
+    let other = match OverlapPlan::prefilter(bounds, other, other_box) {
+        Ok(other) => other,
+        Err(known) => return known,
     };
-    let measured = overlap(backend, body, other)?;
+    let measured = checked_overlap(backend.common_volume(body, other))?;
     if let Some(mask) = mask.filter(|_| measured > SPRING_OVERLAP_EPS) {
         let outside = backend.cut(other, mask)?;
-        return overlap(backend, body, outside);
+        return checked_overlap(backend.common_volume(body, outside));
     }
     Ok(measured)
+}
+
+/// A measured spring overlap, when it is one (finite, not negative).
+fn checked_overlap(v: GeometryResult<f64>) -> GeometryResult<f64> {
+    let v = v?;
+    if v.is_finite() && v >= 0.0 {
+        Ok(v)
+    } else {
+        Err(crate::geom::GeometryError::new(
+            "invalid spring overlap measurement",
+        ))
+    }
+}
+
+/// [`spring_overlap`] without a mask, planned for a measurement batch: decided by its
+/// prefilter, or the index of its common-volume job — the same value either way.
+enum OverlapPlan {
+    Known(GeometryResult<f64>),
+    Job(usize),
+}
+
+impl OverlapPlan {
+    /// [`spring_overlap`]'s answer before any kernel call: the obstacle to measure, or the
+    /// answer itself (no obstacle solid, or the boxes proven apart).
+    fn prefilter(
+        bounds: Option<BBox>,
+        other: Option<Handle>,
+        other_box: Option<BBox>,
+    ) -> Result<Handle, GeometryResult<f64>> {
+        let other = other.ok_or_else(|| {
+            Err(crate::geom::GeometryError::new(
+                "obstacle solid is unavailable",
+            ))
+        })?;
+        if box_gap(&bounds, &other_box).is_some() {
+            return Err(Ok(0.0));
+        }
+        Ok(other)
+    }
+
+    /// The overlap of `body` (box `bounds`) with `other`, its common volume a job pushed onto
+    /// `jobs` when the prefilter does not decide it.
+    fn new(
+        body: Handle,
+        bounds: Option<BBox>,
+        other: Option<Handle>,
+        other_box: Option<BBox>,
+        jobs: &mut Vec<crate::geom::MeasureJob>,
+    ) -> Self {
+        match Self::prefilter(bounds, other, other_box) {
+            Err(known) => OverlapPlan::Known(known),
+            Ok(other) => {
+                jobs.push(crate::geom::MeasureJob::CommonVolume(body, other));
+                OverlapPlan::Job(jobs.len() - 1)
+            }
+        }
+    }
+
+    /// The overlap, from the batch's `answers`.
+    fn answer(self, answers: &[crate::geom::MeasureAnswer]) -> GeometryResult<f64> {
+        match self {
+            OverlapPlan::Known(known) => known,
+            OverlapPlan::Job(i) => checked_overlap(match answers.get(i) {
+                Some(crate::geom::MeasureAnswer::Value(v)) => v.clone(),
+                _ => Err(crate::geom::GeometryError::new(
+                    "a spring overlap was left unmeasured",
+                )),
+            }),
+        }
+    }
 }
 
 fn record_spring_pair(
@@ -1640,8 +1945,24 @@ fn screw_zones(
 /// and without every place the screw's other material takes) — inside it is the engaged
 /// thread (proven by the `screw` connector's own checks). An overlap there that cannot be
 /// shown to be the thread's (the screw's other material is unbounded) is indeterminate.
+///
+/// [`plan_screw_pair`] cuts the thread region from the screw; the common volume of the rest
+/// with the hole part is measured with the other pairs' ([`GeometryBackend::exact_pairs`]:
+/// exactly the [`GeometryBackend::common_volume`] call), and [`finish_screw_pair`] decides.
+struct ScrewPlan {
+    /// The hole part (placed).
+    hole: Handle,
+    /// The screw (placed).
+    screw: Handle,
+    /// The screw without its thread region.
+    outside: Handle,
+    ex: crate::mechanism::ThreadExemption,
+}
+
+/// The [`ScrewPlan`] of the screw pair `(i, j)`, or its row when the screw, its hole part or
+/// its thread zone cannot be built or cut (indeterminate).
 #[allow(clippy::too_many_arguments)]
-fn measure_screw_pair(
+fn plan_screw_pair(
     graph: &AssemblyGraph,
     placements: &crate::geom::Placements,
     i: usize,
@@ -1650,7 +1971,7 @@ fn measure_screw_pair(
     screw_m: usize,
     ex: Option<crate::mechanism::ThreadExemption>,
     backend: &mut impl GeometryBackend,
-) -> PairCollision {
+) -> Result<ScrewPlan, PairCollision> {
     let unmeasured = |why: String| PairCollision {
         a: i,
         b: j,
@@ -1663,27 +1984,53 @@ fn measure_screw_pair(
         placement_of(placements, graph.parts[screw_m].shape),
         ex,
     ) else {
-        return unmeasured(
+        return Err(unmeasured(
             "the screw, its hole part or its thread zone could not be built; left indeterminate"
                 .to_string(),
-        );
+        ));
     };
-    let outside = match backend.cut(hs, ex.region) {
-        Ok(h) => h,
-        Err(e) => {
-            return unmeasured(format!(
-                "could not cut the thread zone from the screw: {}; left indeterminate",
-                e.message
-            ))
-        }
-    };
-    let v = match backend.common_volume(outside, hh) {
+    match backend.cut(hs, ex.region) {
+        Ok(outside) => Ok(ScrewPlan {
+            hole: hh,
+            screw: hs,
+            outside,
+            ex,
+        }),
+        Err(e) => Err(unmeasured(format!(
+            "could not cut the thread zone from the screw: {}; left indeterminate",
+            e.message
+        ))),
+    }
+}
+
+/// The row of the screw pair `(i, j)` from `cv`, the common volume of the screw outside its
+/// thread region with the hole part ([`plan_screw_pair`]).
+fn finish_screw_pair(
+    i: usize,
+    j: usize,
+    plan: ScrewPlan,
+    cv: GeometryResult<f64>,
+    backend: &mut impl GeometryBackend,
+) -> PairCollision {
+    let ScrewPlan {
+        hole: hh,
+        screw: hs,
+        ex,
+        ..
+    } = plan;
+    let v = match cv {
         Ok(v) => v,
         Err(e) => {
-            return unmeasured(format!(
-                "could not measure common volume: {}; left indeterminate, not silently passed",
-                e.message
-            ))
+            return PairCollision {
+                a: i,
+                b: j,
+                measured: None,
+                status: Status::Indeterminate,
+                detail: format!(
+                    "could not measure common volume: {}; left indeterminate, not silently passed",
+                    e.message
+                ),
+            }
         }
     };
     let mut status = decide(v);
@@ -1734,76 +2081,242 @@ fn measure_screw_pair(
     }
 }
 
-/// Measure and decide one pair `(i, j)`. `seated` is `true` when the two members are
-/// directly coaxially mated (an intended shaft-in-bore seat) so an overlap is the
-/// intended fit, not a collision.
+/// The mesh verdicts of [`plan_pair`] for every pair that will take the exact path (not a
+/// screw's thread zone; a coaxially seated pair always, any other when the boxes do not
+/// prove it apart), keyed `(i, j)`: judged in parallel. Empty without meshes or without the
+/// prefilter.
 #[allow(clippy::too_many_arguments)]
-fn measure_pair(
+fn judge_on_meshes(
+    graph: &AssemblyGraph,
+    placements: &crate::geom::Placements,
+    boxes: &[Option<BBox>],
+    zones: &[(usize, usize, Option<crate::mechanism::ThreadExemption>)],
+    coax: &CoaxialPairs,
+    prove_apart: bool,
+    backend: &mut impl GeometryBackend,
+) -> std::collections::BTreeMap<(usize, usize), (crate::collide::Verdict, f64)> {
+    use rayon::prelude::*;
+    let mut out = std::collections::BTreeMap::new();
+    if !prove_apart || !crate::collide::enabled() {
+        return out;
+    }
+    let n = graph.parts.len();
+    // The pairs to judge, and the members they need meshes of (in the order first needed).
+    let mut tasks = Vec::new();
+    let mut needed = vec![false; n];
+    let mut handles: Vec<Handle> = Vec::new();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if zones
+                .iter()
+                .any(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
+                || (!coax.contains(i, j) && box_gap(&boxes[i], &boxes[j]).is_some())
+            {
+                continue;
+            }
+            for m in [i, j] {
+                if !needed[m] {
+                    needed[m] = true;
+                    if let Some(h) = placement_of(placements, graph.parts[m].shape) {
+                        handles.push(h);
+                    }
+                }
+            }
+            tasks.push((i, j));
+        }
+    }
+    // Their meshes, all at once (the backend may build them in parallel).
+    let t_step = crate::profile::Stamp::now();
+    let built = backend.collision_meshes(&handles);
+    crate::ride_assembly::note(
+        &format!(
+            "  collision: {} meshes for {} pairs",
+            handles.len(),
+            tasks.len()
+        ),
+        t_step,
+    );
+    let t_step = crate::profile::Stamp::now();
+    let mut meshes: Vec<Option<crate::collide::MeshInstance>> = vec![None; n];
+    for (m, slot) in meshes.iter_mut().enumerate() {
+        if !needed[m] {
+            continue;
+        }
+        if let Some(h) = placement_of(placements, graph.parts[m].shape) {
+            if let Some(k) = handles.iter().position(|&x| x == h) {
+                *slot = built.get(k).cloned().flatten();
+            }
+        }
+    }
+    let verdicts: Vec<Option<(crate::collide::Verdict, f64)>> = tasks
+        .par_iter()
+        .map(|&(i, j)| {
+            let (Some(mi), Some(mj)) = (&meshes[i], &meshes[j]) else {
+                return None;
+            };
+            match crate::collide::judge_quick(mi, mj, PRESS_FIT_ALLOWANCE, 1.0) {
+                crate::collide::Quick::Done(v) => Some((v, 0.0)),
+                crate::collide::Quick::Deep(_) => Some((crate::collide::Verdict::Unsure, 0.0)),
+            }
+        })
+        .collect();
+    for (pair, verdict) in tasks.into_iter().zip(verdicts) {
+        if let Some(v) = verdict {
+            out.insert(pair, v);
+        }
+    }
+    crate::ride_assembly::note("  collision: the mesh judge", t_step);
+    out
+}
+
+/// A row of the pair table: decided without the kernel, or its kernel task's index in
+/// [`GeometryBackend::exact_pairs`] (for a screw and its hole part: the common volume of the
+/// screw outside its thread region with the hole part, [`finish_screw_pair`]).
+enum PairRow {
+    Done(PairCollision),
+    Screw {
+        i: usize,
+        j: usize,
+        plan: ScrewPlan,
+        task: usize,
+    },
+    Exact {
+        i: usize,
+        j: usize,
+        seated: bool,
+        task: usize,
+    },
+}
+
+/// What [`plan_pair`] decides for a pair: its row, or the kernel measurements it takes —
+/// a [`GeometryBackend::separation_exceeds`] first when `apart_first`, then the common volume.
+enum PairPlan {
+    Done(PairCollision),
+    Exact {
+        hi: Handle,
+        hj: Handle,
+        apart_first: bool,
+    },
+}
+
+/// Decide one pair `(i, j)` as far as it goes without the kernel's exact measurements (those
+/// are [`finish_pair`]'s). `seated` is `true` when the two members are directly coaxially
+/// mated (an intended shaft-in-bore seat) so an overlap is the intended fit, not a
+/// collision. `judged`: its verdict on the collision meshes, when [`judge_on_meshes`] judged
+/// it.
+#[allow(clippy::too_many_arguments)]
+fn plan_pair(
     graph: &AssemblyGraph,
     placements: &crate::geom::Placements,
     i: usize,
     j: usize,
     seated: bool,
     prove_apart: bool,
+    judged: Option<(crate::collide::Verdict, f64)>,
     backend: &mut impl GeometryBackend,
-) -> PairCollision {
+) -> PairPlan {
     let shape_i = graph.parts[i].shape;
     let shape_j = graph.parts[j].shape;
     let (Some(hi), Some(hj)) = (
         placement_of(placements, shape_i),
         placement_of(placements, shape_j),
     ) else {
-        return PairCollision {
+        return PairPlan::Done(PairCollision {
             a: i,
             b: j,
             measured: None,
             status: Status::Indeterminate,
             detail: "could not resolve a sub-part to built geometry; left indeterminate"
                 .to_string(),
-        };
+        });
     };
     // With `prove_apart` (the prefiltered run), a kernel SEPARATION above zero proves the
     // pair apart — no common volume at all (the separation is 0 for touching, overlapping
     // AND nested solids; the boundary distance is not: a pin wholly inside a block reads as
     // apart) — so the boolean is not needed: the exact counterpart of the box prefilter for
     // solids whose boxes overlap (a link riding in a big track segment's channel). Same row
-    // as the boolean's `0`. A seated pair always takes the boolean (its verdict is the
-    // seat's); an unmeasurable separation falls back to it.
+    // as the boolean's `0`. A seated pair's verdict is the seat's whatever it shares: the
+    // meshes proving the seat apart give its row's `0` (the boolean's), else it takes the
+    // boolean; an unmeasurable separation falls back to it. (Only an APART verdict stands in
+    // for the boolean: the rows are the kernel's, with or without the meshes.)
+    if prove_apart && seated {
+        if let Some((crate::collide::Verdict::Apart(d), _)) = judged {
+            if d > APART_EPS {
+                return PairPlan::Done(PairCollision {
+                    a: i,
+                    b: j,
+                    measured: Some(0.0),
+                    status: Status::Pass,
+                    detail: seat_detail(0.0),
+                });
+            }
+        }
+    }
     if prove_apart && !seated {
         // The collision MESHES first ([`crate::collide`]): a gap wider than both meshes'
         // deviations proves the real solids apart too — the same row, without the kernel.
         // (An `Apart` distance is already the real solids' bound: the deviations are
-        // subtracted by the judge.)
-        if crate::collide::enabled() {
-            if let (Some(mi), Some(mj)) = (backend.collision_mesh(hi), backend.collision_mesh(hj)) {
-                if let crate::collide::Quick::Done(crate::collide::Verdict::Apart(d)) =
-                    crate::collide::judge_quick(&mi, &mj, PRESS_FIT_ALLOWANCE, 1.0)
-                {
-                    if d > APART_EPS {
-                        return PairCollision {
-                            a: i,
-                            b: j,
-                            measured: Some(0.0),
-                            status: Status::Pass,
-                            detail: detail_line(Status::Pass, 0.0),
-                        };
+        // subtracted by the judge.) The pair was judged on the meshes up front
+        // ([`judge_on_meshes`]); a pair not judged there is judged here.
+        let verdict = match judged {
+            Some((v, _)) => Some(v),
+            None if crate::collide::enabled() => {
+                match (backend.collision_mesh(hi), backend.collision_mesh(hj)) {
+                    (Some(mi), Some(mj)) => {
+                        match crate::collide::judge_quick(&mi, &mj, PRESS_FIT_ALLOWANCE, 1.0) {
+                            crate::collide::Quick::Done(v) => Some(v),
+                            crate::collide::Quick::Deep(_) => None,
+                        }
                     }
+                    _ => None,
                 }
             }
-        }
-        if let Ok(d) = backend.separation(hi, hj) {
-            if d.is_finite() && d > APART_EPS {
-                return PairCollision {
+            None => None,
+        };
+        if let Some(crate::collide::Verdict::Apart(d)) = verdict {
+            if d > APART_EPS {
+                return PairPlan::Done(PairCollision {
                     a: i,
                     b: j,
                     measured: Some(0.0),
                     status: Status::Pass,
                     detail: detail_line(Status::Pass, 0.0),
-                };
+                });
             }
         }
     }
-    match backend.common_volume(hi, hj) {
+    // The kernel: a separation first (the prefiltered run, an unseated pair), then the
+    // boolean unless that proved the pair apart.
+    PairPlan::Exact {
+        hi,
+        hj,
+        apart_first: prove_apart && !seated,
+    }
+}
+
+/// The row of a pair [`plan_pair`] left to the kernel, from its [`ExactPair`] measurements
+/// (`None`: unmeasured). A separation proving the pair apart is the boolean's `0` row; an
+/// unmeasurable separation falls back to the boolean, which was measured then.
+fn finish_pair(i: usize, j: usize, seated: bool, measured: Option<ExactPair>) -> PairCollision {
+    let measured = measured.unwrap_or(ExactPair {
+        apart: None,
+        common: None,
+    });
+    if let Some(Ok(true)) = measured.apart {
+        return PairCollision {
+            a: i,
+            b: j,
+            measured: Some(0.0),
+            status: Status::Pass,
+            detail: detail_line(Status::Pass, 0.0),
+        };
+    }
+    let cv = measured.common.unwrap_or_else(|| {
+        Err(crate::geom::GeometryError::new(
+            "the kernel returned no measurement",
+        ))
+    });
+    match cv {
         Ok(v) => {
             // A coaxially-seated pair's overlap is the intended seat: report PASS
             // (intended contact) rather than a false interference, no matter the
@@ -1814,11 +2327,7 @@ fn measure_pair(
                     b: j,
                     measured: Some(v),
                     status: Status::Pass,
-                    detail: format!(
-                        "common volume {}mm³ is the intended coaxial seat (shaft-in-bore); \
-                         not a collision",
-                        crate::ir::format_value(round6(v))
-                    ),
+                    detail: seat_detail(v),
                 };
             }
             let status = decide(v);
@@ -1844,7 +2353,15 @@ fn measure_pair(
     }
 }
 
-/// A kernel separation above this (mm) proves two solids apart ([`measure_pair`]).
+/// The row of a coaxially seated pair sharing `v` mm³: the intended seat.
+fn seat_detail(v: f64) -> String {
+    format!(
+        "common volume {}mm³ is the intended coaxial seat (shaft-in-bore); not a collision",
+        crate::ir::format_value(round6(v))
+    )
+}
+
+/// A kernel separation above this (mm) proves two solids apart ([`finish_pair`]).
 const APART_EPS: f64 = 1e-6;
 
 /// Decide a [`Status`] for a measured common volume against the press-fit
@@ -1991,6 +2508,8 @@ mod tests {
         boxed: usize,
         /// `common_volume` errors (an unmeasurable kernel boolean) instead of answering.
         boolean_errors: bool,
+        /// The distance (so the separation) of every pair; `None`: the stub's (unmeasurable).
+        separation: Option<f64>,
     }
     impl FakeBackend {
         fn with_common_volume(v: f64) -> Self {
@@ -2001,6 +2520,7 @@ mod tests {
                 booleans: 0,
                 boxed: 0,
                 boolean_errors: false,
+                separation: None,
             }
         }
         fn with_boxes(v: f64, boxes: Boxes) -> Self {
@@ -2033,7 +2553,10 @@ mod tests {
             self.inner.compound(parts)
         }
         fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
-            self.inner.distance(a, b)
+            match self.separation {
+                Some(d) => Ok(d),
+                None => self.inner.distance(a, b),
+            }
         }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
             self.booleans += 1;
@@ -2273,6 +2796,40 @@ mod tests {
         assert!(report.has_collision());
     }
 
+    // Value: protects=a member is left out of a reused spring measurement only when every spring-side test of it returns at its box prefilter; fails_when=a member inside a guard's margin, beyond the box gap but within the wire growth, or with an unknown box counts as decided; why_new=SpringReach is new; seam=SpringReach::decides; no_claim=does not pin which guards spring_pairs_traced records
+    #[test]
+    fn spring_reach_decides_a_member_only_beyond_every_guard() {
+        let unit = |x: f64| {
+            Some(BBox {
+                min: [x, 0.0, 0.0],
+                max: [x + 1.0, 1.0, 1.0],
+            })
+        };
+        let none = SpringReach::default();
+        assert!(none.decides(unit(0.0)), "no spring test reads it");
+        assert!(!none.decides(None), "an unknown box decides nothing");
+        let reach = SpringReach {
+            guards: vec![(unit(0.0), 0.5), (unit(10.0), 0.0)],
+            ..SpringReach::default()
+        };
+        assert!(reach.decides(unit(5.0)), "3 mm and 4 mm clear of both");
+        assert!(
+            !reach.decides(unit(1.3)),
+            "beyond the box gap, within the growth"
+        );
+        assert!(!reach.decides(unit(8.95)), "inside the prefilter margin");
+        assert!(!reach.decides(unit(0.5)), "overlapping");
+        assert!(!reach.decides(None));
+        let unknown = SpringReach {
+            guards: vec![(None, 0.0)],
+            ..SpringReach::default()
+        };
+        assert!(
+            !unknown.decides(unit(50.0)),
+            "an unknown spring box decides nothing"
+        );
+    }
+
     #[test]
     fn box_gap_is_conservative_at_the_edges() {
         let unit = |x: f64| {
@@ -2330,5 +2887,92 @@ mod tests {
         // INDETERMINATE as the exhaustive one — never a silent pass.
         let near = check_collisions(&d, &g, &mut failing(Boxes::Overlapping));
         assert!(near.pairs.iter().all(|p| p.status == Status::Indeterminate));
+    }
+
+    #[test]
+    fn the_default_exact_pairs_are_the_calls_one_by_one() {
+        use crate::geom::ExactPair;
+        // For each pair: the separation decision when asked for, then the boolean unless
+        // that decision proved the pair apart — in pair order.
+        let run = |separation: Option<f64>, boolean_errors: bool| {
+            let mut b = FakeBackend {
+                separation,
+                boolean_errors,
+                ..FakeBackend::with_common_volume(2.5)
+            };
+            let x = b.box3(1.0, 1.0, 1.0).expect("a box");
+            let y = b.box3(2.0, 1.0, 1.0).expect("a box");
+            let got = b.exact_pairs(&[(x, y, true), (y, x, false)], APART_EPS);
+            (got, b.booleans)
+        };
+        let volume = |v: f64| Some(Ok(v));
+        // Apart: no boolean for the first pair; the second never asked for the separation.
+        let (got, booleans) = run(Some(0.5), false);
+        assert_eq!(
+            got,
+            vec![
+                ExactPair {
+                    apart: Some(Ok(true)),
+                    common: None
+                },
+                ExactPair {
+                    apart: None,
+                    common: volume(2.5)
+                },
+            ]
+        );
+        assert_eq!(booleans, 1);
+        // Within `eps`, or not finite: not a proof — the boolean decides.
+        for d in [APART_EPS, 1e-9, f64::INFINITY, f64::NAN] {
+            let (got, booleans) = run(Some(d), false);
+            assert_eq!(got[0].apart, Some(Ok(false)), "separation {d}");
+            assert_eq!(got[0].common, volume(2.5), "separation {d}");
+            assert_eq!(booleans, 2, "separation {d}");
+        }
+        // An unmeasurable separation falls back to the boolean; a failing boolean is its error.
+        let (got, booleans) = run(None, true);
+        assert!(matches!(got[0].apart, Some(Err(_))));
+        assert!(matches!(got[0].common, Some(Err(_))));
+        assert!(matches!(got[1].common, Some(Err(_))));
+        assert_eq!(booleans, 2);
+    }
+
+    #[test]
+    fn a_kernel_separation_proves_overlapping_boxes_apart_through_the_batch() {
+        // Overlapping boxes, no meshes: the kernel batch decides. A separation above the
+        // epsilon is the boolean's `0` row without the boolean; one within it is not a proof.
+        let d = design_of(THREE_LOOSE);
+        let g = build_graph(&d);
+        let mut apart = FakeBackend {
+            separation: Some(0.5),
+            ..FakeBackend::with_boxes(150.0, Boxes::Overlapping)
+        };
+        let report = check_collisions(&d, &g, &mut apart);
+        assert_eq!(apart.booleans, 0);
+        assert_eq!(report.pairs.len(), 3);
+        for p in &report.pairs {
+            assert_eq!(p.status, Status::Pass);
+            assert_eq!(p.measured, Some(0.0));
+            assert_eq!(p.detail, detail_line(Status::Pass, 0.0));
+        }
+        let mut touching = FakeBackend {
+            separation: Some(APART_EPS / 2.0),
+            ..FakeBackend::with_boxes(150.0, Boxes::Overlapping)
+        };
+        let report = check_collisions(&d, &g, &mut touching);
+        assert_eq!(touching.booleans, 3);
+        assert!(report.pairs.iter().all(|p| p.status == Status::Fail));
+    }
+
+    #[test]
+    fn a_pair_the_batch_left_unmeasured_is_indeterminate() {
+        // A backend whose batch came back short never turns the missing pair into a pass —
+        // not even a seated one.
+        for seated in [false, true] {
+            let row = finish_pair(0, 1, seated, None);
+            assert_eq!(row.status, Status::Indeterminate, "seated {seated}");
+            assert_eq!(row.measured, None);
+            assert!(row.detail.contains("no measurement"), "{}", row.detail);
+        }
     }
 }

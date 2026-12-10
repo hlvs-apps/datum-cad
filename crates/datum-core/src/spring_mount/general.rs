@@ -1154,7 +1154,12 @@ impl Scene<'_> {
                 }
             }
         }
-        for s in self.general.iter().filter(|s| s.installed(present)) {
+        for (index, s) in self
+            .general
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.installed(present))
+        {
             self.general_hardware_entry(backend, present, moving, s)
                 .map_err(|e| s.diag(self, e.message, false))?;
             let step = if s.installed(after) {
@@ -1170,27 +1175,18 @@ impl Scene<'_> {
                 {
                     continue;
                 }
-                let result = swept_box(backend, member.bounds, delta)
-                    .and_then(|h| overlap(backend, h, s.body.handle))
-                    .and_then(|hit| {
-                        if let (true, Body::Torsion { legs, .. }) = (hit, &s.pose.body) {
-                            for &slot in legs {
-                                let inverse = slot.inverse();
-                                let local = place(backend, member.handle, &inverse)?;
-                                let bounds = backend.measure_bbox_tight(local)?;
-                                let sweep = swept_box(backend, bounds, inverse.apply_dir(delta))?;
-                                let spring = place(backend, s.body.handle, &inverse)?;
-                                if !overlap(backend, sweep, spring)? {
-                                    return Ok(false);
-                                }
-                            }
-                            let [dx, dy, dz] = delta;
-                            let sweep = backend.prism_solid(member.handle, dx, dy, dz)?;
-                            overlap(backend, sweep, s.body.handle)
-                        } else {
-                            Ok(hit)
-                        }
-                    });
+                let key = (index, moving, delta.map(f64::to_bits));
+                let known = self.approach.borrow().get(&key).cloned();
+                let result = match known {
+                    Some(r) => r.map_err(GeometryError::new),
+                    None => {
+                        let r = self.approach_meets(backend, s, member, delta);
+                        self.approach
+                            .borrow_mut()
+                            .insert(key, r.as_ref().copied().map_err(|e| e.message.clone()));
+                        r
+                    }
+                };
                 match result {
                     Ok(false) => continue,
                     Ok(true) => {
@@ -1217,6 +1213,71 @@ impl Scene<'_> {
             steps.push(step);
         }
         Ok(())
+    }
+
+    /// Whether `member`'s withdrawal (its box swept by `delta`) meets the installed general
+    /// spring `s`. Where the box meets it, the member's certified straight sweep decides (a rod
+    /// withdrawn through the coil around it: its box's corners reach into the coil, the rod
+    /// does not): its sampled sweep, then the stretches between the samples
+    /// ([`approach_gaps_meet`]); a sweep that cannot be certified clear leaves the box's
+    /// verdict. For a torsion spring the box swept in each leg's slot frame must meet it first.
+    fn approach_meets(
+        &self,
+        backend: &mut impl GeometryBackend,
+        s: &GeneralInstalled,
+        member: &super::Solid,
+        delta: [f64; 3],
+    ) -> GeometryResult<bool> {
+        let hit = swept_box(backend, member.bounds, delta)
+            .and_then(|h| overlap(backend, h, s.body.handle))?;
+        if !hit {
+            return Ok(false);
+        }
+        let Body::Torsion { legs, .. } = &s.pose.body else {
+            // The member's sampled straight sweep against the spring body — how every rigid
+            // withdrawal pair is certified ([`crate::insertion::sweep_pair`]); unmeasured keeps
+            // the box's verdict.
+            let travel = norm(delta);
+            if !(travel.is_finite() && travel > 0.0) {
+                return Ok(true);
+            }
+            let axis = delta.map(|d| d / travel);
+            let status = crate::insertion::sweep_pair(
+                backend,
+                member.handle,
+                Some(&member.bounds),
+                axis,
+                travel,
+                crate::insertion::sample_count(travel),
+                s.body.handle,
+                Some(&s.body.bounds),
+                false,
+                VOL_EPS,
+            );
+            if status != crate::discharge::Status::Pass {
+                return Ok(true);
+            }
+            return approach_gaps_meet(
+                backend,
+                (member.handle, &member.bounds),
+                axis,
+                travel,
+                (s.body.handle, &s.body.bounds),
+            );
+        };
+        for &slot in legs {
+            let inverse = slot.inverse();
+            let local = place(backend, member.handle, &inverse)?;
+            let bounds = backend.measure_bbox_tight(local)?;
+            let sweep = swept_box(backend, bounds, inverse.apply_dir(delta))?;
+            let spring = place(backend, s.body.handle, &inverse)?;
+            if !overlap(backend, sweep, spring)? {
+                return Ok(false);
+            }
+        }
+        let [dx, dy, dz] = delta;
+        let sweep = backend.prism_solid(member.handle, dx, dy, dz)?;
+        overlap(backend, sweep, s.body.handle)
     }
 
     fn general_hardware_entry(
@@ -1332,6 +1393,152 @@ fn hub_turn_clear(
     Ok(pending.is_empty())
 }
 
+/// How many offsets [`approach_gaps_meet`] measures at most for one approach: past it the
+/// approach is taken to meet the spring (a long near-contact the splitting cannot finish is
+/// not proven clear).
+const GAP_PROBES: usize = 64;
+
+/// How far (mm) beyond the spring's box [`approach_gaps_meet`] keeps the member it measures.
+const GAP_CLIP_MM: f64 = 5.0;
+
+/// The shortest stretch (mm) [`approach_gaps_meet`] still splits: its two ends' overlap
+/// volumes decide it.
+const GAP_MIN_STEP: f64 = 1e-3;
+
+/// What two measured separations may fall short of their offsets' distance (mm) and still
+/// certify the stretch between them (rounding: a member moving straight away from a contact).
+const GAP_SLACK: f64 = 1e-6;
+
+/// Whether `member`, moved along the unit `axis` by some offset in `0..=travel`, meets
+/// `spring` BETWEEN the sampled sweep's samples (up to 2 mm apart: a member thinner than that
+/// along its motion could cross a wire between two clear samples). A translation by Δ moves
+/// every point by exactly |Δ|, so two offsets whose measured separations add up to their
+/// distance prove every offset between them apart; a stretch they do not cover is split at
+/// its middle, and an offset whose separation is zero meets the spring when its common volume
+/// is more than [`VOL_EPS`] (a contact without volume does not). Where the two boxes are
+/// apart, their distance is the separation's lower bound (no kernel call); else the member is
+/// measured CLIPPED to the part that can come within [`GAP_CLIP_MM`] of the spring's box at
+/// some offset (as [`crate::insertion::sweep_pair`] clips), so its separation, capped at that
+/// margin, is still a lower bound and its common volume the whole member's. Stretches of
+/// [`GAP_MIN_STEP`] are decided by their ends. A stretch left unproven — a separation that
+/// cannot be measured, or [`GAP_PROBES`] offsets not enough — is `Ok(true)`: the box's verdict
+/// stands, as for a sampled sweep that cannot be certified.
+fn approach_gaps_meet<B: GeometryBackend>(
+    backend: &mut B,
+    (member, mbox): (Handle, &BBox),
+    axis: [f64; 3],
+    travel: f64,
+    (spring, sbox): (Handle, &BBox),
+) -> GeometryResult<bool> {
+    /// One measured offset.
+    enum Probe {
+        /// Apart (or touching) by this separation.
+        Clear(f64),
+        /// The member overlaps the spring there.
+        Meets,
+        /// Not measurable, or out of probes: unproven, so the approach meets the spring.
+        Unknown,
+    }
+    let mark = backend.arena_mark();
+    // The member's part that can come near the spring: the spring's box grown by the margin,
+    // swept back over the offsets, within the member's box.
+    let near = BBox {
+        min: std::array::from_fn(|k| {
+            (sbox.min[k] - GAP_CLIP_MM - (axis[k] * travel).max(0.0)).max(mbox.min[k])
+        }),
+        max: std::array::from_fn(|k| {
+            (sbox.max[k] + GAP_CLIP_MM - (axis[k] * travel).min(0.0)).min(mbox.max[k])
+        }),
+    };
+    let (member, cap) = if (0..3).all(|k| near.max[k] > near.min[k]) {
+        let clipped = backend
+            .box3(
+                near.max[0] - near.min[0],
+                near.max[1] - near.min[1],
+                near.max[2] - near.min[2],
+            )
+            .and_then(|b| backend.translate(b, near.min[0], near.min[1], near.min[2]))
+            .and_then(|b| backend.intersect(member, b));
+        match clipped {
+            Ok(c) if backend.measure_bbox(c).is_ok() => (c, GAP_CLIP_MM),
+            // Nothing of the member comes near the spring: every offset is clear.
+            Ok(c) if backend.volume(c).is_ok_and(|v| v == 0.0) => {
+                let _ = backend.arena_truncate(mark);
+                return Ok(false);
+            }
+            _ => (member, f64::INFINITY),
+        }
+    } else {
+        let _ = backend.arena_truncate(mark);
+        return Ok(false);
+    };
+    let mut probes = 0usize;
+    let mut measured: Vec<(f64, f64)> = Vec::new();
+    let mut probe = |backend: &mut B, offset: f64| -> Probe {
+        if let Some(&(_, d)) = measured.iter().find(|(o, _)| *o == offset) {
+            return Probe::Clear(d);
+        }
+        let boxes = (0..3)
+            .map(|k| {
+                let shift = axis[k] * offset;
+                (mbox.min[k] + shift - sbox.max[k]).max(sbox.min[k] - mbox.max[k] - shift)
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        if boxes.is_finite() && boxes > 0.0 {
+            return Probe::Clear(boxes);
+        }
+        if probes >= GAP_PROBES {
+            return Probe::Unknown;
+        }
+        probes += 1;
+        let Ok(moved) = crate::insertion::translate_sample(backend, member, axis, offset) else {
+            return Probe::Unknown;
+        };
+        let Ok(d) = backend.separation(moved, spring) else {
+            return Probe::Unknown;
+        };
+        if !d.is_finite() {
+            return Probe::Unknown;
+        }
+        let d = d.min(cap);
+        if d <= crate::insertion::SWEEP_CLEAR_EPS {
+            match overlap(backend, moved, spring) {
+                Ok(true) => return Probe::Meets,
+                Ok(false) => {}
+                Err(_) => return Probe::Unknown,
+            }
+        }
+        measured.push((offset, d));
+        Probe::Clear(d)
+    };
+    let mut stretches = vec![(0.0_f64, travel)];
+    let mut meets = false;
+    'split: while let Some((a, b)) = stretches.pop() {
+        let mut ends = [0.0; 2];
+        for (end, offset) in ends.iter_mut().zip([a, b]) {
+            match probe(backend, offset) {
+                Probe::Clear(d) => *end = d,
+                Probe::Meets => {
+                    meets = true;
+                    break 'split;
+                }
+                Probe::Unknown => {
+                    meets = true;
+                    break 'split;
+                }
+            }
+        }
+        if ends[0] + ends[1] + GAP_SLACK >= b - a || b - a <= GAP_MIN_STEP {
+            continue;
+        }
+        let middle = 0.5 * (a + b);
+        stretches.push((middle, b));
+        stretches.push((a, middle));
+    }
+    let _ = backend.arena_truncate(mark);
+    Ok(meets)
+}
+
 fn overlap(backend: &mut impl GeometryBackend, a: Handle, b: Handle) -> GeometryResult<bool> {
     let v = backend.common_volume(a, b)?;
     if v.is_finite() && v >= 0.0 {
@@ -1382,5 +1589,192 @@ fn entry_travel(
         Ok(above + SEAT_LINEAR_TOLERANCE)
     } else {
         Err(GeometryError::new("available entry path is unmeasured"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Axis-aligned boxes, exactly: every shape is one box (an empty intersection is a box with
+    /// `min > max`), measured analytically.
+    #[derive(Default)]
+    struct Boxes(Vec<BBox>);
+
+    impl Boxes {
+        fn push(&mut self, b: BBox) -> GeometryResult<Handle> {
+            self.0.push(b);
+            Ok(Handle(self.0.len() - 1))
+        }
+        fn at(&self, h: Handle) -> GeometryResult<BBox> {
+            self.0
+                .get(h.0)
+                .copied()
+                .ok_or_else(|| GeometryError::new("no such box"))
+        }
+        fn common(a: BBox, b: BBox) -> BBox {
+            BBox {
+                min: std::array::from_fn(|k| a.min[k].max(b.min[k])),
+                max: std::array::from_fn(|k| a.max[k].min(b.max[k])),
+            }
+        }
+        fn volume_of(b: BBox) -> f64 {
+            (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product()
+        }
+    }
+
+    impl GeometryBackend for Boxes {
+        fn cylinder(&mut self, _d: f64, _h: f64) -> GeometryResult<Handle> {
+            Err(GeometryError::new("boxes only"))
+        }
+        fn cone(&mut self, _b: f64, _t: f64, _h: f64) -> GeometryResult<Handle> {
+            Err(GeometryError::new("boxes only"))
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.push(BBox {
+                min: [0.0; 3],
+                max: [dx, dy, dz],
+            })
+        }
+        fn cut(&mut self, _a: Handle, _b: Handle) -> GeometryResult<Handle> {
+            Err(GeometryError::new("boxes only"))
+        }
+        fn fuse(&mut self, _a: Handle, _b: Handle) -> GeometryResult<Handle> {
+            Err(GeometryError::new("boxes only"))
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            let b = self.at(h)?;
+            let d = [dx, dy, dz];
+            self.push(BBox {
+                min: std::array::from_fn(|k| b.min[k] + d[k]),
+                max: std::array::from_fn(|k| b.max[k] + d[k]),
+            })
+        }
+        fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            let c = Boxes::common(self.at(a)?, self.at(b)?);
+            self.push(c)
+        }
+        fn compound(&mut self, _parts: &[Handle]) -> GeometryResult<Handle> {
+            Err(GeometryError::new("boxes only"))
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            let (a, b) = (self.at(a)?, self.at(b)?);
+            Ok((0..3)
+                .map(|k| {
+                    (a.min[k] - b.max[k])
+                        .max(b.min[k] - a.max[k])
+                        .max(0.0)
+                        .powi(2)
+                })
+                .sum::<f64>()
+                .sqrt())
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            Ok(Boxes::volume_of(Boxes::common(self.at(a)?, self.at(b)?)))
+        }
+        fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+            let b = self.at(h)?;
+            if (0..3).all(|k| b.max[k] >= b.min[k]) {
+                Ok(b)
+            } else {
+                Err(GeometryError::new("empty"))
+            }
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            Ok(Boxes::volume_of(self.at(h)?))
+        }
+        fn bounding_extent(
+            &mut self,
+            _h: Handle,
+            _x: f64,
+            _y: f64,
+            _z: f64,
+        ) -> GeometryResult<f64> {
+            Err(GeometryError::new("boxes only"))
+        }
+        fn write_step(&mut self, _h: Handle, _p: &std::path::Path) -> GeometryResult<()> {
+            Err(GeometryError::new("boxes only"))
+        }
+        fn write_stl(
+            &mut self,
+            _h: Handle,
+            _p: &std::path::Path,
+            _d: f64,
+        ) -> GeometryResult<usize> {
+            Err(GeometryError::new("boxes only"))
+        }
+    }
+
+    /// A box `[x0, x0 + dx] × [0, 1] × [0, 1]` and its bounds.
+    fn slab(b: &mut Boxes, x0: f64, dx: f64) -> (Handle, BBox) {
+        let h = b.box3(dx, 1.0, 1.0).expect("box");
+        let h = b.translate(h, x0, 0.0, 0.0).expect("move");
+        (h, b.at(h).expect("bounds"))
+    }
+
+    // Value: protects=a member's later approach past an installed general spring is certified
+    // between the sampled sweep's samples: a member thinner than the sample step crossing a wire
+    // the samples straddle meets the spring, while a path that stays clear does not, and a path
+    // the probes cannot certify counts as meeting it; fails_when=`approach_meets` keeps the
+    // sampled verdict alone (`sweep_pair` passes the crossing: no sample lands on the wire), or
+    // an unfinished certification reads as clear; why_new=reviews found the sampled approach
+    // check passing a thin member through a coil wire between samples; seam=none (the
+    // analytic box backend measures exactly); no_claim=OCCT's separation on curved bodies and
+    // how conservative a near-contact the probe budget cannot finish is (it is taken to meet).
+    #[test]
+    fn a_thin_member_crossing_a_wire_between_samples_meets_the_spring() {
+        let mut b = Boxes::default();
+        // A 0.2 mm member moved +X by 0..10 mm: 8 samples, 10/7 mm apart (… 2.86, 4.29 …).
+        let (member, mbox) = slab(&mut b, 0.0, 0.2);
+        // A 0.4 mm wire at x 3.2..3.6: the member is on it for offsets 3.0..3.6 only.
+        let (wire, wbox) = slab(&mut b, 3.2, 0.4);
+        let axis = [1.0, 0.0, 0.0];
+        let travel = 10.0;
+        assert_eq!(crate::insertion::sample_count(travel), 8);
+        let sampled = crate::insertion::sweep_pair(
+            &mut b,
+            member,
+            Some(&mbox),
+            axis,
+            travel,
+            crate::insertion::sample_count(travel),
+            wire,
+            Some(&wbox),
+            false,
+            VOL_EPS,
+        );
+        assert_eq!(
+            sampled,
+            crate::discharge::Status::Pass,
+            "this case lost its point: a sample lands on the wire"
+        );
+        assert!(
+            approach_gaps_meet(&mut b, (member, &mbox), axis, travel, (wire, &wbox))
+                .expect("measured"),
+            "the crossing between two samples"
+        );
+
+        // The same wire beyond the path (the member ends at x 10.2): clear.
+        let (far, fbox) = slab(&mut b, 10.5, 0.5);
+        assert!(
+            !approach_gaps_meet(&mut b, (member, &mbox), axis, travel, (far, &fbox))
+                .expect("measured")
+        );
+        // A member touching the wire at its seat and moving away from it: clear.
+        let (behind, bbox) = slab(&mut b, -0.5, 0.5);
+        assert!(
+            !approach_gaps_meet(&mut b, (member, &mbox), axis, travel, (behind, &bbox))
+                .expect("measured")
+        );
+        // A rail the member slides along, touching it all the way: no offset proves the next
+        // one clear, so the probes run out before the path is certified — it meets.
+        let rail = b.box3(13.0, 1.0, 1.0).expect("box");
+        let rail = b.translate(rail, -1.0, 1.0, 0.0).expect("move");
+        let rbox = b.at(rail).expect("bounds");
+        assert!(
+            approach_gaps_meet(&mut b, (member, &mbox), axis, travel, (rail, &rbox))
+                .expect("measured"),
+            "an approach the probes cannot certify is taken to meet the spring"
+        );
     }
 }

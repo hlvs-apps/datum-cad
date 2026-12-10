@@ -516,7 +516,23 @@ impl FastWalk {
             p[0] = Some(Transform::IDENTITY);
         }
         for e in &self.tree {
-            let Some(pp) = p[e.parent] else { continue };
+            Self::place_edge(design, e, q, virtual_q, &mut p);
+        }
+        p
+    }
+
+    /// Place one tree edge's child from its parent's placement in `p` (left unplaced when
+    /// the parent is): the one step of [`Self::place_with_virtual`], shared with the
+    /// statics walk's incremental samples so both compute the same numbers.
+    fn place_edge(
+        design: &Design,
+        e: &TreeEdge,
+        q: &[Vec<f64>],
+        virtual_q: &[f64],
+        p: &mut [Option<Transform>],
+    ) {
+        {
+            let Some(pp) = p[e.parent] else { return };
             let rel = match &e.motion {
                 EdgeMotion::Fixed(t) => *t,
                 EdgeMotion::Joint {
@@ -562,7 +578,6 @@ impl FastWalk {
             };
             p[e.child] = Some(pp.compose(&rel));
         }
-        p
     }
 
     /// The closure residual vector at coordinates `q` (mm; rotations scaled).
@@ -570,15 +585,44 @@ impl FastWalk {
         let p = self.place(design, q);
         let mut r = Vec::new();
         for c in &self.cuts {
-            let (Some(pa), Some(pb)) = (p[c.member_a], p[c.member_b]) else {
-                continue;
-            };
-            let wa = pa.compose(&c.f_a);
-            let wb = pb.compose(&c.f_b);
-            let e = c.error(&wa, &wb);
-            constrained_components(c.kind, &e, c.at, &mut r);
+            Self::cut_residuals(c, &p, &mut r);
         }
         r
+    }
+
+    /// Append one cut's closure residuals at placements `p` to `r`; `false` (nothing
+    /// appended) when one of its members is unplaced.
+    fn cut_residuals(c: &CutEdge, p: &[Option<Transform>], r: &mut Vec<f64>) -> bool {
+        let (Some(pa), Some(pb)) = (p[c.member_a], p[c.member_b]) else {
+            return false;
+        };
+        let wa = pa.compose(&c.f_a);
+        let wb = pb.compose(&c.f_b);
+        let e = c.error(&wa, &wb);
+        constrained_components(c.kind, &e, c.at, r);
+        true
+    }
+
+    /// What the coordinates of mechanism joint `joint` move: the tree edges they turn and
+    /// every edge below them (in walk order), and the cuts with a member among their
+    /// children — every residual they can change.
+    fn reach(&self, joint: usize) -> CoordinateReach {
+        let mut moved = vec![false; self.n];
+        let mut edges = Vec::new();
+        for (k, e) in self.tree.iter().enumerate() {
+            let turns = matches!(e.motion, EdgeMotion::Joint { joint: j, .. } if j == joint);
+            if turns || moved.get(e.parent).copied().unwrap_or(false) {
+                if let Some(m) = moved.get_mut(e.child) {
+                    *m = true;
+                }
+                edges.push(k);
+            }
+        }
+        let at = |m: usize| moved.get(m).copied().unwrap_or(false);
+        let cuts = (0..self.cuts.len())
+            .filter(|&c| at(self.cuts[c].member_a) || at(self.cuts[c].member_b))
+            .collect();
+        CoordinateReach { edges, cuts }
     }
 }
 
@@ -598,6 +642,8 @@ pub(crate) struct StaticsWalk {
     pub coordinates: Vec<(usize, usize)>,
     pub drivers: Vec<(usize, usize, f64)>,
     pub virtual_count: usize,
+    /// Per coordinate (joint coordinates, then virtual ones): what it can move.
+    reach: Vec<CoordinateReach>,
 }
 
 impl StaticsWalk {
@@ -717,11 +763,39 @@ impl StaticsWalk {
                 }
             }
         }
+        let reach = (0..coordinates.len() + virtual_count)
+            .map(|i| {
+                let turns = |e: &TreeEdge| match (coordinates.get(i), &e.motion) {
+                    (Some(&(j, _)), EdgeMotion::Joint { joint, .. }) => *joint == j,
+                    (None, _) => e.virtual_mate.as_ref().is_some_and(|m| {
+                        let v = i - coordinates.len();
+                        (m.start..m.start + m.axes.len()).contains(&v)
+                    }),
+                    _ => false,
+                };
+                let mut moved = vec![false; walk.n];
+                let mut edges = Vec::new();
+                for (k, e) in walk.tree.iter().enumerate() {
+                    if turns(e) || moved.get(e.parent).copied().unwrap_or(false) {
+                        if let Some(m) = moved.get_mut(e.child) {
+                            *m = true;
+                        }
+                        edges.push(k);
+                    }
+                }
+                let at = |m: usize| moved.get(m).copied().unwrap_or(false);
+                let cuts = (0..walk.cuts.len())
+                    .filter(|&c| at(walk.cuts[c].member_a) || at(walk.cuts[c].member_b))
+                    .collect();
+                CoordinateReach { edges, cuts }
+            })
+            .collect();
         Ok(Self {
             walk,
             coordinates,
             drivers,
             virtual_count,
+            reach,
         })
     }
 
@@ -760,15 +834,76 @@ impl StaticsWalk {
         p: &[Option<Transform>],
         virtual_q: &[f64],
     ) -> Vec<(StaticsConstraint, f64)> {
+        self.constraints_with_layout(q, p, virtual_q).0
+    }
+
+    /// [`Self::constraints`] with where each cut's rows are (`None`: a member is unplaced,
+    /// so it has none) — the layout an incremental sample ([`Self::delta`]) rewrites.
+    pub fn constraints_with_layout(
+        &self,
+        q: &[Vec<f64>],
+        p: &[Option<Transform>],
+        virtual_q: &[f64],
+    ) -> (Vec<(StaticsConstraint, f64)>, ConstraintLayout) {
         let mut out = Vec::new();
         let mut rows = Vec::new();
+        let mut cuts = Vec::with_capacity(self.walk.cuts.len());
         for c in &self.walk.cuts {
+            let start = out.len();
+            let placed = Self::cut_rows(c, p, &mut rows, &mut out);
+            cuts.push(placed.then_some((start, out.len() - start)));
+        }
+        let tail = out.len();
+        self.tail_rows(q, virtual_q, &mut out);
+        (out, ConstraintLayout { cuts, tail })
+    }
+
+    /// The driver rows and the virtual mates' rows, after the cuts' (their count depends
+    /// only on the walk's structure).
+    fn tail_rows(
+        &self,
+        q: &[Vec<f64>],
+        virtual_q: &[f64],
+        out: &mut Vec<(StaticsConstraint, f64)>,
+    ) {
+        for &(joint, component, at) in &self.drivers {
+            if let Some(value) = q.get(joint).and_then(|row| row.get(component)) {
+                out.push((StaticsConstraint::Driver { joint, component }, value - at));
+            }
+        }
+        for edge in &self.walk.tree {
+            let Some(mate) = &edge.virtual_mate else {
+                continue;
+            };
+            let values = virtual_q.get(mate.start..).unwrap_or_default();
+            for (&axis, &value) in mate.axes.iter().zip(values) {
+                let connector = edge.connector;
+                let kind = match axis {
+                    VirtualAxis::NestLift => StaticsConstraint::NestLift { connector },
+                    _ => StaticsConstraint::UnmodeledReaction { connector },
+                };
+                out.push((kind, value));
+            }
+        }
+    }
+
+    /// The rows of one cut at placements `p`, appended to `out`; `false` (nothing
+    /// appended) when one of its members is unplaced.
+    fn cut_rows(
+        c: &CutEdge,
+        p: &[Option<Transform>],
+        rows: &mut Vec<f64>,
+        out: &mut Vec<(StaticsConstraint, f64)>,
+    ) -> bool {
+        {
             let a = p.get(c.member_a).copied().flatten();
             let b = p.get(c.member_b).copied().flatten();
-            let (Some(a), Some(b)) = (a, b) else { continue };
+            let (Some(a), Some(b)) = (a, b) else {
+                return false;
+            };
             let e = c.error(&a.compose(&c.f_a), &b.compose(&c.f_b));
             rows.clear();
-            constrained_components(c.kind, &e, c.at, &mut rows);
+            constrained_components(c.kind, &e, c.at, rows);
             for (i, &v) in rows.iter().enumerate() {
                 let (kind, scale) = match (c.kind, c.joint, i) {
                     (ConnectorKind::Nested, _, 2) => (
@@ -828,27 +963,112 @@ impl StaticsWalk {
                 out.push((kind, v / scale));
             }
         }
-        for &(joint, component, at) in &self.drivers {
-            if let Some(value) = q.get(joint).and_then(|row| row.get(component)) {
-                out.push((StaticsConstraint::Driver { joint, component }, value - at));
-            }
+        true
+    }
+
+    /// The members coordinate `index` (a joint coordinate of [`Self::coordinates`], or past
+    /// them a virtual one) moves: the children of the tree edges below the edges it turns.
+    pub fn moved_by(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        self.reach
+            .get(index)
+            .into_iter()
+            .flat_map(|r| r.edges.iter().map(|&e| self.walk.tree[e].child))
+    }
+
+    /// Whether the rows of [`Self::constraints`] can depend on coordinate `index` (a joint
+    /// coordinate of [`Self::coordinates`], or past them a virtual one), or it can move one
+    /// of the `watched` members: it is virtual (its own row), a driver (its own row), or it
+    /// moves a member of a loop-closing cut or a watched one. A coordinate for which this is
+    /// `false` moves only members no row reads — every row and every watched member's
+    /// placement is the same, bit for bit, whatever its value (a placement is composed
+    /// along the tree path from the root, and such a coordinate turns no edge on the path to
+    /// any of them).
+    pub fn observes(&self, index: usize, watched: &[bool]) -> bool {
+        let Some(&(joint, component)) = self.coordinates.get(index) else {
+            return true;
+        };
+        let Some(reach) = self.reach.get(index) else {
+            return true;
+        };
+        self.drivers
+            .iter()
+            .any(|&(j, c, _)| (j, c) == (joint, component))
+            || !reach.cuts.is_empty()
+            || reach.edges.iter().any(|&e| {
+                self.walk
+                    .tree
+                    .get(e)
+                    .is_none_or(|edge| watched.get(edge.child).copied().unwrap_or(true))
+            })
+    }
+
+    /// The placements and constraints after coordinate `index` (a joint coordinate of
+    /// [`Self::coordinates`], or past them a virtual one) alone moved from the sample
+    /// `base_p` / `base_rows` was taken at: `q` / `virtual_q` are the moved coordinates.
+    /// Only the members below the edges that coordinate turns are placed again, and only
+    /// the cuts between them measured again — the very computation of a full walk
+    /// ([`Self::placements`], [`Self::constraints`]) for every number it can change, and
+    /// the base's number for every other, so the result is identical to a full sample.
+    pub fn delta(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        virtual_q: &[f64],
+        index: usize,
+        (base_p, base_rows, layout): DeltaBase<'_>,
+    ) -> (Vec<Option<Transform>>, Vec<(StaticsConstraint, f64)>) {
+        let mut p = base_p.to_vec();
+        let mut out = base_rows.to_vec();
+        let Some(reach) = self.reach.get(index) else {
+            return (
+                self.placements(design, q, virtual_q),
+                self.constraints(q, base_p, virtual_q),
+            );
+        };
+        for &e in &reach.edges {
+            FastWalk::place_edge(design, &self.walk.tree[e], q, virtual_q, &mut p);
         }
-        for edge in &self.walk.tree {
-            let Some(mate) = &edge.virtual_mate else {
+        let mut rows = Vec::new();
+        let mut cut_out = Vec::new();
+        for &ci in &reach.cuts {
+            let (Some(c), Some(Some((start, len)))) = (self.walk.cuts.get(ci), layout.cuts.get(ci))
+            else {
                 continue;
             };
-            let values = virtual_q.get(mate.start..).unwrap_or_default();
-            for (&axis, &value) in mate.axes.iter().zip(values) {
-                let connector = edge.connector;
-                let kind = match axis {
-                    VirtualAxis::NestLift => StaticsConstraint::NestLift { connector },
-                    _ => StaticsConstraint::UnmodeledReaction { connector },
-                };
-                out.push((kind, value));
+            cut_out.clear();
+            Self::cut_rows(c, &p, &mut rows, &mut cut_out);
+            if cut_out.len() == *len {
+                out[*start..start + len].copy_from_slice(&cut_out);
             }
         }
-        out
+        out.truncate(layout.tail);
+        self.tail_rows(q, virtual_q, &mut out);
+        (p, out)
     }
+}
+
+/// A full statics sample a one-coordinate move starts from ([`StaticsWalk::delta`]): its
+/// placements, its constraint rows and where they are.
+pub(crate) type DeltaBase<'a> = (
+    &'a [Option<Transform>],
+    &'a [(StaticsConstraint, f64)],
+    &'a ConstraintLayout,
+);
+
+/// Where a statics sample's constraint rows are: each cut's `(start, count)` (`None`:
+/// unplaced, no rows), then from `tail` on the driver and virtual-mate rows.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ConstraintLayout {
+    cuts: Vec<Option<(usize, usize)>>,
+    tail: usize,
+}
+
+/// What one statics coordinate can move: the tree edges to place again (in walk order:
+/// the subtrees below the edges it turns) and the cuts with a member among them.
+#[derive(Clone, Debug, Default)]
+struct CoordinateReach {
+    edges: Vec<usize>,
+    cuts: Vec<usize>,
 }
 
 /// The relative transform `P[a]⁻¹·P[b]` of two placed members (identity if unplaced).
@@ -1148,6 +1368,8 @@ pub(crate) fn solve_geometric_pose(
             }
         })
         .collect();
+    // What each unknown moves, for the Jacobian's columns.
+    let reach: Vec<CoordinateReach> = unknowns.iter().map(|&(j, _)| walk.reach(j)).collect();
     let mut walk_cuts_at = walk.clone();
     let ramp = if target.iter().flatten().any(|v| *v != 0.0) {
         RAMP_STEPS
@@ -1164,7 +1386,7 @@ pub(crate) fn solve_geometric_pose(
         if unknowns.is_empty() {
             continue;
         }
-        levenberg_marquardt(design, &walk_cuts_at, &mut q, &unknowns);
+        levenberg_marquardt(design, &walk_cuts_at, &mut q, (&unknowns, &reach));
     }
     // Judged with every driver at its full value (the last ramp step's equations).
     let r = walk_cuts_at.residuals(design, &q);
@@ -1172,7 +1394,7 @@ pub(crate) fn solve_geometric_pose(
     sol.residual = r.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     sol.converged = sol.residual <= CONVERGED_MM * 1e3;
     if !unknowns.is_empty() && !r.is_empty() {
-        let jac = jacobian(design, &walk_cuts_at, &q, &unknowns, &r);
+        let jac = jacobian(design, &walk_cuts_at, &q, (&unknowns, &reach), &r);
         sol.rank = numeric_rank(&jac, r.len(), unknowns.len());
     }
     // Keep the overrides' / drivers' exact values (not ramped float noise).
@@ -1182,17 +1404,77 @@ pub(crate) fn solve_geometric_pose(
     sol
 }
 
-/// The forward-difference Jacobian (row-major, `m × n`) of the residuals at `q`.
+/// The forward-difference Jacobian (row-major, `m × n`) of the residuals `r0` at `q`
+/// (`walk.residuals(q)`), each unknown with its [`FastWalk::reach`].
+///
+/// A column moves one unknown: only the edges it reaches are placed again and only the
+/// cuts it reaches measured again — the very computation of a full walk for every residual
+/// it can change; every other residual is `r0`'s own, whose difference `(r − r) / h` is the
+/// `+0` the column starts at. So a finite `r0` gives the full walk's Jacobian bit for bit
+/// (a non-finite one, whose differences are NaN, takes the full walks).
 fn jacobian(
     design: &Design,
     walk: &FastWalk,
     q: &[Vec<f64>],
-    unknowns: &[(usize, usize)],
+    (unknowns, reach): (&[(usize, usize)], &[CoordinateReach]),
     r0: &[f64],
 ) -> Vec<f64> {
     let (m, n) = (r0.len(), unknowns.len());
     let mut jac = vec![0.0; m * n];
     let mut qq = q.to_vec();
+    if reach.len() == n && r0.iter().all(|v| v.is_finite()) {
+        let p0 = walk.place(design, q);
+        // Where each cut's residuals are in `r0` (`None`: unplaced, none).
+        let mut layout = Vec::with_capacity(walk.cuts.len());
+        let mut rows = Vec::new();
+        for c in &walk.cuts {
+            let start = rows.len();
+            let placed = FastWalk::cut_residuals(c, &p0, &mut rows);
+            layout.push(placed.then_some((start, rows.len() - start)));
+        }
+        if rows.len() == m {
+            let mut p = p0.clone();
+            let mut cut = Vec::new();
+            for (k, (&(j, c), reach)) in unknowns.iter().zip(reach).enumerate() {
+                if reach.cuts.is_empty() {
+                    continue;
+                }
+                let Some(saved) = qq.get(j).and_then(|v| v.get(c)).copied() else {
+                    continue;
+                };
+                qq[j][c] = saved + FD_STEP;
+                for &e in &reach.edges {
+                    FastWalk::place_edge(design, &walk.tree[e], &qq, &[], &mut p);
+                }
+                for &ci in &reach.cuts {
+                    let (Some(edge), Some(Some((start, len)))) =
+                        (walk.cuts.get(ci), layout.get(ci))
+                    else {
+                        continue;
+                    };
+                    cut.clear();
+                    if FastWalk::cut_residuals(edge, &p, &mut cut) && cut.len() == *len {
+                        for (i, v) in cut.iter().enumerate() {
+                            jac[(start + i) * n + k] = (v - r0[start + i]) / FD_STEP;
+                        }
+                    }
+                }
+                for &e in &reach.edges {
+                    let child = walk.tree[e].child;
+                    p[child] = p0[child];
+                }
+                qq[j][c] = saved;
+            }
+            // Debug builds check every column against the full walks.
+            debug_assert!(
+                jac.iter()
+                    .zip(&jacobian(design, walk, q, (unknowns, &[]), r0))
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "an incremental loop-solver Jacobian differs"
+            );
+            return jac;
+        }
+    }
     for (k, &(j, c)) in unknowns.iter().enumerate() {
         let saved = qq[j][c];
         qq[j][c] = saved + FD_STEP;
@@ -1210,7 +1492,7 @@ fn levenberg_marquardt(
     design: &Design,
     walk: &FastWalk,
     q: &mut [Vec<f64>],
-    unknowns: &[(usize, usize)],
+    (unknowns, reach): (&[(usize, usize)], &[CoordinateReach]),
 ) {
     let n = unknowns.len();
     let mut r = walk.residuals(design, q);
@@ -1221,7 +1503,7 @@ fn levenberg_marquardt(
             return;
         }
         let m = r.len();
-        let jac = jacobian(design, walk, q, unknowns, &r);
+        let jac = jacobian(design, walk, q, (unknowns, reach), &r);
         // Normal equations: (JᵀJ + λ·diag(JᵀJ) + ε) Δ = −Jᵀr.
         let mut jtj = vec![0.0; n * n];
         let mut jtr = vec![0.0; n];
@@ -2914,5 +3196,79 @@ mod tests {
         // A real half turn keeps its angle.
         let (_, ang) = closure_residual(ConnectorKind::Glued, &want, &half);
         assert!((ang - std::f64::consts::PI).abs() < 1e-9, "{ang}");
+    }
+
+    /// A parallelogram four-bar (`mechanism_assembly.rs`' `FOURBAR`): two cranks on ground
+    /// pins, a coupler on their far pins — the fourth pivot closes the loop.
+    const FOURBAR: &str = r#"
+        struct Pin { d: Length }
+        fn crank() -> (Solid, Solid, Solid) {
+            let bore = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+            let pin = move(rotate(cylinder(6mm, 4mm, datum_z()), 0, 0, 1, -90deg), 30mm, 0mm, 4mm);
+            let bar = cut(move(box(40mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+            return (fuse(bar, pin), bore, pin);
+        }
+        fn main() {
+            process fdm;
+            let pin1 = rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg);
+            let pin2 = move(rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg), 40mm, 0mm, 0mm);
+            let base = fuse(move(box(60mm, 20mm, 3mm), -10mm, -10mm, -3mm), pin1, pin2);
+            let (k1, b1, p1) = crank();
+            let (k2, b2, p2) = crank();
+            let c1 = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+            let c2 = move(cylinder(6.4mm, 5mm, datum_z()), 40mm, 0mm, -0.5mm);
+            let koppel = cut(cut(move(box(50mm, 10mm, 4mm), -5mm, -5mm, 0mm), c1), c2);
+            pivot(provide(base.pin1, Pin { d: 6mm }, pin1), provide(k1.bore, Pin { d: 6.4mm }, b1));
+            pivot(provide(base.pin2, Pin { d: 6mm }, pin2), provide(k2.bore, Pin { d: 6.4mm }, b2));
+            pivot(provide(k1.pin, Pin { d: 6mm }, p1), provide(koppel.b1, Pin { d: 6.4mm }, c1));
+            pivot(provide(k2.pin, Pin { d: 6mm }, p2), provide(koppel.b2, Pin { d: 6.4mm }, c2));
+            let linkage = assembly(base, k1, k2, koppel);
+            emit linkage;
+        }
+    "#;
+
+    // Value: protects=the loop solver's Jacobian, whose columns re-place only the edges their
+    // unknown reaches and re-measure only the cuts it reaches, is the full walks' forward
+    // differences bit for bit — at the modeled pose and at open, perturbed poses;
+    // fails_when=a column misses an edge or a cut its unknown moves, keeps a placement of an
+    // earlier column, or writes a residual at the wrong row; why_new=the incremental columns
+    // are new; seam=none; no_claim=the solve's convergence (`mechanism_assembly.rs`)
+    #[test]
+    fn the_incremental_loop_jacobian_is_the_full_walks_bit_for_bit() {
+        let r = crate::pipeline::compile(FOURBAR);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.unwrap();
+        let g = crate::assembly::build_graph(&d);
+        let zero: Vec<Vec<f64>> = d
+            .mech_joints
+            .iter()
+            .map(|j| vec![0.0; coordinate_count(j.kind)])
+            .collect();
+        let walk = FastWalk::build(&d, &g, &zero);
+        assert!(!walk.cuts.is_empty(), "the four-bar closes a loop");
+        let mut unknowns = Vec::new();
+        for e in &walk.tree {
+            if let EdgeMotion::Joint { joint, .. } = e.motion {
+                for c in 0..coordinate_count(d.mech_joints[joint].kind) {
+                    if !unknowns.contains(&(joint, c)) {
+                        unknowns.push((joint, c));
+                    }
+                }
+            }
+        }
+        let reach: Vec<_> = unknowns.iter().map(|&(j, _)| walk.reach(j)).collect();
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for turn in [0.0, 0.3, -1.1] {
+            let mut q = zero.clone();
+            for (k, &(j, c)) in unknowns.iter().enumerate() {
+                q[j][c] = turn * (k as f64 + 1.0) / 3.0;
+            }
+            let r0 = walk.residuals(&d, &q);
+            assert!(r0.iter().all(|v| v.is_finite()));
+            let fast = jacobian(&d, &walk, &q, (&unknowns, &reach), &r0);
+            let full = jacobian(&d, &walk, &q, (&unknowns, &[]), &r0);
+            assert_eq!(bits(&fast), bits(&full), "turn {turn}");
+            assert!(fast.iter().any(|v| *v != 0.0), "turn {turn}");
+        }
     }
 }

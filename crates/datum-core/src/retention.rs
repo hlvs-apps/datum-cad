@@ -126,6 +126,7 @@ pub struct RestContact {
 }
 
 /// The raw measurement of one claim before the constrained-blocker fixpoint.
+#[derive(Clone)]
 struct Probe {
     member: usize,
     claim: RetentionClaim,
@@ -157,7 +158,7 @@ pub fn prove_retention(
         .collect();
     // Every `rest` (support member, member set down): its contact is proven whether or not
     // a claim is pending.
-    let rests: Vec<(usize, usize, usize)> = graph
+    let rest_edges: Vec<(usize, usize, usize)> = graph
         .edges
         .iter()
         .filter(|e| {
@@ -172,10 +173,9 @@ pub fn prove_retention(
             (e.connector, support, member)
         })
         .collect();
-    if pending.is_empty() && rests.is_empty() {
+    if pending.is_empty() && rest_edges.is_empty() {
         return RetentionReport::default();
     }
-    let n = graph.parts.len();
     let shape_of = |m: usize| {
         graph
             .parts
@@ -196,7 +196,7 @@ pub fn prove_retention(
                 })
             })
             .collect(),
-        rests: rests
+        rests: rest_edges
             .iter()
             .map(|&(connector, support, member)| RestContact {
                 connector,
@@ -210,56 +210,18 @@ pub fn prove_retention(
             .collect(),
         untraced: Vec::new(),
     };
-    // A screwed part the view could not reduce to its turn core (W0771) stands at its
-    // modeled angle: never a stop, and no claim of its own passes.
-    let (mut placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
-        Ok(l) => (l.placements, l.untraced),
-        Err(d) => {
-            let why = d
-                .first()
-                .map(|d| format!("geometry could not be built: {}", d.message))
-                .unwrap_or_else(|| "geometry could not be built".into());
-            return indeterminate_all(&why);
-        }
+    let claims: Vec<(usize, RetentionClaim)> = pending
+        .iter()
+        .flat_map(|l| l.claims.iter().map(move |c| (l.member, *c)))
+        .collect();
+    let Measured {
+        rests,
+        untraced,
+        probes,
+    } = match measure_memoized(design, graph, _solved, &rest_edges, &claims, backend) {
+        Ok(m) => m,
+        Err(why) => return indeterminate_all(&why),
     };
-    if !design.printed_leaves.is_empty() {
-        if let Err(d) = crate::spring_pose::printed::apply_working_members(
-            design,
-            graph,
-            _solved,
-            &mut placements,
-            false,
-            backend,
-        ) {
-            return indeterminate_all(&d.message);
-        }
-    }
-    let handles: Vec<Option<Handle>> = graph
-        .parts
-        .iter()
-        .map(|p| placement_of(&placements, p.shape))
-        .collect();
-    let bboxes: Vec<Option<BBox>> = handles
-        .iter()
-        .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
-        .collect();
-    let mut rests: Vec<RestContact> = rests
-        .iter()
-        .map(|&(connector, support, member)| {
-            rest_contact(
-                design,
-                graph,
-                backend,
-                &handles,
-                &untraced,
-                connector,
-                support,
-                member,
-                shape_of(member),
-            )
-        })
-        .collect();
-    confirm_rest_gaps(design, graph, backend, &mut rests);
     if pending.is_empty() {
         return RetentionReport {
             results: Vec::new(),
@@ -267,6 +229,7 @@ pub fn prove_retention(
             untraced,
         };
     }
+    let n = graph.parts.len();
 
     // RIGID CLUSTERS: parts screwed / glued / attached together move as one body. A hub
     // or carriage (an `Axial` claim) moves with its own cluster and is captured only by its
@@ -295,49 +258,6 @@ pub fn prove_retention(
                 unrested[m] = true;
                 floating[m] |= r.status == Status::Fail;
             }
-        }
-    }
-    let mut shared = AxialShared::default();
-    let mut probes: Vec<Probe> = Vec::new();
-    for lp in &pending {
-        for claim in &lp.claims {
-            let probe = match claim.kind {
-                ClaimKind::Lift => probe_lift(backend, &handles, &bboxes, lp.member, claim),
-                ClaimKind::Axial => {
-                    let own: Vec<usize> = (0..n)
-                        .filter(|&m| cluster[m] == cluster[lp.member])
-                        .collect();
-                    let theirs: Vec<usize> = (0..n)
-                        .filter(|&m| {
-                            cluster[m] == cluster[claim.partner] && cluster[m] != cluster[lp.member]
-                        })
-                        .collect();
-                    // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
-                    let limit = axial_limit(
-                        design,
-                        graph,
-                        _solved,
-                        backend,
-                        &mut shared,
-                        &handles,
-                        &bboxes,
-                        lp.member,
-                        claim,
-                    );
-                    probe_axial(
-                        backend,
-                        &mut shared,
-                        &handles,
-                        &bboxes,
-                        (lp.member, claim),
-                        (&own, &theirs),
-                        limit,
-                        &untraced,
-                    )
-                }
-                ClaimKind::Spin => probe_spin(backend, &handles, lp.member, claim),
-            };
-            probes.push(probe);
         }
     }
 
@@ -474,6 +394,299 @@ pub fn prove_retention(
         rests,
         untraced,
     }
+}
+
+/// What [`prove_retention`] measures on the geometry: every `rest`'s contact, the screwed
+/// parts the view could not turn, and each claim's probe (in claim order).
+#[derive(Clone)]
+struct Measured {
+    rests: Vec<RestContact>,
+    untraced: Vec<crate::mechanism::UntracedTurn>,
+    probes: Vec<Probe>,
+}
+
+/// The last retention view measured on this thread: its design, graph and solve, the
+/// backend type, and what was measured (`rests` / `untraced` in full, the probes of the
+/// claims asked so far).
+struct Memo {
+    backend: &'static str,
+    design: Design,
+    graph: AssemblyGraph,
+    solved: SolveResult,
+    rests: Vec<RestContact>,
+    untraced: Vec<crate::mechanism::UntracedTurn>,
+    probes: Vec<Probe>,
+}
+
+thread_local! {
+    static MEMO: std::cell::RefCell<Option<Memo>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A thread's retention memo, handed to another thread ([`take_thread_memo`] /
+/// [`adopt_thread_memo`]): the motion check's side lane measures the spring scene's
+/// retention, and the thread that runs the assembly's own retention proofs reuses it. The
+/// memo holds what was measured of a view, its graph and solve on a backend type — plain
+/// values, the same whichever thread or backend instance measured them.
+pub(crate) struct ThreadMemo(Memo);
+
+/// This thread's retention memo, taken out (`None` when it has none).
+pub(crate) fn take_thread_memo() -> Option<ThreadMemo> {
+    MEMO.with(|memo| memo.borrow_mut().take()).map(ThreadMemo)
+}
+
+/// Make `memo` this thread's retention memo (in place of its own): the last retention view
+/// measured for this thread, as if measured here.
+pub(crate) fn adopt_thread_memo(memo: ThreadMemo) {
+    MEMO.with(|slot| *slot.borrow_mut() = Some(memo.0));
+}
+
+/// [`measure`], memoized: a check run proves retention on the same retention view more
+/// than once (the spring scene of the motion check, then the assembly's own proof, which
+/// differ only in which claims are pending). Every measurement is a function of the view,
+/// its graph and solve, the backend and the claim alone — never of the other claims or of
+/// which parts are flagged — so a claim measured before is reused, and only the new ones
+/// are measured. Results are exactly those of measuring again.
+fn measure_memoized<B: GeometryBackend>(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    rest_edges: &[(usize, usize, usize)],
+    claims: &[(usize, RetentionClaim)],
+    backend: &mut B,
+) -> Result<Measured, String> {
+    let kind = std::any::type_name::<B>();
+    let hit = MEMO.with(|memo| {
+        let memo = memo.borrow();
+        let m = memo.as_ref()?;
+        if m.backend != kind || m.graph != *graph || m.solved != *solved || m.design != *design {
+            return None;
+        }
+        let probes = claims
+            .iter()
+            .map(|(member, claim)| {
+                m.probes
+                    .iter()
+                    .find(|p| p.member == *member && p.claim == *claim)
+                    .cloned()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Measured {
+            rests: m.rests.clone(),
+            untraced: m.untraced.clone(),
+            probes,
+        })
+    });
+    if let Some(hit) = hit {
+        if crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]   retention: {} claims reused",
+                claims.len()
+            );
+        }
+        return Ok(hit);
+    }
+    if crate::ride_assembly::profiling() {
+        MEMO.with(|memo| {
+            if let Some(m) = memo.borrow().as_ref() {
+                eprintln!(
+                    "[assembly-profile]   retention: measured again (same backend {}, graph {}, solve {}, design {})",
+                    m.backend == kind,
+                    m.graph == *graph,
+                    m.solved == *solved,
+                    m.design == *design
+                );
+            }
+        });
+    }
+    let measured = measure(design, graph, solved, rest_edges, claims, backend)?;
+    MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        let same = memo.as_ref().is_some_and(|m| {
+            m.backend == kind && m.graph == *graph && m.solved == *solved && m.design == *design
+        });
+        if !same {
+            *memo = Some(Memo {
+                backend: kind,
+                design: design.clone(),
+                graph: graph.clone(),
+                solved: solved.clone(),
+                rests: measured.rests.clone(),
+                untraced: measured.untraced.clone(),
+                probes: Vec::new(),
+            });
+        }
+        if let Some(m) = memo.as_mut() {
+            for p in &measured.probes {
+                if !m
+                    .probes
+                    .iter()
+                    .any(|q| q.member == p.member && q.claim == p.claim)
+                {
+                    m.probes.push(p.clone());
+                }
+            }
+        }
+    });
+    Ok(measured)
+}
+
+/// Lower the view and measure every rest contact and every claim's probe (`Err`: the
+/// geometry could not be built, the reason).
+fn measure<B: GeometryBackend>(
+    design: &Design,
+    graph: &AssemblyGraph,
+    _solved: &SolveResult,
+    rest_edges: &[(usize, usize, usize)],
+    claims: &[(usize, RetentionClaim)],
+    backend: &mut B,
+) -> Result<Measured, String> {
+    let n = graph.parts.len();
+    let shape_of = |m: usize| {
+        graph
+            .parts
+            .get(m)
+            .map(|p| p.shape)
+            .unwrap_or(crate::ir::ShapeId(0))
+    };
+    // A screwed part the view could not reduce to its turn core (W0771) stands at its
+    // modeled angle: never a stop, and no claim of its own passes.
+    let (mut placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
+        Ok(l) => (l.placements, l.untraced),
+        Err(d) => {
+            return Err(d
+                .first()
+                .map(|d| format!("geometry could not be built: {}", d.message))
+                .unwrap_or_else(|| "geometry could not be built".into()));
+        }
+    };
+    if !design.printed_leaves.is_empty() {
+        crate::spring_pose::printed::apply_working_members(
+            design,
+            graph,
+            _solved,
+            &mut placements,
+            false,
+            backend,
+        )
+        .map_err(|d| d.message)?;
+    }
+    let handles: Vec<Option<Handle>> = graph
+        .parts
+        .iter()
+        .map(|p| placement_of(&placements, p.shape))
+        .collect();
+    let bboxes: Vec<Option<BBox>> = handles
+        .iter()
+        .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
+        .collect();
+    let mut rests: Vec<RestContact> = rest_edges
+        .iter()
+        .map(|&(connector, support, member)| {
+            rest_contact(
+                design,
+                graph,
+                backend,
+                &handles,
+                &untraced,
+                connector,
+                support,
+                member,
+                shape_of(member),
+            )
+        })
+        .collect();
+    confirm_rest_gaps(design, graph, backend, &mut rests);
+    let cluster = rigid_clusters(design, graph);
+    let mut shared = AxialShared::default();
+    let t_claims = std::time::Instant::now();
+    let mut probes: Vec<Probe> = Vec::new();
+    for &(member, ref claim) in claims {
+        let t_claim = std::time::Instant::now();
+        let probe = match claim.kind {
+            ClaimKind::Lift => probe_lift(backend, &handles, &bboxes, member, claim),
+            ClaimKind::Axial => {
+                let own: Vec<usize> = (0..n).filter(|&m| cluster[m] == cluster[member]).collect();
+                let theirs: Vec<usize> = (0..n)
+                    .filter(|&m| {
+                        cluster[m] == cluster[claim.partner] && cluster[m] != cluster[member]
+                    })
+                    .collect();
+                // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
+                let limit = axial_limit(
+                    design,
+                    graph,
+                    _solved,
+                    backend,
+                    &mut shared,
+                    &handles,
+                    &bboxes,
+                    member,
+                    claim,
+                );
+                if crate::ride_assembly::profiling() {
+                    eprintln!(
+                        "[assembly-profile]   retention axial #{member} on #{}: limit {limit:?}, own {} theirs {}",
+                        claim.partner,
+                        own.len(),
+                        theirs.len()
+                    );
+                }
+                probe_axial(
+                    backend,
+                    &mut shared,
+                    &handles,
+                    &bboxes,
+                    (member, claim),
+                    (&own, &theirs),
+                    limit,
+                    &untraced,
+                )
+            }
+            ClaimKind::Spin => probe_spin(backend, &handles, member, claim),
+        };
+        if t_claim.elapsed().as_secs_f64() > 1.0 {
+            use std::sync::atomic::Ordering::Relaxed;
+            crate::ride_assembly::note(
+                &format!(
+                    "  retention claim part #{member} {:?} (partner #{}, axis {:?}): hits {:?}, tainted {}; sweep kernel {} booleans {:.1} s, {} clear windows {:.1} s for {} samples, at rest {} booleans {:.1} s so far",
+                    claim.kind,
+                    claim.partner,
+                    claim.axis,
+                    probe.hits,
+                    probe.tainted,
+                    SWEEP_KERNEL.load(Relaxed),
+                    SWEEP_KERNEL_MICROS.load(Relaxed) as f64 * 1e-6,
+                    SWEEP_WINDOWS.load(Relaxed),
+                    SWEEP_WINDOW_MICROS.load(Relaxed) as f64 * 1e-6,
+                    SWEEP_WINDOW_SAMPLES.load(Relaxed),
+                    REST_KERNEL.load(Relaxed),
+                    REST_KERNEL_MICROS.load(Relaxed) as f64 * 1e-6
+                ),
+                t_claim,
+            );
+        }
+        probes.push(probe);
+    }
+    if crate::ride_assembly::profiling() {
+        use std::sync::atomic::Ordering::Relaxed;
+        eprintln!(
+            "[assembly-profile]   retention: {} claims measured: {:.3} s; so far sweep kernel {} booleans {:.1} s, {} clear windows {:.1} s for {} samples, at rest {} booleans {:.1} s",
+            claims.len(),
+            t_claims.elapsed().as_secs_f64(),
+            SWEEP_KERNEL.load(Relaxed),
+            SWEEP_KERNEL_MICROS.load(Relaxed) as f64 * 1e-6,
+            SWEEP_WINDOWS.load(Relaxed),
+            SWEEP_WINDOW_MICROS.load(Relaxed) as f64 * 1e-6,
+            SWEEP_WINDOW_SAMPLES.load(Relaxed),
+            REST_KERNEL.load(Relaxed),
+            REST_KERNEL_MICROS.load(Relaxed) as f64 * 1e-6
+        );
+    }
+    Ok(Measured {
+        rests,
+        untraced,
+        probes,
+    })
 }
 
 /// The deterministic constrained-blocker fixpoint: at most `retained.len()` rounds, in
@@ -1320,7 +1533,13 @@ struct AxialShared {
     /// Mechanism connector → its finished engagement ([`rod_engagement`]), measured once for
     /// both of its claims.
     engagement: std::collections::BTreeMap<usize, Option<(f64, f64)>>,
+    /// Every [`axial_sweep`] so far, by its moving and partner members, direction and limit
+    /// (bit patterns): a carriage on several parallel guides (a yoke on three legs) makes
+    /// one claim per guide, and each sweeps the same cluster the same way.
+    sweeps: std::collections::BTreeMap<AxialSweepKey, (Vec<usize>, bool)>,
 }
+
+type AxialSweepKey = (Vec<usize>, Vec<usize>, [u64; 3], Option<u64>);
 
 /// An AXIAL claim: the claimant's whole rigid cluster (`own`) slides along the claim axis
 /// and the first member of the partner's cluster (`theirs`) it runs into WITHIN the proven
@@ -1417,8 +1636,35 @@ fn axial_sweep(
     d: [f64; 3],
     limit: Option<f64>,
 ) -> (Vec<usize>, bool) {
+    let key: AxialSweepKey = (
+        moving.to_vec(),
+        theirs.to_vec(),
+        d.map(f64::to_bits),
+        limit.map(f64::to_bits),
+    );
+    if let Some(done) = shared.sweeps.get(&key) {
+        return done.clone();
+    }
+    let done = axial_sweep_once(backend, shared, handles, bboxes, moving, theirs, d, limit);
+    shared.sweeps.insert(key, done.clone());
+    done
+}
+
+/// [`axial_sweep`], measured.
+#[allow(clippy::too_many_arguments)]
+fn axial_sweep_once(
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    moving: &[usize],
+    theirs: &[usize],
+    d: [f64; 3],
+    limit: Option<f64>,
+) -> (Vec<usize>, bool) {
     let mut tainted = false;
     let mut parts = Vec::new();
+    let mut pieces = Vec::new();
     let mut bb: Option<BBox> = None;
     for &m in moving {
         match (
@@ -1427,6 +1673,7 @@ fn axial_sweep(
         ) {
             (Some(h), Some(b)) => {
                 parts.push(h);
+                pieces.push((h, b));
                 bb = Some(match bb {
                     Some(x) => BBox {
                         min: std::array::from_fn(|k| x.min[k].min(b.min[k])),
@@ -1469,7 +1716,17 @@ fn axial_sweep(
     if !(travel.is_finite() && step.is_finite() && step > 0.0) {
         return (Vec::new(), true);
     }
+    let pieces = if parts.len() > 1 { pieces } else { Vec::new() };
+    let sweep = Sweep {
+        h,
+        pieces: &pieces,
+        d,
+        start: LIFT_EPSILON_MM,
+        travel,
+        step,
+    };
     let mut candidates: Vec<(usize, Handle, BBox)> = Vec::new();
+    let mut windows: Vec<ClearWindow> = Vec::new();
     for &c in theirs {
         let (Some(ch), Some(cb)) = (
             handles.get(c).copied().flatten(),
@@ -1478,12 +1735,17 @@ fn axial_sweep(
             tainted = true;
             continue;
         };
+        let mut window = ClearWindow::default();
         // A part of the partner that already overlaps the cluster at rest is not a stop.
         if boxes_overlap(&bb, &cb) {
-            let at_rest = *shared
-                .rest
-                .entry((h, ch))
-                .or_insert_with(|| backend.common_volume(h, ch).map_err(|_| ()));
+            let at_rest = match shared.rest.get(&(h, ch)) {
+                Some(&v) => v,
+                None => {
+                    let v = rest_overlap(backend, &sweep, (ch, &cb), &mut window);
+                    shared.rest.insert((h, ch), v);
+                    v
+                }
+            };
             match at_rest {
                 Ok(v) if v.is_finite() && v <= MOTION_CLEARANCE_ALLOWANCE => {}
                 Ok(v) if v.is_finite() => continue,
@@ -1494,18 +1756,9 @@ fn axial_sweep(
             }
         }
         candidates.push((c, ch, cb));
+        windows.push(window);
     }
-    let (hits, swept_tainted) = mesh_lift_sweep(
-        backend,
-        h,
-        &bb,
-        d,
-        &candidates,
-        LIFT_EPSILON_MM,
-        travel,
-        step,
-        true,
-    );
+    let (hits, swept_tainted) = mesh_lift_sweep(backend, &sweep, &bb, &candidates, windows, true);
     (hits, tainted || swept_tainted)
 }
 
@@ -1553,9 +1806,18 @@ fn probe_lift(
         probe.tainted = true;
         return probe;
     }
+    let sweep = Sweep {
+        h,
+        pieces: &[],
+        d,
+        start: LIFT_EPSILON_MM,
+        travel,
+        step,
+    };
     // Candidates: every other member except the nest partner, minus any that already
     // overlaps the seated part (an interference would read as a block everywhere).
-    let mut candidates: Vec<usize> = Vec::new();
+    let mut cands: Vec<(usize, Handle, BBox)> = Vec::new();
+    let mut windows: Vec<ClearWindow> = Vec::new();
     for (c, (ch, cb)) in handles.iter().zip(bboxes.iter()).enumerate() {
         // A nest's own pocket never retains (it is open toward the lift); a pin's part
         // may stop its hub (a shoulder screw's head does).
@@ -1566,8 +1828,9 @@ fn probe_lift(
             probe.tainted = true;
             continue;
         };
+        let mut window = ClearWindow::default();
         if boxes_overlap(&bb, &cb) {
-            match backend.common_volume(h, ch) {
+            match rest_overlap(backend, &sweep, (ch, &cb), &mut window) {
                 Ok(v) if v.is_finite() && v <= MOTION_CLEARANCE_ALLOWANCE => {}
                 Ok(v) if v.is_finite() => continue, // pre-existing overlap: never a blocker
                 _ => {
@@ -1576,23 +1839,10 @@ fn probe_lift(
                 }
             }
         }
-        candidates.push(c);
+        cands.push((c, ch, cb));
+        windows.push(window);
     }
-    let cands: Vec<(usize, Handle, BBox)> = candidates
-        .iter()
-        .filter_map(|&c| Some((c, handles[c]?, bboxes[c]?)))
-        .collect();
-    let (hits, tainted) = mesh_lift_sweep(
-        backend,
-        h,
-        &bb,
-        d,
-        &cands,
-        LIFT_EPSILON_MM,
-        travel,
-        step,
-        false,
-    );
+    let (hits, tainted) = mesh_lift_sweep(backend, &sweep, &bb, &cands, windows, false);
     probe.hits = hits;
     probe.tainted |= tainted;
     probe.hits.sort_unstable();
@@ -1670,24 +1920,255 @@ pub(crate) fn lift_sweep(
     (hits, tainted)
 }
 
+/// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1`): the kernel booleans of the mesh
+/// sweeps and their time, the separations of their clear windows ([`ClearWindow`]), their
+/// time and the samples the windows decided, and the kernel booleans of the at-rest overlap
+/// test ([`rest_overlap`]) and their time. Counters only — never read by a decision.
+static SWEEP_KERNEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SWEEP_KERNEL_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SWEEP_WINDOWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SWEEP_WINDOW_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SWEEP_WINDOW_SAMPLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REST_KERNEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REST_KERNEL_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How far (mm) inside its measured separation a [`ClearWindow`] ends: far above the
+/// kernel's distance accuracy, so every offset it clears is a positive distance from the
+/// candidate.
+const CLEAR_WINDOW_MARGIN_MM: f64 = 1.0e-3;
+
+/// The stretch of a sweep PROVEN clear of one candidate the meshes cannot judge (it has no
+/// collision mesh), so that its samples need no kernel boolean each.
+///
+/// The moving members that can reach the candidate anywhere in the sweep or at rest (`body`:
+/// every one whose box, swept from rest to one step past the last sample, meets the
+/// candidate's) are measured at the offset `s0` that needs it: their SEPARATION `g` from the
+/// candidate (0 for touching, overlapping or nested bodies, so a positive one proves them
+/// apart). A translation by `t` moves every point by `|t|`, so at any offset `s` with
+/// `|s − s0| ≤ g − m` ([`CLEAR_WINDOW_MARGIN_MM`]) they are still at least `m` apart — and the
+/// members a sample would measure (those whose moved box meets the candidate's) are among
+/// them. They share no volume with it: the sample is clear, which is what its common volume
+/// (0, below the press-fit allowance) decides. A separation of 0 or one that cannot be measured
+/// proves nothing; the samples are measured by the kernel as before (the next separation is
+/// tried 2, then 4, 8, … samples later, so bodies in contact pay a few probes, not one per
+/// sample).
+#[derive(Clone, Default)]
+struct ClearWindow {
+    /// The offsets proven clear, `[lo, hi]`.
+    clear: Option<[f64; 2]>,
+    /// The members that can reach the candidate, as one shape at offset 0 (`Err`: none, or it
+    /// could not be built).
+    body: Option<Result<Handle, ()>>,
+    /// The first sample at which a new separation may be tried, and the samples to wait
+    /// after the next one that proves nothing.
+    next: usize,
+    backoff: usize,
+}
+
+/// One translation sweep of a moving body: the body `h` (with its `pieces` and their boxes
+/// when it is a compound of several members), the unit direction `d`, and its samples from
+/// `start` to `travel` mm every `step` mm.
+#[derive(Clone, Copy)]
+struct Sweep<'a> {
+    h: Handle,
+    pieces: &'a [(Handle, BBox)],
+    d: [f64; 3],
+    start: f64,
+    travel: f64,
+    step: f64,
+}
+
+impl ClearWindow {
+    /// Whether the sample `sample` at `offset` is proven clear of the candidate `(ch, cb)` —
+    /// by the window so far, or by a new separation measured there.
+    fn clears(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        sweep: &Sweep,
+        cand: (Handle, &BBox),
+        sample: usize,
+        offset: f64,
+    ) -> bool {
+        if let Some([lo, hi]) = self.clear {
+            if lo <= offset && offset <= hi {
+                SWEEP_WINDOW_SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
+        }
+        if sample < self.next {
+            return false;
+        }
+        if self.measure(backend, sweep, cand, offset) {
+            SWEEP_WINDOW_SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return true;
+        }
+        self.proved_nothing(sample);
+        false
+    }
+
+    /// A separation at sample `sample` proved nothing: wait twice as long as last time.
+    fn proved_nothing(&mut self, sample: usize) {
+        self.backoff = (2 * self.backoff).max(2);
+        self.next = sample + self.backoff;
+    }
+
+    /// Measure the separation of the reaching members at `offset` from the candidate: on a
+    /// positive one the window becomes the offsets it proves clear (`offset` among them).
+    fn measure(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        sweep: &Sweep,
+        (ch, cb): (Handle, &BBox),
+        offset: f64,
+    ) -> bool {
+        let d = sweep.d;
+        let body = *self.body.get_or_insert_with(|| {
+            if sweep.pieces.is_empty() {
+                return Ok(sweep.h);
+            }
+            // Every member whose box meets the candidate's at rest or at some sample: its box
+            // swept from rest to one step past the last sample.
+            let a = sweep.start.min(sweep.travel).min(0.0);
+            let b = sweep.start.max(sweep.travel).max(0.0) + sweep.step;
+            let reach: Vec<Handle> = sweep
+                .pieces
+                .iter()
+                .filter(|(_, pb)| {
+                    let swept = BBox {
+                        min: std::array::from_fn(|i| {
+                            (pb.min[i] + a * d[i]).min(pb.min[i] + b * d[i])
+                        }),
+                        max: std::array::from_fn(|i| {
+                            (pb.max[i] + a * d[i]).max(pb.max[i] + b * d[i])
+                        }),
+                    };
+                    boxes_overlap(&swept, cb)
+                })
+                .map(|(p, _)| *p)
+                .collect();
+            match reach.len() {
+                0 => Err(()),
+                n if n == sweep.pieces.len() => Ok(sweep.h),
+                _ => backend.compound(&reach).map_err(|_| ()),
+            }
+        });
+        let t = std::time::Instant::now();
+        let shift = [d[0] * offset, d[1] * offset, d[2] * offset];
+        let gap = body
+            .ok()
+            .and_then(|b| backend.locate(b, [0.0; 3], 0.0, shift).ok())
+            .and_then(|moved| backend.separation(moved, ch).ok());
+        SWEEP_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        SWEEP_WINDOW_MICROS.fetch_add(
+            t.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        match gap {
+            Some(g) if g.is_finite() && g > CLEAR_WINDOW_MARGIN_MM => {
+                let r = g - CLEAR_WINDOW_MARGIN_MM;
+                self.clear = Some([offset - r, offset + r]);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The members of `pieces` whose box, moved by `shift`, meets the candidate's box `cb`.
+fn pieces_near(pieces: &[(Handle, BBox)], shift: [f64; 3], cb: &BBox) -> Vec<Handle> {
+    pieces
+        .iter()
+        .filter(|(_, b)| {
+            let moved = BBox {
+                min: std::array::from_fn(|i| b.min[i] + shift[i]),
+                max: std::array::from_fn(|i| b.max[i] + shift[i]),
+            };
+            boxes_overlap(&moved, cb)
+        })
+        .map(|(p, _)| *p)
+        .collect()
+}
+
+/// The common volume of the moving body AT REST and the candidate `(ch, cb)` — the test that
+/// leaves out a candidate already overlapping it (an interference would read as a block all
+/// along the sweep). When the sweep judges on the collision meshes (the body has one), a pair
+/// proven apart shares nothing: meshes apart beyond both deviations, or — for a candidate
+/// without a mesh — a positive separation, which also opens the candidate's first clear window
+/// (`window`, reused by the sweep). Both are the 0 a boolean of two disjoint solids measures;
+/// any other pair is the kernel's boolean, as before.
+fn rest_overlap(
+    backend: &mut impl GeometryBackend,
+    sweep: &Sweep,
+    (ch, cb): (Handle, &BBox),
+    window: &mut ClearWindow,
+) -> Result<f64, ()> {
+    if !sweep.pieces.is_empty() && pieces_near(sweep.pieces, [0.0; 3], cb).is_empty() {
+        // No member's box meets the candidate's: the kernel's own box test skips every solid
+        // pair, and its common volume is 0.
+        return Ok(0.0);
+    }
+    if crate::collide::enabled() {
+        if let Some(mesh) = backend.collision_mesh(sweep.h) {
+            match backend.collision_mesh(ch) {
+                Some(cm) => {
+                    let v =
+                        crate::collide::judge_verdict(&mesh, &cm, MOTION_CLEARANCE_ALLOWANCE, 1.0);
+                    if matches!(v, crate::collide::Verdict::Apart(_)) {
+                        return Ok(0.0);
+                    }
+                }
+                None => {
+                    if window.measure(backend, sweep, (ch, cb), 0.0) {
+                        return Ok(0.0);
+                    }
+                    window.proved_nothing(0);
+                }
+            }
+        }
+    }
+    let t = std::time::Instant::now();
+    let v = backend.common_volume(sweep.h, ch).map_err(|_| ());
+    REST_KERNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    REST_KERNEL_MICROS.fetch_add(
+        t.elapsed().as_micros() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    v
+}
+
 /// [`lift_sweep`] for the retention proof, judged on the COLLISION MESHES
 /// ([`crate::collide`]) first: the same offsets, candidates and hit order; a pose whose
 /// meshes are apart or only in contact is clear, a proven overlap above the press-fit
 /// allowance is a block, and an undecided one is measured by the kernel as before. Without
 /// meshes (or with [`crate::collide::MESH_ENV`] off) it is exactly [`lift_sweep`].
-#[allow(clippy::too_many_arguments)]
+///
+/// The sweep's `pieces`: when the moving body is a compound of several members, each of them
+/// with its box — a sample the meshes leave to the kernel then measures only the members
+/// whose moved box meets the candidate's (every other solid pair is out of the kernel's own box
+/// test and adds nothing, so the volume is the same), instead of moving the whole compound.
+///
+/// A candidate is meshed when a sample first meets its box (one the sweep never reaches is
+/// never meshed — a candidate's mesh is the same whenever it is asked for). A candidate WITHOUT
+/// a mesh is cleared over whole stretches of the sweep by one separation each (its
+/// [`ClearWindow`] in `windows`, one per candidate, perhaps opened at rest by [`rest_overlap`])
+/// before any sample of it is measured by a boolean.
 fn mesh_lift_sweep(
     backend: &mut impl GeometryBackend,
-    h: Handle,
+    sweep: &Sweep,
     bb: &BBox,
-    axis: [f64; 3],
     candidates: &[(usize, Handle, BBox)],
-    start: f64,
-    travel: f64,
-    step: f64,
+    mut windows: Vec<ClearWindow>,
     first_hit: bool,
 ) -> (Vec<usize>, bool) {
     use crate::collide::Verdict;
+    let Sweep {
+        h,
+        pieces,
+        d,
+        start,
+        travel,
+        step,
+    } = *sweep;
     let mesh = if crate::collide::enabled() {
         backend.collision_mesh(h)
     } else {
@@ -1695,14 +2176,12 @@ fn mesh_lift_sweep(
     };
     let Some(mesh) = mesh else {
         return lift_sweep(
-            backend, h, bb, axis, candidates, start, travel, step, first_hit,
+            backend, h, bb, d, candidates, start, travel, step, first_hit,
         );
     };
-    let meshes: Vec<Option<crate::collide::MeshInstance>> = candidates
-        .iter()
-        .map(|(_, ch, _)| backend.collision_mesh(*ch))
-        .collect();
-    let d = axis;
+    let mut meshes: Vec<Option<Option<crate::collide::MeshInstance>>> =
+        vec![None; candidates.len()];
+    windows.resize_with(candidates.len(), ClearWindow::default);
     let mut hits = Vec::new();
     let mut tainted = false;
     let mut remaining: Vec<usize> = (0..candidates.len()).collect();
@@ -1710,6 +2189,7 @@ fn mesh_lift_sweep(
         return (hits, true);
     }
     let mut offset = start;
+    let mut sample = 0usize;
     while offset <= travel + 1e-9 && !remaining.is_empty() {
         let shift = [d[0] * offset, d[1] * offset, d[2] * offset];
         let moved_bb = BBox {
@@ -1734,22 +2214,63 @@ fn mesh_lift_sweep(
         ));
         let mut kernel_moved: Option<Result<Handle, ()>> = None;
         for k in touching {
-            let (c, ch, _) = candidates[k];
+            let (c, ch, cb) = candidates[k];
+            let near = pieces_near(pieces, shift, &cb);
+            if !pieces.is_empty() && near.is_empty() {
+                // No member reaches the candidate: nothing in common, clear (each member's
+                // mesh lies inside its box, so the meshes are apart too) — neither judged nor
+                // meshed.
+                continue;
+            }
             let verdict = meshes[k]
+                .get_or_insert_with(|| backend.collision_mesh(ch))
                 .as_ref()
                 .map(|cm| crate::collide::judge_verdict(&moved_mesh, cm, PRESS_FIT_ALLOWANCE, 1.0));
             let status = match verdict {
                 Some(Verdict::Apart(_) | Verdict::Touch) => Status::Pass,
                 Some(Verdict::Collide) => Status::Fail,
                 Some(Verdict::Unsure) | None => {
-                    let moved = *kernel_moved.get_or_insert_with(|| {
-                        backend.locate(h, [0.0; 3], 0.0, shift).map_err(|_| ())
-                    });
+                    // Meshes that overlap deeper than their contact band are no separation:
+                    // only a candidate the meshes cannot judge at all is windowed.
+                    if verdict.is_none()
+                        && windows[k].clears(backend, sweep, (ch, &cb), sample, offset)
+                    {
+                        continue;
+                    }
+                    let moved = if pieces.is_empty() || near.len() == pieces.len() {
+                        *kernel_moved.get_or_insert_with(|| {
+                            backend.locate(h, [0.0; 3], 0.0, shift).map_err(|_| ())
+                        })
+                    } else {
+                        backend
+                            .compound(&near)
+                            .and_then(|part| backend.locate(part, [0.0; 3], 0.0, shift))
+                            .map_err(|_| ())
+                    };
                     match moved {
-                        Ok(m) => match backend.common_volume(m, ch).map(decide_block) {
-                            Ok(st) => st,
-                            Err(_) => Status::Indeterminate,
-                        },
+                        Ok(m) => {
+                            let t = std::time::Instant::now();
+                            let r = backend.common_volume(m, ch).map(decide_block);
+                            if crate::ride_assembly::profiling() && t.elapsed().as_secs_f64() > 0.3
+                            {
+                                eprintln!(
+                                    "[assembly-profile]     sweep boolean vs #{c} at {offset:.2} mm ({} of {} pieces): {:?} {:.2} s",
+                                    near.len(),
+                                    pieces.len(),
+                                    r.as_ref().ok(),
+                                    t.elapsed().as_secs_f64()
+                                );
+                            }
+                            SWEEP_KERNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            SWEEP_KERNEL_MICROS.fetch_add(
+                                t.elapsed().as_micros() as u64,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            match r {
+                                Ok(st) => st,
+                                Err(_) => Status::Indeterminate,
+                            }
+                        }
                         Err(()) => Status::Indeterminate,
                     }
                 }
@@ -1767,6 +2288,7 @@ fn mesh_lift_sweep(
             }
         }
         offset += step;
+        sample += 1;
     }
     (hits, tainted)
 }
@@ -2017,6 +2539,49 @@ mod tests {
         );
         assert!(!loose.has_definite_loose());
         assert!(retention_diagnostics(&d, &report).is_empty());
+    }
+
+    // Value: protects=a retention memo measured on one thread (the motion check's side lane)
+    // moves whole to another thread, which reuses it as its own, and the proof there reads
+    // the same as one measured afresh; fails_when=the hand-over loses or alters the memo,
+    // leaves it behind on the lane, or an adopted memo changes a verdict; why_new=the side
+    // lane builds the spring scene off the thread that runs the retention proofs;
+    // seam=take_thread_memo / adopt_thread_memo; no_claim=the kernel's verdicts themselves
+    #[test]
+    fn a_retention_memo_handed_to_another_thread_is_reused_there_unchanged() {
+        let r = compile(NESTED);
+        let d = r.design.unwrap();
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let loose = loose_parts(&d, &g, &s);
+        let (fresh, memo) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let report = prove_retention(&d, &g, &s, &loose, &mut StubBackend::new());
+                    let memo = take_thread_memo();
+                    assert!(take_thread_memo().is_none(), "taken out whole");
+                    (report, memo)
+                })
+                .join()
+                .unwrap()
+        });
+        let memo = memo.expect("the proof memoizes its measurements");
+        let probes = memo.0.probes.len();
+        assert_eq!(probes, 2, "lift + spin");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(take_thread_memo().is_none(), "a fresh thread has none");
+                adopt_thread_memo(memo);
+                MEMO.with(|m| {
+                    let m = m.borrow();
+                    let m = m.as_ref().expect("adopted");
+                    assert_eq!(m.probes.len(), probes);
+                    assert!(m.design == d && m.graph == g && m.solved == s);
+                });
+                let reused = prove_retention(&d, &g, &s, &loose, &mut StubBackend::new());
+                assert_eq!(reused, fresh);
+            });
+        });
     }
 
     #[test]

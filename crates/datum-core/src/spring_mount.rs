@@ -144,7 +144,14 @@ pub(crate) struct Scene<'a> {
     hardware: Vec<Hardware>,
     springs: Vec<Installed>,
     general: Vec<GeneralInstalled>,
+    /// Whether a member's withdrawal (its box swept by a displacement) meets an installed
+    /// general spring, by `(spring, member, displacement)` bit patterns: a pure function of
+    /// the two solids, asked again at every state the member is tried in.
+    approach: std::cell::RefCell<ApproachMemo>,
 }
+
+/// `(general spring, member, displacement bits)` → whether that withdrawal meets the spring.
+type ApproachMemo = std::collections::BTreeMap<(usize, usize, [u64; 3]), Result<bool, String>>;
 
 fn shift(mut frame: Transform, delta: [f64; 3]) -> Transform {
     frame.trans = std::array::from_fn(|i| frame.trans[i] + delta[i]);
@@ -251,6 +258,7 @@ impl<'a> Scene<'a> {
             hardware: Vec::new(),
             springs: Vec::new(),
             general: Vec::new(),
+            approach: Default::default(),
         };
         let fail = |why: String| {
             poses
@@ -324,9 +332,16 @@ impl<'a> Scene<'a> {
                 envelope: measured.envelope,
             });
         }
-        for pose in finished.general {
-            let body = pose.lower_world(design, backend)?;
-            pose.bearing(design, body, &scene.handles, backend)?;
+        // Every pose's solid and bearing first (the printed coils measured in concurrent
+        // batches), then each pose installed in its order: the same first failure.
+        let bodies = spring_pose::general::lower_and_bear(
+            design,
+            &finished.general,
+            &scene.handles,
+            backend,
+        );
+        for (pose, body) in finished.general.into_iter().zip(bodies) {
+            let body = body?;
             scene.general.push(GeneralInstalled::new(
                 design,
                 pose,

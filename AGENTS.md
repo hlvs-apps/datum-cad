@@ -104,8 +104,8 @@ against `datum --help`.
 | `datum fusion-push <design>.fusion.ts [--session <id> [--start-at <k>]] [--project <name> [--name <doc>] [--hub <name>]] [--folder <id> \| --into <folder> \| --tree <root>] [--force] [--dry-run] [--only <part>]… [--keep-going] [--keep-session] [--checks-only]` | Runs an export's scripts in CLOUD Fusion over the Fusion MCP server (`src/fusion_push.rs`, MCP Streamable HTTP via `ureq`): a documents export's `LIBRARY` scripts first (its library document stays open, unsaved, until the end), its `PARAMETERS` script (saved as `<name> parameters` into the folder, open while the parts build, closed before the assembly), then the data and stage scripts the main script's header lists, in order, then the main script, each one `invoke_fusion` → `MCP.ExecuteTypeScript` call (a long one collected with `fusion_call_result`); a script reporting a failure stops the run; `--start-at <k>` (with `--session`) resumes a single export at the `k`-th script (a documents export resumes by running the same command again). The Fusion MCP's transport fails on a script over ~30 KB (`Ran out of stack space trying to match the regular expression`), so keep the default `DATUM_FUSION_CALL_BYTES`. A DOCUMENTS export is always pushed as an UPDATE of a folder (docs/targets/FUSION.md §14, `src/fusion_sync.rs`): `--folder <id>` / `--into <folder name>` (in `--project`'s root) an existing one, else a new folder in `--project` (every document new). It reads every document there (its datum attributes: identity `key` — a named part's naming site, else its member path —, fingerprint `fp`, `structure`, signature `sig`) and plans per document: `unchanged` (no new version; renamed when the name changed), `update` (only values moved or a rename: references refreshed, recomputed, checked, a new version of the same file), `rebuild` (the SAME document, a new version: a part EDITED in place when its timeline keeps its structure, else RESUMED after its last unchanged group, else wiped except its joint origins, which are re-pointed so outside joints on `datum:<k>` survive — docs/targets/FUSION.md §14.3; the assembly's joints and occurrences deleted and inserted again), `new`; a datum document the export no longer has is never deleted (a `note:`); one edited in Fusion since datum saved it is refused `E0929` unless `--force` (rebuilt); documents of an older export (no identity yet) are adopted by their component name, checked and stamped; `--dry-run` prints the plan only. `--tree <root>` (with `--project`; the root a folder of its root folder, made when missing) places every document into a folder TREE by the `[tree]` rules of `datum.toml` the export was made with (LANGUAGE.md §7.5, docs/targets/FUSION.md §15, `fusion_sync::plan_tree`): each document found ANYWHERE in the tree by its identity and MOVED (`DataFile.move`: the same file, no new version, references kept) when its rule gives another folder — a rename into another Rang, a retired name (→ `retired`), a subfolder grown to two or shrunk to one (`collapse`, default on: a subfolder below a top-level folder never holds a single document); folders made only where a document goes, an empty folder datum made (its ledger, `datum` / `folders` of the assembly) removed; another export's documents (`datum` / `scope`) and documents datum did not make never touched (their names protected, `E0928`); a document without a folder `E0951`, an export without `[tree]` `E0952`, an ambiguous tree `E0953`; `--tree /` places the tree at the project's root folder. `--hub <name>` (with `--project`) looks the project up in that hub and makes it the session's active hub (`E0955` no such hub, `E0956` no such project there — never created). Transient failures (`An API Object refers to a deleted Object`, cloud `InternalValidationError` opening a document, a dropped connection, a lost engine) are repeated up to 3 times with idempotent steps (a save counts by the file's version, a new document by its name); an expired login without a fresh token from `DATUM_FUSION_TOKEN_CMD` is `E0930` — run the same command again, it goes on where it stopped. `--project` saves the built document (`--name`, default the design name — a named root's part name, LANGUAGE.md §7.5) into the root folder of that project of the active hub, created when missing. Before saving into an EXISTING folder (`--folder`, or `--project`'s root folder for one document) it refuses a name a document NOT made by datum already has there (no `datum` / `export` or `parameters` stamp; `E0928`, nothing saved). Login `DATUM_FUSION_TOKEN` (a bearer token for the Fusion MCP server, e.g. an MCP client's login for it), server `DATUM_FUSION_MCP_URL` (default Autodesk's). A session it started (no `--session`) is stopped at the end unless `--keep-session`. `--only <part>` (repeatable) builds and saves only those parts of a `--documents` export, and no assembly. `--keep-going`: a part whose datum check fails is saved anyway (the assembly needs every document) and the run goes on, ending `E0926` naming it. A session the command started that gets stuck (a call over 240 s, a lost engine) is replaced (library and parameters document opened again) and the step repeated. Every build script ends with the DATUM CHECK (docs/targets/FUSION.md §12): each part's bodies against datum's own exact build of it to a 1e-4 mm SURFACE tolerance (solids equal, tight box to 1e-4 mm, volume within 1e-4 mm × area, area within 1e-4 mm × the surface's turning — bounds computed at export, `PartExpect::tolerances`; in Fusion's Y-up frame — every part is turned datum +Z → Fusion +Y at the end of its timeline), each part's joint origins against datum's joint frames, each documents-assembly occurrence (placed by its joints) against datum's solved pose, and — after the assembly, before it is saved — each `MOTION` script's moved mechanism against datum's solve there; after the assembly is saved, every `PCHECK` step on the saved documents (the folder and the parameters / assembly document names put in; a part whose derived parameter has not caught up yet is tried again after 10 s, up to 12 times), each printed with its numbers (`followed`, the part checks, the assembly's worst offset), every step run even when one did not follow — then `E0926` names the steps that did not (`--checks-only --folder <id> --name <doc> [--start-at k]` runs only the checks of an export saved there, from the `k`-th step); a passing part prints `check `<part>`: OK — …` and where its joint origins sit (`joint origins: n on a circular edge, m on a planar face, k on the component origin`), a mismatch is `E0926` (exit `1`) naming the part, the values and its bodies. Any other failure `E0925`, exit `1`. |
 | `datum assembly <PATH> [-o <out.step>]` | Analyses the EMITTED assembly — with several `emit`s each emitted assembly in turn (an `== assembly <name> ==` header per section, exit = the worst), never a shape built but not emitted; `-o` with several emitted assemblies is a usage error (exit `2`). Solve the connector graph: assembly instructions, no-loose-parts (DOF, incl. the geometric retention proof of every `nest` — `E0366`), collision, fastener tool-accessibility, collision-free insertion order (a keyed joint turns to its assembly pose, a snap joint passes its hooks through the certified interference only), and a per-joint PROOF TABLE for retained joints (assembleable / retained / free / intact / attached — each jointed part one piece, each feature fused over a real interface / kernel cross-check / free bodies / assembly — the insertion verdict, keyed retention CONDITIONAL). A MECHANISM design (printed screws, `pivot` / `slide` / `rail` / `rest`, LANGUAGE.md §9.5) also gets its loops solved, the motion sweep over every ranged coordinate, the slide-off proof of every pivot / slide / rail (`E0366`), the contact of every `rest` (`E0786`; unmeasured `W0786`, exit `3`) and mounting instructions written from the verified insertion order (incl. maneuvers). A design with DOVETAILS (`dovetail_joint` / `lap_dovetail`, LANGUAGE.md §9.3) gets a per-dovetail PROOF TABLE (retained / fit / strength / printable / intact — the analytic proofs again and the measured ones on the built halves: `E0795`–`E0799`, unmeasured `W0789`, exit `3`) and mounting instructions too ("Slide the 2 dovetail tails … Then bolt …"). A design with SPRINGS (LANGUAGE.md §9.6) gets a row per spring (operating length / angle / deflection, force or torque, bearing, clearance and strength verdicts; the force bounds over a ranged driver), the settled statics where `load` / `spring_stop` apply, and the preload mounting sequence in the insertion order (`E0840` obstructed, `W0832` not certified, exit `3`). `-o` also writes ONE assembled STEP (every member at its solved pose + bolted fastener envelopes + `panel_mount` nuts + each spring's operating body as named, coloured solids; byte-deterministic; a non-`.step` path is `E0501`, exit `2`). |
 | `datum optimize <PATH> ...` | Choose a design parameter (`--var <p> --range <lo>..<hi> --minimize\|--maximize <param\|mass>`) or a material (`--material <grams>`) from declared constraints. |
-| `datum bom <PATH>` | Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts and installed springs (LANGUAGE.md §9.6: a line per spring specification — compression, extension, torsion, disc, wave spring, O-ring, printed coil (`FDM`); every installed spring site counts, so a machine emitted in several poses lists a spring per pose; an integral printed leaf adds no line, a living hinge print is one line by its file stem) — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`). A design with part NAMES (LANGUAGE.md §7.5) adds a `named parts` list (`Qty \| Name \| Kind \| Member`, sorted by name: the named parts and assemblies the emitted deliverables hold). |
-| `datum names list\|register\|rename\|retire\|rebind\|csv\|backfill <PATH> …` | PART NAMES and the project's name REGISTRY (LANGUAGE.md §7.5, `src/names.rs`, `datum_core::naming`). `part.name = "3-BS-A-2001_Kopf";` names a part, assembly, printed-coil specification, or list of those (a string LITERAL — the second legal place for one); one name = one distinct part (the export's distinct-print rule; `E0202` / `E0203`); `datum.toml` (nearest one walking up to the repo root) holds the naming CONVENTION (a pattern of `choices` / `digits` / `text` fields; `E0204` / `E0205` with a caret into the file; a mismatch `E0206` names the wrong field; `W0201` the Verfahren code vs the part's process, `W0202` the Rang code vs assembly / single part) and names the registry `datum-names.toml` (every name ever given with its part's identity, the naming site `<file>:<fn>:<binding>`; a number of another part, retired, or another site `E0208`; not registered yet `W0200`, and `build -o` / `export` / `assembly -o` refuse it, `E0209`). `list` — every named part, its identity and registry status; `register` — record every unregistered name of an accepted design; `rename <PATH> OLD NEW` — OLD stays `retired` with `renamed_to`; `retire <PATH> NAME [--note …]` — never given again; `rebind <PATH> NAME` — the `.name` assignment moved; `csv <PATH> [--include-retired] [-o FILE]` — the PART LIST (one row per active registered name, columns from `[partlist]` of `datum.toml`, `E0965`; `;`, UTF-8 BOM, CRLF, sorted by number; `W0965` a name off the convention, `W0966` no date); `backfill <PATH> [--registered D] [--retired D] [NAME …]` (at least one date) — record a known date where the registry has none. `register` / `rename` / `retire` stamp `registered_on` / `retired_on` (UTC; `SOURCE_DATE_EPOCH` if set). Atomic, byte-deterministic registry writes. Exit `0`, `1` a rejected design, `2` refused (`E0210`). |
+| `datum bom <PATH>` | Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts and installed springs (LANGUAGE.md §9.6: a line per spring specification — compression, extension, torsion, disc, wave spring, O-ring, printed coil (`FDM`); every installed spring site counts; an integral printed leaf adds no line, a living hinge print is one line by its file stem) — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. Counted per MACHINE like the per-part export: a mechanism emitted in several poses is bought once — an emit that is another pose of a machine an earlier emit planned (`part_plan::RepeatedPose`) adds none of the screws, washers, norm panel nuts, springs and glued joints it installs. A design with no standard parts prints an empty-BOM line (still exit `0`). A design with part NAMES (LANGUAGE.md §7.5) adds a `named parts` list (`Qty \| Name \| Kind \| Member`, sorted by name: the named parts and assemblies the emitted deliverables hold, counted per machine too). |
+| `datum names list\|register\|rename\|retire\|rebind\|csv\|backfill <PATH> …` | PART NAMES and the project's name REGISTRY (LANGUAGE.md §7.5, `src/names.rs`, `datum_core::naming`). `part.name = "3-BS-A-2001_Kopf";` names a part, assembly, printed-coil specification, or list of those (a string LITERAL — the second legal place for one); one name = one distinct part (the export's distinct-print rule; `E0202` / `E0203`); `datum.toml` (nearest one walking up to the repo root) holds the naming CONVENTION (a pattern of `choices` / `digits` / `text` fields; `E0204` / `E0205` with a caret into the file; a mismatch `E0206` names the wrong field; `W0201` the Verfahren code vs the part's process, `W0202` the Rang code vs assembly / single part) and names the registry `datum-names.toml` (every name ever given with its part's identity, the naming site `<file>:<fn>:<binding>`; a number of another part, retired, or another site `E0208`; not registered yet `W0200`, and `build -o` / `export` / `assembly -o` refuse it, `E0209`). `list` — every named part, its copies in the design (`×n`: a machine built once per emitted pose counts once per pose — `datum bom` and `datum export` count per machine), its identity and registry status; `register` — record every unregistered name of an accepted design; `rename <PATH> OLD NEW` — OLD stays `retired` with `renamed_to`; `retire <PATH> NAME [--note …]` — never given again; `rebind <PATH> NAME` — the `.name` assignment moved; `csv <PATH> [--include-retired] [-o FILE]` — the PART LIST (one row per active registered name, columns from `[partlist]` of `datum.toml`, `E0965`; `;`, UTF-8 BOM, CRLF, sorted by number; `W0965` a name off the convention, `W0966` no date); `backfill <PATH> [--registered D] [--retired D] [NAME …]` (at least one date) — record a known date where the registry has none. `register` / `rename` / `retire` stamp `registered_on` / `retired_on` (UTC; `SOURCE_DATE_EPOCH` if set). Atomic, byte-deterministic registry writes. Exit `0`, `1` a rejected design, `2` refused (`E0210`). |
 | `datum draw <PATH> -o <out>` | Export an engineering drawing of the emitted deliverable (an assembly drawn SOLVED — every member at its connector-derived pose, as `datum assembly -o` writes it — also when another shape is built after the `emit`): HLR-projected third-angle four-view sheet (FRONT seen from −Y, TOP from above, RIGHT from +X, ISO from front-right-above) to `.svg` / `.pdf` / `.png` (format by extension), with the tight measured overall W×D×H + title block; occluded features show as dashed hidden lines. `--color` renders shaded OCCT views (real holes/shading, per-part colors). `--section <axis>=<offset>` (repeatable, e.g. `--section x=0 --section z=12.5mm`) adds hatched SECTION views below the four views — the way to SEE internal slots/pockets/channels; a plane exactly on a face is cut 0.01 mm past it (labelled `CUT AT …`, plus a `note:`); a plane outside the part or cutting nothing is `E0484`. The default line drawing is byte-deterministic (with or without sections); `--color` is a per-machine GPU render. A non-`.svg/.pdf/.png` extension is a usage error (exit `2`). |
 | `datum inspect <PATH> [--section <axis>=<offset>]… [--ray x,y,z:dx,dy,dz]… [--thread [--axis x,y,z:dx,dy,dz]] [--body <n>]… [--points]` | MEASURE what a geometry file or a design contains — use it instead of writing an OCCT / mesh script to analyse a supplied part. `<PATH>` is a `.step` / `.stp` (every solid at its place, named by its product path, `part #2` for a product's second solid), an `.stl` (each connected mesh piece is a body, `<stem> #2` for the second; a cavity shell inside a piece, a hollow part, stays in that body; zero-area facets belong to none), or a `.datum` design (its emitted deliverables, built). Per body: volume, area, centroid, tight box, solids / shells / faces / edges and faces per surface kind (a body that bounds no volume reads `volume none — <why>`). `--section`: the curves the plane cuts from each body in the plane's coordinates (`x=c` → (y, z), `y=c` → (x, z), `z=c` → (x, y)) — `line` / `arc` exact from the kernel, `line≈` / `arc≈` a sampled curve within 0.1 µm of one, else `curve` with its end points (`--points` lists every sample). `--ray`: every crossing of that line with each body (a tangency is a `touch`) and the spans inside material. `--thread`: per body its thread, read from exact radial rays (no mesh) — axis (the body's symmetry axis of inertia, or `--axis`, re-centred on the crest in position AND direction), external / internal, its hand (`right-hand` / `left-hand`), pitch, major / minor Ø, both flank angles, roundness, and the ISO 68-1 external profile it matches (the scale from the crest and the PITCH DIAMETER — never the root rounding; a fit within 2 % of an ISO 261 size reported as that size, scale = major ÷ nominal, the free fit on the next line; rms / max deviation, `NOT this profile` past 1 % of the pitch) — then every SCREW / HOLE pair of one pitch and hand (bodies compared coaxially, the screw centred axially): flank gap (smallest distance between the profiles), axial play, engagement, crest and root gap (radial); sizes that fit with different hands are `not a pair`. A body without a thread is a `thread: none — <why>` line (a failed ray query is `thread: not measured (E0792)`, a flank the profile does not resolve `flanks not measured (E0792)`). Deterministic text; 10–30 s per threaded body (about 3000 exact rays). Exit `0` read, `1` a rejected design / unreadable file, `2` usage (also a `--ray` / `--axis` point more than 10 km out), `3` no OCCT or a requested measurement failed (`E0792` on stderr naming the body and the option; the report marks the place `not measured (E0792)`). |
 | `datum robot-plan <PATH> -o <dir>` | Plan a ROBOT assembly: solve the connector graph, then write a plan FOLDER — `plan.json` (a deterministic per-part manifest: pick pose, seat pose, measured grasp, pick→seat motion incl. a bayonet `Twist`) plus one shaded four-view sheet per part rendered IN ITS OWN FEEDER FRAME with the grip point + jaw-close direction drawn on. `-o` is a directory (created if missing). `plan.json` is byte-deterministic; the sheets are per-machine GPU renders. Needs the `occt` feature to MEASURE grasps — without it every grasp is INDETERMINATE and the command exits `3`. An ungraspable / disconnected part is a localized `E060x` (exit `1`). |
@@ -201,6 +201,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
+    geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
@@ -236,13 +237,17 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     spring_mount.rs          installing a spring in the insertion order: a compression coil seated, loaded and released along straight withdrawal paths (spring_mount/general.rs: the other kinds' bounded candidates)
     spring_statics.rs        kernel-free quasi-static equilibrium of an emitted assembly: spring energy, `load`s, unilateral `spring_stop` reactions, driver effort (spring_statics/: finished.rs the measured bearing planes, numeric.rs the active-set linear algebra)
     mounting.rs              mounting instructions written from the verified insertion order (incl. maneuvers)
+    profile.rs               wall + process CPU time of a phase for the `DATUM_ASSEMBLY_PROFILE` lines (`Stamp`)
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests
-crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/part_export.rs: `datum export -o` (the per-part files, staged and committed at once); src/threemf.rs: its 3MF print file per deliverable (welded print meshes, copies as build items, a deterministic ZIP); src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root)
+crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/part_export.rs: `datum export -o` (the per-part files, staged and committed at once); src/threemf.rs: its 3MF print file per deliverable (welded print meshes, copies as build items, a deterministic ZIP); src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`, as many lanes as the memory holds, `DATUM_ASSEMBLY_LANES`; src/verdict_cache.rs: the verdict cache of the assembly checks, their printed reports replayed on an unchanged design (`DATUM_GATE_CACHE`); src/memory.rs: the available memory (`MemAvailable`, cgroup limits) that bounds the lanes and the concurrent spring roots)
   tests/cli_build.rs         CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
   src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
+  src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
+  src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
+  src/shared_meshes.rs       the process-wide collision-mesh share: each meshing built once per process, keyed by every input (exact shape bytes, deflection, acceptance bound); measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
   tests/                     discharge, export, optimize, assembly, structural (FEM) tests
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)
   src/assembly.rs            FEM of an ASSEMBLY: members meshed separately, interfaces found geometrically (contact pairs / ties), fasteners (printed screw: tied thread + thermal preload; bolt: spring + length-node preload), two steps (preload, load), per-member gate + joint gap
@@ -317,9 +322,9 @@ used evicted), so a command on an UNCHANGED design (an export after an assembly,
 reuses it and says so on stderr: `note: gate verdict reused from cache (key …)`. The trust
 model is the FEM cache's — the key is the exact IR (+ its manufacturing record and member-name tables), the
 deliverable roots, the imported assets' contents, every proof switch (`DATUM_JOINT_KERNEL`,
-`DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`), a build-time SHA-256
-of the compiler sources (`datum-core/src`, the `datum-occt` shim, `datum-cli/src` —
-`crates/datum-cli/build.rs`), the OpenCascade version and the datum version; anything else
+`DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`, `DATUM_PARALLEL_LOWERING`, `DATUM_SHARED_MESHES`), a build-time SHA-256
+of the compiler sources (`datum-core/src`, the `datum-occt` shim, `datum-cli/src`, plus the
+workspace `Cargo.lock` and the crates' manifests — `crates/datum-cli/build.rs`), the OpenCascade version and the datum version; anything else
 is a miss. FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
 changes the write decision). A threaded ride also uses this cache for the circulation verdict
 of the emitted assembly, including its certified link-to-structure clearance, motion report
@@ -328,6 +333,54 @@ to prove retained joints. The analytic proofs always re-run; a corrupt or foreig
 is a miss; a failed store is a `note:`. Code: `crates/datum-cli/src/gate_cache.rs`, tests
 `crates/datum-cli/tests/cli_gate_cache.rs`.
 
+Verdict cache of the assembly checks (same directory, switch and cap — `DATUM_GATE_CACHE`;
+`crates/datum-cli/src/verdict_cache.rs`): a command on an UNCHANGED design prints the stored
+REPORTS of the slow checks instead of measuring again — each deliverable's whole `datum
+assembly` report (settled motion, retention, collision, motion, accessibility, insertion order
+and mounting instructions, joints, dovetails, springs, channels; not with `-o`) and the spring
+checks of each emitted root (`spring_report::check_roots`: `datum verify`, the pre-write gate
+of `export` / `build -o`), plus `datum assembly`'s laser plate verification. `datum assembly` also stores the spring check of every deliverable it
+checked, built from its own measurements where each value is PROVABLY what `check_roots` would
+measure (the same calls on the same inputs, or an equal value: `spring_report::prefill_from_assembly`),
+so an export after an assembly reuses it. An entry holds the exact bytes the unit printed on
+stdout and stderr and its exit code / status; they are recorded while it runs by pointing
+descriptors 1 and 2 at pipes whose readers copy everything on live (Unix only). When both
+streams reach ONE destination (a terminal, `2>&1`, one pipe) both descriptors point at ONE
+pipe, so the combined output keeps the program's write order cold and warm (replayed to
+stdout; not stored while a profile switch is set); with two destinations each stream is
+recorded on its own; when neither can be proven (one file through two descriptions, two
+terminals that may be one) nothing is cached. `[assembly-profile]` / `[export-profile]` lines
+and the gate cache's notes on its own state (`note: motion verdict reused from cache …`) are
+shown, never stored. Only a WHOLE transcript is stored: a capture that cannot start (no
+descriptor or thread left) runs a live unit uncaptured and skips a silent one (the stored
+spring check) instead of letting it print; a failed reader or a closed destination (`| head`:
+the unit's next write then fails as without the cache) stores nothing, and output that never
+reached its destination (a full disk) fails the command as `print!` would. A fatal abort while a
+unit is captured (stack overflow, out of memory, a C++ `std::terminate`) can lose the last
+lines, the abort message among them: rerun with `DATUM_GATE_CACHE=off` to see them. The key is the gate
+cache's trust model plus everything a report reads: the datum version, the source hash (with
+the workspace `Cargo.lock` and the crates' manifests: ariadne renders the diagnostics), the
+build (debug / release, the `occt` feature), how the output is recorded (one destination or
+two), the OpenCascade version, the exact IR with every field its `Debug`
+omits, the imported assets' contents (read through the import's guard: a regular file inside
+the project root; a STEP that names other files — the keyword `DOCUMENT_FILE` / `DCMFL` or
+`PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS` / `PDWAD` in any case, the forms OpenCascade's
+import follows to read another file — turns the cache off for the run; a unit is not stored
+once an asset's file was replaced or rewritten since it was read), the SOURCE MAP (paths and
+texts: diagnostics quote them),
+the unit's inputs (root, name, joint rows, gate orders, force / FEM status, root index) and every
+switch in the gate's list. `DATUM_CONCURRENT_PHASES`, `DATUM_ASSEMBLY_LANES`, `DATUM_SPRING_ROOT_THREADS`,
+`RAYON_NUM_THREADS` and the profile switches change no printed byte and are not in the key; a run
+with a trace switch (`DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG`, `DATUM_JOINT_PROFILE`,
+`DATUM_MOTION_PROFILE`, `DATUM_INFER_DEBUG`) neither reads nor writes it. Every entry ends in the
+SHA-256 of its bytes: a truncated or corrupt entry is a miss. A reuse or a failed store is said
+only in the profile (`[assembly-profile] verdict cache: … reused (key …)`), so a repeat run's
+output is byte-identical to a fresh one — which also means a profile of a hit shows no check
+phases: measure the checks with `DATUM_GATE_CACHE=off`. A debug build caches only in a
+directory `DATUM_GATE_CACHE` names (the CLI tests never fill the default cache). Tests
+`crates/datum-cli/tests/cli_verdict_cache.rs` and `cli_verdict_cache_external_refs.rs` (each
+STEP form that loads another file, the referenced part changed between two cached runs).
+
 Export knob (read by the CLI only): `DATUM_EXPORT_PROFILE=1` prints, on stderr, how long
 `datum export` spent compiling, lowering each part, in the pre-write gate (the joint proofs +
 insertion order — run ONCE per export, and the bulk of the time on a jointed design), and
@@ -335,7 +388,37 @@ writing each STEP / STL. For a Fusion export it reports compilation, geometry va
 the gate, obligation discharge, model lowering, each parameter check and script generation.
 `datum export` lowers each structurally IDENTICAL construction once
 (`joint::Canon`) and writes every copy from that solid — the files are byte-identical to
-separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.)
+separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.) The spring checks
+of several emitted roots (`spring_report::check_roots`: spring poses, motion, mounting order,
+settled retention — per emitted root, e.g. each pose of a machine; `build`, `verify`,
+`simulate` and the export gate) are MEASURED by a bounded pool, a thread and kernel backend
+per worker (a root's results are a function of that root alone, a fresh backend's), then
+PRINTED one after another in root order: the output is byte-identical whatever the scheduling.
+A thread drops its check backend before it measures another root (`release_previous_root`:
+the last root's view, meshes and probes, nothing the next scoped design could reuse). Every
+concurrent root holds a whole machine's kernel state at once (the 228-part Verschalung export,
+two poses, side by side on a 24-core box: in turn gate 1416 s, peak 10.5 GiB — the whole
+export 8.8 GiB once the previous root's state is dropped; at once gate 1008 s, peak 11.8 GiB),
+so the pool is bounded by MEMORY (`memory::concurrent_jobs`): a job is assumed to hold
+`memory::job_bytes` = 64 MiB per leaf member (at least 1 GiB; one Verschalung pose grew by
+7.1 GiB, ≈ 32 MiB per member), the largest jobs must fit together into three quarters of
+`MemAvailable` (at most what the process's cgroups still allow: a container's or a CI job's
+memory limit — its own cgroup and each ancestor its mount in `/proc/self/mountinfo` shows, v2
+and v1; a limit set outside that view is not seen, TODOS.md — `memory::Memory::now`), at most one job per four cores; memory that cannot be read means one at a
+time. On a 16 GB laptop the roots run one after another. Knob (CLI only):
+`DATUM_SPRING_ROOT_THREADS=<n>` measures at most `n` roots at once (`1`: in turn, each
+reported before the next is measured); unset / `auto` is the memory bound. A measured root with
+a mounting order to search searches it on its own lane (a thread with its OWN backend, beside
+the root's motion check; the same order) unless `DATUM_CONCURRENT_PHASES=off` — the least
+memory is `DATUM_SPRING_ROOT_THREADS=1` together with `DATUM_CONCURRENT_PHASES=off`.
+With roots running at once, the process-wide `[assembly-profile]` counters (settles, mesh
+judge, kernel probes) add up every concurrent root's work; their per-root lines interleave.
+Once the gate admitted the design the export drops the gate's check backend
+(`release_check_backend`), then a mechanism's global assembly STEPs are PLANNED (members
+lowered at their solved poses, a fresh backend each, under the same memory bound) on worker
+threads while the parts are staged, and WRITTEN into the staging directory after them
+(`part_export::AssemblySteps`); a refusal never starts them. The shim's `exchange_mutex`
+serializes the STEP transfers, so only the planning runs in parallel.
 `DATUM_FUSION_CALL_BYTES=<n>` (read by the CLI only) is the size of one script call for
 `datum export --target fusion` (default 30000, the Fusion MCP's limit): a larger script moves its
 frozen bodies' data into `<design>.fusion.data-NN.ts` (`datum-param` `emit_calls`).
@@ -348,7 +431,8 @@ Mesh collision (`crates/datum-core/src/collide.rs`): the SWEEPS of `datum assemb
 insertion-order search and its maneuvers, a keyed joint's turn, the retention lift probes, the
 motion check — and the collision check's apart pairs are judged on triangle meshes instead of a
 kernel boolean per sample. Each part is meshed once (a private copy at 0.005 mm, its deviation
-MEASURED against the surface; over 0.0125 mm the part keeps the kernel); a pose is apart (with
+MEASURED against the surface; over 0.0125 mm it is meshed again at a quarter of that deflection,
+and only a part still over keeps the kernel — the ladder below); a pose is apart (with
 a certified gap), a contact within 0.025 mm, a PROVEN overlap above the allowance (disjoint balls
 inside both meshes), decided by an ESTIMATED overlap volume that clears the allowance twice over,
 or left to the kernel boolean exactly as before. Disagreement with the boolean is only possible
@@ -359,9 +443,81 @@ an undecided sample is measured by the kernel only when no proven collision deci
 before; `DATUM_MESH_DEBUG=1` prints rejected meshes and every sample left to the kernel;
 `DATUM_ASSEMBLY_PROFILE=1` adds the judge counts; `DATUM_INSERTION_DEBUG=1` prints, per stalled
 pass, every candidate withdrawal of each stuck part with all its blockers, and the maneuvers
-tried and applied. `datum assembly`'s checks share one backend,
+tried and applied. `datum assembly`'s checks on the main thread (the motion check, retention,
+accessibility) share one backend,
 so a view lowered once (the lowering memo, `geom::LoweringMemo`) and its meshes are reused.
 `DATUM_LOWERING_MEMO=off` (or `0` / `false` / `no`) lowers every view again — same report (`cli_lowering_memo.rs`).
+The checks that read no other check's result — the collision check, the insertion-order search
+and the dovetail proofs — run side by side with them, each on its own thread with its OWN
+backend (`crates/datum-cli/src/phases.rs`); the report waits for each where it prints it, so
+stdout, stderr and the exit code are those of the sequential run (`cli_concurrent_phases.rs`
+compares both on every example and the spring fixtures). The motion check itself runs in two
+halves (`motion_check::check_motion_on_lanes`): its RIGID half (samples, midpoints, pairs) on
+the main thread, its SPRING half (the spring scene, each sweep's spring checks and statics
+bounds, a living hinge's certification) on a side lane with its own backend, started once the
+main thread has lowered the views (a cold run's side lane reads them back from the geometry
+cache). The side lane takes each sweep's samples as they are solved and the main thread's
+content-keyed memo answers (`GeomMemo::answers`: the spring fits), hands its scene's retention
+memo back (`retention::adopt_thread_memo`), and the halves are merged in sweep order
+(`datum-occt/tests/motion_lanes.rs`). Each lane runs its parallel batches on a rayon pool of
+its own: rayon's workers take a job injected from outside their pool only once no worker has
+stealable work left, so a lane sharing the global pool would wait for the motion sweep's
+batches. It costs one lowered view per running lane in memory (2 - 3 GB more for the side
+lane on the 228-part Verschalung; warm, on a busy 24-core box, before refusals were
+remembered: every lane 109 - 119 s, peak 10.6 - 11.3 GB; the insertion lane only 113 - 120 s,
+9.5 GB; none 162 - 187 s, 8.5 - 9.1 GB), so `datum assembly` runs as many lanes as the
+available memory holds (`phases::plan`, `memory::lanes_that_fit`: the checks assumed to hold
+`CHECKS_BYTES_PER_PART` per part, each lane `LANE_BYTES_PER_PART` more, all within three
+quarters of `MemAvailable`, bounded by the cgroup limits as above; memory that cannot be read
+keeps every lane). The insertion search's
+lane is given up last, the spring half's first; a check without a lane runs on the main thread
+at its place. `DATUM_ASSEMBLY_LANES=<0-3>` (read by the CLI only) sets the count (`auto` /
+unset: the memory bound); the report is the same for every count. The backends share their
+collision MESHES (`datum-occt/src/shared_meshes.rs`). A part's collision mesh is a LADDER of
+meshings (`OcctBackend::obtain_meshes`: at 0.005 mm, then — no collision mesh — at a quarter of
+it), and each MESHING has a key of its own holding every input it depends on
+(`shared_meshes::mesh_key`): the SHA-256 of its shape's exact bytes without its location
+(`exact_brep_write`, the geometry cache's serializer), what of the shape is meshed
+(`shared_meshes::MeshOf`: the whole shape, or its solids alone — the solids-only mesh of a part
+with loose geometry, `GeometryBackend::solids_collision_mesh`, built along the same ladder from
+a private copy), the deflection and the acceptance bound (`MAX_MESH_DEVIATION_MM`) by bit
+pattern — so a mesh or a refusal at one deflection, or of the whole shape, never stands for
+another. The pose is no input (the triangles are in the shape's own frame): each handle
+places the shared mesh at its own location. A meshing is built once per process by whichever
+backend claims its key first — the others build their own claims first and then wait for it —
+and handed to every backend (an `Arc`, held weakly by the share: it never keeps a mesh alive
+by itself). A backend NEVER waits while holding a claim: a claim that passes to it while it
+waits (the builder released it) is built and settled before its next wait
+(`shared_meshes::wait_each`; `wait` releases any claim still held), and a ladder's next step
+is claimed only in the next round, once every claim of the round is settled — so no two
+backends wait on each other. Only an outcome that is a function of the key is shared (the
+mesh, or a measured refusal); a kernel failure releases the claim (the Verschalung: 290 meshes
+built instead of 770 - 840, about 8 % less CPU). A measured REFUSAL (a deviation above the bound,
+or triangles that make no collision mesh) is also recorded in the persistent geometry cache,
+one record per meshing (under `shared_meshes::refusal_key` of its key, behind the cache's salt
+of every source and version; only for a shape whose bytes read back exactly), and a later run
+settles that meshing as refused without meshing: on the Verschalung one B-spline part was meshed
+at two deflections, both above the bound, in every run (about 19 s of meshing and a 3.5 GB
+transient), and a tapered part refused at the coarse deflection goes straight to the fine one;
+warm, the meshing drops from 25 s to under 5 s and the peak with every lane from 10.9 - 11.6 GB
+to 9.0 - 9.8 GB (in sequence 8.9 GB to 5.8 GB). A lane gives the memory its finished checks freed back to the system
+(`memory::give_back_freed`, glibc `malloc_trim`), so the checks still running do not grow on
+top of it (the insertion search's plateau: 5.1 GB instead of 7.4 GB). `DATUM_SHARED_MESHES=off`
+(or `0` / `false` / `no`; in the gate key) has every backend mesh its own parts; the refusal
+records follow the geometry cache alone (`DATUM_GEOM_CACHE=off` too: none is read or written)
+(`datum-occt` `shared_meshes_are_exactly_the_meshes_each_backend_builds`,
+`refusals_are_remembered_across_runs_through_the_geometry_cache`,
+`a_remembered_refusal_skips_the_meshing`, `one_shape_meshed_three_ways_has_three_keys_and_three_meshes`;
+`tests/separation_local.rs`).
+`DATUM_CONCURRENT_PHASES=off` (or `0` / `false` / `no`)
+runs every check on the main thread in report order (also the way to get a debug trace —
+`DATUM_MESH_DEBUG`, `DATUM_INSERTION_DEBUG` — that is not interleaved with the other
+checks'); it also makes the spring checks of the export / verify / build gate search each
+root's mounting order after the root's motion check, on the root's own backend, instead of on
+a lane with a backend of its own. `DATUM_ASSEMBLY_PROFILE=1` prints each
+phase's wall time AND the process CPU time over it (`12.345 s (cpu 45.6 s)`,
+`datum_core::profile::Stamp`); with concurrent checks a phase's CPU includes the others' over
+the same window — `DATUM_CONCURRENT_PHASES=off` gives the exact per-phase split.
 
 Geometry memo (P2, `crates/datum-core/src/geom/memo.rs`): the lowering builds each
 STRUCTURALLY identical unplaced subtree (same builder kind, bit-identical parameters,
@@ -372,7 +528,13 @@ ids, assembly membership, connectors and placements are untouched — 128 identi
 stay 128 members. On by default for the OCCT backend; `DATUM_GEOM_MEMO=off` (or `0` /
 `false` / `no`) turns it off. Results are identical either way (the
 `datum-occt/tests/geom_memo.rs` + `datum-cli/tests/cli_geom_memo.rs` gates compare
-both modes on every example, byte for byte), only the kernel time differs.
+both modes on every example, byte for byte), only the kernel time differs. The same switch
+covers the spring checks' reuse: a lowered spring body's single-solid check by content digest,
+a printed coil's fit (end planes, radial envelope) by content digest plus every bit of its
+placement and envelope (`GeomMemo::measured`; the key must carry every input of the kernel
+calls), and a motion sweep's finished-pose spring measurement reused where only members the
+springs' proofs never reach moved (`motion_check/springs.rs` `MeasureRecord`; gate
+`datum-cli/tests/spring_sweep_reuse.rs`).
 
 Geometry cache (P4, `crates/datum-occt/src/geom_cache.rs`): built shapes are kept ON DISK
 across processes, so a re-run of `check` → `verify` → `export` on a design whose parts did not
@@ -384,7 +546,15 @@ assemblies, joints, rides or FEM cases whose members no obligation measures —
 `geom::cacheable_compound`), asks the cache BEFORE building one (a hit skips the subtree) and
 stores every shape that took ≥ 40 ms. `DATUM_GEOM_CACHE` is the directory (`off` / empty
 disables it; default `$XDG_CACHE_HOME/datum/geom` or `~/.cache/datum/geom`; entries live in its own subdirectory `<dir>/datum-geom-cache-v1/`, nothing else there is read or deleted), capped at
-`DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted). Trust model: the
+`DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted). It also holds small
+AUXILIARY records about shapes, not counted in its statistics, each kind under its own key
+domain (`GeomCache::load_aux` / `store_aux` / `store_aux_many`): the collision meshings'
+measured refusals (`shared_meshes`, above) and the collision phase's EXACT PAIRS
+(`OcctBackend::exact_pairs_on`: the separation / common volume of two placed shapes, keyed by
+both shapes' exact bytes with their locations, the operand order, whether the separation was
+asked and `eps`; only pairs whose shapes carry no mesh, share no TShape and read back exactly,
+only successful measurements; `datum-occt/tests/separation_local.rs`) — the results are the same
+either way. Trust model: the
 entry name hashes the digest with a build-time SHA-256 of `datum-core/src` + `datum-occt/src`
 (`geom_cache::geom_source_hash()`; a `datum-core` edit never recompiles the C++ shim), the OpenCascade and the datum version; an entry carries its
 length and SHA-256 (a damaged or foreign file is a miss); the booleans never modify their
@@ -398,7 +568,24 @@ A named product imported from a self-contained STEP can also use this cache. On 
 lookup datum reads the file again and keys the product by its name and the file bytes.
 OCCT transfers that same snapshot on a miss. STEP files with external references use
 the path reader on every build. The snapshot optimization currently covers files up to
-64 MiB.
+64 MiB. A miss transfers the file ONCE for every product the design imports from it
+(`GeometryBackend::import_step_product_among`): the other products are kept as their own
+imports would read them, one transfer at a time per process, so a check lane or a lowering
+worker that misses the same product reads it back instead of transferring the file again.
+
+Parallel lowering (`crates/datum-core/src/geom/parallel.rs`): at an assembly's top-level
+`union`, every member sub-tree that nothing else reads (closed, of kinds that read only their
+inputs, worth a kernel call) is a JOB; worker threads, each with its own backend
+(`GeometryBackend::lowering_fork`), lower the jobs while the walk goes on, and the walk ADOPTS
+each job where it reaches it — the worker's shapes move into its arena (`arena_export` /
+`arena_import`) and its placements, warnings and marks land where the walk would have recorded
+them. Jobs with the same content go to one worker in walk order (its memo serves the repeats).
+Workers of all lowerings together stay within rayon's thread count. Results are identical to
+the serial walk (`datum-occt/tests/parallel_lowering.rs`: every example, worker counts, cache
+cold / warm); `DATUM_PARALLEL_LOWERING=off` (or `0` / `false` / `no`) lowers serially. With
+concurrent checks and the cache on, `datum assembly` lowers the check view once on the main
+thread BEFORE the lanes start (`phases::lower_check_view_ahead`), so each lane lowers it from
+the cache instead of three lanes building it side by side.
 
 Inside assemblies, the lowering can also reuse the result of a `fuse`, `cut` or
 `intersect` after building its operands and recording their placements. The disk

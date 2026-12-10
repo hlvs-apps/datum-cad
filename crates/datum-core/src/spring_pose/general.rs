@@ -54,6 +54,22 @@ pub(crate) enum Body {
     },
 }
 
+/// The content digest ([`crate::geom::memo::shape_digests`]) of shape `id` of a spring's
+/// scratch design, when the backend's geometry memo is on.
+fn local_digest(
+    scratch: &Design,
+    id: ShapeId,
+    backend: &mut impl GeometryBackend,
+) -> Option<crate::geom::memo::GeomDigest> {
+    if !backend.geom_memo().is_some_and(|memo| memo.enabled()) {
+        return None;
+    }
+    crate::geom::memo::shape_digests(scratch)
+        .get(id.0)
+        .copied()
+        .flatten()
+}
+
 impl GeneralPose {
     pub(crate) fn diagnostic(
         &self,
@@ -115,7 +131,20 @@ impl GeneralPose {
                 "E0845",
             )
         })?;
-        match backend.valid_single_solid(body) {
+        // Three equal coils, or one coil at the same length in every check of a run, are the
+        // same solid: checked once ([`crate::geom::GeomMemo::single_solid`]).
+        let digest = local_digest(&scratch, id, backend);
+        let known = digest.and_then(|d| backend.geom_memo().and_then(|m| m.single_solid(&d)));
+        let valid = match known {
+            Some(valid) => Ok(valid),
+            None => backend.valid_single_solid(body),
+        };
+        if let (Some(d), Ok(v), None) = (digest, &valid, known) {
+            if let Some(memo) = backend.geom_memo() {
+                memo.record_single_solid(d, *v);
+            }
+        }
+        match valid {
             Ok(true) => Ok(body),
             Ok(false) => Err(self.diagnostic(
                 design,
@@ -124,6 +153,18 @@ impl GeneralPose {
             )),
             Err(e) => Err(self.diagnostic(design, e.message, "W0831")),
         }
+    }
+
+    /// The content digest of the solid [`Self::lower_local`] builds, without building it:
+    /// `None` when the geometry memo is off or the geometry has no digest.
+    pub(crate) fn local_digest(
+        &self,
+        design: &Design,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<crate::geom::memo::GeomDigest> {
+        let mut scratch = Design::default();
+        let id = self.geometry(&mut scratch, design).ok()?;
+        local_digest(&scratch, id, backend)
     }
 
     pub(crate) fn lower_world(
@@ -241,7 +282,9 @@ impl GeneralPose {
         }
     }
 
-    /// Compare the installed solid with the measured terminal bearings.
+    /// Compare the installed solid with the measured terminal bearings. `body` is the solid
+    /// [`Self::lower_world`] built for this pose (a printed coil's fit is memoized on that:
+    /// [`super::printed::CoilPose::bearing`]).
     pub(crate) fn bearing(
         &self,
         design: &Design,
@@ -326,7 +369,7 @@ fn diagnostic(
     }
 }
 
-fn member_pair(
+pub(crate) fn member_pair(
     design: &Design,
     id: SpringSiteId,
     m: SpringMembers,
@@ -634,6 +677,43 @@ fn wire_limits(preload: Limit, strength: [Limit; 3]) -> Result<(f64, f64), wire_
         .into_iter()
         .max_by(|a, b| (a.value / a.bound).total_cmp(&(b.value / b.bound)))
         .map_or((0.0, 0.0), |l| (l.value, l.bound)))
+}
+
+/// Every pose's [`GeneralPose::lower_world`] and then its [`GeneralPose::bearing`]: each
+/// pose's solid, or the first of the two failures — the verdicts of measuring one pose after
+/// the other, with the printed coils' kernel measurements batched
+/// ([`printed::CoilBearings`]). The other poses' bearings follow in their order (they read
+/// nothing a coil's bearing writes: only that coil's own edges).
+pub(crate) fn lower_and_bear(
+    design: &Design,
+    poses: &[GeneralPose],
+    handles: &[Option<Handle>],
+    backend: &mut impl GeometryBackend,
+) -> Vec<Result<Handle, Diagnostic>> {
+    let bodies: Vec<Result<Handle, Diagnostic>> = poses
+        .iter()
+        .map(|pose| pose.lower_world(design, backend))
+        .collect();
+    let items: Vec<(&GeneralPose, Handle)> = poses
+        .iter()
+        .zip(&bodies)
+        .filter_map(|(pose, body)| Some((pose, *body.as_ref().ok()?)))
+        .collect();
+    let coils = printed::CoilBearings::start(design, &items, handles, backend);
+    let answers = crate::geom::measure_jobs(backend, &coils.jobs);
+    let mut verdicts = coils.finish(design, &answers, backend).into_iter();
+    poses
+        .iter()
+        .zip(bodies)
+        .map(|(pose, body)| {
+            let body = body?;
+            match verdicts.next().flatten() {
+                Some(verdict) => verdict,
+                None => pose.bearing(design, body, handles, backend),
+            }
+            .map(|()| body)
+        })
+        .collect()
 }
 
 pub(crate) fn seat_offsets(

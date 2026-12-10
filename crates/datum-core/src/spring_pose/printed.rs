@@ -2,7 +2,9 @@
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::Diagnostic;
-use crate::geom::{lower_shape_to, GeometryBackend, GeometryError, Handle, Placements};
+use crate::geom::{
+    lower_shape_to, GeometryBackend, GeometryError, Handle, MeasureAnswer, MeasureJob, Placements,
+};
 use crate::ir::{Design, ShapeId, ShapeKind};
 use crate::material::Material;
 use crate::mechanism::place;
@@ -218,6 +220,9 @@ impl CoilPose {
         Ok(offsets)
     }
 
+    /// Compare the installed coil with its finished bearings, end planes, radial envelope and
+    /// guide — one coil as a measurement batch of one ([`CoilBearings`] measures several at
+    /// once with the same verdicts).
     pub(crate) fn bearing(
         self,
         design: &Design,
@@ -227,58 +232,202 @@ impl CoilPose {
         handles: &[Option<Handle>],
         backend: &mut impl GeometryBackend,
     ) -> Result<(), Diagnostic> {
-        let measure = |e: GeometryError| p.diagnostic(design, e.message, "W0831");
-        for (i, (seat, frame)) in seats.into_iter().zip(p.frames).enumerate() {
-            let normal = frame.z_axis().map(|x| if i == 0 { -x } else { x });
-            let bearing = backend
-                .planar_bearing(
-                    body,
+        let chain = self.end_jobs(p, body, seats);
+        let ends = backend
+            .measure_chains(&[chain], &end_misses)
+            .pop()
+            .unwrap_or_default();
+        let mut jobs = Vec::new();
+        let fit = self.prepare_fit(design, p, body, &ends, handles, backend, &mut jobs)?;
+        let answers = crate::geom::measure_jobs(backend, &jobs);
+        self.finish_fit(design, p, fit, &answers, backend)
+    }
+
+    /// The two ground-end bearings the bearing measures first, in order: one CHAIN of a
+    /// measurement batch, stopped at the first end that misses ([`end_misses`]).
+    pub(crate) fn end_jobs(
+        self,
+        p: &GeneralPose,
+        body: Handle,
+        seats: [Handle; 2],
+    ) -> Vec<MeasureJob> {
+        seats
+            .into_iter()
+            .zip(p.frames)
+            .enumerate()
+            .map(|(i, (seat, frame))| {
+                let normal = frame.z_axis().map(|x| if i == 0 { -x } else { x });
+                MeasureJob::PlanarBearing {
+                    coil: body,
                     seat,
-                    frame.trans,
-                    normal,
-                    normal,
-                    SEAT_LINEAR_TOLERANCE,
-                )
-                .map_err(measure)?;
-            if !bearing.is_some_and(|(area, _, offset)| area > 0.0 && offset.abs() <= 1e-5) {
-                return Err(p.diagnostic(
-                    design,
-                    "printed coil ground end misses its finished bearing",
-                    "E0838",
-                ));
+                    center: frame.trans,
+                    coil_outward: normal,
+                    seat_inward: normal,
+                    tolerance: SEAT_LINEAR_TOLERANCE,
+                }
+            })
+            .collect()
+    }
+
+    /// The bearing up to its fit: the ground ends' verdict from `ends` (the answers to
+    /// [`Self::end_jobs`]), the end planes, and the jobs of the radial fit and the guide
+    /// pushed onto `jobs` (none for a fit the geometry memo knows). The guide's job is
+    /// asked before the fit is known: its answer is only read when the fit passes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_fit(
+        self,
+        design: &Design,
+        p: &GeneralPose,
+        body: Handle,
+        ends: &[MeasureAnswer],
+        handles: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+        jobs: &mut Vec<MeasureJob>,
+    ) -> Result<CoilFit, Diagnostic> {
+        let measure = |e: GeometryError| p.diagnostic(design, e.message, "W0831");
+        for i in 0..2 {
+            match ends.get(i) {
+                Some(MeasureAnswer::Bearing(Ok(bearing))) if end_bears(*bearing) => {}
+                Some(MeasureAnswer::Bearing(Ok(_))) => {
+                    return Err(p.diagnostic(
+                        design,
+                        "printed coil ground end misses its finished bearing",
+                        "E0838",
+                    ))
+                }
+                Some(MeasureAnswer::Bearing(Err(e))) => return Err(measure(e.clone())),
+                _ => {
+                    return Err(measure(GeometryError::new(
+                        "a printed coil ground end was left unmeasured",
+                    )))
+                }
             }
         }
         let envelope = self.envelope(p.length);
-        let local = place(backend, body, &p.frame.inverse()).map_err(measure)?;
-        let bounds = backend.measure_bbox_tight(local).map_err(measure)?;
-        if bounds.min[2] < -1e-5 || bounds.max[2] > p.length + 1e-5 {
+        // The fit reads nothing but `body` (the solid `lower_world` built: `p`'s own solid,
+        // by content digest, placed at `p.frame`), `p.frame` and the envelope, so the same
+        // kernel calls on the same inputs are kept by the geometry memo under every bit of
+        // them ([`measured_fit`]): a coil at one length and placement (one spring in each
+        // check of a run) is measured once. The calls are unchanged.
+        let digest = p.local_digest(design, backend);
+        let mut key: Vec<u64> = p
+            .frame
+            .rot
+            .iter()
+            .flatten()
+            .chain(&p.frame.trans)
+            .map(|x| x.to_bits())
+            .collect();
+        let end_planes = measured_fit(backend, digest, "coil_end_planes", key.clone(), |b| {
+            let local = place(b, body, &p.frame.inverse())?;
+            let bounds = b.measure_bbox_tight(local)?;
+            Ok([bounds.min[2], bounds.max[2]])
+        })
+        .map_err(measure)?;
+        if end_planes[0] < -1e-5 || end_planes[1] > p.length + 1e-5 {
             return Err(p.diagnostic(
                 design,
                 "printed coil extends beyond its end planes",
                 "E0845",
             ));
         }
-        let band = envelope.build(backend, &p.frame).map_err(measure)?;
-        if backend.volume(body).map_err(measure)?
-            - backend.common_volume(body, band).map_err(measure)?
-            > 1e-4
-        {
-            return Err(p.diagnostic(
-                design,
-                "printed coil does not fit its radial envelope",
-                "E0845",
-            ));
-        }
-        self.guide_fit(design, p, handles, backend)
+        key.extend(
+            [
+                envelope.inner_radius,
+                envelope.outer_radius,
+                envelope.length,
+            ]
+            .map(f64::to_bits),
+        );
+        // `volume(body) - common_volume(body, band)` — kept by the memo as `measured_fit`
+        // keeps it (looked up here, recorded by `finish_fit`).
+        let known = digest.and_then(|d| {
+            backend
+                .geom_memo()
+                .and_then(|memo| memo.measured(&d, OUTSIDE_ENVELOPE, &key))
+                .and_then(|values| <[f64; 1]>::try_from(values).ok())
+        });
+        let outside = match known {
+            Some([outside]) => {
+                if outside > 1e-4 {
+                    return Err(outside_envelope(design, p));
+                }
+                Outside::Known(outside)
+            }
+            None => {
+                let band = envelope.build(backend, &p.frame).map_err(measure)?;
+                jobs.push(MeasureJob::Volume(body));
+                jobs.push(MeasureJob::CommonVolume(body, band));
+                Outside::Measured {
+                    volume: jobs.len() - 2,
+                    common: jobs.len() - 1,
+                }
+            }
+        };
+        let guide = self.guide_probe(design, p, handles, backend).map(|probe| {
+            jobs.push(MeasureJob::CylindricalSpans {
+                member: probe.local,
+                nominal_radius: probe.dia / 2.0,
+                bore: probe.bore,
+            });
+            (probe, jobs.len() - 1)
+        });
+        Ok(CoilFit {
+            digest,
+            key,
+            outside,
+            guide,
+        })
     }
 
-    fn guide_fit(
+    /// The bearing's verdict once a batch answered [`Self::prepare_fit`]'s jobs (`answers`,
+    /// indexed as they were pushed): the radial fit (recorded in the geometry memo), then
+    /// the guide.
+    pub(crate) fn finish_fit(
+        self,
+        design: &Design,
+        p: &GeneralPose,
+        fit: CoilFit,
+        answers: &[MeasureAnswer],
+        backend: &mut impl GeometryBackend,
+    ) -> Result<(), Diagnostic> {
+        let measure = |e: GeometryError| p.diagnostic(design, e.message, "W0831");
+        let outside = match fit.outside {
+            Outside::Known(outside) => outside,
+            Outside::Measured { volume, common } => {
+                // `volume(body)? - common_volume(body, band)?`: the volume's error first.
+                let outside = answer_value(answers.get(volume))
+                    .and_then(|v| Ok(v - answer_value(answers.get(common))?))
+                    .map_err(measure)?;
+                if let (Some(digest), Some(memo)) = (fit.digest, backend.geom_memo()) {
+                    memo.record_measured(digest, OUTSIDE_ENVELOPE, fit.key, vec![outside]);
+                }
+                outside
+            }
+        };
+        if outside > 1e-4 {
+            return Err(outside_envelope(design, p));
+        }
+        let (probe, spans) = fit.guide?;
+        let spans = match answers.get(spans) {
+            Some(MeasureAnswer::Spans(spans)) => spans.clone(),
+            _ => Err(GeometryError::new(
+                "a printed coil guide was left unmeasured",
+            )),
+        };
+        self.guide_verdict(design, p, &probe, spans)
+    }
+
+    /// What the guide fit reads before its cylindrical spans, in its order: the locator's
+    /// diameter, the guide solid placed in the locator frame, the coaxial check — or the
+    /// first of them that fails.
+    fn guide_probe(
         self,
         design: &Design,
         p: &GeneralPose,
         handles: &[Option<Handle>],
         backend: &mut impl GeometryBackend,
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<GuideProbe, Diagnostic> {
         let guide = self.guide;
         let fail = |why| p.diagnostic(design, why, "E0837");
         let measure = |e: GeometryError| p.diagnostic(design, e.message, "W0831");
@@ -297,44 +446,242 @@ impl CoilPose {
         if rel.z_axis()[0].hypot(rel.z_axis()[1]) > 1e-7 {
             return Err(fail("printed coil capture guide is not coaxial"));
         }
+        Ok(GuideProbe {
+            local,
+            dia,
+            bore,
+            rel,
+        })
+    }
+
+    /// The guide fit's verdict from the guide's cylindrical spans.
+    fn guide_verdict(
+        self,
+        design: &Design,
+        p: &GeneralPose,
+        probe: &GuideProbe,
+        spans: crate::geom::GeometryResult<Vec<crate::geom::CylindricalSpan>>,
+    ) -> Result<(), Diagnostic> {
+        let guide = self.guide;
+        let fail = |why| p.diagnostic(design, why, "E0837");
+        let measure = |e: GeometryError| p.diagnostic(design, e.message, "W0831");
+        let GuideProbe { bore, rel, .. } = *probe;
         let band = self.envelope(p.length);
         let end = self.coil.thickness + 0.002 * self.coil.thickness + 0.0001;
-        let valid = backend
-            .cylindrical_spans(local, dia / 2.0, bore)
-            .map_err(measure)?
-            .into_iter()
-            .any(|span| {
-                let axis = rel.apply_dir(span.axis);
-                if axis[0].hypot(axis[1]) > 1e-7 {
-                    return false;
-                }
-                let origin = rel.apply(span.origin);
-                let mut z = span.axial.map(|z| rel.apply([0.0, 0.0, z])[2]);
-                z.sort_by(f64::total_cmp);
-                let drift = origin[0].hypot(origin[1]);
-                let ranges = if bore {
-                    [
-                        span.radius - band.outer_radius,
-                        span.radius - (self.coil.diameter + self.coil.width) / 2.0,
-                    ]
-                } else {
-                    [
-                        band.inner_radius - span.radius,
-                        self.coil.radius(self.coil.min_length(self.fdm))
-                            - self.coil.width / 2.0
-                            - span.radius,
-                    ]
-                };
-                z[0] <= end + 1e-6
-                    && z[1] >= p.length - end - 1e-6
-                    && ranges[0] - drift >= self.fdm.running_clearance.value
-                    && ranges[1] + drift <= guide.spec.max_play.min(self.coil.thickness / 2.0)
-            });
+        let valid = spans.map_err(measure)?.into_iter().any(|span| {
+            let axis = rel.apply_dir(span.axis);
+            if axis[0].hypot(axis[1]) > 1e-7 {
+                return false;
+            }
+            let origin = rel.apply(span.origin);
+            let mut z = span.axial.map(|z| rel.apply([0.0, 0.0, z])[2]);
+            z.sort_by(f64::total_cmp);
+            let drift = origin[0].hypot(origin[1]);
+            let ranges = if bore {
+                [
+                    span.radius - band.outer_radius,
+                    span.radius - (self.coil.diameter + self.coil.width) / 2.0,
+                ]
+            } else {
+                [
+                    band.inner_radius - span.radius,
+                    self.coil.radius(self.coil.min_length(self.fdm))
+                        - self.coil.width / 2.0
+                        - span.radius,
+                ]
+            };
+            z[0] <= end + 1e-6
+                && z[1] >= p.length - end - 1e-6
+                && ranges[0] - drift >= self.fdm.running_clearance.value
+                && ranges[1] + drift <= guide.spec.max_play.min(self.coil.thickness / 2.0)
+        });
         if !valid {
             return Err(fail("finished guide does not cover the active turns within the required running clearance and maximum radial play"));
         }
         Ok(())
     }
+}
+
+/// The geometry memo's name of a coil's volume outside its radial envelope.
+const OUTSIDE_ENVELOPE: &str = "coil_outside_envelope";
+
+fn outside_envelope(design: &Design, p: &GeneralPose) -> Diagnostic {
+    p.diagnostic(
+        design,
+        "printed coil does not fit its radial envelope",
+        "E0845",
+    )
+}
+
+/// Whether a ground end bears: a bearing with area within 1e-5 mm of its plane.
+fn end_bears(bearing: Option<(f64, f64)>) -> bool {
+    bearing.is_some_and(|(area, offset)| area > 0.0 && offset.abs() <= 1e-5)
+}
+
+/// Whether a ground end's answer ends the coil's bearing (an error, or no bearing): the stop
+/// of its [`CoilPose::end_jobs`] chain.
+pub(crate) fn end_misses(answer: &MeasureAnswer) -> bool {
+    !matches!(answer, MeasureAnswer::Bearing(Ok(b)) if end_bears(*b))
+}
+
+/// A batch's value answer (a volume, a common volume).
+fn answer_value(answer: Option<&MeasureAnswer>) -> crate::geom::GeometryResult<f64> {
+    match answer {
+        Some(MeasureAnswer::Value(v)) => v.clone(),
+        _ => Err(GeometryError::new("a printed coil fit was left unmeasured")),
+    }
+}
+
+/// A printed coil's bearing between its batches ([`CoilPose::prepare_fit`] →
+/// [`CoilPose::finish_fit`]).
+pub(crate) struct CoilFit {
+    digest: Option<crate::geom::memo::GeomDigest>,
+    /// The fit's memo key: the frame's and the envelope's bits.
+    key: Vec<u64>,
+    outside: Outside,
+    /// The guide probe and the index of its spans job — or the probe's failure.
+    guide: Result<(GuideProbe, usize), Diagnostic>,
+}
+
+/// The coil's volume outside its radial envelope: known to the memo, or the indices of the
+/// volume and common-volume jobs.
+enum Outside {
+    Known(f64),
+    Measured { volume: usize, common: usize },
+}
+
+/// The guide fit's inputs to its spans verdict ([`CoilPose::guide_probe`]).
+#[derive(Clone, Copy)]
+struct GuideProbe {
+    local: Handle,
+    dia: f64,
+    bore: bool,
+    rel: Transform,
+}
+
+/// The bearings of several printed coils at once — `GeneralPose::bearing` of each, the same
+/// verdicts — their kernel measurements in two concurrent batches
+/// ([`GeometryBackend::measure_chains`]): first every coil's two ground ends (one chain per
+/// coil: a planar bearing extrudes the coil's own end faces, so nothing else may measure
+/// that coil meanwhile), then every coil's radial fit and guide spans together with whatever
+/// else the caller measures of the same bodies (their clearances). A pose that is not a
+/// printed coil is left to the caller (measured serially, in its order).
+pub(crate) struct CoilBearings<'p> {
+    items: Vec<Pending<'p>>,
+    /// The second batch's jobs so far.
+    pub(crate) jobs: Vec<MeasureJob>,
+}
+
+enum Pending<'p> {
+    /// Not a printed coil: the caller measures it.
+    Serial,
+    /// Decided before the second batch.
+    Done(Result<(), Diagnostic>),
+    /// Waiting for the second batch.
+    Fit(&'p GeneralPose, Box<(CoilPose, CoilFit)>),
+}
+
+impl<'p> CoilBearings<'p> {
+    /// Measure the ground ends of every printed coil of `items` (each pose with the solid
+    /// `lower_world` built for it) and prepare their fits ([`Self::jobs`]).
+    pub(crate) fn start(
+        design: &Design,
+        items: &[(&'p GeneralPose, Handle)],
+        handles: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Self {
+        let mut chains = Vec::new();
+        let seats: Vec<Option<Result<[Handle; 2], Diagnostic>>> = items
+            .iter()
+            .map(|&(p, body)| {
+                let super::general::Body::PrintedCoil(coil) = p.body else {
+                    return None;
+                };
+                let seats = super::general::member_pair(design, p.site, p.members, handles);
+                if let Ok(seats) = seats {
+                    chains.push(coil.end_jobs(p, body, seats));
+                }
+                Some(seats)
+            })
+            .collect();
+        let mut ends = if chains.is_empty() {
+            Vec::new()
+        } else {
+            backend.measure_chains(&chains, &end_misses)
+        }
+        .into_iter();
+        let mut jobs = Vec::new();
+        let items = items
+            .iter()
+            .zip(seats)
+            .map(|(&(p, body), seats)| {
+                let (super::general::Body::PrintedCoil(coil), Some(seats)) = (&p.body, seats)
+                else {
+                    return Pending::Serial;
+                };
+                let coil = *coil;
+                if let Err(d) = seats {
+                    return Pending::Done(Err(d));
+                }
+                let ends = ends.next().unwrap_or_default();
+                match coil.prepare_fit(design, p, body, &ends, handles, backend, &mut jobs) {
+                    Ok(fit) => Pending::Fit(p, Box::new((coil, fit))),
+                    Err(d) => Pending::Done(Err(d)),
+                }
+            })
+            .collect();
+        Self { items, jobs }
+    }
+
+    /// Every item's bearing verdict once a batch answered [`Self::jobs`] (`answers`, in their
+    /// order): `None` for an item that is not a printed coil (the caller measures it).
+    pub(crate) fn finish(
+        self,
+        design: &Design,
+        answers: &[MeasureAnswer],
+        backend: &mut impl GeometryBackend,
+    ) -> Vec<Option<Result<(), Diagnostic>>> {
+        self.items
+            .into_iter()
+            .map(|item| match item {
+                Pending::Serial => None,
+                Pending::Done(result) => Some(result),
+                Pending::Fit(p, fit) => {
+                    let (coil, fit) = *fit;
+                    Some(coil.finish_fit(design, p, fit, answers, backend))
+                }
+            })
+            .collect()
+    }
+}
+
+/// The values `run` measures, kept by the geometry memo ([`crate::geom::GeomMemo::measured`])
+/// under the content digest `digest` of the measured spring's own solid, the measurement's
+/// name `what` and `key` — which must carry every other input of `run` by its bits (the
+/// placement, any tool dimensions). A failed measurement is not kept (it runs again, and
+/// fails the same way). Without a digest (the memo off) `run` always runs.
+fn measured_fit<B: GeometryBackend, const N: usize>(
+    backend: &mut B,
+    digest: Option<crate::geom::memo::GeomDigest>,
+    what: &'static str,
+    key: Vec<u64>,
+    run: impl FnOnce(&mut B) -> crate::geom::GeometryResult<[f64; N]>,
+) -> crate::geom::GeometryResult<[f64; N]> {
+    let Some(digest) = digest else {
+        return run(backend);
+    };
+    let known = backend
+        .geom_memo()
+        .and_then(|memo| memo.measured(&digest, what, &key))
+        .and_then(|values| <[f64; N]>::try_from(values).ok());
+    if let Some(known) = known {
+        return Ok(known);
+    }
+    let values = run(backend)?;
+    if let Some(memo) = backend.geom_memo() {
+        memo.record_measured(digest, what, key, values.to_vec());
+    }
+    Ok(values)
 }
 
 pub(crate) fn gap_check(

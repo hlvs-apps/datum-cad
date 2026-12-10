@@ -3071,6 +3071,14 @@ When the settled-spring check view cannot be built at all, W0830 carries the rea
 the first posed spring, else the first declared spring, else the first `spring_stop`, load or
 drive obligation.
 
+A settled sweep whose equilibrium is the kinematic one at every sample and midpoint (no
+`spring_stop`, and every direction the loops and drivers leave free is a decoupled neutral
+mode — a part set down on a `rest`, say) moves as its loops do: its travel is certified like
+any loop's, and only a stop reaction or driver effort asked for can still lack a bound. A
+printed spring's clearance from a linkage the driver moves (a part on neither of the two
+translating sides) is then bounded by where that linkage really goes: its sampled poses,
+each grown by its certified travel to the next sample.
+
 **Fix:** bound or constrain the driver, simplify the spring seats or guides, or
 increase moving clearance over the reported interval.
 
@@ -3090,7 +3098,10 @@ The bounded mounting search could not establish clearance or a supported
 transition, prove that the closure can hold preload, or finish within its cap.
 For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
-Other mounting orders can remain open for verification.
+Other mounting orders can remain open for verification. Environment geometry
+(`reference(…)`, imports) is not mounted, so the search neither orders nor avoids it,
+as the rigid order search does — unless a moving part carries it (`attach`) or a spring
+bears on it.
 
 **Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
 and secure the closing member before releasing the preload hold. For a supported axial

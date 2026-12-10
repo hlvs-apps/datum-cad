@@ -542,6 +542,121 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   print-set tests; carry the part's span into the E0510 diagnostic._  
   _Source: 3MF export /ship pre-landing review, Codex + specialists (2026-12-08)._
 
+## Deferred from the issue #28 assembly-speed ship review (2026-12-09)
+
+- **[P3] Spring approach check: a long near-contact counts as blocked**  
+  **Priority:** P3  
+  `approach_meets` (`spring_mount/general.rs`) certifies the stretches between the sampled
+  sweep's samples (`approach_gaps_meet`: measured separations must cover each stretch, else it
+  is split). A member that slides along a spring with almost no clearance needs many splits;
+  past `GAP_PROBES` (64) offsets the stretch is left unproven and counts as meeting the spring,
+  so a withdrawal that is really clear can be blocked and the mounting order not found (safe,
+  but conservative). Confirming on the exact swept solid (`prism_solid`) was tried and
+  dropped: OCCT cannot build that prism for a Verschalung member ("could not union a swept side
+  wall"), which turned 185/216 verified withdrawals into 176/216.  
+  _Fix: a sweep-volume proof that does not need the full prism (the member's faces swept one by
+  one), or a budget scaled to the stretch; keep the Verschalung oracle byte-identical._  
+  _Source: issue #28 /ship pre-landing review, Codex + Claude adversarial (2026-12-09)._
+
+- **[P3] Repeated poses: prints without a digest are compared by count only**  
+  **Priority:** P3  
+  `same_machine` (`part_plan.rs`) compares digested prints, hinges, coils, purchased items and
+  glued joints exactly, but prints without a content digest (imports, `pocket_to_fit`, bevels,
+  channels, opaque shapes) only by how many there are. Two different machines that differ only
+  in such a print count as two poses of one. The export still plans the print again, but the
+  BOM and the named-parts list drop the second machine's screws, nuts, springs and bonds.  
+  _Fix: give those prints a digest (their exact B-rep bytes after lowering), or treat a machine
+  with undigested prints as never the same — the owner decides between an over-count and the
+  rare under-count._  
+  _Source: issue #28 /ship pre-landing review, Claude adversarial (2026-12-09)._
+
+- **[P3] Parallel work: failure paths and budgets**  
+  **Priority:** P3  
+  Time and CPU only, no verdict changes: parallel lowering (`geom/parallel.rs` `with_jobs`)
+  waits for every worker's current job after the walk fails, and rebuilds a failed job itself,
+  so an E-code can take as long as another part's build; a mesh refusal that always repeats
+  ("no triangles") is not remembered (`collision_instance`), so each waiter re-meshes and fails
+  again; `spring_statics::parallel` / `parallel_by_key` give every task the whole remaining
+  budget, so total work is bounded by tasks × budget; the sparse projection's equivalence test
+  (`spring_statics/numeric.rs`) compares against a sparse reference, not the dense one.  
+  _Fix: cancel the workers on the first error, cache refusals by key, split the budget across
+  tasks, and compare against the dense projection._  
+  _Source: issue #28 /ship pre-landing review, Claude adversarial (2026-12-09)._
+
+- **[P3] Hardening notes from the same review**  
+  **Priority:** P3  
+  A panic in the parallel lowering walk (`geom/parallel.rs` `with_jobs`) skips `release`, so its
+  `ACTIVE_WORKERS` slots stay taken and every later lowering in a process that caught the panic
+  runs serially; `exact_pairs` / `cut_measures` (`shim.cpp`) start their workers without
+  `freeze_operands`, so `TopoDS_Builder::Add` clears a shared operand's `Free` flag from several
+  threads (a formal race on one flag, benign in practice); `FinishedStatics::settle` keys its
+  cache by the ADDRESSES of the design and the graph (safe for today's callers, a stale hit for
+  a future caller passing a temporary); the verdict cache's checksum is not a signature, so a
+  cache directory others can write (a shared `DATUM_GATE_CACHE`, a cache restored from another
+  CI job) can plant a PASS.  
+  _Fix: drop guards that release the slots and cancel the workers; freeze the pair operands
+  first, as `booleans` does; key the settle cache by content or document the contract; say in
+  AGENTS.md that the cache directory is trusted. A prepared patch passed the Verschalung oracle._  
+  _Source: issue #28 /ship pre-landing review, Claude adversarial (2026-12-09)._
+
+- **[P3] Verdict cache: an imported file swapped during the run**  
+  **Priority:** P3  
+  `asset_digest` (`datum-cli/src/verdict_cache.rs`) checks an imported file's type and place,
+  then opens it again to read it, so a file swapped in between (for a FIFO, which can block the
+  read, or a link out of the project) is read anyway. A lookup does not re-check the files'
+  stamps either: a file replaced after its digest was taken can still replay the cached PASS
+  while the export writes the replacement (storing already refuses then).  
+  _Fix: read through the one opened handle (`O_NOFOLLOW`, `fstat` on it), and re-stamp the
+  assets before a replayed verdict is used._  
+  _Source: issue #28 /ship final review, Codex (2026-12-10); shipped as owner-ruled notes._
+
+- **[P3] STEP import: the other selected products are buffered without a bound**  
+  **Priority:** P3  
+  `import_step_products` (`datum-occt/src/shim.cpp`) keeps the B-rep bytes of every other
+  selected product (`other_bytes`) in memory before the first cache write. Memory only, no
+  verdict changes; a cold import of a large multi-product STEP can peak high.  
+  _Fix: write each product to the cache as it is transferred, or bound the buffer and fall back
+  to transferring again._  
+  _Source: issue #28 /ship final review, Codex (2026-12-10); shipped as an owner-ruled note._
+
+- **[P2] Cache eviction can still delete a foreign file that looks like an entry**  
+  **Priority:** P2  
+  Not fully fixed. Eviction in a configured cache directory (`datum-cli/src/gate_cache.rs`,
+  `is_entry_name` / `holds_entry`) now only deletes files named as 64 lowercase hex digits
+  with `.json` or `.verdict` whose first bytes match a datum entry (a `.json` entry starts with
+  `{"format":` and holds the key material, a `.verdict` entry starts with its magic line). A
+  file from another tool that happens to look like that is still deleted once the store passes
+  its size cap. Only data loss in a shared directory; no verdict changes.  
+  _Fix: evict only entries this cache recorded writing (an index, or a marker written with
+  each entry), never by the file's name and contents alone._  
+  _Source: issue #28 /ship re-review of the round-1 fixes, Codex (2026-12-10); not fully
+  fixed, shipped as a disclosed note._
+
+- **[P2] Memory headroom misses a cgroup limit outside the visible tree**  
+  **Priority:** P2  
+  Not fully fixed. `datum-cli/src/memory.rs` takes the smallest headroom of the process's
+  cgroup and every ancestor it can see through the mounts in `/proc/self/mountinfo`, v2 and v1.
+  A limit set on a parent outside that view (a cgroup namespace, or a container that mounts
+  only its own unlimited subtree) cannot be read, so the schedulers fall back to the host's
+  MemAvailable and can start more parallel jobs than fit. The result is an out-of-memory kill,
+  never a wrong verdict.  
+  _Fix: also react to the visible cgroup's `memory.events` / memory pressure (PSI) while jobs
+  run, or accept an explicit limit from the environment._  
+  _Source: issue #28 /ship re-review of the round-1 fixes, Codex (2026-12-10); not fully
+  fixed, shipped as a disclosed note._
+
+- **[P2] Gate-verdict cache: a STEP file that loads other files is keyed by its own bytes**  
+  **Priority:** P2  
+  The verdict cache stands down when an imported STEP file references other files
+  (`DOCUMENT_FILE`, `DCMFL`, `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`, `PDWAD`). The
+  older gate-verdict cache does not: `gate_cache::key_of` hashes each asset's own bytes with a
+  plain read, so the export's joint-proof and insertion-order verdicts, and a ride's
+  circulation verdict, can be replayed after a referenced file changed. It also reads the asset
+  without the import guard (pre-existing on main, deferred in this ship's review).  
+  _Fix: key assets through `verdict_cache::asset_digest` (the import guard and the
+  file-reference stand-down) instead of a plain read._  
+  _Source: issue #28 /ship documentation re-audit (2026-12-10)._
+
 ## Completed
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
 - **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.
