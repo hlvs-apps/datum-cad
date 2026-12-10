@@ -378,14 +378,45 @@ fn changed_asset(stamps: &[(String, FileStamp)]) -> Option<&str> {
         .map(|(path, _)| path.as_str())
 }
 
-/// Whether STEP `bytes` hold a `DOCUMENT_FILE` entity: the external file reference OpenCASCADE's
-/// STEP reader resolves (`STEPConstruct_ExternRefs`), reading another file. Case-insensitive,
-/// anywhere in the file: a match in a name or a comment only turns the cache off for the run.
+/// The STEP entity keywords through which OpenCASCADE's STEP reader loads ANOTHER file
+/// (OCCT 7.9, `STEPConstruct_ExternRefs::LoadExternRefs`, followed by
+/// `STEPCAFControl_Reader::Transfer`; the plain `STEPControl_Reader` follows none). Every
+/// external reference it resolves goes through an entity of one of two types:
+///
+/// - `StepBasic_DocumentFile` — `DOCUMENT_FILE`, AP214 short name `DCMFL` — the file an
+///   `APPLIED_DOCUMENT_REFERENCE` names (directly, or through the product definition below);
+///   the type has no subtypes;
+/// - `StepBasic_ProductDefinitionWithAssociatedDocuments` —
+///   `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`, short name `PDWAD` — whose documents'
+///   names are file names (any `DOCUMENT`, not only a `DOCUMENT_FILE`).
+///
+/// The reader knows an entity only by its keyword (`RWStepAP214_ReadWriteModule::CaseStep`,
+/// long or short name, no complex instance maps to either type), and its lexer takes a keyword
+/// as one unbroken run of letters, digits and `_` — so a file that loads another holds one of
+/// these words verbatim. OCCT 7.9 matches keywords case-sensitively (a lowercase spelling loads
+/// nothing); the scan still ignores case, so a reader that folds it cannot slip past.
+const FILE_REFERENCE_KEYWORDS: [&[u8]; 4] = [
+    b"DOCUMENT_FILE",
+    b"DCMFL",
+    b"PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
+    b"PDWAD",
+];
+
+/// Whether STEP `bytes` may load another file: they hold one of the
+/// [`FILE_REFERENCE_KEYWORDS`] in any case, anywhere in the file (a match in a name, a string
+/// or a comment only turns the cache off for the run). One pass over the bytes: only a `D` or
+/// a `P` is compared further.
 fn names_other_files(bytes: &[u8]) -> bool {
-    const ENTITY: &[u8] = b"DOCUMENT_FILE";
-    bytes
-        .windows(ENTITY.len())
-        .any(|w| w.eq_ignore_ascii_case(ENTITY))
+    bytes.iter().enumerate().any(|(i, b)| {
+        let first = b.to_ascii_uppercase();
+        (first == b'D' || first == b'P')
+            && FILE_REFERENCE_KEYWORDS.iter().any(|k| {
+                k[0] == first
+                    && bytes
+                        .get(i..i + k.len())
+                        .is_some_and(|w| w.eq_ignore_ascii_case(k))
+            })
+    })
 }
 
 /// The key material of a unit (one JSON object, canonical: every field a string or a list);
@@ -1848,6 +1879,127 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).expect("symlink");
         let why = asset_digest(&asset(&link, &root)).expect_err("outside the root");
         assert!(why.contains("outside the project root"), "{why}");
+    }
+
+    /// A minimal STEP file whose DATA section holds `records`.
+    fn step_with(records: &str) -> Vec<u8> {
+        format!(
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+             #7=PRODUCT('part','part','',(#8));\n{records}\nENDSEC;\nEND-ISO-10303-21;\n"
+        )
+        .into_bytes()
+    }
+
+    /// Whether the STEP file of `records(keyword)` names other files, for `keyword` in upper,
+    /// lower and mixed case — one verdict per spelling.
+    fn named_in_every_case(keyword: &str, records: impl Fn(&str) -> String) -> Vec<bool> {
+        let mixed: String = keyword
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_lowercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        [keyword.to_string(), keyword.to_ascii_lowercase(), mixed]
+            .iter()
+            .map(|k| names_other_files(&step_with(&records(k))))
+            .collect()
+    }
+
+    // Value: protects=a STEP whose APPLIED_DOCUMENT_REFERENCE names a `DOCUMENT_FILE` (the
+    // reference OCCT writes) stands the verdict cache down, in any case; fails_when=the scan
+    // misses the long keyword (a changed referenced file serves a stale verdict);
+    // why_new=the scan's keyword set grew (DCMFL, PDWAD); seam=none; no_claim=OCCT's
+    // resolution of the reference (cli_verdict_cache_external_refs.rs runs it).
+    #[test]
+    fn a_document_file_names_another_file() {
+        let found = named_in_every_case("DOCUMENT_FILE", |k| {
+            format!(
+                "#53={k}('extpart.stp','',$,#54,'',$);\n\
+                 #60=APPLIED_DOCUMENT_REFERENCE(#53,'',(#27));"
+            )
+        });
+        assert_eq!(found, [true; 3]);
+    }
+
+    // Value: protects=the AP214 SHORT name of a document file, `DCMFL`, stands the cache down
+    // like `DOCUMENT_FILE` (OCCT resolves it alike); fails_when=only the long keyword is
+    // scanned (the reviewer's stale PASS: main.stp unchanged, its referenced part grown into
+    // a collision); why_new=review finding p1/outside-voice#3; seam=none; no_claim=OCCT's
+    // resolution of the reference (cli_verdict_cache_external_refs.rs runs it).
+    #[test]
+    fn the_short_name_dcmfl_names_another_file() {
+        let found = named_in_every_case("DCMFL", |k| {
+            format!(
+                "#53={k}('extpart.stp','',$,#54,'',$);\n\
+                 #60=APPLIED_DOCUMENT_REFERENCE(#53,'',(#27));"
+            )
+        });
+        assert_eq!(found, [true; 3]);
+    }
+
+    // Value: protects=a product definition WITH ASSOCIATED DOCUMENTS (AP203: its documents'
+    // names are file names OCCT loads, a plain DOCUMENT, no DOCUMENT_FILE anywhere) stands the
+    // cache down; fails_when=only document-file keywords are scanned; why_new=review finding
+    // p1/outside-voice#3; seam=none; no_claim=OCCT's resolution of the reference
+    // (cli_verdict_cache_external_refs.rs runs it).
+    #[test]
+    fn a_product_definition_with_associated_documents_names_another_file() {
+        let found = named_in_every_case("PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS", |k| {
+            format!(
+                "#27={k}('design','',#28,#31,(#45));\n\
+                 #45=DOCUMENT('','extpart.stp',$,#46);"
+            )
+        });
+        assert_eq!(found, [true; 3]);
+    }
+
+    // Value: protects=the short name `PDWAD` of that product definition stands the cache down
+    // too; fails_when=only its long keyword is scanned; why_new=review finding
+    // p1/outside-voice#3; seam=none; no_claim=OCCT's resolution of the reference
+    // (cli_verdict_cache_external_refs.rs runs it).
+    #[test]
+    fn the_short_name_pdwad_names_another_file() {
+        let found = named_in_every_case("PDWAD", |k| {
+            format!(
+                "#27={k}('design','',#28,#31,(#45));\n\
+                 #45=DOCUMENT('','extpart.stp',$,#46);"
+            )
+        });
+        assert_eq!(found, [true; 3]);
+    }
+
+    // Value: protects=a self-contained STEP keeps its verdicts cached (documents, document
+    // types and document references that name no file are not references), and a keyword is
+    // found at either end of the bytes but not as a cut-off prefix; fails_when=the scan
+    // widens to every document entity (the cache stands down for files OCCT reads alone) or
+    // reads past the end; why_new=the hand-written one-pass scan; seam=none; no_claim=none.
+    #[test]
+    fn a_self_contained_step_names_no_other_file() {
+        let alone = step_with(
+            "#27=PRODUCT_DEFINITION('design','',#28,#31);\n#45=DOCUMENT('','spec',$,#46);\n\
+             #46=DOCUMENT_TYPE('');\n#60=APPLIED_DOCUMENT_REFERENCE(#45,'',(#27));\n\
+             #61=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENT('x');",
+        );
+        assert!(!names_other_files(&alone));
+        for bytes in [&b"PDWAD"[..], b"(DCMFL", b"x document_file", b"Pdwad("] {
+            assert!(
+                names_other_files(bytes),
+                "{:?}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+        for bytes in [&b"PDWA"[..], b"DCMF", b"DOCUMENT_FIL", b"", b"D", b"P"] {
+            assert!(
+                !names_other_files(bytes),
+                "{:?}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
     }
 
     #[test]

@@ -363,9 +363,11 @@ the workspace `Cargo.lock` and the crates' manifests: ariadne renders the diagno
 build (debug / release, the `occt` feature), how the output is recorded (one destination or
 two), the OpenCascade version, the exact IR with every field its `Debug`
 omits, the imported assets' contents (read through the import's guard: a regular file inside
-the project root; a STEP that names other files — `DOCUMENT_FILE`, read by the kernel's import
-too — turns the cache off for the run; a unit is not stored once an asset's file was replaced
-or rewritten since it was read), the SOURCE MAP (paths and texts: diagnostics quote them),
+the project root; a STEP that names other files — the keyword `DOCUMENT_FILE` / `DCMFL` or
+`PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS` / `PDWAD` in any case, the forms OpenCascade's
+import follows to read another file — turns the cache off for the run; a unit is not stored
+once an asset's file was replaced or rewritten since it was read), the SOURCE MAP (paths and
+texts: diagnostics quote them),
 the unit's inputs (root, name, joint rows, gate orders, force / FEM status, root index) and every
 switch in the gate's list. `DATUM_CONCURRENT_PHASES`, `DATUM_ASSEMBLY_LANES`, `DATUM_SPRING_ROOT_THREADS`,
 `RAYON_NUM_THREADS` and the profile switches change no printed byte and are not in the key; a run
