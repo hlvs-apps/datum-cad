@@ -344,3 +344,100 @@ fn a_stop_in_a_groove_counts_only_where_the_groove_is_measured() {
     );
     assert!(!out.contains("INDETERMINATE: part #1"), "{out}");
 }
+
+/// A carriage keyed (`rail`) by a round tenon (Ø`TD` on a `TN` wide neck, under a block
+/// 0.5 mm above the base) in a keyhole groove of the base (a Ø4.5 mm channel under a `GN`
+/// wide neck), open at x = 0 and closed at x = 50 — the fischertechnik motor of issue #28 in
+/// its groove. The rail's frame sits `FZ` across the axis from the groove's (9 mm: on the
+/// block, as the motor's sits on its own axis) and its interfaces' diameters are `DG` /
+/// `DC`.
+const KEYHOLE: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let groove = fuse(move(rotate(cylinder(4.5mm, 51mm, datum_z()), 0, 1, 0, 90deg), -1mm, 10mm, 6mm),
+                      move(box(51mm, GN, 7mm), -1mm, 10mm - GN / 2.0, 6mm));
+    let base = cut(box(60mm, 20mm, 12mm), groove);
+    let tenon = fuse(move(rotate(cylinder(TD, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 6mm),
+                     move(box(10mm, TN, 6.6mm), 20mm, 10mm - TN / 2.0, 6mm),
+                     move(box(10mm, 20mm, 4.5mm), 20mm, 0mm, 12.5mm));
+    let along = move(rotate(fuse(cylinder(1mm, 0.2mm, datum_z()), move(cylinder(1mm, 50mm, datum_z()), 0mm, 0mm, -20mm)), 0, 1, 0, 90deg), 20mm, 10mm, 6mm + FZ);
+    let key = move(rotate(cylinder(1mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 6mm + FZ);
+    rail(provide(base.slot, S { d: DG }, along), provide(tenon.key, S { d: DC }, key), 0mm, 5mm);
+    let demo = assembly(base, tenon);
+    emit demo;
+}
+"#;
+
+fn keyhole(td: &str, tn: &str, gn: &str, fz: &str, dg: &str, dc: &str) -> String {
+    KEYHOLE
+        .replace("TD", td)
+        .replace("TN", tn)
+        .replace("GN", gn)
+        .replace("FZ", fz)
+        .replace("DG", dg)
+        .replace("DC", dc)
+}
+
+// Value: protects=a rail's tenon captured in a keyhole groove is measured in the section
+// wherever the rail's frame sits and whatever its interfaces' `d` say: the closed end holds
+// a Ø4 tenon under a 3.4 mm neck (RETAINED, frame 9 mm off on 1 mm markers, and on the axis
+// with honest diameters); a Ø3 tenon narrower than the neck, or a 4.2 mm neck wider than the
+// Ø4 tenon, proves no stop (INDETERMINATE); the open end is NOT RETAINED (E0366) every
+// time; fails_when=the groove is probed on the declared diameters around the frame (issue
+// #28 RC5: the motor #217 INDETERMINATE, LOOSE), 16 rays reject a 3.4 mm neck, or a tenon
+// that fits through its neck is counted held; why_new=issue #28 RC5; seam=the kernel's
+// rays and point classifier; no_claim=a tenon that changes its section between the axial
+// samples
+#[test]
+fn a_tenon_wider_than_its_keyhole_neck_is_held_wherever_the_frame_sits() {
+    let dir = scratch("keyhole");
+    let slides_off = "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off its pin \
+                      / guide this way";
+    let stopped = "RETAINED: part #1 on its pin / guide slide-off — stopped by part #0";
+    let unproven = "INDETERMINATE: part #1 on its pin / guide slide-off — it runs into part #0 within the \
+                    engaged length its locators declare, but the finished geometry does not show the `rail`'s \
+                    guide inside its carriage's bore nor its carriage's tenon held in a groove of its guide";
+    for (fz, dg, dc) in [("9mm", "1mm", "1mm"), ("0mm", "4.5mm", "4mm")] {
+        let f = write(
+            &dir,
+            "held.datum",
+            &keyhole("4mm", "2.8mm", "3.4mm", fz, dg, dc),
+        );
+        let (code, out) = run(&["assembly", &f]);
+        assert_eq!(code, Some(1), "frame {fz}, d {dg} / {dc}:\n{out}");
+        assert_eq!(
+            out.matches(stopped).count(),
+            1,
+            "frame {fz}, d {dg} / {dc}: the closed end holds the tenon:\n{out}"
+        );
+        assert!(
+            out.contains(slides_off) && out.contains("[E0366]"),
+            "the open end:\n{out}"
+        );
+        assert!(!out.contains("INDETERMINATE: part #1"), "{out}");
+    }
+    for (what, src) in [
+        (
+            "a Ø3 tenon in the 3.4 mm neck",
+            keyhole("3mm", "2mm", "3.4mm", "9mm", "1mm", "1mm"),
+        ),
+        (
+            "the Ø4 tenon in a 4.2 mm neck",
+            keyhole("4mm", "2.8mm", "4.2mm", "9mm", "1mm", "1mm"),
+        ),
+    ] {
+        let f = write(&dir, "free.datum", &src);
+        let (code, out) = run(&["assembly", &f]);
+        assert_eq!(code, Some(1), "{what}:\n{out}");
+        assert!(
+            out.contains(unproven),
+            "{what}: no stop is proven, the tenon can leave the groove sideways:\n{out}"
+        );
+        assert!(!out.contains(stopped), "{what}:\n{out}");
+        assert!(
+            out.contains(slides_off) && out.contains("[E0366]"),
+            "{what}: the open end:\n{out}"
+        );
+    }
+}
