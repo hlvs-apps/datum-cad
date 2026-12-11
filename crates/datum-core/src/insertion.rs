@@ -2824,11 +2824,16 @@ impl SpringSearch<'_> {
                     }
                 }
                 self.group_pairs.insert(key, memo);
-                // The sweeps above are SAMPLED, and a group member has no near-seat refinement
-                // of its own path: a thin rib between two samples would pass. Every member is
+                // The sweeps above are SAMPLED (their near-seat refinement covers the first
+                // step only): a thin rib between two later samples would pass. Every member is
                 // also certified CONTINUOUSLY against every part that stays (sliding contacts
-                // split at their planes); a coaxial seat's intended overlap has no such
-                // certificate.
+                // split at their planes). A member's COAXIAL seat on such a part is excused
+                // exactly as the samples excuse it (`group_specs`, and a single part's
+                // `pair_specs`): at the seat pose of that pair only. Its overlap there is the
+                // declared shaft-in-bore fit — checked when the design is checked (the seats'
+                // nominal diameters unify, E0407, and the fit classes form a fit, E0408) and
+                // excused at the seat by the collision check (`CoaxialPairs`); every other
+                // pose of the pair, and every other pair, is certified.
                 if status == Status::Pass {
                     'members: for &i in &group {
                         let r = retraction(i);
@@ -2838,18 +2843,17 @@ impl SpringSearch<'_> {
                                 Some(&st) => st,
                                 None => {
                                     let st = match (geom.sboxes[i], geom.sboxes[o]) {
-                                        (Some(mb), Some(sb)) if !geom.coax.contains(i, o) => {
-                                            continuous_slide_status(
-                                                backend,
-                                                geom.handles[i],
-                                                &mb,
-                                                geom.handles[o],
-                                                &sb,
-                                                axis,
-                                                r,
-                                                PRESS_FIT_ALLOWANCE,
-                                            )
-                                        }
+                                        (Some(mb), Some(sb)) => continuous_slide_status(
+                                            backend,
+                                            geom.handles[i],
+                                            &mb,
+                                            geom.handles[o],
+                                            &sb,
+                                            axis,
+                                            r,
+                                            PRESS_FIT_ALLOWANCE,
+                                            geom.coax.contains(i, o),
+                                        ),
                                         _ => Status::Indeterminate,
                                     };
                                     self.group_slides.insert(slide_key, st);
@@ -3883,10 +3887,10 @@ enum Slide {
 
 /// CONTINUOUS clearance of `moving` (box `mbox`) translated `0..=travel` mm along the unit
 /// `axis` past the still `stat` (box `sbox`), a SLIDING CONTACT allowed: no pose of the whole
-/// travel — not just sampled ones — shares more than `allowance` mm³ with it. The sweep of a
-/// member that moves together with others (a pre-assembled group,
-/// [`SpringSearch::withdraw_groups`]) has no near-seat refinement that would catch a thin
-/// rib between its samples; this is its certificate.
+/// travel — not just sampled ones — shares more than `allowance` mm³ with it. The sampled
+/// sweeps of a member that moves together with others (a pre-assembled group,
+/// [`SpringSearch::withdraw_groups`]) refine only their first step near the seat, so a thin
+/// rib between two later samples passes them; this is its certificate.
 ///
 /// Between measured poses the gap is the proof: a translation by `Δ` moves every point by
 /// `|Δ|`, so an interval whose midpoint is apart by more than its half-length is clear, and
@@ -3903,7 +3907,9 @@ enum Slide {
 /// at a new plane, at most [`SLIDE_SPLIT_DEPTH`] deep: at most seven slabs). A measured pose
 /// overlapping above the allowance fails it; anything not certified — a contact in no plane
 /// along the axis, a pose the kernel cannot measure, the pose budget spent — is
-/// `Indeterminate`, never a pass. Deterministic.
+/// `Indeterminate`, never a pass. An `excused` pair (a coaxial seat) is excused at the seat
+/// pose alone, as the sampled sweeps excuse it: an overlap there is not measured against the
+/// allowance (a contact there is still split), every other pose is certified. Deterministic.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn continuous_slide_status(
     backend: &mut impl GeometryBackend,
@@ -3914,30 +3920,33 @@ pub(crate) fn continuous_slide_status(
     axis: [f64; 3],
     travel: f64,
     allowance: f64,
+    excused: bool,
 ) -> Status {
     slide_split(
         backend,
         (moving, *mbox),
         (stat, *sbox),
         axis,
-        travel,
-        allowance,
+        (travel, allowance, excused),
         &mut Vec::new(),
     )
 }
 
-/// One node of [`continuous_slide_status`]'s split tree: `planes` are the planes split at on
-/// the way here (never split at again).
+/// One node of [`continuous_slide_status`]'s split tree (`limits`: its travel, allowance and
+/// seat excuse; a part of an excused pair keeps the excuse): `planes` are the planes split at
+/// on the way here (never split at again).
 fn slide_split(
     backend: &mut impl GeometryBackend,
     (moving, mbox): (Handle, BBox),
     (stat, sbox): (Handle, BBox),
     axis: [f64; 3],
-    travel: f64,
-    allowance: f64,
+    limits: (f64, f64, bool),
     planes: &mut Vec<([f64; 3], f64)>,
 ) -> Status {
-    let at = match slide_level(backend, moving, &mbox, stat, &sbox, axis, travel, allowance) {
+    let (travel, allowance, excused) = limits;
+    let at = match slide_level(
+        backend, moving, &mbox, stat, &sbox, axis, travel, allowance, excused,
+    ) {
         Slide::Clear => return Status::Pass,
         Slide::Collide => return Status::Fail,
         Slide::Open => return Status::Indeterminate,
@@ -3988,30 +3997,14 @@ fn slide_split(
     if let Some(upper) = upper {
         st = worst(
             st,
-            slide_split(
-                backend,
-                (moving, mbox),
-                upper,
-                axis,
-                travel,
-                allowance,
-                planes,
-            ),
+            slide_split(backend, (moving, mbox), upper, axis, limits, planes),
         );
     }
     if st != Status::Fail {
         if let Some(lower) = lower {
             st = worst(
                 st,
-                slide_split(
-                    backend,
-                    lower,
-                    (stat, sbox),
-                    axis,
-                    travel,
-                    allowance,
-                    planes,
-                ),
+                slide_split(backend, lower, (stat, sbox), axis, limits, planes),
             );
         }
     }
@@ -4056,7 +4049,8 @@ enum SlidePose {
 /// (the meshes' proven gap first, then the kernel's), a pose above the allowance is a
 /// collision, a touching one the contact to split, any other interval is halved — in
 /// increasing offset, within [`SLIDE_POSES`] poses. The seat (offset `0`) is measured first:
-/// a body leaving a face it rests on touches there only, where no midpoint ever lands.
+/// a body leaving a face it rests on touches there only, where no midpoint ever lands (an
+/// `excused` seat's overlap is not judged there: [`continuous_slide_status`]).
 #[allow(clippy::too_many_arguments)]
 fn slide_level(
     backend: &mut impl GeometryBackend,
@@ -4067,6 +4061,7 @@ fn slide_level(
     axis: [f64; 3],
     travel: f64,
     allowance: f64,
+    excused: bool,
 ) -> Slide {
     if !travel.is_finite() || travel < 0.0 || axis.iter().any(|d| !d.is_finite()) {
         return Slide::Open;
@@ -4112,6 +4107,9 @@ fn slide_level(
         match pose(backend, 0.0, 0.0) {
             SlidePose::Apart => {}
             SlidePose::Halve => return Slide::Open,
+            // An excused seat's overlap (or its unmeasured one) is not judged, as the
+            // sampled sweeps skip it; a contact there is still split.
+            SlidePose::Stop(Slide::Collide | Slide::Open) if excused => {}
             SlidePose::Stop(s) => return s,
         }
     }

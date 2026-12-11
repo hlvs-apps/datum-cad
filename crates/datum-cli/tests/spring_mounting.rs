@@ -892,6 +892,63 @@ fn a_pre_assembled_group_cannot_slip_through_a_rib_between_samples() {
     }
 }
 
+// Value: protects=a pre-assembled group may slide off a clearance pin of a part that stays: the
+// coaxial seat is excused at the seat pose only, as the sampled sweeps excuse it, and the rest
+// of that pair's path is still certified continuously (a rib on the pin's part still stalls it);
+// fails_when=the continuous group check refuses every coaxially seated pair (W0832 stall), or
+// skips the whole pair (the rib slips through between samples); why_new=no group test had a
+// coaxial seat on a staying part; seam=`continuous_slide_status`'s seat excuse; no_claim=press
+// fits (their overlap persists along the axis) and the pin's own fit (checked at `check`).
+#[test]
+fn a_pre_assembled_group_slides_off_a_clearance_pin_of_a_staying_part() {
+    // The plate hangs on a 3 mm peg of `base` (a 3.4 mm bore, H7/g6) instead of resting on
+    // the ledges: free to turn about the peg (loose, exit 1); the mounting verdict is the point.
+    let pinned = NUT_SHELF
+        .replace(
+            "struct Seat { d: Length }\n",
+            "struct Seat { d: Length }\nstruct Bore { d: Length, fit: FitClass }\nstruct Shaft { d: Length, fit: FitClass }\n",
+        )
+        .replace(
+            "    let base = fuse(",
+            "    let peg = move(rotate(cylinder(3mm, 12mm, datum_z()), 1, 0, 0, 90deg), 110mm, -66mm, 2mm);\n    let base = fuse(",
+        )
+        .replace("back, bridge, arm RIB);", "back, bridge, arm, peg RIB);")
+        .replace(
+            "    let plate = cut(move(box(60mm, 60mm, 4mm), 70mm, -130mm, 0mm),\n                    move(cylinder(27.8mm, 6mm, datum_z()), 100mm, -100mm, -1mm));",
+            "    let bore = move(rotate(cylinder(3.4mm, 14mm, datum_z()), 1, 0, 0, 90deg), 110mm, -66mm, 2mm);
+    let plate = cut(cut(move(box(60mm, 60mm, 4mm), 70mm, -130mm, 0mm),
+                        move(cylinder(27.8mm, 6mm, datum_z()), 100mm, -100mm, -1mm)), bore);
+    connect(provide(plate.bore, Bore { d: 3mm, fit: H7 }, bore),
+            provide(base.peg, Shaft { d: 3mm, fit: g6 }, peg));",
+        )
+        .replace(
+            "    rest(provide(base.shelf, Seat { d: 1mm }, move(marker, 72mm, -100mm, 0mm)),\n         provide(plate.shelf, Seat { d: 1mm }, move(marker, 72mm, -100mm, 0mm)));\n",
+            "",
+        );
+    assert!(pinned.contains("connect(provide(plate.bore") && !pinned.contains("rest("));
+    let (out, err) = assemble(&pinned.replace(" RIB", ""), 1);
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists")
+            && out.contains("parts #3, #2 go in pre-assembled"),
+        "{out}"
+    );
+    assert!(!err.contains("W0832"), "{err}");
+    // A 0.4 mm tab on the plate and a 0.2 mm rib of `base` (the peg's part) across its path,
+    // between two samples: still no order.
+    let tabbed = pinned.replace(
+        "100mm, -100mm, -1mm)), bore);",
+        "100mm, -100mm, -1mm)), bore);\n    let plate = fuse(plate, move(box(11mm, 0.4mm, 2mm), 71mm, -70.4mm, 4mm));",
+    );
+    let rib = ", move(box(12.5mm, 0.2mm, 2.8mm), 70mm, -100.6mm, 4.2mm)";
+    let (out, err) = assemble(&tabbed.replace(" RIB", rib), 1);
+    assert!(
+        !out.contains("ORDERED: a collision-free insertion order exists")
+            && !out.contains("pre-assembled"),
+        "{out}"
+    );
+    assert!(err.contains("W0832"), "{err}");
+}
+
 // Two lids on their own coils, held down by ONE keeper whose pins go through both.
 const TWO_LIDS: &str = r#"
 struct Seat { d: Length }
