@@ -2102,6 +2102,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   assembly member (provide on the member's final solid); a REDUNDANT located connector — the 2nd and
   3rd bolt of a lid — must line up with the pose the first one derived (a mis-drilled hole pattern is
   `E0365`, with the offset).
+- **Operands in the deliverable (`E0368`, checked by `datum check`, every connector kind).** A
+  connector from a part of an emitted assembly must join a shape inside an emitted deliverable: a
+  second call of a builder (`screw(hole, th())` beside the `th()` fused into the bolt) is a NEW
+  shape, material of nothing, and is rejected instead of silently leaving its part unplaced.
 - **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
   removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
@@ -3991,7 +3995,8 @@ name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` buil
 unknown size/designation), `E0350`/`E0351` `bolt`, `E0352`–`E0354` `bayonet`, `E0356` locator
 frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/un-located mix,
 `E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
-`E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0366`
+`E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0368` connector to a shape in no emitted
+deliverable, `E0366`
 nested part not retained (`datum assembly`), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,
 `E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no

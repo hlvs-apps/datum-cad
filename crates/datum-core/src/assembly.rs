@@ -507,6 +507,130 @@ fn interface_member(design: &Design, interface: usize, owner: &[Option<usize>]) 
     owner.get(iface.face.shape.0).copied().flatten()
 }
 
+/// `E0368`: a connector that joins a part of an emitted ASSEMBLY to a shape that is in
+/// NO emitted deliverable (run by the `check` phase over the emitted roots and their
+/// graphs, [`crate::joint::deliverable_graphs`]).
+///
+/// [`graph_over`] cannot map such a connector onto two members, so every graph puts it in
+/// [`AssemblyGraph::dangling`] — the assembly silently loses that connection and the part
+/// it was to hold stays where it was built (issue #28: a second call of a thread builder,
+/// screwed but fused into nothing, left ten nuts at the origin). The rule, per connector:
+///
+/// - one interface lives on a member of an emitted deliverable with SEVERAL members (an
+///   assembly — a lone emitted part is placed by no connector, so it loses nothing), and
+/// - the other interface lives on a shape outside the construction tree of EVERY emitted
+///   deliverable (fused / cut into nothing that is emitted).
+///
+/// Silent otherwise: a connector whose two sides are both in emitted deliverables (also
+/// when they are emitted separately — it is dangling only in another emit's graph), a
+/// self loop, and a connector wholly on geometry that is not emitted (it touches no
+/// deliverable). The diagnostic points at the connector call, labels where the orphaned
+/// shape was built, and says whether that shape is fused into / cut from nothing (a
+/// separate copy) or is in a part that is not emitted.
+///
+/// Kernel-free and deterministic (connector order, `Vec` bitsets).
+pub(crate) fn orphan_connector_diagnostics(
+    design: &Design,
+    roots: &[ShapeId],
+    graphs: &[AssemblyGraph],
+) -> Vec<Diagnostic> {
+    let n = design.shapes.len();
+    // `emitted[s]`: shape `s` is in the construction tree of an emitted deliverable.
+    let mut emitted = vec![false; n];
+    let mut stack: Vec<ShapeId> = roots.to_vec();
+    while let Some(id) = stack.pop() {
+        match emitted.get_mut(id.0) {
+            Some(slot) if !*slot => *slot = true,
+            _ => continue,
+        }
+        if let Some(shape) = design.shapes.get(id.0) {
+            stack.extend(shape.inputs.iter().copied());
+        }
+    }
+    // `in_assembly[s]`: `s` is in a member of an emitted deliverable with several members.
+    let mut in_assembly = vec![false; n];
+    for g in graphs.iter().filter(|g| g.parts.len() > 1) {
+        let members: Vec<ShapeId> = g.parts.iter().map(|p| p.shape).collect();
+        for (slot, owner) in in_assembly
+            .iter_mut()
+            .zip(member_owner_map(design, &members))
+        {
+            *slot |= owner.is_some();
+        }
+    }
+    // `consumed[s]`: some other shape is built from `s` (fused, cut, moved, …).
+    let mut consumed = vec![false; n];
+    for s in &design.shapes {
+        for input in &s.inputs {
+            if let Some(slot) = consumed.get_mut(input.0) {
+                *slot = true;
+            }
+        }
+    }
+    let shape_of = |iface: usize| design.interfaces.get(iface).map(|i| i.face.shape);
+    let flag = |bits: &[bool], s: ShapeId| bits.get(s.0).copied().unwrap_or(false);
+    let mut diags = Vec::new();
+    for conn in &design.connectors {
+        let (Some(sa), Some(sb)) = (shape_of(conn.a), shape_of(conn.b)) else {
+            continue;
+        };
+        let (orphan, iface) = match (flag(&emitted, sa), flag(&emitted, sb)) {
+            (true, false) if flag(&in_assembly, sa) => (sb, conn.b),
+            (false, true) if flag(&in_assembly, sb) => (sa, conn.a),
+            _ => continue,
+        };
+        let what = match conn.kind {
+            ConnectorKind::Screw { .. } if iface == conn.b => {
+                "its placed `printed_thread`".to_owned()
+            }
+            ConnectorKind::Screw { .. } => "its placed `printed_thread_hole` cutter".to_owned(),
+            _ => match design.interfaces.get(iface) {
+                Some(i) => format!("its interface `{}`", i.face.name),
+                None => "one of its interfaces".to_owned(),
+            },
+        };
+        let (why, fix) = if flag(&consumed, orphan) {
+            (
+                "is on a part that is in no emitted assembly",
+                "emit that part with the assembly, or pass the shape you fused / cut into an \
+                 emitted part",
+            )
+        } else {
+            (
+                "is fused into / cut from nothing (each call of a builder function makes a NEW \
+                 shape: a second call is a separate copy, not the feature in the part)",
+                "pass the shape you fused / cut into the part (bind it once with `let` and use \
+                 that binding in both places)",
+            )
+        };
+        let mut d = Diagnostic::error(
+            format!(
+                "this {} joins a shape that is material of no emitted part: {what} {why}, so \
+                 the connector would hold nothing in place — {fix}",
+                conn.kind.name()
+            ),
+            conn.span,
+        )
+        .with_code("E0368");
+        if let Some(shape) = design.shapes.get(orphan.0) {
+            d = d.with_label(crate::diag::Label::new(
+                shape.span,
+                "built here; in no emitted part",
+            ));
+        }
+        if let Some(i) = design.interfaces.get(iface) {
+            if i.span != conn.span {
+                d = d.with_label(crate::diag::Label::new(
+                    i.span,
+                    "its interface is provided here",
+                ));
+            }
+        }
+        diags.push(d);
+    }
+    diags
+}
+
 // ---------------------------------------------------------------------------
 // (1) The connector-derived positioning solver
 // ---------------------------------------------------------------------------
@@ -4193,5 +4317,165 @@ mod tests {
             .find(|d| d.code.as_deref() == Some("E0365"))
             .unwrap_or_else(|| panic!("E0365 expected: {:?}", r.diagnostics));
         assert!(d.message.contains("0.5000mm"), "{}", d.message);
+    }
+
+    /// A printed screw joining a block and a bolt; `body` is spliced into `main` after the
+    /// block (with its `hole`) is built. Issue #28 / `E0368`.
+    fn screwed(body: &str) -> String {
+        format!(
+            r#"
+        fn th() -> Solid {{ return printed_thread(6mm, 1mm, 5mm); }}
+        fn hole_at() -> Solid {{
+            return move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+        }}
+        fn bolt_with(t: Solid) -> Solid {{
+            let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+            return fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm), shoulder, t);
+        }}
+        fn main() {{
+            process fdm;
+            let hole = hole_at();
+            let block = cut(box(20mm, 20mm, 12mm), hole);
+{body}
+        }}
+    "#
+        )
+    }
+
+    #[test]
+    fn a_second_builder_call_screwed_but_fused_into_nothing_is_e0368() {
+        // Issue #28: `th()` fused into the bolt and another `th()` passed to `screw` are two
+        // shapes; the screwed one is in no part, so the graph dropped the screw silently.
+        let src = screwed(
+            "            let bolt = bolt_with(th());
+            screw(hole, th());
+            emit assembly(block, bolt);",
+        );
+        let r = compile(&src);
+        assert!(!r.accepted(), "{:?}", r.diagnostics);
+        let errors: Vec<_> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let d = errors[0];
+        assert_eq!(d.code.as_deref(), Some("E0368"));
+        assert_eq!(&src[d.span.start..d.span.end], "screw(hole, th())");
+        assert!(d.message.contains("printed screw"), "{}", d.message);
+        assert!(
+            d.message.contains("fused into / cut from nothing"),
+            "{}",
+            d.message
+        );
+        // The label points at where the orphaned thread was built (inside `th`).
+        let built = &d.labels[0];
+        assert_eq!(
+            &src[built.span.start..built.span.end],
+            "printed_thread(6mm, 1mm, 5mm)"
+        );
+    }
+
+    #[test]
+    fn the_bound_thread_fused_and_screwed_is_accepted() {
+        let src = screwed(
+            "            let thread = th();
+            let bolt = bolt_with(thread);
+            screw(hole, thread);
+            emit assembly(block, bolt);",
+        );
+        let r = compile(&src);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("an IR");
+        let graph = build_graph(&design);
+        assert_eq!(graph.edges.len(), 1);
+        assert!(graph.dangling.is_empty());
+    }
+
+    #[test]
+    fn a_screwed_part_left_out_of_the_emitted_assembly_is_e0368() {
+        let src = screwed(
+            "            let thread = th();
+            let bolt = bolt_with(thread);
+            screw(hole, thread);
+            let spacer = move(box(5mm, 5mm, 5mm), 30mm, 0mm, 0mm);
+            emit assembly(block, spacer);",
+        );
+        let r = compile(&src);
+        let found: Vec<_> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("E0368"))
+            .collect();
+        assert_eq!(found.len(), 1, "{:?}", r.diagnostics);
+        assert!(
+            found[0]
+                .message
+                .contains("on a part that is in no emitted assembly"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
+    fn e0368_stays_silent_where_no_emitted_assembly_loses_a_connector() {
+        // A lone emitted part is placed by no connector.
+        let lone = screwed(
+            "            let bolt = bolt_with(th());
+            screw(hole, th());
+            emit block;",
+        );
+        // Both sides emitted, as separate deliverables (dangling only in each other's graph).
+        let separate = screwed(
+            "            let thread = th();
+            let bolt = bolt_with(thread);
+            screw(hole, thread);
+            emit block;
+            emit bolt;",
+        );
+        // A connector wholly on geometry that is not emitted touches no deliverable.
+        let unemitted = screwed(
+            "            let thread = th();
+            let bolt = bolt_with(thread);
+            screw(hole, thread);
+            let h2 = hole_at();
+            let b2 = cut(box(20mm, 20mm, 12mm), h2);
+            let t2 = th();
+            let bolt2 = bolt_with(t2);
+            screw(h2, t2);
+            emit assembly(block, bolt);",
+        );
+        for src in [lone, separate, unemitted] {
+            let r = compile(&src);
+            assert!(r.accepted(), "{src}\n{:?}", r.diagnostics);
+        }
+    }
+
+    #[test]
+    fn e0368_stays_silent_for_an_interface_on_a_group_inside_the_deliverable() {
+        // An interface provided on a `union` group that is itself in the emitted assembly
+        // (an environment picture, like issue #28's bb0016e `fahrweg_bild`): the shape IS
+        // emitted, it only belongs to no single member. Not a copy fused into nothing, so
+        // outside E0368's rule (the graph still cannot map it onto one member).
+        let src = r#"
+            struct Sitz { d: Length }
+            fn marke() -> Solid { return cylinder(1mm, 1mm, datum_z()); }
+            fn main() {
+                process fdm;
+                let a = box(20mm, 20mm, 5mm);
+                let b = move(box(20mm, 20mm, 5mm), 0mm, 0mm, 5mm);
+                glue(provide(a.top, Sitz { d: 1mm }, move(marke(), 0mm, 0mm, 5mm)),
+                     provide(b.bottom, Sitz { d: 1mm }, move(marke(), 0mm, 0mm, 5mm)));
+                let bild = union(move(box(5mm, 5mm, 1mm), 40mm, 0mm, 0mm),
+                                 move(box(5mm, 5mm, 1mm), 50mm, 0mm, 0mm));
+                glue(provide(a.bild, Sitz { d: 1mm }, marke()),
+                     provide(bild.kopf, Sitz { d: 1mm }, marke()));
+                emit assembly(a, b, bild);
+            }
+        "#;
+        let r = compile(src);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("an IR");
+        assert_eq!(build_graph(&design).dangling, vec![1]);
     }
 }

@@ -7896,7 +7896,11 @@ mod tests {
                      let lever = box(4mm, 4mm, 2mm);
                      provide(lever.bore, S { d: 1.4mm }, cylinder(1.4mm, 2mm, datum_z()));
                      pivot(base.pin, lever.bore);";
-        let mech = compile(&GLUED_IMPORT.replace("EXTRA", pivot));
+        // The lever is a member (a pivot to a part left out of the assembly is E0368).
+        let mech = compile(&GLUED_IMPORT.replace("EXTRA", pivot).replace(
+            "assembly(base, plate, cube)",
+            "assembly(base, plate, cube, lever)",
+        ));
         assert!(mech.accepted(), "{:?}", mech.diagnostics);
         let d = mech.design.unwrap();
         assert!(crate::mounting::applies(&d));

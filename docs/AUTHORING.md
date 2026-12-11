@@ -1761,7 +1761,8 @@ self-intersects, `E0497` a list comprehension past 100000 elements. Import sandb
 Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/pattern),
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame
 not carried into its member, `E0365` a redundant located connector that does not line up (a
-mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained, `E0367`
+mis-drilled hole pattern), `E0368` a connector to a shape in no emitted deliverable (a second
+builder call fused into nothing), `E0366` (`datum assembly`) a nested part not retained, `E0367`
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,

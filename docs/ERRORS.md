@@ -816,6 +816,32 @@ bolt(base.h2, lid.h2, cap_screw(M3, 10));   // [E0365] `h2` / `h2` … 0.5000mm 
 ```
 **Fix:** move the feature (or its locator) so the mates coincide.
 
+#### E0368 — a connector joins a shape that is in no emitted deliverable (genuinely fires, `check`)
+A connector (`screw`, `bolt`, `connect`, `attach`, …) joins a part of an emitted ASSEMBLY to a
+shape that is not inside ANY emitted deliverable — fused into / cut from nothing that is emitted.
+Such a connector cannot join two members, so without this error the assembly would be solved
+without it: the part it was to hold stays where it was built (LOOSE, colliding with its copies,
+no build pose). The usual cause is a second call of a builder function: each call makes a NEW
+shape, so `th()` fused into the bolt and another `th()` passed to `screw` are two different
+threads, and the screwed one is material of nothing. The caret is on the connector call; a
+second label marks where the orphaned shape was built (and the `provide` of its interface, when
+that is elsewhere). The message says whether the shape is fused into / cut from nothing (a
+separate copy) or belongs to a part that is not emitted.
+```
+fn th() -> Solid { return printed_thread(6mm, 1mm, 5mm); }
+…
+let bolt = fuse(head, th());   // the thread IN the bolt
+screw(hole, th());             // [E0368] a second, separate thread: fused into nothing
+emit assembly(block, bolt);
+```
+Not reported: a connector whose two sides are both in emitted deliverables (also when they are
+emitted separately), a connector wholly on geometry that is not emitted (it touches no
+deliverable), and a connector to a part emitted on its own (a lone part is placed by no
+connector). A joint or dovetail that joins nothing keeps its own `E0723` / `E0794`.
+**Fix:** bind the feature once (`let thread = th();`), fuse / cut that binding into the part and
+pass the same binding to the connector — or, if the other side is a whole part, emit it with
+the assembly.
+
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
 `nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
 `datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
