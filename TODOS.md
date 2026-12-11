@@ -672,9 +672,16 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
     the legs + plate halves + their screws as one carrier group;
   - a lead-in (chamfer, cone) at the end of a guide section inside the loaded turns is not
     measured: such a section is W0832, never certified;
-  - a D-shaped or keyed guide section is measured by its round spans only;
-  - a carry with another spring installed, or with a guide that is no measured end stop of
-    the closing member, is W0832.  
+  - a D-shaped, keyed, polygon or cone guide section, or an off-axis collar, with a face
+    toward the first seat inside the loaded turns is W0832 (only full coaxial cylinders are
+    measured);
+  - a guide that stands off the closing member is no carrier, but it might still go in on its
+    own through the held member before the others carry it home: that carry is not planned
+    (W0832);
+  - a carry with another spring installed, with a guide that is no measured end stop of the
+    closing member, or not tried in a state for another reason, is W0832;
+  - the push bearing of a held closer is measured for one carrier only, and the relaxed
+    coils have no catch proof while the guides thread in.  
   bb0016e itself ends INDETERMINATE (W0832, exit 3) by the shoulder rule: the leg's Ø18
   section ends in a square shoulder at z 343.5, 0.5 mm under the recess floor, and moves from
   5.5 mm to 0.5 mm into turns that sat on the Ø16 spigot (1.7 mm play in the Ø19.4 bore); a
@@ -766,6 +773,25 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   - `passive_swept_clear` solves the midpoint pose before its cheap box test, with a per-call
     memo.  
   _Source: issue #28 verdicts /ship review, Claude adversarial (2026-12-11)._
+
+- **[P3] Notes from the carry's read-only final review**  
+  **Priority:** P3  
+  - `insertion.rs` ~1999: the carry refusal that replaces a stall's diagnostic is the deepest
+    one recorded on any branch, not tied to the stall's own state; it only weakens a verdict
+    (every refusal is `W0832`), but its reason can come from another state.
+  - `spring_mount/carry.rs` CAPTIVITY probes one kernel boolean per half wire thickness over
+    the stroke, with no cap.
+  - `insertion.rs` `binds` counts a `Peg` as fastening, so a pegged pair goes in as one rigid
+    group although a peg is a pivot.
+  - `mounting.rs` ~315: a carry's guide lines name only connectors to parts placed before the
+    closer's group; a slide or rail from a guide to a member of that group is not written.
+  - `collide.rs` `contact_plane` excludes earlier cut planes within 1e-3 mm, but a group slide
+    cut sits ε (up to ~0.04 mm) off its face, so it can be picked again (only more
+    INDETERMINATE, never a pass).
+  - E0368 now rejects a connector to a shape outside every emitted construction tree; run
+    `datum check` on the real designs before the release.  
+  _Source: issue #28 verdicts /ship re-run review, Claude adversarial and red team
+  (2026-12-11)._
 
 ## Completed
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.

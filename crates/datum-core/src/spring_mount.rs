@@ -541,7 +541,6 @@ impl<'a> Scene<'a> {
             if self.springs.is_empty() && spring.is_torsion_hub(present, moving))
     }
 
-    /// Check the spring actions induced by withdrawing a single member.
     /// The hardware (bolts, washers, panel nuts) fastening the members of `inside` only to
     /// each other: installed while those members are put together on their own, it moves
     /// with them as one unit. Each item's measured solid and box, or `None` when one of them
@@ -594,6 +593,7 @@ impl<'a> Scene<'a> {
         Ok(())
     }
 
+    /// Check the spring actions induced by withdrawing a single member.
     pub(crate) fn transition(
         &self,
         backend: &mut impl GeometryBackend,

@@ -3359,27 +3359,25 @@ impl SpringSearch<'_> {
             self.carry_plans.values().cloned().collect();
         for plan in plans {
             let b = plan.closer;
-            // Why the carry is not tried here (profiling only — never read by a decision).
-            let skip = |why: &str| {
-                if crate::ride_assembly::profiling() {
-                    eprintln!(
-                        "[assembly-profile]     mounting search: no carry of #{b} at depth {}: {why}",
-                        self.steps.len()
-                    );
-                }
-            };
             let here = |m: usize| present.get(m).copied().unwrap_or(false);
             if let Some(&m) = std::iter::once(&b)
                 .chain(&plan.carriers)
                 .find(|&&m| !here(m))
             {
-                skip(&format!("#{m} is out"));
+                // Not this state's move (a carrier is out before its closer): nothing to report.
+                if crate::ride_assembly::profiling() {
+                    eprintln!(
+                        "[assembly-profile]     mounting search: no carry of #{b} at depth {}: \
+                         #{m} is out",
+                        self.steps.len()
+                    );
+                }
                 continue;
             }
             // The closer's GROUP: the closer and the present parts fastened to it (not
             // through a carrier) — put together on its own first, it goes in as one unit.
             let Some(group) = self.closer_group(present, b, &plan.carriers) else {
-                skip("a carrier or a fixed part is fastened to the closing member");
+                self.skip_carry(b, "a carrier or a fixed part is fastened to it", refused);
                 continue;
             };
             let unit: Vec<usize> = group.iter().chain(&plan.carriers).copied().collect();
@@ -3392,9 +3390,11 @@ impl SpringSearch<'_> {
                     || !self.plain(m)
                     || (m != b && self.scene.is_spring_seat(m))
             }) {
-                skip(&format!(
-                    "#{m} is fixed, attached, not plain or another spring seat"
-                ));
+                let why = format!(
+                    "{} is fixed, attached, not plain or another spring's seat",
+                    self.member(m)
+                );
+                self.skip_carry(b, &why, refused);
                 continue;
             }
             if let Some(&m) = unit.iter().find(|&&m| {
@@ -3402,15 +3402,20 @@ impl SpringSearch<'_> {
                     here(s.hole) && here(s.thread) && !(inside[s.hole] && inside[s.thread])
                 })
             }) {
-                skip(&format!("#{m} is still in a printed thread"));
+                let why = format!("{} is still in a printed thread", self.member(m));
+                self.skip_carry(b, &why, refused);
                 continue;
             }
             if !self.scene.carry_ready(present, &plan, &inside) {
-                skip("its coils are not ready (another spring, hardware, or no hold)");
+                self.skip_carry(
+                    b,
+                    "its coils are not ready (another spring installed, hardware, or no hold)",
+                    refused,
+                );
                 continue;
             }
             let Some(hardware) = self.scene.carried_hardware(&inside) else {
-                skip("its carried hardware is unmeasured");
+                self.skip_carry(b, "the hardware carried in with it is unmeasured", refused);
                 continue;
             };
             let mut after = present.to_vec();
@@ -3418,7 +3423,7 @@ impl SpringSearch<'_> {
                 after[m] = false;
             }
             let Ok(releases) = self.scene.hold_transition(present, &after) else {
-                skip("the hold transition is refused");
+                self.skip_carry(b, "the hold it needs is refused", refused);
                 continue;
             };
             let axis = plan.axis;
@@ -3474,10 +3479,33 @@ impl SpringSearch<'_> {
             }
             // The hardware fastening the group's members to each other was put in on the
             // bench: it comes in with the group, swept like a member against the parts
-            // outside the unit (its stroke moves it with everything it could meet in the unit).
+            // outside the unit (its stroke moves it with everything it could meet in the unit),
+            // and each guide threading in through the group is swept against it like against
+            // the group's members (relative to them it moves its threading travel at most).
             let mark = backend.arena_mark();
             if failure.is_none() {
                 'hardware: for &(handle, bounds) in &hardware {
+                    for &(g, travel) in &threading {
+                        let status = continuous_translation_status(
+                            backend,
+                            geom.handles[g],
+                            handle,
+                            (geom.boxes[g], bounds),
+                            axis,
+                            travel,
+                        );
+                        if status != Status::Pass {
+                            failure = Some(self.warning(&format!(
+                                "the approach through the closing member of {} ({} mm {}) is \
+                                 not certified clear of the hardware carried in with {}",
+                                self.member(g),
+                                crate::mounting::fmt(travel),
+                                crate::mounting::direction_words(axis.map(|x| -x)),
+                                self.member(b)
+                            )));
+                            break 'hardware;
+                        }
+                    }
                     let travel = retraction_along(&geom.boxes, &bounds, axis);
                     for o in (0..n).filter(|&o| outside[o]) {
                         let status = continuous_translation_status(
@@ -3567,6 +3595,25 @@ impl SpringSearch<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// A carry of closing member `b` that is open here but not tried, for reason `why`: never
+    /// silent — recorded like a refused sweep ([`Self::refuse_carry`], `refused`), so a stall
+    /// that only this carry could pass stays unproven (`W0832`) instead of taking a witnessed
+    /// diagnostic of another member.
+    fn skip_carry(&mut self, b: usize, why: &str, refused: &mut Option<crate::diag::Diagnostic>) {
+        if crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]     mounting search: no carry of #{b} at depth {}: {why}",
+                self.steps.len()
+            );
+        }
+        let d = self.warning(&format!(
+            "the carry of {} is not tried here: {why}",
+            self.member(b)
+        ));
+        self.refuse_carry(b, &d);
+        refused.get_or_insert(d);
     }
 
     /// Record a refusal `d` of closing member `b`'s carry at the current depth

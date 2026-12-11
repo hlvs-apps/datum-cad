@@ -15,12 +15,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   to it goes in as a pre-assembled group. The instructions say this step by
   step. A design whose closing member can only go in this way is now ORDERED
   instead of NO-ORDER.
-- The carry is refused with the reason when a guide does not touch the member
-  or is too short to reach into the coil. In those cases the verdict stays
-  NO-ORDER (E0840). A guide that ends in a square shoulder moving into the
-  loaded turns, with nothing centring them, could catch a turn. Where the turns
-  sit is not measured, so that carry is INDETERMINATE (W0832), as is any other
-  carry that is not proven.
+- The carry is refused with the reason when a guide is too short to reach into
+  the coil at the start of the stroke. In that case the verdict stays NO-ORDER
+  (E0840). Anything else the carry cannot prove makes the verdict INDETERMINATE
+  (W0832) with the reason: a guide that does not touch the member, a square
+  shoulder or any other face of a guide (a key, a flat) that moves into the
+  loaded turns and could catch one, hardware on the member's group in a guide's
+  way, or a carry that could not be tried. The Hochhaus-Verschalung (bb0016e)
+  now ends INDETERMINATE (exit 3) on the square Ø18 → Ø16 step of its legs.
 
 ## [0.26.0.0] - 2026-12-11
 

@@ -2989,15 +2989,21 @@ place with its coils standing relaxed under it; each guide goes in through it an
 until the guide's stop (a shoulder, a head) meets it; then all of them go home together
 through the closing stroke, the coils compressing on the guides. A closing member with parts
 fastened to it goes in as that pre-assembled group. The carry is refused, with a witness and
-so NO-ORDER, when a guide does not touch the closing member in the finished assembly ("does
-not touch … (X mm apart)") or when a guide is too short to reach into the coil's turns at the
-start of the stroke ("too short"). When a square shoulder of a guide moves into the loaded
-turns that sat on a thinner section below it with nothing centring them closer, a turn more
-off-centre than the bore's clearance on the wider section would catch on the shoulder under
-load ("ends in a square shoulder … mm from the first seat"); where the turns sit inside their
-play is not measured, so that carry is not refused but left unproven (`W0832`,
-INDETERMINATE). Continuing the wider section past the loaded turns, or a seat recess that
-centres the coil within that clearance, removes the reason. The finished-state guide
+so NO-ORDER, only when a guide is too short to reach into the coil's turns at the start of the
+stroke ("… short of spring #N's active turns …: the loaded turns there would ride on no
+guide"). Everything else it cannot prove leaves it unproven (`W0832`, INDETERMINATE), with the
+reason: a guide that does not touch the closing member in the finished assembly ("does not
+touch … (X mm apart)": it is no stop, though it might still go in on its own through the held
+member, a carry datum does not plan); a square shoulder of a guide moving into the loaded
+turns that sat on a thinner section below it, where a turn more off-centre than the bore's
+clearance on the wider section would catch under load ("ends in a square shoulder … mm from
+the first seat"; where the turns sit inside their play is not measured, even with a seat
+recess centring the coil's end); any other face of a guide toward the first seat inside the
+loaded turns (a key, a flat, a polygon or cone section, an off-axis collar); a sweep of the
+carry not certified clear (including a guide threading past hardware the closing member's
+group carries in); and a carry open to the closing member but not tried in a state ("the carry
+of … is not tried here: …"). Continuing the wider section past the loaded turns removes the
+shoulder reason. The finished-state guide
 rule (active turns within t/2 of radial play, E0837) is not asked of the stroke: what the
 carry needs there is CAPTIVITY, guide material inside the coil's bore over every wire
 thickness the turns pass.

@@ -18,8 +18,9 @@
 //! `z = 0`, `+Z` toward `b`; the stroke `S`, the installed length `L`, the end turns `e` =
 //! the wire's axial thickness):
 //!
-//! - TOUCH: every guide touches `b` in the finished assembly (else REFUSED: no stop of it can
-//!   bring `b` home);
+//! - TOUCH: every guide touches `b` in the finished assembly (else UNPROVEN: no stop of it
+//!   brings `b` home, but it might still go in on its own through `b` held one stroke short, a
+//!   carry this rule does not plan);
 //! - STOP: every guide is a finished end stop of `b` ([`Scene::released`]'s stops: a slide /
 //!   rail at the end of its range that `b` measurably bears on, the stops locking `b`'s spin),
 //!   so pushing the guide pushes `b`;
@@ -36,10 +37,13 @@
 //!   section would catch on it. Where the turns sit inside their play is not measured, so a
 //!   square shoulder leaves the carry UNPROVEN (never refused), with the clearance and what
 //!   locates the coil's end in the reason; so does a partly filled band (a lead-in datum does
-//!   not measure).
+//!   not measure). Every other face of the guide toward the first seat inside the bore in that
+//!   band (a key, a flat, a polygon or cone section, an off-axis collar: material of the guide
+//!   shifted one wire thickness toward the first seat where the guide is not) leaves it
+//!   UNPROVEN too.
 //!
-//! A REFUSED rule (TOUCH, the reach of CAPTIVITY) is a witnessed `E0840` (the carry is no
-//! move for this design); anything not proven either way is a `W0832`.
+//! A REFUSED rule (the reach of CAPTIVITY) is a witnessed `E0840` (the carry is no move for
+//! this design); anything not proven either way is a `W0832`.
 
 use super::general::overlap;
 use super::{shift, MountAction, Scene, SpringStep, AXIAL_EPS};
@@ -60,6 +64,9 @@ const STROKE_EPS: f64 = 1e-3;
 /// How far apart (mm) a guide and its closing member may stand in the finished assembly and
 /// still touch (the accepted geometry tolerance).
 const TOUCH_MM: f64 = 1e-3;
+/// The radial step (mm) under which a face of a guide toward the first seat does not count
+/// for NO CATCH (the accepted geometry tolerance).
+const FACE_MM: f64 = 1e-3;
 
 /// A carry open to closing member `closer` ([`Scene::carry_rule`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -162,8 +169,10 @@ impl Scene<'_> {
                 name(b)
             )));
         }
-        // TOUCH: a guide whose stop brings `b` home bears on it in the finished assembly; one
-        // that stands off it cannot (witnessed).
+        // TOUCH: a guide whose stop brings `b` home bears on it in the finished assembly. One
+        // that stands off it is no carrier, but it may still go in another way (through `b`
+        // held one stroke short, to its own seat, before the others carry `b` home), a move this
+        // rule does not plan: unproven, never witnessed.
         let closer = self.members.get(b).map(|m| m.handle);
         for &i in &springs {
             let Some(g) = self.general[i].guide_first() else {
@@ -177,17 +186,15 @@ impl Scene<'_> {
             };
             match gap {
                 Ok(gap) if gap.is_finite() && gap > TOUCH_MM => {
-                    return Err(CarryRefusal {
-                        why: format!(
-                            "{} does not touch {} in the finished assembly ({} mm apart), so no \
-                             stop of it brings {} home",
-                            name(g),
-                            name(b),
-                            mm(gap),
-                            name(b)
-                        ),
-                        witnessed: true,
-                    });
+                    return Err(unknown(format!(
+                        "{} does not touch {} in the finished assembly ({} mm apart), so no \
+                         stop of it brings {} home, and datum plans no carry in which it goes in \
+                         on its own",
+                        name(g),
+                        name(b),
+                        mm(gap),
+                        name(b)
+                    )));
                 }
                 Ok(gap) if gap.is_finite() => {}
                 Ok(_) => {
@@ -417,6 +424,38 @@ impl Scene<'_> {
         }
         if let Some(why) = unproven {
             return Ok(Some(why));
+        }
+        // NO CATCH, every other shape: the spans above are the full, exactly coaxial
+        // cylinders only. Any face of the guide inside the bore that faces the first seat
+        // within the same band (a key, a flat, a polygon or cone section, an off-axis collar)
+        // shows as material of the guide shifted one wire thickness toward the first seat
+        // where the guide is not. Datum measures no catch for such a face, so it leaves the
+        // carry unproven.
+        let thickness = c.coil.thickness;
+        let (lo, hi) = (end - stroke, length - end - thickness);
+        if hi > lo {
+            let faces = (|| -> GeometryResult<f64> {
+                let shifted = backend.translate(local, 0.0, 0.0, -thickness)?;
+                let below = backend.cut(shifted, local)?;
+                let band = backend.cylinder(2.0 * bore, hi - lo)?;
+                let band = backend.translate(band, 0.0, 0.0, lo)?;
+                backend.common_volume(band, below)
+            })();
+            let faces = match faces {
+                Ok(v) if v.is_finite() => v,
+                Ok(_) => return Ok(Some(format!("the carry of spring #{site} is unmeasured"))),
+                Err(e) => return Ok(Some(unmeasured(e))),
+            };
+            // A step under the accepted geometry tolerance all round the bore does not count.
+            if faces > FACE_MM * thickness * std::f64::consts::TAU * bore {
+                return Ok(Some(format!(
+                    "{} has a face toward the first seat inside spring #{site}'s loaded turns \
+                     during the stroke that is no full coaxial cylinder's end (a key, a flat, a \
+                     polygon or cone section, an off-axis collar): a turn could catch on it, and \
+                     datum does not measure that",
+                    name(g)
+                )));
+            }
         }
         // CAPTIVITY, proven: guide material inside the bore in every half-wire slab over
         // `[end - stroke, end]` (a turn's band always contains one).
