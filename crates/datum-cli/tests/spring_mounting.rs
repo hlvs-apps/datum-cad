@@ -622,7 +622,8 @@ fn main() {
 
 // Value: protects=a closing member whose end stops arrive after it is HELD in place until the
 // last of them is in, and the mounting order says so; fails_when=the closer must be secured when
-// it goes in (no hold) and the search stalls with "no secured load path before release";
+// it goes in (no hold) and the search stalls with "no secured load path before release", or the
+// release step does not say to let the glued keepers' adhesive cure before the push goes onto it;
 // why_new=no test had a closer retained only by later parts' end stops; seam=none;
 // no_claim=more than one held closer at a time, wire coils (their own rail release).
 #[test]
@@ -646,6 +647,13 @@ fn spring_mounting_holds_the_closing_member_until_its_end_stops_are_in() {
         .unwrap();
     assert!(hold < keeper && keeper < release, "{mounting}");
     assert!(!mounting.contains("nothing holds it"), "{mounting}");
+    // The keepers are glued to the base: the release puts the spring's push on bonds that
+    // must have cured first.
+    let release_line = mounting[release..].lines().next().unwrap();
+    assert!(
+        release_line.contains("allow any adhesive joint carrying the push to cure first"),
+        "{mounting}"
+    );
 
     // Heads 0.5 mm above the lid bear on nothing: no measured stop, no hold.
     let open = HELD_LID.replace("18mm));", "18.5mm));");

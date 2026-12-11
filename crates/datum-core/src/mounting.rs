@@ -535,10 +535,11 @@ pub fn instructions(
             {
                 Some((y, (at, until))) => {
                     // A HELD closing member: the release waits for the part that takes the
-                    // push (once per closing member and part).
+                    // push (once per closing member and part) and for any adhesive joint
+                    // that carries it to cure.
                     if released.insert((spring.closer, y)) {
                         indexed.push((at, 2, None, format!(
-                            "Release the hold on `{closer}`: with `{}` in, its end stops take the push of its spring(s).",
+                            "Release the hold on `{closer}`: with `{}` in, its end stops take the push of its spring(s) (allow any adhesive joint carrying the push to cure first).",
                             name(y)
                         )));
                     }
