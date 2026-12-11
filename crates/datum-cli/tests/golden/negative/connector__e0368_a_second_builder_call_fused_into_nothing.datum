@@ -1,0 +1,16 @@
+// Issue #28: `th()` fused into the bolt and a SECOND `th()` passed to `screw` are two shapes;
+// the screwed thread is fused into nothing, so the screw would hold nothing (E0368).
+fn th() -> Solid { return printed_thread(6mm, 1mm, 5mm); }
+fn hole_at() -> Solid { return move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm); }
+fn bolt_with(t: Solid) -> Solid {
+    let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+    return fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm), shoulder, t);
+}
+fn main() {
+    process fdm;
+    let hole = hole_at();
+    let block = cut(box(20mm, 20mm, 12mm), hole);
+    let bolt = bolt_with(th());
+    screw(hole, th());
+    emit assembly(block, bolt);
+}

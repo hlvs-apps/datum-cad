@@ -122,6 +122,60 @@ impl GeneralInstalled {
         }
     }
 
+    /// Whether this spring is closed by a straight axial COMPRESSION of its closing member
+    /// (a printed coil, a disc or wave stack): the closing member is pushed away from the
+    /// first seat along the pose's `+Z`, so its release may be deferred to a later member
+    /// that takes that push ([`super::hold`]).
+    pub(super) fn axial_compression(&self) -> bool {
+        matches!(self.mount, Mount::PrintedCoil(_) | Mount::Strip(_))
+    }
+
+    /// Whether this spring is installed only by its closing member's straight axial path
+    /// ([`Self::axial_path`]), which refuses the first seat as the moving member.
+    pub(super) fn closes_axially(&self) -> bool {
+        matches!(
+            self.mount,
+            Mount::PrintedCoil(_) | Mount::Strip(_) | Mount::Ring(_)
+        )
+    }
+
+    /// The GUIDE-FIRST rule: the part a printed coil's guide is on when it is not the first
+    /// seat — it must be fastened to the first seat before the closing member compresses
+    /// the coil, held or not ([`Self::axial_path`]). The search's guide-conflict proof
+    /// (`insertion.rs` `guide_conflicts`) reads the same rule.
+    pub(super) fn guide_first(&self) -> Option<usize> {
+        match self.mount {
+            Mount::PrintedCoil(c) if c.guide.member != self.pose.members.a => Some(c.guide.member),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a printed LEAF whose relaxed blade stands in `present` (its host, the
+    /// first seat, is in; the leaf is not installed): an obstacle that is not in its host's
+    /// rigid view ([`super::carry`] refuses to carry past it).
+    pub(super) fn relaxed_leaf(&self, present: &[bool]) -> bool {
+        matches!(self.mount, Mount::Leaf(..))
+            && present.get(self.pose.members.a).copied().unwrap_or(false)
+            && !self.installed(present)
+    }
+
+    /// A printed coil's pose (its coil, print settings and guide), for the CARRY proof
+    /// ([`super::carry`]).
+    pub(super) fn printed_coil(&self) -> Option<CoilPose> {
+        match self.mount {
+            Mount::PrintedCoil(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// A printed coil's guide member (the part its guide feature is on).
+    pub(super) fn coil_guide(&self) -> Option<usize> {
+        match self.mount {
+            Mount::PrintedCoil(c) => Some(c.guide.member),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_torsion_hub(&self, present: &[bool], moving: usize) -> bool {
         matches!(self.mount, Mount::Torsion)
             && self.pose.members.b == moving
@@ -133,7 +187,7 @@ impl GeneralInstalled {
             .diagnostic(scene.design, why, if witnessed { "E0840" } else { "W0832" })
     }
 
-    fn step(
+    pub(super) fn step(
         &self,
         action: MountAction,
         closer: usize,
@@ -153,6 +207,7 @@ impl GeneralInstalled {
             hub_entry_angle: None,
             guide_entries: Vec::new(),
             release_at_stop: None,
+            held_until: None,
         }
     }
 
@@ -358,6 +413,8 @@ impl GeneralInstalled {
         } = transition;
         let p = &self.pose;
         let fail = |why, witnessed| self.diag(scene, why, witnessed);
+        // The search's guide-conflict proof (`insertion.rs` `guide_conflicts`) relies on this
+        // refusal and on the guide-first check below ([`Self::guide_first`]): keep them.
         if moving != p.members.b {
             return Err(fail(
                 "the floor or first strip seat must precede the closing member".to_owned(),
@@ -371,7 +428,15 @@ impl GeneralInstalled {
                 false,
             ));
         }
-        if !scene.secured(present, p.members.a, p.members.b) {
+        // A HELD closing member ([`super::hold`]): it goes in compressing the spring and is
+        // held there until a later part takes the push. That part's withdrawal (where the
+        // hold began, in this reverse search) proved the release. The hold replaces only the
+        // secured load path: a printed coil is compressed on its guide either way, since the
+        // hand holds the closing member, not the coil.
+        let held = scene
+            .general_index(p.site)
+            .is_some_and(|i| scene.held_spring(present, i));
+        if !held && !scene.secured(present, p.members.a, p.members.b) {
             return Err(fail(
                 "the closing member has no secured load path before release".to_owned(),
                 false,
@@ -380,13 +445,9 @@ impl GeneralInstalled {
         let mut entry_profile = None;
         let (action, stroke, peak, mut tube) = match self.mount {
             Mount::PrintedCoil(c) => {
-                if c.guide.member != p.members.a
-                    && !scene.secured(
-                        &Scene::without(present, moving),
-                        c.guide.member,
-                        p.members.a,
-                    )
-                {
+                if self.guide_first().is_some_and(|guide| {
+                    !scene.secured(&Scene::without(present, moving), guide, p.members.a)
+                }) {
                     return Err(fail(
                         "printed coil guide must be fixed to the first seat during installation"
                             .into(),
@@ -1328,7 +1389,7 @@ impl Scene<'_> {
         Ok(())
     }
 
-    fn hardware_clear(
+    pub(super) fn hardware_clear(
         &self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
@@ -1539,7 +1600,11 @@ fn approach_gaps_meet<B: GeometryBackend>(
     Ok(meets)
 }
 
-fn overlap(backend: &mut impl GeometryBackend, a: Handle, b: Handle) -> GeometryResult<bool> {
+pub(super) fn overlap(
+    backend: &mut impl GeometryBackend,
+    a: Handle,
+    b: Handle,
+) -> GeometryResult<bool> {
     let v = backend.common_volume(a, b)?;
     if v.is_finite() && v >= 0.0 {
         Ok(v > VOL_EPS)

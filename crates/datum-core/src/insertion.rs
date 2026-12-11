@@ -370,6 +370,41 @@ pub struct InsertionOrder {
     pub withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
     /// Spring seating and preload actions, in mounting order.
     pub spring_steps: Vec<crate::spring_mount::SpringStep>,
+    /// SUBASSEMBLIES of the spring-mounting search, in mounting order: parts joined by
+    /// fasteners or dovetails that are put together on their own first and then go in as
+    /// ONE unit. Their members stand together in [`Self::order`], in their pre-assembly
+    /// order (the first is the group's base). Empty when none was needed.
+    pub subassemblies: Vec<Subassembly>,
+    /// CARRIES of the spring-mounting search, in mounting order: a closing member brought
+    /// home through its closing stroke by the guides of its coils. In [`Self::order`] the
+    /// closing member stands right before its carriers. Empty when none was needed.
+    pub carries: Vec<Carry>,
+}
+
+/// One carry of the mounting order (see [`InsertionOrder::carries`]): `closer` goes in to
+/// `stroke` mm short of its seat (its coils relaxed) and is held there, each of `carriers`
+/// goes in through it and its coil until its stop meets it, and then all of them go home
+/// together, compressing the coils, along the opposite of `closer`'s withdrawal.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Carry {
+    pub closer: usize,
+    /// The guides that carry it, in the order they go in.
+    pub carriers: Vec<usize>,
+    /// The closing stroke (mm).
+    pub stroke: f64,
+    /// `(carrier, spring site)`: the coils each carrier goes in through, by carrier.
+    pub threads: Vec<(usize, usize)>,
+}
+
+/// One pre-assembled group of the mounting order (see [`InsertionOrder::subassemblies`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Subassembly {
+    /// The members in their pre-assembly order: the base first, then each one going onto
+    /// the ones before it along its own [`InsertionOrder::withdrawals`] direction (reversed).
+    pub members: Vec<usize>,
+    /// The unit world direction the whole group was withdrawn along: it goes in along the
+    /// opposite, every member moving together.
+    pub axis: [f64; 3],
 }
 
 /// A certified withdrawal: its (last-leg) axis and an L-shaped path's first leg.
@@ -556,6 +591,8 @@ fn fold_untraced(
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
         spring_steps: Vec::new(),
+        subassemblies: Vec::new(),
+        carries: Vec::new(),
     }
 }
 
@@ -582,6 +619,8 @@ fn solve_order_legacy(
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
             spring_steps: Vec::new(),
+            subassemblies: Vec::new(),
+            carries: Vec::new(),
         };
     }
 
@@ -621,6 +660,8 @@ fn solve_order_legacy(
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
                 spring_steps: Vec::new(),
+                subassemblies: Vec::new(),
+                carries: Vec::new(),
             };
         }
     };
@@ -654,6 +695,8 @@ fn solve_order_legacy(
                     maneuvers: Vec::new(),
                     withdrawal_pre: Vec::new(),
                     spring_steps: Vec::new(),
+                    subassemblies: Vec::new(),
+                    carries: Vec::new(),
                 };
             }
         }
@@ -683,6 +726,8 @@ fn solve_order_legacy(
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
                 spring_steps: Vec::new(),
+                subassemblies: Vec::new(),
+                carries: Vec::new(),
             };
         }
     };
@@ -745,6 +790,8 @@ fn solve_order_legacy(
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
                 spring_steps: Vec::new(),
+                subassemblies: Vec::new(),
+                carries: Vec::new(),
             };
         }
 
@@ -815,6 +862,8 @@ fn solve_order_legacy(
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
             spring_steps: Vec::new(),
+            subassemblies: Vec::new(),
+            carries: Vec::new(),
         };
     }
 }
@@ -893,6 +942,8 @@ fn solve_order_located_on(
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
         spring_steps: Vec::new(),
+        subassemblies: Vec::new(),
+        carries: Vec::new(),
     };
     let hinges = crate::part_plan::hinge_prints(design, graph);
     if !hinges.is_empty() {
@@ -1427,6 +1478,8 @@ fn solve_order_located_on(
                 maneuvers: maneuvers.clone(),
                 withdrawal_pre: chosen_pre,
                 spring_steps: Vec::new(),
+                subassemblies: Vec::new(),
+                carries: Vec::new(),
             };
         }
         // The first clear LEAF in member order, else the first clear member.
@@ -1643,6 +1696,8 @@ fn solve_order_located_on(
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
             spring_steps: Vec::new(),
+            subassemblies: Vec::new(),
+            carries: Vec::new(),
         };
     }
 }
@@ -1698,6 +1753,7 @@ fn solve_spring_order(
         ));
     }
     let traced_screws = geom.screw_cuts.iter().map(|cut| cut.connector).collect();
+    let t_scene = std::time::Instant::now();
     let scene = match crate::spring_mount::Scene::new(
         geom.design,
         geom.graph,
@@ -1796,7 +1852,6 @@ fn solve_spring_order(
         }
         attached[owner] = group;
     }
-    let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(0);
     let mut screws = vec![Vec::new(); n];
     for e in &geom.graph.edges {
         if let Some(spec) = geom
@@ -1846,6 +1901,10 @@ fn solve_spring_order(
             });
         }
     }
+    if crate::mounting::applies(geom.design) {
+        fastener_exits(geom, &screws, &scene);
+    }
+    let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(0);
     let mut search = SpringSearch {
         geom,
         rigid_pairs: (0..slots).map(|_| PairMemo::new(n)).collect(),
@@ -1867,6 +1926,13 @@ fn solve_spring_order(
         failed: BTreeMap::new(),
         deepest_stall: None,
         steps: Vec::new(),
+        sub_base: None,
+        group_pairs: BTreeMap::new(),
+        group_slides: BTreeMap::new(),
+        sub_orders: BTreeMap::new(),
+        carry_plans: BTreeMap::new(),
+        carry_pairs: BTreeMap::new(),
+        carry_refusals: BTreeMap::new(),
     };
     // ENVIRONMENT geometry (`reference(…)`, imports: the field, a string drawn for one pose)
     // is not mounted, so it is absent from this search as from the rigid one
@@ -1888,12 +1954,56 @@ fn solve_spring_order(
                 || search.scene.is_spring_seat(m)
         })
         .collect();
-    match search.withdraw(backend, present) {
+    crate::ride_assembly::note("  mounting search: the spring scene", t_scene);
+    let t_holds = std::time::Instant::now();
+    search.scene.enable_holds(backend, &present);
+    crate::ride_assembly::note("  mounting search: the held closing members", t_holds);
+    let t_guides = std::time::Instant::now();
+    let conflicts = search.guide_conflicts(backend, &present);
+    crate::ride_assembly::note("  mounting search: the coil guide conflicts", t_guides);
+    match conflicts {
+        Err(d) => return failure(d),
+        Ok(conflicts) if !conflicts.is_empty() => {
+            let mut blocked: Vec<usize> = conflicts.iter().flat_map(|(_, m)| *m).collect();
+            blocked.sort_unstable();
+            blocked.dedup();
+            // One witnessed conflict proves that no order exists; unproven carries alone leave
+            // the verdict open.
+            let witnessed = conflicts
+                .iter()
+                .find(|(d, _)| d.severity == crate::diag::Severity::Error);
+            let (outcome, lead) = match witnessed {
+                Some((d, _)) => (OrderOutcome::Blocked, d),
+                None => (OrderOutcome::Indeterminate, &conflicts[0].0),
+            };
+            return InsertionOrder {
+                outcome,
+                blocked,
+                detail: lead.message.clone(),
+                chain_diagnostics: conflicts.into_iter().map(|(d, _)| d).collect(),
+                ..Default::default()
+            };
+        }
+        Ok(_) => {}
+    }
+    let t_search = std::time::Instant::now();
+    let searched = search.withdraw(backend, present);
+    crate::ride_assembly::note("  mounting search: the withdrawals", t_search);
+    match searched {
         Err(d) => {
             let Some(stall) = search.deepest_stall.take() else {
                 return failure(d);
             };
-            let diagnostic = if d.severity == crate::diag::Severity::Warning || search.exhausted {
+            // A closing member left at the stall that only its carry can mount: the carry's
+            // refusal is why ([`SpringSearch::guide_conflicts`]).
+            let carry = search
+                .carry_refusals
+                .iter()
+                .find(|(b, _)| stall.remaining.contains(b))
+                .map(|(_, (_, d))| d.clone());
+            let diagnostic = if let Some(carry) = carry {
+                carry
+            } else if d.severity == crate::diag::Severity::Warning || search.exhausted {
                 search.warning(&stall.diagnostic.message)
             } else {
                 stall.diagnostic
@@ -1913,23 +2023,110 @@ fn solve_spring_order(
             result
         }
         Ok(()) => {
-            let mut withdrawals = vec![None; n];
-            let mut withdrawal_pre = vec![None; n];
-            let mut order = vec![0];
-            let mut spring_steps = Vec::new();
-            for (m, candidate, step) in search.steps.into_iter().rev() {
-                order.push(m);
-                withdrawals[m] = Some(candidate.axis);
-                withdrawal_pre[m] = candidate.pre;
-                spring_steps.extend(step);
+            let mut mounted = Mounted {
+                withdrawals: vec![None; n],
+                withdrawal_pre: vec![None; n],
+                order: vec![0],
+                ..Default::default()
+            };
+            mounted.extend(search.steps);
+            let Mounted {
+                withdrawals,
+                withdrawal_pre,
+                order,
+                mut spring_steps,
+                subassemblies,
+                carries,
+                releases,
+            } = mounted;
+            for step in &mut spring_steps {
+                step.held_until = releases.get(&step.site).copied();
+            }
+            let mut detail = order_detail(&order_excluding_ground(&order));
+            for g in &subassemblies {
+                detail.push_str(&format!(
+                    "; parts {} go in pre-assembled",
+                    member_list(&g.members)
+                ));
+            }
+            for c in &carries {
+                detail.push_str(&format!(
+                    "; #{} is carried in on {}",
+                    c.closer,
+                    member_list(&c.carriers)
+                ));
+            }
+            let mut holds: Vec<(usize, usize)> = spring_steps
+                .iter()
+                .filter_map(|s| Some((s.closer, s.held_until?)))
+                .collect();
+            holds.sort_unstable();
+            holds.dedup();
+            for (closer, until) in holds {
+                detail.push_str(&format!("; #{closer} is held until #{until} is in"));
             }
             InsertionOrder {
-                detail: order_detail(&order_excluding_ground(&order)),
+                detail,
                 order,
                 withdrawals,
                 withdrawal_pre,
                 spring_steps,
+                subassemblies,
+                carries,
                 ..Default::default()
+            }
+        }
+    }
+}
+
+/// The mounting order read back from the spring search's withdrawals ([`StepRec`]).
+#[derive(Default)]
+struct Mounted {
+    withdrawals: Vec<Option<[f64; 3]>>,
+    withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
+    order: Vec<usize>,
+    spring_steps: Vec<crate::spring_mount::SpringStep>,
+    subassemblies: Vec<Subassembly>,
+    carries: Vec<Carry>,
+    /// Spring site → the member whose insertion releases its held closing member.
+    releases: BTreeMap<usize, usize>,
+}
+
+impl Mounted {
+    /// Append `steps` (disassembly order) in mounting order: a group's base, then its own
+    /// pre-assembly, recorded as one [`Subassembly`]; a carry's guides after its closer (group).
+    fn extend(&mut self, steps: Vec<StepRec>) {
+        for rec in steps.into_iter().rev() {
+            let m = rec.member;
+            self.withdrawals[m] = Some(rec.candidate.axis);
+            self.withdrawal_pre[m] = rec.candidate.pre;
+            self.spring_steps.extend(rec.springs);
+            let start = self.order.len();
+            self.order.push(m);
+            if let Some(inner) = rec.group {
+                let at = self.subassemblies.len();
+                self.extend(inner);
+                self.subassemblies.insert(
+                    at,
+                    Subassembly {
+                        members: self.order[start..].to_vec(),
+                        axis: rec.candidate.axis,
+                    },
+                );
+            }
+            // A carry's guides follow its closing member (or the closer's whole group).
+            if let Some(carry) = rec.carry {
+                for &g in &carry.carriers {
+                    self.withdrawals[g] = Some(rec.candidate.axis);
+                    self.order.push(g);
+                }
+                self.carries.push(carry);
+            }
+            // The part whose insertion releases a hold: a group's last member, once the
+            // whole pre-assembled group is in (not its base on the bench).
+            let last = self.order.last().copied().unwrap_or(m);
+            for site in &rec.releases {
+                self.releases.insert(*site, last);
             }
         }
     }
@@ -1941,6 +2138,208 @@ struct SpringScrew {
     thread: usize,
     turns: bool,
     disengagement: Option<[f64; 2]>,
+}
+
+/// How far (mm) past its thread's disengagement a printed-screw member travels along its
+/// axis before a [`fastener_exits`] bend.
+const FASTENER_EXIT_CLEARANCE_MM: f64 = 1.0;
+
+/// FASTENER EXITS of the spring-mounting search: a member engaged in exactly one printed
+/// screw it turns in (a nut on a long stud, a screw under an overhang) may unscrew along the
+/// thread axis only until its thread is out of engagement (the measured disengagement + a
+/// clearance) and then leave sideways — along every world axis across the thread axis, then
+/// the horizontal diagonals — instead of first travelling its whole own extent. Appended
+/// after its other candidates (an L-shaped withdrawal like those: its first leg is swept
+/// with the thread zone exempt, its second leg between both whole bodies —
+/// [`LocatedGeom::corner_bodies`] — so material still in the hole after the thread is out
+/// cannot leave sideways through the hole's teeth).
+fn fastener_exits(
+    geom: &mut LocatedGeom<'_>,
+    screws: &[Vec<SpringScrew>],
+    scene: &crate::spring_mount::Scene<'_>,
+) {
+    const WORLD: [[f64; 3]; 6] = [
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    const DIAGONALS: [[f64; 3]; 4] = [[H, H, 0.0], [H, -H, 0.0], [-H, H, 0.0], [-H, -H, 0.0]];
+    for m in 1..geom.cands.len() {
+        let [s] = screws[m].as_slice() else {
+            continue;
+        };
+        if !geom.both_ways[m] || scene.is_spring_seat(m) || !s.turns {
+            continue;
+        }
+        let Some(cut) = geom
+            .screw_cuts
+            .iter()
+            .find(|c| c.hole == s.hole && c.screw == s.thread)
+        else {
+            continue;
+        };
+        let Some([out, _]) = s.disengagement else {
+            continue;
+        };
+        let leg = out + FASTENER_EXIT_CLEARANCE_MM;
+        // Out of the hole: the thread member against the hole's +Z, the hole member along it.
+        let first = if m == s.thread {
+            cut.axis.map(|x| -x)
+        } else {
+            cut.axis
+        };
+        if !(leg.is_finite() && leg > 0.0 && first.iter().all(|x| x.is_finite())) {
+            continue;
+        }
+        let corner = shifted_box(&geom.boxes[m], first, leg);
+        let mut added = Vec::new();
+        for w in WORLD.into_iter().chain(DIAGONALS) {
+            let dot = w[0] * first[0] + w[1] * first[1] + w[2] * first[2];
+            if dot.abs() > 0.99 {
+                continue;
+            }
+            let pre = Some((first, leg));
+            let known = geom.cands[m].iter().any(|c| {
+                c.pre.is_some_and(|(a, l)| {
+                    (l - leg).abs() <= 1e-9
+                        && a.iter().zip(first).all(|(p, q)| (p - q).abs() <= 1e-9)
+                }) && c.axis.iter().zip(w).all(|(p, q)| (p - q).abs() <= 1e-9)
+            });
+            if !known {
+                added.push(Candidate {
+                    axis: w,
+                    retraction: retraction_along(&geom.boxes, &corner, w),
+                    pre,
+                });
+            }
+        }
+        geom.cands[m].extend(added);
+    }
+}
+
+/// The connector kinds that FASTEN two parts into one carried unit (a subassembly of the
+/// spring-mounting search, [`SpringSearch::withdraw_groups`]): held in every direction but a
+/// dovetail's own slide, which the other fastenings of a joined pair or the unit's motion
+/// decide.
+fn binds(kind: ConnectorKind) -> bool {
+    matches!(
+        kind,
+        ConnectorKind::Screw { .. }
+            | ConnectorKind::Glued
+            | ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
+            | ConnectorKind::PanelMount
+            | ConnectorKind::Dovetail { .. }
+            | ConnectorKind::Peg { .. }
+            | ConnectorKind::Lock { .. }
+            | ConnectorKind::Bayonet { .. }
+    )
+}
+
+/// The base of a subassembly: its member with the largest box (the lowest index of equal
+/// ones) — fixed while the group is put together on its own.
+fn group_base(geom: &LocatedGeom<'_>, group: &[usize]) -> usize {
+    let volume = |m: usize| {
+        let b = &geom.boxes[m];
+        (0..3)
+            .map(|k| (b.max[k] - b.min[k]).max(0.0))
+            .product::<f64>()
+    };
+    let mut best = group[0];
+    for &m in &group[1..] {
+        if volume(m) > volume(best) {
+            best = m;
+        }
+    }
+    best
+}
+
+/// The straight axes a subassembly may leave along: its members' straight candidate axes
+/// (in member order, deduplicated), then the world axes.
+fn group_axes(geom: &LocatedGeom<'_>, group: &[usize]) -> Vec<[f64; 3]> {
+    const WORLD: [[f64; 3]; 6] = [
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    let mut axes: Vec<[f64; 3]> = Vec::new();
+    let own = group.iter().flat_map(|&m| {
+        geom.cands[m]
+            .iter()
+            .filter(|c| c.pre.is_none())
+            .map(|c| c.axis)
+    });
+    for a in own.chain(WORLD) {
+        let dup = axes
+            .iter()
+            .any(|x| x[0] * a[0] + x[1] * a[1] + x[2] * a[2] > 1.0 - 1e-9);
+        if !dup && a.iter().all(|x| x.is_finite()) {
+            axes.push(a);
+        }
+    }
+    axes
+}
+
+/// How far a part with box `b` withdraws along unit `axis` to clear every box in `boxes`
+/// (the whole assembly's extent along it) plus the margin — the straight candidates' rule.
+fn retraction_along(boxes: &[BBox], b: &BBox, axis: [f64; 3]) -> f64 {
+    let project = |b: &BBox| -> (f64, f64) {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for &x in &[b.min[0], b.max[0]] {
+            for &y in &[b.min[1], b.max[1]] {
+                for &z in &[b.min[2], b.max[2]] {
+                    let p = x * axis[0] + y * axis[1] + z * axis[2];
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        (lo, hi)
+    };
+    let (lo, _) = project(b);
+    let far = boxes
+        .iter()
+        .map(|b| project(b).1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    (far - lo).max(0.0) + RETRACTION_MARGIN_MM
+}
+
+/// One withdrawal of the spring-mounting search (in disassembly order).
+#[derive(Clone)]
+struct StepRec {
+    /// The member withdrawn (a group's: its base).
+    member: usize,
+    /// Its certified withdrawal (a group's: the direction the whole group left along).
+    candidate: Candidate,
+    /// The spring actions it caused.
+    springs: Vec<crate::spring_mount::SpringStep>,
+    /// The spring sites whose held closing member this withdrawal begins to hold (in the
+    /// mounting order: its insertion releases them).
+    releases: Vec<usize>,
+    /// A subassembly withdrawn as one unit: its members' own pre-assembly withdrawals.
+    group: Option<Vec<StepRec>>,
+    /// A CARRY ([`SpringSearch::withdraw_carry`]): `member` (the closing member) brought
+    /// home by its guides.
+    carry: Option<Carry>,
+}
+
+/// What [`SpringSearch::withdraw`] tries in one state, in order.
+enum Trial {
+    /// A member's straight (`false`) or L-shaped (`true`) withdrawals.
+    Single(usize, bool),
+    /// The subassemblies ([`SpringSearch::withdraw_groups`]) whose withdrawal begins a
+    /// hold (`true`) or not.
+    Groups(bool),
+    /// The carries ([`SpringSearch::withdraw_carry`]), after everything else.
+    Carry,
 }
 
 struct SpringStall {
@@ -1968,9 +2367,29 @@ struct SpringSearch<'a> {
     started: std::time::Instant,
     states_left: usize,
     exhausted: bool,
-    failed: BTreeMap<Vec<bool>, crate::diag::Diagnostic>,
+    /// The states known to fail, by their present set and — inside a subassembly's own
+    /// search — the group's base (fixed there).
+    failed: BTreeMap<(Vec<bool>, Option<usize>), crate::diag::Diagnostic>,
     deepest_stall: Option<SpringStall>,
-    steps: Vec<(usize, Candidate, Vec<crate::spring_mount::SpringStep>)>,
+    steps: Vec<StepRec>,
+    /// Inside a subassembly's own search: its base (held fixed).
+    sub_base: Option<usize>,
+    /// The group withdrawals' pair verdicts, by axis bits ([`Self::withdraw_groups`]).
+    group_pairs: BTreeMap<[u64; 3], PairMemo>,
+    /// The group withdrawals' continuous certificates ([`continuous_slide_status`]) by
+    /// `(member, other, axis bits, travel bits)` ([`Self::withdraw_groups`]).
+    group_slides: BTreeMap<(usize, usize, [u64; 3], u64), Status>,
+    /// Each subassembly's own mounting order once searched ([`Self::subassembly`]).
+    sub_orders: BTreeMap<Vec<usize>, Option<Vec<StepRec>>>,
+    /// The CARRIES open to closing members ([`Self::guide_conflicts`]), by closing member.
+    carry_plans: BTreeMap<usize, crate::spring_mount::CarryPlan>,
+    /// The carries' sampled pair verdicts, by axis and travel bits
+    /// ([`Self::translation_clear`]).
+    carry_pairs: BTreeMap<([u64; 3], u64), PairMemo>,
+    /// The deepest refusal (by search depth, the first of equal ones) of each closing
+    /// member's carry ([`Self::withdraw_carry`]): such a member goes in no other way, so when
+    /// the search stalls with it left this is why.
+    carry_refusals: BTreeMap<usize, (usize, crate::diag::Diagnostic)>,
 }
 
 impl SpringSearch<'_> {
@@ -1979,7 +2398,7 @@ impl SpringSearch<'_> {
         backend: &mut impl GeometryBackend,
         present: Vec<bool>,
     ) -> Result<(), crate::diag::Diagnostic> {
-        if let Some(d) = self.failed.get(&present) {
+        if let Some(d) = self.failed.get(&(present.clone(), self.sub_base)) {
             return Err(d.clone());
         }
         let mut members: Vec<_> = (1..self.parents.len())
@@ -2011,21 +2430,124 @@ impl SpringSearch<'_> {
                 has_dependents[member] = true;
             }
         }
-        members.sort_by_key(|&m| has_dependents[m]);
+        // A held closing member ([`crate::spring_mount`]'s holds) is tried first: taking it
+        // out ends its hold in this reverse search, so in the mounting order the hold spans
+        // as few steps as the geometry allows.
+        let held = self.scene.held(&present);
+        members.sort_by_key(|&m| (!held.contains(&m), has_dependents[m]));
+        // A withdrawal that BEGINS a hold (in the mounting order: the part that releases a
+        // held closing member) is tried after every other one, for the same reason.
+        let begins: Vec<bool> = (0..present.len())
+            .map(|m| {
+                present[m] && !self.fixed[m] && {
+                    let mut after = present.clone();
+                    after[m] = false;
+                    for &r in &self.attached[m] {
+                        after[r] = false;
+                    }
+                    self.scene.begins_hold(&present, &after)
+                }
+            })
+            .collect();
         let mut blocked = None;
         let mut unresolved = None;
         let mut traced_collision = None;
         let mut collision = None;
         let mut screw_wait = None;
+        let mut guide_wait = None;
         let mut descended = false;
         let mut tried_removal = vec![false; present.len()];
+        let mut tried_groups = Vec::new();
         // An obstructed screw can have dozens of bent exits. Try every
         // member's straight withdrawal before paying for those two-leg sweeps.
-        let trials = [false, true]
-            .into_iter()
-            .flat_map(|bent| members.iter().map(move |&m| (m, bent)));
-        for (m, bent) in trials {
+        // Then the pre-assembled subassemblies ([`Self::withdraw_groups`]); the
+        // withdrawals that begin a hold come last.
+        let mut trials = Vec::new();
+        for hold in [false, true] {
+            for bent in [false, true] {
+                for &m in &members {
+                    if begins[m] == hold {
+                        trials.push(Trial::Single(m, bent));
+                    }
+                }
+            }
+            trials.push(Trial::Groups(hold));
+        }
+        // The carries come last — unless one carries a HELD closing member: like a held
+        // member's own withdrawal (above), it is tried first, so the hold spans few steps.
+        if self.carry_plans.keys().any(|b| held.contains(b)) {
+            trials.insert(0, Trial::Carry);
+        } else {
+            trials.push(Trial::Carry);
+        }
+        for trial in trials {
+            let (m, bent) = match trial {
+                Trial::Single(m, bent) => (m, bent),
+                Trial::Carry => {
+                    let mut errors = Vec::new();
+                    let mut refused = None;
+                    if self.withdraw_carry(backend, &present, &mut errors, &mut refused)? {
+                        return Ok(());
+                    }
+                    if !errors.is_empty() {
+                        descended = true;
+                    }
+                    for d in errors {
+                        if d.severity == crate::diag::Severity::Error {
+                            blocked.get_or_insert(d);
+                        } else {
+                            unresolved.get_or_insert(d);
+                        }
+                    }
+                    // A carry open here that its sweeps refuse says more than the single
+                    // withdrawals it stands in for.
+                    if let Some(d) = refused {
+                        unresolved = Some(d);
+                    }
+                    continue;
+                }
+                Trial::Groups(hold) => {
+                    let mut errors = Vec::new();
+                    match self.withdraw_groups(
+                        backend,
+                        &present,
+                        hold,
+                        &mut tried_groups,
+                        &mut errors,
+                    ) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => {}
+                        Err(d) => return Err(d),
+                    }
+                    if !errors.is_empty() {
+                        descended = true;
+                    }
+                    for d in errors {
+                        if d.severity == crate::diag::Severity::Error {
+                            blocked.get_or_insert(d);
+                        } else {
+                            unresolved.get_or_insert(d);
+                        }
+                    }
+                    continue;
+                }
+            };
             if tried_removal[m] {
+                continue;
+            }
+            // The third-part guide of a printed coil that stays installed: without it the
+            // coil's closing member can never leave (its straight closing path needs the guide
+            // fastened to the first seat, its carry needs the guide, the first seat cannot leave
+            // before it), so every state past this withdrawal is a dead end — not searched.
+            if let Some(site) = self.scene.installed_coil_guided_by(&present, m) {
+                tried_removal[m] = true;
+                guide_wait.get_or_insert_with(|| {
+                    self.warning(&format!(
+                        "{} guides printed coil spring #{site}, which stays installed: it cannot \
+                         leave before the coil's closing member",
+                        self.member(m)
+                    ))
+                });
                 continue;
             }
             let Some(candidates) = self.geom.cands.get(m) else {
@@ -2302,16 +2824,31 @@ impl SpringSearch<'_> {
                 if let Err(e) = backend.arena_truncate(mark) {
                     return Err(self.warning(&e.message));
                 }
+                let mut remaining = present.clone();
+                remaining[m] = false;
+                for &r in &references {
+                    remaining[r] = false;
+                }
+                // The remainder decides the holds: one try per member, like a descent.
+                let result = result.and_then(|step| {
+                    let releases = self.scene.hold_transition(&present, &remaining);
+                    if releases.is_err() {
+                        tried_removal[m] = true;
+                    }
+                    Ok((step, releases?))
+                });
                 let result = match result {
-                    Ok(step) => {
+                    Ok((step, releases)) => {
                         descended = true;
                         tried_removal[m] = true;
-                        self.steps.push((m, *candidate, step));
-                        let mut remaining = present.clone();
-                        remaining[m] = false;
-                        for &r in &references {
-                            remaining[r] = false;
-                        }
+                        self.steps.push(StepRec {
+                            member: m,
+                            candidate: *candidate,
+                            springs: step,
+                            releases,
+                            group: None,
+                            carry: None,
+                        });
                         let result = self.withdraw(backend, remaining);
                         if result.is_ok() || self.exhausted {
                             return result;
@@ -2340,6 +2877,7 @@ impl SpringSearch<'_> {
             .or(traced_collision)
             .or(collision)
             .or(screw_wait)
+            .or(guide_wait)
             .unwrap_or_else(|| {
                 self.warning("no rigid withdrawal was available for the spring installation")
             });
@@ -2355,8 +2893,975 @@ impl SpringSearch<'_> {
                 diagnostic: d.clone(),
             });
         }
-        self.failed.insert(present, d.clone());
+        self.failed.insert((present, self.sub_base), d.clone());
         Err(d)
+    }
+
+    /// Whether closing member `b` leaves by a PLAIN straight withdrawal only, so that a
+    /// straight sweep's collision is the whole story: no joint motion (keyed turn, snap
+    /// region), no snap partners or presses, no lock, nothing unbuilt — as
+    /// [`Self::withdraw`] and [`Self::groups`] require before they move a part — no
+    /// printed screw (turned, not pushed), and no connector whose own motion is a turn or a
+    /// twist (a bayonet, a joint, a lock, a pivot, a ride, a gear mesh, a flexure), even off
+    /// the parent edge where the search does not look. Anything else: the guide-conflict
+    /// proof stands down and the search decides.
+    fn plain_closer(&self, b: usize) -> bool {
+        let geom = self.geom;
+        let plain = matches!(geom.motions.get(b), Some(JointMotion::Straight))
+            && geom.extra.get(b).is_some_and(|extra| {
+                !(extra.unbuilt
+                    || extra.carved_self.is_some()
+                    || !extra.partners.is_empty()
+                    || !extra.press.is_empty()
+                    || !extra.locked_by.is_empty())
+            });
+        let turning = geom.graph.edges.iter().any(|e| {
+            (e.a == b || e.b == b)
+                && geom.design.connectors.get(e.connector).is_none_or(|c| {
+                    c.kind.joint().is_some()
+                        || c.kind.screw().is_some()
+                        || matches!(
+                            c.kind,
+                            ConnectorKind::Bayonet { .. }
+                                | ConnectorKind::Ball { .. }
+                                | ConnectorKind::Hinge { .. }
+                                | ConnectorKind::Peg { .. }
+                                | ConnectorKind::Lock { .. }
+                                | ConnectorKind::Ride { .. }
+                                | ConnectorKind::Screw { .. }
+                                | ConnectorKind::Flexure { .. }
+                                | ConnectorKind::Pivot { .. }
+                                | ConnectorKind::GearMesh
+                        )
+                })
+        });
+        plain && !turning && self.screws.get(b).is_some_and(Vec::is_empty)
+    }
+
+    /// GUIDE CONFLICTS, proven before the search: a printed coil whose guide `g` is a third
+    /// part, where the closing member `b` can never leave while `g` is present. Then no
+    /// complete withdrawal sequence exists among [`Self::withdraw`]'s moves, and the search
+    /// would only spend its budget on orders of the unrelated parts. The proof, for a coil
+    /// with first seat `a`:
+    ///
+    /// - `b` must be withdrawn (it is no fixed part) and only on its own: a spring seat is in
+    ///   no group ([`Self::groups`]), and `b` is no attached reference of another part (that
+    ///   case is not claimed here); its withdrawal is a plain straight one
+    ///   ([`Self::plain_closer`]: else its straight sweep is not its motion and nothing is
+    ///   claimed);
+    /// - the first seat of every spring `b` closes axially is present when `b` leaves
+    ///   ([`crate::spring_mount::Scene::axial_first_seats`]: none can leave before `b`), and
+    ///   so are the fixed parts that no other part carries (a carried reference leaves with
+    ///   its owner). With `a` present, `b`'s withdrawal opens the coil, and
+    ///   `general.rs` `axial_path` accepts that only with `g` present and fastened to `a`
+    ///   (held or not: "printed coil guide must be fixed to the first seat during
+    ///   installation");
+    /// - with `g` and those seats and fixed parts present, every straight candidate of `b` is
+    ///   judged rigid `Fail` against one of them — a pair verdict, the same in every state,
+    ///   and a row with one failing pair fails ([`LocatedGeom::row_verdict`]) — and its bent
+    ///   candidates are never tried for a spring seat. A rigid failure is excused only for a
+    ///   torsion hub that is the only spring ([`crate::spring_mount::Scene::torsion_hub`]),
+    ///   never next to a printed coil.
+    ///
+    /// So `b` can leave neither with `g` (collision) nor without it (no guide): among single
+    /// parts and pre-assembled groups no order exists, and only a CARRY can mount `b` — its
+    /// guides bringing it home through the closing stroke ([`crate::spring_mount::CarryPlan`],
+    /// [`Self::withdraw_carry`]). Whether that move is open to `b` depends on `b`, its coils
+    /// and their guides alone ([`crate::spring_mount::Scene::carry_rule`]): when it is, no
+    /// conflict is claimed and its plan is kept for the search; when the rule refuses it
+    /// (witnessed), the conflict is an `E0840` (NO-ORDER); when the rule cannot be proven
+    /// either way, a `W0832` (INDETERMINATE). A pair that is only indeterminate proves nothing
+    /// and leaves the question to the search. Returns each conflict with its closing member
+    /// and guide.
+    fn guide_conflicts(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+    ) -> Result<Vec<(crate::diag::Diagnostic, [usize; 2])>, crate::diag::Diagnostic> {
+        let mut found = Vec::new();
+        // The carry rule per closing member, once.
+        let mut rules: BTreeMap<usize, Result<(), crate::spring_mount::CarryRefusal>> =
+            BTreeMap::new();
+        for (i, a, b, g) in self.scene.third_part_coil_guides() {
+            let carried = |m: usize| self.attached.iter().any(|group| group.contains(&m));
+            let here = |m: usize| present.get(m).copied().unwrap_or(false);
+            if self.fixed[b]
+                || ![a, b, g].into_iter().all(here)
+                || carried(b)
+                || self.attached[b].contains(&g)
+            {
+                continue;
+            }
+            let Some(candidates) = self.geom.cands.get(b) else {
+                continue;
+            };
+            let straight: Vec<usize> = (0..candidates.len())
+                .filter(|&k| candidates[k].pre.is_none())
+                .collect();
+            if straight.is_empty() || !self.plain_closer(b) {
+                continue;
+            }
+            // The parts present whenever `b` leaves with `g` in: `g`, the first seats of the
+            // springs `b` closes axially, the fixed parts — never one of `b`'s references, and
+            // never a reference carried by another part (fixed only as a target of its own:
+            // it leaves with its owner, possibly before `b`).
+            let mut stay: Vec<usize> = std::iter::once(g)
+                .chain(self.scene.axial_first_seats(b))
+                .chain((0..present.len()).filter(|&m| self.fixed[m] && !carried(m)))
+                .filter(|&m| m != b && here(m) && !self.attached[b].contains(&m))
+                .collect();
+            stay.sort_unstable();
+            stay.dedup();
+            let mv = *self.movers[b].get_or_insert_with(|| self.geom.mover(backend, b));
+            // A tainted mover is swept on stand-in geometry (an uncarved snap, an unturned
+            // key): its collisions witness nothing.
+            if mv.taint {
+                continue;
+            }
+            let geom = self.geom;
+            let mark = backend.arena_mark();
+            // Per straight candidate: the first staying part it is proven to collide with.
+            let mut obstacles = Vec::with_capacity(straight.len());
+            'candidates: for &k in &straight {
+                for &o in &stay {
+                    let mut alone = vec![false; present.len()];
+                    alone[o] = true;
+                    let row = geom.row_verdict(
+                        backend,
+                        &mut self.rigid_pairs[k],
+                        b,
+                        &alone,
+                        Status::Pass,
+                        &|o| geom.mover_specs(&mv, b, k, o, &self.screws[b]),
+                    );
+                    if row == Status::Fail {
+                        obstacles.push((candidates[k].axis, o));
+                        continue 'candidates;
+                    }
+                }
+                break;
+            }
+            if let Err(e) = backend.arena_truncate(mark) {
+                return Err(self.warning(&e.message));
+            }
+            if obstacles.len() != straight.len() {
+                continue;
+            }
+            let ways = obstacles
+                .iter()
+                .map(|&(axis, o)| {
+                    format!(
+                        "going in {} it meets {}",
+                        crate::mounting::direction_words(axis.map(|x| -x)),
+                        self.member(o)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            let rule = match rules.get(&b) {
+                Some(rule) => rule.clone(),
+                None => {
+                    let names = &self.names;
+                    let name = |m: usize| format!("`{}` (member #{m})", names[m]);
+                    let mark = backend.arena_mark();
+                    let rule = self.scene.carry_rule(backend, b, &name);
+                    if let Err(e) = backend.arena_truncate(mark) {
+                        return Err(self.warning(&e.message));
+                    }
+                    let rule = rule.map(|plan| {
+                        self.carry_plans.insert(b, plan);
+                    });
+                    rules.insert(b, rule.clone());
+                    rule
+                }
+            };
+            let Err(refusal) = rule else {
+                // The guides can carry `b` in: the search tries it.
+                continue;
+            };
+            let (seat, closer, guide) = (self.member(a), self.member(b), self.member(g));
+            let site = self.scene.general_site(i);
+            let conflict = format!(
+                "{closer} may compress printed coil spring #{site} only with its guide {guide} \
+                 already fastened to the first seat {seat}, but with {guide} in, {closer} cannot \
+                 go in ({ways})"
+            );
+            let carry = format!(
+                "its guides carrying {closer} in (each in through it and its relaxed coil, then \
+                 all home together through the closing stroke)"
+            );
+            let (why, code) = if refusal.witnessed {
+                (
+                    format!(
+                        "no mounting order among datum's moves: {conflict}; and not by {carry}: {}",
+                        refusal.why
+                    ),
+                    "E0840",
+                )
+            } else {
+                (
+                    format!(
+                        "no mounting order among single parts and pre-assembled groups: \
+                         {conflict}; and {carry} is not proven: {}",
+                        refusal.why
+                    ),
+                    "W0832",
+                )
+            };
+            let diagnostic = self.scene.general_diagnostic(i, why, code);
+            found.push((diagnostic, [b, g]));
+        }
+        Ok(found)
+    }
+
+    /// SUBASSEMBLY withdrawal: take a group of present parts out as ONE rigid unit — in
+    /// the mounting order it is put together on its own first and goes in as a whole (the
+    /// halves of a split plate with the screws through both, which no single part can leave).
+    ///
+    /// The groups are the connected components of the present parts under the fastening
+    /// connectors ([`binds`]: screws, bonds, bolts, panel mounts, dovetails, pegs, locks,
+    /// bayonets) — so no fastener joins a group to a part that stays — without a fixed part,
+    /// a spring seat, attached reference geometry or a member whose withdrawal is not a
+    /// plain straight one. A group leaves along a straight axis (its members' straight
+    /// candidate axes, then the world axes): every member's sweep along it, over its own
+    /// retraction (past the whole assembly's extent), is certified clear of every present
+    /// part outside the group — on the sampled sweeps and CONTINUOUSLY
+    /// ([`continuous_slide_status`]) — (moving together, the members never move relative to
+    /// each other), and so is the hardware fastening them to each other (bolts, washers, panel
+    /// nuts put in on the bench: [`crate::spring_mount::Scene::carried_hardware`], measured
+    /// and swept along the axis, also past the installed coils; past an installed general
+    /// spring it is not certified), the installed springs are cleared as for a single part,
+    /// and the group itself
+    /// must be pre-assemblable: the same search on the group alone, its base fixed
+    /// ([`Self::subassembly`]). Only groups whose withdrawal begins a hold (`hold`) or not are
+    /// tried. `tried` lists the groups already descended into in this state (one try per
+    /// group: the remainder is the same for every axis). Returns `Ok(true)` when a group
+    /// withdrawal led to a complete order; the failures of descended ones go to `errors`.
+    /// Not inside a subassembly's own search (no nesting).
+    fn withdraw_groups(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        hold: bool,
+        tried: &mut Vec<Vec<usize>>,
+        errors: &mut Vec<crate::diag::Diagnostic>,
+    ) -> Result<bool, crate::diag::Diagnostic> {
+        if self.sub_base.is_some() {
+            return Ok(false);
+        }
+        let geom = self.geom;
+        let n = present.len();
+        for group in self.groups(present) {
+            if tried.contains(&group) {
+                continue;
+            }
+            let mut after = present.to_vec();
+            for &g in &group {
+                after[g] = false;
+            }
+            if self.scene.begins_hold(present, &after) != hold {
+                continue;
+            }
+            let inside: Vec<bool> = (0..n).map(|m| group.contains(&m)).collect();
+            // Unmeasured carried hardware: no withdrawal of this group is certified.
+            let Some(carried) = self.scene.carried_hardware(&inside) else {
+                continue;
+            };
+            for axis in group_axes(geom, &group) {
+                let retraction = |i: usize| retraction_along(&geom.boxes, &geom.boxes[i], axis);
+                let key = axis.map(f64::to_bits);
+                let mut memo = self
+                    .group_pairs
+                    .remove(&key)
+                    .unwrap_or_else(|| PairMemo::new(n));
+                let mark = backend.arena_mark();
+                let mut status = Status::Pass;
+                for &i in &group {
+                    let r = retraction(i);
+                    let row = geom.row_verdict(backend, &mut memo, i, &after, Status::Pass, &|o| {
+                        PairSpecs {
+                            twist: None,
+                            sweeps: geom.group_specs(i, o, axis, r),
+                        }
+                    });
+                    status = worst(status, row);
+                    if status != Status::Pass {
+                        break;
+                    }
+                }
+                self.group_pairs.insert(key, memo);
+                // The sweeps above are SAMPLED (their near-seat refinement covers the first
+                // step only): a thin rib between two later samples would pass. Every member is
+                // also certified CONTINUOUSLY against every part that stays (sliding contacts
+                // split at their planes). A member's COAXIAL seat on such a part is excused
+                // exactly as the samples excuse it (`group_specs`, and a single part's
+                // `pair_specs`): at the seat pose of that pair only. Its overlap there is the
+                // declared shaft-in-bore fit — checked when the design is checked (the seats'
+                // nominal diameters unify, E0407, and the fit classes form a fit, E0408) and
+                // excused at the seat by the collision check (`CoaxialPairs`); every other
+                // pose of the pair, and every other pair, is certified.
+                if status == Status::Pass {
+                    'members: for &i in &group {
+                        let r = retraction(i);
+                        for o in (0..n).filter(|&o| after[o]) {
+                            let slide_key = (i, o, key, r.to_bits());
+                            let st = match self.group_slides.get(&slide_key) {
+                                Some(&st) => st,
+                                None => {
+                                    let st = match (geom.sboxes[i], geom.sboxes[o]) {
+                                        (Some(mb), Some(sb)) => continuous_slide_status(
+                                            backend,
+                                            geom.handles[i],
+                                            &mb,
+                                            geom.handles[o],
+                                            &sb,
+                                            axis,
+                                            r,
+                                            PRESS_FIT_ALLOWANCE,
+                                            geom.coax.contains(i, o),
+                                        ),
+                                        _ => Status::Indeterminate,
+                                    };
+                                    self.group_slides.insert(slide_key, st);
+                                    st
+                                }
+                            };
+                            status = worst(status, st);
+                            if status != Status::Pass {
+                                break 'members;
+                            }
+                        }
+                    }
+                }
+                // The hardware fastening the group's members to each other was put in on the
+                // bench: it moves with them, swept like a member.
+                if status == Status::Pass {
+                    for &(handle, bounds) in &carried {
+                        let travel = retraction_along(&geom.boxes, &bounds, axis);
+                        for o in (0..n).filter(|&o| after[o]) {
+                            status = worst(
+                                status,
+                                continuous_translation_status(
+                                    backend,
+                                    handle,
+                                    geom.handles[o],
+                                    (bounds, geom.boxes[o]),
+                                    axis,
+                                    travel,
+                                ),
+                            );
+                            if status != Status::Pass {
+                                break;
+                            }
+                        }
+                        if status != Status::Pass
+                            || self
+                                .scene
+                                .solid_withdrawal_clear(
+                                    backend,
+                                    present,
+                                    (handle, bounds),
+                                    axis,
+                                    travel,
+                                )
+                                .is_err()
+                        {
+                            status = worst(status, Status::Indeterminate);
+                            break;
+                        }
+                    }
+                }
+                let springs_clear = status == Status::Pass
+                    && group.iter().all(|&i| {
+                        self.scene
+                            .transition(backend, present, i, axis, retraction(i), true)
+                            .is_ok_and(|steps| steps.is_empty())
+                    });
+                if let Err(e) = backend.arena_truncate(mark) {
+                    return Err(self.warning(&e.message));
+                }
+                if !springs_clear {
+                    continue;
+                }
+                // The holds and the group's own assembly depend on the group alone: one
+                // try for every axis.
+                let Ok(releases) = self.scene.hold_transition(present, &after) else {
+                    break;
+                };
+                let Some(inner) = self.subassembly(backend, &group)? else {
+                    break;
+                };
+                let base = group_base(geom, &group);
+                let travel = group.iter().map(|&i| retraction(i)).fold(0.0, f64::max);
+                tried.push(group.clone());
+                self.steps.push(StepRec {
+                    member: base,
+                    candidate: Candidate {
+                        axis,
+                        retraction: travel,
+                        pre: None,
+                    },
+                    springs: Vec::new(),
+                    releases,
+                    group: Some(inner),
+                    carry: None,
+                });
+                match self.withdraw(backend, after) {
+                    Ok(()) => return Ok(true),
+                    Err(d) if self.exhausted => return Err(d),
+                    Err(d) => {
+                        self.steps.pop();
+                        errors.push(d);
+                    }
+                }
+                break;
+            }
+        }
+        Ok(false)
+    }
+
+    /// CARRY withdrawal ([`crate::spring_mount::CarryPlan`]): in the mounting order the
+    /// closing member `b` goes in to one stroke short of its seat with its coils relaxed and is
+    /// held there, each guide that carries it goes in through `b` and its coil until its stop
+    /// meets `b`, and `b` and its guides go home together through the closing stroke. Here,
+    /// in reverse, the unit leaves at once. For a carry open to `b`
+    /// ([`Self::guide_conflicts`]) whose unit is in `present` — no fixed, carried or
+    /// carrying member, every one plain ([`Self::plain`]), no printed screw engaged, the
+    /// coils ready ([`crate::spring_mount::Scene::carry_ready`]) and the hold transition
+    /// allowed — it certifies, each member swept straight along the carry's axis from its
+    /// finished pose on the sampled sweeps and CONTINUOUSLY ([`Self::translation_clear`]):
+    ///
+    /// - the STROKE: every member of the unit over the stroke, against every present part
+    ///   outside it;
+    /// - `b`'s approach: over its retraction past the assembly, against the parts outside the
+    ///   unit (its guides are not in yet; the path from one stroke out is part of it);
+    /// - each guide's approach: over its retraction plus the stroke, against every other
+    ///   present part — the parts that stay at their finished poses (its path from its stop
+    ///   pose out is part of it), and `b` and the other guides at their stroke-out poses
+    ///   (relative to them it moves over its retraction at most);
+    /// - the coils' envelopes ([`crate::spring_mount::Scene::carry_coils`]).
+    ///
+    /// Returns `Ok(true)` when a carry led to a complete order; a failure after the descent
+    /// goes to `errors`, the first refused sweep to `refused`.
+    fn withdraw_carry(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        errors: &mut Vec<crate::diag::Diagnostic>,
+        refused: &mut Option<crate::diag::Diagnostic>,
+    ) -> Result<bool, crate::diag::Diagnostic> {
+        if self.sub_base.is_some() {
+            return Ok(false);
+        }
+        let geom = self.geom;
+        let n = present.len();
+        let plans: Vec<crate::spring_mount::CarryPlan> =
+            self.carry_plans.values().cloned().collect();
+        for plan in plans {
+            let b = plan.closer;
+            let here = |m: usize| present.get(m).copied().unwrap_or(false);
+            if let Some(&m) = std::iter::once(&b)
+                .chain(&plan.carriers)
+                .find(|&&m| !here(m))
+            {
+                // Not this state's move (a carrier is out before its closer): nothing to report.
+                if crate::ride_assembly::profiling() {
+                    eprintln!(
+                        "[assembly-profile]     mounting search: no carry of #{b} at depth {}: \
+                         #{m} is out",
+                        self.steps.len()
+                    );
+                }
+                continue;
+            }
+            // The closer's GROUP: the closer and the present parts fastened to it (not
+            // through a carrier) — put together on its own first, it goes in as one unit.
+            let Some(group) = self.closer_group(present, b, &plan.carriers) else {
+                self.skip_carry(b, "a carrier or a fixed part is fastened to it", refused);
+                continue;
+            };
+            let unit: Vec<usize> = group.iter().chain(&plan.carriers).copied().collect();
+            let inside: Vec<bool> = (0..n).map(|m| unit.contains(&m)).collect();
+            let grouped: Vec<bool> = (0..n).map(|m| group.contains(&m)).collect();
+            let carried = |m: usize| self.attached.iter().any(|g| g.contains(&m));
+            if let Some(&m) = unit.iter().find(|&&m| {
+                self.fixed[m]
+                    || carried(m)
+                    || !self.attached[m].is_empty()
+                    || !self.plain(m)
+                    || (m != b && self.scene.is_spring_seat(m))
+            }) {
+                let why = format!(
+                    "{} is fixed, attached, not plain or another spring's seat",
+                    self.member(m)
+                );
+                self.skip_carry(b, &why, refused);
+                continue;
+            }
+            if let Some(&m) = unit.iter().find(|&&m| {
+                self.screws[m].iter().any(|s| {
+                    here(s.hole) && here(s.thread) && !(grouped[s.hole] && grouped[s.thread])
+                })
+            }) {
+                let why = format!("{} is still in a printed thread", self.member(m));
+                self.skip_carry(b, &why, refused);
+                continue;
+            }
+            if !self.scene.carry_ready(present, &plan, &grouped) {
+                self.skip_carry(
+                    b,
+                    "its coils are not ready (another spring installed or a leaf standing, \
+                     hardware on a guide or out of its group, or no hold)",
+                    refused,
+                );
+                continue;
+            }
+            // Two guides fastened to each other (bonded, screwed, keyed): the carry threads
+            // each in on its own, which the fastening does not let them.
+            if let Some((g, h)) = self.geom.graph.edges.iter().find_map(|e| {
+                let joined = plan.carriers.contains(&e.a)
+                    && plan.carriers.contains(&e.b)
+                    && e.a != e.b
+                    && self
+                        .geom
+                        .design
+                        .connectors
+                        .get(e.connector)
+                        .is_some_and(|c| binds(c.kind));
+                joined.then_some((e.a, e.b))
+            }) {
+                let why = format!(
+                    "its guides {} and {} are fastened to each other",
+                    self.member(g.min(h)),
+                    self.member(g.max(h))
+                );
+                self.skip_carry(b, &why, refused);
+                continue;
+            }
+            let Some(hardware) = self.scene.carried_hardware(&grouped) else {
+                self.skip_carry(b, "the hardware carried in with it is unmeasured", refused);
+                continue;
+            };
+            let mut after = present.to_vec();
+            for &m in &unit {
+                after[m] = false;
+            }
+            let Ok(releases) = self.scene.hold_transition(present, &after) else {
+                self.skip_carry(b, "the hold it needs is refused", refused);
+                continue;
+            };
+            let axis = plan.axis;
+            let stroke = plan.stroke;
+            let outside: Vec<bool> = (0..n).map(|o| present[o] && !inside[o]).collect();
+            let mut sweeps: Vec<(usize, f64, Vec<bool>, &str)> = unit
+                .iter()
+                .map(|&m| (m, stroke, outside.clone(), "the carry stroke"))
+                .collect();
+            let mut riders = Vec::with_capacity(group.len());
+            for &m in &group {
+                let travel = retraction_along(&geom.boxes, &geom.boxes[m], axis);
+                sweeps.push((
+                    m,
+                    travel,
+                    outside.clone(),
+                    "the approach to its carried start",
+                ));
+                riders.push((m, travel));
+            }
+            // A guide comes in from beyond every member AND the carried hardware (which can
+            // stand out past every member's box): its threading starts clear of both.
+            let reach: Vec<BBox> = geom
+                .boxes
+                .iter()
+                .copied()
+                .chain(hardware.iter().map(|&(_, bounds)| bounds))
+                .collect();
+            let mut threading = Vec::with_capacity(plan.carriers.len());
+            for &g in &plan.carriers {
+                let travel = retraction_along(&reach, &geom.boxes[g], axis) + stroke;
+                let mut others = present.to_vec();
+                others[g] = false;
+                sweeps.push((g, travel, others, "the approach through the closing member"));
+                threading.push((g, travel));
+            }
+            let mut failure = None;
+            for (m, travel, against, what) in sweeps {
+                let (status, obstacle) =
+                    self.translation_clear(backend, m, axis, travel, &against)?;
+                if status != Status::Pass {
+                    let verb = if status == Status::Fail {
+                        "collides with"
+                    } else {
+                        "could not be measured against"
+                    };
+                    let mut message = format!(
+                        "{} of {} ({} mm {}) {verb}",
+                        what,
+                        self.member(m),
+                        crate::mounting::fmt(travel),
+                        crate::mounting::direction_words(axis.map(|x| -x)),
+                    );
+                    match obstacle {
+                        Some(o) => message.push_str(&format!(" {}", self.member(o))),
+                        None => message.push_str(" a present part"),
+                    }
+                    failure = Some(self.warning(&message));
+                    break;
+                }
+            }
+            // The hardware fastening the group's members to each other was put in on the
+            // bench: it comes in with the group, swept like a member against the parts
+            // outside the unit (its stroke moves it with everything it could meet in the unit),
+            // and each guide threading in through the group is swept against it like against
+            // the group's members (relative to them it moves its threading travel at most).
+            let mark = backend.arena_mark();
+            if failure.is_none() {
+                'hardware: for &(handle, bounds) in &hardware {
+                    for &(g, travel) in &threading {
+                        let status = continuous_translation_status(
+                            backend,
+                            geom.handles[g],
+                            handle,
+                            (geom.boxes[g], bounds),
+                            axis,
+                            travel,
+                        );
+                        if status != Status::Pass {
+                            failure = Some(self.warning(&format!(
+                                "the approach through the closing member of {} ({} mm {}) is \
+                                 not certified clear of the hardware carried in with {}",
+                                self.member(g),
+                                crate::mounting::fmt(travel),
+                                crate::mounting::direction_words(axis.map(|x| -x)),
+                                self.member(b)
+                            )));
+                            break 'hardware;
+                        }
+                    }
+                    let travel = retraction_along(&geom.boxes, &bounds, axis);
+                    for o in (0..n).filter(|&o| outside[o]) {
+                        let status = continuous_translation_status(
+                            backend,
+                            handle,
+                            geom.handles[o],
+                            (bounds, geom.boxes[o]),
+                            axis,
+                            travel,
+                        );
+                        if status != Status::Pass {
+                            failure = Some(self.warning(&format!(
+                                "the hardware carried in with {} is not certified clear of {}",
+                                self.member(b),
+                                self.member(o)
+                            )));
+                            break 'hardware;
+                        }
+                    }
+                }
+            }
+            if let Err(e) = backend.arena_truncate(mark) {
+                return Err(self.warning(&e.message));
+            }
+            if let Some(d) = failure {
+                self.refuse_carry(b, &d);
+                refused.get_or_insert(d);
+                continue;
+            }
+            let mark = backend.arena_mark();
+            let coils = self
+                .scene
+                .carry_coils(backend, present, &plan, &inside, &riders, &threading);
+            if let Err(e) = backend.arena_truncate(mark) {
+                return Err(self.warning(&e.message));
+            }
+            let springs = match coils {
+                Ok(springs) => springs,
+                Err(d) => {
+                    self.refuse_carry(b, &d);
+                    refused.get_or_insert(d);
+                    continue;
+                }
+            };
+            // A group must be pre-assemblable on its own.
+            let (base, inner) = if group.len() > 1 {
+                match self.subassembly(backend, &group)? {
+                    Some(inner) => (group_base(geom, &group), Some(inner)),
+                    None => {
+                        let d = self.warning(&format!(
+                            "the parts fastened to {} cannot be put together with it on their own",
+                            self.member(b)
+                        ));
+                        self.refuse_carry(b, &d);
+                        refused.get_or_insert(d);
+                        continue;
+                    }
+                }
+            } else {
+                (b, None)
+            };
+            let approach = riders.iter().map(|&(_, t)| t).fold(0.0, f64::max);
+            self.steps.push(StepRec {
+                member: base,
+                candidate: Candidate {
+                    axis,
+                    retraction: approach,
+                    pre: None,
+                },
+                springs,
+                releases,
+                group: inner,
+                carry: Some(Carry {
+                    closer: b,
+                    carriers: plan.carriers.clone(),
+                    stroke,
+                    threads: plan.threads.clone(),
+                }),
+            });
+            match self.withdraw(backend, after) {
+                Ok(()) => return Ok(true),
+                Err(d) if self.exhausted => return Err(d),
+                Err(d) => {
+                    self.steps.pop();
+                    errors.push(d);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// A carry of closing member `b` that is open here but not tried, for reason `why`: never
+    /// silent — recorded like a refused sweep ([`Self::refuse_carry`], `refused`), so a stall
+    /// that only this carry could pass stays unproven (`W0832`) instead of taking a witnessed
+    /// diagnostic of another member.
+    fn skip_carry(&mut self, b: usize, why: &str, refused: &mut Option<crate::diag::Diagnostic>) {
+        if crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]     mounting search: no carry of #{b} at depth {}: {why}",
+                self.steps.len()
+            );
+        }
+        let d = self.warning(&format!(
+            "the carry of {} is not tried here: {why}",
+            self.member(b)
+        ));
+        self.refuse_carry(b, &d);
+        refused.get_or_insert(d);
+    }
+
+    /// Record a refusal `d` of closing member `b`'s carry at the current depth
+    /// ([`Self::carry_refusals`]).
+    fn refuse_carry(&mut self, b: usize, d: &crate::diag::Diagnostic) {
+        let depth = self.steps.len();
+        if self
+            .carry_refusals
+            .get(&b)
+            .is_none_or(|&(deepest, _)| depth > deepest)
+        {
+            self.carry_refusals.insert(b, (depth, d.clone()));
+        }
+    }
+
+    /// The closing member `b`'s fastened GROUP in `present` ([`Self::withdraw_carry`]): `b`
+    /// and every present part joined to it through fastening connectors ([`binds`]) without
+    /// passing a carrier, ascending — or `None` when a carrier or a fixed part is in it.
+    fn closer_group(&self, present: &[bool], b: usize, carriers: &[usize]) -> Option<Vec<usize>> {
+        let n = present.len();
+        let mut inside = vec![false; n];
+        inside[b] = true;
+        let mut todo = vec![b];
+        while let Some(m) = todo.pop() {
+            for e in &self.geom.graph.edges {
+                if !(e.a == m || e.b == m) {
+                    continue;
+                }
+                let other = if e.a == m { e.b } else { e.a };
+                let fastened = self
+                    .geom
+                    .design
+                    .connectors
+                    .get(e.connector)
+                    .is_some_and(|c| binds(c.kind));
+                if !fastened || other >= n || !present[other] || inside[other] {
+                    continue;
+                }
+                if carriers.contains(&other) || self.fixed[other] {
+                    return None;
+                }
+                inside[other] = true;
+                todo.push(other);
+            }
+        }
+        Some((0..n).filter(|&m| inside[m]).collect())
+    }
+
+    /// Member `m` translated `travel` mm along `axis` from its finished pose, against every
+    /// member in `against`: its sampled sweeps ([`LocatedGeom::group_specs`], memo by axis
+    /// and travel) and then CONTINUOUSLY ([`continuous_slide_status`]) — the verdict and,
+    /// when it is not `Pass`, the member that decided it.
+    fn translation_clear(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        axis: [f64; 3],
+        travel: f64,
+        against: &[bool],
+    ) -> Result<(Status, Option<usize>), crate::diag::Diagnostic> {
+        let geom = self.geom;
+        let n = against.len();
+        let key = (axis.map(f64::to_bits), travel.to_bits());
+        let mut memo = self
+            .carry_pairs
+            .remove(&key)
+            .unwrap_or_else(|| PairMemo::new(n));
+        let mark = backend.arena_mark();
+        let row = geom.row_verdict(backend, &mut memo, m, against, Status::Pass, &|o| {
+            PairSpecs {
+                twist: None,
+                sweeps: geom.group_specs(m, o, axis, travel),
+            }
+        });
+        let obstacle = (row != Status::Pass)
+            .then(|| (0..n).find(|&o| o != m && against[o] && memo.get(m, o) == Some(row)))
+            .flatten();
+        self.carry_pairs.insert(key, memo);
+        let mut verdict = (row, obstacle);
+        if row == Status::Pass {
+            for o in (0..n).filter(|&o| o != m && against[o]) {
+                let slide_key = (m, o, key.0, key.1);
+                let st = match self.group_slides.get(&slide_key) {
+                    Some(&st) => st,
+                    None => {
+                        let st = match (geom.sboxes[m], geom.sboxes[o]) {
+                            (Some(mb), Some(sb)) => continuous_slide_status(
+                                backend,
+                                geom.handles[m],
+                                &mb,
+                                geom.handles[o],
+                                &sb,
+                                axis,
+                                travel,
+                                PRESS_FIT_ALLOWANCE,
+                                geom.coax.contains(m, o),
+                            ),
+                            _ => Status::Indeterminate,
+                        };
+                        self.group_slides.insert(slide_key, st);
+                        st
+                    }
+                };
+                if st != Status::Pass {
+                    verdict = (st, Some(o));
+                    break;
+                }
+            }
+        }
+        if let Err(e) = backend.arena_truncate(mark) {
+            return Err(self.warning(&e.message));
+        }
+        Ok(verdict)
+    }
+
+    /// Whether member `m`'s withdrawal is a plain straight one: no joint motion, no snap
+    /// partners or presses, no lock, nothing unbuilt ([`Self::groups`]' members, the carry's).
+    fn plain(&self, m: usize) -> bool {
+        matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
+            && self.geom.extra.get(m).is_some_and(|extra| {
+                !(extra.unbuilt
+                    || extra.carved_self.is_some()
+                    || !extra.partners.is_empty()
+                    || !extra.press.is_empty()
+                    || !extra.locked_by.is_empty())
+            })
+    }
+
+    /// The fastened groups of [`Self::withdraw_groups`] in `present`, each ascending, in
+    /// the order of their first member.
+    fn groups(&self, present: &[bool]) -> Vec<Vec<usize>> {
+        let n = present.len();
+        let mut root: Vec<usize> = (0..n).collect();
+        fn find(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        for e in &self.geom.graph.edges {
+            let fastened = self
+                .geom
+                .design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| binds(c.kind));
+            if fastened && e.a < n && e.b < n && present[e.a] && present[e.b] {
+                let (ra, rb) = (find(&mut root, e.a), find(&mut root, e.b));
+                if ra != rb {
+                    root[ra.max(rb)] = ra.min(rb);
+                }
+            }
+        }
+        let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for m in (0..n).filter(|&m| present[m]) {
+            let r = find(&mut root, m);
+            components.entry(r).or_default().push(m);
+        }
+        let carried = |m: usize| self.attached.iter().any(|group| group.contains(&m));
+        let plain = |m: usize| {
+            matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
+                && self.geom.extra.get(m).is_some_and(|extra| {
+                    !(extra.unbuilt
+                        || extra.carved_self.is_some()
+                        || !extra.partners.is_empty()
+                        || !extra.press.is_empty()
+                        || !extra.locked_by.is_empty())
+                })
+        };
+        components
+            .into_values()
+            .filter(|group| {
+                group.len() >= 2
+                    && group.iter().all(|&m| {
+                        !self.fixed[m]
+                            && !self.scene.is_spring_seat(m)
+                            && self.attached[m].is_empty()
+                            && !carried(m)
+                            && plain(m)
+                    })
+            })
+            .collect()
+    }
+
+    /// A subassembly's own mounting order: the search on `group` alone with its base
+    /// ([`group_base`]) fixed — its withdrawals in disassembly order — or `None` when the
+    /// group cannot be put together on its own. Each group is searched once.
+    fn subassembly(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        group: &[usize],
+    ) -> Result<Option<Vec<StepRec>>, crate::diag::Diagnostic> {
+        if let Some(known) = self.sub_orders.get(group) {
+            return Ok(known.clone());
+        }
+        let base = group_base(self.geom, group);
+        let mut alone = vec![false; self.fixed.len()];
+        for &g in group {
+            alone[g] = true;
+        }
+        let was_fixed = std::mem::replace(&mut self.fixed[base], true);
+        let stall = self.deepest_stall.take();
+        self.sub_base = Some(base);
+        let mark = self.steps.len();
+        let result = self.withdraw(backend, alone);
+        self.sub_base = None;
+        self.fixed[base] = was_fixed;
+        self.deepest_stall = stall;
+        let inner = match result {
+            Ok(()) => Some(self.steps.drain(mark..).collect()),
+            Err(d) if self.exhausted => return Err(d),
+            Err(_) => None,
+        };
+        self.sub_orders.insert(group.to_vec(), inner.clone());
+        Ok(inner)
     }
 
     /// The obstacle named for member `m` judged `rigid` along slot `k` (its own row judged
@@ -3172,6 +4677,359 @@ pub fn continuous_translation_status(
         }
     }
     Status::Indeterminate
+}
+
+/// How many flush planes deep [`continuous_slide_status`] splits a sliding contact (a plate
+/// on its ledges, then the same plate against a wall): never at a plane split at before.
+const SLIDE_SPLIT_DEPTH: usize = 3;
+
+/// The most poses one level of [`continuous_slide_status`] measures (its fuel: a pair it
+/// cannot certify within them is `Indeterminate`).
+const SLIDE_POSES: usize = MAX_SAMPLES;
+
+/// The thinnest slab (mm, each side of a contact's plane) [`continuous_slide_status`] cuts
+/// the bodies at: the kernel's confusion tolerance (a cut closer to a face is not a cut).
+const SLIDE_SLAB_MIN_MM: f64 = 1e-7;
+
+/// A gap (mm) at or below which two bodies TOUCH ([`continuous_slide_status`]).
+const SLIDE_TOUCH_MM: f64 = 1e-6;
+
+/// What one level of [`continuous_slide_status`] found along the travel.
+enum Slide {
+    /// Every pose apart.
+    Clear,
+    /// A measured pose overlaps above the allowance.
+    Collide,
+    /// Not certified (unmeasurable, or the pose budget spent).
+    Open,
+    /// A pose (its offset) where the bodies touch, within the allowance.
+    Contact(f64),
+}
+
+/// CONTINUOUS clearance of `moving` (box `mbox`) translated `0..=travel` mm along the unit
+/// `axis` past the still `stat` (box `sbox`), a SLIDING CONTACT allowed: no pose of the whole
+/// travel — not just sampled ones — shares more than `allowance` mm³ with it. The sampled
+/// sweeps of a member that moves together with others (a pre-assembled group,
+/// [`SpringSearch::withdraw_groups`]) refine only their first step near the seat, so a thin
+/// rib between two later samples passes them; this is its certificate.
+///
+/// Between measured poses the gap is the proof: a translation by `Δ` moves every point by
+/// `|Δ|`, so an interval whose midpoint is apart by more than its half-length is clear, and
+/// any other is halved ([`slide_level`]). A pose found TOUCHING (a plate riding on its
+/// ledges) cannot be cleared that way, so the contact is SPLIT at the plane `n · x = c` the
+/// two meet in ([`crate::collide::contact_plane`], `n` out of `stat`), along which `moving`
+/// slides or leaves it (it may move INTO it by at most `δ = max(0, −n · axis) · travel`):
+/// every common point then lies in `stat`'s part beyond `c + ε` (`S⁺`), in `moving`'s part
+/// before `c − ε` (`M⁻`, carried along), or in the slab between — which holds at most
+/// `(2ε + δ) · A` mm³ of `moving` (`A` its box's shadow on the plane, `δ ≤ ε`; a body leaving
+/// the plane only narrows its slab). Every slab of the split tree is charged to ONE budget,
+/// the allowance: `ε` is an eighth of it spread over `3·A` (so up to seven splits fit), but
+/// never thinner than [`SLIDE_SLAB_MIN_MM`] — a body too large for that (a 700 mm plate)
+/// takes the thinnest slab and is split while its slab still fits what is left. So the pair
+/// is clear when `moving` is clear of `S⁺` and `M⁻` of `stat`, each certified the same way (a
+/// contact there is split again at a new plane, at most [`SLIDE_SPLIT_DEPTH`] deep), and at
+/// every pose the common volume is at most the slabs charged. A measured pose
+/// overlapping above the allowance fails it; anything not certified — a contact in no plane
+/// along the axis, a pose the kernel cannot measure, the pose budget spent — is
+/// `Indeterminate`, never a pass. An `excused` pair (a coaxial seat) is excused at the seat
+/// pose alone, as the sampled sweeps excuse it: an overlap there is not measured against the
+/// allowance (a contact there is still split), every other pose is certified. Deterministic.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn continuous_slide_status(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    mbox: &BBox,
+    stat: Handle,
+    sbox: &BBox,
+    axis: [f64; 3],
+    travel: f64,
+    allowance: f64,
+    excused: bool,
+) -> Status {
+    let mut budget = allowance;
+    slide_split(
+        backend,
+        (moving, *mbox),
+        (stat, *sbox),
+        axis,
+        (travel, allowance, excused),
+        (&mut Vec::new(), &mut budget),
+    )
+}
+
+/// One node of [`continuous_slide_status`]'s split tree (`limits`: its travel, allowance and
+/// seat excuse; a part of an excused pair keeps the excuse): `planes` are the planes split at
+/// on the way here (never split at again), `budget` what is left of the allowance for the
+/// slabs of the whole tree (mm³).
+fn slide_split(
+    backend: &mut impl GeometryBackend,
+    (moving, mbox): (Handle, BBox),
+    (stat, sbox): (Handle, BBox),
+    axis: [f64; 3],
+    limits: (f64, f64, bool),
+    (planes, budget): (&mut Vec<([f64; 3], f64)>, &mut f64),
+) -> Status {
+    let (travel, allowance, excused) = limits;
+    let at = match slide_level(
+        backend, moving, &mbox, stat, &sbox, axis, travel, allowance, excused,
+    ) {
+        Slide::Clear => return Status::Pass,
+        Slide::Collide => return Status::Fail,
+        Slide::Open => return Status::Indeterminate,
+        Slide::Contact(at) => at,
+    };
+    if planes.len() >= SLIDE_SPLIT_DEPTH {
+        return Status::Indeterminate;
+    }
+    // The plane they touch in at that pose (found on the meshes; which plane only chooses
+    // the certificate tried — the split holds at any plane along the axis).
+    let mark = backend.arena_mark();
+    let plane = (|| {
+        let posed = translate_sample(backend, moving, axis, at).ok()?;
+        let mi = backend.collision_mesh(posed)?;
+        let si = backend.collision_mesh(stat)?;
+        crate::collide::contact_plane(&mi, &si, planes)
+    })();
+    if backend.arena_truncate(mark).is_err() {
+        return Status::Indeterminate;
+    }
+    let Some((n, c)) = plane else {
+        return Status::Indeterminate;
+    };
+    // The moving body's shadow on the plane (its box's), and how far the plane drifts for
+    // it over the travel.
+    let ext: [f64; 3] = std::array::from_fn(|k| mbox.max[k] - mbox.min[k]);
+    let shadow =
+        n[0].abs() * ext[1] * ext[2] + n[1].abs() * ext[0] * ext[2] + n[2].abs() * ext[0] * ext[1];
+    // Only a motion INTO the still body (against `n`) widens the slab; leaving it narrows it.
+    let drift = (-(n[0] * axis[0] + n[1] * axis[1] + n[2] * axis[2])).max(0.0) * travel;
+    // An eighth of the allowance per slab (`(2ε + δ)·A ≤ 3ε·A`), never thinner than the
+    // kernel's tolerance; the slab actually cut is charged to the tree's budget.
+    let eps = (allowance / (8.0 * 3.0 * shadow.max(1e-9))).max(SLIDE_SLAB_MIN_MM);
+    let slab = (2.0 * eps + drift) * shadow;
+    if !(eps.is_finite() && slab.is_finite() && drift <= eps && slab <= *budget) {
+        return Status::Indeterminate;
+    }
+    *budget -= slab;
+    let clip = |backend: &mut _, h: Handle, around: &BBox, n: [f64; 3], c: f64| {
+        slide_clip(backend, h, around, n, c)
+    };
+    let neg = n.map(|x| -x);
+    let (Ok(upper), Ok(lower)) = (
+        clip(backend, stat, &sbox, n, c + eps),
+        clip(backend, moving, &mbox, neg, -(c - eps)),
+    ) else {
+        return Status::Indeterminate;
+    };
+    planes.push((n, c));
+    let mut st = Status::Pass;
+    if let Some(upper) = upper {
+        st = worst(
+            st,
+            slide_split(
+                backend,
+                (moving, mbox),
+                upper,
+                axis,
+                limits,
+                (&mut *planes, &mut *budget),
+            ),
+        );
+    }
+    if st != Status::Fail {
+        if let Some(lower) = lower {
+            st = worst(
+                st,
+                slide_split(
+                    backend,
+                    lower,
+                    (stat, sbox),
+                    axis,
+                    limits,
+                    (&mut *planes, &mut *budget),
+                ),
+            );
+        }
+    }
+    planes.pop();
+    st
+}
+
+/// Body `h` (box `around`) clipped to the half-space `n · x ≥ c`, with its box: `None` when
+/// nothing of it is there; `Err` when the kernel cannot cut or measure it.
+fn slide_clip(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    around: &BBox,
+    n: [f64; 3],
+    c: f64,
+) -> Result<Option<(Handle, BBox)>, ()> {
+    let hs = crate::motion_check::half_space(backend, n, c, around).map_err(|_| ())?;
+    let cut = backend.intersect(h, hs).map_err(|_| ())?;
+    let v = backend.volume(cut).map_err(|_| ())?;
+    if !v.is_finite() {
+        return Err(());
+    }
+    if v <= 1e-12 {
+        return Ok(None);
+    }
+    let b = backend.measure_bbox(cut).map_err(|_| ())?;
+    Ok(Some((cut, trusted_box(&b).ok_or(())?)))
+}
+
+/// What one measured pose of [`slide_level`] tells.
+enum SlidePose {
+    /// Apart by more than the reach asked for: every pose within it is apart.
+    Apart,
+    /// Apart, but not by that reach: halve.
+    Halve,
+    /// Decided ([`Slide::Collide`], [`Slide::Contact`], [`Slide::Open`]).
+    Stop(Slide),
+}
+
+/// One level of [`continuous_slide_status`]: the travel's offsets where the boxes meet,
+/// bisected — an interval is clear when its midpoint is apart by more than its half-length
+/// (the meshes' proven gap first, then the kernel's), a pose above the allowance is a
+/// collision, a touching one the contact to split, any other interval is halved — in
+/// increasing offset, within [`SLIDE_POSES`] poses. The seat (offset `0`) is measured first:
+/// a body leaving a face it rests on touches there only, where no midpoint ever lands (an
+/// `excused` seat's overlap is not judged there: [`continuous_slide_status`]).
+#[allow(clippy::too_many_arguments)]
+fn slide_level(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    mbox: &BBox,
+    stat: Handle,
+    sbox: &BBox,
+    axis: [f64; 3],
+    travel: f64,
+    allowance: f64,
+    excused: bool,
+) -> Slide {
+    let speed = axis[0].hypot(axis[1]).hypot(axis[2]);
+    // No travel, or no direction to travel in: nothing to certify (a group's retraction is
+    // always past the assembly's extent).
+    if !(travel.is_finite() && travel > 0.0 && speed.is_finite() && speed > 0.0) {
+        return Slide::Open;
+    }
+    // The offsets where the boxes (with the touch margin) meet.
+    let (mut lo, mut hi) = (0.0_f64, travel);
+    for (k, d) in axis.into_iter().enumerate() {
+        let start = sbox.min[k] - mbox.max[k] - SLIDE_TOUCH_MM;
+        let end = sbox.max[k] - mbox.min[k] + SLIDE_TOUCH_MM;
+        if d == 0.0 {
+            if start > 0.0 || end < 0.0 {
+                return Slide::Clear;
+            }
+        } else {
+            let (a, b) = (start / d, end / d);
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
+        }
+    }
+    if lo > hi {
+        return Slide::Clear;
+    }
+    let meshes = if crate::collide::enabled() {
+        backend
+            .collision_mesh(moving)
+            .zip(backend.collision_mesh(stat))
+    } else {
+        None
+    };
+    let pose = |backend: &mut _, at: f64, reach: f64| {
+        slide_pose(
+            backend,
+            meshes.as_ref(),
+            (moving, stat),
+            axis,
+            at,
+            reach * speed,
+            allowance,
+        )
+    };
+    if lo <= 0.0 {
+        match pose(backend, 0.0, 0.0) {
+            SlidePose::Apart => {}
+            SlidePose::Halve => return Slide::Open,
+            // An excused seat's overlap (or its unmeasured one) is not judged, as the
+            // sampled sweeps skip it; a contact there is still split.
+            SlidePose::Stop(Slide::Collide | Slide::Open) if excused => {}
+            SlidePose::Stop(s) => return s,
+        }
+    }
+    let mut intervals = vec![(lo, hi)];
+    let mut poses = 0usize;
+    while let Some((lo, hi)) = intervals.pop() {
+        poses += 1;
+        if poses > SLIDE_POSES {
+            return Slide::Open;
+        }
+        let half = 0.5 * (hi - lo);
+        let mid = lo + half;
+        match pose(backend, mid, half) {
+            SlidePose::Apart => {}
+            // Apart, but by less than an interval this short travels: nothing left to halve.
+            SlidePose::Halve if half * speed <= SLIDE_TOUCH_MM => return Slide::Open,
+            SlidePose::Halve => intervals.extend([(mid, hi), (lo, mid)]),
+            SlidePose::Stop(s) => return s,
+        }
+    }
+    Slide::Clear
+}
+
+/// `moving` carried `at` mm along `axis` against `stat` ([`slide_level`]): apart by more
+/// than `reach` mm (the meshes' proven gap, else the kernel's separation), above the
+/// allowance (the meshes' proof, else the kernel's common volume), touching (the kernel's
+/// separation at most [`SLIDE_TOUCH_MM`]), or apart by less.
+fn slide_pose(
+    backend: &mut impl GeometryBackend,
+    meshes: Option<&(crate::collide::MeshInstance, crate::collide::MeshInstance)>,
+    (moving, stat): (Handle, Handle),
+    axis: [f64; 3],
+    at: f64,
+    reach: f64,
+    allowance: f64,
+) -> SlidePose {
+    let need = reach + SLIDE_TOUCH_MM;
+    if let Some((mi, si)) = meshes {
+        let posed = mi.moved(&Transform::translation(
+            axis[0] * at,
+            axis[1] * at,
+            axis[2] * at,
+        ));
+        match crate::collide::judge(&posed, si, allowance, need + 1.0) {
+            // The real solids' gap (both meshes' deviations taken off).
+            crate::collide::Verdict::Apart(d) if d > need => return SlidePose::Apart,
+            crate::collide::Verdict::Collide => return SlidePose::Stop(Slide::Collide),
+            _ => {}
+        }
+    }
+    let mark = backend.arena_mark();
+    let probe = (|| {
+        let posed = translate_sample(backend, moving, axis, at).ok()?;
+        if backend.separation_exceeds(posed, stat, need).ok()? {
+            return Some(SlidePose::Apart);
+        }
+        let v = backend.common_volume(posed, stat).ok()?;
+        match decide_overlap(v, allowance) {
+            Status::Fail => return Some(SlidePose::Stop(Slide::Collide)),
+            Status::Indeterminate => return Some(SlidePose::Stop(Slide::Open)),
+            Status::Pass => {}
+        }
+        let gap = backend.separation(posed, stat).ok()?;
+        Some(if !gap.is_finite() {
+            SlidePose::Stop(Slide::Open)
+        } else if gap <= SLIDE_TOUCH_MM {
+            SlidePose::Stop(Slide::Contact(at))
+        } else {
+            SlidePose::Halve
+        })
+    })();
+    if backend.arena_truncate(mark).is_err() {
+        return SlidePose::Stop(Slide::Open);
+    }
+    probe.unwrap_or(SlidePose::Stop(Slide::Open))
 }
 
 /// Rotate `handle` about the mating-axis LINE — the axis DIRECTION `axis_dir` passing through
@@ -5428,6 +7286,26 @@ impl LocatedGeom<'_> {
         }
     }
 
+    /// The sweeps of subassembly member `i` carried along `axis` by `travel` against `o`
+    /// ([`SpringSearch::withdraw_groups`]): its whole body from the seat, then the near-seat
+    /// sweep — a straight both-ways withdrawal's sweeps, with nothing exempt (no fastener
+    /// joins the group to `o`).
+    fn group_specs(&self, i: usize, o: usize, axis: [f64; 3], travel: f64) -> Vec<SweepSpec> {
+        let spec = |travel, samples| SweepSpec {
+            from: SweepFrom::Seat(self.handles[i]),
+            mbox: self.sboxes[i],
+            axis,
+            travel,
+            samples,
+            stat: self.handles[o],
+            sbox: self.sboxes[o],
+            excused: self.coax.contains(i, o),
+            allowance: PRESS_FIT_ALLOWANCE,
+        };
+        let (near, samples) = near_seat(travel);
+        vec![spec(travel, sample_count(travel)), spec(near, samples)]
+    }
+
     /// [`Self::reference_specs`] judged in order (the reference the spring search's
     /// reference rows are tested against).
     #[cfg(test)]
@@ -5548,8 +7426,9 @@ impl LocatedGeom<'_> {
     /// What [`Self::pair_pruned`] judges for `(m, o)` along candidate slot `k`: the keyed
     /// turn (when `m` turns into its seat), then the sweeps in its order — an L-shaped
     /// withdrawal's first leg and its near-seat sweep from the seat, then the second leg
-    /// from the corner (where nothing is excused any more); a straight one's sweep and, for
-    /// a both-ways member, its near-seat sweep.
+    /// from the corner between both whole bodies ([`Self::corner_bodies`]: nothing exempt or
+    /// excused any more); a straight one's sweep and, for a both-ways member, its near-seat
+    /// sweep.
     fn pair_specs(&self, mv: &Mover, m: usize, k: usize, o: usize) -> PairSpecs {
         let (stat, sbox) = self.static_of(mv, m, k, o);
         // A hole part withdrawn from its own (seated) screw carries its thread zone along.
@@ -5601,14 +7480,18 @@ impl LocatedGeom<'_> {
                     samples,
                     excused,
                 ));
-                sweeps.push(spec(
-                    SweepFrom::corner(moving, a, l),
-                    mbox.map(|b| shifted_box(&b, a, l)),
+                let [(body, bbox), (whole, wbox)] = self.corner_bodies(mv, m, o);
+                sweeps.push(SweepSpec {
+                    from: SweepFrom::corner(body, a, l),
+                    mbox: bbox.map(|b| shifted_box(&b, a, l)),
                     axis,
-                    r,
-                    sample_count(r),
-                    false,
-                ));
+                    travel: r,
+                    samples: sample_count(r),
+                    stat: whole,
+                    sbox: wbox,
+                    excused: false,
+                    allowance: PRESS_FIT_ALLOWANCE,
+                });
             }
             None => {
                 sweeps.push(spec(
@@ -5693,7 +7576,8 @@ impl LocatedGeom<'_> {
 
     /// The static body `m` meets as `o` along candidate slot `k` and its box (a snap
     /// partner's carved static, a hole part with `m`'s thread zone cut for the way `m`
-    /// leaves, an extra snap partner, else `o` itself) — the choice of [`Self::pair_pruned`].
+    /// leaves, an extra snap partner, else `o` itself) — the choice of [`Self::pair_pruned`]
+    /// from the seat (the second leg of an L-shaped withdrawal: [`Self::corner_bodies`]).
     fn static_of(&self, mv: &Mover, m: usize, k: usize, o: usize) -> (Handle, Option<BBox>) {
         match mv.carved_partner {
             Some((p, c, b)) if p == o => (c, b),
@@ -5710,6 +7594,22 @@ impl LocatedGeom<'_> {
     fn moving_of(&self, mv: &Mover, m: usize, k: usize, o: usize) -> (Handle, Option<BBox>) {
         self.hole_cut(m, o, self.first_leg(m, k).map(|x| -x))
             .unwrap_or((mv.moving, mv.bbox))
+    }
+
+    /// The bodies the SECOND leg of `m`'s L-shaped withdrawal is judged with against `o`
+    /// (from the corner), each with its box: `m`'s own whole body in its pose (turned, for a
+    /// keyed member) and `o`'s whole body — no exemption. Each exemption is certified for one
+    /// straight motion only: a printed screw's thread zone for the screw turning along its
+    /// thread axis (a member that leaves sideways with material still in the hole — a short
+    /// fastener-exit first leg, [`fastener_exits`] — drags it through the hole's teeth), a
+    /// snap's certified region for the pass along the joint's opening axis.
+    fn corner_bodies(&self, mv: &Mover, m: usize, o: usize) -> [(Handle, Option<BBox>); 2] {
+        let body = if mv.twist.is_some() {
+            (mv.moving, mv.bbox)
+        } else {
+            (self.handles[m], self.sboxes[m])
+        };
+        [body, (self.handles[o], self.sboxes[o])]
     }
 
     /// The MESH half of [`Self::pair_pruned`] — PURE, so a member's pairs are judged in
@@ -5741,7 +7641,7 @@ impl LocatedGeom<'_> {
         } = self.cands[m][k];
         let excused = self.coax.contains(m, o);
         let mut pending: Vec<PendingSweep> = Vec::new();
-        let mut keep = |plan: MeshSweep, start: SweepStart, axis: [f64; 3]| -> bool {
+        let mut keep = |plan: MeshSweep, start: SweepStart, axis: [f64; 3], stat: Handle| -> bool {
             match plan {
                 MeshSweep::Fail => false,
                 MeshSweep::Pending {
@@ -5776,7 +7676,7 @@ impl LocatedGeom<'_> {
                     PRESS_FIT_ALLOWANCE,
                     1,
                 );
-                if !keep(p1, SweepStart::Seat(moving), a) {
+                if !keep(p1, SweepStart::Seat(moving), a, stat) {
                     return fail;
                 }
                 let (travel, samples) = near_seat(l);
@@ -5792,20 +7692,25 @@ impl LocatedGeom<'_> {
                     PRESS_FIT_ALLOWANCE,
                     1,
                 );
-                if !keep(p2, SweepStart::Seat(moving), a) {
+                if !keep(p2, SweepStart::Seat(moving), a, stat) {
                     return fail;
                 }
-                let corner = mi.moved(&crate::assembly::Transform::translation(
+                // The second leg between both whole bodies ([`Self::corner_bodies`]).
+                let [(body, bbox), (whole, wbox)] = self.corner_bodies(mv, m, o);
+                let (Some(bi), Some(wi)) = (table.get(&body.0), table.get(&whole.0)) else {
+                    return PairEval::Exact;
+                };
+                let corner = bi.moved(&crate::assembly::Transform::translation(
                     a[0] * l,
                     a[1] * l,
                     a[2] * l,
                 ));
-                let cbox = mbox.map(|b| shifted_box(&b, a, l));
+                let cbox = bbox.map(|b| shifted_box(&b, a, l));
                 let p3 = mesh_sweep_plan(
                     &corner,
-                    si,
+                    wi,
                     cbox.as_ref(),
-                    sbox.as_ref(),
+                    wbox.as_ref(),
                     axis,
                     r,
                     sample_count(r),
@@ -5816,11 +7721,12 @@ impl LocatedGeom<'_> {
                 if !keep(
                     p3,
                     SweepStart::Corner {
-                        base: moving,
+                        base: body,
                         axis: a,
                         dist: l,
                     },
                     axis,
+                    whole,
                 ) {
                     return fail;
                 }
@@ -5838,7 +7744,7 @@ impl LocatedGeom<'_> {
                     PRESS_FIT_ALLOWANCE,
                     1,
                 );
-                if !keep(p, SweepStart::Seat(moving), axis) {
+                if !keep(p, SweepStart::Seat(moving), axis, stat) {
                     return fail;
                 }
                 if self.both_ways[m] {
@@ -5855,7 +7761,7 @@ impl LocatedGeom<'_> {
                         PRESS_FIT_ALLOWANCE,
                         1,
                     );
-                    if !keep(p, SweepStart::Seat(moving), axis) {
+                    if !keep(p, SweepStart::Seat(moving), axis, stat) {
                         return fail;
                     }
                 }
@@ -5969,6 +7875,9 @@ impl LocatedGeom<'_> {
         for &(k, o) in &tasks {
             want.push(self.static_of(mv, m, k, o).0);
             want.push(self.moving_of(mv, m, k, o).0);
+            if self.cands[m][k].pre.is_some() {
+                want.extend(self.corner_bodies(mv, m, o).map(|(h, _)| h));
+            }
         }
         want.sort_by_key(|h| h.0);
         want.dedup();
@@ -7896,7 +9805,11 @@ mod tests {
                      let lever = box(4mm, 4mm, 2mm);
                      provide(lever.bore, S { d: 1.4mm }, cylinder(1.4mm, 2mm, datum_z()));
                      pivot(base.pin, lever.bore);";
-        let mech = compile(&GLUED_IMPORT.replace("EXTRA", pivot));
+        // The lever is a member (a pivot to a part left out of the assembly is E0368).
+        let mech = compile(&GLUED_IMPORT.replace("EXTRA", pivot).replace(
+            "assembly(base, plate, cube)",
+            "assembly(base, plate, cube, lever)",
+        ));
         assert!(mech.accepted(), "{:?}", mech.diagnostics);
         let d = mech.design.unwrap();
         assert!(crate::mounting::applies(&d));
@@ -10385,7 +12298,49 @@ fn main() {
             az: f64,
             angle: f64,
         ) -> GeometryResult<Handle> {
-            self.inner.rotate(h, ax, ay, az, angle)
+            let r = self.inner.rotate(h, ax, ay, az, angle)?;
+            // With clips on, a quarter turn about the origin (a half-space's frame) keeps a box
+            // a box: its rotated corners' box, the rotation right-handed.
+            let len = (ax * ax + ay * ay + az * az).sqrt();
+            if let (true, Some(b), true) = (self.clips, self.boxes.get(&h).copied(), len > 0.0) {
+                let k = [ax / len, ay / len, az / len];
+                let (sin, cos) = angle.sin_cos();
+                let turn = |v: [f64; 3]| -> [f64; 3] {
+                    let kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+                    let kxv = [
+                        k[1] * v[2] - k[2] * v[1],
+                        k[2] * v[0] - k[0] * v[2],
+                        k[0] * v[1] - k[1] * v[0],
+                    ];
+                    std::array::from_fn(|i| v[i] * cos + kxv[i] * sin + k[i] * kv * (1.0 - cos))
+                };
+                let unit = (0..3).all(|j| {
+                    let mut e = [0.0; 3];
+                    e[j] = 1.0;
+                    turn(e)
+                        .iter()
+                        .all(|x| x.abs() < 1e-9 || (x.abs() - 1.0).abs() < 1e-9)
+                });
+                if unit {
+                    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                    for i in 0..8 {
+                        let c: [f64; 3] = std::array::from_fn(|q| {
+                            if i & (1 << q) == 0 {
+                                b.min[q]
+                            } else {
+                                b.max[q]
+                            }
+                        });
+                        let t = turn(c);
+                        for q in 0..3 {
+                            lo[q] = lo[q].min(t[q]);
+                            hi[q] = hi[q].max(t[q]);
+                        }
+                    }
+                    self.boxes.insert(r, bx(lo, hi));
+                }
+            }
+            Ok(r)
         }
         fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
             self.inner.compound(parts)
@@ -10410,7 +12365,10 @@ fn main() {
                 .product())
         }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-            self.inner.volume(h)
+            match (self.clips, self.boxes.get(&h)) {
+                (true, Some(b)) => Ok((0..3).map(|k| b.max[k] - b.min[k]).product()),
+                _ => self.inner.volume(h),
+            }
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, dx, dy, dz)
@@ -10440,6 +12398,163 @@ fn main() {
         fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
             self.inner.write_stl(h, p, d)
         }
+    }
+
+    /// [`continuous_slide_status`] of member #1 (moving) against #0 (still) of `world`, the
+    /// kernel able to clip boxes when `clips`.
+    fn slide_of(
+        world: &[([f64; 3], [f64; 3])],
+        clips: bool,
+        axis: [f64; 3],
+        travel: f64,
+    ) -> Status {
+        let (mut w, h) = BoxWorld::of(world);
+        w.clips = clips;
+        let (mb, sb) = (w.boxes[&h[1]], w.boxes[&h[0]]);
+        continuous_slide_status(
+            &mut w,
+            h[1],
+            &mb,
+            h[0],
+            &sb,
+            axis,
+            travel,
+            PRESS_FIT_ALLOWANCE,
+            false,
+        )
+    }
+
+    /// A plate (#1) lying on a long ledge (#0), sliding along it in `+X`.
+    const LEDGE_WORLD: [([f64; 3], [f64; 3]); 2] = [
+        ([-10.0, -10.0, -10.0], [300.0, 30.0, 0.0]),
+        ([0.0, 0.0, 0.0], [20.0, 20.0, 5.0]),
+    ];
+
+    // Value: protects=a member riding flush on a support is certified by ONE split at the contact's plane (both sides empty of each other), never by the touching poses; fails_when=continuous_slide_status passes a touching pair on its samples, or cannot certify a slide at all; why_new=the split had no unit test; seam=the kernel clip (without it the slide is not certified); no_claim=curved contacts
+    #[test]
+    fn a_plate_sliding_on_its_ledge_is_certified_through_one_split() {
+        assert_eq!(
+            slide_of(&LEDGE_WORLD, true, [1.0, 0.0, 0.0], 100.0),
+            Status::Pass
+        );
+        // Without the split (the kernel cannot clip) the touching slide is not certified.
+        assert_eq!(
+            slide_of(&LEDGE_WORLD, false, [1.0, 0.0, 0.0], 100.0),
+            Status::Indeterminate
+        );
+    }
+
+    // Value: protects=a thin plate passing a thin rib between two samples of the sampled sweep is a collision for the continuous certificate; fails_when=the certificate trusts the samples (or the box gate) between poses; why_new=issue #28 RC6 groups; seam=none; no_claim=the sampled sweep's own soundness (it tunnels here by design)
+    #[test]
+    fn a_thin_rib_between_samples_fails_the_continuous_certificate() {
+        let world = [
+            ([-5.0, -5.0, 21.1], [15.0, 15.0, 21.3]),
+            ([0.0, 0.0, 0.0], [10.0, 10.0, 0.4]),
+        ];
+        let (mut w, h) = BoxWorld::of(&world);
+        let (mb, sb) = (w.boxes[&h[1]], w.boxes[&h[0]]);
+        let samples = sample_count(50.0);
+        // The samples (every 2 mm) straddle the overlap (offsets 20.7–21.3 mm).
+        assert_eq!(
+            sweep_pair(
+                &mut w,
+                h[1],
+                Some(&mb),
+                [0.0, 0.0, 1.0],
+                50.0,
+                samples,
+                h[0],
+                Some(&sb),
+                false,
+                PRESS_FIT_ALLOWANCE
+            ),
+            Status::Pass
+        );
+        assert_eq!(slide_of(&world, true, [0.0, 0.0, 1.0], 50.0), Status::Fail);
+    }
+
+    // Value: protects=a contact split holds only while the motion keeps the plane in place (or leaves it): a motion into it widens the slab past its bound; fails_when=the drift check is dropped or signed the wrong way; why_new=no test; seam=none; no_claim=the exact drift tolerance
+    #[test]
+    fn a_motion_into_the_contact_plane_is_not_certified() {
+        let len = (1.0f64 + 1e-6).sqrt();
+        let into = [1.0 / len, 0.0, -1e-3 / len];
+        assert_eq!(
+            slide_of(&LEDGE_WORLD, true, into, 100.0),
+            Status::Indeterminate
+        );
+        // Leaving the plane narrows the slab: certified.
+        let away = [1.0 / len, 0.0, 1e-3 / len];
+        assert_eq!(slide_of(&LEDGE_WORLD, true, away, 100.0), Status::Pass);
+    }
+
+    // Value: protects=the split tree is bounded: a pair still touching with SLIDE_SPLIT_DEPTH planes split above it is not split again; fails_when=slide_split recurses past the cap; why_new=no test; seam=the caller's plane stack (three planes already split, as four distinct contact planes would leave it — boxes touch in one plane only, so the stack is pre-filled); no_claim=which plane is split first
+    #[test]
+    fn a_contact_at_the_split_depth_cap_is_indeterminate() {
+        let run = |planes: &mut Vec<([f64; 3], f64)>| {
+            let (mut w, h) = BoxWorld::of(&LEDGE_WORLD);
+            w.clips = true;
+            let (mb, sb) = (w.boxes[&h[1]], w.boxes[&h[0]]);
+            let mut budget = PRESS_FIT_ALLOWANCE;
+            slide_split(
+                &mut w,
+                (h[1], mb),
+                (h[0], sb),
+                [1.0, 0.0, 0.0],
+                (100.0, PRESS_FIT_ALLOWANCE, false),
+                (planes, &mut budget),
+            )
+        };
+        assert_eq!(run(&mut Vec::new()), Status::Pass);
+        let mut deep = vec![
+            ([1.0, 0.0, 0.0], 50.0),
+            ([0.0, 1.0, 0.0], 40.0),
+            ([0.0, 0.0, -1.0], 30.0),
+        ];
+        assert_eq!(deep.len(), SLIDE_SPLIT_DEPTH);
+        assert_eq!(run(&mut deep), Status::Indeterminate);
+    }
+
+    // Value: protects=a degenerate motion is never certified; fails_when=zero travel or a non-finite / zero axis passes (no pose was measured); why_new=no test; seam=none; no_claim=negative travel (rejected the same way)
+    #[test]
+    fn a_degenerate_slide_is_indeterminate() {
+        let apart = [
+            ([100.0, 100.0, 100.0], [110.0, 110.0, 110.0]),
+            ([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+        ];
+        assert_eq!(
+            slide_of(&apart, true, [0.0, 0.0, 1.0], 0.0),
+            Status::Indeterminate
+        );
+        assert_eq!(
+            slide_of(&apart, true, [f64::NAN, 0.0, 1.0], 10.0),
+            Status::Indeterminate
+        );
+        assert_eq!(
+            slide_of(&apart, true, [0.0, 0.0, 0.0], 10.0),
+            Status::Indeterminate
+        );
+        assert_eq!(slide_of(&apart, true, [0.0, 0.0, 1.0], 10.0), Status::Pass);
+    }
+
+    // Value: protects=a member too large for an eighth-of-the-allowance slab at the kernel's tolerance (a 700 mm plate on its ledge) is still split, its thinnest slab charged to the allowance, while a slab that cannot fit the allowance is refused; fails_when=the slab thickness floor rejects every large flush slide (the 700 mm plate Indeterminate), or the floor is taken without charging its volume (the 3 m plate passes); why_new=pass-2 review P2-6 / red team; seam=SLIDE_SLAB_MIN_MM; no_claim=the kernel's accuracy at that slab
+    #[test]
+    fn a_large_flush_plate_takes_the_thinnest_slab_within_the_allowance() {
+        let plate = |side: f64| {
+            [
+                ([0.0, 0.0, -10.0], [3.0 * side, side, 0.0]),
+                ([0.0, 0.0, 0.0], [side, side, 5.0]),
+            ]
+        };
+        // 700 × 700 mm: ε = 1/(24·490000) < 1e-7; the 1e-7 slab holds ≤ 0.098 mm³.
+        assert_eq!(
+            slide_of(&plate(700.0), true, [1.0, 0.0, 0.0], 1000.0),
+            Status::Pass
+        );
+        // 3 m × 3 m: even the thinnest slab could hold 1.8 mm³, over the allowance.
+        assert_eq!(
+            slide_of(&plate(3000.0), true, [1.0, 0.0, 0.0], 1000.0),
+            Status::Indeterminate
+        );
     }
 
     /// Member #1 (a 10 mm cube on the ground #0) leaves along `+Z` past a side neighbour
@@ -10602,6 +12717,66 @@ fn main() {
                 "reference (6, {o})"
             );
         }
+    }
+
+    // Value: protects=the second leg of an L-shaped withdrawal (a fastener exit's sideways leg) is judged against the screw mate's WHOLE body, in the reference pair and its mesh twin alike; fails_when=pair_specs / pair_mesh sweep the corner leg against the hole part with its thread zone cut away (material the leg drags through the exempt teeth is never seen, a false clear); why_new=only the spring search's mover_specs added a whole-body departure, the pair itself (and the main search) kept the exemption past the bend; seam=none; no_claim=does not build real thread cuts (a stand-in cut box)
+    #[test]
+    fn an_l_shaped_pair_judges_its_corner_leg_against_the_whole_hole_part() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        // #1 the screw member; #2 its hole part, whose arm lies across the second leg only
+        // (the first leg lifts #1 to z 12..22, the second carries it toward +X); #3 the hole
+        // part with its "thread zone" cut away — standing in for a cut that holds the arm.
+        let world: [([f64; 3], [f64; 3]); 4] = [
+            ([-50.0, -50.0, -10.0], [60.0, 60.0, 0.0]),
+            ([0.0; 3], [10.0; 3]),
+            ([15.0, 0.0, 14.0], [20.0, 10.0, 18.0]),
+            ([200.0, 200.0, 200.0], [201.0, 201.0, 201.0]),
+        ];
+        let (mut b, h) = BoxWorld::of(&world);
+        let boxes: Vec<BBox> = world.iter().map(|&(lo, hi)| bx(lo, hi)).collect();
+        let mut geom = bare_geom(&d, &g, h.clone(), boxes.clone());
+        geom.cands[1] = vec![Candidate {
+            axis: [1.0, 0.0, 0.0],
+            retraction: 30.0,
+            pre: Some(([0.0, 0.0, 1.0], 12.0)),
+        }];
+        geom.screw_cuts.push(ScrewCut {
+            connector: 0,
+            hole: 2,
+            screw: 1,
+            // Into the hole is -Z: the first leg (+Z) is the screw's way out.
+            axis: [0.0, 0.0, -1.0],
+            out: (h[3], trusted_box(&boxes[3])),
+            deeper: None,
+        });
+        let mv = geom.mover(&mut b, 1);
+        let specs = geom.pair_specs(&mv, 1, 0, 2);
+        assert_eq!(specs.sweeps.len(), 3);
+        assert!(
+            specs.sweeps[..2].iter().all(|s| s.stat == h[3]),
+            "the first leg keeps the thread-zone exemption"
+        );
+        let corner = &specs.sweeps[2];
+        assert_eq!(
+            (corner.from, corner.stat),
+            (SweepFrom::corner(h[1], [0.0, 0.0, 1.0], 12.0), h[2]),
+            "the second leg sweeps the whole bodies"
+        );
+        assert_eq!(geom.pair_pruned(&mut b, &mv, 1, 0, 2), Status::Fail);
+        // The mesh twin decides the same pair alike.
+        let (mut sb, sh) = BoxWorld::of(&world);
+        let mut sgeom = bare_geom(&d, &g, sh.clone(), boxes.clone());
+        sgeom.cands = geom.cands.clone();
+        sgeom.screw_cuts.push(ScrewCut {
+            out: (sh[3], trusted_box(&boxes[3])),
+            ..geom.screw_cuts[0]
+        });
+        let smv = sgeom.mover(&mut sb, 1);
+        let mut memos = vec![PairMemo::new(world.len())];
+        let mut pending = PendingPairs::new(world.len());
+        sgeom.prefill_tasks(&mut sb, &mut memos, &mut pending, &smv, 1, vec![(0, 2)]);
+        assert_eq!(memos[0].get(1, 2), Some(Status::Fail));
     }
 
     /// [`LocatedGeom::plan_sweeps`] as it prepared the sweeps before it meshed them together:

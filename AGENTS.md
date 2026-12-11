@@ -205,6 +205,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
+    retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
     collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check, attachment
@@ -234,7 +235,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     spring.rs                kernel-free spring specifications and applications (`SpringSite`: a force element between located interfaces, no connector edge of its own; a flexure shares its site with one mechanism joint) + the round-wire compression law
     spring/                  the other kinds: wire_ends.rs (EN 13906-2 / -3 extension and torsion springs and their end forms), strip.rs (disc and wave springs), seal.rs (O-ring face glands, geometry only), printed.rs (printed leaf and rectangular-wire coil), elastica.rs (the leaf's large-deflection solve with an optional rigid stem), flexure.rs + flexure/ (the integral living hinge: its one-print mounting, its continuous clearance)
     spring_pose.rs           per-deliverable spring poses on the finished seats, one shape recipe for the proofs and the exports (spring_pose/: general.rs the other kinds, printed.rs printed springs' bearings and roots)
-    spring_mount.rs          installing a spring in the insertion order: a compression coil seated, loaded and released along straight withdrawal paths (spring_mount/general.rs: the other kinds' bounded candidates)
+    spring_mount.rs          installing a spring in the insertion order: a compression coil seated, loaded and released along straight withdrawal paths (spring_mount/general.rs: the other kinds' bounded candidates; spring_mount/hold.rs: a closing member HELD by hand until the parts that take its push are in; spring_mount/carry.rs: a closing member CARRIED home on its guides)
     spring_statics.rs        kernel-free quasi-static equilibrium of an emitted assembly: spring energy, `load`s, unilateral `spring_stop` reactions, driver effort (spring_statics/: finished.rs the measured bearing planes, numeric.rs the active-set linear algebra)
     mounting.rs              mounting instructions written from the verified insertion order (incl. maneuvers)
     profile.rs               wall + process CPU time of a phase for the `DATUM_ASSEMBLY_PROFILE` lines (`Stamp`)

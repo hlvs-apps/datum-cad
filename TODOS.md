@@ -657,6 +657,150 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   file-reference stand-down) instead of a plain read._  
   _Source: issue #28 /ship documentation re-audit (2026-12-10)._
 
+## Deferred from the issue #28 verdicts ship review (2026-12-11)
+
+- **[P2] The carry's remaining gaps (guide groups, lead-ins, other springs)**  
+  **Priority:** P2  
+  The CARRY (`spring_mount/carry.rs`, `insertion.rs` `withdraw_carry`) mounts a closing member
+  (or its fastened group) held one stroke short, its guides pushed in through it until their
+  stops meet it, then all home together. What it does not do yet:
+  - a guide that is itself a pre-assembled group (a CARRIER group). On the
+    Hochhaus-Verschalung (msup bb0016e) the bottom plate rests on the legs' Ø24->Ø20 shoulders
+    (z 231) under the lower yoke: with the shoulder rule below switched off, the carry is
+    reached at depth 188 of 216 and refused there because the lower yoke's inserts (`einsatz`)
+    meet the bottom plate 5 mm down; the plate would have to ride on the legs, which needs
+    the legs + plate halves + their screws as one carrier group;
+  - a lead-in (chamfer, cone) at the end of a guide section inside the loaded turns is not
+    measured: such a section is W0832, never certified;
+  - a D-shaped, keyed, polygon or cone guide section, or an off-axis collar, with a face
+    toward the first seat inside the loaded turns is W0832 (only full coaxial cylinders are
+    measured);
+  - a guide that stands off the closing member is no carrier, but it might still go in on its
+    own through the held member before the others carry it home: that carry is not planned
+    (W0832);
+  - a carry with another spring installed or a relaxed leaf standing, with a guide that is no
+    measured end stop of the closing member or that it does not measurably bear on, a stop
+    that guides no coil, guides fastened to each other, hardware on a guide, or a bore guide,
+    or not tried in a state for another reason, is W0832;
+  - the relaxed coils have no catch proof while the guides thread in;
+  - a closing member that is also a seat of another spring is never carried
+    (`carry_rule`), even where that spring is installed later (completeness only);
+  - CAPTIVITY probes at most 256 half-wire slabs; a longer stroke is W0832.  
+  bb0016e itself ends INDETERMINATE (W0832, exit 3) by the shoulder rule: the leg's Ø18
+  section ends in a square shoulder at z 343.5, 0.5 mm under the recess floor, and moves from
+  5.5 mm to 0.5 mm into turns that sat on the Ø16 spigot (1.7 mm play in the Ø19.4 bore); a
+  turn more than 0.7 mm off-centre would catch on it, and the Ø29.1 recess lets the coil's end
+  (Ø27.1) float 1 mm. Where the turns sit inside that play is not measured, so the carry is
+  unproven, not refused (it was E0840 until the issue #28 ship review). Continuing the Ø18
+  section into the recess removes that reason; a chamfer is not measured yet (above).  
+  _Fix: carrier groups in `withdraw_carry` (the carriers' fastened and resting riders swept
+  and pre-assembled like the closer's group); a measured lead-in; D-section spans._  
+  _Source: issue #28, the carry (2026-12-11)._
+
+- **[P2] A rail stop is found on the centred axial path only**  
+  **Priority:** P2  
+  `retention.rs` `axial_sweep` (code from main) treats a hit on the centred axial path as a
+  stop. A carriage with radial play can pass a stop that overlaps it by less than that play
+  (Codex: two tabs overlapping by 0.15 mm, 0.25 mm groove play, both ends RETAINED).  
+  _Fix: prove that the stop blocks every lateral position within the play, or report the
+  direction INDETERMINATE._  
+  _Source: issue #28 verdicts /ship review, Codex structured review (2026-12-11)._
+
+- **[P2] Withdrawal sweeps are sampled, not continuous, for single parts and L-shaped legs**  
+  **Priority:** P2  
+  `sweep_pair_from` (code from main) checks single parts and both legs of an L-shaped
+  withdrawal at samples up to 2 mm apart (only the first step is refined); the module docs
+  accept this as an approximation. A 0.2 mm rib between two samples can be missed. Members of
+  a pre-assembled group are now certified continuously (`continuous_slide_status`).  
+  _Fix: reuse `continuous_slide_status` for single-part sweeps and the corner leg, and time
+  the Verschalung._  
+  _Source: issue #28 verdicts /ship review, Codex outside voice (2026-12-11)._
+
+- **[P3] Known limits of the issue #28 verdict fixes**  
+  **Priority:** P3  
+  - An interface provided on a `union` group inside an emitted assembly is still dropped
+    silently (`fahrweg_bild` / `feder_bild` in `bild_systemplatte`, `vorschau`; `montage` is
+    unaffected).
+  - `rail` connectors are trusted as keyed (the DOF model removes Rz): a round pin declared
+    `rail` passes the end-stop spin lock. The two-slide spin lock counts any axis spacing
+    over 1e-3 mm.
+  - Group and single-part withdrawals are not swept against installed hardware (bolt heads,
+    nuts) on parts that stay.
+  - A tenon narrower than a keyhole neck ends INDETERMINATE, not FAIL.
+  - A long close-clearance slide of a group member can run out of the 4,096-pose budget
+    and end INDETERMINATE; each such pose runs up to three exact kernel queries.
+  - `passive_swept_clear` uses `interval_travel`'s three-pose travel bound (code from main).
+  - One dense `PairMemo` per group axis (n² entries).
+  - `enable_holds` keys its memo without `axial_compression`; a group's line does not say
+    how long it must be held; group trials share the 256-state search budget.
+  - The panel-mount line names socket and panel the wrong way round when the socket is a
+    group's base ("Mount `plate` through `socket`").  
+  _Fix: each item on its own; none certifies an unproven verdict today except where noted
+  as trusted declarations._  
+  _Source: issue #28 verdicts /ship review (2026-12-11)._
+
+- **[P1] Two springs on one held closer: the first release step comes too early**  
+  **Priority:** P1  
+  `hold_transition` (`spring_mount/hold.rs`) releases each spring site on its own, and the
+  renderer (`mounting.rs`, the `released` set keyed by `(closer, releasing member)`) prints a
+  "Release the hold on `closer`" step for each releasing member. When two springs share a held
+  closer and their end stops come in at different steps, the first release line tells the
+  assembler to let go while the other spring still needs the hold. The search itself keeps the
+  closer held until every spring is released; only the instructions are wrong.  
+  _Fix: render one release per closer, at the latest releasing member's step, and test two
+  springs with different end-stop parts._  
+  _Source: issue #28 verdicts /ship review, Codex read-only final review (2026-12-11);
+  found at the review cap, not fixed in this PR._
+
+- **[P2] The groove escape sweep is sampled and has no budget**  
+  **Priority:** P2  
+  When a groove capture's proven length runs out with nothing in the way, `retention.rs`
+  (~1903) keeps sweeping until the carriage's box clears the guide's, in steps of up to
+  0.5 mm, with no sample budget. A stop thinner than a step can fall between samples and give a
+  false `E0366` (a false failure, never a false pass), and a very long guide costs one kernel
+  query per step.  
+  _Fix: bound the samples and require a continuous clearance (`continuous_slide_status`) before
+  reporting a slide-off; otherwise INDETERMINATE._  
+  _Source: issue #28 verdicts /ship review, Codex read-only final review (2026-12-11);
+  found at the review cap, not fixed in this PR._
+
+- **[P3] Smaller notes from the read-only final review**  
+  **Priority:** P3  
+  - `retention.rs` ~1902: the lower-bound sweep includes untraced screwed riders, so a rider
+    that hits a stop within the proven length gets the "beyond the length its tenon is proven
+    held" reason instead of the rider explanation (W0771). The verdict is still INDETERMINATE.
+  - `insertion.rs` `SLIDE_SLAB_MIN_MM` (1e-7 mm) equals OCCT's `Precision::Confusion`; a cut
+    that snaps onto a coplanar face could leave up to about tolerance × area unaccounted
+    (about 0.05 mm³ for a 700 mm plate).
+  - `pipeline.rs` ~322 drops E0368 whenever any error shares the connector's span, not only
+    E0723 / E0794 as its comment says; the design is still rejected, but no test pins it.
+  - `passive_swept_clear` solves the midpoint pose before its cheap box test, with a per-call
+    memo.  
+  _Source: issue #28 verdicts /ship review, Claude adversarial (2026-12-11)._
+
+- **[P3] Notes from the carry's read-only final review**  
+  **Priority:** P3  
+  - `insertion.rs` ~1999: the carry refusal that replaces a stall's diagnostic is the deepest
+    one recorded on any branch, not tied to the stall's own state; it only weakens a verdict
+    (every refusal is `W0832`), but its reason can come from another state.
+  - The Gemini review's carry fixes without an end-to-end test (each only turns a certified
+    order into W0832): the relaxed-leaf, bore-guide and 256-slab checks
+    (`carry_ready`, `carry_coil_rule`) and the guide-fastening check of a closing member
+    released (not held) at the carry, which `closer_group` already makes unreachable (every
+    `secured` path from the closer is `binds` fastening, so it reaches the first seat, a
+    spring seat, or a carrier, and the carry is skipped).
+  - `insertion.rs` `binds` counts a `Peg` as fastening, so a pegged pair goes in as one rigid
+    group although a peg is a pivot.
+  - `mounting.rs` ~315: a carry's guide lines name only connectors to parts placed before the
+    closer's group; a slide or rail from a guide to a member of that group is not written.
+  - `collide.rs` `contact_plane` excludes earlier cut planes within 1e-3 mm, but a group slide
+    cut sits ε (up to ~0.04 mm) off its face, so it can be picked again (only more
+    INDETERMINATE, never a pass).
+  - E0368 now rejects a connector to a shape outside every emitted construction tree; run
+    `datum check` on the real designs before the release.  
+  _Source: issue #28 verdicts /ship re-run review, Claude adversarial and red team
+  (2026-12-11)._
+
 ## Completed
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
 - **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.

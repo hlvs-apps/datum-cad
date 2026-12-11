@@ -2102,6 +2102,12 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   assembly member (provide on the member's final solid); a REDUNDANT located connector — the 2nd and
   3rd bolt of a lid — must line up with the pose the first one derived (a mis-drilled hole pattern is
   `E0365`, with the offset).
+- **Operands in the deliverable (`E0368`, checked by `datum check`, every connector kind).** A
+  connector from a part of an emitted assembly must join a shape inside an emitted deliverable: a
+  second call of a builder (`screw(hole, th())` beside the `th()` fused into the bolt) is a NEW
+  shape, material of nothing, and is rejected instead of silently leaving its part unplaced. A
+  whole part left out of the `emit` looks the same, so the message names both causes and both
+  repairs (bind the feature once with `let`, or emit the part with the assembly).
 - **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
   removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
@@ -3172,8 +3178,13 @@ is still held on that pin.
   LENGTH is the extent of the two interfaces' locators along the axis — a pin's / guide's locator
   spans the length a hub / carriage rides on (fuse the marker disc that carries the frame to a
   cylinder of that length), bounded by the finished geometry: a pin inside the hub's bore, a rod
-  inside the carriage's bore, or the carriage's tenon held in a groove. A stop that lies inside the
-  locators' length where that guide cannot be measured is INDETERMINATE. A part that can slide off
+  inside the carriage's bore, or the carriage's tenon held in a groove (a rail: measured in the
+  section across the axis wherever the frame sits, not from the interfaces' `d` — the tenon must
+  span the groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). A stop that lies
+  inside the locators' length where that guide cannot be measured is INDETERMINATE. A groove
+  capture is certified in measured sections only, so its length is a LOWER bound: a stop within it
+  holds the carriage; a stop met beyond it, before the carriage is clear of its guide, is
+  INDETERMINATE; nothing in the way at all is still a slide-off. A part that can slide off
   is LOOSE (`E0366`).
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
@@ -3295,7 +3306,17 @@ diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite
   sweep without mounting. Keep the relaxed coil accessible and provide room to close
   the second seat under load. A bounded installation can close under a completed bond
   or fastened path, or hold a single ground-mounted axial rail carriage until a bonded
-  planar end stop accepts the load at the opening end of the range. General coupled travel and unsupported assembly paths can remain indeterminate.
+  planar end stop accepts the load at the opening end of the range. A closing member that
+  cannot pass the guides of its printed coils (nor they it) can be CARRIED: held one stroke
+  short with the coils relaxed under it (with any parts fastened to it, pre-assembled), each
+  guide pushed in through it until the guide's stop meets it, then all home together through
+  the stroke. It needs each guide to reach into its coil's turns over the whole stroke
+  (`E0840` when refused); a guide that does not touch the closing member or that the closing
+  member is not measured bearing on, a guide that is a bore round the coil (only rods are
+  measured), a square shoulder or any other face of a guide toward the first seat moving into
+  the loaded turns, hardware in a guide's threading path, guides fastened to each other, or a
+  carry not tried in a state (a relaxed leaf standing, hardware on a guide) leaves it unproven
+  (`W0832`), as does anything else not proven either way. General coupled travel and unsupported assembly paths can remain indeterminate.
 - **Writes.** `build -o`, `assembly -o`, `export` and Fusion export gate on the
   spring and statics proofs and their obligations. A failure exits 1 before writing. An undecided
   check exits 3 and writes only with `--allow-indeterminate`, still exiting 3.
@@ -3991,7 +4012,8 @@ name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` buil
 unknown size/designation), `E0350`/`E0351` `bolt`, `E0352`–`E0354` `bayonet`, `E0356` locator
 frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/un-located mix,
 `E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
-`E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0366`
+`E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0368` connector to a shape in no emitted
+deliverable, `E0366`
 nested part not retained (`datum assembly`), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,
 `E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no

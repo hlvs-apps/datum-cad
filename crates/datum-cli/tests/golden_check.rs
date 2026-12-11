@@ -42,6 +42,9 @@
 //!   * `dovetail__<case>` — negative cases for `dovetail_joint` / `joint(socket, tail)`: every
 //!     check-time code (`E0793` arguments / fields, `E0794` operands / joins nothing, `E0795`
 //!     pulled out, `E0796` loose / jams / unmakeable fit, `E0797` too weak, `E0798` not printable).
+//!   * `connector__<case>` — connector-graph cases: `E0368` a connector from an emitted
+//!     assembly's part to a shape in no emitted deliverable (issue #28: a second builder
+//!     call, screwed but fused into nothing).
 //!   * `units__<test>[__n]` — source-level mirrors of the negative `units.rs` tests
 //!     (those drive the `Quantity` API directly, so they have no source of their own),
 //!     plus `units__comparison_needs_equal_dimensions` (an R7 preserved rule).

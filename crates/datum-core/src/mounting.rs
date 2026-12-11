@@ -193,17 +193,176 @@ pub fn instructions(
         (len > 1e-6).then(|| (off, last.unwrap_or(0)))
     };
     let mut lines: Vec<(usize, String)> = Vec::new(); // (assembly position, text)
+                                                      // What each line is: a part's own line (`\0p\0` refers to its step), a pre-assembled
+                                                      // group going in (`\0r + 1 + p\0` refers to it, `p` its last member's position), or
+                                                      // another line.
+    let mut line_kind: Vec<LineKind> = Vec::new();
+    // The release lines of the carries' holds: (assembly position, text).
+    let mut carry_releases: Vec<(usize, String)> = Vec::new();
+    // A pre-assembled group's members (`InsertionOrder::subassemblies`): its index per member.
+    let mut group_of: Vec<Option<usize>> = vec![None; graph.parts.len()];
+    for (g, sub) in order.subassemblies.iter().enumerate() {
+        for &m in &sub.members {
+            if let Some(x) = group_of.get_mut(m) {
+                *x = Some(g);
+            }
+        }
+    }
+    // Where a later partner `p` (an assembly position) comes in for a part outside its
+    // group: a member of a pre-assembled group comes in with the whole group (when its last
+    // member is done; the reference names that insertion line).
+    let entry = |p: usize| -> (usize, usize) {
+        let g = order
+            .order
+            .get(p)
+            .and_then(|&x| group_of.get(x).copied().flatten());
+        match g
+            .and_then(|g| order.subassemblies.get(g))
+            .and_then(|sub| sub.members.last())
+            .and_then(|&last| position.get(last).copied().flatten())
+        {
+            Some(q) => (q, r + 1 + q),
+            None => (p, p),
+        }
+    };
     for (step_idx, &m) in order.order.iter().enumerate().skip(1) {
-        // The connectors to parts already placed, and to parts that come later.
+        let group = group_of.get(m).copied().flatten();
+        // The connectors to parts already placed, and to parts that come later — inside a
+        // pre-assembled group only to its own members (it joins the rest as one unit).
         let mut now: Vec<(usize, usize)> = Vec::new(); // (connector, other member)
-        let mut later: Vec<usize> = Vec::new(); // step index of the later partner
+                                                       // (when the later partner comes in, the step reference for it)
+        let mut later: Vec<(usize, usize)> = Vec::new();
         for e in graph.edges.iter().filter(|e| e.a == m || e.b == m) {
             let other = if e.a == m { e.b } else { e.a };
+            if group.is_some() && group_of.get(other).copied().flatten() != group {
+                continue;
+            }
             match position.get(other).copied().flatten() {
                 Some(p) if p < step_idx => now.push((e.connector, other)),
-                Some(p) => later.push(p),
+                Some(p) if group.is_some() => later.push((p, p)),
+                Some(p) => later.push(entry(p)),
                 None => {}
             }
+        }
+        // A CARRY (`InsertionOrder::carries`): the closing member held one stroke short, its
+        // guides in through it until their stops meet it, then all of them home together.
+        if let Some(c) = order
+            .carries
+            .iter()
+            .find(|c| (c.closer == m && group.is_none()) || c.carriers.contains(&m))
+        {
+            let d = order
+                .withdrawals
+                .get(m)
+                .copied()
+                .flatten()
+                .map(|w| direction_words(w.map(|x| -x)))
+                .unwrap_or_default();
+            let stroke = fmt(c.stroke);
+            let springs: Vec<&crate::spring_mount::SpringStep> = order
+                .spring_steps
+                .iter()
+                .filter(|s| s.closer == c.closer)
+                .collect();
+            let closer = name(c.closer);
+            let mut text = if m == c.closer {
+                carry_closer_line(order, c, &format!("`{closer}`"), &d, &name)
+            } else {
+                let sites: Vec<String> = c
+                    .threads
+                    .iter()
+                    .filter(|&&(g, _)| g == m)
+                    .map(|&(_, site)| format!("spring #{site}"))
+                    .collect();
+                format!(
+                    "Push `{}` in, moving {d}, through `{closer}` and {} until its stop meets \
+                     `{closer}`.",
+                    name(m),
+                    and_list(&sites)
+                )
+            };
+            if c.carriers.last() == Some(&m) {
+                let unit: Vec<String> = std::iter::once(c.closer)
+                    .chain(c.carriers.iter().copied())
+                    .map(|x| format!("`{}`", name(x)))
+                    .collect();
+                let force = springs.iter().map(|s| s.peak_force).fold(0.0, f64::max);
+                text.push_str(&format!(
+                    " Then push {} together {stroke} mm further, moving {d}, into place: the \
+                     spring(s) compress by {stroke} mm, up to {} N each.",
+                    and_list(&unit),
+                    fmt(force)
+                ));
+                // Where the closer (or its pre-assembled group) begins.
+                let first = group_of
+                    .get(c.closer)
+                    .copied()
+                    .flatten()
+                    .and_then(|g| order.subassemblies.get(g))
+                    .and_then(|sub| sub.members.first().copied())
+                    .unwrap_or(c.closer);
+                let start = position.get(first).copied().flatten().unwrap_or(step_idx);
+                for &g in &c.carriers {
+                    for e in graph.edges.iter().filter(|e| e.a == g || e.b == g) {
+                        let other = if e.a == g { e.b } else { e.a };
+                        if other == c.closer || c.carriers.contains(&other) {
+                            continue;
+                        }
+                        if position
+                            .get(other)
+                            .copied()
+                            .flatten()
+                            .is_some_and(|p| p < start)
+                        {
+                            text.push_str(&format!(
+                                " {}.",
+                                also(design, graph, e.connector, g, other, &name)
+                            ));
+                        }
+                    }
+                }
+                match springs
+                    .iter()
+                    .find_map(|s| s.held_until)
+                    .and_then(|y| Some((y, entry(position.get(y).copied().flatten()?))))
+                {
+                    Some((y, (at, until))) => {
+                        text.push_str(&format!(
+                            " HOLD them there until `{}` is in (step \u{0}{until}\u{0}).",
+                            name(y)
+                        ));
+                        carry_releases.push((at, format!(
+                            "Release the hold on `{closer}`: with `{}` in, its end stops take the push of its spring(s) (allow any adhesive joint carrying the push to cure first).",
+                            name(y)
+                        )));
+                    }
+                    None => text.push_str(
+                        " Hold them there until they are secured (allow any adhesive joint \
+                         carrying the push to cure).",
+                    ),
+                }
+            }
+            lines.push((step_idx, text));
+            line_kind.push(LineKind::Part);
+            continue;
+        }
+        let sub = group.and_then(|g| order.subassemblies.get(g));
+        if let Some(sub) = sub.filter(|sub| sub.members.first() == Some(&m)) {
+            let who: Vec<String> = sub
+                .members
+                .iter()
+                .map(|&x| format!("`{}`", name(x)))
+                .collect();
+            lines.push((
+                step_idx,
+                format!(
+                    "Pre-assemble {} on their own (they go in together later): start with `{}`.",
+                    who.join(", "),
+                    name(m)
+                ),
+            ));
+            line_kind.push(LineKind::Part);
+            continue;
         }
         let dir = order
             .withdrawals
@@ -319,7 +478,16 @@ pub fn instructions(
             }
         }
         if now.is_empty() && spring.is_none_or(|s| s.guide_entries.is_empty()) {
-            let first_later = later.iter().min().copied();
+            // A held closing member: its spring step already says how long it is held.
+            let held = order
+                .spring_steps
+                .iter()
+                .any(|s| s.closer == m && s.held_until.is_some());
+            let first_later = later
+                .iter()
+                .min()
+                .map(|&(_, reference)| reference)
+                .filter(|_| !held);
             parts.push(match first_later {
                 Some(p) => format!(
                     "Put `{}` in place{moving}, and hold it there: nothing holds it until step \u{0}{p}\u{0}.",
@@ -338,6 +506,48 @@ pub fn instructions(
             ));
         }
         lines.push((step_idx, parts.join(" ")));
+        line_kind.push(LineKind::Part);
+        // The last member of a pre-assembled group: the whole group goes in.
+        if let Some(sub) = sub.filter(|sub| sub.members.last() == Some(&m)) {
+            let base = sub.members[0];
+            let d = direction_words(sub.axis.map(|x| -x));
+            let mut joins: Vec<(usize, usize, usize)> = Vec::new(); // (connector, member, other)
+            for &x in &sub.members {
+                for e in graph.edges.iter().filter(|e| e.a == x || e.b == x) {
+                    let other = if e.a == x { e.b } else { e.a };
+                    if group_of.get(other).copied().flatten() == group {
+                        continue;
+                    }
+                    if position
+                        .get(other)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|p| p < step_idx)
+                    {
+                        joins.push((e.connector, x, other));
+                    }
+                }
+            }
+            joins.sort_by_key(|&(c, x, o)| (rank(design, c), c, x, o));
+            let what = format!(
+                "the pre-assembled group (`{}` with {} more part(s))",
+                name(base),
+                sub.members.len() - 1
+            );
+            let mut text = match order
+                .carries
+                .iter()
+                .find(|c| sub.members.contains(&c.closer))
+            {
+                Some(c) => carry_closer_line(order, c, &what, &d, &name),
+                None => format!("Insert {what} as one unit, moving {d}."),
+            };
+            for (c, x, o) in joins {
+                text.push_str(&format!(" {}.", also(design, graph, c, x, o, &name)));
+            }
+            lines.push((step_idx, text));
+            line_kind.push(LineKind::Group);
+        }
     }
     // The maneuvers' undo steps, last maneuver first at the same place.
     for mv in order.maneuvers.iter().rev() {
@@ -379,11 +589,17 @@ pub fn instructions(
         .enumerate()
         .map(|(i, (p, t))| (p, 1, Some(i), t))
         .collect();
+    indexed.extend(carry_releases.into_iter().map(|(p, t)| (p, 2, None, t)));
+    let mut released = std::collections::BTreeSet::new();
     let mut leaf_closures = std::collections::BTreeSet::new();
     for spring in &order.spring_steps {
         let Some(at) = position.get(spring.closer).copied().flatten() else {
             continue;
         };
+        // A carried closing member's springs are in its carry's lines.
+        if order.carries.iter().any(|c| c.closer == spring.closer) {
+            continue;
+        }
         use crate::spring_mount::MountAction;
         let direction = direction_words(spring.approach);
         let stroke = fmt(spring.stroke);
@@ -430,9 +646,29 @@ pub fn instructions(
             }
             MountAction::CompressPrintedCoil
             | MountAction::CompressDisc
-            | MountAction::CompressWave => Some(format!(
-                "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
-            )),
+            | MountAction::CompressWave => Some(match spring
+                .held_until
+                .and_then(|y| Some((y, entry(position.get(y).copied().flatten()?))))
+            {
+                Some((y, (at, until))) => {
+                    // A HELD closing member: the release waits for the part that takes the
+                    // push (once per closing member and part) and for any adhesive joint
+                    // that carries it to cure.
+                    if released.insert((spring.closer, y)) {
+                        indexed.push((at, 2, None, format!(
+                            "Release the hold on `{closer}`: with `{}` in, its end stops take the push of its spring(s) (allow any adhesive joint carrying the push to cure first).",
+                            name(y)
+                        )));
+                    }
+                    format!(
+                        "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and HOLD `{closer}` there until `{}` is in (step \u{0}{until}\u{0}).",
+                        name(y)
+                    )
+                }
+                None => format!(
+                    "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
+                ),
+            }),
             MountAction::SqueezeRing => Some(format!(
                 "Stretch O-ring #{site} onto the inner wall of the groove in `{seat}`, moving {direction}. Install `{closer}` axially and squeeze the ring by {stroke} mm."
             )),
@@ -484,10 +720,16 @@ pub fn instructions(
     }
     indexed.sort_by_key(|(p, phase, i, _)| (*p, *phase, *i));
     // The final step number of each part's line (the ground is step 1).
-    let mut number: Vec<usize> = vec![0; order.order.len()];
+    // A pre-assembled group's insertion line is numbered at `r + 1 + p`.
+    let mut number: Vec<usize> = vec![0; 2 * order.order.len()];
     for (k, (p, _, i, _)) in indexed.iter().enumerate() {
-        if i.is_some_and(|i| i < r) {
-            number[*p] = k + 2;
+        let slot = match i.and_then(|i| line_kind.get(i)) {
+            Some(LineKind::Part) => Some(*p),
+            Some(LineKind::Group) => Some(r + 1 + *p),
+            _ => None,
+        };
+        if let Some(n) = slot.and_then(|slot| number.get_mut(slot)) {
+            *n = k + 2;
         }
     }
     for (_, _, _, t) in indexed {
@@ -509,6 +751,53 @@ pub fn instructions(
         steps.push(out);
     }
     Mounting { steps }
+}
+
+/// The line bringing a carry's closing member (`what`: the closer or its pre-assembled
+/// group) in, moving `d`, one stroke short of its place with its coils relaxed under it.
+fn carry_closer_line(
+    order: &InsertionOrder,
+    c: &crate::insertion::Carry,
+    what: &str,
+    d: &str,
+    name: &dyn Fn(usize) -> String,
+) -> String {
+    let relaxed: Vec<String> = order
+        .spring_steps
+        .iter()
+        .filter(|s| s.closer == c.closer)
+        .map(|s| format!("#{} on `{}`", s.site, name(s.seat)))
+        .collect();
+    let between = if what == format!("`{}`", name(c.closer)) {
+        "it".to_string()
+    } else {
+        format!("`{}`", name(c.closer))
+    };
+    format!(
+        "Bring {what} in, moving {d}, to {} mm short of its place, with the spring(s) {} \
+         standing relaxed between {between} and their seats, and hold it there: its guides carry \
+         it home.",
+        fmt(c.stroke),
+        and_list(&relaxed)
+    )
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What a line of the mounting instructions is, for its step number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineKind {
+    /// A part's own line.
+    Part,
+    /// A pre-assembled group going in as one unit.
+    Group,
 }
 
 /// Where a displaced part sits relative to its final place, in words.
@@ -761,7 +1050,7 @@ fn range_words(design: &Design, joint: usize) -> String {
 }
 
 /// A number with up to 2 decimals, trailing zeros dropped.
-fn fmt(v: f64) -> String {
+pub(crate) fn fmt(v: f64) -> String {
     let t = format!("{v:.2}");
     let t = t.trim_end_matches('0').trim_end_matches('.');
     if t == "-0" {
@@ -861,5 +1150,62 @@ fn main() {
                 "{ops}"
             );
         }
+    }
+
+    // Value: protects=a step reference to a member of a pre-assembled group names the step
+    // where the whole group goes in, not its line on the bench; fails_when=`\0p\0` resolves to
+    // the member's own pre-assembly line ("nothing holds it until step 3" while the group is
+    // still on the bench); why_new=no test placed a part before a group it mates with;
+    // seam=none; no_claim=that the search ever orders such a part first (the lines alone,
+    // kernel-free, on a hand-made order)
+    #[test]
+    fn a_reference_into_a_pre_assembled_group_names_its_insertion_step() {
+        let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let base = box(40mm, 40mm, 4mm);
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let plate = cut(move(box(20mm, 20mm, 8mm), 0mm, 0mm, 4mm), hole);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -4mm), thread);
+    screw(hole, thread);
+    let cover = move(box(10mm, 10mm, 2mm), 20mm, 5mm, 4mm);
+    glue(provide(plate.cover, Seat { d: 1mm }, move(marker, 20mm, 10mm, 8mm)),
+         provide(cover.plate, Seat { d: 1mm }, move(marker, 20mm, 10mm, 8mm)));
+    glue(provide(base.plate, Seat { d: 1mm }, move(marker, 10mm, 10mm, 4mm)),
+         provide(plate.base, Seat { d: 1mm }, move(marker, 10mm, 10mm, 4mm)));
+    emit assembly(base, cover, plate, bolt);
+}
+"#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let up = Some([0.0, 0.0, 1.0]);
+        let order = InsertionOrder {
+            order: vec![0, 1, 2, 3],
+            withdrawals: vec![None, up, up, up],
+            withdrawal_pre: vec![None; 4],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![2, 3],
+                axis: [0.0, 0.0, 1.0],
+            }],
+            ..Default::default()
+        };
+        let text = instructions(&d, &g, &solved, &order).render();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[2].starts_with("3. Pre-assemble `plate`, `bolt` on their own"),
+            "{text}"
+        );
+        assert!(
+            lines[4].starts_with("5. Insert the pre-assembled group (`plate` with 1 more part(s))"),
+            "{text}"
+        );
+        assert!(
+            lines[1].contains("`cover`") && lines[1].contains("nothing holds it until step 5."),
+            "{text}"
+        );
     }
 }

@@ -1,0 +1,34 @@
+// A printed coil (as `examples/printed_coil_spring.datum`) between a base and a carriage that
+// rides rail #0 up the coil's axis, built at its pose 0 mm. A second rail (#1) carries a cube
+// along X beside the coil: the cube's corner passes about 2 mm from the coil's tube, inside the
+// tube's bounding box, over a 0.5 mm travel. Rail #1's sweep holds rail #0 at its pose, so both
+// coil seats stand still while the cube moves across the coil's axis.
+struct Guide { d: Length }
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let rod = move(cylinder(16.3mm, 14mm, datum_z()), 15mm, 15mm, 3mm);
+    let base = fuse(box(60mm, 30mm, 3mm), rod);
+    let bore = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let carriage = cut(box(34mm, 30mm, 3mm), bore);
+    let z_guide = move(cylinder(1mm, 11mm, datum_z()), 31mm, 15mm, 15mm);
+    let z_bore = move(cylinder(1.6mm, 1mm, datum_z()), 31mm, 15mm, 0mm);
+    rail(provide(base.z, Guide { d: 1mm }, z_guide),
+         provide(carriage.bore, Guide { d: 1.6mm }, z_bore), 0mm, 1.5mm, 0mm);
+
+    // the cube on rail #1 along X, beside the coil
+    let cube = box(3mm, 3mm, 3mm);
+    let x_guide = move(rotate(cylinder(1mm, 11mm, datum_z()), 0, 1, 0, 90deg), 25mm, 24mm, 5mm);
+    let x_bore = rotate(cylinder(1.6mm, 1mm, datum_z()), 0, 1, 0, 90deg);
+    rail(provide(base.x, Guide { d: 1mm }, x_guide),
+         provide(cube.bore, Guide { d: 1.6mm }, x_bore), 0mm, 0.5mm, 0mm);
+
+    let s = provide(base.spring_seat, Seat { d: 20mm }, rod);
+    let t = provide(carriage.spring_seat, Seat { d: 20mm }, bore);
+    let guide = spring_rod(provide(base.rod, Seat { d: 16.3mm }, rod), 0.6mm);
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    let bias = spring(s, t, coil, guide);
+    obligation(spring_force(bias) >= 0.05N, fdm);
+    emit assembly(base, carriage, cube);
+}

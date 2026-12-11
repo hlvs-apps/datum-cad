@@ -65,7 +65,7 @@ use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 3;
+pub const CACHE_FORMAT_VERSION: u32 = 5;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -259,6 +259,21 @@ struct OrderRec {
     withdrawal_pre: Vec<Option<([u64; 3], u64)>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spring_steps: Vec<SpringStepRec>,
+    /// The pre-assembled groups (members in pre-assembly order, axis `f64::to_bits`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    subassemblies: Vec<(Vec<usize>, [u64; 3])>,
+    /// The carries ([`datum_core::insertion::Carry`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    carries: Vec<CarryRec>,
+}
+
+/// One carry; its stroke `f64::to_bits` like [`LineRec::margin`].
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CarryRec {
+    closer: usize,
+    carriers: Vec<usize>,
+    stroke: u64,
+    threads: Vec<(usize, usize)>,
 }
 
 fn is_zero(x: &u8) -> bool {
@@ -282,6 +297,8 @@ struct SpringStepRec {
     hub_entry_angle: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release_at_stop: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_until: Option<usize>,
 }
 
 /// One maneuver; its floats `f64::to_bits` like [`LineRec::margin`].
@@ -485,6 +502,22 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                             .map(|&(c, d)| (c, d.to_bits()))
                             .collect(),
                         release_at_stop: s.release_at_stop.map(f64::to_bits),
+                        held_until: s.held_until,
+                    })
+                    .collect(),
+                subassemblies: o
+                    .subassemblies
+                    .iter()
+                    .map(|g| (g.members.clone(), vec_bits(g.axis)))
+                    .collect(),
+                carries: o
+                    .carries
+                    .iter()
+                    .map(|c| CarryRec {
+                        closer: c.closer,
+                        carriers: c.carriers.clone(),
+                        stroke: c.stroke.to_bits(),
+                        threads: c.threads.clone(),
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -603,6 +636,25 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                             .map(|(c, d)| (c, f64::from_bits(d)))
                             .collect(),
                         release_at_stop: s.release_at_stop.map(f64::from_bits),
+                        held_until: s.held_until,
+                    })
+                    .collect(),
+                subassemblies: o
+                    .subassemblies
+                    .into_iter()
+                    .map(|(members, axis)| datum_core::insertion::Subassembly {
+                        members,
+                        axis: vec_of_bits(axis),
+                    })
+                    .collect(),
+                carries: o
+                    .carries
+                    .into_iter()
+                    .map(|c| datum_core::insertion::Carry {
+                        closer: c.closer,
+                        carriers: c.carriers,
+                        stroke: f64::from_bits(c.stroke),
+                        threads: c.threads,
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -1035,6 +1087,17 @@ mod tests {
                         peak_force: tight,
                         guide_entries: vec![(3, tight)],
                         release_at_stop: Some(tight),
+                        held_until: Some(3),
+                    }],
+                    subassemblies: vec![datum_core::insertion::Subassembly {
+                        members: vec![1, 3],
+                        axis: [0.0, tight, -1.0],
+                    }],
+                    carries: vec![datum_core::insertion::Carry {
+                        closer: 1,
+                        carriers: vec![2, 3],
+                        stroke: tight,
+                        threads: vec![(2, 0), (3, 1)],
                     }],
                     withdrawal_pre: vec![
                         None,

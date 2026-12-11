@@ -1,0 +1,66 @@
+// A rail-driven slider-rocker (as `spring_passive_nut.datum`, without the nut) beside a
+// printed coil held between a holder and a lid glued to the base. The carriage rides the rail
+// #0; a coupler turns the rocker on the base's pin, so the rocker is a PASSIVE member the loop
+// places. The coil stands beside the rocker's arc: the rocker's travelled box (and its full
+// turn on the pin) overlaps the coil's swept box, while the rocker itself stays about 4 mm
+// from the coil's tube at every pose.
+struct Pin { d: Length }
+struct Cap { d: Length }
+struct Guide { d: Length }
+struct Seat { d: Length }
+fn at(s: Solid) -> Solid {
+    return move(s, 45mm, -20mm, -3mm);
+}
+fn main() {
+    process fdm;
+    let pin2 = move(cylinder(6mm, 9mm, datum_z()), 40mm, 0mm, 0mm);
+    let top2 = move(cylinder(6mm, 0.2mm, datum_z()), 40mm, 0mm, 9mm);
+    let base = fuse(move(box(54mm, 15mm, 3mm), -10mm, -10mm, -3mm), pin2);
+    let x_guide = rotate(cylinder(1mm, 11mm, datum_z()), 0, 1, 0, 90deg);
+    let x_bore = rotate(cylinder(1.6mm, 1mm, datum_z()), 0, 1, 0, 90deg);
+    let pc = move(cylinder(6mm, 5mm, datum_z()), 0mm, 0mm, 4mm);
+    let tc = move(cylinder(6mm, 0.2mm, datum_z()), 0mm, 0mm, 9mm);
+    let carriage = fuse(move(box(10mm, 10mm, 4mm), -5mm, -5mm, 0mm), pc);
+    let p = provide(base.x, Guide { d: 1mm }, x_guide);
+    let q = provide(carriage.bore, Guide { d: 1.6mm }, x_bore);
+    rail(p, q, 0mm, 10mm, 0mm);
+    obligation(drive_force(p, q) == 0N, fdm);
+    // the rocker turns on the base's pin at (40, 0); its own pin at (0, 30) carries the coupler
+    let rb = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let pr = move(cylinder(6mm, 5mm, datum_z()), 0mm, 30mm, 3.5mm);
+    let tr = move(cylinder(6mm, 0.2mm, datum_z()), 0mm, 30mm, 8.5mm);
+    let rocker = cut(fuse(move(box(10mm, 40mm, 4mm), -5mm, -5mm, 0mm), pr), rb);
+    pivot(provide(base.pin2, Pin { d: 6mm }, pin2), provide(rocker.bore, Pin { d: 6.4mm }, rb));
+    // the coupler from the carriage's pin to the rocker's (50 mm, built at its closed pose)
+    let c1 = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let c2 = move(cylinder(6.4mm, 5mm, datum_z()), 40mm, 30mm, -0.5mm);
+    let coupler = cut(cut(rotate(move(box(60mm, 10mm, 4mm), -5mm, -5mm, 0mm), 0, 0, 1, 36.869898deg), c1), c2);
+    pivot(provide(carriage.pin, Pin { d: 6mm }, pc), provide(coupler.b1, Pin { d: 6.4mm }, c1));
+    pivot(provide(rocker.pin, Pin { d: 6mm }, pr), provide(coupler.b2, Pin { d: 6.4mm }, c2));
+    let a1 = cylinder(10mm, 1mm, datum_z());
+    let a2 = cylinder(10mm, 1mm, datum_z());
+    let a3 = cylinder(10mm, 1mm, datum_z());
+    glue(provide(base.top2, Cap { d: 6mm }, top2), provide(a1.bottom, Cap { d: 6mm }, a1));
+    glue(provide(carriage.top, Cap { d: 6mm }, tc), provide(a2.bottom, Cap { d: 6mm }, a2));
+    glue(provide(rocker.top, Cap { d: 6mm }, tr), provide(a3.bottom, Cap { d: 6mm }, a3));
+
+    // a printed coil standing on +Z on a holder glued to the base, beside the rocker's arc:
+    // `at` places the module
+    let rod = at(move(cylinder(16.3mm, 14mm, datum_z()), 15mm, 15mm, 3mm));
+    let post = at(move(box(5mm, 30mm, 12mm), 29mm, 0mm, 3mm));
+    let holder = fuse(at(box(34mm, 30mm, 3mm)), post, rod);
+    let bore = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let lid = cut(box(34mm, 30mm, 3mm), bore);
+    let deck = at(move(cylinder(1mm, 1mm, datum_z()), 31mm, 15mm, 15mm));
+    let top = move(cylinder(1mm, 1mm, datum_z()), 31mm, 15mm, 0mm);
+    glue(provide(holder.deck, Seat { d: 1mm }, deck), provide(lid.deck, Seat { d: 1mm }, top));
+    let foot = at(move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 0mm));
+    glue(provide(base.holder, Seat { d: 1mm }, foot), provide(holder.base, Seat { d: 1mm }, foot));
+    let s = provide(holder.spring_seat, Seat { d: 20mm }, rod);
+    let t = provide(lid.spring_seat, Seat { d: 20mm }, bore);
+    let guide = spring_rod(provide(holder.rod, Seat { d: 16.3mm }, rod), 0.6mm);
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 2, pla, (0, 0, 1));
+    let bias = spring(s, t, coil, guide);
+    obligation(spring_force(bias) >= 0.05N, fdm);
+    emit assembly(base, carriage, rocker, coupler, a1, a2, a3, holder, lid);
+}

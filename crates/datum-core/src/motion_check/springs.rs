@@ -19,6 +19,9 @@ use crate::spring::{
 use crate::spring_pose::{self, ElementPose, Envelope, PoseSet};
 
 const RIGID_EPS: f64 = 1e-9;
+/// What a measured separation must exceed beyond a certified travel bound to clear an
+/// obstacle over an interval (mm).
+const CLEAR_MARGIN: f64 = 1e-6;
 const POINT: BBox = BBox {
     min: [0.0; 3],
     max: [0.0; 3],
@@ -98,6 +101,9 @@ pub(super) struct Scene<'a> {
 }
 
 type Sample = (Option<Vec<Option<Transform>>>, SolveResult);
+/// A sweep's solved samples by driver-value bits: every member's placement and the
+/// springs' poses there.
+type SampleMap = BTreeMap<u64, (Vec<Option<Transform>>, PoseSet)>;
 
 /// The most measurements one scene keeps for reuse (a bound on its memory; beyond it a
 /// measurement is simply not kept).
@@ -274,7 +280,7 @@ impl<'a> Scene<'a> {
     pub(super) fn unswept(&self, ranged: &[usize]) -> Vec<Diagnostic> {
         let mut out = self.base_poses.diagnostics.clone();
         if !ranged.iter().any(|&j| self.has_driver(j)) {
-            let sides = self.rigid_sides(None);
+            let sides = self.rigid_sides(None, &[]);
             let unswept = self
                 .graph
                 .edges
@@ -508,6 +514,11 @@ pub(super) struct BoundedMotion {
     sides: Vec<Option<bool>>,
     anchors: [usize; 2],
     free_spin: Option<Transform>,
+    /// Members on neither side that the driver cannot move: every path from them to a
+    /// member that moves (the other side, a passive member coupled to it) runs through the
+    /// ground's rigid side ([`Scene::stationary`]). Each stands at the pose the sweep's model
+    /// gives it, the same at every driver value.
+    stationary: Vec<bool>,
 }
 
 impl BoundedMotion {
@@ -610,7 +621,13 @@ fn pinned(design: &Design, kind: ConnectorKind) -> bool {
 }
 
 impl Scene<'_> {
-    fn rigid_sides(&self, driver: Option<AssemblyEdge>) -> Vec<Option<bool>> {
+    /// The two rigid groups of a sweep of `driver` (`None`: the ground's group alone).
+    /// `held[j]`: the sweep prescribes joint `j`'s coordinate at one value at every sample
+    /// and between them (it is not the driver, and its `at` or the sweep's override fixes
+    /// it — [`super::SweepPlan::held`]); such a joint constrains like a pinned one in this
+    /// sweep. A joint moving with the driver is never held: its two members may be on
+    /// different sides only through the driver's own motion.
+    fn rigid_sides(&self, driver: Option<AssemblyEdge>, held: &[bool]) -> Vec<Option<bool>> {
         let mut sides = vec![None; self.graph.parts.len()];
         if let Some(e) = driver {
             if let Some(a) = sides.get_mut(e.a) {
@@ -627,7 +644,11 @@ impl Scene<'_> {
         // Intentional freedom belongs in a looseness report, not a rigid side.
         let mut constraints = self.design.clone();
         for c in &mut constraints.connectors {
-            c.intended_free = if pinned(self.design, c.kind) {
+            let held = c
+                .kind
+                .mech_joint()
+                .is_some_and(|j| held.get(j).copied().unwrap_or(false));
+            c.intended_free = if held || pinned(self.design, c.kind) {
                 crate::ir::Connector::default_intended_free(c.kind)
             } else {
                 DofSet::EMPTY
@@ -760,7 +781,8 @@ impl Scene<'_> {
             .any(|r| r.connector == connector && r.status == Status::Pass)
     }
 
-    pub(super) fn bounded_motion(&self, driver: usize) -> Option<BoundedMotion> {
+    /// `held`: the joints the sweep of `driver` prescribes ([`Self::rigid_sides`]).
+    pub(super) fn bounded_motion(&self, driver: usize, held: &[bool]) -> Option<BoundedMotion> {
         let kind = self.design.mech_joints.get(driver)?.kind;
         let mut edges = self.graph.edges.iter().filter(|e| {
             self.design
@@ -772,7 +794,7 @@ impl Scene<'_> {
         if edges.next().is_some() || kind == MechKind::Rest {
             return None;
         }
-        let sides = self.rigid_sides(Some(edge));
+        let sides = self.rigid_sides(Some(edge), held);
         // Printed bodies can also prove clearance from independently moving
         // obstacles by enclosing the obstacle's entire joint travel.
         let printed_only = self.base_poses.elements.is_empty()
@@ -789,10 +811,12 @@ impl Scene<'_> {
             return None;
         }
         let axis = self.mate_frame(edge)?;
+        let stationary = self.stationary(&sides, held);
         let mut motion = BoundedMotion {
             sides,
             anchors: [edge.a, edge.b],
             free_spin: (kind == MechKind::Slide).then_some(axis),
+            stationary,
         };
         for &e in &self.graph.edges {
             if e == edge
@@ -887,6 +911,118 @@ impl Scene<'_> {
         })
     }
 
+    /// The members on neither side of `sides` that stand still in the sweep: only SET DOWN
+    /// relative to the ground's side. The ground's side (member `0`'s) is rigid and stands
+    /// still; a member every path of whose couplings to the moving side (the other rigid
+    /// group) runs through that side has coordinates no loop ties to the driver, so the
+    /// sweep's model places it the same at every driver value. The couplings are every
+    /// connector of the graph (a ride, a gear, a rest — none filtered), every spring site's
+    /// seats and guide, and every spring stop's two ends: a spring or a stop that pushes it
+    /// from the moving side reaches it. A seat or a stop end whose owner is ambiguous leaves
+    /// nothing stationary. Collisions are not couplings: a moving part that would push the
+    /// member collides with it in the sweep's own pair check, which judges that pair at the
+    /// same model poses.
+    ///
+    /// Such a member may still have freedom of its own; only a `rest`'s is left to the
+    /// looseness report (a part set down stays where it is set, as the sweep's pair check
+    /// places it). Every connector of its group of unreached members must be a `rest` that
+    /// touches its support ([`Self::rest_proven`]) or remove every freedom (a joint the
+    /// sweep holds, `held`, or that is pinned counts as fixed). A free pivot, slide or rail
+    /// leaves the whole group to the bounds of its free travel instead
+    /// ([`Self::passive_clear`]): such a joint turns or slides on purpose.
+    fn stationary(&self, sides: &[Option<bool>], held: &[bool]) -> Vec<bool> {
+        let n = sides.len();
+        let none = vec![false; n];
+        let Some(Some(ground)) = sides.first().copied() else {
+            return none;
+        };
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut link = |a: usize, b: usize| {
+            if a < n && b < n && a != b {
+                adj[a].push(b);
+                adj[b].push(a);
+            }
+        };
+        for e in &self.graph.edges {
+            link(e.a, e.b);
+        }
+        let bindings = crate::spring::SpringBindings::new(self.design, self.graph);
+        for site in &self.design.spring_sites {
+            match bindings.resolve(site) {
+                Ok(Some(m)) => {
+                    link(m.a, m.b);
+                    if let Some(g) = m.guide {
+                        link(m.a, g);
+                        link(m.b, g);
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => return none,
+            }
+        }
+        for stop in &self.design.spring_stops {
+            use crate::spring::Owner;
+            match [bindings.owner(stop.support), bindings.owner(stop.hit)] {
+                [Owner::Member(a), Owner::Member(b)] => link(a, b),
+                [Owner::Ambiguous, _] | [_, Owner::Ambiguous] => return none,
+                _ => {}
+            }
+        }
+        // Reached: may move. Start at the moving group, never enter the ground's.
+        let mut reached: Vec<bool> = sides.iter().map(|s| *s == Some(!ground)).collect();
+        let mut queue: Vec<usize> = (0..n).filter(|&m| reached[m]).collect();
+        while let Some(m) = queue.pop() {
+            for &next in &adj[m] {
+                if !reached[next] && sides[next].is_none() {
+                    reached[next] = true;
+                    queue.push(next);
+                }
+            }
+        }
+        let mut still: Vec<bool> = (0..n).map(|m| sides[m].is_none() && !reached[m]).collect();
+        // A connector that leaves an unreached member free on purpose frees its whole group
+        // (the unreached members joined to it), never a rigid side.
+        let set_down = |connector: usize| {
+            self.design.connectors.get(connector).is_some_and(|c| {
+                if matches!(c.kind, ConnectorKind::Rest { .. }) {
+                    return self.rest_proven(connector);
+                }
+                let fixed = c
+                    .kind
+                    .mech_joint()
+                    .is_some_and(|j| held.get(j).copied().unwrap_or(false))
+                    || pinned(self.design, c.kind);
+                let intended = if fixed {
+                    crate::ir::Connector::default_intended_free(c.kind)
+                } else {
+                    DofSet::EMPTY
+                };
+                c.kind.ride().is_none() && c.removed_dof().union(intended) == DofSet::ALL
+            })
+        };
+        let mut queue: Vec<usize> = self
+            .graph
+            .edges
+            .iter()
+            .filter(|e| !set_down(e.connector))
+            .flat_map(|e| [e.a, e.b])
+            .filter(|&m| still.get(m).copied().unwrap_or(false))
+            .collect();
+        while let Some(m) = queue.pop() {
+            if !std::mem::replace(&mut still[m], false) {
+                continue;
+            }
+            queue.extend(
+                self.graph
+                    .edges
+                    .iter()
+                    .filter_map(|&e| other_end(e, m))
+                    .filter(|&k| still.get(k).copied().unwrap_or(false)),
+            );
+        }
+        still
+    }
+
     fn mate_frame(&self, edge: AssemblyEdge) -> Option<Transform> {
         let c = self.design.connectors.get(edge.connector)?;
         assembly::world_interface_frame(self.design, self.graph, self.base, c.a, edge.a)
@@ -965,12 +1101,23 @@ struct SweepProbe<'s, 'd, B> {
     determined: Option<&'s [bool]>,
     backend: &'s mut B,
     pose_at: &'s mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
-    samples: BTreeMap<u64, (Vec<Option<Transform>>, PoseSet)>,
+    samples: SampleMap,
     ranges: BTreeMap<SpringSiteId, SpringRange>,
     diagnostics: Vec<Diagnostic>,
     pending: BTreeMap<(u64, u64), Diagnostic>,
     /// Finished-pose measurements of this sweep: `[measured, reused]` ([`MeasureRecord`]).
     measured: [usize; 2],
+}
+
+/// How a member stands against a translating printed spring's swept box.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Passive {
+    /// On a rigid side: judged in that side's frame.
+    Side,
+    /// Its bound is apart from the spring's sweep.
+    Clear,
+    /// On no side, and no bound of its travel is apart from the spring's swept box.
+    Near,
 }
 
 impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
@@ -1370,33 +1517,57 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             .map(|k| super::moved_box(&local, &frames[k]))
             .into_iter()
             .reduce(|a, b| super::union_box(&a, &b))?;
-        // `went`: where `bounds` really went over the sweep, when that is known.
+        // A member the driver cannot move ([`BoundedMotion::stationary`]) that the samples
+        // place at its build pose: its own box is where it is over the whole sweep.
+        let still = |member: usize| {
+            motion.stationary.get(member).copied().unwrap_or(false)
+                && deltas
+                    .get(member)
+                    .is_some_and(|d| d.iter().all(|f| same_frame(f, &Transform::IDENTITY)))
+        };
+        // `went`: where `bounds` really went over the sweep, when that is known. `Near`: on
+        // no side and no box clears it; only the obstacle's own solid can
+        // ([`passive_swept_clear`]).
         let clear_passive =
-            |member: usize, bounds: Option<BBox>, went: Option<BBox>| -> Option<bool> {
+            |member: usize, bounds: Option<BBox>, went: Option<BBox>| -> Option<Passive> {
                 if motion.sides.get(member)?.is_some() {
-                    return Some(false);
+                    return Some(Passive::Side);
                 }
+                let bounds = bounds?;
                 if self
                     .scene
-                    .passive_clear(motion, member, &bounds?, &deltas, &local, &frames)
+                    .passive_clear(motion, member, &bounds, &deltas, &local, &frames)
                 {
-                    return Some(true);
+                    return Some(Passive::Clear);
                 }
-                super::boxes_apart(&went?, &reach, SEAT_LINEAR_TOLERANCE).then_some(true)
+                let went = went.or_else(|| still(member).then_some(bounds));
+                Some(
+                    if went.is_some_and(|w| super::boxes_apart(&w, &reach, SEAT_LINEAR_TOLERANCE)) {
+                        Passive::Clear
+                    } else {
+                        Passive::Near
+                    },
+                )
             };
         // A member's sampled poses, each interval grown by the certified travel between its
         // ends ([`Self::passive_enclosures`]). That encloses the member's own box only: its
-        // hardware (a screw head standing out of the plate) has none, so a fastener the
-        // joint bound cannot clear leaves the interval uncertified.
+        // hardware (a screw head standing out of the plate) has none, so a fastener of a
+        // moving member the joint bound cannot clear leaves the interval uncertified.
         let went = |member: usize| travelled.get(member).copied().flatten();
+        // Whose motion the samples bound: one standing still, or one the sweep places.
+        let placed = |owner: usize| {
+            still(owner) || self.determined.is_some_and(|d| d.get(owner) == Some(&true))
+        };
         let mark = self.backend.arena_mark();
         let result = (|| {
             let measures = match a.body {
                 Body::Leaf(leaf) => {
                     let [s_hi, s_lo] = [leaf.check(lo).ok()?.0, leaf.check(hi).ok()?.0];
                     for (i, &h) in self.scene.members.iter().enumerate() {
-                        if clear_passive(i, self.scene.boxes[i], went(i))? {
-                            continue;
+                        match clear_passive(i, self.scene.boxes[i], went(i))? {
+                            Passive::Clear => continue,
+                            Passive::Near => return None,
+                            Passive::Side => {}
                         }
                         let body = views
                             .iter()
@@ -1420,8 +1591,10 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                         }
                     }
                     for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
-                        if clear_passive(hw.owner?, *bounds, None)? {
-                            continue;
+                        match clear_passive(hw.owner?, *bounds, None)? {
+                            Passive::Clear => continue,
+                            Passive::Near => return None,
+                            Passive::Side => {}
                         }
                         let d = deltas.get(hw.owner?)?;
                         let relative = [0, 2].map(|k| d[k].compose(&frames[k]));
@@ -1458,9 +1631,46 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                         coil.coil.limits(coil.fdm, lo).ok()?.0,
                     ];
                     let envelope = coil.envelope(hi);
+                    // Both seats on one rigid group: the coil keeps its length and moves
+                    // rigidly with that group, so an obstacle moving across its axis is
+                    // judged against the coil's own tube ([`static_clear`]).
+                    let seats = [a.members.a, a.members.b].map(|m| motion.sides.get(m).copied());
+                    let rigid_coil = seats[0].is_some_and(|s| s.is_some())
+                        && seats[0] == seats[1]
+                        && lengths.iter().all(|l| (l - lengths[0]).abs() <= RIGID_EPS);
+                    // The coil's swept solid in the world, built once when a passive obstacle
+                    // needs it.
+                    let mut region: Option<Option<Handle>> = None;
+                    let mut region_of = |backend: &mut B| -> Option<Handle> {
+                        *region.get_or_insert_with(|| {
+                            let (tube, frame) = swept_tube(envelope, lengths, frames)?;
+                            tube.build(backend, &frame).ok()
+                        })
+                    };
                     for (i, &h) in self.scene.members.iter().enumerate() {
-                        if clear_passive(i, self.scene.boxes[i], went(i))? {
-                            continue;
+                        match clear_passive(i, self.scene.boxes[i], went(i))? {
+                            Passive::Clear => continue,
+                            Passive::Near => {
+                                let (Some(h), Some(bounds)) = (h, self.scene.boxes[i]) else {
+                                    return None;
+                                };
+                                if !placed(i) {
+                                    return None;
+                                }
+                                let region = region_of(self.backend)?;
+                                if passive_swept_clear(
+                                    self.backend,
+                                    (self.scene.base, &self.samples),
+                                    &mut *self.pose_at,
+                                    (region, reach),
+                                    (i, h, bounds),
+                                    still(i),
+                                ) {
+                                    continue;
+                                }
+                                return None;
+                            }
+                            Passive::Side => {}
                         }
                         let d = deltas.get(i)?;
                         let relative = std::array::from_fn(|k| d[k].compose(&frames[k]));
@@ -1470,7 +1680,15 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             lengths,
                             relative,
                             (h?, self.scene.boxes[i]),
-                        ) {
+                        ) && !(rigid_coil
+                            && static_clear(
+                                self.backend,
+                                envelope,
+                                lengths[0],
+                                relative,
+                                (h?, self.scene.boxes[i]),
+                            ))
+                        {
                             return None;
                         }
                         if i == a.members.a || i == a.members.b {
@@ -1484,18 +1702,45 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                         }
                     }
                     for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
-                        if clear_passive(hw.owner?, *bounds, None)? {
-                            continue;
+                        let owner = hw.owner?;
+                        match clear_passive(owner, *bounds, None)? {
+                            Passive::Clear => continue,
+                            Passive::Near => {
+                                // Only a fastener of a member standing still is measured:
+                                // one riding a moving passive member has no travelled box
+                                // of its own (`a_nut_on_a_passive_rocker_…`).
+                                if !still(owner) {
+                                    return None;
+                                }
+                                let handle = *hw.handle.as_ref().ok()?;
+                                let region = region_of(self.backend)?;
+                                if passive_swept_clear(
+                                    self.backend,
+                                    (self.scene.base, &self.samples),
+                                    &mut *self.pose_at,
+                                    (region, reach),
+                                    (owner, handle, (*bounds)?),
+                                    true,
+                                ) {
+                                    continue;
+                                }
+                                return None;
+                            }
+                            Passive::Side => {}
                         }
-                        let d = deltas.get(hw.owner?)?;
+                        let handle = *hw.handle.as_ref().ok()?;
+                        let d = deltas.get(owner)?;
                         let relative = std::array::from_fn(|k| d[k].compose(&frames[k]));
-                        if !disc_clear(
-                            self.backend,
-                            envelope,
-                            lengths,
-                            relative,
-                            (*hw.handle.as_ref().ok()?, *bounds),
-                        ) {
+                        if !disc_clear(self.backend, envelope, lengths, relative, (handle, *bounds))
+                            && !(rigid_coil
+                                && static_clear(
+                                    self.backend,
+                                    envelope,
+                                    lengths[0],
+                                    relative,
+                                    (handle, *bounds),
+                                ))
+                        {
                             return None;
                         }
                     }
@@ -1894,17 +2139,16 @@ impl<B: GeometryBackend> Sampler for SweepProbe<'_, '_, B> {
     }
 }
 
-/// `obstacle_box`: the obstacle's box, when known — a tube whose own box is apart from it
-/// shares no volume with it, so the kernel would measure `0`: clear without the boolean.
-fn disc_clear(
-    backend: &mut impl GeometryBackend,
+/// The tube `tube` sweeps through when its frame moves along its own axis through the
+/// coaxial `frames` with `lengths`: the tube from the lowest start to the highest end, and
+/// its frame. `None` when the frames are not coaxial.
+fn swept_tube(
     mut tube: Envelope,
     lengths: [f64; 3],
     frames: [Transform; 3],
-    (obstacle, obstacle_box): (Handle, Option<BBox>),
-) -> bool {
+) -> Option<(Envelope, Transform)> {
     if !coaxial(&frames) {
-        return false;
+        return None;
     }
     let base = frames[0];
     let shifts = frames.map(|f| base.inverse().apply(f.trans)[2]);
@@ -1915,7 +2159,21 @@ fn disc_clear(
         .map(|(z, l)| z + l)
         .fold(f64::NEG_INFINITY, f64::max);
     tube.length = high - low;
-    let frame = base.compose(&Transform::translation(0.0, 0.0, low));
+    Some((tube, base.compose(&Transform::translation(0.0, 0.0, low))))
+}
+
+/// `obstacle_box`: the obstacle's box, when known — a tube whose own box is apart from it
+/// shares no volume with it, so the kernel would measure `0`: clear without the boolean.
+fn disc_clear(
+    backend: &mut impl GeometryBackend,
+    tube: Envelope,
+    lengths: [f64; 3],
+    frames: [Transform; 3],
+    (obstacle, obstacle_box): (Handle, Option<BBox>),
+) -> bool {
+    let Some((tube, frame)) = swept_tube(tube, lengths, frames) else {
+        return false;
+    };
     if let Some(b) = obstacle_box {
         let reach = tube.bounds(&frame);
         if tube.length.is_finite() && super::boxes_apart(&reach, &b, SEAT_LINEAR_TOLERANCE) {
@@ -1928,6 +2186,115 @@ fn disc_clear(
     backend
         .common_volume(bound, obstacle)
         .is_ok_and(|v| (0.0..=SPRING_OVERLAP_EPS).contains(&v))
+}
+
+/// A coil that keeps its `length` and moves rigidly through the poses `frames` (its frame
+/// in the obstacle's, at an interval's start, middle and end) against an obstacle that
+/// crosses its axis. No point of the tube moves farther relative to the obstacle than the
+/// interval's certified travel ([`interval_travel`], the bound the moving pairs are
+/// certified with), so an obstacle whose SEPARATION from the tube at an end pose exceeds
+/// that travel shares no volume with the coil anywhere in the interval. Its box gap is
+/// tried first (a lower bound on the separation).
+fn static_clear(
+    backend: &mut impl GeometryBackend,
+    tube: Envelope,
+    length: f64,
+    frames: [Transform; 3],
+    (obstacle, obstacle_box): (Handle, Option<BBox>),
+) -> bool {
+    let tube = Envelope { length, ..tube };
+    let [a, m, b] = frames;
+    let Some(travel) = interval_travel(&tube.bounds(&Transform::IDENTITY), &a, &m, &b) else {
+        return false;
+    };
+    let margin = travel + CLEAR_MARGIN;
+    if !margin.is_finite() {
+        return false;
+    }
+    if obstacle_box.is_some_and(|o| [a, b].iter().any(|f| box_gap(&tube.bounds(f), &o) > margin)) {
+        return true;
+    }
+    [a, b].iter().any(|f| {
+        tube.build(backend, f)
+            .and_then(|h| backend.separation_exceeds(h, obstacle, margin))
+            .unwrap_or(false)
+    })
+}
+
+/// Whether a passive obstacle stays clear of a printed spring's swept solid `region` (its
+/// world box `reach`) over the whole sweep: `handle`, at its build pose with world box
+/// `bounds`, moves with member `owner`. A `still` owner stands at its build pose throughout,
+/// so a positive separation clears it. Otherwise the sweep's samples place the owner (its
+/// motion is certified, [`SweepProbe::determined`]), and between every two samples no
+/// point of it travels farther than [`interval_travel`] of its box from the interval's
+/// measured midpoint — the bound [`SweepProbe::passive_enclosures`] grows its boxes by. An
+/// interval whose grown boxes are apart from `reach` is clear; any other is clear when the
+/// obstacle's separation from `region` at one of its ends exceeds that travel.
+fn passive_swept_clear<B: GeometryBackend>(
+    backend: &mut B,
+    (base, samples): (&SolveResult, &SampleMap),
+    pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
+    (region, reach): (Handle, BBox),
+    (owner, handle, bounds): (usize, Handle, BBox),
+    still: bool,
+) -> bool {
+    if still {
+        return backend
+            .separation_exceeds(region, handle, CLEAR_MARGIN)
+            .unwrap_or(false);
+    }
+    let Some(base_pose) = base.placement(owner) else {
+        return false;
+    };
+    let local = super::moved_box(&bounds, &base_pose.inverse());
+    let mut qs: Vec<f64> = samples.keys().map(|&q| f64::from_bits(q)).collect();
+    qs.sort_by(f64::total_cmp);
+    if qs.len() < 2 {
+        return false;
+    }
+    // The obstacle's separation from the region at each sample, measured once.
+    let mut separations: BTreeMap<u64, f64> = BTreeMap::new();
+    for w in qs.windows(2) {
+        let (qa, qb) = (w[0], w[1]);
+        let at = |q: f64| {
+            samples
+                .get(&q.to_bits())
+                .and_then(|(pl, _)| pl.get(owner).copied().flatten())
+        };
+        let mid = pose_at(0.5 * (qa + qb)).and_then(|pl| pl.get(owner).copied().flatten());
+        let (Some(pa), Some(pm), Some(pb)) = (at(qa), mid, at(qb)) else {
+            return false;
+        };
+        let Some(travel) = interval_travel(&local, &pa, &pm, &pb) else {
+            return false;
+        };
+        let grown = |x: BBox| BBox {
+            min: x.min.map(|v| v - travel),
+            max: x.max.map(|v| v + travel),
+        };
+        let swept = super::union_box(
+            &grown(super::moved_box(&local, &pa)),
+            &grown(super::moved_box(&local, &pb)),
+        );
+        if super::boxes_apart(&swept, &reach, SEAT_LINEAR_TOLERANCE) {
+            continue;
+        }
+        let mut clear_at = |q: f64, pose: Transform| {
+            let separation = *separations.entry(q.to_bits()).or_insert_with(|| {
+                let moved = pose.compose(&base_pose.inverse());
+                crate::mechanism::place(backend, handle, &moved)
+                    .and_then(|placed| backend.separation(region, placed))
+                    .ok()
+                    .filter(|d| d.is_finite())
+                    .unwrap_or(f64::NEG_INFINITY)
+            });
+            separation > travel + CLEAR_MARGIN
+        };
+        if !clear_at(qa, pa) && !clear_at(qb, pb) {
+            return false;
+        }
+    }
+    true
 }
 
 fn move_handle(

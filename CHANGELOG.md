@@ -4,6 +4,66 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.26.0.0] - 2026-12-11
+
+### Added
+
+- The spring mounting search now finds more real assembly orders. A
+  fastener can first back out of its thread and then move aside. A screwed
+  group, such as a plate with its panel nut, can go in pre-assembled, with its
+  bolts and nuts checked along the whole path. A closing member, such as a lid
+  pushing on springs, may be held by hand until parts that stop it on engaged,
+  keyed guides take the push. Before releasing that hold, the instructions now
+  say to let any glued joint that carries the push cure first.
+- A rail tenon that sits in a groove of its guide is now proven captured from
+  its measured cross-sections. A motor on a rail can be RETAINED instead of
+  LOOSE.
+- The spring mounting search can now CARRY a closing member home on its
+  guides. It holds the member one stroke short with its coils relaxed
+  underneath. Each guide is pushed in through it until the guide's shoulder
+  meets it, then all of them go home together and compress the coils. A member
+  with parts fastened to it goes in as a pre-assembled group. The instructions
+  say this step by step.
+
+### Changed
+
+- A held closing member compresses a printed coil only when the coil's guide
+  is already in, the same as without a hold. On a design whose coils are only
+  guided after the closing member goes in, `datum assembly` no longer certifies
+  an order that compresses unguided coils. When the closing member provably
+  cannot go in once the guide is in, the check says so up front and names the
+  closing member, the guide and the part met in each direction. If its guides
+  cannot carry it either, it reports NO-ORDER (E0840, exit 1) only when that is
+  witnessed: a guide too short to reach into its coil at the start of the
+  stroke. Anything else the carry cannot prove makes it INDETERMINATE (W0832,
+  exit 3) with the reason: a guide that does not touch the member or that the
+  member does not measurably bear on, a bore guide, a square
+  shoulder or another face of a guide (a key, a flat) that moves into the loaded
+  turns and could catch one, hardware on the member's group in a guide's way,
+  guides fastened to each other, or a carry that could not be tried. The Hochhaus-Verschalung (bb0016e) ends
+  INDETERMINATE where its legs step square from Ø18 down to Ø16.
+- Retention through a groove is reported honestly where the proof runs out.
+  A stop that lies beyond the length the tenon is proven held is INDETERMINATE,
+  not NOT RETAINED. A part with nothing in its way is still NOT RETAINED
+  (`E0366`).
+
+### Fixed
+
+- A connector to a shape that belongs to no emitted part is now one clear
+  `E0368` error that names both causes, a second call of a builder function
+  or a whole part left out of the `emit`. Before, the connector was dropped
+  silently, which could leave parts at the origin and produce thousands of
+  misleading lines.
+- Sliding contacts are split at the plane the moving body lies flush in, so a
+  head or board that slides flat on its guide is certified.
+- Printed-coil travel is certified past obstacles that stand still, move
+  passively or are held by their driver. Both `W0830` warnings on the
+  228-part formwork are gone, and its coil force ranges are certified.
+- The sideways leg of a bent withdrawal is checked against the whole parts,
+  not against the hole part with its thread zone cut away.
+- Pre-assembled group members are checked continuously along their path, not
+  only at samples, so a thin rib between two samples is no longer missed.
+
 ## [0.25.0.0] - 2026-12-10
 
 ### Changed

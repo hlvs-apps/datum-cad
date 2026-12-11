@@ -344,3 +344,255 @@ fn a_stop_in_a_groove_counts_only_where_the_groove_is_measured() {
     );
     assert!(!out.contains("INDETERMINATE: part #1"), "{out}");
 }
+
+/// A carriage keyed (`rail`) by a round tenon (Ø`TD` on a `TN` wide neck, under a block
+/// 0.5 mm above the base) in a keyhole groove of the base (a Ø4.5 mm channel under a `GN`
+/// wide neck), open at x = 0 and closed at x = 50 — the fischertechnik motor of issue #28 in
+/// its groove. The rail's frame sits `FZ` across the axis from the groove's (9 mm: on the
+/// block, as the motor's sits on its own axis) and its interfaces' diameters are `DG` /
+/// `DC`.
+const KEYHOLE: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let groove = fuse(move(rotate(cylinder(4.5mm, 51mm, datum_z()), 0, 1, 0, 90deg), -1mm, 10mm, 6mm),
+                      move(box(51mm, GN, 7mm), -1mm, 10mm - GN / 2.0, 6mm));
+    let base = cut(box(60mm, 20mm, 12mm), groove);
+    let tenon = fuse(move(rotate(cylinder(TD, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 6mm),
+                     move(box(10mm, TN, 6.6mm), 20mm, 10mm - TN / 2.0, 6mm),
+                     move(box(10mm, 20mm, 4.5mm), 20mm, 0mm, 12.5mm));
+    let along = move(rotate(fuse(cylinder(1mm, 0.2mm, datum_z()), move(cylinder(1mm, 50mm, datum_z()), 0mm, 0mm, -20mm)), 0, 1, 0, 90deg), 20mm, 10mm, 6mm + FZ);
+    let key = move(rotate(cylinder(1mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 6mm + FZ);
+    rail(provide(base.slot, S { d: DG }, along), provide(tenon.key, S { d: DC }, key), 0mm, 5mm);
+    let demo = assembly(base, tenon);
+    emit demo;
+}
+"#;
+
+fn keyhole(td: &str, tn: &str, gn: &str, fz: &str, dg: &str, dc: &str) -> String {
+    KEYHOLE
+        .replace("TD", td)
+        .replace("TN", tn)
+        .replace("GN", gn)
+        .replace("FZ", fz)
+        .replace("DG", dg)
+        .replace("DC", dc)
+}
+
+// Value: protects=a rail's tenon captured in a keyhole groove is measured in the section
+// wherever the rail's frame sits and whatever its interfaces' `d` say: the closed end holds
+// a Ø4 tenon under a 3.4 mm neck (RETAINED, frame 9 mm off on 1 mm markers, and on the axis
+// with honest diameters); a Ø3 tenon narrower than the neck, or a 4.2 mm neck wider than the
+// Ø4 tenon, proves no stop (INDETERMINATE); the open end is NOT RETAINED (E0366) every
+// time; fails_when=the groove is probed on the declared diameters around the frame (issue
+// #28 RC5: the motor #217 INDETERMINATE, LOOSE), 16 rays reject a 3.4 mm neck, or a tenon
+// that fits through its neck is counted held; why_new=issue #28 RC5; seam=the kernel's
+// rays and point classifier; no_claim=a tenon that changes its section between the axial
+// samples
+#[test]
+fn a_tenon_wider_than_its_keyhole_neck_is_held_wherever_the_frame_sits() {
+    let dir = scratch("keyhole");
+    let slides_off = "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off its pin \
+                      / guide this way";
+    let stopped = "RETAINED: part #1 on its pin / guide slide-off — stopped by part #0";
+    let unproven = "INDETERMINATE: part #1 on its pin / guide slide-off — it runs into part #0 within the \
+                    engaged length its locators declare, but the finished geometry does not show the `rail`'s \
+                    guide inside its carriage's bore nor its carriage's tenon held in a groove of its guide";
+    for (fz, dg, dc) in [("9mm", "1mm", "1mm"), ("0mm", "4.5mm", "4mm")] {
+        let f = write(
+            &dir,
+            "held.datum",
+            &keyhole("4mm", "2.8mm", "3.4mm", fz, dg, dc),
+        );
+        let (code, out) = run(&["assembly", &f]);
+        assert_eq!(code, Some(1), "frame {fz}, d {dg} / {dc}:\n{out}");
+        assert_eq!(
+            out.matches(stopped).count(),
+            1,
+            "frame {fz}, d {dg} / {dc}: the closed end holds the tenon:\n{out}"
+        );
+        assert!(
+            out.contains(slides_off) && out.contains("[E0366]"),
+            "the open end:\n{out}"
+        );
+        assert!(!out.contains("INDETERMINATE: part #1"), "{out}");
+    }
+    for (what, src) in [
+        (
+            "a Ø3 tenon in the 3.4 mm neck",
+            keyhole("3mm", "2mm", "3.4mm", "9mm", "1mm", "1mm"),
+        ),
+        (
+            "the Ø4 tenon in a 4.2 mm neck",
+            keyhole("4mm", "2.8mm", "4.2mm", "9mm", "1mm", "1mm"),
+        ),
+    ] {
+        let f = write(&dir, "free.datum", &src);
+        let (code, out) = run(&["assembly", &f]);
+        assert_eq!(code, Some(1), "{what}:\n{out}");
+        assert!(
+            out.contains(unproven),
+            "{what}: no stop is proven, the tenon can leave the groove sideways:\n{out}"
+        );
+        assert!(!out.contains(stopped), "{what}:\n{out}");
+        assert!(
+            out.contains(slides_off) && out.contains("[E0366]"),
+            "{what}: the open end:\n{out}"
+        );
+    }
+}
+
+/// The 3.4 mm keyhole groove of [`KEYHOLE`] in a 40 mm long base, open at both ends, a 2 mm
+/// floor running on to an end block at x = 49.5..54.5 — 9.5 mm past the groove's end — and
+/// the Ø4 tenon (x = 20..30) on its rail, frame on the block.
+const KEYHOLE_SHORT: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let groove = fuse(move(rotate(cylinder(4.5mm, 51mm, datum_z()), 0, 1, 0, 90deg), -1mm, 10mm, 6mm),
+                      move(box(51mm, 3.4mm, 7mm), -1mm, 10mm - 3.4mm / 2.0, 6mm));
+    let base = fuse(cut(box(40mm, 20mm, 12mm), groove), box(54.5mm, 20mm, 2mm),
+                    move(box(5mm, 20mm, 20mm), 49.5mm, 0mm, 0mm));
+    let tenon = fuse(move(rotate(cylinder(4mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 6mm),
+                     move(box(10mm, 2.8mm, 6.6mm), 20mm, 10mm - 2.8mm / 2.0, 6mm),
+                     move(box(10mm, 20mm, 4.5mm), 20mm, 0mm, 12.5mm));
+    let along = move(rotate(fuse(cylinder(1mm, 0.2mm, datum_z()), move(cylinder(1mm, 50mm, datum_z()), 0mm, 0mm, -20mm)), 0, 1, 0, 90deg), 20mm, 10mm, 15mm);
+    let key = move(rotate(cylinder(1mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 15mm);
+    rail(provide(base.slot, S { d: 1mm }, along), provide(tenon.key, S { d: 1mm }, key), 0mm, 5mm);
+    let demo = assembly(base, tenon);
+    emit demo;
+}
+"#;
+
+// Value: protects=a groove capture holds only while the ONE section it was certified in (the
+// carriage's spokes are exact material only there) still faces the guide's walls: the
+// rearmost section station of the tenon (x = 21.25) leaves the 40 mm groove after 18.75 mm,
+// so the end block 19.5 mm ahead is no proven stop (no RETAINED), but the tenon may still be
+// held when it meets it, so that side is no slide-off either (INDETERMINATE, no E0366); the
+// open end stays NOT RETAINED, E0366; fails_when=the engagement credits the carriage's other
+// sections, known only at sampled points, while they still face the walls (review finding
+// outside-voice#5: `(cb - ga, gb - ca)` gives 20 mm, the block counts — RETAINED), or the
+// groove's lower bound is read as the slide-off distance (pass-2 outside-voice#2: a second
+// NOT RETAINED / E0366 at the block); why_new=outside-voice#5, p2 outside-voice#2;
+// seam=the kernel's rays and point classifier; no_claim=this uniform tenon is in fact still
+// 0.5 mm deep in the groove at the block — the bound is conservative there, a stop past the
+// last certified section's exit is never counted
+#[test]
+fn a_groove_capture_holds_only_while_its_certified_section_faces_the_walls() {
+    let dir = scratch("keyhole_short");
+    let f = write(&dir, "short.datum", KEYHOLE_SHORT);
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        !out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0"),
+        "the block lies past where the certified section leaves the groove's walls:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off \
+             its pin / guide this way"
+        ) && out.contains("[E0366]"),
+        "the open end:\n{out}"
+    );
+    // The block side: the tenon may still be held there, so neither a stop nor a slide-off.
+    assert_eq!(
+        out.matches("NOT RETAINED: part #1").count(),
+        1,
+        "only the open end slides off:\n{out}"
+    );
+    assert_eq!(out.matches("[E0366]").count(), 1, "{out}");
+    assert!(
+        out.contains(
+            "INDETERMINATE: part #1 on its pin / guide slide-off — it runs into part #0 beyond the \
+             length its tenon is proven held in a groove of its guide"
+        ),
+        "the block side is undecided:\n{out}"
+    );
+}
+
+/// A Ø6 round tenon (x = 20..30) on a 1.6 mm neck in a Ø6.6 keyhole channel under a 2 mm
+/// neck, the rail's frame on the tenon's axis: its section has more distinct candidate
+/// centres than the whole budget. The groove ends at x = 40, an end block stands at
+/// x = 47..52 — 17 mm ahead of the tenon.
+const KEYHOLE_ROUND: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let groove = fuse(move(rotate(cylinder(6.6mm, 51mm, datum_z()), 0, 1, 0, 90deg), -1mm, 10mm, 7mm),
+                      move(box(51mm, 2mm, 8mm), -1mm, 9mm, 7mm));
+    let base = fuse(cut(box(40mm, 20mm, 14mm), groove), box(52mm, 20mm, 2mm),
+                    move(box(5mm, 20mm, 25mm), 47mm, 0mm, 0mm));
+    let tenon = fuse(move(rotate(cylinder(6mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 7mm),
+                     move(box(10mm, 1.6mm, 8mm), 20mm, 9.2mm, 7mm),
+                     move(box(10mm, 20mm, 4.5mm), 20mm, 0mm, 14.5mm));
+    let along = move(rotate(fuse(cylinder(1mm, 0.2mm, datum_z()), move(cylinder(1mm, 50mm, datum_z()), 0mm, 0mm, -20mm)), 0, 1, 0, 90deg), 20mm, 10mm, 7mm);
+    let key = move(rotate(cylinder(1mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 7mm);
+    rail(provide(base.slot, S { d: 6.6mm }, along), provide(tenon.key, S { d: 6mm }, key), 0mm, 5mm);
+    let demo = assembly(base, tenon);
+    emit demo;
+}
+"#;
+
+// Value: protects=the groove search's candidate budget is shared by every section station:
+// the rearmost station (x = 21.25) proves the tenon held for 18.75 mm, so the end block
+// 17 mm ahead stops it (RETAINED) and only the open end slides off (NOT RETAINED, E0366);
+// fails_when=the midpoint station uses up all 48 candidates and proves only 15 mm (pass-2
+// review outside-voice#3: no stop proven at the block); why_new=p2 outside-voice#3;
+// seam=the kernel's rays and point classifier; no_claim=a station whose proving centre
+// ranks past its share of the budget
+#[test]
+fn every_groove_station_gets_a_share_of_the_candidate_budget() {
+    let dir = scratch("keyhole_round");
+    let f = write(&dir, "round.datum", KEYHOLE_ROUND);
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{out}");
+    assert_eq!(
+        out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0")
+            .count(),
+        1,
+        "the end block stops the tenon while a certified section holds it:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off \
+             its pin / guide this way"
+        ) && out.contains("[E0366]"),
+        "the open end:\n{out}"
+    );
+    assert!(!out.contains("INDETERMINATE: part #1"), "{out}");
+}
+
+/// The spring plunger of `datum-core`'s statics fixtures: a plate with a 7 mm square hole
+/// riding a 6 mm square key of the base (`rail`), a coil between them, a glued cap.
+const PLUNGER: &str = include_str!("../../datum-core/tests/fixtures/spring_statics_plunger.datum");
+
+// Value: protects=a carriage's capture in its guide's section is proven against sideways
+// TRANSLATION only, so it bounds a `rail`'s engagement (keyed: no spin) but never a
+// `slide`'s, whose carriage turns freely (a flat tenon turned a quarter turn leaves through
+// the neck it spans): the plunger on its key as a `rail` mounts (ORDERED), the same plunger
+// declared a `slide` gets no finished guide engagement for its guide entry (W0832, no
+// order); fails_when=the mounting search reads a slide's guide engagement from the
+// translation-only groove certificate (review finding #3 of issue #28: ORDERED for the
+// slide); why_new=review finding #3; seam=spring_mount's guide entry and rail release;
+// no_claim=a rail whose geometry does not key it (the rail's declaration is trusted)
+#[test]
+fn a_slide_never_takes_its_guide_engagement_from_a_groove_capture() {
+    let dir = scratch("plunger");
+    let rail = write(&dir, "rail.datum", PLUNGER);
+    let (code, out) = run(&["assembly", &rail]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists"),
+        "{out}"
+    );
+    let src = PLUNGER.replace("    rail(g, c, 0mm, 8mm);", "    slide(g, c, 0mm, 8mm);");
+    assert_ne!(src, PLUNGER);
+    let slide = write(&dir, "slide.datum", &src);
+    let (_, out) = run(&["assembly", &slide]);
+    assert!(
+        out.contains("guide entry: finished guide engagement could not be measured")
+            && out.contains("[W0832]")
+            && !out.contains("ORDERED: a collision-free insertion order exists"),
+        "the slide's guide entry has no proven engagement:\n{out}"
+    );
+}

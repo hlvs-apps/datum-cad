@@ -231,6 +231,94 @@ fn a_carriage_flush_on_two_planes_is_certified_by_splitting_twice() {
     assert_eq!(code, Some(0), "{out}");
 }
 
+/// A T-slide: a sleeve keyed (`rail`) on a rod over 0..40 mm (built at 5 mm, started on a
+/// glued cap) carries a 2.4 mm stem through a 2.9 mm slot 10 mm deep in a guide block, and on
+/// the stem a 5 mm key in a 5.5 mm tunnel behind the slot (0.25 mm play per side, 0.3 mm
+/// under the roof). The key rests FLUSH on the tunnel's floor (the two strips beside the
+/// slot): the pair touches at every sample, and the slot's tall walls meet the key's underside
+/// along their edges only. A 0.25 mm fin on the key's top passes a 0.25 mm ledge on the
+/// tunnel's roof (LEDGE_Z its z): at 24.05 mm they overlap while the rail is between 20.02 and
+/// 20.08 mm — between two samples (20.0 and 20.15625); at 60 mm the fin never reaches it.
+const T_KEY_RAIL: &str = r#"
+struct S { d: Length }
+struct Cap { d: Length }
+fn main() {
+    process fdm;
+    let rod = cylinder(10mm, 100mm, datum_z());
+    let top = move(box(52mm, 6mm, 10mm), -47mm, -3mm, 100mm);
+    let block = move(box(20mm, 12mm, 100mm), -47mm, -6mm, 0mm);
+    let slot = move(box(11mm, 2.9mm, 102mm), -37mm, -1.45mm, -1mm);
+    let tunnel = move(box(2.6mm, 5.5mm, 102mm), -39.6mm, -2.75mm, -1mm);
+    let guide = cut(block, fuse(slot, tunnel));
+    let ledge = move(box(0.25mm, 5.5mm, 0.03mm), -39.6mm, -2.75mm, LEDGE_Z);
+    let base = fuse(rod, top, guide, ledge);
+    let foot = cylinder(10mm, 0.2mm, datum_z());
+    let cap = move(cylinder(30mm, 3mm, datum_z()), 0mm, 0mm, -3mm);
+    let seat = cylinder(30mm, 0.2mm, datum_z());
+    let ring = cut(cylinder(20mm, 10mm, datum_z()), cylinder(10.8mm, 30mm, datum_z()));
+    let arm = move(box(18mm, 10mm, 10mm), -26mm, -5mm, 0mm);
+    let stem = move(box(12mm, 2.4mm, 10mm), -37mm, -1.2mm, 0mm);
+    let key = move(box(2.3mm, 5mm, 10mm), -39.3mm, -2.5mm, 0mm);
+    let fin = move(box(0.25mm, 5mm, 0.03mm), -39.55mm, -2.5mm, 4mm);
+    let sleeve = fuse(ring, arm, stem, key, fin);
+    let g = provide(base.guide, S { d: 10mm }, fuse(cylinder(10mm, 0.2mm, datum_z()), cylinder(10mm, 100mm, datum_z())));
+    let c = provide(sleeve.bore, S { d: 10.8mm }, cylinder(10.8mm, 10mm, datum_z()));
+    rail(g, c, 0mm, 40mm, 5mm);
+    glue(provide(base.foot, Cap { d: 10mm }, foot), provide(cap.top, Cap { d: 10mm }, seat));
+    let demo = assembly(base, sleeve, cap);
+    emit demo;
+}
+"#;
+
+// Value: protects=a T-key resting flush on its tunnel's floor, whose slot walls meet the key only along their top edges, is certified by splitting at the floor (the plane the key lies flush on), not at a tall slot wall whose cut face the next split finds again; fails_when=contact_plane ranks the still planes by their near triangles' whole area (the slot walls win) or a split may pick a plane it was already cut at, so the ride ends INDETERMINATE "they touch on a side of its plane too"; why_new=issue #28: the board keys of the Hochhaus-Verschalung stayed INDETERMINATE that way; seam=collide::contact_plane prefers planes the moving body lies flush in and skips every plane split before; no_claim=does not pin the split depth or the subdivision's sample count
+#[test]
+fn a_t_key_flush_on_its_tunnel_floor_is_certified() {
+    let dir = scratch("t_key");
+    let f = write(&dir, "clear.datum", &T_KEY_RAIL.replace("LEDGE_Z", "60mm"));
+    for meshes in ["on", "off"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(["assembly", &f])
+            .env("NO_COLOR", "1")
+            .env("DATUM_MESH_COLLISION", meshes)
+            .output()
+            .expect("run datum");
+        let code = out.status.code();
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        let out = text;
+        assert!(
+            !out.contains("they touch on a side of its plane too"),
+            "meshes {meshes}:\n{out}"
+        );
+        assert!(
+            out.contains("PASS: motion of rail #0 from 0.000mm to 40.000mm (257 samples, 1 joint(s) moving with it): 2 moving pair(s) certified clear, 0 clear at every sample"),
+            "meshes {meshes}:\n{out}"
+        );
+        assert_eq!(code, Some(0), "meshes {meshes}:\n{out}");
+    }
+}
+
+// Value: protects=the plane a contact split picks only chooses which certificate is attempted: a T-key whose fin really hits a ledge on the tunnel's roof between two samples is never certified, whichever plane the touching pair is split at; fails_when=preferring the floor's plane (or skipping planes split before) weakens a side's certificate, so the fin passing through the ledge between the samples at 20.0 and 20.15625 mm exits PASS; why_new=the T-key fixture had no collision variant; seam=split_contacts certifies the side above the floor (the tunnel's roof and walls) with subdivision; no_claim=does not pin the exact driver of the collision beyond the overlap window
+#[test]
+fn a_t_key_hitting_its_tunnel_roof_between_samples_fails() {
+    let dir = scratch("t_key_ledge");
+    let f = write(
+        &dir,
+        "ledge.datum",
+        &T_KEY_RAIL.replace("LEDGE_Z", "24.05mm"),
+    );
+    let (code, out) = run(&["assembly", &f]);
+    assert!(
+        out.contains("FAIL: motion of rail #0 from 0.000mm to 40.000mm (257 samples"),
+        "{out}"
+    );
+    assert!(
+        out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 20.0"),
+        "{out}"
+    );
+    assert_eq!(code, Some(1), "{out}");
+}
+
 /// A stud `panel_mount`ed through the base's plate with an M8 hex nut under it, and a sleeve
 /// on a rod under the plate, keyed over 0..130 mm (built at 10 mm, stopped by a post and a
 /// glued cap). A finger on the sleeve passes 1.5 mm beside the stud's shank but through the

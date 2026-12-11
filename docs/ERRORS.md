@@ -816,6 +816,33 @@ bolt(base.h2, lid.h2, cap_screw(M3, 10));   // [E0365] `h2` / `h2` … 0.5000mm 
 ```
 **Fix:** move the feature (or its locator) so the mates coincide.
 
+#### E0368 — a connector joins a shape that is in no emitted deliverable (genuinely fires, `check`)
+A connector (`screw`, `bolt`, `connect`, `attach`, …) joins a part of an emitted ASSEMBLY to a
+shape that is not inside ANY emitted deliverable — fused into / cut from nothing that is emitted.
+Such a connector cannot join two members, so without this error the assembly would be solved
+without it: the part it was to hold stays where it was built (LOOSE, colliding with its copies,
+no build pose). The usual cause is a second call of a builder function: each call makes a NEW
+shape, so `th()` fused into the bolt and another `th()` passed to `screw` are two different
+threads, and the screwed one is material of nothing. The caret is on the connector call; a
+second label marks where the orphaned shape was built (and the `provide` of its interface, when
+that is elsewhere). The message says when the shape belongs to a part that is not emitted (it
+is built into one); a shape fused into / cut from nothing may be a separate copy or a whole part
+left out of the `emit` — the two look alike, so the message names both and both repairs.
+```
+fn th() -> Solid { return printed_thread(6mm, 1mm, 5mm); }
+…
+let bolt = fuse(head, th());   // the thread IN the bolt
+screw(hole, th());             // [E0368] a second, separate thread: fused into nothing
+emit assembly(block, bolt);
+```
+Not reported: a connector whose two sides are both in emitted deliverables (also when they are
+emitted separately), a connector wholly on geometry that is not emitted (it touches no
+deliverable), and a connector to a part emitted on its own (a lone part is placed by no
+connector). A joint or dovetail that joins nothing keeps its own `E0723` / `E0794`.
+**Fix:** bind the feature once (`let thread = th();`), fuse / cut that binding into the part and
+pass the same binding to the connector — or, if the other side is a whole part, emit it with
+the assembly.
+
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
 `nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
 `datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
@@ -832,6 +859,11 @@ This diagnostic names the connector, its partner and the direction, e.g. ``part 
 its pin / guide: its `pivot` with part #1 leaves it free to slide along (0.000, 0.000, 1.000) —
 nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line reads `free to slide
 off its pin / guide`).
+
+A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
+measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
+beyond it, before the carriage is clear of its guide, is `INDETERMINATE` (unproven, never a
+pass), not this error. With nothing in the way at all, the carriage slides off (`E0366`).
 
 Exit `1`. (Without OCCT the proof is `INDETERMINATE` — exit `3`, never a pass.)
 **Fix:** a nest — close something constrained over it (a bolted cover), key a non-round part, or
@@ -2942,8 +2974,50 @@ active-turn bow envelope.
 Every supported installation order has a witnessed obstruction or impossible
 stroke. The diagnostic identifies the spring and the blocked action.
 
+It is also the verdict of a proven GUIDE CONFLICT ("no mounting order among datum's
+moves: … may compress printed coil spring #n only with its guide … already fastened to
+the first seat …, but with … in, … cannot go in"): a printed coil whose guide is a third
+part, where the closing member must compress the coil with the guide already fastened to
+the first seat, yet every straight path of the closing member to its seat is a witnessed
+collision with the guide, a first seat it closes or a fixed part — and its guides cannot
+CARRY it in either. The search is not run: no order of its moves exists. The message names
+the part met in each direction and why the carry is refused. It is a statement about
+datum's moves, not a proof that no person could assemble the design.
+
+The CARRY is datum's move for such a closing member: it is held one stroke short of its
+place with its coils standing relaxed under it; each guide goes in through it and its coil
+until the guide's stop (a shoulder, a head) meets it; then all of them go home together
+through the closing stroke, the coils compressing on the guides. A closing member with parts
+fastened to it goes in as that pre-assembled group. The carry is refused, with a witness and
+so NO-ORDER, only when a guide is too short to reach into the coil's turns at the start of the
+stroke ("… short of spring #N's active turns …: the loaded turns there would ride on no
+guide"). Everything else it cannot prove leaves it unproven (`W0832`, INDETERMINATE), with the
+reason: a guide that does not touch the closing member in the finished assembly ("does not
+touch … (X mm apart)": it is no stop, though it might still go in on its own through the held
+member, a carry datum does not plan); a guide the closing member is not measured bearing on
+along the push ("is not measured bearing on …": pushing it is not proven to carry the member
+home); an end stop of the closing member that guides none of the coils it closes ("guides none
+of the coils it closes"); a guide that is a bore round the coil (the carry is measured for rods
+only); a stroke of more than 256 half-wire slabs (CAPTIVITY probes at most 256); a square
+shoulder of a guide moving into the loaded
+turns that sat on a thinner section below it, where a turn more off-centre than the bore's
+clearance on the wider section would catch under load ("ends in a square shoulder … mm from
+the first seat"; where the turns sit inside their play is not measured, even with a seat
+recess centring the coil's end); any other face of a guide toward the first seat inside the
+loaded turns (a key, a flat, a polygon or cone section, an off-axis collar); a sweep of the
+carry not certified clear (including a guide threading past hardware the closing member's
+group carries in); and a carry open to the closing member but not tried in a state ("the carry
+of … is not tried here: …": guides fastened to each other, hardware on a guide or between the
+closing member's group and a part outside it, a relaxed leaf standing, no hold). Continuing the wider section past the loaded turns removes the
+shoulder reason. The finished-state guide
+rule (active turns within t/2 of radial play, E0837) is not asked of the stroke: what the
+carry needs there is CAPTIVITY, guide material inside the coil's bore over every wire
+thickness the turns pass.
+
 **Fix:** clear the relaxed entry, change the closure order, or provide enough
-travel to preload the spring.
+travel to preload the spring. For a guide conflict: give the coil a guide that is in
+before the closing member compresses it (a guide on the first seat itself, or a guide part
+the closing member can still pass on its way in).
 
 #### E0841 — invalid spring statics binding or contact model
 
@@ -3077,7 +3151,18 @@ mode — a part set down on a `rest`, say) moves as its loops do: its travel is 
 any loop's, and only a stop reaction or driver effort asked for can still lack a bound. A
 printed spring's clearance from a linkage the driver moves (a part on neither of the two
 translating sides) is then bounded by where that linkage really goes: its sampled poses,
-each grown by its certified travel to the next sample.
+each grown by its certified travel to the next sample. Where that box still meets the
+printed coil's swept box, the linkage's own solid is measured against the coil's swept tube:
+clear when, in every sample interval, its separation at one end exceeds that interval's travel.
+A part every coupling of which to the moving side (connectors, spring seats and guides,
+`spring_stop`s) runs through the ground's rigid side, and that is held there only by `rest`s
+and fixing connectors — a part set down on the frame — does not move in the sweep: its own
+box and solid bound it (one on a free pivot, slide or rail is still bounded by its whole free
+travel). Each sweep holds every other driver
+at its pose (its `at`), so a joint of such a driver counts as fixed in that sweep: a coil whose
+two seats then sit on one rigid side keeps its shape, and a part the driver carries across the
+coil's axis is clear when its separation from the coil's tube at an end of the travel exceeds
+the whole travel.
 
 **Fix:** bound or constrain the driver, simplify the spring seats or guides, or
 increase moving clearance over the reported interval.
@@ -3103,8 +3188,35 @@ Other mounting orders can remain open for verification. Environment geometry
 as the rigid order search does — unless a moving part carries it (`attach`) or a spring
 bears on it.
 
+The search also withdraws a turning screw first only as far as its thread needs
+(plus 1 mm) and then sideways, takes a group of parts fastened only to each other
+out as one unit (put together on its own, then inserted whole, with the bolts and panel
+nuts fastening it swept along), and lets one closing
+member of a printed coil or strip be HELD until the parts that take its push are in:
+every `slide` / `rail` of it runs along the push, sits at its end stop, is measured
+engaged on its finished guide, ends on a part fastened to the first seat, and together
+they lock its spin (a keyed rail or two round slides on distinct axes); it bears
+measurably on one of them. The mounting instructions then say to HOLD the member until
+that part is in (naming its step), and its release step says to let any adhesive joint
+carrying the push cure first. The coil's guide
+must be fastened to the first seat before the closing member compresses the coil, held or
+not ("printed coil guide must be fixed to the first seat during installation"); when the
+closing member provably cannot go in once that guide is in, the verdict is the determinate
+`E0840` guide conflict instead of a search stall, unless its guides can CARRY it in (see
+`E0840`); the carry is planned in the instructions ("Bring `lid` in … to 2 mm short of its
+place … Push `rod1` in … until its stop meets `lid`. Then push … together 2 mm further").
+W0832 names a carry that is not proven (the full list is under `E0840`): a guide that touches
+the closing member but is no measured end stop of it or that it is not measured bearing on, a
+bore guide, a guide section ending inside the loaded turns in a lead-in datum does
+not measure, a coil not kept captive, a carry not tried in a state (guides fastened to each
+other, hardware on a guide, a relaxed leaf standing), a carry stroke or approach that collides
+("the carry stroke of … collides with …"), or a coil envelope met while the parts move. W0832 also names a hold that
+breaks these rules ("more than 1 closing member would have to be held at once", "printed
+coil guide must be fixed to the first seat when the held closing member is released").
+
 **Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
-and secure the closing member before releasing the preload hold. For a supported axial
+and secure the closing member before releasing the preload hold — or, for a held
+closing member, give it end stops that bear on it in the finished pose. For a supported axial
 carriage, provide a bonded stop with a finished contact face at the opening end of
 the rail and install it while holding preload. Hook-on requires a common removable keeper
 and an unobstructed slide. Strip and O-ring closure require a straight axial path. A

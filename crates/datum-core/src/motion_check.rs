@@ -964,6 +964,26 @@ struct SweepPlan {
     answers: Option<crate::geom::memo::MemoAnswers>,
 }
 
+impl SweepPlan {
+    /// Which joints this sweep prescribes at ONE value at every pose it solves, the samples
+    /// and every pose between them: every joint but the driver that is no `rest` and has an
+    /// `at` (both pose solvers fix such a joint: `mechanism::solve_geometric_pose` and the
+    /// settled statics' walk, `mechanism::StaticsWalk`, take its `at` as a driver), and
+    /// every joint the sweep overrides at its pose ([`Self::fixed`]). Indexed by joint.
+    fn held(&self, design: &Design) -> Vec<bool> {
+        design
+            .mech_joints
+            .iter()
+            .enumerate()
+            .map(|(k, joint)| {
+                k != self.joint
+                    && joint.kind != MechKind::Rest
+                    && (joint.at.is_some() || self.fixed.iter().any(|&(f, _, _)| f == k))
+            })
+            .collect()
+    }
+}
+
 /// A sweep's spring half, as [`SpringSweep::merge_into`] folds it into the sweep.
 #[derive(Default)]
 struct SpringSweep {
@@ -1051,7 +1071,8 @@ impl SpringSide<'_, '_> {
         let (lo, hi) = (plan.lo, plan.hi);
         let kind = actual.mech_joints[j].kind;
         let mut out = SpringSweep::default();
-        let spring_motion = self.scene.and_then(|scene| scene.bounded_motion(j));
+        let held = plan.held(actual);
+        let spring_motion = self.scene.and_then(|scene| scene.bounded_motion(j, &held));
         let affine_translation = self.finished.is_some()
             && spring_motion
                 .as_ref()
@@ -2816,7 +2837,7 @@ struct ClipBody {
 type ClipCache = std::collections::BTreeMap<(usize, [i64; 4]), Result<Option<ClipBody>, String>>;
 
 /// The half-space `n · x ≥ c` (`n` unit) as a solid box covering all of `around` on its side.
-fn half_space(
+pub(crate) fn half_space(
     backend: &mut impl GeometryBackend,
     n: [f64; 3],
     c: f64,
@@ -2990,7 +3011,9 @@ impl<B: GeometryBackend> Sampler for SplitSampler<'_, B> {
 /// in neither: a narrow stop on the guide is in `S⁺` and is found. A side whose two parts
 /// still touch (a key on its tunnel's floor that also meets the tunnel's wall) is split the
 /// same way again, at its own flush plane and within its share of the allowance, every plane
-/// the moving part was clipped at staying put — at most [`SPLIT_DEPTH`] planes deep. Anything
+/// the moving part was clipped at staying put — at most [`SPLIT_DEPTH`] planes deep, never at
+/// a plane split at before. Which plane is split at ([`crate::collide::contact_plane`]: one
+/// the moving body lies flush in first) only chooses the certificate tried. Anything
 /// else is INDETERMINATE (never a pass); a collision of either part is the pair's. The still
 /// bodies' clips are shared (`clips`).
 #[allow(clippy::too_many_arguments)]
@@ -3039,7 +3062,7 @@ fn split_contacts<B: GeometryBackend>(
         );
         return result;
     };
-    let Some((n, c)) = crate::collide::contact_plane(&mi.moved(&r0), &si) else {
+    let Some((n, c)) = crate::collide::contact_plane(&mi.moved(&r0), &si, &[]) else {
         fail(&mut result, a0, b0, "they touch in no flush plane");
         return result;
     };
@@ -3064,7 +3087,15 @@ fn split_contacts<B: GeometryBackend>(
         clips,
         judged,
     };
-    match split.runs(bodies, &[], contacts, (r0, n, c), MOTION_ALLOWANCE_MM3, 0) {
+    match split.runs(
+        bodies,
+        &[],
+        &[],
+        contacts,
+        (r0, n, c),
+        MOTION_ALLOWANCE_MM3,
+        0,
+    ) {
         Ok(()) => {
             result.detail = certified_detail(result.min_separation, true);
             result
@@ -3146,12 +3177,14 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
     /// Certify the touching intervals `contacts` of `moving` against `still` by splitting them
     /// at their flush plane `n · x = c` (found at relative pose `r0`) within `allowance` mm³,
     /// every plane the moving part was clipped at so far staying put (`drift`). A side that
-    /// still touches is split again at its own plane, [`SPLIT_DEPTH`] levels deep.
+    /// still touches is split again at its own plane, [`SPLIT_DEPTH`] levels deep — never at
+    /// one of the planes split at before (`cut`, the world planes of the enclosing splits).
     #[allow(clippy::too_many_arguments)]
     fn runs(
         &mut self,
         (moving, still): (SplitBody, SplitBody),
         drift: &[([f64; 3], Transform, f64)],
+        cut: &[([f64; 3], f64)],
         contacts: &[[Pt; 3]],
         (r0, n, c): (Transform, [f64; 3], f64),
         allowance: f64,
@@ -3167,6 +3200,9 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
             .map(|c| c[2].q)
             .fold(f64::NEG_INFINITY, f64::max);
         let open = |a: f64, b: f64, why: &str| Err(SplitEnd::Open(a, b, why.to_string()));
+        // The planes split at so far, this one with them: a deeper split skips them all.
+        let mut cut_here = cut.to_vec();
+        cut_here.push((n, c));
         // The plane in the moving body's frame at `r0`: `nm · p = cm`.
         let rt = r0.rot;
         let nm: [f64; 3] =
@@ -3331,19 +3367,17 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
                 }
                 if let Some([qa, _, qb]) = cert.contacts.first() {
                     // They touch on that side too: split it again at its own plane.
-                    // The plane just split at again is no progress: the clip's own cut face, a
-                    // hair from the face it was cut off at, reads as a contact there.
-                    let split_before = |(m, k): &([f64; 3], f64)| {
-                        (0..3).all(|i| (n[i] - m[i]).abs() <= 1e-6) && (c - k).abs() <= 1e-3
-                    };
+                    // A plane split at before is no progress: a clip's own cut face, a hair
+                    // from the face it was cut off at, reads as a contact there.
                     let again = (depth + 1 < SPLIT_DEPTH)
                         .then(|| {
                             let r = qa.rel?;
                             let plane = crate::collide::contact_plane(
                                 &sub_moving.mesh.as_ref()?.moved(&r),
                                 sub_still.mesh.as_ref()?,
+                                &cut_here,
                             )?;
-                            (!split_before(&plane)).then_some((r, plane))
+                            Some((r, plane))
                         })
                         .flatten();
                     let Some((r, (n2, c2))) = again else {
@@ -3359,6 +3393,7 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
                     self.runs(
                         (sub_moving, sub_still),
                         &sub_drift,
+                        &cut_here,
                         &cert.contacts,
                         (r, n2, c2),
                         part_allowance,
