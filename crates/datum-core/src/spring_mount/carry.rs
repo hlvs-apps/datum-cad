@@ -377,9 +377,7 @@ impl Scene<'_> {
             }
             let z = span.axial[0].min(span.axial[1]);
             let r = span.radius;
-            if r > bore + 1e-6 || !(z + stroke > end + 1e-6 && z < length - end - 1e-6) {
-                // Outside the coil's bore (the guide's head over the coil, say), or out of the
-                // loaded turns: no turn rides on it.
+            if !(z + stroke > end + 1e-6 && z < length - end - 1e-6) {
                 continue;
             }
             let thickness = c.coil.thickness;
@@ -504,15 +502,17 @@ impl Scene<'_> {
         // CAPTIVITY, proven: guide material inside the bore in every half-wire slab over
         // `[end - stroke, end]` (a turn's band always contains one).
         let slab = c.coil.thickness / 2.0;
-        if !(slab > 0.0 && stroke / slab <= MAX_SLABS as f64) {
+        let slabs = (stroke / slab).ceil();
+        if !(slab > 0.0 && slabs.is_finite() && slabs <= MAX_SLABS as f64) {
             return Ok(Some(format!(
                 "spring #{site}'s stroke ({} mm) is more than {MAX_SLABS} half-wire slabs: the \
                  guide inside its turns over it is not measured",
                 mm(stroke)
             )));
         }
-        let mut at = end - stroke;
-        while at < end {
+        // Counted, not accumulated: `slabs` probes, the last one ending at `end`.
+        for k in 0..slabs as usize {
+            let at = end - stroke + k as f64 * slab;
             let height = slab.min(end - at).max(1e-3);
             let present = (|| -> GeometryResult<bool> {
                 let probe = backend.cylinder(2.0 * bore, height)?;
@@ -531,7 +531,6 @@ impl Scene<'_> {
                 }
                 Err(e) => return Ok(Some(unmeasured(e))),
             }
-            at += slab;
         }
         Ok(None)
     }
