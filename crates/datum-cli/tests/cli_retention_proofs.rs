@@ -442,6 +442,57 @@ fn a_tenon_wider_than_its_keyhole_neck_is_held_wherever_the_frame_sits() {
     }
 }
 
+/// The 3.4 mm keyhole groove of [`KEYHOLE`] in a 40 mm long base, open at both ends, a 2 mm
+/// floor running on to an end block at x = 49.5..54.5 — 9.5 mm past the groove's end — and
+/// the Ø4 tenon (x = 20..30) on its rail, frame on the block.
+const KEYHOLE_SHORT: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let groove = fuse(move(rotate(cylinder(4.5mm, 51mm, datum_z()), 0, 1, 0, 90deg), -1mm, 10mm, 6mm),
+                      move(box(51mm, 3.4mm, 7mm), -1mm, 10mm - 3.4mm / 2.0, 6mm));
+    let base = fuse(cut(box(40mm, 20mm, 12mm), groove), box(54.5mm, 20mm, 2mm),
+                    move(box(5mm, 20mm, 20mm), 49.5mm, 0mm, 0mm));
+    let tenon = fuse(move(rotate(cylinder(4mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 6mm),
+                     move(box(10mm, 2.8mm, 6.6mm), 20mm, 10mm - 2.8mm / 2.0, 6mm),
+                     move(box(10mm, 20mm, 4.5mm), 20mm, 0mm, 12.5mm));
+    let along = move(rotate(fuse(cylinder(1mm, 0.2mm, datum_z()), move(cylinder(1mm, 50mm, datum_z()), 0mm, 0mm, -20mm)), 0, 1, 0, 90deg), 20mm, 10mm, 15mm);
+    let key = move(rotate(cylinder(1mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 15mm);
+    rail(provide(base.slot, S { d: 1mm }, along), provide(tenon.key, S { d: 1mm }, key), 0mm, 5mm);
+    let demo = assembly(base, tenon);
+    emit demo;
+}
+"#;
+
+// Value: protects=a groove capture holds only while the ONE section it was certified in (the
+// carriage's spokes are exact material only there) still faces the guide's walls: the
+// rearmost section station of the tenon (x = 21.25) leaves the 40 mm groove after 18.75 mm,
+// so the end block 19.5 mm ahead is no proven stop (no RETAINED; the open end stays NOT
+// RETAINED, E0366); fails_when=the engagement credits the carriage's other sections, known
+// only at sampled points, while they still face the walls (review finding outside-voice#5:
+// `(cb - ga, gb - ca)` gives 20 mm, the block counts — RETAINED); why_new=outside-voice#5;
+// seam=the kernel's rays and point classifier; no_claim=this uniform tenon is in fact still
+// 0.5 mm deep in the groove at the block — the bound is conservative there, a stop past the
+// last certified section's exit is never counted
+#[test]
+fn a_groove_capture_holds_only_while_its_certified_section_faces_the_walls() {
+    let dir = scratch("keyhole_short");
+    let f = write(&dir, "short.datum", KEYHOLE_SHORT);
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        !out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0"),
+        "the block lies past where the certified section leaves the groove's walls:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off \
+             its pin / guide this way"
+        ) && out.contains("[E0366]"),
+        "the open end:\n{out}"
+    );
+}
+
 /// The spring plunger of `datum-core`'s statics fixtures: a plate with a 7 mm square hole
 /// riding a 6 mm square key of the base (`rail`), a coil between them, a glued cap.
 const PLUNGER: &str = include_str!("../../datum-core/tests/fixtures/spring_statics_plunger.datum");

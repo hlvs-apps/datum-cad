@@ -1395,17 +1395,21 @@ const GROOVE_STATIONS: [f64; 7] = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875];
 ///   neck's two wall points; a groove open wider than its tenon never closes.
 /// - LENGTH: exact rays along the axis through every point of the certificate (its wall
 ///   points; the carriage spoke segments it uses, sampled at most [`groove::SAMPLE_MM`]
-///   apart): the guide's stretch where all its wall points are material and the carriage's
-///   where all its points are, around the station. The carriage is captured while the two
-///   overlap: the one range of relative positions around the solved pose (one certificate
-///   — its chain holds at every position in that range, so no sideways path exists before
-///   the range ends; two certificates' ranges are never joined, a carriage could change
-///   chains on the way).
+///   apart): the guide's stretch around the station where all its wall points are
+///   material, and the carriage's points must be material around the station too. The
+///   carriage is captured while its CERTIFIED section — the station's, the only one whose
+///   spokes are known to be continuous material — still faces that stretch of walls: the
+///   one range of relative positions around the solved pose (one certificate — its chain
+///   holds at every position in that range, so no sideways path exists before the range
+///   ends; the carriage's other sections, known only at the sampled points, are never
+///   credited, and two certificates' ranges are never joined, a carriage could change
+///   chains on the way). Every station and candidate within the budget is measured; each
+///   direction takes the farthest bound any one certificate proves.
 ///
 /// `None` when it cannot be measured (no kernel rays or classifier, a box unknown, no
-/// certificate at any station within the candidate budget). The section itself is exact
-/// material; along the axis, material between the sampled points is taken to follow them
-/// (as [`rod_engagement`]'s rings are).
+/// certificate at any station within the candidate budget). Every point it relies on is
+/// exact material: the carriage's spokes in the station's section, the guide's wall
+/// points along the axis.
 fn groove_engagement(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1435,7 +1439,13 @@ fn groove_engagement(
     r
 }
 
-/// [`groove_engagement`]'s search; `tried` counts the candidate centres measured.
+/// [`groove_engagement`]'s search; `tried` counts the candidate centres measured. Every
+/// station and candidate within the budget is measured, and each direction takes the
+/// largest bound among the certificates found: each certificate alone proves its range,
+/// and a move in one direction only needs one chain holding along its own path (the two
+/// directions' bounds may come from different certificates; one direction's range is
+/// never joined from two). A kernel failure ends the search with what was proven before
+/// it.
 fn groove_search(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1502,7 +1512,8 @@ fn groove_search(
             .collect()
     };
     let mut budget = GROOVE_CANDIDATES;
-    for f in GROOVE_STATIONS {
+    let mut best: Option<(f64, f64)> = None;
+    'stations: for f in GROOVE_STATIONS {
         if budget == 0 {
             break;
         }
@@ -1510,10 +1521,14 @@ fn groove_search(
         // Candidate centres: the axis point, then just inside the carriage where a ray from
         // the axis leaves it with the guide next (with clearance first, then in contact).
         let seeds = fan(u, [0.0, 0.0]);
-        let carriage_hits = backend.ray_hits(carriage, &seeds).ok()?;
-        let guide_hits = backend.ray_hits(guide, &seeds).ok()?;
+        let (Ok(carriage_hits), Ok(guide_hits)) = (
+            backend.ray_hits(carriage, &seeds),
+            backend.ray_hits(guide, &seeds),
+        ) else {
+            break;
+        };
         if carriage_hits.len() != GROOVE_RAYS || guide_hits.len() != GROOVE_RAYS {
-            return None;
+            break;
         }
         let (mut clear, mut touching) = (vec![[0.0, 0.0]], Vec::new());
         for k in 0..GROOVE_RAYS {
@@ -1548,7 +1563,7 @@ fn groove_search(
         for chunk in cands.chunks(GROOVE_BATCH) {
             budget -= chunk.len();
             *tried += chunk.len();
-            if let Some(r) = groove_try(
+            let Some(found) = groove_try(
                 backend,
                 (guide, carriage),
                 chunk,
@@ -1558,17 +1573,23 @@ fn groove_search(
                 &fan,
                 &dirs,
                 z,
-            )? {
-                return Some(r);
+            ) else {
+                break 'stations;
+            };
+            for (against, along) in found {
+                best = Some(match best {
+                    None => (against, along),
+                    Some((a, b)) => (a.max(against), b.max(along)),
+                });
             }
         }
     }
-    None
+    best
 }
 
 /// Measures [`groove_engagement`]'s candidate centres `cands` at axial position `u` (one
-/// batch of kernel queries per body) and returns the engagement of the first that proves
-/// a capture; `Ok(None)` when none does, `Err(())` when the kernel cannot answer.
+/// batch of kernel queries per body) and returns the engagement of every one that proves
+/// a capture (in candidate order); `None` when the kernel cannot answer.
 #[allow(clippy::too_many_arguments)]
 fn groove_try(
     backend: &mut impl GeometryBackend,
@@ -1580,7 +1601,7 @@ fn groove_try(
     fan: &impl Fn(f64, [f64; 2]) -> Vec<[f64; 6]>,
     dirs: &[[f64; 2]],
     z: [f64; 3],
-) -> Option<Option<(f64, f64)>> {
+) -> Option<Vec<(f64, f64)>> {
     // The centres in the carriage and outside the guide.
     let pts: Vec<[f64; 3]> = cands.iter().map(|&p| at(u, p)).collect();
     let in_carriage = backend.classify_points(carriage, &pts, 1e-4).ok()?;
@@ -1594,7 +1615,7 @@ fn groove_try(
         .map(|(p, _)| *p)
         .collect();
     if cands.is_empty() {
-        return Some(None);
+        return Some(Vec::new());
     }
     let rays: Vec<[f64; 6]> = cands.iter().flat_map(|&p| fan(u, p)).collect();
     let guide_hits = backend.ray_hits(guide, &rays).ok()?;
@@ -1602,6 +1623,7 @@ fn groove_try(
     if guide_hits.len() != rays.len() || carriage_hits.len() != rays.len() {
         return None;
     }
+    let mut found = Vec::new();
     for (n, &p) in cands.iter().enumerate() {
         let rows = n * GROOVE_RAYS..(n + 1) * GROOVE_RAYS;
         let mut walls = Vec::new();
@@ -1627,16 +1649,20 @@ fn groove_try(
             continue;
         };
         if let Some(r) = groove_length(backend, (guide, carriage), &cert, p, u, u0, at, z) {
-            return Some(Some(r));
+            found.push(r);
         }
     }
-    Some(None)
+    Some(found)
 }
 
 /// The engagement `(against, along)` of a plane capture certificate `cert` (centre `p` at
 /// axial position `u`): exact rays along the axis through its guide points and its carriage
-/// points, the stretch around `u` where every guide point is material and the one where
-/// every carriage point is, and the relative positions at which they overlap.
+/// points, the stretch `(ga, gb)` around `u` where every guide point is material (and every
+/// carriage point must be material around `u`: the section is not on a face of the
+/// carriage), and the relative positions `t` at which the certified section `u + t` still
+/// lies in `(ga, gb)`. Only section `u`'s spokes are continuous material (exact radial
+/// rays); the carriage's other sections are known at the sampled points only — a relief
+/// between two samples could break a spoke there — so they are never credited.
 #[allow(clippy::too_many_arguments)]
 fn groove_length(
     backend: &mut impl GeometryBackend,
@@ -1676,9 +1702,11 @@ fn groove_length(
     let gr = axial(&cert.guide);
     let cr = axial(&cert.carriage);
     let (ga, gb) = around(backend.ray_hits(guide, &gr).ok()?)?;
-    let (ca, cb) = around(backend.ray_hits(carriage, &cr).ok()?)?;
-    // The carriage moved by `t` along +Z overlaps the guide's stretch for t ∈ (ga − cb, gb − ca).
-    Some((cb - ga, gb - ca))
+    around(backend.ray_hits(carriage, &cr).ok()?)?;
+    // The carriage moved by `t` along +Z keeps its certified section `u + t` facing wall
+    // points that are material for u + t ∈ (ga, gb): the chain holds there and nowhere it
+    // is not proven.
+    Some((u - ga, gb - u))
 }
 
 /// A ray's crossings (`t ≥ 0`, finite), sorted, a crossing reported once per face merged.
