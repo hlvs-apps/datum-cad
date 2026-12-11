@@ -51,8 +51,10 @@ pub enum MountAction {
     WindLegs,
 }
 
+mod carry;
 mod general;
 mod hold;
+pub(crate) use carry::{CarryPlan, CarryRefusal};
 use general::GeneralInstalled;
 
 #[derive(Clone, Copy)]

@@ -659,26 +659,29 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the issue #28 verdicts ship review (2026-12-11)
 
-- **[P2] A guide that carries its closing member through the closing stroke**  
+- **[P2] The carry's remaining gaps (guide groups, lead-ins, other springs)**  
   **Priority:** P2  
-  `datum assembly` now proves the Hochhaus-Verschalung's guide conflict (msup bb0016e) up front
-  and reports NO-ORDER (E0840, exit 1) instead of INDETERMINATE: the yoke (`joch`, z 320-323)
-  compresses the three coils (yoke top -> 2 mm recesses in the head's underside, z 323-344,
-  pushing the yoke DOWN onto the legs' Ø20->Ø18 shoulders at z 320) only with their guides,
-  the legs, fastened to the head first; but with a leg in, the yoke meets the head going in
-  from above and the leg's Ø20 section going in from below (`insertion.rs` `guide_conflicts`).
-  A person pushes each leg UP from below through the yoke and its coil: the leg's shoulder
-  catches the yoke 5 mm below its seat (coil at its 26 mm free length) and lifts it the last
-  5 mm, compressing the coil on the leg. datum has no such move (a guide carrying the closing
-  member through the stroke). Even with it, datum's guide rule (active turns within t/2 =
-  1.1 mm radial play) holds only for the last 1.7 mm of that stroke: the leg's Ø18 section
-  ends 0.5 mm under the recess floor (z 343.5), and above it the Ø16 spigot leaves 1.7 mm play
-  in the coil's Ø19.4 bore.  
-  _Fix: a carry move (the guide and the closing member as one unit along the push, the coil
-  compressed on the moving guide, its active turns covered within the guide's play at every
-  length of the stroke), plus a guide that covers the active turns over the whole stroke so
-  it certifies._  
-  _Source: issue #28, the last blocker (2026-12-11)._
+  The CARRY (`spring_mount/carry.rs`, `insertion.rs` `withdraw_carry`) mounts a closing member
+  (or its fastened group) held one stroke short, its guides pushed in through it until their
+  stops meet it, then all home together. What it does not do yet:
+  - a guide that is itself a pre-assembled group (a CARRIER group). On the
+    Hochhaus-Verschalung (msup bb0016e) the bottom plate rests on the legs' Ø24->Ø20 shoulders
+    (z 231) under the lower yoke: with the shoulder rule below switched off, the carry is
+    reached at depth 188 of 216 and refused there because the lower yoke's inserts (`einsatz`)
+    meet the bottom plate 5 mm down; the plate would have to ride on the legs, which needs
+    the legs + plate halves + their screws as one carrier group;
+  - a lead-in (chamfer, cone) at the end of a guide section inside the loaded turns is not
+    measured: such a section is W0832, never certified;
+  - a D-shaped or keyed guide section is measured by its round spans only;
+  - a carry with another spring installed, or with a guide that is no measured end stop of
+    the closing member, is W0832.  
+  bb0016e itself stays NO-ORDER (E0840) by the shoulder rule: the leg's Ø18 section ends in a
+  square shoulder at z 343.5, 0.5 mm under the recess floor, and moves from 5.5 mm to 0.5 mm
+  into turns that sat on the Ø16 spigot (1.7 mm play in the Ø19.4 bore); a turn more than
+  0.7 mm off-centre catches on it, and the Ø29.1 recess lets the coil's end (Ø27.1) float 1 mm.  
+  _Fix: carrier groups in `withdraw_carry` (the carriers' fastened and resting riders swept
+  and pre-assembled like the closer's group); a measured lead-in; D-section spans._  
+  _Source: issue #28, the carry (2026-12-11)._
 
 - **[P2] A rail stop is found on the centred axial path only**  
   **Priority:** P2  

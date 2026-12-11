@@ -375,6 +375,25 @@ pub struct InsertionOrder {
     /// ONE unit. Their members stand together in [`Self::order`], in their pre-assembly
     /// order (the first is the group's base). Empty when none was needed.
     pub subassemblies: Vec<Subassembly>,
+    /// CARRIES of the spring-mounting search, in mounting order: a closing member brought
+    /// home through its closing stroke by the guides of its coils. In [`Self::order`] the
+    /// closing member stands right before its carriers. Empty when none was needed.
+    pub carries: Vec<Carry>,
+}
+
+/// One carry of the mounting order (see [`InsertionOrder::carries`]): `closer` goes in to
+/// `stroke` mm short of its seat (its coils relaxed) and is held there, each of `carriers`
+/// goes in through it and its coil until its stop meets it, and then all of them go home
+/// together, compressing the coils, along the opposite of `closer`'s withdrawal.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Carry {
+    pub closer: usize,
+    /// The guides that carry it, in the order they go in.
+    pub carriers: Vec<usize>,
+    /// The closing stroke (mm).
+    pub stroke: f64,
+    /// `(carrier, spring site)`: the coils each carrier goes in through, by carrier.
+    pub threads: Vec<(usize, usize)>,
 }
 
 /// One pre-assembled group of the mounting order (see [`InsertionOrder::subassemblies`]).
@@ -573,6 +592,7 @@ fn fold_untraced(
         withdrawal_pre: Vec::new(),
         spring_steps: Vec::new(),
         subassemblies: Vec::new(),
+        carries: Vec::new(),
     }
 }
 
@@ -600,6 +620,7 @@ fn solve_order_legacy(
             withdrawal_pre: Vec::new(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
+            carries: Vec::new(),
         };
     }
 
@@ -640,6 +661,7 @@ fn solve_order_legacy(
                 withdrawal_pre: Vec::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
+                carries: Vec::new(),
             };
         }
     };
@@ -674,6 +696,7 @@ fn solve_order_legacy(
                     withdrawal_pre: Vec::new(),
                     spring_steps: Vec::new(),
                     subassemblies: Vec::new(),
+                    carries: Vec::new(),
                 };
             }
         }
@@ -704,6 +727,7 @@ fn solve_order_legacy(
                 withdrawal_pre: Vec::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
+                carries: Vec::new(),
             };
         }
     };
@@ -767,6 +791,7 @@ fn solve_order_legacy(
                 withdrawal_pre: Vec::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
+                carries: Vec::new(),
             };
         }
 
@@ -838,6 +863,7 @@ fn solve_order_legacy(
             withdrawal_pre: Vec::new(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
+            carries: Vec::new(),
         };
     }
 }
@@ -917,6 +943,7 @@ fn solve_order_located_on(
         withdrawal_pre: Vec::new(),
         spring_steps: Vec::new(),
         subassemblies: Vec::new(),
+        carries: Vec::new(),
     };
     let hinges = crate::part_plan::hinge_prints(design, graph);
     if !hinges.is_empty() {
@@ -1452,6 +1479,7 @@ fn solve_order_located_on(
                 withdrawal_pre: chosen_pre,
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
+                carries: Vec::new(),
             };
         }
         // The first clear LEAF in member order, else the first clear member.
@@ -1669,6 +1697,7 @@ fn solve_order_located_on(
             withdrawal_pre: Vec::new(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
+            carries: Vec::new(),
         };
     }
 }
@@ -1901,6 +1930,9 @@ fn solve_spring_order(
         group_pairs: BTreeMap::new(),
         group_slides: BTreeMap::new(),
         sub_orders: BTreeMap::new(),
+        carry_plans: BTreeMap::new(),
+        carry_pairs: BTreeMap::new(),
+        carry_refusals: BTreeMap::new(),
     };
     // ENVIRONMENT geometry (`reference(…)`, imports: the field, a string drawn for one pose)
     // is not mounted, so it is absent from this search as from the rigid one
@@ -1935,10 +1967,19 @@ fn solve_spring_order(
             let mut blocked: Vec<usize> = conflicts.iter().flat_map(|(_, m)| *m).collect();
             blocked.sort_unstable();
             blocked.dedup();
+            // One witnessed conflict proves that no order exists; unproven carries alone leave
+            // the verdict open.
+            let witnessed = conflicts
+                .iter()
+                .find(|(d, _)| d.severity == crate::diag::Severity::Error);
+            let (outcome, lead) = match witnessed {
+                Some((d, _)) => (OrderOutcome::Blocked, d),
+                None => (OrderOutcome::Indeterminate, &conflicts[0].0),
+            };
             return InsertionOrder {
-                outcome: OrderOutcome::Blocked,
+                outcome,
                 blocked,
-                detail: conflicts[0].0.message.clone(),
+                detail: lead.message.clone(),
                 chain_diagnostics: conflicts.into_iter().map(|(d, _)| d).collect(),
                 ..Default::default()
             };
@@ -1953,7 +1994,16 @@ fn solve_spring_order(
             let Some(stall) = search.deepest_stall.take() else {
                 return failure(d);
             };
-            let diagnostic = if d.severity == crate::diag::Severity::Warning || search.exhausted {
+            // A closing member left at the stall that only its carry can mount: the carry's
+            // refusal is why ([`SpringSearch::guide_conflicts`]).
+            let carry = search
+                .carry_refusals
+                .iter()
+                .find(|(b, _)| stall.remaining.contains(b))
+                .map(|(_, (_, d))| d.clone());
+            let diagnostic = if let Some(carry) = carry {
+                carry
+            } else if d.severity == crate::diag::Severity::Warning || search.exhausted {
                 search.warning(&stall.diagnostic.message)
             } else {
                 stall.diagnostic
@@ -1986,6 +2036,7 @@ fn solve_spring_order(
                 order,
                 mut spring_steps,
                 subassemblies,
+                carries,
                 releases,
             } = mounted;
             for step in &mut spring_steps {
@@ -1996,6 +2047,13 @@ fn solve_spring_order(
                 detail.push_str(&format!(
                     "; parts {} go in pre-assembled",
                     member_list(&g.members)
+                ));
+            }
+            for c in &carries {
+                detail.push_str(&format!(
+                    "; #{} is carried in on {}",
+                    c.closer,
+                    member_list(&c.carriers)
                 ));
             }
             let mut holds: Vec<(usize, usize)> = spring_steps
@@ -2014,6 +2072,7 @@ fn solve_spring_order(
                 withdrawal_pre,
                 spring_steps,
                 subassemblies,
+                carries,
                 ..Default::default()
             }
         }
@@ -2028,13 +2087,14 @@ struct Mounted {
     order: Vec<usize>,
     spring_steps: Vec<crate::spring_mount::SpringStep>,
     subassemblies: Vec<Subassembly>,
+    carries: Vec<Carry>,
     /// Spring site → the member whose insertion releases its held closing member.
     releases: BTreeMap<usize, usize>,
 }
 
 impl Mounted {
     /// Append `steps` (disassembly order) in mounting order: a group's base, then its own
-    /// pre-assembly, recorded as one [`Subassembly`].
+    /// pre-assembly, recorded as one [`Subassembly`]; a carry's guides after its closer (group).
     fn extend(&mut self, steps: Vec<StepRec>) {
         for rec in steps.into_iter().rev() {
             let m = rec.member;
@@ -2053,6 +2113,14 @@ impl Mounted {
                         axis: rec.candidate.axis,
                     },
                 );
+            }
+            // A carry's guides follow its closing member (or the closer's whole group).
+            if let Some(carry) = rec.carry {
+                for &g in &carry.carriers {
+                    self.withdrawals[g] = Some(rec.candidate.axis);
+                    self.order.push(g);
+                }
+                self.carries.push(carry);
             }
             // The part whose insertion releases a hold: a group's last member, once the
             // whole pre-assembled group is in (not its base on the bench).
@@ -2258,6 +2326,9 @@ struct StepRec {
     releases: Vec<usize>,
     /// A subassembly withdrawn as one unit: its members' own pre-assembly withdrawals.
     group: Option<Vec<StepRec>>,
+    /// A CARRY ([`SpringSearch::withdraw_carry`]): `member` (the closing member) brought
+    /// home by its guides.
+    carry: Option<Carry>,
 }
 
 /// What [`SpringSearch::withdraw`] tries in one state, in order.
@@ -2267,6 +2338,8 @@ enum Trial {
     /// The subassemblies ([`SpringSearch::withdraw_groups`]) whose withdrawal begins a
     /// hold (`true`) or not.
     Groups(bool),
+    /// The carries ([`SpringSearch::withdraw_carry`]), after everything else.
+    Carry,
 }
 
 struct SpringStall {
@@ -2308,6 +2381,15 @@ struct SpringSearch<'a> {
     group_slides: BTreeMap<(usize, usize, [u64; 3], u64), Status>,
     /// Each subassembly's own mounting order once searched ([`Self::subassembly`]).
     sub_orders: BTreeMap<Vec<usize>, Option<Vec<StepRec>>>,
+    /// The CARRIES open to closing members ([`Self::guide_conflicts`]), by closing member.
+    carry_plans: BTreeMap<usize, crate::spring_mount::CarryPlan>,
+    /// The carries' sampled pair verdicts, by axis and travel bits
+    /// ([`Self::translation_clear`]).
+    carry_pairs: BTreeMap<([u64; 3], u64), PairMemo>,
+    /// The deepest refusal (by search depth, the first of equal ones) of each closing
+    /// member's carry ([`Self::withdraw_carry`]): such a member goes in no other way, so when
+    /// the search stalls with it left this is why.
+    carry_refusals: BTreeMap<usize, (usize, crate::diag::Diagnostic)>,
 }
 
 impl SpringSearch<'_> {
@@ -2372,6 +2454,7 @@ impl SpringSearch<'_> {
         let mut traced_collision = None;
         let mut collision = None;
         let mut screw_wait = None;
+        let mut guide_wait = None;
         let mut descended = false;
         let mut tried_removal = vec![false; present.len()];
         let mut tried_groups = Vec::new();
@@ -2390,9 +2473,39 @@ impl SpringSearch<'_> {
             }
             trials.push(Trial::Groups(hold));
         }
+        // The carries come last — unless one carries a HELD closing member: like a held
+        // member's own withdrawal (above), it is tried first, so the hold spans few steps.
+        if self.carry_plans.keys().any(|b| held.contains(b)) {
+            trials.insert(0, Trial::Carry);
+        } else {
+            trials.push(Trial::Carry);
+        }
         for trial in trials {
             let (m, bent) = match trial {
                 Trial::Single(m, bent) => (m, bent),
+                Trial::Carry => {
+                    let mut errors = Vec::new();
+                    let mut refused = None;
+                    if self.withdraw_carry(backend, &present, &mut errors, &mut refused)? {
+                        return Ok(());
+                    }
+                    if !errors.is_empty() {
+                        descended = true;
+                    }
+                    for d in errors {
+                        if d.severity == crate::diag::Severity::Error {
+                            blocked.get_or_insert(d);
+                        } else {
+                            unresolved.get_or_insert(d);
+                        }
+                    }
+                    // A carry open here that its sweeps refuse says more than the single
+                    // withdrawals it stands in for.
+                    if let Some(d) = refused {
+                        unresolved = Some(d);
+                    }
+                    continue;
+                }
                 Trial::Groups(hold) => {
                     let mut errors = Vec::new();
                     match self.withdraw_groups(
@@ -2420,6 +2533,21 @@ impl SpringSearch<'_> {
                 }
             };
             if tried_removal[m] {
+                continue;
+            }
+            // The third-part guide of a printed coil that stays installed: without it the
+            // coil's closing member can never leave (its straight closing path needs the guide
+            // fastened to the first seat, its carry needs the guide, the first seat cannot leave
+            // before it), so every state past this withdrawal is a dead end — not searched.
+            if let Some(site) = self.scene.installed_coil_guided_by(&present, m) {
+                tried_removal[m] = true;
+                guide_wait.get_or_insert_with(|| {
+                    self.warning(&format!(
+                        "{} guides printed coil spring #{site}, which stays installed: it cannot \
+                         leave before the coil's closing member",
+                        self.member(m)
+                    ))
+                });
                 continue;
             }
             let Some(candidates) = self.geom.cands.get(m) else {
@@ -2719,6 +2847,7 @@ impl SpringSearch<'_> {
                             springs: step,
                             releases,
                             group: None,
+                            carry: None,
                         });
                         let result = self.withdraw(backend, remaining);
                         if result.is_ok() || self.exhausted {
@@ -2748,6 +2877,7 @@ impl SpringSearch<'_> {
             .or(traced_collision)
             .or(collision)
             .or(screw_wait)
+            .or(guide_wait)
             .unwrap_or_else(|| {
                 self.warning("no rigid withdrawal was available for the spring installation")
             });
@@ -2767,35 +2897,6 @@ impl SpringSearch<'_> {
         Err(d)
     }
 
-    /// GUIDE CONFLICTS, proven before the search: a printed coil whose guide `g` is a third
-    /// part, where the closing member `b` can never leave while `g` is present. Then no
-    /// complete withdrawal sequence exists among [`Self::withdraw`]'s moves, and the search
-    /// would only spend its budget on orders of the unrelated parts. The proof, for a coil
-    /// with first seat `a`:
-    ///
-    /// - `b` must be withdrawn (it is no fixed part) and only on its own: a spring seat is in
-    ///   no group ([`Self::groups`]), and `b` is no attached reference of another part (that
-    ///   case is not claimed here); its withdrawal is a plain straight one
-    ///   ([`Self::plain_closer`]: else its straight sweep is not its motion and nothing is
-    ///   claimed);
-    /// - the first seat of every spring `b` closes axially is present when `b` leaves
-    ///   ([`crate::spring_mount::Scene::axial_first_seats`]: none can leave before `b`), and
-    ///   so are the fixed parts that no other part carries (a carried reference leaves with
-    ///   its owner). With `a` present, `b`'s withdrawal opens the coil, and
-    ///   `general.rs` `axial_path` accepts that only with `g` present and fastened to `a`
-    ///   (held or not: "printed coil guide must be fixed to the first seat during
-    ///   installation");
-    /// - with `g` and those seats and fixed parts present, every straight candidate of `b` is
-    ///   judged rigid `Fail` against one of them — a pair verdict, the same in every state,
-    ///   and a row with one failing pair fails ([`LocatedGeom::row_verdict`]) — and its bent
-    ///   candidates are never tried for a spring seat. A rigid failure is excused only for a
-    ///   torsion hub that is the only spring ([`crate::spring_mount::Scene::torsion_hub`]),
-    ///   never next to a printed coil.
-    ///
-    /// So `b` can leave neither with `g` (collision) nor without it (no guide). Each
-    /// conflict is a witnessed `E0840`; a pair that is only indeterminate proves nothing and
-    /// leaves the question to the search. Returns each conflict with its closing member and
-    /// guide.
     /// Whether closing member `b` leaves by a PLAIN straight withdrawal only, so that a
     /// straight sweep's collision is the whole story: no joint motion (keyed turn, snap
     /// region), no snap partners or presses, no lock, nothing unbuilt — as
@@ -2837,12 +2938,50 @@ impl SpringSearch<'_> {
         plain && !turning && self.screws.get(b).is_some_and(Vec::is_empty)
     }
 
+    /// GUIDE CONFLICTS, proven before the search: a printed coil whose guide `g` is a third
+    /// part, where the closing member `b` can never leave while `g` is present. Then no
+    /// complete withdrawal sequence exists among [`Self::withdraw`]'s moves, and the search
+    /// would only spend its budget on orders of the unrelated parts. The proof, for a coil
+    /// with first seat `a`:
+    ///
+    /// - `b` must be withdrawn (it is no fixed part) and only on its own: a spring seat is in
+    ///   no group ([`Self::groups`]), and `b` is no attached reference of another part (that
+    ///   case is not claimed here); its withdrawal is a plain straight one
+    ///   ([`Self::plain_closer`]: else its straight sweep is not its motion and nothing is
+    ///   claimed);
+    /// - the first seat of every spring `b` closes axially is present when `b` leaves
+    ///   ([`crate::spring_mount::Scene::axial_first_seats`]: none can leave before `b`), and
+    ///   so are the fixed parts that no other part carries (a carried reference leaves with
+    ///   its owner). With `a` present, `b`'s withdrawal opens the coil, and
+    ///   `general.rs` `axial_path` accepts that only with `g` present and fastened to `a`
+    ///   (held or not: "printed coil guide must be fixed to the first seat during
+    ///   installation");
+    /// - with `g` and those seats and fixed parts present, every straight candidate of `b` is
+    ///   judged rigid `Fail` against one of them — a pair verdict, the same in every state,
+    ///   and a row with one failing pair fails ([`LocatedGeom::row_verdict`]) — and its bent
+    ///   candidates are never tried for a spring seat. A rigid failure is excused only for a
+    ///   torsion hub that is the only spring ([`crate::spring_mount::Scene::torsion_hub`]),
+    ///   never next to a printed coil.
+    ///
+    /// So `b` can leave neither with `g` (collision) nor without it (no guide): among single
+    /// parts and pre-assembled groups no order exists, and only a CARRY can mount `b` — its
+    /// guides bringing it home through the closing stroke ([`crate::spring_mount::CarryPlan`],
+    /// [`Self::withdraw_carry`]). Whether that move is open to `b` depends on `b`, its coils
+    /// and their guides alone ([`crate::spring_mount::Scene::carry_rule`]): when it is, no
+    /// conflict is claimed and its plan is kept for the search; when the rule refuses it
+    /// (witnessed), the conflict is an `E0840` (NO-ORDER); when the rule cannot be proven
+    /// either way, a `W0832` (INDETERMINATE). A pair that is only indeterminate proves nothing
+    /// and leaves the question to the search. Returns each conflict with its closing member
+    /// and guide.
     fn guide_conflicts(
         &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
     ) -> Result<Vec<(crate::diag::Diagnostic, [usize; 2])>, crate::diag::Diagnostic> {
         let mut found = Vec::new();
+        // The carry rule per closing member, once.
+        let mut rules: BTreeMap<usize, Result<(), crate::spring_mount::CarryRefusal>> =
+            BTreeMap::new();
         for (i, a, b, g) in self.scene.third_part_coil_guides() {
             let carried = |m: usize| self.attached.iter().any(|group| group.contains(&m));
             let here = |m: usize| present.get(m).copied().unwrap_or(false);
@@ -2919,19 +3058,57 @@ impl SpringSearch<'_> {
                 })
                 .collect::<Vec<_>>()
                 .join("; ");
+            let rule = match rules.get(&b) {
+                Some(rule) => rule.clone(),
+                None => {
+                    let names = &self.names;
+                    let name = |m: usize| format!("`{}` (member #{m})", names[m]);
+                    let mark = backend.arena_mark();
+                    let rule = self.scene.carry_rule(backend, b, &name);
+                    if let Err(e) = backend.arena_truncate(mark) {
+                        return Err(self.warning(&e.message));
+                    }
+                    let rule = rule.map(|plan| {
+                        self.carry_plans.insert(b, plan);
+                    });
+                    rules.insert(b, rule.clone());
+                    rule
+                }
+            };
+            let Err(refusal) = rule else {
+                // The guides can carry `b` in: the search tries it.
+                continue;
+            };
             let (seat, closer, guide) = (self.member(a), self.member(b), self.member(g));
             let site = self.scene.general_site(i);
-            let diagnostic = self.scene.general_diagnostic(
-                i,
-                format!(
-                    "no mounting order among datum's moves: {closer} may compress printed coil \
-                     spring #{site} only with its guide {guide} already fastened to the first \
-                     seat {seat}, but with {guide} in, {closer} cannot go in ({ways}). Putting \
-                     the guide in together with the closing member (the guide carrying it \
-                     through the closing stroke) is not one of datum's moves"
-                ),
-                "E0840",
+            let conflict = format!(
+                "{closer} may compress printed coil spring #{site} only with its guide {guide} \
+                 already fastened to the first seat {seat}, but with {guide} in, {closer} cannot \
+                 go in ({ways})"
             );
+            let carry = format!(
+                "its guides carrying {closer} in (each in through it and its relaxed coil, then \
+                 all home together through the closing stroke)"
+            );
+            let (why, code) = if refusal.witnessed {
+                (
+                    format!(
+                        "no mounting order among datum's moves: {conflict}; and not by {carry}: {}",
+                        refusal.why
+                    ),
+                    "E0840",
+                )
+            } else {
+                (
+                    format!(
+                        "no mounting order among single parts and pre-assembled groups: \
+                         {conflict}; and {carry} is not proven: {}",
+                        refusal.why
+                    ),
+                    "W0832",
+                )
+            };
+            let diagnostic = self.scene.general_diagnostic(i, why, code);
             found.push((diagnostic, [b, g]));
         }
         Ok(found)
@@ -3127,6 +3304,7 @@ impl SpringSearch<'_> {
                     springs: Vec::new(),
                     releases,
                     group: Some(inner),
+                    carry: None,
                 });
                 match self.withdraw(backend, after) {
                     Ok(()) => return Ok(true),
@@ -3140,6 +3318,381 @@ impl SpringSearch<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// CARRY withdrawal ([`crate::spring_mount::CarryPlan`]): in the mounting order the
+    /// closing member `b` goes in to one stroke short of its seat with its coils relaxed and is
+    /// held there, each guide that carries it goes in through `b` and its coil until its stop
+    /// meets `b`, and `b` and its guides go home together through the closing stroke. Here,
+    /// in reverse, the unit leaves at once. For a carry open to `b`
+    /// ([`Self::guide_conflicts`]) whose unit is in `present` — no fixed, carried or
+    /// carrying member, every one plain ([`Self::plain`]), no printed screw engaged, the
+    /// coils ready ([`crate::spring_mount::Scene::carry_ready`]) and the hold transition
+    /// allowed — it certifies, each member swept straight along the carry's axis from its
+    /// finished pose on the sampled sweeps and CONTINUOUSLY ([`Self::translation_clear`]):
+    ///
+    /// - the STROKE: every member of the unit over the stroke, against every present part
+    ///   outside it;
+    /// - `b`'s approach: over its retraction past the assembly, against the parts outside the
+    ///   unit (its guides are not in yet; the path from one stroke out is part of it);
+    /// - each guide's approach: over its retraction plus the stroke, against every other
+    ///   present part — the parts that stay at their finished poses (its path from its stop
+    ///   pose out is part of it), and `b` and the other guides at their stroke-out poses
+    ///   (relative to them it moves over its retraction at most);
+    /// - the coils' envelopes ([`crate::spring_mount::Scene::carry_coils`]).
+    ///
+    /// Returns `Ok(true)` when a carry led to a complete order; a failure after the descent
+    /// goes to `errors`, the first refused sweep to `refused`.
+    fn withdraw_carry(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        errors: &mut Vec<crate::diag::Diagnostic>,
+        refused: &mut Option<crate::diag::Diagnostic>,
+    ) -> Result<bool, crate::diag::Diagnostic> {
+        if self.sub_base.is_some() {
+            return Ok(false);
+        }
+        let geom = self.geom;
+        let n = present.len();
+        let plans: Vec<crate::spring_mount::CarryPlan> =
+            self.carry_plans.values().cloned().collect();
+        for plan in plans {
+            let b = plan.closer;
+            // Why the carry is not tried here (profiling only — never read by a decision).
+            let skip = |why: &str| {
+                if crate::ride_assembly::profiling() {
+                    eprintln!(
+                        "[assembly-profile]     mounting search: no carry of #{b} at depth {}: {why}",
+                        self.steps.len()
+                    );
+                }
+            };
+            let here = |m: usize| present.get(m).copied().unwrap_or(false);
+            if let Some(&m) = std::iter::once(&b)
+                .chain(&plan.carriers)
+                .find(|&&m| !here(m))
+            {
+                skip(&format!("#{m} is out"));
+                continue;
+            }
+            // The closer's GROUP: the closer and the present parts fastened to it (not
+            // through a carrier) — put together on its own first, it goes in as one unit.
+            let Some(group) = self.closer_group(present, b, &plan.carriers) else {
+                skip("a carrier or a fixed part is fastened to the closing member");
+                continue;
+            };
+            let unit: Vec<usize> = group.iter().chain(&plan.carriers).copied().collect();
+            let inside: Vec<bool> = (0..n).map(|m| unit.contains(&m)).collect();
+            let carried = |m: usize| self.attached.iter().any(|g| g.contains(&m));
+            if let Some(&m) = unit.iter().find(|&&m| {
+                self.fixed[m]
+                    || carried(m)
+                    || !self.attached[m].is_empty()
+                    || !self.plain(m)
+                    || (m != b && self.scene.is_spring_seat(m))
+            }) {
+                skip(&format!(
+                    "#{m} is fixed, attached, not plain or another spring seat"
+                ));
+                continue;
+            }
+            if let Some(&m) = unit.iter().find(|&&m| {
+                self.screws[m].iter().any(|s| {
+                    here(s.hole) && here(s.thread) && !(inside[s.hole] && inside[s.thread])
+                })
+            }) {
+                skip(&format!("#{m} is still in a printed thread"));
+                continue;
+            }
+            if !self.scene.carry_ready(present, &plan, &inside) {
+                skip("its coils are not ready (another spring, hardware, or no hold)");
+                continue;
+            }
+            let Some(hardware) = self.scene.carried_hardware(&inside) else {
+                skip("its carried hardware is unmeasured");
+                continue;
+            };
+            let mut after = present.to_vec();
+            for &m in &unit {
+                after[m] = false;
+            }
+            let Ok(releases) = self.scene.hold_transition(present, &after) else {
+                skip("the hold transition is refused");
+                continue;
+            };
+            let axis = plan.axis;
+            let stroke = plan.stroke;
+            let outside: Vec<bool> = (0..n).map(|o| present[o] && !inside[o]).collect();
+            let mut sweeps: Vec<(usize, f64, Vec<bool>, &str)> = unit
+                .iter()
+                .map(|&m| (m, stroke, outside.clone(), "the carry stroke"))
+                .collect();
+            let mut riders = Vec::with_capacity(group.len());
+            for &m in &group {
+                let travel = retraction_along(&geom.boxes, &geom.boxes[m], axis);
+                sweeps.push((
+                    m,
+                    travel,
+                    outside.clone(),
+                    "the approach to its carried start",
+                ));
+                riders.push((m, travel));
+            }
+            let mut threading = Vec::with_capacity(plan.carriers.len());
+            for &g in &plan.carriers {
+                let travel = retraction_along(&geom.boxes, &geom.boxes[g], axis) + stroke;
+                let mut others = present.to_vec();
+                others[g] = false;
+                sweeps.push((g, travel, others, "the approach through the closing member"));
+                threading.push((g, travel));
+            }
+            let mut failure = None;
+            for (m, travel, against, what) in sweeps {
+                let (status, obstacle) =
+                    self.translation_clear(backend, m, axis, travel, &against)?;
+                if status != Status::Pass {
+                    let verb = if status == Status::Fail {
+                        "collides with"
+                    } else {
+                        "could not be measured against"
+                    };
+                    let mut message = format!(
+                        "{} of {} ({} mm {}) {verb}",
+                        what,
+                        self.member(m),
+                        crate::mounting::fmt(travel),
+                        crate::mounting::direction_words(axis.map(|x| -x)),
+                    );
+                    match obstacle {
+                        Some(o) => message.push_str(&format!(" {}", self.member(o))),
+                        None => message.push_str(" a present part"),
+                    }
+                    failure = Some(self.warning(&message));
+                    break;
+                }
+            }
+            // The hardware fastening the group's members to each other was put in on the
+            // bench: it comes in with the group, swept like a member against the parts
+            // outside the unit (its stroke moves it with everything it could meet in the unit).
+            let mark = backend.arena_mark();
+            if failure.is_none() {
+                'hardware: for &(handle, bounds) in &hardware {
+                    let travel = retraction_along(&geom.boxes, &bounds, axis);
+                    for o in (0..n).filter(|&o| outside[o]) {
+                        let status = continuous_translation_status(
+                            backend,
+                            handle,
+                            geom.handles[o],
+                            (bounds, geom.boxes[o]),
+                            axis,
+                            travel,
+                        );
+                        if status != Status::Pass {
+                            failure = Some(self.warning(&format!(
+                                "the hardware carried in with {} is not certified clear of {}",
+                                self.member(b),
+                                self.member(o)
+                            )));
+                            break 'hardware;
+                        }
+                    }
+                }
+            }
+            if let Err(e) = backend.arena_truncate(mark) {
+                return Err(self.warning(&e.message));
+            }
+            if let Some(d) = failure {
+                self.refuse_carry(b, &d);
+                refused.get_or_insert(d);
+                continue;
+            }
+            let mark = backend.arena_mark();
+            let coils = self
+                .scene
+                .carry_coils(backend, present, &plan, &inside, &riders, &threading);
+            if let Err(e) = backend.arena_truncate(mark) {
+                return Err(self.warning(&e.message));
+            }
+            let springs = match coils {
+                Ok(springs) => springs,
+                Err(d) => {
+                    self.refuse_carry(b, &d);
+                    refused.get_or_insert(d);
+                    continue;
+                }
+            };
+            // A group must be pre-assemblable on its own.
+            let (base, inner) = if group.len() > 1 {
+                match self.subassembly(backend, &group)? {
+                    Some(inner) => (group_base(geom, &group), Some(inner)),
+                    None => {
+                        let d = self.warning(&format!(
+                            "the parts fastened to {} cannot be put together with it on their own",
+                            self.member(b)
+                        ));
+                        self.refuse_carry(b, &d);
+                        refused.get_or_insert(d);
+                        continue;
+                    }
+                }
+            } else {
+                (b, None)
+            };
+            let approach = riders.iter().map(|&(_, t)| t).fold(0.0, f64::max);
+            self.steps.push(StepRec {
+                member: base,
+                candidate: Candidate {
+                    axis,
+                    retraction: approach,
+                    pre: None,
+                },
+                springs,
+                releases,
+                group: inner,
+                carry: Some(Carry {
+                    closer: b,
+                    carriers: plan.carriers.clone(),
+                    stroke,
+                    threads: plan.threads.clone(),
+                }),
+            });
+            match self.withdraw(backend, after) {
+                Ok(()) => return Ok(true),
+                Err(d) if self.exhausted => return Err(d),
+                Err(d) => {
+                    self.steps.pop();
+                    errors.push(d);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Record a refusal `d` of closing member `b`'s carry at the current depth
+    /// ([`Self::carry_refusals`]).
+    fn refuse_carry(&mut self, b: usize, d: &crate::diag::Diagnostic) {
+        let depth = self.steps.len();
+        if self
+            .carry_refusals
+            .get(&b)
+            .is_none_or(|&(deepest, _)| depth > deepest)
+        {
+            self.carry_refusals.insert(b, (depth, d.clone()));
+        }
+    }
+
+    /// The closing member `b`'s fastened GROUP in `present` ([`Self::withdraw_carry`]): `b`
+    /// and every present part joined to it through fastening connectors ([`binds`]) without
+    /// passing a carrier, ascending — or `None` when a carrier or a fixed part is in it.
+    fn closer_group(&self, present: &[bool], b: usize, carriers: &[usize]) -> Option<Vec<usize>> {
+        let n = present.len();
+        let mut inside = vec![false; n];
+        inside[b] = true;
+        let mut todo = vec![b];
+        while let Some(m) = todo.pop() {
+            for e in &self.geom.graph.edges {
+                if !(e.a == m || e.b == m) {
+                    continue;
+                }
+                let other = if e.a == m { e.b } else { e.a };
+                let fastened = self
+                    .geom
+                    .design
+                    .connectors
+                    .get(e.connector)
+                    .is_some_and(|c| binds(c.kind));
+                if !fastened || other >= n || !present[other] || inside[other] {
+                    continue;
+                }
+                if carriers.contains(&other) || self.fixed[other] {
+                    return None;
+                }
+                inside[other] = true;
+                todo.push(other);
+            }
+        }
+        Some((0..n).filter(|&m| inside[m]).collect())
+    }
+
+    /// Member `m` translated `travel` mm along `axis` from its finished pose, against every
+    /// member in `against`: its sampled sweeps ([`LocatedGeom::group_specs`], memo by axis
+    /// and travel) and then CONTINUOUSLY ([`continuous_slide_status`]) — the verdict and,
+    /// when it is not `Pass`, the member that decided it.
+    fn translation_clear(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        axis: [f64; 3],
+        travel: f64,
+        against: &[bool],
+    ) -> Result<(Status, Option<usize>), crate::diag::Diagnostic> {
+        let geom = self.geom;
+        let n = against.len();
+        let key = (axis.map(f64::to_bits), travel.to_bits());
+        let mut memo = self
+            .carry_pairs
+            .remove(&key)
+            .unwrap_or_else(|| PairMemo::new(n));
+        let mark = backend.arena_mark();
+        let row = geom.row_verdict(backend, &mut memo, m, against, Status::Pass, &|o| {
+            PairSpecs {
+                twist: None,
+                sweeps: geom.group_specs(m, o, axis, travel),
+            }
+        });
+        let obstacle = (row != Status::Pass)
+            .then(|| (0..n).find(|&o| o != m && against[o] && memo.get(m, o) == Some(row)))
+            .flatten();
+        self.carry_pairs.insert(key, memo);
+        let mut verdict = (row, obstacle);
+        if row == Status::Pass {
+            for o in (0..n).filter(|&o| o != m && against[o]) {
+                let slide_key = (m, o, key.0, key.1);
+                let st = match self.group_slides.get(&slide_key) {
+                    Some(&st) => st,
+                    None => {
+                        let st = match (geom.sboxes[m], geom.sboxes[o]) {
+                            (Some(mb), Some(sb)) => continuous_slide_status(
+                                backend,
+                                geom.handles[m],
+                                &mb,
+                                geom.handles[o],
+                                &sb,
+                                axis,
+                                travel,
+                                PRESS_FIT_ALLOWANCE,
+                                geom.coax.contains(m, o),
+                            ),
+                            _ => Status::Indeterminate,
+                        };
+                        self.group_slides.insert(slide_key, st);
+                        st
+                    }
+                };
+                if st != Status::Pass {
+                    verdict = (st, Some(o));
+                    break;
+                }
+            }
+        }
+        if let Err(e) = backend.arena_truncate(mark) {
+            return Err(self.warning(&e.message));
+        }
+        Ok(verdict)
+    }
+
+    /// Whether member `m`'s withdrawal is a plain straight one: no joint motion, no snap
+    /// partners or presses, no lock, nothing unbuilt ([`Self::groups`]' members, the carry's).
+    fn plain(&self, m: usize) -> bool {
+        matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
+            && self.geom.extra.get(m).is_some_and(|extra| {
+                !(extra.unbuilt
+                    || extra.carved_self.is_some()
+                    || !extra.partners.is_empty()
+                    || !extra.press.is_empty()
+                    || !extra.locked_by.is_empty())
+            })
     }
 
     /// The fastened groups of [`Self::withdraw_groups`] in `present`, each ascending, in

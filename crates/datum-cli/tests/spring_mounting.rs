@@ -1033,11 +1033,13 @@ fn main() {
 "#;
 
 // Value: protects=the refusals of a hold: no more than one closing member held at once, and a
-// printed coil's guide fastened to the first seat when the hold ends; fails_when=either guard in
-// `hold_transition` is dropped and an order is reported; why_new=no test reached them;
-// seam=LATE_GUIDE's rod (its head cannot pass the lid) is now a proven guide conflict (E0840,
-// `a_held_lid_compresses_its_coil_only_on_a_guide_already_in`), so the release guard is reached
-// through LATE_GUIDE_VIA_KEEPER, whose rod comes after the lid only through the keeper;
+// printed coil's guide never put in after its coil's closing member (here: through a keeper
+// whose pins go through the lid); fails_when=the two-closer guard in `hold_transition` is
+// dropped, or a late guide is certified, and an order is reported; why_new=no test reached
+// them; seam=LATE_GUIDE's rod (its head cannot pass the lid) is a proven guide conflict (E0840,
+// `a_held_lid_compresses_its_coil_only_on_a_guide_already_in`); in LATE_GUIDE_VIA_KEEPER the
+// search no longer withdraws the rod while its coil is installed (the guide prune), so the
+// release guard of `hold_transition` is a backstop and the search stalls on the lid;
 // no_claim=which part a person could hold instead.
 #[test]
 fn a_hold_is_refused_for_two_closers_or_a_late_coil_guide() {
@@ -1050,7 +1052,7 @@ fn a_hold_is_refused_for_two_closers_or_a_late_coil_guide() {
     assert!(err.contains("W0832"), "{err}");
     // The rod's head passes the lid but not the keeper plate (whose pins go through the lid):
     // the rod comes after the lid through a third part, which no pair proves, so the search
-    // runs and refuses the release without the rod.
+    // runs; it keeps the rod in while its coil is (the guide prune) and stalls on the lid.
     let via_keeper = LATE_GUIDE
         .replace(
             "move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 22mm)",
@@ -1064,7 +1066,8 @@ fn a_hold_is_refused_for_two_closers_or_a_late_coil_guide() {
     let (out, err) = assemble(&via_keeper, 3);
     assert!(
         out.contains(
-            "printed coil guide must be fixed to the first seat when the held closing member is released"
+            "INDETERMINATE: 0 of 3 withdrawals verified before the deepest stall: the withdrawal \
+             of `lid` (member #1) collides with `keeper` (member #2)"
         ) && !out.contains("ORDERED: a collision-free insertion order exists"),
         "{out}"
     );
@@ -1081,8 +1084,9 @@ fn a_hold_is_refused_for_two_closers_or_a_late_coil_guide() {
 // verdict before issue #28's fix), or it names the wrong obstacles; why_new=the
 // Hochhaus-Verschalung (issue #28: the yoke over its legs) ended INDETERMINATE with its search
 // budget spent on unrelated orders; seam=`guide_conflicts` mirrors `withdraw` and reads the same
-// guide-first rule as `axial_path`; no_claim=a person who puts the guide in together with the
-// closer (not one of datum's moves), a conflict through a third part (left to the search).
+// guide-first rule as `axial_path`, and the carry is refused too: the rod's head stands 4 mm
+// above the lid, so no stop of the rod can bring it home; no_claim=a conflict through a third
+// part (left to the search).
 #[test]
 fn a_held_lid_compresses_its_coil_only_on_a_guide_already_in() {
     let open = LATE_GUIDE.replace(
@@ -1097,7 +1101,10 @@ fn a_held_lid_compresses_its_coil_only_on_a_guide_already_in() {
              printed coil spring #0 only with its guide `rod` (member #3) already fastened to \
              the first seat `base` (member #0), but with `rod` (member #3) in, `lid` (member #1) \
              cannot go in (going in down (−Z) it meets `rod` (member #3); going in up (+Z) it \
-             meets `base` (member #0))"
+             meets `base` (member #0)); and not by its guides carrying `lid` (member #1) in \
+             (each in through it and its relaxed coil, then all home together through the \
+             closing stroke): `rod` (member #3) does not touch `lid` (member #1) in the \
+             finished assembly (0.35 mm apart)"
         ),
         "{out}"
     );
@@ -1204,11 +1211,310 @@ fn main() {
 fn a_keyed_closer_is_no_guide_conflict() {
     let (out, err) = assemble(KEYED_LID, 1);
     assert!(
-        out.contains("INDETERMINATE: 1 of 2 withdrawals verified before the deepest stall: a keyed or elastic snap transition could not be bounded")
+        out.contains("INDETERMINATE: 0 of 2 withdrawals verified before the deepest stall: a keyed or elastic snap transition could not be bounded")
             && !out.contains("NO-ORDER"),
         "{out}"
     );
     assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+}
+
+// A lid on two printed coils, each guided by a headed rod bonded into the base: the rods' heads
+// are the lid's end stops, so the lid cannot go in past them and they cannot go in before it
+// (a coil is compressed only on its guide). A person holds the lid one stroke short, pushes each
+// rod in through it and its coil until the head meets the lid, and pushes all three home.
+const CARRY: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    // the base: a socket for each rod's tip
+    let sock1 = move(cylinder(16.4mm, 4mm, datum_z()), 15mm, 15mm, -0.5mm);
+    let sock2 = move(cylinder(16.4mm, 4mm, datum_z()), 45mm, 15mm, -0.5mm);
+    let base = cut(cut(box(60mm, 30mm, 3mm), sock1), sock2);
+    // the lid over the two coils, a hole for each rod
+    let hole1 = move(cylinder(17mm, 5mm, datum_z()), 15mm, 15mm, 14mm);
+    let hole2 = move(cylinder(17mm, 5mm, datum_z()), 45mm, 15mm, 14mm);
+    let lid = cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2);
+    // each rod: its shank down through the lid and its coil into the base, its head on the lid
+    let shank1 = move(cylinder(16.3mm, 17.5mm, datum_z()), 15mm, 15mm, 0.5mm);
+    let shank2 = move(cylinder(16.3mm, 17.5mm, datum_z()), 45mm, 15mm, 0.5mm);
+    let rod1 = fuse(shank1, move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 18mm));
+    let rod2 = fuse(shank2, move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18mm));
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    let seat1 = move(cylinder(16.3mm, 1mm, datum_z()), 15mm, 15mm, 3mm);
+    let seat2 = move(cylinder(16.3mm, 1mm, datum_z()), 45mm, 15mm, 3mm);
+    let top1 = move(cylinder(17mm, 1mm, datum_z()), 15mm, 15mm, 15mm);
+    let top2 = move(cylinder(17mm, 1mm, datum_z()), 45mm, 15mm, 15mm);
+    spring(provide(base.seat1, Seat { d: 20mm }, seat1), provide(lid.seat1, Seat { d: 20mm }, top1), coil,
+           spring_rod(provide(rod1.guide, Seat { d: 16.3mm }, shank1), 0.6mm));
+    spring(provide(base.seat2, Seat { d: 20mm }, seat2), provide(lid.seat2, Seat { d: 20mm }, top2), coil,
+           spring_rod(provide(rod2.guide, Seat { d: 16.3mm }, shank2), 0.6mm));
+    // each rod bonded into the base
+    let foot1 = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 3mm);
+    let foot2 = move(cylinder(1mm, 1mm, datum_z()), 45mm, 15mm, 3mm);
+    glue(provide(base.rod1, Seat { d: 1mm }, foot1), provide(rod1.base, Seat { d: 1mm }, foot1));
+    glue(provide(base.rod2, Seat { d: 1mm }, foot2), provide(rod2.base, Seat { d: 1mm }, foot2));
+    // the lid slides on the rods, up to their heads
+    let s1 = move(cylinder(17mm, 18mm, datum_z()), 15mm, 15mm, 0.5mm);
+    let s2 = move(cylinder(17mm, 18mm, datum_z()), 45mm, 15mm, 0.5mm);
+    slide(provide(rod1.slide, Seat { d: 16.3mm }, shank1), provide(lid.bush1, Seat { d: 17mm }, s1), -2mm, 0mm, 0mm);
+    slide(provide(rod2.slide, Seat { d: 16.3mm }, shank2), provide(lid.bush2, Seat { d: 17mm }, s2), -2mm, 0mm);
+    emit assembly(base, lid, rod1, rod2);
+}
+"#;
+
+/// The verdict line of an `assembly` run.
+fn verdict(out: &str) -> &str {
+    out.lines()
+        .find(|l| {
+            l.starts_with("ORDERED:")
+                || l.starts_with("NO-ORDER:")
+                || l.starts_with("INDETERMINATE:")
+        })
+        .unwrap_or("")
+}
+
+// Value: protects=the CARRY: a closing member that cannot go in past the guides of its coils
+// (and they cannot go in before it) is mounted by holding it one stroke short and letting the
+// guides bring it home, and the instructions say so step by step; fails_when=the guide conflict
+// claims NO-ORDER where the carry exists, the search does not try the carry, or the
+// instructions put the lid in without its guides / omit the stroke; why_new=issue #28: the
+// owner mounts the Hochhaus-Verschalung yoke this way on its legs; seam=`carry_rule` (once per
+// closer) and `withdraw_carry` (per state); no_claim=a carry next to another installed spring,
+// a guide that is no end stop of the closer.
+#[test]
+fn a_closer_held_one_stroke_short_is_carried_home_by_its_guides() {
+    let (out, err) = assemble(CARRY, 0);
+    assert!(
+        verdict(&out).contains("insert parts #1, #2, #3; #1 is carried in on #2, #3"),
+        "{out}"
+    );
+    assert!(!err.contains("E0840") && !err.contains("W0832"), "{err}");
+    let mounting = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    assert!(
+        mounting.contains(
+            "2. Bring `lid` in, moving down (−Z), to 2 mm short of its place, with the spring(s) \
+             #0 on `base` and #1 on `base` standing relaxed between it and their seats, and hold \
+             it there: its guides carry it home."
+        ) && mounting.contains(
+            "3. Push `rod1` in, moving down (−Z), through `lid` and spring #0 until its stop \
+             meets `lid`."
+        ) && mounting.contains(
+            "4. Push `rod2` in, moving down (−Z), through `lid` and spring #1 until its stop \
+             meets `lid`. Then push `lid`, `rod1` and `rod2` together 2 mm further, moving down \
+             (−Z), into place: the spring(s) compress by 2 mm"
+        ),
+        "{mounting}"
+    );
+}
+
+// Value: protects=a carry's closing member with parts fastened to it that cannot leave it on
+// their own (a hanger bonded under the lid, its foot in a pocket of the base) goes in as its
+// pre-assembled group, held one stroke short as a whole while the guides come in; fails_when=the
+// carry moves only the closer (the hanger left behind: the closer stalls, INDETERMINATE), or the
+// instructions bring in the lid without its group; why_new=issue #28: the Hochhaus-Verschalung
+// yoke carries its posts; seam=`withdraw_carry`'s closer group and `carry_closer_line`;
+// no_claim=a guide that is itself a pre-assembled group (a carrier group).
+#[test]
+fn a_carried_closer_goes_in_with_the_parts_fastened_to_it() {
+    let src = CARRY
+        .replace(
+            "    let base = cut(cut(box(60mm, 30mm, 3mm), sock1), sock2);",
+            "    let pocket = move(box(6mm, 9mm, 3mm), 27mm, 10.5mm, 0.5mm);\n    \
+             let base = cut(cut(cut(box(60mm, 30mm, 3mm), sock1), sock2), pocket);",
+        )
+        .replace(
+            "    emit assembly(base, lid, rod1, rod2);",
+            "    let hanger = move(box(5mm, 8mm, 12.4mm), 27.5mm, 11mm, 2.6mm);\n    \
+             let dot = move(cylinder(1mm, 1mm, datum_z()), 30mm, 15mm, 14mm);\n    \
+             glue(provide(lid.hanger, Seat { d: 1mm }, dot), provide(hanger.lid, Seat { d: 1mm }, dot));\n    \
+             emit assembly(base, lid, rod1, rod2, hanger);",
+        );
+    let (out, err) = assemble(&src, 0);
+    assert!(
+        verdict(&out).contains(
+            "insert parts #1, #4, #2, #3; parts #1, #4 go in pre-assembled; #1 is carried in on \
+             #2, #3"
+        ),
+        "{out}"
+    );
+    assert!(!err.contains("E0840") && !err.contains("W0832"), "{err}");
+    let mounting = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    assert!(
+        mounting.contains(
+            "2. Pre-assemble `lid`, `hanger` on their own (they go in together later): start \
+             with `lid`."
+        ) && mounting.contains(
+            "4. Bring the pre-assembled group (`lid` with 1 more part(s)) in, moving down (−Z), \
+             to 2 mm short of its place, with the spring(s) #0 on `base` and #1 on `base` \
+             standing relaxed between `lid` and their seats, and hold it there: its guides carry \
+             it home."
+        ) && mounting.contains(
+            "5. Push `rod1` in, moving down (−Z), through `lid` and spring #0 until its stop \
+             meets `lid`."
+        ),
+        "{mounting}"
+    );
+}
+
+// Value: protects=the carry is refused, with the reason, for a guide that does not reach the
+// coil's active turns at the start of the stroke (the loaded turns would ride on nothing) and
+// for a guide that does not touch the closer in the finished assembly (no stop of it brings the
+// closer home) — both witnessed, so the verdict stays the determinate NO-ORDER (E0840);
+// fails_when=the carry is planned for them (ORDERED) or left unproven (INDETERMINATE);
+// why_new=the carry is new; seam=`carry_rule`'s reach and touch checks; no_claim=a guide that
+// touches the closer but is no measured end stop of it (unproven, W0832).
+#[test]
+fn a_carry_needs_a_guide_through_the_coil_and_a_stop_on_the_closer() {
+    let short = CARRY
+        .replace(
+            "let shank1 = move(cylinder(16.3mm, 17.5mm, datum_z()), 15mm, 15mm, 0.5mm);",
+            "let shank1 = move(cylinder(16.3mm, 15.5mm, datum_z()), 15mm, 15mm, 2.5mm);",
+        )
+        .replace(
+            "let shank2 = move(cylinder(16.3mm, 17.5mm, datum_z()), 45mm, 15mm, 0.5mm);",
+            "let shank2 = move(cylinder(16.3mm, 15.5mm, datum_z()), 45mm, 15mm, 2.5mm);",
+        )
+        .replace(
+            "let s1 = move(cylinder(17mm, 18mm, datum_z()), 15mm, 15mm, 0.5mm);",
+            "let s1 = move(cylinder(17mm, 16mm, datum_z()), 15mm, 15mm, 2.5mm);",
+        )
+        .replace(
+            "let s2 = move(cylinder(17mm, 18mm, datum_z()), 45mm, 15mm, 0.5mm);",
+            "let s2 = move(cylinder(17mm, 16mm, datum_z()), 45mm, 15mm, 2.5mm);",
+        );
+    assert_eq!(short.matches("2.5mm);").count(), 4);
+    let (out, err) = assemble(&short, 1);
+    assert!(
+        verdict(&out).starts_with("NO-ORDER: no mounting order among datum's moves: `lid`")
+            && verdict(&out).ends_with(
+                "and not by its guides carrying `lid` (member #1) in (each in through it and its \
+                 relaxed coil, then all home together through the closing stroke): at the start \
+                 of the stroke, 2 mm short of its seat, `rod1` (member #2) ends 1.5 mm from the \
+                 first seat, short of spring #0's active turns (they begin 1.2 mm from it): the \
+                 loaded turns there would ride on no guide"
+            ),
+        "{out}"
+    );
+    assert!(err.contains("E0840") && !err.contains("W0832"), "{err}");
+
+    // The heads 0.5 mm above the lid: the rods stand off it.
+    let miss = CARRY
+        .replace(
+            "cylinder(16.3mm, 17.5mm, datum_z())",
+            "cylinder(16.3mm, 18mm, datum_z())",
+        )
+        .replace(
+            "move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 18mm)",
+            "move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 18.5mm)",
+        )
+        .replace(
+            "move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18mm)",
+            "move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18.5mm)",
+        );
+    assert_eq!(miss.matches("18.5mm)").count(), 2);
+    let (out, err) = assemble(&miss, 1);
+    assert!(
+        verdict(&out).ends_with(
+            "`rod1` (member #2) does not touch `lid` (member #1) in the finished assembly (0.35 \
+             mm apart), so no stop of it brings `lid` (member #1) home"
+        ),
+        "{out}"
+    );
+    assert!(err.contains("E0840") && !err.contains("W0832"), "{err}");
+}
+
+// Value: protects=a carry is certified over its whole stroke: a part that only the stroke
+// sweeps through (a tab over a thin rod head, between the head's finished pose and its pose one
+// stroke out) refuses it, and the stall names that collision instead of the single
+// withdrawals the carry stands in for; fails_when=the carry checks only the finished pose and
+// the approaches (ORDERED), or the stall reports an unrelated single withdrawal;
+// why_new=the carry is new; seam=`withdraw_carry`'s stroke sweep and `carry_refusals`;
+// no_claim=which part to move instead.
+#[test]
+fn a_collision_during_the_carry_stroke_refuses_it() {
+    let tab = CARRY
+        .replace(
+            "let rod1 = fuse(shank1, move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 18mm));",
+            "let rod1 = fuse(shank1, move(cylinder(24mm, 1mm, datum_z()), 15mm, 15mm, 18mm));",
+        )
+        .replace(
+            "let base = cut(cut(box(60mm, 30mm, 3mm), sock1), sock2);",
+            "let post = fuse(move(box(2.5mm, 6mm, 16.8mm), 0.5mm, 12mm, 3mm), \
+             move(box(3.5mm, 6mm, 0.5mm), 0.5mm, 12mm, 19.3mm));\n    \
+             let base = fuse(cut(cut(box(60mm, 30mm, 3mm), sock1), sock2), post);",
+        )
+        .replace(
+            "let lid = cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2);",
+            "let notch = move(box(5mm, 10mm, 5mm), -1mm, 10mm, 14mm);\n    \
+             let lid = cut(cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2), notch);",
+        );
+    assert!(tab.contains("24mm, 1mm") && tab.contains("post") && tab.contains("notch"));
+    let (out, err) = assemble(&tab, 3);
+    assert!(
+        verdict(&out).ends_with(
+            "the carry stroke of `rod1` (member #2) (2 mm down (−Z)) collides with `base` \
+             (member #0)"
+        ),
+        "{out}"
+    );
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+}
+
+// Value: protects=the carry is refused where a guide's section grows toward the closer by a
+// square shoulder that moves into the loaded active turns during the stroke (a turn off-centre
+// on the thinner part catches on it) and nothing at the first seat centres the coil that
+// closely — the Hochhaus-Verschalung's Ø16 → Ø18 leg step, with the numbers; fails_when=the
+// carry is certified on the nominal sweep alone (ORDERED), or the shoulder is reported without
+// its clearance; why_new=the carry is new, and the owner's legs have this step; seam=
+// `carry_coil_rule`'s shoulder probe; no_claim=a chamfered or filleted step (a lead-in datum
+// does not measure: unproven, W0832).
+#[test]
+fn a_square_shoulder_moving_into_the_loaded_turns_refuses_the_carry() {
+    let step = CARRY
+        .replace(
+            "let shank1 = move(cylinder(16.3mm, 17.5mm, datum_z()), 15mm, 15mm, 0.5mm);",
+            "let shank1 = move(cylinder(16.3mm, 14.5mm, datum_z()), 15mm, 15mm, 3.5mm);",
+        )
+        .replace(
+            "let shank2 = move(cylinder(16.3mm, 17.5mm, datum_z()), 45mm, 15mm, 0.5mm);",
+            "let shank2 = move(cylinder(16.3mm, 14.5mm, datum_z()), 45mm, 15mm, 3.5mm);",
+        )
+        .replace(
+            "let rod1 = fuse(shank1, ",
+            "let rod1 = fuse(shank1, move(cylinder(14mm, 3.01mm, datum_z()), 15mm, 15mm, 0.5mm), ",
+        )
+        .replace(
+            "let rod2 = fuse(shank2, ",
+            "let rod2 = fuse(shank2, move(cylinder(14mm, 3.01mm, datum_z()), 45mm, 15mm, 0.5mm), ",
+        )
+        .replace(
+            "let s1 = move(cylinder(17mm, 18mm, datum_z()), 15mm, 15mm, 0.5mm);",
+            "let s1 = move(cylinder(17mm, 15mm, datum_z()), 15mm, 15mm, 3.5mm);",
+        )
+        .replace(
+            "let s2 = move(cylinder(17mm, 18mm, datum_z()), 45mm, 15mm, 0.5mm);",
+            "let s2 = move(cylinder(17mm, 15mm, datum_z()), 45mm, 15mm, 3.5mm);",
+        );
+    assert_eq!(step.matches("3.5mm);").count(), 4);
+    let (out, err) = assemble(&step, 1);
+    assert!(
+        verdict(&out).ends_with(
+            "the Ø16.3 section of `rod1` (member #2) ends in a square shoulder 0.5 mm from the \
+             first seat, inside spring #0's turns for the whole stroke: it moves from 2.5 mm to \
+             0.5 mm from that seat, into turns that sat on the thinner section between it and the \
+             seat. A turn more than 0.35 mm off-centre there (the coil's Ø17 bore on Ø16.3) \
+             catches on the shoulder under load, and nothing centres the turns closer: nothing \
+             at the first seat locates the coil's end"
+        ),
+        "{out}"
+    );
+    assert!(err.contains("E0840") && !err.contains("W0832"), "{err}");
 }
 
 #[test]

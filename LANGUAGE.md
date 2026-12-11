@@ -3306,7 +3306,13 @@ diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite
   sweep without mounting. Keep the relaxed coil accessible and provide room to close
   the second seat under load. A bounded installation can close under a completed bond
   or fastened path, or hold a single ground-mounted axial rail carriage until a bonded
-  planar end stop accepts the load at the opening end of the range. General coupled travel and unsupported assembly paths can remain indeterminate.
+  planar end stop accepts the load at the opening end of the range. A closing member that
+  cannot pass the guides of its printed coils (nor they it) can be CARRIED: held one stroke
+  short with the coils relaxed under it (with any parts fastened to it, pre-assembled), each
+  guide pushed in through it until the guide's stop meets it, then all home together through
+  the stroke. It needs each guide to touch the closing member, to reach into its coil's turns
+  over the whole stroke, and no square shoulder moving into the loaded turns without a seat
+  that centres them (`E0840` when refused, `W0832` when unproven). General coupled travel and unsupported assembly paths can remain indeterminate.
 - **Writes.** `build -o`, `assembly -o`, `export` and Fusion export gate on the
   spring and statics proofs and their obligations. A failure exits 1 before writing. An undecided
   check exits 3 and writes only with `--allow-indeterminate`, still exiting 3.

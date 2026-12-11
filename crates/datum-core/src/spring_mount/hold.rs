@@ -310,6 +310,16 @@ impl Scene<'_> {
             .collect()
     }
 
+    /// The site of a printed coil installed in `present` whose guide is the third part `m`
+    /// (neither of its seats), if any: `m` must not leave before the coil's closing member
+    /// (`insertion.rs` `withdraw`).
+    pub(crate) fn installed_coil_guided_by(&self, present: &[bool], m: usize) -> Option<usize> {
+        self.general
+            .iter()
+            .find(|s| s.guide_first() == Some(m) && s.pose.members.b != m && s.installed(present))
+            .map(|s| s.pose.site.0)
+    }
+
     /// The first seats of the springs that closing member `b` closes along a straight axial
     /// path (`general.rs` `axial_path`: coils, disc / wave stacks, rings), ascending. None of
     /// them can leave while `b` is present: `axial_path` refuses every member but the

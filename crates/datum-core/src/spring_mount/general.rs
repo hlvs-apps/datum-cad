@@ -150,6 +150,15 @@ impl GeneralInstalled {
         }
     }
 
+    /// A printed coil's pose (its coil, print settings and guide), for the CARRY proof
+    /// ([`super::carry`]).
+    pub(super) fn printed_coil(&self) -> Option<CoilPose> {
+        match self.mount {
+            Mount::PrintedCoil(c) => Some(c),
+            _ => None,
+        }
+    }
+
     /// A printed coil's guide member (the part its guide feature is on).
     pub(super) fn coil_guide(&self) -> Option<usize> {
         match self.mount {
@@ -169,7 +178,7 @@ impl GeneralInstalled {
             .diagnostic(scene.design, why, if witnessed { "E0840" } else { "W0832" })
     }
 
-    fn step(
+    pub(super) fn step(
         &self,
         action: MountAction,
         closer: usize,
@@ -1371,7 +1380,7 @@ impl Scene<'_> {
         Ok(())
     }
 
-    fn hardware_clear(
+    pub(super) fn hardware_clear(
         &self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
@@ -1582,7 +1591,11 @@ fn approach_gaps_meet<B: GeometryBackend>(
     Ok(meets)
 }
 
-fn overlap(backend: &mut impl GeometryBackend, a: Handle, b: Handle) -> GeometryResult<bool> {
+pub(super) fn overlap(
+    backend: &mut impl GeometryBackend,
+    a: Handle,
+    b: Handle,
+) -> GeometryResult<bool> {
     let v = backend.common_volume(a, b)?;
     if v.is_finite() && v >= 0.0 {
         Ok(v > VOL_EPS)

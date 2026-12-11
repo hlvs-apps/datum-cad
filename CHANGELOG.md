@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- The spring mounting search can now CARRY a closing member home on its guides.
+  It holds the member one stroke short with its coils relaxed underneath. Each
+  guide is pushed in through it until the guide's shoulder meets it, then all
+  of them go home together and compress the coils. A member with parts fastened
+  to it goes in as a pre-assembled group. The instructions say this step by
+  step. A design whose closing member can only go in this way is now ORDERED
+  instead of NO-ORDER.
+- The carry is refused with the reason when a guide does not touch the member,
+  is too short to reach into the coil, or ends in a square shoulder that moves
+  into the loaded turns with nothing centring them. In those cases the verdict
+  stays NO-ORDER (E0840). A carry that is not proven is INDETERMINATE (W0832).
+
 ## [0.26.0.0] - 2026-12-11
 
 ### Added

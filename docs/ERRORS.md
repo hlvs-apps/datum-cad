@@ -2979,11 +2979,25 @@ moves: … may compress printed coil spring #n only with its guide … already f
 the first seat …, but with … in, … cannot go in"): a printed coil whose guide is a third
 part, where the closing member must compress the coil with the guide already fastened to
 the first seat, yet every straight path of the closing member to its seat is a witnessed
-collision with the guide, a first seat it closes or a fixed part. The search is not run:
-no order of its moves exists. The message names the part met in each direction. It is a
-statement about datum's moves, not a proof that no person could assemble the design:
-putting the guide in together with the closing member (the guide carrying it through the
-closing stroke) is not one of them.
+collision with the guide, a first seat it closes or a fixed part — and its guides cannot
+CARRY it in either. The search is not run: no order of its moves exists. The message names
+the part met in each direction and why the carry is refused. It is a statement about
+datum's moves, not a proof that no person could assemble the design.
+
+The CARRY is datum's move for such a closing member: it is held one stroke short of its
+place with its coils standing relaxed under it; each guide goes in through it and its coil
+until the guide's stop (a shoulder, a head) meets it; then all of them go home together
+through the closing stroke, the coils compressing on the guides. A closing member with parts
+fastened to it goes in as that pre-assembled group. The carry is refused, with a witness and
+so NO-ORDER, when a guide does not touch the closing member in the finished assembly ("does
+not touch … (X mm apart)"), when a guide is too short to reach into the coil's turns at the
+start of the stroke ("too short"), or when a square shoulder of a guide moves into the
+loaded turns that sat on a thinner section below it with nothing centring them closer: a
+turn more off-centre than the bore's clearance on the wider section catches on the shoulder
+under load ("ends in a square shoulder … mm from the first seat"). The finished-state guide
+rule (active turns within t/2 of radial play, E0837) is not asked of the stroke: what the
+carry needs there is CAPTIVITY, guide material inside the coil's bore over every wire
+thickness the turns pass.
 
 **Fix:** clear the relaxed entry, change the closure order, or provide enough
 travel to preload the spring. For a guide conflict: give the coil a guide that is in
@@ -3173,7 +3187,13 @@ carrying the push cure first. The coil's guide
 must be fastened to the first seat before the closing member compresses the coil, held or
 not ("printed coil guide must be fixed to the first seat during installation"); when the
 closing member provably cannot go in once that guide is in, the verdict is the determinate
-`E0840` guide conflict instead of a search stall. W0832 names a hold that
+`E0840` guide conflict instead of a search stall, unless its guides can CARRY it in (see
+`E0840`); the carry is planned in the instructions ("Bring `lid` in … to 2 mm short of its
+place … Push `rod1` in … until its stop meets `lid`. Then push … together 2 mm further").
+W0832 names a carry that is not proven: a guide that touches the closing member but is no
+measured end stop of it, a guide section ending inside the loaded turns in a lead-in datum does
+not measure, a coil not kept captive, a carry stroke or approach that collides ("the carry
+stroke of … collides with …"), or a coil envelope met while the parts move. W0832 also names a hold that
 breaks these rules ("more than 1 closing member would have to be held at once", "printed
 coil guide must be fixed to the first seat when the held closing member is released").
 
