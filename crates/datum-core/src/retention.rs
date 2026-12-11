@@ -1214,7 +1214,9 @@ const BORE_RING_MM: f64 = 0.3;
 /// Rays per ring of [`rod_engagement`].
 const RING_RAYS: usize = 8;
 
-/// Finished slide or rail engagement in both directions, for axial mounting.
+/// Finished slide or rail engagement in both directions, for axial mounting: the guide in
+/// the carriage's bore ([`rod_engagement`]), else — a `rail` only, whose carriage cannot
+/// turn — its tenon captured in a groove ([`groove_engagement`]).
 pub(crate) fn finished_guide_engagement(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1373,7 +1375,8 @@ const GROOVE_STATIONS: [f64; 7] = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875];
 /// (solved) geometry — the carriage's tenon captured in the guide's section (a T-slot, a
 /// dovetail, a keyhole groove with a neck narrower than its round tenon): how far (mm) the
 /// carriage may move `(against, along)` the rail frame's `+Z` before it can leave the
-/// groove sideways. Measured, never declared: the interfaces' diameters and the rail
+/// groove sideways. A `rail` only (any other connector: `None`): the capture is proven
+/// against sideways TRANSLATION, and only a rail's carriage is kept from turning. Measured, never declared: the interfaces' diameters and the rail
 /// frame's place across the axis are not used (a frame on the carriage's own axis, mm away
 /// from its tenon, is fine).
 ///
@@ -1443,6 +1446,12 @@ fn groove_search(
     tried: &mut usize,
 ) -> Option<(f64, f64)> {
     let conn = design.connectors.get(ci)?;
+    // The certificate holds against in-plane TRANSLATION only: a keyed `rail` has no spin,
+    // a `slide` (a pivot) turns freely — a flat tenon turned a quarter turn may leave
+    // through the neck it spans unturned.
+    if !matches!(conn.kind, crate::ir::ConnectorKind::Rail { .. }) {
+        return None;
+    }
     let e = graph.edges.iter().find(|e| e.connector == ci)?;
     let wa = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
     let (guide, carriage) = (
