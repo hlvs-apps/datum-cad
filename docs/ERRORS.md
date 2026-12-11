@@ -2996,7 +2996,9 @@ reason: a guide that does not touch the closing member in the finished assembly 
 touch … (X mm apart)": it is no stop, though it might still go in on its own through the held
 member, a carry datum does not plan); a guide the closing member is not measured bearing on
 along the push ("is not measured bearing on …": pushing it is not proven to carry the member
-home); a guide that is a bore round the coil (the carry is measured for rods only); a square
+home); an end stop of the closing member that guides none of the coils it closes ("guides none
+of the coils it closes"); a guide that is a bore round the coil (the carry is measured for rods
+only); a stroke of more than 256 half-wire slabs (CAPTIVITY probes at most 256); a square
 shoulder of a guide moving into the loaded
 turns that sat on a thinner section below it, where a turn more off-centre than the bore's
 clearance on the wider section would catch under load ("ends in a square shoulder … mm from
@@ -3005,8 +3007,8 @@ recess centring the coil's end); any other face of a guide toward the first seat
 loaded turns (a key, a flat, a polygon or cone section, an off-axis collar); a sweep of the
 carry not certified clear (including a guide threading past hardware the closing member's
 group carries in); and a carry open to the closing member but not tried in a state ("the carry
-of … is not tried here: …": guides fastened to each other, hardware on a guide, a relaxed leaf
-standing, no hold). Continuing the wider section past the loaded turns removes the
+of … is not tried here: …": guides fastened to each other, hardware on a guide or between the
+closing member's group and a part outside it, a relaxed leaf standing, no hold). Continuing the wider section past the loaded turns removes the
 shoulder reason. The finished-state guide
 rule (active turns within t/2 of radial play, E0837) is not asked of the stroke: what the
 carry needs there is CAPTIVITY, guide material inside the coil's bore over every wire
@@ -3203,10 +3205,12 @@ closing member provably cannot go in once that guide is in, the verdict is the d
 `E0840` guide conflict instead of a search stall, unless its guides can CARRY it in (see
 `E0840`); the carry is planned in the instructions ("Bring `lid` in … to 2 mm short of its
 place … Push `rod1` in … until its stop meets `lid`. Then push … together 2 mm further").
-W0832 names a carry that is not proven: a guide that touches the closing member but is no
-measured end stop of it, a guide section ending inside the loaded turns in a lead-in datum does
-not measure, a coil not kept captive, a carry stroke or approach that collides ("the carry
-stroke of … collides with …"), or a coil envelope met while the parts move. W0832 also names a hold that
+W0832 names a carry that is not proven (the full list is under `E0840`): a guide that touches
+the closing member but is no measured end stop of it or that it is not measured bearing on, a
+bore guide, a guide section ending inside the loaded turns in a lead-in datum does
+not measure, a coil not kept captive, a carry not tried in a state (guides fastened to each
+other, hardware on a guide, a relaxed leaf standing), a carry stroke or approach that collides
+("the carry stroke of … collides with …"), or a coil envelope met while the parts move. W0832 also names a hold that
 breaks these rules ("more than 1 closing member would have to be held at once", "printed
 coil guide must be fixed to the first seat when the held closing member is released").
 
