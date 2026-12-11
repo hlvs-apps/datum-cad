@@ -860,6 +860,11 @@ its pin / guide: its `pivot` with part #1 leaves it free to slide along (0.000, 
 nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line reads `free to slide
 off its pin / guide`).
 
+A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
+measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
+beyond it, before the carriage is clear of its guide, is `INDETERMINATE` (unproven, never a
+pass), not this error. With nothing in the way at all, the carriage slides off (`E0366`).
+
 Exit `1`. (Without OCCT the proof is `INDETERMINATE` — exit `3`, never a pass.)
 **Fix:** a nest — close something constrained over it (a bolted cover), key a non-round part, or
 bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
@@ -3149,7 +3154,9 @@ member of a printed coil or strip be HELD until the parts that take its push are
 every `slide` / `rail` of it runs along the push, sits at its end stop, is measured
 engaged on its finished guide, ends on a part fastened to the first seat, and together
 they lock its spin (a keyed rail or two round slides on distinct axes); it bears
-measurably on one of them. The coil's guide
+measurably on one of them. The mounting instructions then say to HOLD the member until
+that part is in (naming its step), and its release step says to let any adhesive joint
+carrying the push cure first. The coil's guide
 must be fastened to the first seat before the closing member compresses the coil, held or
 not ("printed coil guide must be fixed to the first seat during installation"). W0832 names a hold that
 breaks these rules ("more than 1 closing member would have to be held at once", "printed

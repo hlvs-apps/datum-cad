@@ -2105,7 +2105,9 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
 - **Operands in the deliverable (`E0368`, checked by `datum check`, every connector kind).** A
   connector from a part of an emitted assembly must join a shape inside an emitted deliverable: a
   second call of a builder (`screw(hole, th())` beside the `th()` fused into the bolt) is a NEW
-  shape, material of nothing, and is rejected instead of silently leaving its part unplaced.
+  shape, material of nothing, and is rejected instead of silently leaving its part unplaced. A
+  whole part left out of the `emit` looks the same, so the message names both causes and both
+  repairs (bind the feature once with `let`, or emit the part with the assembly).
 - **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
   removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
@@ -3179,7 +3181,10 @@ is still held on that pin.
   inside the carriage's bore, or the carriage's tenon held in a groove (a rail: measured in the
   section across the axis wherever the frame sits, not from the interfaces' `d` — the tenon must
   span the groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). A stop that lies
-  inside the locators' length where that guide cannot be measured is INDETERMINATE. A part that can slide off
+  inside the locators' length where that guide cannot be measured is INDETERMINATE. A groove
+  capture is certified in measured sections only, so its length is a LOWER bound: a stop within it
+  holds the carriage; a stop met beyond it, before the carriage is clear of its guide, is
+  INDETERMINATE; nothing in the way at all is still a slide-off. A part that can slide off
   is LOOSE (`E0366`).
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
