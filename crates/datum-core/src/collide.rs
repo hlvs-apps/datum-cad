@@ -1989,41 +1989,81 @@ pub fn judge_overlap(
     (v, if v == Verdict::Touch { touch } else { 0.0 })
 }
 
-/// The plane a moving body rests on a still one in: of the still mesh's triangles within
-/// both deviations of the moving mesh (its contact), the plane holding the most area — a
-/// flat face the moving body lies, stands or rolls on (a shoulder's cylinder resting on a
-/// support touches it in a line only) — as `(n, c)` in the world frame of the instances, `n`
-/// the still mesh's outward normal there and `n · x = c` the plane. `None` when nothing of
-/// the still mesh is that near (or the near triangle pairs are too many to enumerate).
-pub fn contact_plane(moving: &MeshInstance, still: &MeshInstance) -> Option<([f64; 3], f64)> {
+/// The plane a moving body rests on a still one in, as `(n, c)` in the world frame of the
+/// instances, `n` the still mesh's outward normal there and `n · x = c` the plane. Of the still
+/// mesh's triangles within both deviations of the moving mesh (its contact), grouped by plane:
+/// the plane the moving body lies FLUSH in — the moving mesh has near triangles there too,
+/// facing the other way within both deviations (a key on its tunnel's floor) — holding the
+/// most area of both bodies (the smaller of their near areas in it); without one, the plane
+/// holding the most of the still body's near area (a shoulder's cylinder resting on a support
+/// touches it in a line only). So a plane that meets the moving body along an edge only (a
+/// slot's tall wall under a key spanning the slot) never beats one it lies flush in, however
+/// large its triangles. Planes in `exclude` (world `(n, c)`, the same within `1e-6` per normal
+/// component and `1e-3` mm: the planes a contact split already cut at, whose cut faces lie a
+/// hair off the faces they were cut at) are never picked. `None` when nothing else of the
+/// still mesh is that near (or the near triangle pairs are too many to enumerate). The plane
+/// only chooses WHERE a contact split cuts: the split's certificate holds at any plane.
+pub fn contact_plane(
+    moving: &MeshInstance,
+    still: &MeshInstance,
+    exclude: &[([f64; 3], f64)],
+) -> Option<([f64; 3], f64)> {
     let rel = still.pose.inverse().compose(&moving.pose); // moving's frame → still's frame
     let (ms, mm) = (&*still.mesh, &*moving.mesh);
-    let near = near_triangles(ms, mm, &rel, ms.deviation + mm.deviation + PLANE_EPS)?;
-    // The near triangles grouped by their plane (normal and offset), in triangle order.
-    let mut planes: Vec<(V, f64, f64)> = Vec::new();
+    let reach = ms.deviation + mm.deviation + PLANE_EPS;
+    let near = near_triangles(ms, mm, &rel, reach)?;
+    let area = |tri: [V; 3]| 0.5 * norm2(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]))).sqrt();
+    // Into the world frame.
+    let world = |n: V, off: f64| {
+        let nw = still.pose.apply_dir(n);
+        let p = still.pose.apply(scale(n, off));
+        (nw, dot(nw, p))
+    };
+    // The near triangles grouped by their plane (normal and offset, in the still mesh's
+    // frame), in triangle order: the still body's near area there, the moving body's flush in it.
+    let mut planes: Vec<(V, f64, f64, f64)> = Vec::new();
     for t in (0..ms.tris.len()).filter(|&t| near[t]) {
         let (n, tri) = (ms.normals[t], ms.tri(t as u32));
         let off = dot(n, tri[0]);
-        let area = 0.5 * norm2(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]))).sqrt();
         match planes
             .iter_mut()
-            .find(|(m, o, _)| dot(*m, n) > 1.0 - 1e-9 && (*o - off).abs() <= PLANE_EPS)
+            .find(|(m, o, _, _)| dot(*m, n) > 1.0 - 1e-9 && (*o - off).abs() <= PLANE_EPS)
         {
-            Some(p) => p.2 += area,
-            None => planes.push((n, off, area)),
+            Some(p) => p.2 += area(tri),
+            None => planes.push((n, off, area(tri), 0.0)),
         }
     }
-    let (n, off, _) =
-        planes
-            .into_iter()
-            .fold(None, |best: Option<(V, f64, f64)>, p| match best {
-                Some(b) if b.2 >= p.2 => Some(b),
-                _ => Some(p),
-            })?;
-    // Into the world frame.
-    let nw = still.pose.apply_dir(n);
-    let p = still.pose.apply(scale(n, off));
-    Some((nw, dot(nw, p)))
+    planes.retain(|&(n, off, _, _)| {
+        let (nw, c) = world(n, off);
+        !exclude
+            .iter()
+            .any(|(m, k)| (0..3).all(|i| (nw[i] - m[i]).abs() <= 1e-6) && (c - k).abs() <= 1e-3)
+    });
+    // The moving mesh's near triangles that face a plane's normal the other way and lie in it
+    // (within both deviations): the area the moving body lies flush in there. Too many near
+    // triangle pairs to enumerate: no plane is known flush.
+    if !planes.is_empty() {
+        if let Some(near_m) = near_triangles(mm, ms, &rel.inverse(), reach) {
+            for t in (0..mm.tris.len()).filter(|&t| near_m[t]) {
+                let tri = moved_tri(&rel, mm.tri(t as u32));
+                let n = rel.apply_dir(mm.normals[t]);
+                if let Some(p) = planes.iter_mut().find(|(m, o, _, _)| {
+                    dot(*m, n) < -1.0 + 1e-6 && tri.iter().all(|&v| (dot(*m, v) - o).abs() <= reach)
+                }) {
+                    p.3 += area(tri);
+                }
+            }
+        }
+    }
+    // Flush planes first, by the area of both bodies there; then by the still body's area.
+    let rank = |p: &(V, f64, f64, f64)| (p.3 > 0.0, if p.3 > 0.0 { p.2.min(p.3) } else { p.2 });
+    let (n, off, _, _) = planes
+        .into_iter()
+        .fold(None, |best: Option<(V, f64, f64, f64)>, p| match best {
+            Some(b) if rank(&b) >= rank(&p) => Some(b),
+            _ => Some(p),
+        })?;
+    Some(world(n, off))
 }
 
 /// Which triangles of `ma` lie within `reach` mm of `mb` (placed in `ma`'s frame by `rel`):
@@ -4087,5 +4127,38 @@ mod tests {
                 assert!(CollisionMesh::with_bands(&pos, &tris, 0.0, &bands, &tri_face).is_none());
             }
         }
+    }
+
+    // Value: protects=a contact split cuts a T-key at the floor it lies flush on, not at a tall slot wall that meets the key's underside along its top edge only, and never at a plane it was already cut at; fails_when=contact_plane ranks the still planes by their near triangles' whole area (a 50 mm² wall triangle beats the 26 mm² floor strips) or ignores the planes to skip, so the split dead-ends on its own cut face (issue #28: the board keys stayed INDETERMINATE); why_new=no test pinned which plane a contact splits at; seam=motion_check::Split::runs passes the planes split at before; no_claim=does not claim the split's verdict, which holds at any plane
+    #[test]
+    fn the_contact_plane_is_one_the_moving_body_lies_flush_in() {
+        // The floor strips beside a 2.9 mm slot (top at y = 0, 1.3 mm wide), whose walls are
+        // 10 mm deep, and a 5 mm key lying on them across the slot.
+        let still = inst(union_mesh(&[
+            boxm([-2.75, -10.0, 0.0], [-1.45, 0.0, 10.0]),
+            boxm([1.45, -10.0, 0.0], [2.75, 0.0, 10.0]),
+        ]));
+        let key = inst(boxm([-2.5, 0.0, 1.0], [2.5, 2.3, 9.0]));
+        let same = |got: Option<([f64; 3], f64)>, want: ([f64; 3], f64)| {
+            let (n, c) = got.expect("a contact plane");
+            assert!(
+                (0..3).all(|i| (n[i] - want.0[i]).abs() < 1e-9) && (c - want.1).abs() < 1e-9,
+                "{n:?} {c} (want {want:?})"
+            );
+        };
+        let floor = ([0.0, 1.0, 0.0], 0.0);
+        same(contact_plane(&key, &still, &[]), floor);
+        // Without the floor: the walls the key's edge rests on, by their near area (first the
+        // left one), each skipped once split at.
+        let (left, right) = (([1.0, 0.0, 0.0], -1.45), ([-1.0, 0.0, 0.0], -1.45));
+        same(contact_plane(&key, &still, &[floor]), left);
+        same(contact_plane(&key, &still, &[floor, left]), right);
+        assert!(contact_plane(&key, &still, &[floor, left, right]).is_none());
+        // Moved as a whole, the same planes in the world frame.
+        let up = Transform::translation(3.0, 4.0, 5.0);
+        same(
+            contact_plane(&key.moved(&up), &still.moved(&up), &[]),
+            ([0.0, 1.0, 0.0], 4.0),
+        );
     }
 }
