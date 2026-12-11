@@ -3140,8 +3140,19 @@ Other mounting orders can remain open for verification. Environment geometry
 as the rigid order search does — unless a moving part carries it (`attach`) or a spring
 bears on it.
 
+The search also withdraws a turning screw first only as far as its thread needs
+(plus 1 mm) and then sideways, takes a group of parts fastened only to each other
+out as one unit (put together on its own, then inserted whole), and lets one closing
+member of a printed coil or strip be HELD until the parts that take its push are in:
+every `slide` / `rail` of it runs along the push, sits at its end stop, ends on a part
+fastened to the first seat, and it bears measurably on one of them. The coil's guide
+must then be fastened to the first seat when the hold ends. W0832 names a hold that
+breaks these rules ("more than 1 closing member would have to be held at once", "printed
+coil guide must be fixed to the first seat when the held closing member is released").
+
 **Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
-and secure the closing member before releasing the preload hold. For a supported axial
+and secure the closing member before releasing the preload hold — or, for a held
+closing member, give it end stops that bear on it in the finished pose. For a supported axial
 carriage, provide a bonded stop with a finished contact face at the opening end of
 the rail and install it while holding preload. Hook-on requires a common removable keeper
 and an unobstructed slide. Strip and O-ring closure require a straight axial path. A

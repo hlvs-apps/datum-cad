@@ -32,6 +32,9 @@ pub struct SpringStep {
     pub guide_entries: Vec<(usize, f64)>,
     /// Opening travel before a finished rail stop takes the load after the last step.
     pub release_at_stop: Option<f64>,
+    /// A HELD closing member ([`hold`]): the member whose insertion releases it (the hold
+    /// lasts from `closer`'s insertion until that member is in).
+    pub held_until: Option<usize>,
 }
 
 /// The verified installation operation for a spring site.
@@ -49,6 +52,7 @@ pub enum MountAction {
 }
 
 mod general;
+mod hold;
 use general::GeneralInstalled;
 
 #[derive(Clone, Copy)]
@@ -148,6 +152,12 @@ pub(crate) struct Scene<'a> {
     /// general spring, by `(spring, member, displacement)` bit patterns: a pure function of
     /// the two solids, asked again at every state the member is tried in.
     approach: std::cell::RefCell<ApproachMemo>,
+    /// Per general spring: whether its closing member may be HELD — its release deferred to a
+    /// later member ([`Scene::enable_holds`]); empty until enabled.
+    holdable: Vec<bool>,
+    /// Per general spring: the slide / rail partners whose finished stops take its closing
+    /// member's preload ([`Scene::enable_holds`]); `None` when no such stop does.
+    stops: Vec<Option<Vec<usize>>>,
 }
 
 /// `(general spring, member, displacement bits)` → whether that withdrawal meets the spring.
@@ -259,6 +269,8 @@ impl<'a> Scene<'a> {
             springs: Vec::new(),
             general: Vec::new(),
             approach: Default::default(),
+            holdable: Vec::new(),
+            stops: Vec::new(),
         };
         let fail = |why: String| {
             poses
@@ -1002,6 +1014,7 @@ impl<'a> Scene<'a> {
             guide_entries,
             hub_entry_angle: None,
             release_at_stop,
+            held_until: None,
         })
     }
 

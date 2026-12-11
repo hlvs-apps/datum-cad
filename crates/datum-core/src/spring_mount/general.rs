@@ -122,6 +122,22 @@ impl GeneralInstalled {
         }
     }
 
+    /// Whether this spring is closed by a straight axial COMPRESSION of its closing member
+    /// (a printed coil, a disc or wave stack): the closing member is pushed away from the
+    /// first seat along the pose's `+Z`, so its release may be deferred to a later member
+    /// that takes that push ([`super::hold`]).
+    pub(super) fn axial_compression(&self) -> bool {
+        matches!(self.mount, Mount::PrintedCoil(_) | Mount::Strip(_))
+    }
+
+    /// A printed coil's guide member (the part its guide feature is on).
+    pub(super) fn coil_guide(&self) -> Option<usize> {
+        match self.mount {
+            Mount::PrintedCoil(c) => Some(c.guide.member),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_torsion_hub(&self, present: &[bool], moving: usize) -> bool {
         matches!(self.mount, Mount::Torsion)
             && self.pose.members.b == moving
@@ -153,6 +169,7 @@ impl GeneralInstalled {
             hub_entry_angle: None,
             guide_entries: Vec::new(),
             release_at_stop: None,
+            held_until: None,
         }
     }
 
@@ -371,7 +388,13 @@ impl GeneralInstalled {
                 false,
             ));
         }
-        if !scene.secured(present, p.members.a, p.members.b) {
+        // A HELD closing member ([`super::hold`]): it goes in compressing the spring and is
+        // held there until a later part takes the push. That part's withdrawal (where the
+        // hold began, in this reverse search) proved the release and the coil's guide.
+        let held = scene
+            .general_index(p.site)
+            .is_some_and(|i| scene.held_spring(present, i));
+        if !held && !scene.secured(present, p.members.a, p.members.b) {
             return Err(fail(
                 "the closing member has no secured load path before release".to_owned(),
                 false,
@@ -380,7 +403,8 @@ impl GeneralInstalled {
         let mut entry_profile = None;
         let (action, stroke, peak, mut tube) = match self.mount {
             Mount::PrintedCoil(c) => {
-                if c.guide.member != p.members.a
+                if !held
+                    && c.guide.member != p.members.a
                     && !scene.secured(
                         &Scene::without(present, moving),
                         c.guide.member,

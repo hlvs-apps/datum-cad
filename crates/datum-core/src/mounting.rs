@@ -193,17 +193,47 @@ pub fn instructions(
         (len > 1e-6).then(|| (off, last.unwrap_or(0)))
     };
     let mut lines: Vec<(usize, String)> = Vec::new(); // (assembly position, text)
+    // Which lines are a part's own (their step numbers are the ones `\0p\0` refers to).
+    let mut part_line: Vec<bool> = Vec::new();
+    // A pre-assembled group's members (`InsertionOrder::subassemblies`): its index per member.
+    let mut group_of: Vec<Option<usize>> = vec![None; graph.parts.len()];
+    for (g, sub) in order.subassemblies.iter().enumerate() {
+        for &m in &sub.members {
+            if let Some(x) = group_of.get_mut(m) {
+                *x = Some(g);
+            }
+        }
+    }
     for (step_idx, &m) in order.order.iter().enumerate().skip(1) {
-        // The connectors to parts already placed, and to parts that come later.
+        let group = group_of.get(m).copied().flatten();
+        // The connectors to parts already placed, and to parts that come later — inside a
+        // pre-assembled group only to its own members (it joins the rest as one unit).
         let mut now: Vec<(usize, usize)> = Vec::new(); // (connector, other member)
         let mut later: Vec<usize> = Vec::new(); // step index of the later partner
         for e in graph.edges.iter().filter(|e| e.a == m || e.b == m) {
             let other = if e.a == m { e.b } else { e.a };
+            if group.is_some() && group_of.get(other).copied().flatten() != group {
+                continue;
+            }
             match position.get(other).copied().flatten() {
                 Some(p) if p < step_idx => now.push((e.connector, other)),
                 Some(p) => later.push(p),
                 None => {}
             }
+        }
+        let sub = group.and_then(|g| order.subassemblies.get(g));
+        if let Some(sub) = sub.filter(|sub| sub.members.first() == Some(&m)) {
+            let who: Vec<String> = sub.members.iter().map(|&x| format!("`{}`", name(x))).collect();
+            lines.push((
+                step_idx,
+                format!(
+                    "Pre-assemble {} on their own (they go in together later): start with `{}`.",
+                    who.join(", "),
+                    name(m)
+                ),
+            ));
+            part_line.push(true);
+            continue;
         }
         let dir = order
             .withdrawals
@@ -319,7 +349,12 @@ pub fn instructions(
             }
         }
         if now.is_empty() && spring.is_none_or(|s| s.guide_entries.is_empty()) {
-            let first_later = later.iter().min().copied();
+            // A held closing member: its spring step already says how long it is held.
+            let held = order
+                .spring_steps
+                .iter()
+                .any(|s| s.closer == m && s.held_until.is_some());
+            let first_later = later.iter().min().copied().filter(|_| !held);
             parts.push(match first_later {
                 Some(p) => format!(
                     "Put `{}` in place{moving}, and hold it there: nothing holds it until step \u{0}{p}\u{0}.",
@@ -338,6 +373,35 @@ pub fn instructions(
             ));
         }
         lines.push((step_idx, parts.join(" ")));
+        part_line.push(true);
+        // The last member of a pre-assembled group: the whole group goes in.
+        if let Some(sub) = sub.filter(|sub| sub.members.last() == Some(&m)) {
+            let base = sub.members[0];
+            let d = direction_words(sub.axis.map(|x| -x));
+            let mut joins: Vec<(usize, usize, usize)> = Vec::new(); // (connector, member, other)
+            for &x in &sub.members {
+                for e in graph.edges.iter().filter(|e| e.a == x || e.b == x) {
+                    let other = if e.a == x { e.b } else { e.a };
+                    if group_of.get(other).copied().flatten() == group {
+                        continue;
+                    }
+                    if position.get(other).copied().flatten().is_some_and(|p| p < step_idx) {
+                        joins.push((e.connector, x, other));
+                    }
+                }
+            }
+            joins.sort_by_key(|&(c, x, o)| (rank(design, c), c, x, o));
+            let mut text = format!(
+                "Insert the pre-assembled group (`{}` with {} more part(s)) as one unit, moving {d}.",
+                name(base),
+                sub.members.len() - 1
+            );
+            for (c, x, o) in joins {
+                text.push_str(&format!(" {}.", also(design, graph, c, x, o, &name)));
+            }
+            lines.push((step_idx, text));
+            part_line.push(false);
+        }
     }
     // The maneuvers' undo steps, last maneuver first at the same place.
     for mv in order.maneuvers.iter().rev() {
@@ -379,6 +443,7 @@ pub fn instructions(
         .enumerate()
         .map(|(i, (p, t))| (p, 1, Some(i), t))
         .collect();
+    let mut released = std::collections::BTreeSet::new();
     let mut leaf_closures = std::collections::BTreeSet::new();
     for spring in &order.spring_steps {
         let Some(at) = position.get(spring.closer).copied().flatten() else {
@@ -430,9 +495,28 @@ pub fn instructions(
             }
             MountAction::CompressPrintedCoil
             | MountAction::CompressDisc
-            | MountAction::CompressWave => Some(format!(
-                "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
-            )),
+            | MountAction::CompressWave => Some(match spring
+                .held_until
+                .and_then(|y| Some((y, position.get(y).copied().flatten()?)))
+            {
+                Some((y, until)) => {
+                    // A HELD closing member: the release waits for the part that takes the
+                    // push (once per closing member and part).
+                    if released.insert((spring.closer, y)) {
+                        indexed.push((until, 2, None, format!(
+                            "Release the hold on `{closer}`: with `{}` in, its end stops take the push of its spring(s).",
+                            name(y)
+                        )));
+                    }
+                    format!(
+                        "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and HOLD `{closer}` there until `{}` is in (step \u{0}{until}\u{0}).",
+                        name(y)
+                    )
+                }
+                None => format!(
+                    "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
+                ),
+            }),
             MountAction::SqueezeRing => Some(format!(
                 "Stretch O-ring #{site} onto the inner wall of the groove in `{seat}`, moving {direction}. Install `{closer}` axially and squeeze the ring by {stroke} mm."
             )),
@@ -486,7 +570,7 @@ pub fn instructions(
     // The final step number of each part's line (the ground is step 1).
     let mut number: Vec<usize> = vec![0; order.order.len()];
     for (k, (p, _, i, _)) in indexed.iter().enumerate() {
-        if i.is_some_and(|i| i < r) {
+        if i.is_some_and(|i| part_line.get(i).copied().unwrap_or(false)) {
             number[*p] = k + 2;
         }
     }

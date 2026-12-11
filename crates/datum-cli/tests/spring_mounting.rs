@@ -438,6 +438,227 @@ fn spring_mounting_can_withdraw_a_headless_screw_through_its_hole() {
     );
 }
 
+// Value: protects=a turning screw under a roof backs out only as far as its thread needs (plus
+// 1 mm) and then leaves sideways, so the order is found; fails_when=the bent candidates keep only
+// the member's own extent + 2 mm as first leg (the head hits the roof) and the search stalls;
+// why_new=no test had room for the unscrewing but not for a full-length first leg; seam=none;
+// no_claim=fasteners with several screws, or with a thread that does not turn.
+#[test]
+fn spring_mounting_backs_a_screw_out_of_its_thread_and_then_aside() {
+    let roofed = |roof: &str| {
+        CAPTURED.replace(
+            "emit assembly(base, cap);",
+            &r#"
+    let tapped = rotate(printed_thread_hole(6mm, 1mm, 6mm), 1, 0, 0, 180deg);
+    let plate = cut(move(box(24mm, 24mm, 6mm), -12mm, -12mm, -6mm), tapped);
+    let roof = move(box(16mm, 16mm, 3.5mm), -8mm, -8mm, ROOF);
+    let pillar = move(box(6mm, 16mm, 22mm), -14mm, -8mm, -6mm);
+    let frame = fuse(plate, roof, pillar);
+    let thread = printed_thread(6mm, 1mm, 6mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -4mm), thread);
+    screw(tapped, thread);
+    let base_side = move(marker, 24mm, 0mm, 2mm);
+    let frame_side = move(marker, 0mm, 12mm, -3mm);
+    glue(provide(base.frame, Seat { d: 1mm }, base_side),
+         provide(frame.base, Seat { d: 1mm }, frame_side));
+    emit assembly(base, cap, frame, bolt);
+"#
+            .replace("ROOF", roof),
+        )
+    };
+    // The head is 0.5 mm under the roof once the thread is out (+ 1 mm).
+    let (out, _) = assemble(&roofed("12.5mm"), 0);
+    let line = out
+        .lines()
+        .find(|line| line.contains("Screw `bolt` into `frame`"))
+        .unwrap();
+    assert!(
+        line.contains("moving toward −X, then 8 mm down (−Z) into place"),
+        "{out}"
+    );
+
+    // Under a lower roof the thread cannot come out at all: still no order.
+    let (out, err) = assemble(&roofed("9.5mm"), 3);
+    assert!(
+        out.contains("1 of 3 withdrawals verified before the deepest stall")
+            && out.contains("its withdrawal collides with `frame` (member #2)"),
+        "{out}"
+    );
+    assert!(err.contains("W0832"), "{err}");
+}
+
+// Value: protects=a split plate screwed together under a roof goes in as ONE pre-assembled unit
+// (sideways out of its shelf), its own order (halves, then screws) found on its own;
+// fails_when=only single members are withdrawn (no screw can turn out under the roof, no half can
+// move while screwed) and the search stalls; why_new=no test needed a subassembly; seam=none;
+// no_claim=a unit bound to the ground (it is never a subassembly) or nested units.
+#[test]
+fn spring_mounting_inserts_a_screwed_split_plate_as_one_unit() {
+    let lap = include_str!("../../../examples/lap_dovetail_block.datum");
+    let helper = lap
+        .split_once("struct Schraube")
+        .unwrap()
+        .1
+        .split_once("fn main()")
+        .unwrap()
+        .0;
+    let body = lap
+        .split_once("fn main() {\n    process fdm;")
+        .unwrap()
+        .1
+        .split_once("    emit assembly")
+        .unwrap()
+        .0;
+    let shelf = |walls: &str| {
+        format!(
+            r#"struct Schraube{helper}
+struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    // A shelf beside the spring, under a roof: the split plate lies on its floor, the
+    // screws' heads 0.5 mm under the roof (too little to unscrew), open toward -X and -Y.
+    let floor = move(box(80mm, 68mm, 4mm), -34mm, -134mm, -4mm);
+    let roof = move(box(84mm, 68mm, 4mm), -34mm, -134mm, 14.5mm);
+    let wall = move(box(4mm, 68mm, 22.5mm), 46mm, -134mm, -4mm);
+    let bridge = move(box(4mm, 67mm, 4mm), 46mm, -66.5mm, 0mm);
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin, floor, roof, wall, bridge{walls});
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let deck = move(marker, 44mm, 12mm, 36mm);
+    let top = move(marker, 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat {{ d: 1mm }}, deck), provide(cap.deck, Seat {{ d: 1mm }}, top));
+    let a = provide(base.spring_seat, Seat {{ d: 18mm }}, pin);
+    let b = provide(cap.spring_seat, Seat {{ d: 18mm }}, hole);
+    let rod = provide(base.spring_guide, Seat {{ d: 13mm }}, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(a, b, coil, spring_rod(rod, 0.7mm));
+{body}
+    rest(provide(base.shelf, Seat {{ d: 1mm }}, move(marker, 30mm, -100mm, 0mm)),
+         provide(lower_half.shelf, Seat {{ d: 1mm }}, move(marker, 30mm, 0mm, 0mm)));
+    emit assembly(base, cap, lower_half, upper_half, schraube_1, schraube_2);
+}}
+"#
+        )
+    };
+    // The plate is free to slide in its shelf, so its statics stay unbounded (W0830, exit 3);
+    // the mounting search is decided.
+    let (out, err) = assemble(&shelf(""), 3);
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists")
+            && out.contains("parts #2, #3, #5, #4 go in pre-assembled"),
+        "{out}"
+    );
+    assert!(!err.contains("W0832"), "{err}");
+    let mounting = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    let pre = mounting
+        .find("Pre-assemble `lower_half`, `upper_half`, `schraube_2`, `schraube_1` on their own")
+        .unwrap();
+    let screw = mounting
+        .find("Screw `schraube_1` into `lower_half`")
+        .unwrap();
+    let unit = mounting
+        .find(
+            "Insert the pre-assembled group (`lower_half` with 3 more part(s)) as one unit, \
+             moving toward +Y.",
+        )
+        .unwrap();
+    let spring = mounting.find("Seat the relaxed spring #0").unwrap();
+    assert!(pre < screw && screw < unit && unit < spring, "{mounting}");
+
+    // Walls on the open sides box the plate in: it cannot go in at all, together or not.
+    let boxed = shelf(
+        ", move(box(88mm, 4mm, 22.5mm), -38mm, -138mm, -4mm), \
+         move(box(4mm, 72mm, 22.5mm), -38mm, -138mm, -4mm)",
+    );
+    let (out, err) = assemble(&boxed, 3);
+    assert!(
+        out.contains("1 of 5 withdrawals verified before the deepest stall")
+            && !out.contains("pre-assembled"),
+        "{out}"
+    );
+    assert!(err.contains("W0832"), "{err}");
+}
+
+// A printed coil pushes a lid up two guide pins against their heads (the upper end of its
+// slides). The pins pass through the lid, so they go in after it.
+const HELD_LID: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let rod = move(cylinder(16.3mm, 14mm, datum_z()), 15mm, 15mm, 3mm);
+    let base = fuse(box(34mm, 30mm, 3mm), rod);
+    let bore = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let bush1 = move(cylinder(5mm, 4mm, datum_z()), 29mm, 6mm, -0.5mm);
+    let bush2 = move(cylinder(5mm, 4mm, datum_z()), 29mm, 24mm, -0.5mm);
+    let lid = cut(cut(cut(box(34mm, 30mm, 3mm), bore), bush1), bush2);
+    let a = provide(base.spring_seat, Seat { d: 20mm }, rod);
+    let b = provide(lid.spring_seat, Seat { d: 20mm }, bore);
+    let guide = spring_rod(provide(base.rod, Seat { d: 16.3mm }, rod), 0.6mm);
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    spring(a, b, coil, guide);
+    let pin1 = move(cylinder(4mm, 16mm, datum_z()), 29mm, 6mm, 3mm);
+    let pin2 = move(cylinder(4mm, 16mm, datum_z()), 29mm, 24mm, 3mm);
+    let keeper1 = fuse(pin1, move(cylinder(8mm, 4mm, datum_z()), 29mm, 6mm, 18mm));
+    let keeper2 = fuse(pin2, move(cylinder(8mm, 4mm, datum_z()), 29mm, 24mm, 18mm));
+    let foot1 = move(cylinder(1mm, 1mm, datum_z()), 29mm, 6mm, 3mm);
+    let foot2 = move(cylinder(1mm, 1mm, datum_z()), 29mm, 24mm, 3mm);
+    glue(provide(base.keeper1, Seat { d: 1mm }, foot1), provide(keeper1.base, Seat { d: 1mm }, foot1));
+    glue(provide(base.keeper2, Seat { d: 1mm }, foot2), provide(keeper2.base, Seat { d: 1mm }, foot2));
+    let sleeve1 = move(cylinder(5mm, 15.5mm, datum_z()), 29mm, 6mm, -12mm);
+    let sleeve2 = move(cylinder(5mm, 15.5mm, datum_z()), 29mm, 24mm, -12mm);
+    slide(provide(keeper1.guide, Seat { d: 4mm }, pin1), provide(lid.bush1, Seat { d: 5mm }, sleeve1),
+          -2mm, 0mm, 0mm);
+    slide(provide(keeper2.guide, Seat { d: 4mm }, pin2), provide(lid.bush2, Seat { d: 5mm }, sleeve2),
+          -2mm, 0mm);
+    emit assembly(base, lid, keeper1, keeper2);
+}
+"#;
+
+// Value: protects=a closing member whose end stops arrive after it is HELD in place until the
+// last of them is in, and the mounting order says so; fails_when=the closer must be secured when
+// it goes in (no hold) and the search stalls with "no secured load path before release";
+// why_new=no test had a closer retained only by later parts' end stops; seam=none;
+// no_claim=more than one held closer at a time, wire coils (their own rail release).
+#[test]
+fn spring_mounting_holds_the_closing_member_until_its_end_stops_are_in() {
+    let (out, err) = assemble(HELD_LID, 0);
+    assert!(
+        out.contains("insert parts #1, #2, #3; #1 is held until #3 is in"),
+        "{out}"
+    );
+    assert!(!err.contains("W0832"), "{err}");
+    let mounting = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    let hold = mounting
+        .find("HOLD `lid` there until `keeper2` is in (step 5)")
+        .unwrap();
+    let keeper = mounting.find("5. Push `keeper2` into `lid`").unwrap();
+    let release = mounting
+        .find("6. Release the hold on `lid`: with `keeper2` in, its end stops take the push")
+        .unwrap();
+    assert!(hold < keeper && keeper < release, "{mounting}");
+    assert!(!mounting.contains("nothing holds it"), "{mounting}");
+
+    // Heads 0.5 mm above the lid bear on nothing: no measured stop, no hold.
+    let open = HELD_LID.replace("18mm));", "18.5mm));");
+    assert_ne!(open, HELD_LID);
+    let (out, err) = assemble(&open, 3);
+    assert!(
+        out.contains("2 of 3 withdrawals verified before the deepest stall")
+            && out.contains("the closing member has no secured load path before release"),
+        "{out}"
+    );
+    assert!(err.contains("W0832"), "{err}");
+}
+
 #[test]
 fn continuous_second_leg_distinguishes_a_box_overlap_from_a_spring_hit() {
     use datum_core::discharge::Status;

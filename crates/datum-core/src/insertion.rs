@@ -370,6 +370,22 @@ pub struct InsertionOrder {
     pub withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
     /// Spring seating and preload actions, in mounting order.
     pub spring_steps: Vec<crate::spring_mount::SpringStep>,
+    /// SUBASSEMBLIES of the spring-mounting search, in mounting order: parts joined by
+    /// fasteners or dovetails that are put together on their own first and then go in as
+    /// ONE unit. Their members stand together in [`Self::order`], in their pre-assembly
+    /// order (the first is the group's base). Empty when none was needed.
+    pub subassemblies: Vec<Subassembly>,
+}
+
+/// One pre-assembled group of the mounting order (see [`InsertionOrder::subassemblies`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Subassembly {
+    /// The members in their pre-assembly order: the base first, then each one going onto
+    /// the ones before it along its own [`InsertionOrder::withdrawals`] direction (reversed).
+    pub members: Vec<usize>,
+    /// The unit world direction the whole group was withdrawn along: it goes in along the
+    /// opposite, every member moving together.
+    pub axis: [f64; 3],
 }
 
 /// A certified withdrawal: its (last-leg) axis and an L-shaped path's first leg.
@@ -556,6 +572,7 @@ fn fold_untraced(
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
         spring_steps: Vec::new(),
+        subassemblies: Vec::new(),
     }
 }
 
@@ -582,6 +599,7 @@ fn solve_order_legacy(
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
             spring_steps: Vec::new(),
+            subassemblies: Vec::new(),
         };
     }
 
@@ -621,6 +639,7 @@ fn solve_order_legacy(
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
                 spring_steps: Vec::new(),
+                subassemblies: Vec::new(),
             };
         }
     };
@@ -654,6 +673,7 @@ fn solve_order_legacy(
                     maneuvers: Vec::new(),
                     withdrawal_pre: Vec::new(),
                     spring_steps: Vec::new(),
+                    subassemblies: Vec::new(),
                 };
             }
         }
@@ -683,6 +703,7 @@ fn solve_order_legacy(
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
                 spring_steps: Vec::new(),
+                subassemblies: Vec::new(),
             };
         }
     };
@@ -745,6 +766,7 @@ fn solve_order_legacy(
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
                 spring_steps: Vec::new(),
+                subassemblies: Vec::new(),
             };
         }
 
@@ -815,6 +837,7 @@ fn solve_order_legacy(
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
             spring_steps: Vec::new(),
+            subassemblies: Vec::new(),
         };
     }
 }
@@ -893,6 +916,7 @@ fn solve_order_located_on(
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
         spring_steps: Vec::new(),
+        subassemblies: Vec::new(),
     };
     let hinges = crate::part_plan::hinge_prints(design, graph);
     if !hinges.is_empty() {
@@ -1427,6 +1451,7 @@ fn solve_order_located_on(
                 maneuvers: maneuvers.clone(),
                 withdrawal_pre: chosen_pre,
                 spring_steps: Vec::new(),
+                subassemblies: Vec::new(),
             };
         }
         // The first clear LEAF in member order, else the first clear member.
@@ -1643,6 +1668,7 @@ fn solve_order_located_on(
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
             spring_steps: Vec::new(),
+            subassemblies: Vec::new(),
         };
     }
 }
@@ -1698,6 +1724,7 @@ fn solve_spring_order(
         ));
     }
     let traced_screws = geom.screw_cuts.iter().map(|cut| cut.connector).collect();
+    let t_scene = std::time::Instant::now();
     let scene = match crate::spring_mount::Scene::new(
         geom.design,
         geom.graph,
@@ -1796,7 +1823,6 @@ fn solve_spring_order(
         }
         attached[owner] = group;
     }
-    let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(0);
     let mut screws = vec![Vec::new(); n];
     for e in &geom.graph.edges {
         if let Some(spec) = geom
@@ -1846,6 +1872,10 @@ fn solve_spring_order(
             });
         }
     }
+    if crate::mounting::applies(geom.design) {
+        fastener_exits(geom, &screws, &scene);
+    }
+    let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(0);
     let mut search = SpringSearch {
         geom,
         rigid_pairs: (0..slots).map(|_| PairMemo::new(n)).collect(),
@@ -1867,6 +1897,9 @@ fn solve_spring_order(
         failed: BTreeMap::new(),
         deepest_stall: None,
         steps: Vec::new(),
+        sub_base: None,
+        group_pairs: BTreeMap::new(),
+        sub_orders: BTreeMap::new(),
     };
     // ENVIRONMENT geometry (`reference(…)`, imports: the field, a string drawn for one pose)
     // is not mounted, so it is absent from this search as from the rigid one
@@ -1888,7 +1921,14 @@ fn solve_spring_order(
                 || search.scene.is_spring_seat(m)
         })
         .collect();
-    match search.withdraw(backend, present) {
+    crate::ride_assembly::note("  mounting search: the spring scene", t_scene);
+    let t_holds = std::time::Instant::now();
+    search.scene.enable_holds(backend, &present);
+    crate::ride_assembly::note("  mounting search: the held closing members", t_holds);
+    let t_search = std::time::Instant::now();
+    let searched = search.withdraw(backend, present);
+    crate::ride_assembly::note("  mounting search: the withdrawals", t_search);
+    match searched {
         Err(d) => {
             let Some(stall) = search.deepest_stall.take() else {
                 return failure(d);
@@ -1913,23 +1953,89 @@ fn solve_spring_order(
             result
         }
         Ok(()) => {
-            let mut withdrawals = vec![None; n];
-            let mut withdrawal_pre = vec![None; n];
-            let mut order = vec![0];
-            let mut spring_steps = Vec::new();
-            for (m, candidate, step) in search.steps.into_iter().rev() {
-                order.push(m);
-                withdrawals[m] = Some(candidate.axis);
-                withdrawal_pre[m] = candidate.pre;
-                spring_steps.extend(step);
+            let mut mounted = Mounted {
+                withdrawals: vec![None; n],
+                withdrawal_pre: vec![None; n],
+                order: vec![0],
+                ..Default::default()
+            };
+            mounted.extend(search.steps);
+            let Mounted {
+                withdrawals,
+                withdrawal_pre,
+                order,
+                mut spring_steps,
+                subassemblies,
+                releases,
+            } = mounted;
+            for step in &mut spring_steps {
+                step.held_until = releases.get(&step.site).copied();
+            }
+            let mut detail = order_detail(&order_excluding_ground(&order));
+            for g in &subassemblies {
+                detail.push_str(&format!(
+                    "; parts {} go in pre-assembled",
+                    member_list(&g.members)
+                ));
+            }
+            let mut holds: Vec<(usize, usize)> = spring_steps
+                .iter()
+                .filter_map(|s| Some((s.closer, s.held_until?)))
+                .collect();
+            holds.sort_unstable();
+            holds.dedup();
+            for (closer, until) in holds {
+                detail.push_str(&format!("; #{closer} is held until #{until} is in"));
             }
             InsertionOrder {
-                detail: order_detail(&order_excluding_ground(&order)),
+                detail,
                 order,
                 withdrawals,
                 withdrawal_pre,
                 spring_steps,
+                subassemblies,
                 ..Default::default()
+            }
+        }
+    }
+}
+
+/// The mounting order read back from the spring search's withdrawals ([`StepRec`]).
+#[derive(Default)]
+struct Mounted {
+    withdrawals: Vec<Option<[f64; 3]>>,
+    withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
+    order: Vec<usize>,
+    spring_steps: Vec<crate::spring_mount::SpringStep>,
+    subassemblies: Vec<Subassembly>,
+    /// Spring site → the member whose insertion releases its held closing member.
+    releases: BTreeMap<usize, usize>,
+}
+
+impl Mounted {
+    /// Append `steps` (disassembly order) in mounting order: a group's base, then its own
+    /// pre-assembly, recorded as one [`Subassembly`].
+    fn extend(&mut self, steps: Vec<StepRec>) {
+        for rec in steps.into_iter().rev() {
+            let m = rec.member;
+            for site in &rec.releases {
+                self.releases.insert(*site, m);
+            }
+            self.withdrawals[m] = Some(rec.candidate.axis);
+            self.withdrawal_pre[m] = rec.candidate.pre;
+            self.spring_steps.extend(rec.springs);
+            let start = self.order.len();
+            self.order.push(m);
+            if let Some(inner) = rec.group {
+                let at = self.subassemblies.len();
+                self.extend(inner);
+                self.subassemblies.insert(
+                    at,
+                    Subassembly {
+                        members: self.order[start..].to_vec(),
+                        axis: rec.candidate.axis,
+                    },
+                );
             }
         }
     }
@@ -1941,6 +2047,195 @@ struct SpringScrew {
     thread: usize,
     turns: bool,
     disengagement: Option<[f64; 2]>,
+}
+
+/// How far (mm) past its thread's disengagement a printed-screw member travels along its
+/// axis before a [`fastener_exits`] bend.
+const FASTENER_EXIT_CLEARANCE_MM: f64 = 1.0;
+
+/// FASTENER EXITS of the spring-mounting search: a member engaged in exactly one printed
+/// screw it turns in (a nut on a long stud, a screw under an overhang) may unscrew along the
+/// thread axis only until its thread is out of engagement (the measured disengagement + a
+/// clearance) and then leave sideways — along every world axis across the thread axis, then
+/// the horizontal diagonals — instead of first travelling its whole own extent. Appended
+/// after its other candidates (an L-shaped withdrawal like those: its first leg is swept
+/// with the thread zone exempt, its second leg against the mate's whole body).
+fn fastener_exits(
+    geom: &mut LocatedGeom<'_>,
+    screws: &[Vec<SpringScrew>],
+    scene: &crate::spring_mount::Scene<'_>,
+) {
+    const WORLD: [[f64; 3]; 6] = [
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    const DIAGONALS: [[f64; 3]; 4] = [[H, H, 0.0], [H, -H, 0.0], [-H, H, 0.0], [-H, -H, 0.0]];
+    for m in 1..geom.cands.len() {
+        let [s] = screws[m].as_slice() else {
+            continue;
+        };
+        if !geom.both_ways[m] || scene.is_spring_seat(m) || !s.turns {
+            continue;
+        }
+        let Some(cut) = geom
+            .screw_cuts
+            .iter()
+            .find(|c| c.hole == s.hole && c.screw == s.thread)
+        else {
+            continue;
+        };
+        let Some([out, _]) = s.disengagement else {
+            continue;
+        };
+        let leg = out + FASTENER_EXIT_CLEARANCE_MM;
+        // Out of the hole: the thread member against the hole's +Z, the hole member along it.
+        let first = if m == s.thread {
+            cut.axis.map(|x| -x)
+        } else {
+            cut.axis
+        };
+        if !(leg.is_finite() && leg > 0.0 && first.iter().all(|x| x.is_finite())) {
+            continue;
+        }
+        let corner = shifted_box(&geom.boxes[m], first, leg);
+        let mut added = Vec::new();
+        for w in WORLD.into_iter().chain(DIAGONALS) {
+            let dot = w[0] * first[0] + w[1] * first[1] + w[2] * first[2];
+            if dot.abs() > 0.99 {
+                continue;
+            }
+            let pre = Some((first, leg));
+            let known = geom.cands[m].iter().any(|c| {
+                c.pre.is_some_and(|(a, l)| {
+                    (l - leg).abs() <= 1e-9 && a.iter().zip(first).all(|(p, q)| (p - q).abs() <= 1e-9)
+                }) && c.axis.iter().zip(w).all(|(p, q)| (p - q).abs() <= 1e-9)
+            });
+            if !known {
+                added.push(Candidate {
+                    axis: w,
+                    retraction: retraction_along(&geom.boxes, &corner, w),
+                    pre,
+                });
+            }
+        }
+        geom.cands[m].extend(added);
+    }
+}
+
+/// The connector kinds that FASTEN two parts into one carried unit (a subassembly of the
+/// spring-mounting search, [`SpringSearch::withdraw_groups`]): held in every direction but a
+/// dovetail's own slide, which the other fastenings of a joined pair or the unit's motion
+/// decide.
+fn binds(kind: ConnectorKind) -> bool {
+    matches!(
+        kind,
+        ConnectorKind::Screw { .. }
+            | ConnectorKind::Glued
+            | ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
+            | ConnectorKind::PanelMount
+            | ConnectorKind::Dovetail { .. }
+            | ConnectorKind::Peg { .. }
+            | ConnectorKind::Lock { .. }
+            | ConnectorKind::Bayonet { .. }
+    )
+}
+
+/// The base of a subassembly: its member with the largest box (the lowest index of equal
+/// ones) — fixed while the group is put together on its own.
+fn group_base(geom: &LocatedGeom<'_>, group: &[usize]) -> usize {
+    let volume = |m: usize| {
+        let b = &geom.boxes[m];
+        (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product::<f64>()
+    };
+    let mut best = group[0];
+    for &m in &group[1..] {
+        if volume(m) > volume(best) {
+            best = m;
+        }
+    }
+    best
+}
+
+/// The straight axes a subassembly may leave along: its members' straight candidate axes
+/// (in member order, deduplicated), then the world axes.
+fn group_axes(geom: &LocatedGeom<'_>, group: &[usize]) -> Vec<[f64; 3]> {
+    const WORLD: [[f64; 3]; 6] = [
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    let mut axes: Vec<[f64; 3]> = Vec::new();
+    let own = group
+        .iter()
+        .flat_map(|&m| geom.cands[m].iter().filter(|c| c.pre.is_none()).map(|c| c.axis));
+    for a in own.chain(WORLD) {
+        let dup = axes
+            .iter()
+            .any(|x| x[0] * a[0] + x[1] * a[1] + x[2] * a[2] > 1.0 - 1e-9);
+        if !dup && a.iter().all(|x| x.is_finite()) {
+            axes.push(a);
+        }
+    }
+    axes
+}
+
+/// How far a part with box `b` withdraws along unit `axis` to clear every box in `boxes`
+/// (the whole assembly's extent along it) plus the margin — the straight candidates' rule.
+fn retraction_along(boxes: &[BBox], b: &BBox, axis: [f64; 3]) -> f64 {
+    let project = |b: &BBox| -> (f64, f64) {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for &x in &[b.min[0], b.max[0]] {
+            for &y in &[b.min[1], b.max[1]] {
+                for &z in &[b.min[2], b.max[2]] {
+                    let p = x * axis[0] + y * axis[1] + z * axis[2];
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        (lo, hi)
+    };
+    let (lo, _) = project(b);
+    let far = boxes
+        .iter()
+        .map(|b| project(b).1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    (far - lo).max(0.0) + RETRACTION_MARGIN_MM
+}
+
+/// One withdrawal of the spring-mounting search (in disassembly order).
+#[derive(Clone)]
+struct StepRec {
+    /// The member withdrawn (a group's: its base).
+    member: usize,
+    /// Its certified withdrawal (a group's: the direction the whole group left along).
+    candidate: Candidate,
+    /// The spring actions it caused.
+    springs: Vec<crate::spring_mount::SpringStep>,
+    /// The spring sites whose held closing member this withdrawal begins to hold (in the
+    /// mounting order: its insertion releases them).
+    releases: Vec<usize>,
+    /// A subassembly withdrawn as one unit: its members' own pre-assembly withdrawals.
+    group: Option<Vec<StepRec>>,
+}
+
+/// What [`SpringSearch::withdraw`] tries in one state, in order.
+enum Trial {
+    /// A member's straight (`false`) or L-shaped (`true`) withdrawals.
+    Single(usize, bool),
+    /// The subassemblies ([`SpringSearch::withdraw_groups`]) whose withdrawal begins a
+    /// hold (`true`) or not.
+    Groups(bool),
 }
 
 struct SpringStall {
@@ -1968,9 +2263,17 @@ struct SpringSearch<'a> {
     started: std::time::Instant,
     states_left: usize,
     exhausted: bool,
-    failed: BTreeMap<Vec<bool>, crate::diag::Diagnostic>,
+    /// The states known to fail, by their present set and — inside a subassembly's own
+    /// search — the group's base (fixed there).
+    failed: BTreeMap<(Vec<bool>, Option<usize>), crate::diag::Diagnostic>,
     deepest_stall: Option<SpringStall>,
-    steps: Vec<(usize, Candidate, Vec<crate::spring_mount::SpringStep>)>,
+    steps: Vec<StepRec>,
+    /// Inside a subassembly's own search: its base (held fixed).
+    sub_base: Option<usize>,
+    /// The group withdrawals' pair verdicts, by axis bits ([`Self::withdraw_groups`]).
+    group_pairs: BTreeMap<[u64; 3], PairMemo>,
+    /// Each subassembly's own mounting order once searched ([`Self::subassembly`]).
+    sub_orders: BTreeMap<Vec<usize>, Option<Vec<StepRec>>>,
 }
 
 impl SpringSearch<'_> {
@@ -1979,7 +2282,7 @@ impl SpringSearch<'_> {
         backend: &mut impl GeometryBackend,
         present: Vec<bool>,
     ) -> Result<(), crate::diag::Diagnostic> {
-        if let Some(d) = self.failed.get(&present) {
+        if let Some(d) = self.failed.get(&(present.clone(), self.sub_base)) {
             return Err(d.clone());
         }
         let mut members: Vec<_> = (1..self.parents.len())
@@ -2011,7 +2314,25 @@ impl SpringSearch<'_> {
                 has_dependents[member] = true;
             }
         }
-        members.sort_by_key(|&m| has_dependents[m]);
+        // A held closing member ([`crate::spring_mount`]'s holds) is tried first: taking it
+        // out ends its hold in this reverse search, so in the mounting order the hold spans
+        // as few steps as the geometry allows.
+        let held = self.scene.held(&present);
+        members.sort_by_key(|&m| (!held.contains(&m), has_dependents[m]));
+        // A withdrawal that BEGINS a hold (in the mounting order: the part that releases a
+        // held closing member) is tried after every other one, for the same reason.
+        let begins: Vec<bool> = (0..present.len())
+            .map(|m| {
+                present[m] && !self.fixed[m] && {
+                    let mut after = present.clone();
+                    after[m] = false;
+                    for &r in &self.attached[m] {
+                        after[r] = false;
+                    }
+                    self.scene.begins_hold(&present, &after)
+                }
+            })
+            .collect();
         let mut blocked = None;
         let mut unresolved = None;
         let mut traced_collision = None;
@@ -2019,12 +2340,51 @@ impl SpringSearch<'_> {
         let mut screw_wait = None;
         let mut descended = false;
         let mut tried_removal = vec![false; present.len()];
+        let mut tried_groups = Vec::new();
         // An obstructed screw can have dozens of bent exits. Try every
         // member's straight withdrawal before paying for those two-leg sweeps.
-        let trials = [false, true]
-            .into_iter()
-            .flat_map(|bent| members.iter().map(move |&m| (m, bent)));
-        for (m, bent) in trials {
+        // Then the pre-assembled subassemblies ([`Self::withdraw_groups`]); the
+        // withdrawals that begin a hold come last.
+        let mut trials = Vec::new();
+        for hold in [false, true] {
+            for bent in [false, true] {
+                for &m in &members {
+                    if begins[m] == hold {
+                        trials.push(Trial::Single(m, bent));
+                    }
+                }
+            }
+            trials.push(Trial::Groups(hold));
+        }
+        for trial in trials {
+            let (m, bent) = match trial {
+                Trial::Single(m, bent) => (m, bent),
+                Trial::Groups(hold) => {
+                    let mut errors = Vec::new();
+                    match self.withdraw_groups(
+                        backend,
+                        &present,
+                        hold,
+                        &mut tried_groups,
+                        &mut errors,
+                    ) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => {}
+                        Err(d) => return Err(d),
+                    }
+                    if !errors.is_empty() {
+                        descended = true;
+                    }
+                    for d in errors {
+                        if d.severity == crate::diag::Severity::Error {
+                            blocked.get_or_insert(d);
+                        } else {
+                            unresolved.get_or_insert(d);
+                        }
+                    }
+                    continue;
+                }
+            };
             if tried_removal[m] {
                 continue;
             }
@@ -2302,16 +2662,30 @@ impl SpringSearch<'_> {
                 if let Err(e) = backend.arena_truncate(mark) {
                     return Err(self.warning(&e.message));
                 }
+                let mut remaining = present.clone();
+                remaining[m] = false;
+                for &r in &references {
+                    remaining[r] = false;
+                }
+                // The remainder decides the holds: one try per member, like a descent.
+                let result = result.and_then(|step| {
+                    let releases = self.scene.hold_transition(&present, &remaining);
+                    if releases.is_err() {
+                        tried_removal[m] = true;
+                    }
+                    Ok((step, releases?))
+                });
                 let result = match result {
-                    Ok(step) => {
+                    Ok((step, releases)) => {
                         descended = true;
                         tried_removal[m] = true;
-                        self.steps.push((m, *candidate, step));
-                        let mut remaining = present.clone();
-                        remaining[m] = false;
-                        for &r in &references {
-                            remaining[r] = false;
-                        }
+                        self.steps.push(StepRec {
+                            member: m,
+                            candidate: *candidate,
+                            springs: step,
+                            releases,
+                            group: None,
+                        });
                         let result = self.withdraw(backend, remaining);
                         if result.is_ok() || self.exhausted {
                             return result;
@@ -2355,8 +2729,212 @@ impl SpringSearch<'_> {
                 diagnostic: d.clone(),
             });
         }
-        self.failed.insert(present, d.clone());
+        self.failed.insert((present, self.sub_base), d.clone());
         Err(d)
+    }
+
+    /// SUBASSEMBLY withdrawal: take a group of present parts out as ONE rigid unit — in
+    /// the mounting order it is put together on its own first and goes in as a whole (the
+    /// halves of a split plate with the screws through both, which no single part can leave).
+    ///
+    /// The groups are the connected components of the present parts under the fastening
+    /// connectors ([`binds`]: screws, bonds, bolts, panel mounts, dovetails, pegs, locks,
+    /// bayonets) — so no fastener joins a group to a part that stays — without a fixed part,
+    /// a spring seat, attached reference geometry or a member whose withdrawal is not a
+    /// plain straight one. A group leaves along a straight axis (its members' straight
+    /// candidate axes, then the world axes): every member's sweep along it, over its own
+    /// retraction (past the whole assembly's extent), is certified clear of every present
+    /// part outside the group (moving together, the members never move relative to each
+    /// other), the installed springs are cleared as for a single part, and the group itself
+    /// must be pre-assemblable: the same search on the group alone, its base fixed
+    /// ([`Self::subassembly`]). Only groups whose withdrawal begins a hold (`hold`) or not are
+    /// tried. `tried` lists the groups already descended into in this state (one try per
+    /// group: the remainder is the same for every axis). Returns `Ok(true)` when a group
+    /// withdrawal led to a complete order; the failures of descended ones go to `errors`.
+    /// Not inside a subassembly's own search (no nesting).
+    fn withdraw_groups(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        hold: bool,
+        tried: &mut Vec<Vec<usize>>,
+        errors: &mut Vec<crate::diag::Diagnostic>,
+    ) -> Result<bool, crate::diag::Diagnostic> {
+        if self.sub_base.is_some() {
+            return Ok(false);
+        }
+        let geom = self.geom;
+        let n = present.len();
+        for group in self.groups(present) {
+            if tried.contains(&group) {
+                continue;
+            }
+            let mut after = present.to_vec();
+            for &g in &group {
+                after[g] = false;
+            }
+            if self.scene.begins_hold(present, &after) != hold {
+                continue;
+            }
+            for axis in group_axes(geom, &group) {
+                let retraction = |i: usize| retraction_along(&geom.boxes, &geom.boxes[i], axis);
+                let key = axis.map(f64::to_bits);
+                let mut memo = self
+                    .group_pairs
+                    .remove(&key)
+                    .unwrap_or_else(|| PairMemo::new(n));
+                let mark = backend.arena_mark();
+                let mut status = Status::Pass;
+                for &i in &group {
+                    let r = retraction(i);
+                    let row = geom.row_verdict(backend, &mut memo, i, &after, Status::Pass, &|o| {
+                        PairSpecs {
+                            twist: None,
+                            sweeps: geom.group_specs(i, o, axis, r),
+                        }
+                    });
+                    status = worst(status, row);
+                    if status != Status::Pass {
+                        break;
+                    }
+                }
+                self.group_pairs.insert(key, memo);
+                let springs_clear = status == Status::Pass
+                    && group.iter().all(|&i| {
+                        self.scene
+                            .transition(backend, present, i, axis, retraction(i), true)
+                            .is_ok_and(|steps| steps.is_empty())
+                    });
+                if let Err(e) = backend.arena_truncate(mark) {
+                    return Err(self.warning(&e.message));
+                }
+                if !springs_clear {
+                    continue;
+                }
+                // The holds and the group's own assembly depend on the group alone: one
+                // try for every axis.
+                let Ok(releases) = self.scene.hold_transition(present, &after) else {
+                    break;
+                };
+                let Some(inner) = self.subassembly(backend, &group)? else {
+                    break;
+                };
+                let base = group_base(geom, &group);
+                let travel = group.iter().map(|&i| retraction(i)).fold(0.0, f64::max);
+                tried.push(group.clone());
+                self.steps.push(StepRec {
+                    member: base,
+                    candidate: Candidate {
+                        axis,
+                        retraction: travel,
+                        pre: None,
+                    },
+                    springs: Vec::new(),
+                    releases,
+                    group: Some(inner),
+                });
+                match self.withdraw(backend, after) {
+                    Ok(()) => return Ok(true),
+                    Err(d) if self.exhausted => return Err(d),
+                    Err(d) => {
+                        self.steps.pop();
+                        errors.push(d);
+                    }
+                }
+                break;
+            }
+        }
+        Ok(false)
+    }
+
+    /// The fastened groups of [`Self::withdraw_groups`] in `present`, each ascending, in
+    /// the order of their first member.
+    fn groups(&self, present: &[bool]) -> Vec<Vec<usize>> {
+        let n = present.len();
+        let mut root: Vec<usize> = (0..n).collect();
+        fn find(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        for e in &self.geom.graph.edges {
+            let fastened = self
+                .geom
+                .design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| binds(c.kind));
+            if fastened && e.a < n && e.b < n && present[e.a] && present[e.b] {
+                let (ra, rb) = (find(&mut root, e.a), find(&mut root, e.b));
+                if ra != rb {
+                    root[ra.max(rb)] = ra.min(rb);
+                }
+            }
+        }
+        let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for m in (0..n).filter(|&m| present[m]) {
+            let r = find(&mut root, m);
+            components.entry(r).or_default().push(m);
+        }
+        let carried = |m: usize| self.attached.iter().any(|group| group.contains(&m));
+        let plain = |m: usize| {
+            matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
+                && self.geom.extra.get(m).is_some_and(|extra| {
+                    !(extra.unbuilt
+                        || extra.carved_self.is_some()
+                        || !extra.partners.is_empty()
+                        || !extra.press.is_empty()
+                        || !extra.locked_by.is_empty())
+                })
+        };
+        components
+            .into_values()
+            .filter(|group| {
+                group.len() >= 2
+                    && group.iter().all(|&m| {
+                        !self.fixed[m]
+                            && !self.scene.is_spring_seat(m)
+                            && self.attached[m].is_empty()
+                            && !carried(m)
+                            && plain(m)
+                    })
+            })
+            .collect()
+    }
+
+    /// A subassembly's own mounting order: the search on `group` alone with its base
+    /// ([`group_base`]) fixed — its withdrawals in disassembly order — or `None` when the
+    /// group cannot be put together on its own. Each group is searched once.
+    fn subassembly(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        group: &[usize],
+    ) -> Result<Option<Vec<StepRec>>, crate::diag::Diagnostic> {
+        if let Some(known) = self.sub_orders.get(group) {
+            return Ok(known.clone());
+        }
+        let base = group_base(self.geom, group);
+        let mut alone = vec![false; self.fixed.len()];
+        for &g in group {
+            alone[g] = true;
+        }
+        let was_fixed = std::mem::replace(&mut self.fixed[base], true);
+        let stall = self.deepest_stall.take();
+        self.sub_base = Some(base);
+        let mark = self.steps.len();
+        let result = self.withdraw(backend, alone);
+        self.sub_base = None;
+        self.fixed[base] = was_fixed;
+        self.deepest_stall = stall;
+        let inner = match result {
+            Ok(()) => Some(self.steps.drain(mark..).collect()),
+            Err(d) if self.exhausted => return Err(d),
+            Err(_) => None,
+        };
+        self.sub_orders.insert(group.to_vec(), inner.clone());
+        Ok(inner)
     }
 
     /// The obstacle named for member `m` judged `rigid` along slot `k` (its own row judged
@@ -5426,6 +6004,26 @@ impl LocatedGeom<'_> {
             excused: false,
             allowance: PRESS_FIT_ALLOWANCE,
         }
+    }
+
+    /// The sweeps of subassembly member `i` carried along `axis` by `travel` against `o`
+    /// ([`SpringSearch::withdraw_groups`]): its whole body from the seat, then the near-seat
+    /// sweep — a straight both-ways withdrawal's sweeps, with nothing exempt (no fastener
+    /// joins the group to `o`).
+    fn group_specs(&self, i: usize, o: usize, axis: [f64; 3], travel: f64) -> Vec<SweepSpec> {
+        let spec = |travel, samples| SweepSpec {
+            from: SweepFrom::Seat(self.handles[i]),
+            mbox: self.sboxes[i],
+            axis,
+            travel,
+            samples,
+            stat: self.handles[o],
+            sbox: self.sboxes[o],
+            excused: self.coax.contains(i, o),
+            allowance: PRESS_FIT_ALLOWANCE,
+        };
+        let (near, samples) = near_seat(travel);
+        vec![spec(travel, sample_count(travel)), spec(near, samples)]
     }
 
     /// [`Self::reference_specs`] judged in order (the reference the spring search's

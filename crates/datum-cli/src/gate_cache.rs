@@ -65,7 +65,7 @@ use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 3;
+pub const CACHE_FORMAT_VERSION: u32 = 4;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -259,6 +259,9 @@ struct OrderRec {
     withdrawal_pre: Vec<Option<([u64; 3], u64)>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spring_steps: Vec<SpringStepRec>,
+    /// The pre-assembled groups (members in pre-assembly order, axis `f64::to_bits`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    subassemblies: Vec<(Vec<usize>, [u64; 3])>,
 }
 
 fn is_zero(x: &u8) -> bool {
@@ -282,6 +285,8 @@ struct SpringStepRec {
     hub_entry_angle: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release_at_stop: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_until: Option<usize>,
 }
 
 /// One maneuver; its floats `f64::to_bits` like [`LineRec::margin`].
@@ -485,7 +490,13 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                             .map(|&(c, d)| (c, d.to_bits()))
                             .collect(),
                         release_at_stop: s.release_at_stop.map(f64::to_bits),
+                        held_until: s.held_until,
                     })
+                    .collect(),
+                subassemblies: o
+                    .subassemblies
+                    .iter()
+                    .map(|g| (g.members.clone(), vec_bits(g.axis)))
                     .collect(),
                 withdrawal_pre: o
                     .withdrawal_pre
@@ -603,6 +614,15 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                             .map(|(c, d)| (c, f64::from_bits(d)))
                             .collect(),
                         release_at_stop: s.release_at_stop.map(f64::from_bits),
+                        held_until: s.held_until,
+                    })
+                    .collect(),
+                subassemblies: o
+                    .subassemblies
+                    .into_iter()
+                    .map(|(members, axis)| datum_core::insertion::Subassembly {
+                        members,
+                        axis: vec_of_bits(axis),
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -1035,6 +1055,11 @@ mod tests {
                         peak_force: tight,
                         guide_entries: vec![(3, tight)],
                         release_at_stop: Some(tight),
+                        held_until: Some(3),
+                    }],
+                    subassemblies: vec![datum_core::insertion::Subassembly {
+                        members: vec![1, 3],
+                        axis: [0.0, tight, -1.0],
                     }],
                     withdrawal_pre: vec![
                         None,
