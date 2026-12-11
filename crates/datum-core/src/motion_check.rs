@@ -964,6 +964,26 @@ struct SweepPlan {
     answers: Option<crate::geom::memo::MemoAnswers>,
 }
 
+impl SweepPlan {
+    /// Which joints this sweep prescribes at ONE value at every pose it solves, the samples
+    /// and every pose between them: every joint but the driver that is no `rest` and has an
+    /// `at` (both pose solvers fix such a joint: `mechanism::solve_geometric_pose` and the
+    /// settled statics' walk, `mechanism::StaticsWalk`, take its `at` as a driver), and
+    /// every joint the sweep overrides at its pose ([`Self::fixed`]). Indexed by joint.
+    fn held(&self, design: &Design) -> Vec<bool> {
+        design
+            .mech_joints
+            .iter()
+            .enumerate()
+            .map(|(k, joint)| {
+                k != self.joint
+                    && joint.kind != MechKind::Rest
+                    && (joint.at.is_some() || self.fixed.iter().any(|&(f, _, _)| f == k))
+            })
+            .collect()
+    }
+}
+
 /// A sweep's spring half, as [`SpringSweep::merge_into`] folds it into the sweep.
 #[derive(Default)]
 struct SpringSweep {
@@ -1051,7 +1071,8 @@ impl SpringSide<'_, '_> {
         let (lo, hi) = (plan.lo, plan.hi);
         let kind = actual.mech_joints[j].kind;
         let mut out = SpringSweep::default();
-        let spring_motion = self.scene.and_then(|scene| scene.bounded_motion(j));
+        let held = plan.held(actual);
+        let spring_motion = self.scene.and_then(|scene| scene.bounded_motion(j, &held));
         let affine_translation = self.finished.is_some()
             && spring_motion
                 .as_ref()
