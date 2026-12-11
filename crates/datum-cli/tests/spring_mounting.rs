@@ -1466,16 +1466,18 @@ fn a_collision_during_the_carry_stroke_refuses_it() {
     assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 }
 
-// Value: protects=the carry is refused where a guide's section grows toward the closer by a
-// square shoulder that moves into the loaded active turns during the stroke (a turn off-centre
-// on the thinner part catches on it) and nothing at the first seat centres the coil that
-// closely — the Hochhaus-Verschalung's Ø16 → Ø18 leg step, with the numbers; fails_when=the
-// carry is certified on the nominal sweep alone (ORDERED), or the shoulder is reported without
-// its clearance; why_new=the carry is new, and the owner's legs have this step; seam=
-// `carry_coil_rule`'s shoulder probe; no_claim=a chamfered or filleted step (a lead-in datum
-// does not measure: unproven, W0832).
+// Value: protects=the carry is never certified where a guide's section grows toward the
+// closer by a square shoulder that moves into the loaded active turns during the stroke (a turn
+// off-centre on the thinner part would catch on it) and nothing at the first seat centres the
+// coil that closely — the Hochhaus-Verschalung's Ø16 → Ø18 leg step, with the numbers — and it
+// is left UNPROVEN (INDETERMINATE, W0832), not refused: where the turns sit inside their play
+// is not measured, so no catch is witnessed; fails_when=the carry is certified on the nominal
+// sweep alone (ORDERED), the shoulder is reported without its clearance, or the possible catch
+// is reported as a determinate NO-ORDER (E0840); why_new=the carry is new, and the owner's legs
+// have this step; seam=`carry_coil_rule`'s shoulder probe; no_claim=a chamfered or filleted step
+// (a lead-in datum does not measure: unproven too).
 #[test]
-fn a_square_shoulder_moving_into_the_loaded_turns_refuses_the_carry() {
+fn a_square_shoulder_moving_into_the_loaded_turns_leaves_the_carry_unproven() {
     let step = CARRY
         .replace(
             "let shank1 = move(cylinder(16.3mm, 17.5mm, datum_z()), 15mm, 15mm, 0.5mm);",
@@ -1502,19 +1504,22 @@ fn a_square_shoulder_moving_into_the_loaded_turns_refuses_the_carry() {
             "let s2 = move(cylinder(17mm, 15mm, datum_z()), 45mm, 15mm, 3.5mm);",
         );
     assert_eq!(step.matches("3.5mm);").count(), 4);
-    let (out, err) = assemble(&step, 1);
+    let (out, err) = assemble(&step, 3);
     assert!(
-        verdict(&out).ends_with(
-            "the Ø16.3 section of `rod1` (member #2) ends in a square shoulder 0.5 mm from the \
-             first seat, inside spring #0's turns for the whole stroke: it moves from 2.5 mm to \
-             0.5 mm from that seat, into turns that sat on the thinner section between it and the \
-             seat. A turn more than 0.35 mm off-centre there (the coil's Ø17 bore on Ø16.3) \
-             catches on the shoulder under load, and nothing centres the turns closer: nothing \
-             at the first seat locates the coil's end"
+        verdict(&out).starts_with(
+            "INDETERMINATE: no mounting order among single parts and pre-assembled groups: `lid`"
+        ) && verdict(&out).ends_with(
+            "is not proven: the Ø16.3 section of `rod1` (member #2) ends in a square shoulder 0.5 \
+             mm from the first seat, inside spring #0's turns for the whole stroke: it moves from \
+             2.5 mm to 0.5 mm from that seat, into turns that sat on the thinner section between \
+             it and the seat. A turn more than 0.35 mm off-centre there (the coil's Ø17 bore on \
+             Ø16.3) would catch on the shoulder under load, and nothing centres the turns closer: \
+             nothing at the first seat locates the coil's end; where the turns sit inside that \
+             play is not measured"
         ),
         "{out}"
     );
-    assert!(err.contains("E0840") && !err.contains("W0832"), "{err}");
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 }
 
 #[test]

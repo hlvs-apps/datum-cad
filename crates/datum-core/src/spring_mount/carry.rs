@@ -32,13 +32,14 @@
 //!   at `z_s` with `e < z_s + S` and `z_s < L − e` moves from `z_s + S` to `z_s` through
 //!   turns that sat on the guide between it and the first seat (lower `z`). When the guide
 //!   has no material within 0.1 mm inside that section's radius over one wire thickness on
-//!   that side (a square shoulder), a turn off-centre by more than the bore's clearance on the section catches on it, and the
-//!   carry is REFUSED unless a recess round the first seat centres the coil's end that
-//!   closely (then, and for a partly filled band — a lead-in datum does not measure — it is
-//!   left unproven).
+//!   that side (a square shoulder), a turn off-centre by more than the bore's clearance on the
+//!   section would catch on it. Where the turns sit inside their play is not measured, so a
+//!   square shoulder leaves the carry UNPROVEN (never refused), with the clearance and what
+//!   locates the coil's end in the reason; so does a partly filled band (a lead-in datum does
+//!   not measure).
 //!
-//! A REFUSED rule is a witnessed `E0840` (the carry is no move for this design); anything
-//! not proven either way is a `W0832`.
+//! A REFUSED rule (TOUCH, the reach of CAPTIVITY) is a witnessed `E0840` (the carry is no
+//! move for this design); anything not proven either way is a `W0832`.
 
 use super::general::overlap;
 use super::{shift, MountAction, Scene, SpringStep, AXIAL_EPS};
@@ -392,22 +393,27 @@ impl Scene<'_> {
                 ),
                 None => "nothing at the first seat locates the coil's end".to_owned(),
             };
-            return Err(refuse(format!(
-                "the Ø{} section of {} ends in a square shoulder {} mm from the first seat, \
-                 inside spring #{site}'s turns for the whole stroke: it moves from {} mm to {} mm \
-                 from that seat, into turns that sat on the thinner section between it and the \
-                 seat. A turn more than {} mm off-centre there (the coil's Ø{} bore on Ø{}) \
-                 catches on the shoulder under load, and nothing centres the turns closer: \
-                 {located}",
-                mm(2.0 * r),
-                name(g),
-                mm(z),
-                mm(z + stroke),
-                mm(z),
-                mm(clearance),
-                mm(2.0 * bore),
-                mm(2.0 * r)
-            )));
+            // Unproven, never witnessed: the play lets a turn sit off-centre enough to catch,
+            // but where the turns sit inside it is not measured — a turn that stays centred
+            // passes the shoulder — so no catch is proven and the carry is not refused.
+            unproven.get_or_insert_with(|| {
+                format!(
+                    "the Ø{} section of {} ends in a square shoulder {} mm from the first seat, \
+                     inside spring #{site}'s turns for the whole stroke: it moves from {} mm to {} \
+                     mm from that seat, into turns that sat on the thinner section between it and \
+                     the seat. A turn more than {} mm off-centre there (the coil's Ø{} bore on \
+                     Ø{}) would catch on the shoulder under load, and nothing centres the turns \
+                     closer: {located}; where the turns sit inside that play is not measured",
+                    mm(2.0 * r),
+                    name(g),
+                    mm(z),
+                    mm(z + stroke),
+                    mm(z),
+                    mm(clearance),
+                    mm(2.0 * bore),
+                    mm(2.0 * r)
+                )
+            });
         }
         if let Some(why) = unproven {
             return Ok(Some(why));

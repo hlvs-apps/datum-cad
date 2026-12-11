@@ -15,10 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   to it goes in as a pre-assembled group. The instructions say this step by
   step. A design whose closing member can only go in this way is now ORDERED
   instead of NO-ORDER.
-- The carry is refused with the reason when a guide does not touch the member,
-  is too short to reach into the coil, or ends in a square shoulder that moves
-  into the loaded turns with nothing centring them. In those cases the verdict
-  stays NO-ORDER (E0840). A carry that is not proven is INDETERMINATE (W0832).
+- The carry is refused with the reason when a guide does not touch the member
+  or is too short to reach into the coil. In those cases the verdict stays
+  NO-ORDER (E0840). A guide that ends in a square shoulder moving into the
+  loaded turns, with nothing centring them, could catch a turn. Where the turns
+  sit is not measured, so that carry is INDETERMINATE (W0832), as is any other
+  carry that is not proven.
 
 ## [0.26.0.0] - 2026-12-11
 

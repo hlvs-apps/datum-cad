@@ -675,10 +675,13 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   - a D-shaped or keyed guide section is measured by its round spans only;
   - a carry with another spring installed, or with a guide that is no measured end stop of
     the closing member, is W0832.  
-  bb0016e itself stays NO-ORDER (E0840) by the shoulder rule: the leg's Ø18 section ends in a
-  square shoulder at z 343.5, 0.5 mm under the recess floor, and moves from 5.5 mm to 0.5 mm
-  into turns that sat on the Ø16 spigot (1.7 mm play in the Ø19.4 bore); a turn more than
-  0.7 mm off-centre catches on it, and the Ø29.1 recess lets the coil's end (Ø27.1) float 1 mm.  
+  bb0016e itself ends INDETERMINATE (W0832, exit 3) by the shoulder rule: the leg's Ø18
+  section ends in a square shoulder at z 343.5, 0.5 mm under the recess floor, and moves from
+  5.5 mm to 0.5 mm into turns that sat on the Ø16 spigot (1.7 mm play in the Ø19.4 bore); a
+  turn more than 0.7 mm off-centre would catch on it, and the Ø29.1 recess lets the coil's end
+  (Ø27.1) float 1 mm. Where the turns sit inside that play is not measured, so the carry is
+  unproven, not refused (it was E0840 until the issue #28 ship review). Continuing the Ø18
+  section into the recess removes that reason; a chamfer is not measured yet (above).  
   _Fix: carrier groups in `withdraw_carry` (the carriers' fastened and resting riders swept
   and pre-assembled like the closer's group); a measured lead-in; D-section spans._  
   _Source: issue #28, the carry (2026-12-11)._
