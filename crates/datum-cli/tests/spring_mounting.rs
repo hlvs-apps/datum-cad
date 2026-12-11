@@ -1568,6 +1568,14 @@ fn a_key_on_a_guide_inside_the_loaded_turns_leaves_the_carry_unproven() {
     let (out, err) = assemble(&narrow, 3);
     assert!(verdict(&out).contains(face), "{out}");
     assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+    // A key 0.1 mm wide standing 0.08 mm proud of the shank (a 0.008 mm² face): still a face.
+    let tiny = CARRY.replace(
+        "let rod1 = fuse(shank1, ",
+        "let rod1 = fuse(shank1, move(box(0.33mm, 0.1mm, 0.5mm), 22.9mm, 14.95mm, 3.2mm), ",
+    );
+    let (out, err) = assemble(&tiny, 3);
+    assert!(verdict(&out).contains(face), "{out}");
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
     // A second key one wire thickness lower (in a wider socket of the base): a probe shifted
     // by the wire thickness would land the upper key inside the lower one and miss its face.
     let stacked = CARRY

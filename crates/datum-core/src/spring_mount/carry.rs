@@ -66,9 +66,10 @@ const TOUCH_MM: f64 = 1e-3;
 /// How far (mm) NO CATCH shifts a guide toward the first seat to find its faces that face
 /// it: the accepted geometry tolerance, so a gap under it below a face is no gap.
 const FACE_SHIFT: f64 = 1e-3;
-/// The volume (mm³) of the shifted guide outside itself above which a face counts: a face of
-/// 0.01 mm² (0.1 mm by 0.1 mm) shifted [`FACE_SHIFT`].
-const FACE_EPS: f64 = 1e-5;
+/// The volume (mm³) of the shifted guide outside itself above which a face counts: a face
+/// of the accepted tolerance squared (0.001 mm by 0.001 mm) shifted [`FACE_SHIFT`] — any
+/// larger face, however small, could catch a turn that sits off-centre.
+const FACE_EPS: f64 = FACE_SHIFT * FACE_SHIFT * FACE_SHIFT;
 
 /// A carry open to closing member `closer` ([`Scene::carry_rule`]).
 #[derive(Clone, Debug, PartialEq)]
