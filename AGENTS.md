@@ -205,6 +205,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
+    retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
     collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check, attachment

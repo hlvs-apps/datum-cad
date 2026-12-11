@@ -3176,8 +3176,10 @@ is still held on that pin.
   LENGTH is the extent of the two interfaces' locators along the axis — a pin's / guide's locator
   spans the length a hub / carriage rides on (fuse the marker disc that carries the frame to a
   cylinder of that length), bounded by the finished geometry: a pin inside the hub's bore, a rod
-  inside the carriage's bore, or the carriage's tenon held in a groove. A stop that lies inside the
-  locators' length where that guide cannot be measured is INDETERMINATE. A part that can slide off
+  inside the carriage's bore, or the carriage's tenon held in a groove (a rail: measured in the
+  section across the axis wherever the frame sits, not from the interfaces' `d` — the tenon must
+  span the groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). A stop that lies
+  inside the locators' length where that guide cannot be measured is INDETERMINATE. A part that can slide off
   is LOOSE (`E0366`).
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
