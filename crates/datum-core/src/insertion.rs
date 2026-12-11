@@ -2775,10 +2775,13 @@ impl SpringSearch<'_> {
     ///
     /// - `b` must be withdrawn (it is no fixed part) and only on its own: a spring seat is in
     ///   no group ([`Self::groups`]), and `b` is no attached reference of another part (that
-    ///   case is not claimed here);
+    ///   case is not claimed here); its withdrawal is a plain straight one
+    ///   ([`Self::plain_closer`]: else its straight sweep is not its motion and nothing is
+    ///   claimed);
     /// - the first seat of every spring `b` closes axially is present when `b` leaves
     ///   ([`crate::spring_mount::Scene::axial_first_seats`]: none can leave before `b`), and
-    ///   so are the fixed parts. With `a` present, `b`'s withdrawal opens the coil, and
+    ///   so are the fixed parts that no other part carries (a carried reference leaves with
+    ///   its owner). With `a` present, `b`'s withdrawal opens the coil, and
     ///   `general.rs` `axial_path` accepts that only with `g` present and fastened to `a`
     ///   (held or not: "printed coil guide must be fixed to the first seat during
     ///   installation");
@@ -2793,6 +2796,47 @@ impl SpringSearch<'_> {
     /// conflict is a witnessed `E0840`; a pair that is only indeterminate proves nothing and
     /// leaves the question to the search. Returns each conflict with its closing member and
     /// guide.
+    /// Whether closing member `b` leaves by a PLAIN straight withdrawal only, so that a
+    /// straight sweep's collision is the whole story: no joint motion (keyed turn, snap
+    /// region), no snap partners or presses, no lock, nothing unbuilt — as
+    /// [`Self::withdraw`] and [`Self::groups`] require before they move a part — no
+    /// printed screw (turned, not pushed), and no connector whose own motion is a turn or a
+    /// twist (a bayonet, a joint, a lock, a pivot, a ride, a gear mesh, a flexure), even off
+    /// the parent edge where the search does not look. Anything else: the guide-conflict
+    /// proof stands down and the search decides.
+    fn plain_closer(&self, b: usize) -> bool {
+        let geom = self.geom;
+        let plain = matches!(geom.motions.get(b), Some(JointMotion::Straight))
+            && geom.extra.get(b).is_some_and(|extra| {
+                !(extra.unbuilt
+                    || extra.carved_self.is_some()
+                    || !extra.partners.is_empty()
+                    || !extra.press.is_empty()
+                    || !extra.locked_by.is_empty())
+            });
+        let turning = geom.graph.edges.iter().any(|e| {
+            (e.a == b || e.b == b)
+                && geom.design.connectors.get(e.connector).is_none_or(|c| {
+                    c.kind.joint().is_some()
+                        || c.kind.screw().is_some()
+                        || matches!(
+                            c.kind,
+                            ConnectorKind::Bayonet { .. }
+                                | ConnectorKind::Ball { .. }
+                                | ConnectorKind::Hinge { .. }
+                                | ConnectorKind::Peg { .. }
+                                | ConnectorKind::Lock { .. }
+                                | ConnectorKind::Ride { .. }
+                                | ConnectorKind::Screw { .. }
+                                | ConnectorKind::Flexure { .. }
+                                | ConnectorKind::Pivot { .. }
+                                | ConnectorKind::GearMesh
+                        )
+                })
+        });
+        plain && !turning && self.screws.get(b).is_some_and(Vec::is_empty)
+    }
+
     fn guide_conflicts(
         &mut self,
         backend: &mut impl GeometryBackend,
@@ -2815,19 +2859,26 @@ impl SpringSearch<'_> {
             let straight: Vec<usize> = (0..candidates.len())
                 .filter(|&k| candidates[k].pre.is_none())
                 .collect();
-            if straight.is_empty() {
+            if straight.is_empty() || !self.plain_closer(b) {
                 continue;
             }
             // The parts present whenever `b` leaves with `g` in: `g`, the first seats of the
-            // springs `b` closes axially, the fixed parts — never one of `b`'s references.
+            // springs `b` closes axially, the fixed parts — never one of `b`'s references, and
+            // never a reference carried by another part (fixed only as a target of its own:
+            // it leaves with its owner, possibly before `b`).
             let mut stay: Vec<usize> = std::iter::once(g)
                 .chain(self.scene.axial_first_seats(b))
-                .chain((0..present.len()).filter(|&m| self.fixed[m]))
+                .chain((0..present.len()).filter(|&m| self.fixed[m] && !carried(m)))
                 .filter(|&m| m != b && here(m) && !self.attached[b].contains(&m))
                 .collect();
             stay.sort_unstable();
             stay.dedup();
             let mv = *self.movers[b].get_or_insert_with(|| self.geom.mover(backend, b));
+            // A tainted mover is swept on stand-in geometry (an uncarved snap, an unturned
+            // key): its collisions witness nothing.
+            if mv.taint {
+                continue;
+            }
             let geom = self.geom;
             let mark = backend.arena_mark();
             // Per straight candidate: the first staying part it is proven to collide with.

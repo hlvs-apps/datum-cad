@@ -1133,6 +1133,84 @@ fn a_guide_the_closer_can_pass_goes_in_first() {
     assert!(!err.contains("E0840") && !err.contains("W0832"), "{err}");
 }
 
+// Value: protects=a reference carried by ANOTHER movable part is no permanent obstacle of the
+// guide-conflict proof: it leaves with its owner, here the keeper, before the lid in the
+// disassembly; fails_when=`guide_conflicts` counts every fixed member (references included) as
+// present when the closer leaves, and the reference above the lid makes it claim NO-ORDER
+// (E0840) where the search orders the parts; why_new=Gemini review finding #1 of 0784aed;
+// seam=`fixed` marks references only as never-withdrawn targets; no_claim=a reference attached
+// to the ground (it stays, and is never mounted).
+#[test]
+fn a_reference_carried_by_another_part_is_no_guide_conflict() {
+    let carried = LATE_GUIDE
+        .replace(
+            "move(cylinder(17mm, 6mm, datum_z()), 15mm, 15mm, 17mm)",
+            "move(cylinder(24.5mm, 6mm, datum_z()), 15mm, 15mm, 17mm)",
+        )
+        .replace(
+            "let rod = fuse(shank, move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 22mm));",
+            "let rod = shank;",
+        )
+        .replace(
+            "    emit assembly(base, lid, keeper, rod);",
+            r#"    // a cover envelope over the lid, carried by the keeper (it goes in with it)
+    let cover = reference(move(box(34mm, 30mm, 3mm), 0mm, 0mm, 24mm));
+    let tag = move(cylinder(1mm, 1mm, datum_z()), 20mm, 15mm, 22mm);
+    attach(provide(keeper.cover, Seat { d: 1mm }, tag), provide(cover.mount, Seat { d: 1mm }, tag));
+    emit assembly(base, lid, keeper, rod, cover);"#,
+        );
+    assert!(carried.contains("let rod = shank;") && carried.contains("attach(provide(keeper"));
+    let (out, err) = assemble(&carried, 0);
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists"),
+        "{out}"
+    );
+    assert!(!err.contains("E0840"), "{err}");
+}
+
+// A lid on a printed coil, located by a KEYED ball joint on the base (it turns to its
+// assembly pose before it can be pulled straight), the coil guided by a headed rod glued in.
+const KEYED_LID: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let j = ball_joint(10mm, 20deg, 30deg, keyed);
+    let sock = move(j.socket, 50mm, 15mm, 3mm + j.receiver_bottom);
+    let base = fuse(box(64mm, 30mm, 3mm), sock);
+    let shank = move(cylinder(16.3mm, 19mm, datum_z()), 15mm, 15mm, 3mm);
+    let rod = fuse(shank, move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 22mm));
+    let bore = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let ball = move(j.ball, 50mm, 15mm, 0mm - j.mover_top);
+    let lid = fuse(cut(box(64mm, 30mm, 3mm), bore), ball);
+    let seat = move(cylinder(16.3mm, 1mm, datum_z()), 15mm, 15mm, 3mm);
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    spring(provide(base.seat, Seat { d: 20mm }, seat), provide(lid.seat, Seat { d: 20mm }, bore), coil,
+           spring_rod(provide(rod.guide, Seat { d: 16.3mm }, shank), 0.6mm));
+    joint(sock, ball);
+    let rod_foot = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 3mm);
+    glue(provide(base.rod, Seat { d: 1mm }, rod_foot), provide(rod.base, Seat { d: 1mm }, rod_foot));
+    emit assembly(base, lid, rod);
+}
+"#;
+
+// Value: protects=the guide-conflict proof claims nothing for a closing member whose own motion
+// the search cannot bound (here a keyed ball joint: turn, then pull): its straight sweep is not
+// its motion, so the verdict stays the search's INDETERMINATE "keyed or elastic snap
+// transition"; fails_when=`guide_conflicts` sweeps a non-plain (keyed, snap, locked, screwed,
+// bayonet-locked) closer straight and reports NO-ORDER (E0840); why_new=Gemini review finding
+// #2 of 0784aed; seam=the keyed joint's conditional retention fails its proofs here (exit 1 for
+// that, not for the order); no_claim=the turn itself (never swept by the spring search).
+#[test]
+fn a_keyed_closer_is_no_guide_conflict() {
+    let (out, err) = assemble(KEYED_LID, 1);
+    assert!(
+        out.contains("INDETERMINATE: 1 of 2 withdrawals verified before the deepest stall: a keyed or elastic snap transition could not be bounded")
+            && !out.contains("NO-ORDER"),
+        "{out}"
+    );
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+}
+
 #[test]
 fn continuous_second_leg_distinguishes_a_box_overlap_from_a_spring_hit() {
     use datum_core::discharge::Status;
