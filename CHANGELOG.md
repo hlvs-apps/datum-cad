@@ -23,9 +23,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - A held closing member compresses a printed coil only when the coil's guide
   is already in, the same as without a hold. On a design whose coils are only
-  guided after the closing member goes in, `datum assembly` now ends
-  INDETERMINATE with "printed coil guide must be fixed to the first seat during
-  installation", instead of certifying an order that compresses unguided coils.
+  guided after the closing member goes in, `datum assembly` no longer certifies
+  an order that compresses unguided coils. When the closing member provably
+  cannot go in once the guide is in, it reports NO-ORDER (E0840, exit 1) and
+  names the closing member, the guide and the part met in each direction;
+  otherwise the search ends INDETERMINATE with "printed coil guide must be fixed
+  to the first seat during installation".
 - Retention through a groove is reported honestly where the proof runs out.
   A stop that lies beyond the length the tenon is proven held is INDETERMINATE,
   not NOT RETAINED. A part with nothing in its way is still NOT RETAINED

@@ -659,19 +659,26 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the issue #28 verdicts ship review (2026-12-11)
 
-- **[P1] Prove that a seat captures a printed coil during a held closing stroke**  
-  **Priority:** P1  
-  A held closing member now compresses a printed coil only on a guide that is already in
-  (`spring_mount/general.rs` `axial_path`). On the Hochhaus-Verschalung (msup bb0016e) the
-  yoke closes springs #0–#2 at steps 3–6, but their guides are the legs (`bein_2`,
-  `bein_mitte`, `bein_1`), which can only go in later, through the yoke. So `datum assembly`
-  ends INDETERMINATE ("printed coil guide must be fixed to the first seat during
-  installation"). The only capture is a 2 mm recess in each head (Ø29.1 mm against a coil
-  of about Ø27.1 mm); the yoke's seat is flat.  
-  _Fix: a seat-capture certificate (recess depth and radial play against the coil's
-  buckling and lateral travel over the whole stroke), or a design change so the guide is in
-  before the yoke closes the coils._  
-  _Source: issue #28 verdicts /ship review, Codex structured review (2026-12-11)._
+- **[P2] A guide that carries its closing member through the closing stroke**  
+  **Priority:** P2  
+  `datum assembly` now proves the Hochhaus-Verschalung's guide conflict (msup bb0016e) up front
+  and reports NO-ORDER (E0840, exit 1) instead of INDETERMINATE: the yoke (`joch`, z 320-323)
+  compresses the three coils (yoke top -> 2 mm recesses in the head's underside, z 323-344,
+  pushing the yoke DOWN onto the legs' Ø20->Ø18 shoulders at z 320) only with their guides,
+  the legs, fastened to the head first; but with a leg in, the yoke meets the head going in
+  from above and the leg's Ø20 section going in from below (`insertion.rs` `guide_conflicts`).
+  A person pushes each leg UP from below through the yoke and its coil: the leg's shoulder
+  catches the yoke 5 mm below its seat (coil at its 26 mm free length) and lifts it the last
+  5 mm, compressing the coil on the leg. datum has no such move (a guide carrying the closing
+  member through the stroke). Even with it, datum's guide rule (active turns within t/2 =
+  1.1 mm radial play) holds only for the last 1.7 mm of that stroke: the leg's Ø18 section
+  ends 0.5 mm under the recess floor (z 343.5), and above it the Ø16 spigot leaves 1.7 mm play
+  in the coil's Ø19.4 bore.  
+  _Fix: a carry move (the guide and the closing member as one unit along the push, the coil
+  compressed on the moving guide, its active turns covered within the guide's play at every
+  length of the stroke), plus a guide that covers the active turns over the whole stroke so
+  it certifies._  
+  _Source: issue #28, the last blocker (2026-12-11)._
 
 - **[P2] A rail stop is found on the centred axial path only**  
   **Priority:** P2  
