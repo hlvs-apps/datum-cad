@@ -1095,6 +1095,12 @@ enum AxialLimit {
     /// Proven by the finished geometry (mm): a stop within it holds the part, nothing within
     /// it lets the part slide off.
     Proven(f64),
+    /// A LOWER bound proven by a groove capture ([`groove_engagement`], mm): a stop within
+    /// `proven` holds the part, but the part may stay held farther (the capture is certified
+    /// in measured sections only). It slides off only when nothing is in the way until it is
+    /// `clear` of its guide (mm: the two members' boxes apart along the axis; `None`: a box
+    /// unknown — never a slide-off); a stop between the two is unproven.
+    Held { proven: f64, clear: Option<f64> },
     /// Only DECLARED by the locators (mm): the finished guide cannot be measured (`why`), so a
     /// stop within it proves nothing, while nothing within it still lets the part slide off.
     Declared { travel: f64, why: String },
@@ -1113,7 +1119,8 @@ enum AxialLimit {
 /// reaches on it (it is off the guide before) count. So the limit is bounded by the FINISHED
 /// pin / guide and bore ([`rod_engagement`]: a pivot's pin in its hub, a slide's or a rail's
 /// guide inside the carriage's bore; for a rail also [`groove_engagement`]: its carriage's
-/// tenon in a groove of the guide). A pivot whose engagement cannot be measured has no limit
+/// tenon in a groove of the guide — a lower bound, [`AxialLimit::Held`], when it is shorter
+/// than the declared length). A pivot whose engagement cannot be measured has no limit
 /// (its claims stay unproven); a slide or rail whose guide cannot be measured (a groove
 /// open to its tenon, a tenon its section shows no capture of) keeps its declared length
 /// only to show that nothing is in the way ([`AxialLimit::Declared`]).
@@ -1157,6 +1164,7 @@ fn axial_limit(
         .unwrap_or(0.0);
     let declared = crate::mechanism::disengage_travel(design, claim.connector, q, dir);
     let rail = matches!(conn.kind, crate::ir::ConnectorKind::Rail { .. });
+    // The engagement, and whether it is a groove capture's lower bound.
     let measured = *shared.engagement.entry(claim.connector).or_insert_with(|| {
         rod_engagement(
             design,
@@ -1167,6 +1175,7 @@ fn axial_limit(
             bboxes,
             claim.connector,
         )
+        .map(|r| (r, false))
         .or_else(|| {
             rail.then(|| {
                 groove_engagement(
@@ -1180,12 +1189,34 @@ fn axial_limit(
                 )
             })
             .flatten()
+            .map(|r| (r, true))
         })
     });
     match (measured, declared) {
-        (Some((against, along_pin)), _) => {
+        (Some(((against, along_pin), groove)), _) => {
             let real = if dir > 0.0 { along_pin } else { against };
-            AxialLimit::Proven(declared.map_or(real, |d| d.min(real)))
+            match declared {
+                Some(d) if d <= real => AxialLimit::Proven(d),
+                _ if groove => {
+                    // The claimant's member of the connector and the other one.
+                    let other = if member == e.a { e.b } else { e.a };
+                    let clear = match (
+                        bboxes.get(member).copied().flatten(),
+                        bboxes.get(other).copied().flatten(),
+                    ) {
+                        (Some(m), Some(o)) => {
+                            let gap = project(&o, claim.axis).1 - project(&m, claim.axis).0;
+                            Some(gap.max(real) + CLEAR_MARGIN_MM).filter(|c| c.is_finite())
+                        }
+                        _ => None,
+                    };
+                    AxialLimit::Held {
+                        proven: real,
+                        clear,
+                    }
+                }
+                _ => AxialLimit::Proven(real),
+            }
         }
         (None, _) if matches!(conn.kind, crate::ir::ConnectorKind::Pivot { .. }) => {
             AxialLimit::Unknown
@@ -1766,14 +1797,17 @@ struct AxialShared {
     compounds: std::collections::BTreeMap<Vec<Handle>, Result<Handle, ()>>,
     /// (moving body, candidate) → their common volume at rest (`Err`: not measured).
     rest: std::collections::BTreeMap<(Handle, Handle), Result<f64, ()>>,
-    /// Mechanism connector → its finished engagement ([`rod_engagement`]), measured once for
-    /// both of its claims.
-    engagement: std::collections::BTreeMap<usize, Option<(f64, f64)>>,
+    /// Mechanism connector → its finished engagement ([`rod_engagement`], else a rail's
+    /// [`groove_engagement`]: `true`, a lower bound), measured once for both of its claims.
+    engagement: std::collections::BTreeMap<usize, Option<Engagement>>,
     /// Every [`axial_sweep`] so far, by its moving and partner members, direction and limit
     /// (bit patterns): a carriage on several parallel guides (a yoke on three legs) makes
     /// one claim per guide, and each sweeps the same cluster the same way.
     sweeps: std::collections::BTreeMap<AxialSweepKey, (Vec<usize>, bool)>,
 }
+
+/// A finished engagement `(against, along)` and whether it is a groove capture's lower bound.
+type Engagement = ((f64, f64), bool);
 
 type AxialSweepKey = (Vec<usize>, Vec<usize>, [u64; 3], Option<u64>);
 
@@ -1782,8 +1816,11 @@ type AxialSweepKey = (Vec<usize>, Vec<usize>, [u64; 3], Option<u64>);
 /// engagement ([`AxialLimit::Proven`]: before it leaves its pin / guide) stops it; nothing
 /// within it is a FAIL. Within an engagement only DECLARED by the locators
 /// ([`AxialLimit::Declared`]: the finished guide cannot be measured) a stop proves nothing
-/// (INDETERMINATE, with the reason) and nothing in the way is a FAIL as before. An unknown
-/// limit sweeps nothing: the claim is then not proven (tainted), never passed.
+/// (INDETERMINATE, with the reason) and nothing in the way is a FAIL as before. Within a
+/// groove capture's LOWER bound ([`AxialLimit::Held`]) a stop holds it, and with nothing in
+/// the way the sweep goes on until the part is clear of its guide: a stop there is
+/// INDETERMINATE (the part may still be held when it meets it), nothing at all a FAIL. An
+/// unknown limit sweeps nothing: the claim is then not proven (tainted), never passed.
 ///
 /// The moving body leaves out every OTHER screwed part of the cluster the view could not turn
 /// (`W0771`, `untraced`): it stands at its modeled angle, so its material proves no stop at
@@ -1810,8 +1847,13 @@ fn probe_axial(
         tainted: false,
         unproven: None,
     };
+    // A groove's lower bound: how far the part is clear of its guide (`Some(None)`: unknown).
+    let held = match limit {
+        AxialLimit::Held { clear, .. } => Some(clear),
+        _ => None,
+    };
     let (limit, declared_only) = match &limit {
-        AxialLimit::Proven(l) => (Some(*l), None),
+        AxialLimit::Proven(l) | AxialLimit::Held { proven: l, .. } => (Some(*l), None),
         AxialLimit::Declared { travel, why } => (Some(*travel), Some(why.as_str())),
         AxialLimit::Unknown => (None, None),
     };
@@ -1834,6 +1876,24 @@ fn probe_axial(
              that stop is not proven to be met before it leaves its guide; not reported retained"
         ));
         return probe;
+    }
+    // A groove's lower bound: the part slides off only if nothing is in the way until it is
+    // clear of its guide (the whole cluster, riders too); a stop beyond the bound is not
+    // proven to be met while it is held.
+    if let (true, Some(clear)) = (probe.hits.is_empty(), held) {
+        let (beyond, tainted) = axial_sweep(
+            backend, shared, handles, bboxes, own, theirs, claim.axis, clear,
+        );
+        if let Some(&b) = beyond.first() {
+            probe.tainted = true;
+            probe.unproven = Some(format!(
+                "it runs into part #{b} beyond the length its tenon is proven held in a groove of \
+                 its guide (the capture is certified in measured sections only), so that stop is \
+                 not proven to be met before it leaves its guide; not reported retained"
+            ));
+            return probe;
+        }
+        probe.tainted |= tainted;
     }
     if probe.hits.is_empty() && traced.len() < own.len() && limit.is_some() {
         let riders: Vec<usize> = own.iter().copied().filter(|&m| untraced_rider(m)).collect();

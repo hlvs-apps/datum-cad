@@ -467,10 +467,13 @@ fn main() {
 // Value: protects=a groove capture holds only while the ONE section it was certified in (the
 // carriage's spokes are exact material only there) still faces the guide's walls: the
 // rearmost section station of the tenon (x = 21.25) leaves the 40 mm groove after 18.75 mm,
-// so the end block 19.5 mm ahead is no proven stop (no RETAINED; the open end stays NOT
-// RETAINED, E0366); fails_when=the engagement credits the carriage's other sections, known
-// only at sampled points, while they still face the walls (review finding outside-voice#5:
-// `(cb - ga, gb - ca)` gives 20 mm, the block counts — RETAINED); why_new=outside-voice#5;
+// so the end block 19.5 mm ahead is no proven stop (no RETAINED), but the tenon may still be
+// held when it meets it, so that side is no slide-off either (INDETERMINATE, no E0366); the
+// open end stays NOT RETAINED, E0366; fails_when=the engagement credits the carriage's other
+// sections, known only at sampled points, while they still face the walls (review finding
+// outside-voice#5: `(cb - ga, gb - ca)` gives 20 mm, the block counts — RETAINED), or the
+// groove's lower bound is read as the slide-off distance (pass-2 outside-voice#2: a second
+// NOT RETAINED / E0366 at the block); why_new=outside-voice#5, p2 outside-voice#2;
 // seam=the kernel's rays and point classifier; no_claim=this uniform tenon is in fact still
 // 0.5 mm deep in the groove at the block — the bound is conservative there, a stop past the
 // last certified section's exit is never counted
@@ -490,6 +493,20 @@ fn a_groove_capture_holds_only_while_its_certified_section_faces_the_walls() {
              its pin / guide this way"
         ) && out.contains("[E0366]"),
         "the open end:\n{out}"
+    );
+    // The block side: the tenon may still be held there, so neither a stop nor a slide-off.
+    assert_eq!(
+        out.matches("NOT RETAINED: part #1").count(),
+        1,
+        "only the open end slides off:\n{out}"
+    );
+    assert_eq!(out.matches("[E0366]").count(), 1, "{out}");
+    assert!(
+        out.contains(
+            "INDETERMINATE: part #1 on its pin / guide slide-off — it runs into part #0 beyond the \
+             length its tenon is proven held in a groove of its guide"
+        ),
+        "the block side is undecided:\n{out}"
     );
 }
 
