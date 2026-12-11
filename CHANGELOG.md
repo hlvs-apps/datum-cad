@@ -4,26 +4,6 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
-
-### Added
-
-- The spring mounting search can now CARRY a closing member home on its guides.
-  It holds the member one stroke short with its coils relaxed underneath. Each
-  guide is pushed in through it until the guide's shoulder meets it, then all
-  of them go home together and compress the coils. A member with parts fastened
-  to it goes in as a pre-assembled group. The instructions say this step by
-  step. A design whose closing member can only go in this way is now ORDERED
-  instead of NO-ORDER.
-- The carry is refused with the reason when a guide is too short to reach into
-  the coil at the start of the stroke. In that case the verdict stays NO-ORDER
-  (E0840). Anything else the carry cannot prove makes the verdict INDETERMINATE
-  (W0832) with the reason: a guide that does not touch the member, a square
-  shoulder or any other face of a guide (a key, a flat) that moves into the
-  loaded turns and could catch one, hardware on the member's group in a guide's
-  way, or a carry that could not be tried. The Hochhaus-Verschalung (bb0016e)
-  now ends INDETERMINATE (exit 3) on the square Ø18 → Ø16 step of its legs.
-
 ## [0.26.0.0] - 2026-12-11
 
 ### Added
@@ -38,6 +18,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A rail tenon that sits in a groove of its guide is now proven captured from
   its measured cross-sections. A motor on a rail can be RETAINED instead of
   LOOSE.
+- The spring mounting search can now CARRY a closing member home on its
+  guides. It holds the member one stroke short with its coils relaxed
+  underneath. Each guide is pushed in through it until the guide's shoulder
+  meets it, then all of them go home together and compress the coils. A member
+  with parts fastened to it goes in as a pre-assembled group. The instructions
+  say this step by step.
 
 ### Changed
 
@@ -45,10 +31,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   is already in, the same as without a hold. On a design whose coils are only
   guided after the closing member goes in, `datum assembly` no longer certifies
   an order that compresses unguided coils. When the closing member provably
-  cannot go in once the guide is in, it reports NO-ORDER (E0840, exit 1) and
-  names the closing member, the guide and the part met in each direction;
-  otherwise the search ends INDETERMINATE with "printed coil guide must be fixed
-  to the first seat during installation".
+  cannot go in once the guide is in, the check says so up front and names the
+  closing member, the guide and the part met in each direction. If its guides
+  cannot carry it either, it reports NO-ORDER (E0840, exit 1) only when that is
+  witnessed: a guide too short to reach into its coil at the start of the
+  stroke. Anything else the carry cannot prove makes it INDETERMINATE (W0832,
+  exit 3) with the reason: a guide that does not touch the member, a square
+  shoulder or another face of a guide (a key, a flat) that moves into the loaded
+  turns and could catch one, hardware on the member's group in a guide's way,
+  or a carry that could not be tried. The Hochhaus-Verschalung (bb0016e) ends
+  INDETERMINATE where its legs step square from Ø18 down to Ø16.
 - Retention through a groove is reported honestly where the proof runs out.
   A stop that lies beyond the length the tenon is proven held is INDETERMINATE,
   not NOT RETAINED. A part with nothing in its way is still NOT RETAINED
