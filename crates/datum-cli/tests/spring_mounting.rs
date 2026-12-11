@@ -487,6 +487,65 @@ fn spring_mounting_backs_a_screw_out_of_its_thread_and_then_aside() {
     assert!(err.contains("W0832"), "{err}");
 }
 
+// Value: protects=a fastener exit's sideways leg never drags the screw's unthreaded pilot,
+// still in the hole once the thread is out, through the hole's thread teeth (whose zone is
+// exempt only for the axial unscrewing); a pilot that is out by then still leaves sideways;
+// fails_when=the corner leg is swept against the hole part with its thread zone cut away and
+// nothing else judges it against the whole part (false ORDERED, "moving toward −X, then 8 mm
+// down"); why_new=the fastener-exit test's bolt had no material past its thread; seam=none;
+// no_claim=a pilot as wide as the thread (its passage leaves no exempt teeth to cross).
+#[test]
+fn spring_mounting_fastener_exit_does_not_drag_a_pilot_through_the_thread_teeth() {
+    // Under the roof the bolt can only unscrew 8 mm (its thread + 1 mm) and leave sideways.
+    // The hole is 16 mm deep and, in its top 8 mm, the frame keeps nothing outside the
+    // thread zone but the hole's teeth: only they stand in the pilot's way out.
+    let piloted = |pilot: &str| {
+        CAPTURED.replace(
+            "emit assembly(base, cap);",
+            &r#"
+    let tapped = rotate(printed_thread_hole(6mm, 1mm, 16mm), 1, 0, 0, 180deg);
+    let gap = cut(move(box(24mm, 24mm, 8mm), -12mm, -12mm, -8mm),
+                  move(cylinder(5.5mm, 8mm, datum_z()), 0mm, 0mm, -8mm));
+    let plate = cut(cut(move(box(24mm, 24mm, 16mm), -12mm, -12mm, -16mm), tapped), gap);
+    let roof = move(box(16mm, 16mm, 3.5mm), -8mm, -8mm, 12.5mm);
+    let pillar = move(box(6mm, 16mm, 32mm), -14mm, -8mm, -16mm);
+    let frame = fuse(plate, roof, pillar);
+    let thread = printed_thread(6mm, 1mm, 6mm);
+    let pilot = move(cylinder(4.8mm, PILOT, datum_z()), 0mm, 0mm, 6mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -4mm),
+                    thread, pilot);
+    screw(tapped, thread);
+    let base_side = move(marker, 24mm, 0mm, 2mm);
+    let frame_side = move(marker, 0mm, 12mm, -12mm);
+    glue(provide(base.frame, Seat { d: 1mm }, base_side),
+         provide(frame.base, Seat { d: 1mm }, frame_side));
+    emit assembly(base, cap, frame, bolt);
+"#
+            .replace("PILOT", pilot),
+        )
+    };
+    // A 0.5 mm pilot is out of the hole with the thread: the bolt backs out and leaves.
+    let (out, _) = assemble(&piloted("0.5mm"), 0);
+    let line = out
+        .lines()
+        .find(|line| line.contains("Screw `bolt` into `frame`"))
+        .unwrap();
+    assert!(
+        line.contains("moving toward −X, then 8 mm down (−Z) into place"),
+        "{out}"
+    );
+
+    // A 10 mm pilot is still 8 mm deep in the teeth at the bend: no way out.
+    let (out, err) = assemble(&piloted("10mm"), 3);
+    assert!(
+        !out.contains("ORDERED: a collision-free insertion order exists")
+            && !out.contains("Screw `bolt` into `frame`")
+            && out.contains("its withdrawal collides with `frame` (member #2)"),
+        "{out}"
+    );
+    assert!(err.contains("W0832"), "{err}");
+}
+
 // Value: protects=a split plate screwed together under a roof goes in as ONE pre-assembled unit
 // (sideways out of its shelf), its own order (halves, then screws) found on its own;
 // fails_when=only single members are withdrawn (no screw can turn out under the roof, no half can

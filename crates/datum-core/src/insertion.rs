@@ -2062,7 +2062,9 @@ const FASTENER_EXIT_CLEARANCE_MM: f64 = 1.0;
 /// clearance) and then leave sideways — along every world axis across the thread axis, then
 /// the horizontal diagonals — instead of first travelling its whole own extent. Appended
 /// after its other candidates (an L-shaped withdrawal like those: its first leg is swept
-/// with the thread zone exempt, its second leg against the mate's whole body).
+/// with the thread zone exempt, its second leg between both whole bodies —
+/// [`LocatedGeom::corner_bodies`] — so material still in the hole after the thread is out
+/// cannot leave sideways through the hole's teeth).
 fn fastener_exits(
     geom: &mut LocatedGeom<'_>,
     screws: &[Vec<SpringScrew>],
@@ -6202,8 +6204,9 @@ impl LocatedGeom<'_> {
     /// What [`Self::pair_pruned`] judges for `(m, o)` along candidate slot `k`: the keyed
     /// turn (when `m` turns into its seat), then the sweeps in its order — an L-shaped
     /// withdrawal's first leg and its near-seat sweep from the seat, then the second leg
-    /// from the corner (where nothing is excused any more); a straight one's sweep and, for
-    /// a both-ways member, its near-seat sweep.
+    /// from the corner between both whole bodies ([`Self::corner_bodies`]: nothing exempt or
+    /// excused any more); a straight one's sweep and, for a both-ways member, its near-seat
+    /// sweep.
     fn pair_specs(&self, mv: &Mover, m: usize, k: usize, o: usize) -> PairSpecs {
         let (stat, sbox) = self.static_of(mv, m, k, o);
         // A hole part withdrawn from its own (seated) screw carries its thread zone along.
@@ -6255,14 +6258,18 @@ impl LocatedGeom<'_> {
                     samples,
                     excused,
                 ));
-                sweeps.push(spec(
-                    SweepFrom::corner(moving, a, l),
-                    mbox.map(|b| shifted_box(&b, a, l)),
+                let [(body, bbox), (whole, wbox)] = self.corner_bodies(mv, m, o);
+                sweeps.push(SweepSpec {
+                    from: SweepFrom::corner(body, a, l),
+                    mbox: bbox.map(|b| shifted_box(&b, a, l)),
                     axis,
-                    r,
-                    sample_count(r),
-                    false,
-                ));
+                    travel: r,
+                    samples: sample_count(r),
+                    stat: whole,
+                    sbox: wbox,
+                    excused: false,
+                    allowance: PRESS_FIT_ALLOWANCE,
+                });
             }
             None => {
                 sweeps.push(spec(
@@ -6347,7 +6354,8 @@ impl LocatedGeom<'_> {
 
     /// The static body `m` meets as `o` along candidate slot `k` and its box (a snap
     /// partner's carved static, a hole part with `m`'s thread zone cut for the way `m`
-    /// leaves, an extra snap partner, else `o` itself) — the choice of [`Self::pair_pruned`].
+    /// leaves, an extra snap partner, else `o` itself) — the choice of [`Self::pair_pruned`]
+    /// from the seat (the second leg of an L-shaped withdrawal: [`Self::corner_bodies`]).
     fn static_of(&self, mv: &Mover, m: usize, k: usize, o: usize) -> (Handle, Option<BBox>) {
         match mv.carved_partner {
             Some((p, c, b)) if p == o => (c, b),
@@ -6364,6 +6372,22 @@ impl LocatedGeom<'_> {
     fn moving_of(&self, mv: &Mover, m: usize, k: usize, o: usize) -> (Handle, Option<BBox>) {
         self.hole_cut(m, o, self.first_leg(m, k).map(|x| -x))
             .unwrap_or((mv.moving, mv.bbox))
+    }
+
+    /// The bodies the SECOND leg of `m`'s L-shaped withdrawal is judged with against `o`
+    /// (from the corner), each with its box: `m`'s own whole body in its pose (turned, for a
+    /// keyed member) and `o`'s whole body — no exemption. Each exemption is certified for one
+    /// straight motion only: a printed screw's thread zone for the screw turning along its
+    /// thread axis (a member that leaves sideways with material still in the hole — a short
+    /// fastener-exit first leg, [`fastener_exits`] — drags it through the hole's teeth), a
+    /// snap's certified region for the pass along the joint's opening axis.
+    fn corner_bodies(&self, mv: &Mover, m: usize, o: usize) -> [(Handle, Option<BBox>); 2] {
+        let body = if mv.twist.is_some() {
+            (mv.moving, mv.bbox)
+        } else {
+            (self.handles[m], self.sboxes[m])
+        };
+        [body, (self.handles[o], self.sboxes[o])]
     }
 
     /// The MESH half of [`Self::pair_pruned`] — PURE, so a member's pairs are judged in
@@ -6395,7 +6419,7 @@ impl LocatedGeom<'_> {
         } = self.cands[m][k];
         let excused = self.coax.contains(m, o);
         let mut pending: Vec<PendingSweep> = Vec::new();
-        let mut keep = |plan: MeshSweep, start: SweepStart, axis: [f64; 3]| -> bool {
+        let mut keep = |plan: MeshSweep, start: SweepStart, axis: [f64; 3], stat: Handle| -> bool {
             match plan {
                 MeshSweep::Fail => false,
                 MeshSweep::Pending {
@@ -6430,7 +6454,7 @@ impl LocatedGeom<'_> {
                     PRESS_FIT_ALLOWANCE,
                     1,
                 );
-                if !keep(p1, SweepStart::Seat(moving), a) {
+                if !keep(p1, SweepStart::Seat(moving), a, stat) {
                     return fail;
                 }
                 let (travel, samples) = near_seat(l);
@@ -6446,20 +6470,25 @@ impl LocatedGeom<'_> {
                     PRESS_FIT_ALLOWANCE,
                     1,
                 );
-                if !keep(p2, SweepStart::Seat(moving), a) {
+                if !keep(p2, SweepStart::Seat(moving), a, stat) {
                     return fail;
                 }
-                let corner = mi.moved(&crate::assembly::Transform::translation(
+                // The second leg between both whole bodies ([`Self::corner_bodies`]).
+                let [(body, bbox), (whole, wbox)] = self.corner_bodies(mv, m, o);
+                let (Some(bi), Some(wi)) = (table.get(&body.0), table.get(&whole.0)) else {
+                    return PairEval::Exact;
+                };
+                let corner = bi.moved(&crate::assembly::Transform::translation(
                     a[0] * l,
                     a[1] * l,
                     a[2] * l,
                 ));
-                let cbox = mbox.map(|b| shifted_box(&b, a, l));
+                let cbox = bbox.map(|b| shifted_box(&b, a, l));
                 let p3 = mesh_sweep_plan(
                     &corner,
-                    si,
+                    wi,
                     cbox.as_ref(),
-                    sbox.as_ref(),
+                    wbox.as_ref(),
                     axis,
                     r,
                     sample_count(r),
@@ -6470,11 +6499,12 @@ impl LocatedGeom<'_> {
                 if !keep(
                     p3,
                     SweepStart::Corner {
-                        base: moving,
+                        base: body,
                         axis: a,
                         dist: l,
                     },
                     axis,
+                    whole,
                 ) {
                     return fail;
                 }
@@ -6492,7 +6522,7 @@ impl LocatedGeom<'_> {
                     PRESS_FIT_ALLOWANCE,
                     1,
                 );
-                if !keep(p, SweepStart::Seat(moving), axis) {
+                if !keep(p, SweepStart::Seat(moving), axis, stat) {
                     return fail;
                 }
                 if self.both_ways[m] {
@@ -6509,7 +6539,7 @@ impl LocatedGeom<'_> {
                         PRESS_FIT_ALLOWANCE,
                         1,
                     );
-                    if !keep(p, SweepStart::Seat(moving), axis) {
+                    if !keep(p, SweepStart::Seat(moving), axis, stat) {
                         return fail;
                     }
                 }
@@ -6623,6 +6653,9 @@ impl LocatedGeom<'_> {
         for &(k, o) in &tasks {
             want.push(self.static_of(mv, m, k, o).0);
             want.push(self.moving_of(mv, m, k, o).0);
+            if self.cands[m][k].pre.is_some() {
+                want.extend(self.corner_bodies(mv, m, o).map(|(h, _)| h));
+            }
         }
         want.sort_by_key(|h| h.0);
         want.dedup();
@@ -11260,6 +11293,66 @@ fn main() {
                 "reference (6, {o})"
             );
         }
+    }
+
+    // Value: protects=the second leg of an L-shaped withdrawal (a fastener exit's sideways leg) is judged against the screw mate's WHOLE body, in the reference pair and its mesh twin alike; fails_when=pair_specs / pair_mesh sweep the corner leg against the hole part with its thread zone cut away (material the leg drags through the exempt teeth is never seen, a false clear); why_new=only the spring search's mover_specs added a whole-body departure, the pair itself (and the main search) kept the exemption past the bend; seam=none; no_claim=does not build real thread cuts (a stand-in cut box)
+    #[test]
+    fn an_l_shaped_pair_judges_its_corner_leg_against_the_whole_hole_part() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        // #1 the screw member; #2 its hole part, whose arm lies across the second leg only
+        // (the first leg lifts #1 to z 12..22, the second carries it toward +X); #3 the hole
+        // part with its "thread zone" cut away — standing in for a cut that holds the arm.
+        let world: [([f64; 3], [f64; 3]); 4] = [
+            ([-50.0, -50.0, -10.0], [60.0, 60.0, 0.0]),
+            ([0.0; 3], [10.0; 3]),
+            ([15.0, 0.0, 14.0], [20.0, 10.0, 18.0]),
+            ([200.0, 200.0, 200.0], [201.0, 201.0, 201.0]),
+        ];
+        let (mut b, h) = BoxWorld::of(&world);
+        let boxes: Vec<BBox> = world.iter().map(|&(lo, hi)| bx(lo, hi)).collect();
+        let mut geom = bare_geom(&d, &g, h.clone(), boxes.clone());
+        geom.cands[1] = vec![Candidate {
+            axis: [1.0, 0.0, 0.0],
+            retraction: 30.0,
+            pre: Some(([0.0, 0.0, 1.0], 12.0)),
+        }];
+        geom.screw_cuts.push(ScrewCut {
+            connector: 0,
+            hole: 2,
+            screw: 1,
+            // Into the hole is -Z: the first leg (+Z) is the screw's way out.
+            axis: [0.0, 0.0, -1.0],
+            out: (h[3], trusted_box(&boxes[3])),
+            deeper: None,
+        });
+        let mv = geom.mover(&mut b, 1);
+        let specs = geom.pair_specs(&mv, 1, 0, 2);
+        assert_eq!(specs.sweeps.len(), 3);
+        assert!(
+            specs.sweeps[..2].iter().all(|s| s.stat == h[3]),
+            "the first leg keeps the thread-zone exemption"
+        );
+        let corner = &specs.sweeps[2];
+        assert_eq!(
+            (corner.from, corner.stat),
+            (SweepFrom::corner(h[1], [0.0, 0.0, 1.0], 12.0), h[2]),
+            "the second leg sweeps the whole bodies"
+        );
+        assert_eq!(geom.pair_pruned(&mut b, &mv, 1, 0, 2), Status::Fail);
+        // The mesh twin decides the same pair alike.
+        let (mut sb, sh) = BoxWorld::of(&world);
+        let mut sgeom = bare_geom(&d, &g, sh.clone(), boxes.clone());
+        sgeom.cands = geom.cands.clone();
+        sgeom.screw_cuts.push(ScrewCut {
+            out: (sh[3], trusted_box(&boxes[3])),
+            ..geom.screw_cuts[0]
+        });
+        let smv = sgeom.mover(&mut sb, 1);
+        let mut memos = vec![PairMemo::new(world.len())];
+        let mut pending = PendingPairs::new(world.len());
+        sgeom.prefill_tasks(&mut sb, &mut memos, &mut pending, &smv, 1, vec![(0, 2)]);
+        assert_eq!(memos[0].get(1, 2), Some(Status::Fail));
     }
 
     /// [`LocatedGeom::plan_sweeps`] as it prepared the sweeps before it meshed them together:
