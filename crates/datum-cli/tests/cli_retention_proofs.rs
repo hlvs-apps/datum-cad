@@ -441,3 +441,38 @@ fn a_tenon_wider_than_its_keyhole_neck_is_held_wherever_the_frame_sits() {
         );
     }
 }
+
+/// The spring plunger of `datum-core`'s statics fixtures: a plate with a 7 mm square hole
+/// riding a 6 mm square key of the base (`rail`), a coil between them, a glued cap.
+const PLUNGER: &str = include_str!("../../datum-core/tests/fixtures/spring_statics_plunger.datum");
+
+// Value: protects=a carriage's capture in its guide's section is proven against sideways
+// TRANSLATION only, so it bounds a `rail`'s engagement (keyed: no spin) but never a
+// `slide`'s, whose carriage turns freely (a flat tenon turned a quarter turn leaves through
+// the neck it spans): the plunger on its key as a `rail` mounts (ORDERED), the same plunger
+// declared a `slide` gets no finished guide engagement for its guide entry (W0832, no
+// order); fails_when=the mounting search reads a slide's guide engagement from the
+// translation-only groove certificate (review finding #3 of issue #28: ORDERED for the
+// slide); why_new=review finding #3; seam=spring_mount's guide entry and rail release;
+// no_claim=a rail whose geometry does not key it (the rail's declaration is trusted)
+#[test]
+fn a_slide_never_takes_its_guide_engagement_from_a_groove_capture() {
+    let dir = scratch("plunger");
+    let rail = write(&dir, "rail.datum", PLUNGER);
+    let (code, out) = run(&["assembly", &rail]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists"),
+        "{out}"
+    );
+    let src = PLUNGER.replace("    rail(g, c, 0mm, 8mm);", "    slide(g, c, 0mm, 8mm);");
+    assert_ne!(src, PLUNGER);
+    let slide = write(&dir, "slide.datum", &src);
+    let (_, out) = run(&["assembly", &slide]);
+    assert!(
+        out.contains("guide entry: finished guide engagement could not be measured")
+            && out.contains("[W0832]")
+            && !out.contains("ORDERED: a collision-free insertion order exists"),
+        "the slide's guide entry has no proven engagement:\n{out}"
+    );
+}

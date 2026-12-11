@@ -32,6 +32,9 @@
 
 /// The largest gap (mm) between the samples of a spoke segment in [`Capture::carriage`].
 pub(super) const SAMPLE_MM: f64 = 0.5;
+/// The most carriage points a certificate may hand on (each becomes one exact ray along
+/// the axis): a section whose used spokes need more samples gets no certificate.
+pub(super) const MAX_SAMPLES: usize = 4096;
 
 /// The chained certificate: the carriage points (relative to `P`, `P` itself first; the
 /// spoke segments it uses, sampled at most [`SAMPLE_MM`] apart) and the guide points
@@ -67,12 +70,13 @@ fn turn(a: [f64; 2], b: [f64; 2]) -> f64 {
 /// collides too, but on the wrong side of the pose to enclose it) — and of those the
 /// pair nearest `P` (least `s + t`, then the lowest spoke indices): the tightest
 /// collision, so the chain stays close to the walls.
-fn span(spokes: &[([f64; 2], f64)], a: [f64; 2], b: [f64; 2]) -> Option<([f64; 2], [f64; 2])> {
+/// Returns `((i, s), (j, t))`.
+fn span(spokes: &[([f64; 2], f64)], a: [f64; 2], b: [f64; 2]) -> Option<Link> {
     let d = sub(b, a);
     let step = turn(a, b);
-    let mut best: Option<(f64, [f64; 2], [f64; 2])> = None;
-    for &(ei, li) in spokes {
-        for &(ej, lj) in spokes {
+    let mut best: Option<(f64, Link)> = None;
+    for (i, &(ei, li)) in spokes.iter().enumerate() {
+        for (j, &(ej, lj)) in spokes.iter().enumerate() {
             // t·e_j − s·e_i = d
             let det = cross(ei, ej);
             if det.abs() < 1e-9 {
@@ -85,18 +89,21 @@ fn span(spokes: &[([f64; 2], f64)], a: [f64; 2], b: [f64; 2]) -> Option<([f64; 2
                 continue;
             }
             let (s, t) = (s.clamp(0.0, li), t.clamp(0.0, lj));
-            if best.as_ref().is_some_and(|(c, _, _)| s + t >= *c) {
+            if best.as_ref().is_some_and(|(c, _)| s + t >= *c) {
                 continue;
             }
             let z = sub(a, scale(ei, s));
             if z[0].hypot(z[1]) <= 1e-9 || (turn(a, z) + turn(z, b) - step).abs() > 1.0 {
                 continue;
             }
-            best = Some((s + t, scale(ei, s), scale(ej, t)));
+            best = Some((s + t, ((i, s), (j, t))));
         }
     }
-    best.map(|(_, x, y)| (x, y))
+    best.map(|(_, link)| link)
 }
+
+/// A chain link: the spoke index and distance from `P` of `x`, then of `y`.
+type Link = ((usize, f64), (usize, f64));
 
 /// The winding number of the closed polygon `v` around the origin; `None` when the
 /// origin lies within `1e-9` of it (a collision at the pose itself: no certificate).
@@ -147,32 +154,47 @@ pub(super) fn capture(spokes: &[([f64; 2], f64)], walls: &[[f64; 2]]) -> Option<
     for q in 0..m {
         links.push(span(&spokes, walls[q], walls[(q + 1) % m])?);
     }
+    let at = |(i, s): (usize, f64)| -> [f64; 2] { scale(spokes[i].0, s) };
     let mut ring = Vec::with_capacity(3 * m);
     for q in 0..m {
-        let y_prev = links[(q + m - 1) % m].1;
+        let y_prev = at(links[(q + m - 1) % m].1);
         ring.push(sub(walls[q], y_prev));
         ring.push(walls[q]);
-        ring.push(sub(walls[q], links[q].0));
+        ring.push(sub(walls[q], at(links[q].0)));
     }
     if winding(&ring)? == 0 {
         return None;
     }
-    // The carriage material the chain uses: the spoke segments from `P` to every `x_q` and
-    // `y_q`, sampled at most `SAMPLE_MM` apart (`P` first).
-    let mut carriage = vec![[0.0, 0.0]];
+    // The carriage material the chain uses: on each spoke, the segment from `P` out to the
+    // farthest `x_q` / `y_q` on it, sampled at most `SAMPLE_MM` apart, and every `x_q` /
+    // `y_q` itself (`P` first) — within `MAX_SAMPLES`, else no certificate: a section too
+    // large to sample is not measured (the caller's unproven path), never passed.
+    let mut reach = vec![0.0_f64; spokes.len()];
     for &(x, y) in &links {
-        for end in [x, y] {
-            let n = (end[0].hypot(end[1]) / SAMPLE_MM).ceil().max(1.0) as usize;
-            for k in 1..=n {
-                let p = scale(end, k as f64 / n as f64);
-                if !carriage
-                    .iter()
-                    .any(|c: &[f64; 2]| (c[0] - p[0]).abs() <= 1e-9 && (c[1] - p[1]).abs() <= 1e-9)
-                {
-                    carriage.push(p);
-                }
-            }
+        for (i, s) in [x, y] {
+            reach[i] = reach[i].max(s);
         }
+    }
+    let mut count = 1 + 2 * m;
+    for &r in &reach {
+        // `r` is finite (a spoke length): the comparison bounds the count before any cast.
+        let n = (r / SAMPLE_MM).ceil();
+        if n > MAX_SAMPLES as f64 {
+            return None;
+        }
+        count += n as usize;
+        if count > MAX_SAMPLES {
+            return None;
+        }
+    }
+    let mut carriage = Vec::with_capacity(count);
+    carriage.push([0.0, 0.0]);
+    for (i, &r) in reach.iter().enumerate() {
+        let n = (r / SAMPLE_MM).ceil() as usize;
+        carriage.extend((1..=n).map(|k| at((i, r * k as f64 / n as f64))));
+    }
+    for &(x, y) in &links {
+        carriage.extend([at(x), at(y)]);
     }
     Some(Capture {
         carriage,
@@ -304,6 +326,31 @@ mod tests {
             })
             .collect();
         assert!(capture(&spokes, &walls).is_some());
+    }
+
+    // Value: protects=the certificate's work is bounded whatever the section's size (an
+    // untrusted design): a keyhole scaled up until its used spokes need more than
+    // MAX_SAMPLES samples gets no certificate (the caller's unproven path), the same
+    // keyhole at a usable size does, every used spoke sampled once; fails_when=the samples
+    // grow with the section (a huge rail hangs `datum assembly` or allocates GBs);
+    // why_new=review finding #4 of issue #28; seam=none; no_claim=none
+    #[test]
+    fn a_section_too_large_to_sample_gets_no_certificate() {
+        for k in [1.0, 4.0, 100.0] {
+            let walls = keyhole_walls(2.25 * k, 3.4 * k, 4.0 * k);
+            let cert = capture(&round_tenon(2.0 * k), &walls).expect("captured");
+            assert!(
+                cert.carriage.len() <= MAX_SAMPLES,
+                "{k}: {}",
+                cert.carriage.len()
+            );
+        }
+        for k in [1.0e4, 1.0e7] {
+            let t = std::time::Instant::now();
+            let walls = keyhole_walls(2.25 * k, 3.4 * k, 4.0 * k);
+            assert!(capture(&round_tenon(2.0 * k), &walls).is_none(), "{k}");
+            assert!(t.elapsed().as_secs_f64() < 5.0, "{k}: {:?}", t.elapsed());
+        }
     }
 
     /// The fischertechnik motor's tenon in its keyhole groove (Ø4.5 mm, 3.4 mm neck) as
