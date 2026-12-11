@@ -3444,9 +3444,17 @@ impl SpringSearch<'_> {
                 ));
                 riders.push((m, travel));
             }
+            // A guide comes in from beyond every member AND the carried hardware (which can
+            // stand out past every member's box): its threading starts clear of both.
+            let reach: Vec<BBox> = geom
+                .boxes
+                .iter()
+                .copied()
+                .chain(hardware.iter().map(|&(_, bounds)| bounds))
+                .collect();
             let mut threading = Vec::with_capacity(plan.carriers.len());
             for &g in &plan.carriers {
-                let travel = retraction_along(&geom.boxes, &geom.boxes[g], axis) + stroke;
+                let travel = retraction_along(&reach, &geom.boxes[g], axis) + stroke;
                 let mut others = present.to_vec();
                 others[g] = false;
                 sweeps.push((g, travel, others, "the approach through the closing member"));

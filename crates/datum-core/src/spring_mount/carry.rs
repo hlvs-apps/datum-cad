@@ -39,8 +39,7 @@
 //!   locates the coil's end in the reason; so does a partly filled band (a lead-in datum does
 //!   not measure). Every other face of the guide toward the first seat inside the bore in that
 //!   band (a key, a flat, a polygon or cone section, an off-axis collar: material of the guide
-//!   shifted one wire thickness toward the first seat where the guide is not) leaves it
-//!   UNPROVEN too.
+//!   shifted 0.001 mm toward the first seat where the guide is not) leaves it UNPROVEN too.
 //!
 //! A REFUSED rule (the reach of CAPTIVITY) is a witnessed `E0840` (the carry is no move for
 //! this design); anything not proven either way is a `W0832`.
@@ -64,9 +63,12 @@ const STROKE_EPS: f64 = 1e-3;
 /// How far apart (mm) a guide and its closing member may stand in the finished assembly and
 /// still touch (the accepted geometry tolerance).
 const TOUCH_MM: f64 = 1e-3;
-/// The radial step (mm) under which a face of a guide toward the first seat does not count
-/// for NO CATCH (the accepted geometry tolerance).
-const FACE_MM: f64 = 1e-3;
+/// How far (mm) NO CATCH shifts a guide toward the first seat to find its faces that face
+/// it: the accepted geometry tolerance, so a gap under it below a face is no gap.
+const FACE_SHIFT: f64 = 1e-3;
+/// The volume (mm³) of the shifted guide outside itself above which a face counts: a face of
+/// 0.01 mm² (0.1 mm by 0.1 mm) shifted [`FACE_SHIFT`].
+const FACE_EPS: f64 = 1e-5;
 
 /// A carry open to closing member `closer` ([`Scene::carry_rule`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -428,14 +430,14 @@ impl Scene<'_> {
         // NO CATCH, every other shape: the spans above are the full, exactly coaxial
         // cylinders only. Any face of the guide inside the bore that faces the first seat
         // within the same band (a key, a flat, a polygon or cone section, an off-axis collar)
-        // shows as material of the guide shifted one wire thickness toward the first seat
-        // where the guide is not. Datum measures no catch for such a face, so it leaves the
-        // carry unproven.
-        let thickness = c.coil.thickness;
-        let (lo, hi) = (end - stroke, length - end - thickness);
+        // shows as material of the guide shifted a hair (`FACE_SHIFT`) toward the first seat
+        // where the guide is not — however narrow the face, and whatever other feature lies
+        // further down. Datum measures no catch for such a face, so it leaves the carry
+        // unproven.
+        let (lo, hi) = (end - stroke, length - end - FACE_SHIFT);
         if hi > lo {
             let faces = (|| -> GeometryResult<f64> {
-                let shifted = backend.translate(local, 0.0, 0.0, -thickness)?;
+                let shifted = backend.translate(local, 0.0, 0.0, -FACE_SHIFT)?;
                 let below = backend.cut(shifted, local)?;
                 let band = backend.cylinder(2.0 * bore, hi - lo)?;
                 let band = backend.translate(band, 0.0, 0.0, lo)?;
@@ -446,8 +448,7 @@ impl Scene<'_> {
                 Ok(_) => return Ok(Some(format!("the carry of spring #{site} is unmeasured"))),
                 Err(e) => return Ok(Some(unmeasured(e))),
             };
-            // A step under the accepted geometry tolerance all round the bore does not count.
-            if faces > FACE_MM * thickness * std::f64::consts::TAU * bore {
+            if faces > FACE_EPS {
                 return Ok(Some(format!(
                     "{} has a face toward the first seat inside spring #{site}'s loaded turns \
                      during the stroke that is no full coaxial cylinder's end (a key, a flat, a \

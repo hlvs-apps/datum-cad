@@ -1534,10 +1534,12 @@ fn a_square_shoulder_moving_into_the_loaded_turns_leaves_the_carry_unproven() {
 // on the shank, not a cylinder) whose lower face moves into the loaded turns during the stroke
 // leaves the carry UNPROVEN (W0832); fails_when=the shoulder probe reads only the guide's full
 // coaxial cylindrical spans, finds none ending in the band (the shank's span resumes above the
-// key, filled below), and the carry is certified past a face it never examined (ORDERED);
-// why_new=the read-only final review of the carry (a keyed, D-flat, polygon, cone or off-axis
-// collar was never examined); seam=`carry_coil_rule`'s face probe; no_claim=whether a turn
-// really catches on the key (datum does not measure it).
+// key, filled below), and the carry is certified past a face it never examined (ORDERED); or
+// the face probe misses a narrow key under a volume cut-off, or a key whose shifted copy lands
+// inside another key; why_new=the read-only final review of the carry (a keyed, D-flat,
+// polygon, cone or off-axis collar was never examined) and its fix check; seam=
+// `carry_coil_rule`'s face probe; no_claim=whether a turn really catches on the key (datum
+// does not measure it).
 #[test]
 fn a_key_on_a_guide_inside_the_loaded_turns_leaves_the_carry_unproven() {
     let keyed = CARRY.replace(
@@ -1556,6 +1558,31 @@ fn a_key_on_a_guide_inside_the_loaded_turns_leaves_the_carry_unproven() {
             ),
         "{out}"
     );
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+    let face = "has a face toward the first seat inside spring #0's loaded turns";
+    // A key only 0.2 mm wide (a 0.05 mm² face): still a face.
+    let narrow = CARRY.replace(
+        "let rod1 = fuse(shank1, ",
+        "let rod1 = fuse(shank1, move(box(0.5mm, 0.2mm, 0.9mm), 22.9mm, 14.9mm, 3.2mm), ",
+    );
+    let (out, err) = assemble(&narrow, 3);
+    assert!(verdict(&out).contains(face), "{out}");
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+    // A second key one wire thickness lower (in a wider socket of the base): a probe shifted
+    // by the wire thickness would land the upper key inside the lower one and miss its face.
+    let stacked = CARRY
+        .replace(
+            "let rod1 = fuse(shank1, ",
+            "let rod1 = fuse(shank1, move(box(0.5mm, 1mm, 0.9mm), 22.9mm, 14.5mm, 3.2mm), \
+             move(box(0.5mm, 1mm, 0.9mm), 22.9mm, 14.5mm, 2mm), ",
+        )
+        .replace(
+            "let sock1 = move(cylinder(16.4mm, 4mm, datum_z()), 15mm, 15mm, -0.5mm);",
+            "let sock1 = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, -0.5mm);",
+        );
+    assert!(stacked.contains("cylinder(17mm, 4mm"));
+    let (out, err) = assemble(&stacked, 3);
+    assert!(verdict(&out).contains(face), "{out}");
     assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 }
 
