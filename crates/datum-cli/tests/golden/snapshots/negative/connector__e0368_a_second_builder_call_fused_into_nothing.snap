@@ -4,10 +4,10 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/connector__e0368_a_second_builder_call_fused_into_nothing.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3378 bytes, sha256 92e4ce81e7fb821b61e7f6ab61bd03a36c727cbfc573da45c2e33a1f2d600767
+stderr: 3632 bytes, sha256 9c48a71a07b2f34a615da7e8d28e8e82496c822d8c557ca117e108455b7d276d
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
-[E0368] Error: this printed screw joins a shape that is material of no emitted part: its placed `printed_thread` is fused into / cut from nothing (each call of a builder function makes a NEW shape: a second call is a separate copy, not the feature in the part), so the connector would hold nothing in place — pass the shape you fused / cut into the part (bind it once with `let` and use that binding in both places)
+[E0368] Error: this printed screw joins a shape that is material of no emitted part: its placed `printed_thread` is fused into / cut from nothing — either a second call of a builder function (each call makes a NEW shape: a separate copy, not the feature in the part) or a whole part left out of the `emit`, so the connector would hold nothing in place — if it is a feature of a part, pass the shape you fused / cut into the part (bind it once with `let` and use that binding in both places); if it is a whole part, emit it with the assembly
     ╭─[ crates/datum-cli/tests/golden/negative/connector__e0368_a_second_builder_call_fused_into_nothing.datum:14:5 ]
     │
   3 │ fn th() -> Solid { return printed_thread(6mm, 1mm, 5mm); }
@@ -16,7 +16,7 @@ stderr: 3378 bytes, sha256 92e4ce81e7fb821b61e7f6ab61bd03a36c727cbfc573da45c2e33
     │ 
  14 │     screw(hole, th());
     │     ────────┬────────  
-    │             ╰────────── this printed screw joins a shape that is material of no emitted part: its placed `printed_thread` is fused into / cut from nothing (each call of a builder function makes a NEW shape: a second call is a separate copy, not the feature in the part), so the connector would hold nothing in place — pass the shape you fused / cut into the part (bind it once with `let` and use that binding in both places)
+    │             ╰────────── this printed screw joins a shape that is material of no emitted part: its placed `printed_thread` is fused into / cut from nothing — either a second call of a builder function (each call makes a NEW shape: a separate copy, not the feature in the part) or a whole part left out of the `emit`, so the connector would hold nothing in place — if it is a feature of a part, pass the shape you fused / cut into the part (bind it once with `let` and use that binding in both places); if it is a whole part, emit it with the assembly
 ────╯
 
 error: `crates/datum-cli/tests/golden/negative/connector__e0368_a_second_builder_call_fused_into_nothing.datum` rejected with 1 error

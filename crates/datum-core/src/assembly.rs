@@ -525,8 +525,10 @@ fn interface_member(design: &Design, interface: usize, owner: &[Option<usize>]) 
 /// when they are emitted separately — it is dangling only in another emit's graph), a
 /// self loop, and a connector wholly on geometry that is not emitted (it touches no
 /// deliverable). The diagnostic points at the connector call, labels where the orphaned
-/// shape was built, and says whether that shape is fused into / cut from nothing (a
-/// separate copy) or is in a part that is not emitted.
+/// shape was built, and says whether that shape is in a part that is not emitted (some
+/// other shape is built from it) or is fused into / cut from nothing — then it names both
+/// causes that look alike in the IR, a second builder call (a separate copy) and a whole
+/// part left out of the `emit`, and both repairs.
 ///
 /// Kernel-free and deterministic (connector order, `Vec` bitsets).
 pub(crate) fn orphan_connector_diagnostics(
@@ -596,11 +598,16 @@ pub(crate) fn orphan_connector_diagnostics(
                  emitted part",
             )
         } else {
+            // Built into nothing: a second call of a builder function and a whole part left
+            // out of the `emit` look alike here (an unconsumed shape in no emitted tree), so
+            // both causes and both repairs are named.
             (
-                "is fused into / cut from nothing (each call of a builder function makes a NEW \
-                 shape: a second call is a separate copy, not the feature in the part)",
-                "pass the shape you fused / cut into the part (bind it once with `let` and use \
-                 that binding in both places)",
+                "is fused into / cut from nothing — either a second call of a builder function \
+                 (each call makes a NEW shape: a separate copy, not the feature in the part) \
+                 or a whole part left out of the `emit`",
+                "if it is a feature of a part, pass the shape you fused / cut into the part \
+                 (bind it once with `let` and use that binding in both places); if it is a \
+                 whole part, emit it with the assembly",
             )
         };
         let mut d = Diagnostic::error(
@@ -4415,6 +4422,43 @@ mod tests {
             "{}",
             found[0].message
         );
+    }
+
+    // Value: protects=E0368 on a WHOLE part left out of the `emit` (a box glued to an
+    // emitted part, built into nothing) names that repair — emit it with the assembly —
+    // besides the second-builder-call one; fails_when=an unconsumed orphan is only ever
+    // called a separate copy of a builder call (review finding adversarial-native#1, QA
+    // capture 002: "bind it once with `let`" for a forgotten part); why_new=the only part
+    // case had its orphan built into a non-emitted part (`consumed`); seam=none;
+    // no_claim=telling the two causes apart (they look alike in the IR, so both are named)
+    #[test]
+    fn a_whole_part_left_out_of_the_emit_is_told_to_be_emitted() {
+        let src = r#"
+            struct Sitz { d: Length }
+            fn marke() -> Solid { return cylinder(1mm, 1mm, datum_z()); }
+            fn main() {
+                process fdm;
+                let a = box(20mm, 20mm, 5mm);
+                let b = move(box(20mm, 20mm, 5mm), 0mm, 0mm, 5mm);
+                glue(provide(a.top, Sitz { d: 1mm }, move(marke(), 0mm, 0mm, 5mm)),
+                     provide(b.bottom, Sitz { d: 1mm }, move(marke(), 0mm, 0mm, 5mm)));
+                let spacer = move(box(5mm, 5mm, 5mm), 30mm, 0mm, 0mm);
+                glue(provide(a.side, Sitz { d: 1mm }, marke()),
+                     provide(spacer.foot, Sitz { d: 1mm }, marke()));
+                emit assembly(a, b);
+            }
+        "#;
+        let r = compile(src);
+        let found: Vec<_> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("E0368"))
+            .collect();
+        assert_eq!(found.len(), 1, "{:?}", r.diagnostics);
+        let m = &found[0].message;
+        assert!(m.contains("emit it with the assembly"), "{m}");
+        // The other cause it cannot be told apart from stays named.
+        assert!(m.contains("bind it once with `let`"), "{m}");
     }
 
     #[test]

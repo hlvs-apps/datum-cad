@@ -825,8 +825,9 @@ no build pose). The usual cause is a second call of a builder function: each cal
 shape, so `th()` fused into the bolt and another `th()` passed to `screw` are two different
 threads, and the screwed one is material of nothing. The caret is on the connector call; a
 second label marks where the orphaned shape was built (and the `provide` of its interface, when
-that is elsewhere). The message says whether the shape is fused into / cut from nothing (a
-separate copy) or belongs to a part that is not emitted.
+that is elsewhere). The message says when the shape belongs to a part that is not emitted (it
+is built into one); a shape fused into / cut from nothing may be a separate copy or a whole part
+left out of the `emit` — the two look alike, so the message names both and both repairs.
 ```
 fn th() -> Solid { return printed_thread(6mm, 1mm, 5mm); }
 …
