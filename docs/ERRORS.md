@@ -2974,8 +2974,21 @@ active-turn bow envelope.
 Every supported installation order has a witnessed obstruction or impossible
 stroke. The diagnostic identifies the spring and the blocked action.
 
+It is also the verdict of a proven GUIDE CONFLICT ("no mounting order among datum's
+moves: … may compress printed coil spring #n only with its guide … already fastened to
+the first seat …, but with … in, … cannot go in"): a printed coil whose guide is a third
+part, where the closing member must compress the coil with the guide already fastened to
+the first seat, yet every straight path of the closing member to its seat is a witnessed
+collision with the guide, a first seat it closes or a fixed part. The search is not run:
+no order of its moves exists. The message names the part met in each direction. It is a
+statement about datum's moves, not a proof that no person could assemble the design:
+putting the guide in together with the closing member (the guide carrying it through the
+closing stroke) is not one of them.
+
 **Fix:** clear the relaxed entry, change the closure order, or provide enough
-travel to preload the spring.
+travel to preload the spring. For a guide conflict: give the coil a guide that is in
+before the closing member compresses it (a guide on the first seat itself, or a guide part
+the closing member can still pass on its way in).
 
 #### E0841 — invalid spring statics binding or contact model
 
@@ -3158,7 +3171,9 @@ measurably on one of them. The mounting instructions then say to HOLD the member
 that part is in (naming its step), and its release step says to let any adhesive joint
 carrying the push cure first. The coil's guide
 must be fastened to the first seat before the closing member compresses the coil, held or
-not ("printed coil guide must be fixed to the first seat during installation"). W0832 names a hold that
+not ("printed coil guide must be fixed to the first seat during installation"); when the
+closing member provably cannot go in once that guide is in, the verdict is the determinate
+`E0840` guide conflict instead of a search stall. W0832 names a hold that
 breaks these rules ("more than 1 closing member would have to be held at once", "printed
 coil guide must be fixed to the first seat when the held closing member is released").
 

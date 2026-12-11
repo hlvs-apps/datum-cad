@@ -1032,10 +1032,13 @@ fn main() {
 }
 "#;
 
-// Value: protects=the two refusals of a hold: no more than one closing member held at once,
-// and a printed coil's guide fastened to the first seat when the hold ends; fails_when=either
-// guard in `hold_transition` is dropped and an order is reported; why_new=no test reached
-// them; seam=none; no_claim=which part a person could hold instead.
+// Value: protects=the refusals of a hold: no more than one closing member held at once, and a
+// printed coil's guide fastened to the first seat when the hold ends; fails_when=either guard in
+// `hold_transition` is dropped and an order is reported; why_new=no test reached them;
+// seam=LATE_GUIDE's rod (its head cannot pass the lid) is now a proven guide conflict (E0840,
+// `a_held_lid_compresses_its_coil_only_on_a_guide_already_in`), so the release guard is reached
+// through LATE_GUIDE_VIA_KEEPER, whose rod comes after the lid only through the keeper;
+// no_claim=which part a person could hold instead.
 #[test]
 fn a_hold_is_refused_for_two_closers_or_a_late_coil_guide() {
     let (out, err) = assemble(TWO_LIDS, 3);
@@ -1045,22 +1048,41 @@ fn a_hold_is_refused_for_two_closers_or_a_late_coil_guide() {
         "{out}"
     );
     assert!(err.contains("W0832"), "{err}");
-    let (out, err) = assemble(LATE_GUIDE, 3);
+    // The rod's head passes the lid but not the keeper plate (whose pins go through the lid):
+    // the rod comes after the lid through a third part, which no pair proves, so the search
+    // runs and refuses the release without the rod.
+    let via_keeper = LATE_GUIDE
+        .replace(
+            "move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 22mm)",
+            "move(cylinder(16.8mm, 2mm, datum_z()), 15mm, 15mm, 22mm)",
+        )
+        .replace(
+            "move(cylinder(17mm, 6mm, datum_z()), 15mm, 15mm, 17mm)",
+            "move(cylinder(16.5mm, 6mm, datum_z()), 15mm, 15mm, 17mm)",
+        );
+    assert!(via_keeper.contains("16.8mm, 2mm") && via_keeper.contains("16.5mm, 6mm"));
+    let (out, err) = assemble(&via_keeper, 3);
     assert!(
         out.contains(
             "printed coil guide must be fixed to the first seat when the held closing member is released"
         ) && !out.contains("ORDERED: a collision-free insertion order exists"),
         "{out}"
     );
-    assert!(err.contains("W0832"), "{err}");
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 }
 
 // Value: protects=a held closing member compresses its printed coil only with the coil's guide
-// already fastened to the first seat, as an unheld one does; fails_when=the held path skips the
-// guide check and the lid compresses the unguided coil, its rod inserted only afterwards (here
-// the rod's head passes the keeper but not the lid, so it can only go in after the lid);
-// why_new=LATE_GUIDE's rod comes after the keeper too, so only the release check refused it;
-// seam=none; no_claim=a coil captured by its seats or a fixture without a guide (unproven).
+// already fastened to the first seat, as an unheld one does — and when the guide part can only
+// go in after the closing member (LATE_GUIDE: the rod's head cannot pass the lid; with a wider
+// keeper hole the rod no longer waits for the keeper), the verdict is the DETERMINATE NO-ORDER
+// (E0840) naming the closer, the guide and the part met in each direction, not a stall;
+// fails_when=the held path skips the guide check (the lid compresses the unguided coil, the rod
+// goes in after it: ORDERED), or the conflict is not proven up front (INDETERMINATE, exit 3, the
+// verdict before issue #28's fix), or it names the wrong obstacles; why_new=the
+// Hochhaus-Verschalung (issue #28: the yoke over its legs) ended INDETERMINATE with its search
+// budget spent on unrelated orders; seam=`guide_conflicts` mirrors `withdraw` and reads the same
+// guide-first rule as `axial_path`; no_claim=a person who puts the guide in together with the
+// closer (not one of datum's moves), a conflict through a third part (left to the search).
 #[test]
 fn a_held_lid_compresses_its_coil_only_on_a_guide_already_in() {
     let open = LATE_GUIDE.replace(
@@ -1068,14 +1090,47 @@ fn a_held_lid_compresses_its_coil_only_on_a_guide_already_in() {
         "move(cylinder(24.5mm, 6mm, datum_z()), 15mm, 15mm, 17mm)",
     );
     assert_ne!(open, LATE_GUIDE);
-    let (out, err) = assemble(&open, 3);
+    let (out, err) = assemble(&open, 1);
     assert!(
-        !out.contains("ORDERED: a collision-free insertion order exists")
-            && out
-                .contains("printed coil guide must be fixed to the first seat during installation"),
+        out.contains(
+            "NO-ORDER: no mounting order among datum's moves: `lid` (member #1) may compress \
+             printed coil spring #0 only with its guide `rod` (member #3) already fastened to \
+             the first seat `base` (member #0), but with `rod` (member #3) in, `lid` (member #1) \
+             cannot go in (going in down (−Z) it meets `rod` (member #3); going in up (+Z) it \
+             meets `base` (member #0))"
+        ),
         "{out}"
     );
-    assert!(err.contains("W0832"), "{err}");
+    assert!(err.contains("E0840") && !err.contains("W0832"), "{err}");
+    assert!(
+        !out.contains("withdrawals verified before the deepest stall"),
+        "{out}"
+    );
+}
+
+// Value: protects=no guide conflict is claimed where the closing member can still go in past
+// its guide (a headless rod: the lid goes down over it); fails_when=`guide_conflicts` judges
+// against more than the guide, the closer's first seats and the fixed parts, or ignores a
+// clear direction; why_new=the guide conflict is new; seam=none; no_claim=none.
+#[test]
+fn a_guide_the_closer_can_pass_goes_in_first() {
+    let headless = LATE_GUIDE
+        .replace(
+            "move(cylinder(17mm, 6mm, datum_z()), 15mm, 15mm, 17mm)",
+            "move(cylinder(24.5mm, 6mm, datum_z()), 15mm, 15mm, 17mm)",
+        )
+        .replace(
+            "let rod = fuse(shank, move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 22mm));",
+            "let rod = shank;",
+        );
+    assert!(headless.contains("let rod = shank;"));
+    let (out, err) = assemble(&headless, 0);
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists")
+            && out.contains("is held until"),
+        "{out}"
+    );
+    assert!(!err.contains("E0840") && !err.contains("W0832"), "{err}");
 }
 
 #[test]

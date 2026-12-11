@@ -1926,6 +1926,25 @@ fn solve_spring_order(
     let t_holds = std::time::Instant::now();
     search.scene.enable_holds(backend, &present);
     crate::ride_assembly::note("  mounting search: the held closing members", t_holds);
+    let t_guides = std::time::Instant::now();
+    let conflicts = search.guide_conflicts(backend, &present);
+    crate::ride_assembly::note("  mounting search: the coil guide conflicts", t_guides);
+    match conflicts {
+        Err(d) => return failure(d),
+        Ok(conflicts) if !conflicts.is_empty() => {
+            let mut blocked: Vec<usize> = conflicts.iter().flat_map(|(_, m)| *m).collect();
+            blocked.sort_unstable();
+            blocked.dedup();
+            return InsertionOrder {
+                outcome: OrderOutcome::Blocked,
+                blocked,
+                detail: conflicts[0].0.message.clone(),
+                chain_diagnostics: conflicts.into_iter().map(|(d, _)| d).collect(),
+                ..Default::default()
+            };
+        }
+        Ok(_) => {}
+    }
     let t_search = std::time::Instant::now();
     let searched = search.withdraw(backend, present);
     crate::ride_assembly::note("  mounting search: the withdrawals", t_search);
@@ -2746,6 +2765,125 @@ impl SpringSearch<'_> {
         }
         self.failed.insert((present, self.sub_base), d.clone());
         Err(d)
+    }
+
+    /// GUIDE CONFLICTS, proven before the search: a printed coil whose guide `g` is a third
+    /// part, where the closing member `b` can never leave while `g` is present. Then no
+    /// complete withdrawal sequence exists among [`Self::withdraw`]'s moves, and the search
+    /// would only spend its budget on orders of the unrelated parts. The proof, for a coil
+    /// with first seat `a`:
+    ///
+    /// - `b` must be withdrawn (it is no fixed part) and only on its own: a spring seat is in
+    ///   no group ([`Self::groups`]), and `b` is no attached reference of another part (that
+    ///   case is not claimed here);
+    /// - the first seat of every spring `b` closes axially is present when `b` leaves
+    ///   ([`crate::spring_mount::Scene::axial_first_seats`]: none can leave before `b`), and
+    ///   so are the fixed parts. With `a` present, `b`'s withdrawal opens the coil, and
+    ///   `general.rs` `axial_path` accepts that only with `g` present and fastened to `a`
+    ///   (held or not: "printed coil guide must be fixed to the first seat during
+    ///   installation");
+    /// - with `g` and those seats and fixed parts present, every straight candidate of `b` is
+    ///   judged rigid `Fail` against one of them — a pair verdict, the same in every state,
+    ///   and a row with one failing pair fails ([`LocatedGeom::row_verdict`]) — and its bent
+    ///   candidates are never tried for a spring seat. A rigid failure is excused only for a
+    ///   torsion hub that is the only spring ([`crate::spring_mount::Scene::torsion_hub`]),
+    ///   never next to a printed coil.
+    ///
+    /// So `b` can leave neither with `g` (collision) nor without it (no guide). Each
+    /// conflict is a witnessed `E0840`; a pair that is only indeterminate proves nothing and
+    /// leaves the question to the search. Returns each conflict with its closing member and
+    /// guide.
+    fn guide_conflicts(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+    ) -> Result<Vec<(crate::diag::Diagnostic, [usize; 2])>, crate::diag::Diagnostic> {
+        let mut found = Vec::new();
+        for (i, a, b, g) in self.scene.third_part_coil_guides() {
+            let carried = |m: usize| self.attached.iter().any(|group| group.contains(&m));
+            let here = |m: usize| present.get(m).copied().unwrap_or(false);
+            if self.fixed[b]
+                || ![a, b, g].into_iter().all(here)
+                || carried(b)
+                || self.attached[b].contains(&g)
+            {
+                continue;
+            }
+            let Some(candidates) = self.geom.cands.get(b) else {
+                continue;
+            };
+            let straight: Vec<usize> = (0..candidates.len())
+                .filter(|&k| candidates[k].pre.is_none())
+                .collect();
+            if straight.is_empty() {
+                continue;
+            }
+            // The parts present whenever `b` leaves with `g` in: `g`, the first seats of the
+            // springs `b` closes axially, the fixed parts — never one of `b`'s references.
+            let mut stay: Vec<usize> = std::iter::once(g)
+                .chain(self.scene.axial_first_seats(b))
+                .chain((0..present.len()).filter(|&m| self.fixed[m]))
+                .filter(|&m| m != b && here(m) && !self.attached[b].contains(&m))
+                .collect();
+            stay.sort_unstable();
+            stay.dedup();
+            let mv = *self.movers[b].get_or_insert_with(|| self.geom.mover(backend, b));
+            let geom = self.geom;
+            let mark = backend.arena_mark();
+            // Per straight candidate: the first staying part it is proven to collide with.
+            let mut obstacles = Vec::with_capacity(straight.len());
+            'candidates: for &k in &straight {
+                for &o in &stay {
+                    let mut alone = vec![false; present.len()];
+                    alone[o] = true;
+                    let row = geom.row_verdict(
+                        backend,
+                        &mut self.rigid_pairs[k],
+                        b,
+                        &alone,
+                        Status::Pass,
+                        &|o| geom.mover_specs(&mv, b, k, o, &self.screws[b]),
+                    );
+                    if row == Status::Fail {
+                        obstacles.push((candidates[k].axis, o));
+                        continue 'candidates;
+                    }
+                }
+                break;
+            }
+            if let Err(e) = backend.arena_truncate(mark) {
+                return Err(self.warning(&e.message));
+            }
+            if obstacles.len() != straight.len() {
+                continue;
+            }
+            let ways = obstacles
+                .iter()
+                .map(|&(axis, o)| {
+                    format!(
+                        "going in {} it meets {}",
+                        crate::mounting::direction_words(axis.map(|x| -x)),
+                        self.member(o)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            let (seat, closer, guide) = (self.member(a), self.member(b), self.member(g));
+            let site = self.scene.general_site(i);
+            let diagnostic = self.scene.general_diagnostic(
+                i,
+                format!(
+                    "no mounting order among datum's moves: {closer} may compress printed coil \
+                     spring #{site} only with its guide {guide} already fastened to the first \
+                     seat {seat}, but with {guide} in, {closer} cannot go in ({ways}). Putting \
+                     the guide in together with the closing member (the guide carrying it \
+                     through the closing stroke) is not one of datum's moves"
+                ),
+                "E0840",
+            );
+            found.push((diagnostic, [b, g]));
+        }
+        Ok(found)
     }
 
     /// SUBASSEMBLY withdrawal: take a group of present parts out as ONE rigid unit — in

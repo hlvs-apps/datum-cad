@@ -292,6 +292,51 @@ impl Scene<'_> {
         Ok(releases)
     }
 
+    /// The printed coils whose guide is a third part: `(spring index, first seat, closing
+    /// member, guide)` for each, the guide neither seat. The search compresses such a coil
+    /// only when its closing member goes in onto the first seat with the guide already
+    /// fastened to that seat (`general.rs` `axial_path`, held or not) — the GUIDE-FIRST
+    /// rule the search's guide conflict ([`crate::insertion`]) proves impossible when the
+    /// closing member cannot go in past the guide.
+    pub(crate) fn third_part_coil_guides(&self) -> Vec<(usize, usize, usize, usize)> {
+        self.general
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let (a, b) = (s.pose.members.a, s.pose.members.b);
+                let g = s.guide_first()?;
+                (g != b).then_some((i, a, b, g))
+            })
+            .collect()
+    }
+
+    /// The first seats of the springs that closing member `b` closes along a straight axial
+    /// path (`general.rs` `axial_path`: coils, disc / wave stacks, rings), ascending. None of
+    /// them can leave while `b` is present: `axial_path` refuses every member but the
+    /// closing one ("the floor … must precede the closing member"), a spring seat joins no
+    /// group, and a seat moved as an attached reference may not change a spring's state.
+    pub(crate) fn axial_first_seats(&self, b: usize) -> Vec<usize> {
+        let mut seats: Vec<usize> = self
+            .general
+            .iter()
+            .filter(|s| s.pose.members.b == b && s.closes_axially())
+            .map(|s| s.pose.members.a)
+            .collect();
+        seats.sort_unstable();
+        seats.dedup();
+        seats
+    }
+
+    /// General spring `i`'s diagnostic with `why` and `code`.
+    pub(crate) fn general_diagnostic(&self, i: usize, why: String, code: &str) -> Diagnostic {
+        self.general[i].pose.diagnostic(self.design, why, code)
+    }
+
+    /// General spring `i`'s site number (`spring #n` in the reports).
+    pub(crate) fn general_site(&self, i: usize) -> usize {
+        self.general[i].pose.site.0
+    }
+
     /// The index of the general spring at `site`.
     pub(super) fn general_index(&self, site: crate::spring::SpringSiteId) -> Option<usize> {
         self.general.iter().position(|s| s.pose.site == site)

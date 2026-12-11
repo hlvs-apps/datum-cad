@@ -130,6 +130,26 @@ impl GeneralInstalled {
         matches!(self.mount, Mount::PrintedCoil(_) | Mount::Strip(_))
     }
 
+    /// Whether this spring is installed only by its closing member's straight axial path
+    /// ([`Self::axial_path`]), which refuses the first seat as the moving member.
+    pub(super) fn closes_axially(&self) -> bool {
+        matches!(
+            self.mount,
+            Mount::PrintedCoil(_) | Mount::Strip(_) | Mount::Ring(_)
+        )
+    }
+
+    /// The GUIDE-FIRST rule: the part a printed coil's guide is on when it is not the first
+    /// seat — it must be fastened to the first seat before the closing member compresses
+    /// the coil, held or not ([`Self::axial_path`]). The search's guide-conflict proof
+    /// (`insertion.rs` `guide_conflicts`) reads the same rule.
+    pub(super) fn guide_first(&self) -> Option<usize> {
+        match self.mount {
+            Mount::PrintedCoil(c) if c.guide.member != self.pose.members.a => Some(c.guide.member),
+            _ => None,
+        }
+    }
+
     /// A printed coil's guide member (the part its guide feature is on).
     pub(super) fn coil_guide(&self) -> Option<usize> {
         match self.mount {
@@ -375,6 +395,8 @@ impl GeneralInstalled {
         } = transition;
         let p = &self.pose;
         let fail = |why, witnessed| self.diag(scene, why, witnessed);
+        // The search's guide-conflict proof (`insertion.rs` `guide_conflicts`) relies on this
+        // refusal and on the guide-first check below ([`Self::guide_first`]): keep them.
         if moving != p.members.b {
             return Err(fail(
                 "the floor or first strip seat must precede the closing member".to_owned(),
@@ -405,13 +427,9 @@ impl GeneralInstalled {
         let mut entry_profile = None;
         let (action, stroke, peak, mut tube) = match self.mount {
             Mount::PrintedCoil(c) => {
-                if c.guide.member != p.members.a
-                    && !scene.secured(
-                        &Scene::without(present, moving),
-                        c.guide.member,
-                        p.members.a,
-                    )
-                {
+                if self.guide_first().is_some_and(|guide| {
+                    !scene.secured(&Scene::without(present, moving), guide, p.members.a)
+                }) {
                     return Err(fail(
                         "printed coil guide must be fixed to the first seat during installation"
                             .into(),
