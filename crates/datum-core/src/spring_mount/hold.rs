@@ -186,6 +186,72 @@ impl Scene<'_> {
         bears.then_some(partners)
     }
 
+    /// Whether general spring `i`'s closing member bears, MEASURED, on end stop `other` with
+    /// its end face along the push (at a `slide` / `rail` between them): the bearing
+    /// [`Self::end_stops`] asks of at least one partner, here of this one (the CARRY needs
+    /// it of every guide that pushes the closing member home, [`super::carry`]).
+    pub(crate) fn bears_on_stop(
+        &self,
+        backend: &mut impl GeometryBackend,
+        i: usize,
+        other: usize,
+    ) -> bool {
+        let Some(s) = self.general.get(i) else {
+            return false;
+        };
+        let b = s.pose.members.b;
+        let push = s.pose.frame.z_axis();
+        let Some(component) = push.iter().position(|v| (v.abs() - 1.0).abs() <= 1e-12) else {
+            return false;
+        };
+        let direction = push[component];
+        let (Some(closer), Some(stop)) = (self.members.get(b), self.members.get(other)) else {
+            return false;
+        };
+        let Ok(bounds) = backend.measure_bbox_tight(closer.handle) else {
+            return false;
+        };
+        let Some((_, face)) = super::axial_bounds(&bounds, component, direction) else {
+            return false;
+        };
+        for e in self
+            .graph
+            .edges
+            .iter()
+            .filter(|e| (e.a == b && e.b == other) || (e.b == b && e.a == other))
+        {
+            let Some(conn) = self.design.connectors.get(e.connector) else {
+                continue;
+            };
+            if !matches!(
+                conn.kind,
+                ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
+            ) {
+                continue;
+            }
+            let Some(frame) =
+                world_interface_frame(self.design, self.graph, self.solved, conn.a, e.a)
+            else {
+                continue;
+            };
+            let mut point = frame.trans;
+            point[component] = direction * face;
+            if crate::spring_pose::seated_bearing(
+                backend,
+                closer.handle,
+                stop.handle,
+                point,
+                push,
+                push,
+            )
+            .is_ok_and(|area| area.is_some())
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether general spring `i` is installed and RELEASED in `present`: its closing member
     /// has a fastened path to its first seat, or every end stop that takes its push
     /// ([`Self::end_stops`]) is present and fastened to the first seat.

@@ -150,6 +150,15 @@ impl GeneralInstalled {
         }
     }
 
+    /// Whether this is a printed LEAF whose relaxed blade stands in `present` (its host, the
+    /// first seat, is in; the leaf is not installed): an obstacle that is not in its host's
+    /// rigid view ([`super::carry`] refuses to carry past it).
+    pub(super) fn relaxed_leaf(&self, present: &[bool]) -> bool {
+        matches!(self.mount, Mount::Leaf(..))
+            && present.get(self.pose.members.a).copied().unwrap_or(false)
+            && !self.installed(present)
+    }
+
     /// A printed coil's pose (its coil, print settings and guide), for the CARRY proof
     /// ([`super::carry`]).
     pub(super) fn printed_coil(&self) -> Option<CoilPose> {

@@ -22,12 +22,15 @@
 //!   brings `b` home, but it might still go in on its own through `b` held one stroke short, a
 //!   carry this rule does not plan);
 //! - STOP: every guide is a finished end stop of `b` ([`Scene::released`]'s stops: a slide /
-//!   rail at the end of its range that `b` measurably bears on, the stops locking `b`'s spin),
-//!   so pushing the guide pushes `b`;
+//!   rail at the end of its range, the stops locking `b`'s spin), every such stop guides one of
+//!   the coils, and `b`'s end face bears, MEASURED, on each one, so pushing the guide pushes
+//!   `b` (else UNPROVEN);
+//! - ROD: each guide is a rod through its coil (a bore round it is UNPROVEN: the rules below
+//!   measure a rod);
 //! - CAPTIVITY: the guide is in every active turn at every pose of the stroke: its material
 //!   reaches past `e − S` (else REFUSED: the loaded turns would ride on nothing), proven slab
-//!   by slab inside the coil's bore over `[e − S, e]` (the finished guide fit, `E0837`,
-//!   covers `[e, L − e]`);
+//!   by slab inside the coil's bore over `[e − S, e]`, at most 256 slabs (the finished guide
+//!   fit, `E0837`, covers `[e, L − e]`);
 //! - NO CATCH: a guide section that grows toward `b` must not move into the loaded active
 //!   turns. Each full cylindrical section of the guide whose end toward the first seat lies
 //!   at `z_s` with `e < z_s + S` and `z_s < L − e` moves from `z_s + S` to `z_s` through
@@ -49,6 +52,7 @@ use super::{shift, MountAction, Scene, SpringStep, AXIAL_EPS};
 use crate::diag::Diagnostic;
 use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
 use crate::mechanism::place;
+use crate::spring::GuideKind;
 use crate::spring_pose::general::scale;
 use crate::spring_pose::Envelope;
 
@@ -70,6 +74,9 @@ const FACE_SHIFT: f64 = 1e-3;
 /// of the accepted tolerance squared (0.001 mm by 0.001 mm) shifted [`FACE_SHIFT`] — any
 /// larger face, however small, could catch a turn that sits off-centre.
 const FACE_EPS: f64 = FACE_SHIFT * FACE_SHIFT * FACE_SHIFT;
+/// The most half-wire slabs CAPTIVITY probes over one stroke: a longer stroke (or a thinner
+/// wire) leaves the carry unproven instead of running unbounded geometry.
+const MAX_SLABS: usize = 256;
 
 /// A carry open to closing member `closer` ([`Scene::carry_rule`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -239,6 +246,32 @@ impl Scene<'_> {
                 )));
             }
         }
+        // Every carrier pushes `b` home: each is the guide of a coil it closes (a stop that
+        // threads no coil is no move this rule plans), and `b`'s end face bears, MEASURED, on
+        // each one (the stops ask it of one only; a guide that only touches `b` sideways, in
+        // its bore, pushes nothing).
+        for &c in &carriers {
+            if !springs
+                .iter()
+                .any(|&i| self.general[i].guide_first() == Some(c))
+            {
+                return Err(unknown(format!(
+                    "{} is an end stop of {} but guides none of the coils it closes, so the \
+                     carry does not plan how it goes in",
+                    name(c),
+                    name(b)
+                )));
+            }
+            if !self.bears_on_stop(backend, first, c) {
+                return Err(unknown(format!(
+                    "{} is not measured bearing on {} along the push, so pushing it is not \
+                     proven to carry {} home",
+                    name(b),
+                    name(c),
+                    name(b)
+                )));
+            }
+        }
         // CAPTIVITY and NO CATCH, coil by coil.
         let mut unproven = None;
         for &i in &springs {
@@ -289,6 +322,13 @@ impl Scene<'_> {
             return Ok(Some("the coil has no guide of its own".into()));
         };
         let site = p.site.0;
+        if c.guide.spec.kind != GuideKind::Rod {
+            return Ok(Some(format!(
+                "spring #{site}'s guide {} is a bore round the coil, not a rod through it: the \
+                 carry is measured for a rod only",
+                name(g)
+            )));
+        }
         let refuse = |why: String| CarryRefusal {
             why,
             witnessed: true,
@@ -337,7 +377,9 @@ impl Scene<'_> {
             }
             let z = span.axial[0].min(span.axial[1]);
             let r = span.radius;
-            if !(z + stroke > end + 1e-6 && z < length - end - 1e-6) {
+            if r > bore + 1e-6 || !(z + stroke > end + 1e-6 && z < length - end - 1e-6) {
+                // Outside the coil's bore (the guide's head over the coil, say), or out of the
+                // loaded turns: no turn rides on it.
                 continue;
             }
             let thickness = c.coil.thickness;
@@ -462,6 +504,13 @@ impl Scene<'_> {
         // CAPTIVITY, proven: guide material inside the bore in every half-wire slab over
         // `[end - stroke, end]` (a turn's band always contains one).
         let slab = c.coil.thickness / 2.0;
+        if !(slab > 0.0 && stroke / slab <= MAX_SLABS as f64) {
+            return Ok(Some(format!(
+                "spring #{site}'s stroke ({} mm) is more than {MAX_SLABS} half-wire slabs: the \
+                 guide inside its turns over it is not measured",
+                mm(stroke)
+            )));
+        }
         let mut at = end - stroke;
         while at < end {
             let height = slab.min(end - at).max(1e-3);
@@ -513,11 +562,17 @@ impl Scene<'_> {
             .reduce(f64::min))
     }
 
-    /// Whether the carry `plan` may start in `present`: its coils installed and no other
-    /// spring (no other coil's state to keep), no installed hardware on the carried unit, and
-    /// each coil's closing member released or held there (a later part takes its push).
-    pub(crate) fn carry_ready(&self, present: &[bool], plan: &CarryPlan, inside: &[bool]) -> bool {
-        let unit = |m: usize| Self::present(inside, m);
+    /// Whether the carry `plan` may start in `present`, the closing member's fastened group
+    /// being the members of `group`: its coils installed and no other spring (no other coil's
+    /// state to keep), no relaxed leaf standing (its blade is in no member's rigid view), no
+    /// installed hardware on a carrier or between the group and a part outside it (only the
+    /// hardware fastening the group's members to each other is put in on the bench and comes
+    /// in with it; a guide comes in alone), and each coil's closing member released or held
+    /// there (a later part takes its push) — released onto guides fastened to the first seat
+    /// when the closing member is not held.
+    pub(crate) fn carry_ready(&self, present: &[bool], plan: &CarryPlan, group: &[bool]) -> bool {
+        let grouped = |m: usize| Self::present(group, m);
+        let unit = |m: usize| grouped(m) || plan.carriers.contains(&m);
         plan.springs
             .iter()
             .all(|&i| self.general[i].installed(present))
@@ -527,15 +582,28 @@ impl Scene<'_> {
                 .iter()
                 .enumerate()
                 .all(|(i, s)| plan.springs.contains(&i) || !s.installed(present))
+            && !self.general.iter().any(|s| s.relaxed_leaf(present))
             && !self.hardware.iter().any(|h| {
                 h.members.iter().all(|&m| Self::present(present, m))
                     && h.members.iter().any(|&m| unit(m))
-                    && !h.members.iter().all(|&m| unit(m))
+                    && !h.members.iter().all(|&m| grouped(m))
             })
-            && plan
-                .springs
-                .iter()
-                .all(|&i| self.released(present, i) || self.held_spring(present, i))
+            && plan.springs.iter().all(|&i| {
+                if self.held_spring(present, i) {
+                    return true;
+                }
+                if !self.released(present, i) {
+                    return false;
+                }
+                let (a, b) = (
+                    self.general[i].pose.members.a,
+                    self.general[i].pose.members.b,
+                );
+                let without = Self::without(present, b);
+                self.general[i]
+                    .guide_first()
+                    .is_none_or(|g| self.secured(&without, g, a))
+            })
     }
 
     /// The coils' side of the carry `plan` in `present` ([`self`]), the carried unit being

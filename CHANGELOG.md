@@ -36,10 +36,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   cannot carry it either, it reports NO-ORDER (E0840, exit 1) only when that is
   witnessed: a guide too short to reach into its coil at the start of the
   stroke. Anything else the carry cannot prove makes it INDETERMINATE (W0832,
-  exit 3) with the reason: a guide that does not touch the member, a square
+  exit 3) with the reason: a guide that does not touch the member or that the
+  member does not measurably bear on, a bore guide, a square
   shoulder or another face of a guide (a key, a flat) that moves into the loaded
   turns and could catch one, hardware on the member's group in a guide's way,
-  or a carry that could not be tried. The Hochhaus-Verschalung (bb0016e) ends
+  guides fastened to each other, or a carry that could not be tried. The Hochhaus-Verschalung (bb0016e) ends
   INDETERMINATE where its legs step square from Ø18 down to Ø16.
 - Retention through a groove is reported honestly where the proof runs out.
   A stop that lies beyond the length the tenon is proven held is INDETERMINATE,

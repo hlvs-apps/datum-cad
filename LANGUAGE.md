@@ -3311,10 +3311,12 @@ diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite
   short with the coils relaxed under it (with any parts fastened to it, pre-assembled), each
   guide pushed in through it until the guide's stop meets it, then all home together through
   the stroke. It needs each guide to reach into its coil's turns over the whole stroke
-  (`E0840` when refused); a guide that does not touch the closing member, a square shoulder or
-  any other face of a guide toward the first seat moving into the loaded turns, hardware in a
-  guide's threading path, or a carry not tried in a state leaves it unproven (`W0832`), as does
-  anything else not proven either way. General coupled travel and unsupported assembly paths can remain indeterminate.
+  (`E0840` when refused); a guide that does not touch the closing member or that the closing
+  member is not measured bearing on, a guide that is a bore round the coil (only rods are
+  measured), a square shoulder or any other face of a guide toward the first seat moving into
+  the loaded turns, hardware in a guide's threading path, guides fastened to each other, or a
+  carry not tried in a state (a relaxed leaf standing, hardware on a guide) leaves it unproven
+  (`W0832`), as does anything else not proven either way. General coupled travel and unsupported assembly paths can remain indeterminate.
 - **Writes.** `build -o`, `assembly -o`, `export` and Fusion export gate on the
   spring and statics proofs and their obligations. A failure exits 1 before writing. An undecided
   check exits 3 and writes only with `--allow-indeterminate`, still exiting 3.

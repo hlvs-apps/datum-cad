@@ -3382,6 +3382,7 @@ impl SpringSearch<'_> {
             };
             let unit: Vec<usize> = group.iter().chain(&plan.carriers).copied().collect();
             let inside: Vec<bool> = (0..n).map(|m| unit.contains(&m)).collect();
+            let grouped: Vec<bool> = (0..n).map(|m| group.contains(&m)).collect();
             let carried = |m: usize| self.attached.iter().any(|g| g.contains(&m));
             if let Some(&m) = unit.iter().find(|&&m| {
                 self.fixed[m]
@@ -3399,22 +3400,45 @@ impl SpringSearch<'_> {
             }
             if let Some(&m) = unit.iter().find(|&&m| {
                 self.screws[m].iter().any(|s| {
-                    here(s.hole) && here(s.thread) && !(inside[s.hole] && inside[s.thread])
+                    here(s.hole) && here(s.thread) && !(grouped[s.hole] && grouped[s.thread])
                 })
             }) {
                 let why = format!("{} is still in a printed thread", self.member(m));
                 self.skip_carry(b, &why, refused);
                 continue;
             }
-            if !self.scene.carry_ready(present, &plan, &inside) {
+            if !self.scene.carry_ready(present, &plan, &grouped) {
                 self.skip_carry(
                     b,
-                    "its coils are not ready (another spring installed, hardware, or no hold)",
+                    "its coils are not ready (another spring installed or a leaf standing, \
+                     hardware on a guide or out of its group, or no hold)",
                     refused,
                 );
                 continue;
             }
-            let Some(hardware) = self.scene.carried_hardware(&inside) else {
+            // Two guides fastened to each other (bonded, screwed, keyed): the carry threads
+            // each in on its own, which the fastening does not let them.
+            if let Some((g, h)) = self.geom.graph.edges.iter().find_map(|e| {
+                let joined = plan.carriers.contains(&e.a)
+                    && plan.carriers.contains(&e.b)
+                    && e.a != e.b
+                    && self
+                        .geom
+                        .design
+                        .connectors
+                        .get(e.connector)
+                        .is_some_and(|c| binds(c.kind));
+                joined.then_some((e.a, e.b))
+            }) {
+                let why = format!(
+                    "its guides {} and {} are fastened to each other",
+                    self.member(g.min(h)),
+                    self.member(g.max(h))
+                );
+                self.skip_carry(b, &why, refused);
+                continue;
+            }
+            let Some(hardware) = self.scene.carried_hardware(&grouped) else {
                 self.skip_carry(b, "the hardware carried in with it is unmeasured", refused);
                 continue;
             };

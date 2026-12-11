@@ -678,10 +678,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   - a guide that stands off the closing member is no carrier, but it might still go in on its
     own through the held member before the others carry it home: that carry is not planned
     (W0832);
-  - a carry with another spring installed, with a guide that is no measured end stop of the
-    closing member, or not tried in a state for another reason, is W0832;
-  - the push bearing of a held closer is measured for one carrier only, and the relaxed
-    coils have no catch proof while the guides thread in.  
+  - a carry with another spring installed or a relaxed leaf standing, with a guide that is no
+    measured end stop of the closing member or that it does not measurably bear on, a stop
+    that guides no coil, guides fastened to each other, hardware on a guide, or a bore guide,
+    or not tried in a state for another reason, is W0832;
+  - the relaxed coils have no catch proof while the guides thread in;
+  - a closing member that is also a seat of another spring is never carried
+    (`carry_rule`), even where that spring is installed later (completeness only);
+  - CAPTIVITY probes at most 256 half-wire slabs; a longer stroke is W0832.  
   bb0016e itself ends INDETERMINATE (W0832, exit 3) by the shoulder rule: the leg's Ø18
   section ends in a square shoulder at z 343.5, 0.5 mm under the recess floor, and moves from
   5.5 mm to 0.5 mm into turns that sat on the Ø16 spigot (1.7 mm play in the Ø19.4 bore); a
@@ -779,8 +783,12 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   - `insertion.rs` ~1999: the carry refusal that replaces a stall's diagnostic is the deepest
     one recorded on any branch, not tied to the stall's own state; it only weakens a verdict
     (every refusal is `W0832`), but its reason can come from another state.
-  - `spring_mount/carry.rs` CAPTIVITY probes one kernel boolean per half wire thickness over
-    the stroke, with no cap.
+  - The Gemini review's carry fixes without an end-to-end test (each only turns a certified
+    order into W0832): the relaxed-leaf, bore-guide and 256-slab checks
+    (`carry_ready`, `carry_coil_rule`) and the guide-fastening check of a closing member
+    released (not held) at the carry, which `closer_group` already makes unreachable (every
+    `secured` path from the closer is `binds` fastening, so it reaches the first seat, a
+    spring seat, or a carrier, and the carry is skipped).
   - `insertion.rs` `binds` counts a `Peg` as fastening, so a pegged pair goes in as one rigid
     group although a peg is a pivot.
   - `mounting.rs` ~315: a carry's guide lines name only connectors to parts placed before the

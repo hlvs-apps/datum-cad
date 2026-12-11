@@ -1660,6 +1660,73 @@ fn a_guide_threading_through_the_carried_hardware_refuses_the_carry() {
     assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 }
 
+// Value: protects=the carry pushes the closing member home only through guides it bears on:
+// every carrier must be measured bearing on the closer along the push (the end stops ask that
+// of one), so a guide that only touches the closer sideways, in its hole, pushes nothing and
+// the carry is unproven (W0832, never E0840); fails_when=one bearing guide stands in for all
+// (the carry planned through a guide that does not push); why_new=the Gemini review of the
+// carry (the STOP rule took `any` bearing); seam=`carry_rule`'s per-carrier
+// `bears_on_stop`; no_claim=whether such a guide could go in another way.
+#[test]
+fn a_guide_the_closer_does_not_bear_on_leaves_the_carry_unproven() {
+    // `rod2`'s head 0.5 mm above the lid, a collar in the lid's hole touching it sideways.
+    let src = CARRY
+        .replace(
+            "let shank2 = move(cylinder(16.3mm, 17.5mm, datum_z()), 45mm, 15mm, 0.5mm);",
+            "let shank2 = move(cylinder(16.3mm, 18mm, datum_z()), 45mm, 15mm, 0.5mm);",
+        )
+        .replace(
+            "let rod2 = fuse(shank2, move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18mm));",
+            "let rod2 = fuse(fuse(shank2, move(cylinder(16.999mm, 3mm, datum_z()), 45mm, 15mm, \
+             15.5mm)), move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18.5mm));",
+        );
+    assert!(src.contains("16.999mm"));
+    let (out, err) = assemble(&src, 3);
+    assert!(
+        verdict(&out).starts_with("INDETERMINATE:")
+            && verdict(&out).ends_with(
+                "`lid` (member #1) is not measured bearing on `rod2` (member #3) along the \
+                 push, so pushing it is not proven to carry `lid` (member #1) home"
+            ),
+        "{out}"
+    );
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+}
+
+// Value: protects=the carry threads each guide in on its own, so guides fastened to each
+// other (here bonded head to head) are no carry: it is not tried, unproven (W0832), and the
+// stall says why; fails_when=the carry ignores the fastening between its carriers and
+// certifies the order (ORDERED); why_new=the Gemini review of the carry (hardware and bonds
+// between carriers were taken as put in with the group); seam=`withdraw_carry`'s
+// carrier-fastening check; no_claim=a carrier group pre-assembled on its own (TODOS P2).
+#[test]
+fn guides_fastened_to_each_other_are_not_carried_one_by_one() {
+    let src = CARRY
+        .replace(
+            "let rod2 = fuse(shank2, move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18mm));",
+            "let rod2 = fuse(fuse(shank2, move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, \
+             18mm)), move(box(6mm, 4mm, 2mm), 28mm, 13mm, 18mm));",
+        )
+        .replace(
+            "    emit assembly(base, lid, rod1, rod2);",
+            "    let dab = move(cylinder(1mm, 1mm, datum_z()), 27.5mm, 15mm, 18.5mm);\n    \
+             glue(provide(rod1.rod2, Seat { d: 1mm }, dab), \
+             provide(rod2.rod1, Seat { d: 1mm }, dab));\n    \
+             emit assembly(base, lid, rod1, rod2);",
+        );
+    assert!(src.contains("rod1.rod2"));
+    let (out, err) = assemble(&src, 3);
+    assert!(
+        verdict(&out).starts_with("INDETERMINATE:")
+            && verdict(&out).ends_with(
+                "the carry of `lid` (member #1) is not tried here: its guides `rod1` (member #2) \
+                 and `rod2` (member #3) are fastened to each other"
+            ),
+        "{out}"
+    );
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+}
+
 #[test]
 fn continuous_second_leg_distinguishes_a_box_overlap_from_a_spring_hit() {
     use datum_core::discharge::Status;
