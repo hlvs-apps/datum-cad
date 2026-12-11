@@ -3900,11 +3900,14 @@ enum Slide {
 /// slides or leaves it (it may move INTO it by at most `δ = max(0, −n · axis) · travel`):
 /// every common point then lies in `stat`'s part beyond `c + ε` (`S⁺`), in `moving`'s part
 /// before `c − ε` (`M⁻`, carried along), or in the slab between — which holds at most
-/// `(2ε + δ) · A` mm³ of `moving` (`A` its box's shadow on the plane; `δ ≤ ε`, and `ε` keeps
-/// every slab of the split tree under an eighth of the allowance; a body leaving the plane
-/// only narrows its slab). So the pair is clear when `moving` is clear
-/// of `S⁺` and `M⁻` of `stat`, each certified the same way (a contact there is split again
-/// at a new plane, at most [`SLIDE_SPLIT_DEPTH`] deep: at most seven slabs). A measured pose
+/// `(2ε + δ) · A` mm³ of `moving` (`A` its box's shadow on the plane, `δ ≤ ε`; a body leaving
+/// the plane only narrows its slab). Every slab of the split tree is charged to ONE budget,
+/// the allowance: `ε` is an eighth of it spread over `3·A` (so up to seven splits fit), but
+/// never thinner than [`SLIDE_SLAB_MIN_MM`] — a body too large for that (a 700 mm plate)
+/// takes the thinnest slab and is split while its slab still fits what is left. So the pair
+/// is clear when `moving` is clear of `S⁺` and `M⁻` of `stat`, each certified the same way (a
+/// contact there is split again at a new plane, at most [`SLIDE_SPLIT_DEPTH`] deep), and at
+/// every pose the common volume is at most the slabs charged. A measured pose
 /// overlapping above the allowance fails it; anything not certified — a contact in no plane
 /// along the axis, a pose the kernel cannot measure, the pose budget spent — is
 /// `Indeterminate`, never a pass. An `excused` pair (a coaxial seat) is excused at the seat
@@ -3922,26 +3925,28 @@ pub(crate) fn continuous_slide_status(
     allowance: f64,
     excused: bool,
 ) -> Status {
+    let mut budget = allowance;
     slide_split(
         backend,
         (moving, *mbox),
         (stat, *sbox),
         axis,
         (travel, allowance, excused),
-        &mut Vec::new(),
+        (&mut Vec::new(), &mut budget),
     )
 }
 
 /// One node of [`continuous_slide_status`]'s split tree (`limits`: its travel, allowance and
 /// seat excuse; a part of an excused pair keeps the excuse): `planes` are the planes split at
-/// on the way here (never split at again).
+/// on the way here (never split at again), `budget` what is left of the allowance for the
+/// slabs of the whole tree (mm³).
 fn slide_split(
     backend: &mut impl GeometryBackend,
     (moving, mbox): (Handle, BBox),
     (stat, sbox): (Handle, BBox),
     axis: [f64; 3],
     limits: (f64, f64, bool),
-    planes: &mut Vec<([f64; 3], f64)>,
+    (planes, budget): (&mut Vec<([f64; 3], f64)>, &mut f64),
 ) -> Status {
     let (travel, allowance, excused) = limits;
     let at = match slide_level(
@@ -3977,11 +3982,14 @@ fn slide_split(
         n[0].abs() * ext[1] * ext[2] + n[1].abs() * ext[0] * ext[2] + n[2].abs() * ext[0] * ext[1];
     // Only a motion INTO the still body (against `n`) widens the slab; leaving it narrows it.
     let drift = (-(n[0] * axis[0] + n[1] * axis[1] + n[2] * axis[2])).max(0.0) * travel;
-    // Seven slabs at most, each `(2ε + δ)·A ≤ 3ε·A`, within the allowance.
-    let eps = allowance / (8.0 * 3.0 * shadow.max(1e-9));
-    if !(eps.is_finite() && eps >= SLIDE_SLAB_MIN_MM && drift <= eps) {
+    // An eighth of the allowance per slab (`(2ε + δ)·A ≤ 3ε·A`), never thinner than the
+    // kernel's tolerance; the slab actually cut is charged to the tree's budget.
+    let eps = (allowance / (8.0 * 3.0 * shadow.max(1e-9))).max(SLIDE_SLAB_MIN_MM);
+    let slab = (2.0 * eps + drift) * shadow;
+    if !(eps.is_finite() && slab.is_finite() && drift <= eps && slab <= *budget) {
         return Status::Indeterminate;
     }
+    *budget -= slab;
     let clip = |backend: &mut _, h: Handle, around: &BBox, n: [f64; 3], c: f64| {
         slide_clip(backend, h, around, n, c)
     };
@@ -3997,14 +4005,28 @@ fn slide_split(
     if let Some(upper) = upper {
         st = worst(
             st,
-            slide_split(backend, (moving, mbox), upper, axis, limits, planes),
+            slide_split(
+                backend,
+                (moving, mbox),
+                upper,
+                axis,
+                limits,
+                (&mut *planes, &mut *budget),
+            ),
         );
     }
     if st != Status::Fail {
         if let Some(lower) = lower {
             st = worst(
                 st,
-                slide_split(backend, lower, (stat, sbox), axis, limits, planes),
+                slide_split(
+                    backend,
+                    lower,
+                    (stat, sbox),
+                    axis,
+                    limits,
+                    (&mut *planes, &mut *budget),
+                ),
             );
         }
     }
@@ -4063,10 +4085,12 @@ fn slide_level(
     allowance: f64,
     excused: bool,
 ) -> Slide {
-    if !travel.is_finite() || travel < 0.0 || axis.iter().any(|d| !d.is_finite()) {
+    let speed = axis[0].hypot(axis[1]).hypot(axis[2]);
+    // No travel, or no direction to travel in: nothing to certify (a group's retraction is
+    // always past the assembly's extent).
+    if !(travel.is_finite() && travel > 0.0 && speed.is_finite() && speed > 0.0) {
         return Slide::Open;
     }
-    let speed = axis[0].hypot(axis[1]).hypot(axis[2]);
     // The offsets where the boxes (with the touch margin) meet.
     let (mut lo, mut hi) = (0.0_f64, travel);
     for (k, d) in axis.into_iter().enumerate() {
@@ -11453,7 +11477,49 @@ fn main() {
             az: f64,
             angle: f64,
         ) -> GeometryResult<Handle> {
-            self.inner.rotate(h, ax, ay, az, angle)
+            let r = self.inner.rotate(h, ax, ay, az, angle)?;
+            // With clips on, a quarter turn about the origin (a half-space's frame) keeps a box
+            // a box: its rotated corners' box, the rotation right-handed.
+            let len = (ax * ax + ay * ay + az * az).sqrt();
+            if let (true, Some(b), true) = (self.clips, self.boxes.get(&h).copied(), len > 0.0) {
+                let k = [ax / len, ay / len, az / len];
+                let (sin, cos) = angle.sin_cos();
+                let turn = |v: [f64; 3]| -> [f64; 3] {
+                    let kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+                    let kxv = [
+                        k[1] * v[2] - k[2] * v[1],
+                        k[2] * v[0] - k[0] * v[2],
+                        k[0] * v[1] - k[1] * v[0],
+                    ];
+                    std::array::from_fn(|i| v[i] * cos + kxv[i] * sin + k[i] * kv * (1.0 - cos))
+                };
+                let unit = (0..3).all(|j| {
+                    let mut e = [0.0; 3];
+                    e[j] = 1.0;
+                    turn(e)
+                        .iter()
+                        .all(|x| x.abs() < 1e-9 || (x.abs() - 1.0).abs() < 1e-9)
+                });
+                if unit {
+                    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                    for i in 0..8 {
+                        let c: [f64; 3] = std::array::from_fn(|q| {
+                            if i & (1 << q) == 0 {
+                                b.min[q]
+                            } else {
+                                b.max[q]
+                            }
+                        });
+                        let t = turn(c);
+                        for q in 0..3 {
+                            lo[q] = lo[q].min(t[q]);
+                            hi[q] = hi[q].max(t[q]);
+                        }
+                    }
+                    self.boxes.insert(r, bx(lo, hi));
+                }
+            }
+            Ok(r)
         }
         fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
             self.inner.compound(parts)
@@ -11478,7 +11544,10 @@ fn main() {
                 .product())
         }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-            self.inner.volume(h)
+            match (self.clips, self.boxes.get(&h)) {
+                (true, Some(b)) => Ok((0..3).map(|k| b.max[k] - b.min[k]).product()),
+                _ => self.inner.volume(h),
+            }
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, dx, dy, dz)
@@ -11508,6 +11577,163 @@ fn main() {
         fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
             self.inner.write_stl(h, p, d)
         }
+    }
+
+    /// [`continuous_slide_status`] of member #1 (moving) against #0 (still) of `world`, the
+    /// kernel able to clip boxes when `clips`.
+    fn slide_of(
+        world: &[([f64; 3], [f64; 3])],
+        clips: bool,
+        axis: [f64; 3],
+        travel: f64,
+    ) -> Status {
+        let (mut w, h) = BoxWorld::of(world);
+        w.clips = clips;
+        let (mb, sb) = (w.boxes[&h[1]], w.boxes[&h[0]]);
+        continuous_slide_status(
+            &mut w,
+            h[1],
+            &mb,
+            h[0],
+            &sb,
+            axis,
+            travel,
+            PRESS_FIT_ALLOWANCE,
+            false,
+        )
+    }
+
+    /// A plate (#1) lying on a long ledge (#0), sliding along it in `+X`.
+    const LEDGE_WORLD: [([f64; 3], [f64; 3]); 2] = [
+        ([-10.0, -10.0, -10.0], [300.0, 30.0, 0.0]),
+        ([0.0, 0.0, 0.0], [20.0, 20.0, 5.0]),
+    ];
+
+    // Value: protects=a member riding flush on a support is certified by ONE split at the contact's plane (both sides empty of each other), never by the touching poses; fails_when=continuous_slide_status passes a touching pair on its samples, or cannot certify a slide at all; why_new=the split had no unit test; seam=the kernel clip (without it the slide is not certified); no_claim=curved contacts
+    #[test]
+    fn a_plate_sliding_on_its_ledge_is_certified_through_one_split() {
+        assert_eq!(
+            slide_of(&LEDGE_WORLD, true, [1.0, 0.0, 0.0], 100.0),
+            Status::Pass
+        );
+        // Without the split (the kernel cannot clip) the touching slide is not certified.
+        assert_eq!(
+            slide_of(&LEDGE_WORLD, false, [1.0, 0.0, 0.0], 100.0),
+            Status::Indeterminate
+        );
+    }
+
+    // Value: protects=a thin plate passing a thin rib between two samples of the sampled sweep is a collision for the continuous certificate; fails_when=the certificate trusts the samples (or the box gate) between poses; why_new=issue #28 RC6 groups; seam=none; no_claim=the sampled sweep's own soundness (it tunnels here by design)
+    #[test]
+    fn a_thin_rib_between_samples_fails_the_continuous_certificate() {
+        let world = [
+            ([-5.0, -5.0, 21.1], [15.0, 15.0, 21.3]),
+            ([0.0, 0.0, 0.0], [10.0, 10.0, 0.4]),
+        ];
+        let (mut w, h) = BoxWorld::of(&world);
+        let (mb, sb) = (w.boxes[&h[1]], w.boxes[&h[0]]);
+        let samples = sample_count(50.0);
+        // The samples (every 2 mm) straddle the overlap (offsets 20.7–21.3 mm).
+        assert_eq!(
+            sweep_pair(
+                &mut w,
+                h[1],
+                Some(&mb),
+                [0.0, 0.0, 1.0],
+                50.0,
+                samples,
+                h[0],
+                Some(&sb),
+                false,
+                PRESS_FIT_ALLOWANCE
+            ),
+            Status::Pass
+        );
+        assert_eq!(slide_of(&world, true, [0.0, 0.0, 1.0], 50.0), Status::Fail);
+    }
+
+    // Value: protects=a contact split holds only while the motion keeps the plane in place (or leaves it): a motion into it widens the slab past its bound; fails_when=the drift check is dropped or signed the wrong way; why_new=no test; seam=none; no_claim=the exact drift tolerance
+    #[test]
+    fn a_motion_into_the_contact_plane_is_not_certified() {
+        let len = (1.0f64 + 1e-6).sqrt();
+        let into = [1.0 / len, 0.0, -1e-3 / len];
+        assert_eq!(
+            slide_of(&LEDGE_WORLD, true, into, 100.0),
+            Status::Indeterminate
+        );
+        // Leaving the plane narrows the slab: certified.
+        let away = [1.0 / len, 0.0, 1e-3 / len];
+        assert_eq!(slide_of(&LEDGE_WORLD, true, away, 100.0), Status::Pass);
+    }
+
+    // Value: protects=the split tree is bounded: a pair still touching with SLIDE_SPLIT_DEPTH planes split above it is not split again; fails_when=slide_split recurses past the cap; why_new=no test; seam=the caller's plane stack (three planes already split, as four distinct contact planes would leave it — boxes touch in one plane only, so the stack is pre-filled); no_claim=which plane is split first
+    #[test]
+    fn a_contact_at_the_split_depth_cap_is_indeterminate() {
+        let run = |planes: &mut Vec<([f64; 3], f64)>| {
+            let (mut w, h) = BoxWorld::of(&LEDGE_WORLD);
+            w.clips = true;
+            let (mb, sb) = (w.boxes[&h[1]], w.boxes[&h[0]]);
+            let mut budget = PRESS_FIT_ALLOWANCE;
+            slide_split(
+                &mut w,
+                (h[1], mb),
+                (h[0], sb),
+                [1.0, 0.0, 0.0],
+                (100.0, PRESS_FIT_ALLOWANCE, false),
+                (planes, &mut budget),
+            )
+        };
+        assert_eq!(run(&mut Vec::new()), Status::Pass);
+        let mut deep = vec![
+            ([1.0, 0.0, 0.0], 50.0),
+            ([0.0, 1.0, 0.0], 40.0),
+            ([0.0, 0.0, -1.0], 30.0),
+        ];
+        assert_eq!(deep.len(), SLIDE_SPLIT_DEPTH);
+        assert_eq!(run(&mut deep), Status::Indeterminate);
+    }
+
+    // Value: protects=a degenerate motion is never certified; fails_when=zero travel or a non-finite / zero axis passes (no pose was measured); why_new=no test; seam=none; no_claim=negative travel (rejected the same way)
+    #[test]
+    fn a_degenerate_slide_is_indeterminate() {
+        let apart = [
+            ([100.0, 100.0, 100.0], [110.0, 110.0, 110.0]),
+            ([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+        ];
+        assert_eq!(
+            slide_of(&apart, true, [0.0, 0.0, 1.0], 0.0),
+            Status::Indeterminate
+        );
+        assert_eq!(
+            slide_of(&apart, true, [f64::NAN, 0.0, 1.0], 10.0),
+            Status::Indeterminate
+        );
+        assert_eq!(
+            slide_of(&apart, true, [0.0, 0.0, 0.0], 10.0),
+            Status::Indeterminate
+        );
+        assert_eq!(slide_of(&apart, true, [0.0, 0.0, 1.0], 10.0), Status::Pass);
+    }
+
+    // Value: protects=a member too large for an eighth-of-the-allowance slab at the kernel's tolerance (a 700 mm plate on its ledge) is still split, its thinnest slab charged to the allowance, while a slab that cannot fit the allowance is refused; fails_when=the slab thickness floor rejects every large flush slide (the 700 mm plate Indeterminate), or the floor is taken without charging its volume (the 3 m plate passes); why_new=pass-2 review P2-6 / red team; seam=SLIDE_SLAB_MIN_MM; no_claim=the kernel's accuracy at that slab
+    #[test]
+    fn a_large_flush_plate_takes_the_thinnest_slab_within_the_allowance() {
+        let plate = |side: f64| {
+            [
+                ([0.0, 0.0, -10.0], [3.0 * side, side, 0.0]),
+                ([0.0, 0.0, 0.0], [side, side, 5.0]),
+            ]
+        };
+        // 700 × 700 mm: ε = 1/(24·490000) < 1e-7; the 1e-7 slab holds ≤ 0.098 mm³.
+        assert_eq!(
+            slide_of(&plate(700.0), true, [1.0, 0.0, 0.0], 1000.0),
+            Status::Pass
+        );
+        // 3 m × 3 m: even the thinnest slab could hold 1.8 mm³, over the allowance.
+        assert_eq!(
+            slide_of(&plate(3000.0), true, [1.0, 0.0, 0.0], 1000.0),
+            Status::Indeterminate
+        );
     }
 
     /// Member #1 (a 10 mm cube on the ground #0) leaves along `+Z` past a side neighbour
