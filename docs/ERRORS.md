@@ -3142,10 +3142,13 @@ bears on it.
 
 The search also withdraws a turning screw first only as far as its thread needs
 (plus 1 mm) and then sideways, takes a group of parts fastened only to each other
-out as one unit (put together on its own, then inserted whole), and lets one closing
+out as one unit (put together on its own, then inserted whole, with the bolts and panel
+nuts fastening it swept along), and lets one closing
 member of a printed coil or strip be HELD until the parts that take its push are in:
-every `slide` / `rail` of it runs along the push, sits at its end stop, ends on a part
-fastened to the first seat, and it bears measurably on one of them. The coil's guide
+every `slide` / `rail` of it runs along the push, sits at its end stop, is measured
+engaged on its finished guide, ends on a part fastened to the first seat, and together
+they lock its spin (a keyed rail or two round slides on distinct axes); it bears
+measurably on one of them. The coil's guide
 must then be fastened to the first seat when the hold ends. W0832 names a hold that
 breaks these rules ("more than 1 closing member would have to be held at once", "printed
 coil guide must be fixed to the first seat when the held closing member is released").

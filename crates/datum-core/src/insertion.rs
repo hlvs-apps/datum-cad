@@ -2018,9 +2018,6 @@ impl Mounted {
     fn extend(&mut self, steps: Vec<StepRec>) {
         for rec in steps.into_iter().rev() {
             let m = rec.member;
-            for site in &rec.releases {
-                self.releases.insert(*site, m);
-            }
             self.withdrawals[m] = Some(rec.candidate.axis);
             self.withdrawal_pre[m] = rec.candidate.pre;
             self.spring_steps.extend(rec.springs);
@@ -2036,6 +2033,12 @@ impl Mounted {
                         axis: rec.candidate.axis,
                     },
                 );
+            }
+            // The part whose insertion releases a hold: a group's last member, once the
+            // whole pre-assembled group is in (not its base on the bench).
+            let last = self.order.last().copied().unwrap_or(m);
+            for site in &rec.releases {
+                self.releases.insert(*site, last);
             }
         }
     }
@@ -2112,7 +2115,8 @@ fn fastener_exits(
             let pre = Some((first, leg));
             let known = geom.cands[m].iter().any(|c| {
                 c.pre.is_some_and(|(a, l)| {
-                    (l - leg).abs() <= 1e-9 && a.iter().zip(first).all(|(p, q)| (p - q).abs() <= 1e-9)
+                    (l - leg).abs() <= 1e-9
+                        && a.iter().zip(first).all(|(p, q)| (p - q).abs() <= 1e-9)
                 }) && c.axis.iter().zip(w).all(|(p, q)| (p - q).abs() <= 1e-9)
             });
             if !known {
@@ -2151,7 +2155,9 @@ fn binds(kind: ConnectorKind) -> bool {
 fn group_base(geom: &LocatedGeom<'_>, group: &[usize]) -> usize {
     let volume = |m: usize| {
         let b = &geom.boxes[m];
-        (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product::<f64>()
+        (0..3)
+            .map(|k| (b.max[k] - b.min[k]).max(0.0))
+            .product::<f64>()
     };
     let mut best = group[0];
     for &m in &group[1..] {
@@ -2174,9 +2180,12 @@ fn group_axes(geom: &LocatedGeom<'_>, group: &[usize]) -> Vec<[f64; 3]> {
         [0.0, -1.0, 0.0],
     ];
     let mut axes: Vec<[f64; 3]> = Vec::new();
-    let own = group
-        .iter()
-        .flat_map(|&m| geom.cands[m].iter().filter(|c| c.pre.is_none()).map(|c| c.axis));
+    let own = group.iter().flat_map(|&m| {
+        geom.cands[m]
+            .iter()
+            .filter(|c| c.pre.is_none())
+            .map(|c| c.axis)
+    });
     for a in own.chain(WORLD) {
         let dup = axes
             .iter()
@@ -2745,7 +2754,11 @@ impl SpringSearch<'_> {
     /// candidate axes, then the world axes): every member's sweep along it, over its own
     /// retraction (past the whole assembly's extent), is certified clear of every present
     /// part outside the group (moving together, the members never move relative to each
-    /// other), the installed springs are cleared as for a single part, and the group itself
+    /// other), and so is the hardware fastening them to each other (bolts, washers, panel
+    /// nuts put in on the bench: [`crate::spring_mount::Scene::carried_hardware`], measured
+    /// and swept along the axis, also past the installed coils; past an installed general
+    /// spring it is not certified), the installed springs are cleared as for a single part,
+    /// and the group itself
     /// must be pre-assemblable: the same search on the group alone, its base fixed
     /// ([`Self::subassembly`]). Only groups whose withdrawal begins a hold (`hold`) or not are
     /// tried. `tried` lists the groups already descended into in this state (one try per
@@ -2776,6 +2789,11 @@ impl SpringSearch<'_> {
             if self.scene.begins_hold(present, &after) != hold {
                 continue;
             }
+            let inside: Vec<bool> = (0..n).map(|m| group.contains(&m)).collect();
+            // Unmeasured carried hardware: no withdrawal of this group is certified.
+            let Some(carried) = self.scene.carried_hardware(&inside) else {
+                continue;
+            };
             for axis in group_axes(geom, &group) {
                 let retraction = |i: usize| retraction_along(&geom.boxes, &geom.boxes[i], axis);
                 let key = axis.map(f64::to_bits);
@@ -2799,6 +2817,44 @@ impl SpringSearch<'_> {
                     }
                 }
                 self.group_pairs.insert(key, memo);
+                // The hardware fastening the group's members to each other was put in on the
+                // bench: it moves with them, swept like a member.
+                if status == Status::Pass {
+                    for &(handle, bounds) in &carried {
+                        let travel = retraction_along(&geom.boxes, &bounds, axis);
+                        for o in (0..n).filter(|&o| after[o]) {
+                            status = worst(
+                                status,
+                                continuous_translation_status(
+                                    backend,
+                                    handle,
+                                    geom.handles[o],
+                                    (bounds, geom.boxes[o]),
+                                    axis,
+                                    travel,
+                                ),
+                            );
+                            if status != Status::Pass {
+                                break;
+                            }
+                        }
+                        if status != Status::Pass
+                            || self
+                                .scene
+                                .solid_withdrawal_clear(
+                                    backend,
+                                    present,
+                                    (handle, bounds),
+                                    axis,
+                                    travel,
+                                )
+                                .is_err()
+                        {
+                            status = worst(status, Status::Indeterminate);
+                            break;
+                        }
+                    }
+                }
                 let springs_clear = status == Status::Pass
                     && group.iter().all(|&i| {
                         self.scene

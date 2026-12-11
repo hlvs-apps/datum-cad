@@ -540,6 +540,58 @@ impl<'a> Scene<'a> {
     }
 
     /// Check the spring actions induced by withdrawing a single member.
+    /// The hardware (bolts, washers, panel nuts) fastening the members of `inside` only to
+    /// each other: installed while those members are put together on their own, it moves
+    /// with them as one unit. Each item's measured solid and box, or `None` when one of them
+    /// is unmeasured. Hardware to a member outside `inside` goes in with that member.
+    pub(crate) fn carried_hardware(&self, inside: &[bool]) -> Option<Vec<(Handle, BBox)>> {
+        let mut carried = Vec::new();
+        for h in &self.hardware {
+            if !h.members.iter().all(|&m| Self::present(inside, m)) {
+                continue;
+            }
+            let solid = h.solid?;
+            carried.push((solid.handle, solid.bounds));
+        }
+        Some(carried)
+    }
+
+    /// Whether a solid that is no member (carried hardware, [`Self::carried_hardware`])
+    /// clears every spring installed in `present` while it is withdrawn `travel` mm along
+    /// `axis`: a coil's envelope swept against it as for a member's approach. A general
+    /// spring has no such certificate here, so it is never cleared.
+    pub(crate) fn solid_withdrawal_clear(
+        &self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        (handle, bounds): (Handle, BBox),
+        axis: [f64; 3],
+        travel: f64,
+    ) -> Result<(), Diagnostic> {
+        if let Some(general) = self.general.iter().find(|s| s.installed(present)) {
+            return Err(general.pose.diagnostic(
+                self.design,
+                "the withdrawal of carried hardware past an installed general spring is not certified",
+                "W0832",
+            ));
+        }
+        for spring in self.springs.iter().filter(|s| Self::installed(s, present)) {
+            let p = &spring.pose;
+            let path =
+                Path::new(p.mount_frames[0], p.length()).translated(axis.map(|x| -x * travel));
+            self.clearance(
+                backend,
+                p,
+                path,
+                spring.envelope,
+                Solid { handle, bounds },
+                "carried hardware approach",
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn transition(
         &self,
         backend: &mut impl GeometryBackend,

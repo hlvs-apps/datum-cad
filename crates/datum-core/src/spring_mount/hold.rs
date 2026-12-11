@@ -10,9 +10,10 @@
 //!
 //! The spring is RELEASED in a set of present parts when both seats are present and either
 //! `b` has that fastened path to `a`, or every `slide` / `rail` of `b` runs along the push,
-//! sits at its finished end stop against it, and goes to a part fastened to `a` — with `b`
-//! measured bearing on one of those parts in its end plane (the stop is material, not only
-//! a declared range end). Both conditions only grow with the present set, so in the mounting
+//! sits at its finished end stop against it, is measured engaged on its finished guide, and
+//! goes to a part fastened to `a` — the slides / rails locking `b`'s spin (a keyed rail or
+//! two round slides on distinct axis lines), and `b` measured bearing on one of those parts
+//! in its end plane (the stop is material, not only a declared range end). Both conditions only grow with the present set, so in the mounting
 //! order a spring stays released once it is: the HOLD runs from `b`'s insertion to the first
 //! part whose insertion releases it, and the reverse (disassembly) search sees it begin at
 //! that part's withdrawal. Whether a closing member is held is a function of the present set
@@ -35,6 +36,10 @@ pub(crate) const MAX_HELD: usize = 1;
 /// How far (mm) a slide / rail coordinate may lie from its range end for the end stop to
 /// count as engaged in the finished pose.
 const STOP_EPS: f64 = 1e-6;
+
+/// How far apart (mm) two parallel round slides' axis lines must be to lock the closing
+/// member's spin about them (the accepted geometry tolerance).
+const SPIN_LOCK_MM: f64 = 1e-3;
 
 impl Scene<'_> {
     /// Decide once, on the finished assembly (`full`), which general springs may be held and
@@ -65,9 +70,11 @@ impl Scene<'_> {
 
     /// The `slide` / `rail` partners of general spring `i`'s closing member that take its
     /// push at their finished end stops: every slide / rail of the closing member runs along
-    /// the push and sits at the end of its range that resists it, and the closing member's
-    /// end face along the push bears (measured) on at least one of those partners. `None`
-    /// when any of that fails or it has none.
+    /// the push, sits at the end of its range that resists it and is measured engaged in the
+    /// finished geometry (its guide in its bore, both ways along the axis); together they lock
+    /// the closing member's spin (a keyed rail, or two round slides on distinct axis lines);
+    /// and the closing member's end face along the push bears (measured) on at least one of
+    /// those partners. `None` when any of that fails or it has none.
     fn end_stops(&self, backend: &mut impl GeometryBackend, i: usize) -> Option<Vec<usize>> {
         let s = self.general.get(i)?;
         if !s.axial_compression() {
@@ -83,12 +90,18 @@ impl Scene<'_> {
                 .all(|(p, q)| (p - q).abs() <= AXIAL_EPS)
         };
         let values = crate::mechanism::joint_values(self.design, self.graph, self.solved);
+        let bounds: Vec<_> = self.members.iter().map(|m| Some(m.bounds)).collect();
         let mut partners = Vec::new();
+        // The axis lines of the round `slide`s (each leaves the spin about itself free) and
+        // whether a keyed `rail` locks the spin.
+        let mut slide_axes: Vec<[f64; 3]> = Vec::new();
+        let mut keyed = false;
         for e in self.graph.edges.iter().filter(|e| e.a == b || e.b == b) {
             let other = if e.b == b { e.a } else { e.b };
             let conn = self.design.connectors.get(e.connector)?;
-            let joint = match conn.kind {
-                ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint } => joint,
+            let (joint, rail) = match conn.kind {
+                ConnectorKind::Slide { joint } => (joint, false),
+                ConnectorKind::Rail { joint } => (joint, true),
                 _ => continue,
             };
             let frame = world_interface_frame(self.design, self.graph, self.solved, conn.a, e.a)?;
@@ -107,9 +120,44 @@ impl Scene<'_> {
             if !(left.is_finite() && left.abs() <= STOP_EPS) {
                 return None;
             }
+            // The guide must really hold the closing member sideways: the FINISHED guide
+            // inside its bore (a rail's tenon in its groove), with engagement left both ways
+            // along the axis — a declared `slide` alone proves no lateral restraint.
+            let (against, along) = crate::retention::finished_guide_engagement(
+                self.design,
+                self.graph,
+                self.solved,
+                backend,
+                (&self.handles, &bounds),
+                e.connector,
+            )?;
+            if !(against > AXIAL_EPS && along > AXIAL_EPS) {
+                return None;
+            }
+            if rail {
+                keyed = true;
+            } else {
+                slide_axes.push(frame.trans);
+            }
             partners.push((other, frame.trans));
         }
         if partners.is_empty() {
+            return None;
+        }
+        // Released onto its stops alone, the closing member must not turn either: a keyed
+        // rail, or two round slides on distinct (parallel) axis lines.
+        let apart = |p: [f64; 3], q: [f64; 3]| {
+            let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+            let t = d[0] * push[0] + d[1] * push[1] + d[2] * push[2];
+            let r = [d[0] - t * push[0], d[1] - t * push[1], d[2] - t * push[2]];
+            r[0].hypot(r[1]).hypot(r[2]) > SPIN_LOCK_MM
+        };
+        let spin_locked = keyed
+            || slide_axes
+                .iter()
+                .enumerate()
+                .any(|(k, &p)| slide_axes[k + 1..].iter().any(|&q| apart(p, q)));
+        if !spin_locked {
             return None;
         }
         let closer = self.members.get(b)?;
@@ -121,8 +169,15 @@ impl Scene<'_> {
             };
             let mut point = origin;
             point[component] = direction * face;
-            crate::spring_pose::seated_bearing(backend, closer.handle, stop.handle, point, push, push)
-                .is_ok_and(|area| area.is_some())
+            crate::spring_pose::seated_bearing(
+                backend,
+                closer.handle,
+                stop.handle,
+                point,
+                push,
+                push,
+            )
+            .is_ok_and(|area| area.is_some())
         });
         let mut partners: Vec<usize> = partners.into_iter().map(|(o, _)| o).collect();
         partners.sort_unstable();
@@ -145,11 +200,14 @@ impl Scene<'_> {
             return true;
         }
         let without = Self::without(present, b);
-        self.stops.get(i).and_then(Option::as_ref).is_some_and(|stops| {
-            stops
-                .iter()
-                .all(|&p| Self::present(present, p) && self.secured(&without, a, p))
-        })
+        self.stops
+            .get(i)
+            .and_then(Option::as_ref)
+            .is_some_and(|stops| {
+                stops
+                    .iter()
+                    .all(|&p| Self::present(present, p) && self.secured(&without, a, p))
+            })
     }
 
     /// Whether general spring `i`'s closing member is HELD in `present`: it may be held, is
