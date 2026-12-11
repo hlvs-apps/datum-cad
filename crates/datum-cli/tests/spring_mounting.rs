@@ -857,6 +857,41 @@ fn a_pre_assembled_group_carries_its_hardware_through_the_sweep() {
     assert!(err.contains("W0832"), "{err}");
 }
 
+// Value: protects=a pre-assembled group's members are certified clear over their WHOLE path,
+// not only at its samples (here a 0.4 mm tab on the plate passes under a 0.2 mm rib hanging
+// from the roof, midway out of the shelf); fails_when=`withdraw_groups` judges the members on
+// the sampled sweeps alone and the tab slips through the rib between two samples (ORDERED);
+// why_new=the RIB variant's rib is wider than the sample step; seam=the plate keeps sliding on
+// its ledges (the contact split at their plane); no_claim=single-part withdrawals (their own
+// sampled sweeps and near-seat refinement) and carried hardware (certified on its own).
+#[test]
+fn a_pre_assembled_group_cannot_slip_through_a_rib_between_samples() {
+    let tabbed = NUT_SHELF.replace(
+        "    move(cylinder(27.8mm, 6mm, datum_z()), 100mm, -100mm, -1mm));",
+        "    move(cylinder(27.8mm, 6mm, datum_z()), 100mm, -100mm, -1mm));
+    let plate = fuse(plate, move(box(11mm, 0.4mm, 2mm), 71mm, -70.4mm, 4mm));",
+    );
+    assert_ne!(tabbed, NUT_SHELF);
+    // The tab alone blocks nothing: the group still slides out on its ledges.
+    let (out, _) = assemble(&tabbed.replace(" RIB", ""), 3);
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order exists")
+            && out.contains("parts #3, #2 go in pre-assembled"),
+        "{out}"
+    );
+    // A 0.2 mm rib across the tab's path, at two stations between the sweep's samples.
+    for y in ["-100.6mm", "-99.6mm"] {
+        let rib = format!(", move(box(12.5mm, 0.2mm, 2.8mm), 70mm, {y}, 4.2mm)");
+        let (out, err) = assemble(&tabbed.replace(" RIB", &rib), 3);
+        assert!(
+            !out.contains("ORDERED: a collision-free insertion order exists")
+                && !out.contains("pre-assembled"),
+            "rib at {y}: {out}"
+        );
+        assert!(err.contains("W0832"), "{err}");
+    }
+}
+
 // Two lids on their own coils, held down by ONE keeper whose pins go through both.
 const TWO_LIDS: &str = r#"
 struct Seat { d: Length }

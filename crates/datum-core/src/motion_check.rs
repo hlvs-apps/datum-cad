@@ -2837,7 +2837,7 @@ struct ClipBody {
 type ClipCache = std::collections::BTreeMap<(usize, [i64; 4]), Result<Option<ClipBody>, String>>;
 
 /// The half-space `n · x ≥ c` (`n` unit) as a solid box covering all of `around` on its side.
-fn half_space(
+pub(crate) fn half_space(
     backend: &mut impl GeometryBackend,
     n: [f64; 3],
     c: f64,

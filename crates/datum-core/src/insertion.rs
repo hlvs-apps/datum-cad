@@ -1899,6 +1899,7 @@ fn solve_spring_order(
         steps: Vec::new(),
         sub_base: None,
         group_pairs: BTreeMap::new(),
+        group_slides: BTreeMap::new(),
         sub_orders: BTreeMap::new(),
     };
     // ENVIRONMENT geometry (`reference(…)`, imports: the field, a string drawn for one pose)
@@ -2283,6 +2284,9 @@ struct SpringSearch<'a> {
     sub_base: Option<usize>,
     /// The group withdrawals' pair verdicts, by axis bits ([`Self::withdraw_groups`]).
     group_pairs: BTreeMap<[u64; 3], PairMemo>,
+    /// The group withdrawals' continuous certificates ([`continuous_slide_status`]) by
+    /// `(member, other, axis bits, travel bits)` ([`Self::withdraw_groups`]).
+    group_slides: BTreeMap<(usize, usize, [u64; 3], u64), Status>,
     /// Each subassembly's own mounting order once searched ([`Self::subassembly`]).
     sub_orders: BTreeMap<Vec<usize>, Option<Vec<StepRec>>>,
 }
@@ -2755,8 +2759,9 @@ impl SpringSearch<'_> {
     /// plain straight one. A group leaves along a straight axis (its members' straight
     /// candidate axes, then the world axes): every member's sweep along it, over its own
     /// retraction (past the whole assembly's extent), is certified clear of every present
-    /// part outside the group (moving together, the members never move relative to each
-    /// other), and so is the hardware fastening them to each other (bolts, washers, panel
+    /// part outside the group — on the sampled sweeps and CONTINUOUSLY
+    /// ([`continuous_slide_status`]) — (moving together, the members never move relative to
+    /// each other), and so is the hardware fastening them to each other (bolts, washers, panel
     /// nuts put in on the bench: [`crate::spring_mount::Scene::carried_hardware`], measured
     /// and swept along the axis, also past the installed coils; past an installed general
     /// spring it is not certified), the installed springs are cleared as for a single part,
@@ -2819,6 +2824,45 @@ impl SpringSearch<'_> {
                     }
                 }
                 self.group_pairs.insert(key, memo);
+                // The sweeps above are SAMPLED, and a group member has no near-seat refinement
+                // of its own path: a thin rib between two samples would pass. Every member is
+                // also certified CONTINUOUSLY against every part that stays (sliding contacts
+                // split at their planes); a coaxial seat's intended overlap has no such
+                // certificate.
+                if status == Status::Pass {
+                    'members: for &i in &group {
+                        let r = retraction(i);
+                        for o in (0..n).filter(|&o| after[o]) {
+                            let slide_key = (i, o, key, r.to_bits());
+                            let st = match self.group_slides.get(&slide_key) {
+                                Some(&st) => st,
+                                None => {
+                                    let st = match (geom.sboxes[i], geom.sboxes[o]) {
+                                        (Some(mb), Some(sb)) if !geom.coax.contains(i, o) => {
+                                            continuous_slide_status(
+                                                backend,
+                                                geom.handles[i],
+                                                &mb,
+                                                geom.handles[o],
+                                                &sb,
+                                                axis,
+                                                r,
+                                                PRESS_FIT_ALLOWANCE,
+                                            )
+                                        }
+                                        _ => Status::Indeterminate,
+                                    };
+                                    self.group_slides.insert(slide_key, st);
+                                    st
+                                }
+                            };
+                            status = worst(status, st);
+                            if status != Status::Pass {
+                                break 'members;
+                            }
+                        }
+                    }
+                }
                 // The hardware fastening the group's members to each other was put in on the
                 // bench: it moves with them, swept like a member.
                 if status == Status::Pass {
@@ -3808,6 +3852,341 @@ pub fn continuous_translation_status(
         }
     }
     Status::Indeterminate
+}
+
+/// How many flush planes deep [`continuous_slide_status`] splits a sliding contact (a plate
+/// on its ledges, then the same plate against a wall): never at a plane split at before.
+const SLIDE_SPLIT_DEPTH: usize = 3;
+
+/// The most poses one level of [`continuous_slide_status`] measures (its fuel: a pair it
+/// cannot certify within them is `Indeterminate`).
+const SLIDE_POSES: usize = MAX_SAMPLES;
+
+/// The thinnest slab (mm, each side of a contact's plane) [`continuous_slide_status`] cuts
+/// the bodies at: the kernel's confusion tolerance (a cut closer to a face is not a cut).
+const SLIDE_SLAB_MIN_MM: f64 = 1e-7;
+
+/// A gap (mm) at or below which two bodies TOUCH ([`continuous_slide_status`]).
+const SLIDE_TOUCH_MM: f64 = 1e-6;
+
+/// What one level of [`continuous_slide_status`] found along the travel.
+enum Slide {
+    /// Every pose apart.
+    Clear,
+    /// A measured pose overlaps above the allowance.
+    Collide,
+    /// Not certified (unmeasurable, or the pose budget spent).
+    Open,
+    /// A pose (its offset) where the bodies touch, within the allowance.
+    Contact(f64),
+}
+
+/// CONTINUOUS clearance of `moving` (box `mbox`) translated `0..=travel` mm along the unit
+/// `axis` past the still `stat` (box `sbox`), a SLIDING CONTACT allowed: no pose of the whole
+/// travel — not just sampled ones — shares more than `allowance` mm³ with it. The sweep of a
+/// member that moves together with others (a pre-assembled group,
+/// [`SpringSearch::withdraw_groups`]) has no near-seat refinement that would catch a thin
+/// rib between its samples; this is its certificate.
+///
+/// Between measured poses the gap is the proof: a translation by `Δ` moves every point by
+/// `|Δ|`, so an interval whose midpoint is apart by more than its half-length is clear, and
+/// any other is halved ([`slide_level`]). A pose found TOUCHING (a plate riding on its
+/// ledges) cannot be cleared that way, so the contact is SPLIT at the plane `n · x = c` the
+/// two meet in ([`crate::collide::contact_plane`], `n` out of `stat`), along which `moving`
+/// slides or leaves it (it may move INTO it by at most `δ = max(0, −n · axis) · travel`):
+/// every common point then lies in `stat`'s part beyond `c + ε` (`S⁺`), in `moving`'s part
+/// before `c − ε` (`M⁻`, carried along), or in the slab between — which holds at most
+/// `(2ε + δ) · A` mm³ of `moving` (`A` its box's shadow on the plane; `δ ≤ ε`, and `ε` keeps
+/// every slab of the split tree under an eighth of the allowance; a body leaving the plane
+/// only narrows its slab). So the pair is clear when `moving` is clear
+/// of `S⁺` and `M⁻` of `stat`, each certified the same way (a contact there is split again
+/// at a new plane, at most [`SLIDE_SPLIT_DEPTH`] deep: at most seven slabs). A measured pose
+/// overlapping above the allowance fails it; anything not certified — a contact in no plane
+/// along the axis, a pose the kernel cannot measure, the pose budget spent — is
+/// `Indeterminate`, never a pass. Deterministic.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn continuous_slide_status(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    mbox: &BBox,
+    stat: Handle,
+    sbox: &BBox,
+    axis: [f64; 3],
+    travel: f64,
+    allowance: f64,
+) -> Status {
+    slide_split(
+        backend,
+        (moving, *mbox),
+        (stat, *sbox),
+        axis,
+        travel,
+        allowance,
+        &mut Vec::new(),
+    )
+}
+
+/// One node of [`continuous_slide_status`]'s split tree: `planes` are the planes split at on
+/// the way here (never split at again).
+fn slide_split(
+    backend: &mut impl GeometryBackend,
+    (moving, mbox): (Handle, BBox),
+    (stat, sbox): (Handle, BBox),
+    axis: [f64; 3],
+    travel: f64,
+    allowance: f64,
+    planes: &mut Vec<([f64; 3], f64)>,
+) -> Status {
+    let at = match slide_level(backend, moving, &mbox, stat, &sbox, axis, travel, allowance) {
+        Slide::Clear => return Status::Pass,
+        Slide::Collide => return Status::Fail,
+        Slide::Open => return Status::Indeterminate,
+        Slide::Contact(at) => at,
+    };
+    if planes.len() >= SLIDE_SPLIT_DEPTH {
+        return Status::Indeterminate;
+    }
+    // The plane they touch in at that pose (found on the meshes; which plane only chooses
+    // the certificate tried — the split holds at any plane along the axis).
+    let mark = backend.arena_mark();
+    let plane = (|| {
+        let posed = translate_sample(backend, moving, axis, at).ok()?;
+        let mi = backend.collision_mesh(posed)?;
+        let si = backend.collision_mesh(stat)?;
+        crate::collide::contact_plane(&mi, &si, planes)
+    })();
+    if backend.arena_truncate(mark).is_err() {
+        return Status::Indeterminate;
+    }
+    let Some((n, c)) = plane else {
+        return Status::Indeterminate;
+    };
+    // The moving body's shadow on the plane (its box's), and how far the plane drifts for
+    // it over the travel.
+    let ext: [f64; 3] = std::array::from_fn(|k| mbox.max[k] - mbox.min[k]);
+    let shadow =
+        n[0].abs() * ext[1] * ext[2] + n[1].abs() * ext[0] * ext[2] + n[2].abs() * ext[0] * ext[1];
+    // Only a motion INTO the still body (against `n`) widens the slab; leaving it narrows it.
+    let drift = (-(n[0] * axis[0] + n[1] * axis[1] + n[2] * axis[2])).max(0.0) * travel;
+    // Seven slabs at most, each `(2ε + δ)·A ≤ 3ε·A`, within the allowance.
+    let eps = allowance / (8.0 * 3.0 * shadow.max(1e-9));
+    if !(eps.is_finite() && eps >= SLIDE_SLAB_MIN_MM && drift <= eps) {
+        return Status::Indeterminate;
+    }
+    let clip = |backend: &mut _, h: Handle, around: &BBox, n: [f64; 3], c: f64| {
+        slide_clip(backend, h, around, n, c)
+    };
+    let neg = n.map(|x| -x);
+    let (Ok(upper), Ok(lower)) = (
+        clip(backend, stat, &sbox, n, c + eps),
+        clip(backend, moving, &mbox, neg, -(c - eps)),
+    ) else {
+        return Status::Indeterminate;
+    };
+    planes.push((n, c));
+    let mut st = Status::Pass;
+    if let Some(upper) = upper {
+        st = worst(
+            st,
+            slide_split(
+                backend,
+                (moving, mbox),
+                upper,
+                axis,
+                travel,
+                allowance,
+                planes,
+            ),
+        );
+    }
+    if st != Status::Fail {
+        if let Some(lower) = lower {
+            st = worst(
+                st,
+                slide_split(
+                    backend,
+                    lower,
+                    (stat, sbox),
+                    axis,
+                    travel,
+                    allowance,
+                    planes,
+                ),
+            );
+        }
+    }
+    planes.pop();
+    st
+}
+
+/// Body `h` (box `around`) clipped to the half-space `n · x ≥ c`, with its box: `None` when
+/// nothing of it is there; `Err` when the kernel cannot cut or measure it.
+fn slide_clip(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    around: &BBox,
+    n: [f64; 3],
+    c: f64,
+) -> Result<Option<(Handle, BBox)>, ()> {
+    let hs = crate::motion_check::half_space(backend, n, c, around).map_err(|_| ())?;
+    let cut = backend.intersect(h, hs).map_err(|_| ())?;
+    let v = backend.volume(cut).map_err(|_| ())?;
+    if !v.is_finite() {
+        return Err(());
+    }
+    if v <= 1e-12 {
+        return Ok(None);
+    }
+    let b = backend.measure_bbox(cut).map_err(|_| ())?;
+    Ok(Some((cut, trusted_box(&b).ok_or(())?)))
+}
+
+/// What one measured pose of [`slide_level`] tells.
+enum SlidePose {
+    /// Apart by more than the reach asked for: every pose within it is apart.
+    Apart,
+    /// Apart, but not by that reach: halve.
+    Halve,
+    /// Decided ([`Slide::Collide`], [`Slide::Contact`], [`Slide::Open`]).
+    Stop(Slide),
+}
+
+/// One level of [`continuous_slide_status`]: the travel's offsets where the boxes meet,
+/// bisected — an interval is clear when its midpoint is apart by more than its half-length
+/// (the meshes' proven gap first, then the kernel's), a pose above the allowance is a
+/// collision, a touching one the contact to split, any other interval is halved — in
+/// increasing offset, within [`SLIDE_POSES`] poses. The seat (offset `0`) is measured first:
+/// a body leaving a face it rests on touches there only, where no midpoint ever lands.
+#[allow(clippy::too_many_arguments)]
+fn slide_level(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    mbox: &BBox,
+    stat: Handle,
+    sbox: &BBox,
+    axis: [f64; 3],
+    travel: f64,
+    allowance: f64,
+) -> Slide {
+    if !travel.is_finite() || travel < 0.0 || axis.iter().any(|d| !d.is_finite()) {
+        return Slide::Open;
+    }
+    let speed = axis[0].hypot(axis[1]).hypot(axis[2]);
+    // The offsets where the boxes (with the touch margin) meet.
+    let (mut lo, mut hi) = (0.0_f64, travel);
+    for (k, d) in axis.into_iter().enumerate() {
+        let start = sbox.min[k] - mbox.max[k] - SLIDE_TOUCH_MM;
+        let end = sbox.max[k] - mbox.min[k] + SLIDE_TOUCH_MM;
+        if d == 0.0 {
+            if start > 0.0 || end < 0.0 {
+                return Slide::Clear;
+            }
+        } else {
+            let (a, b) = (start / d, end / d);
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
+        }
+    }
+    if lo > hi {
+        return Slide::Clear;
+    }
+    let meshes = if crate::collide::enabled() {
+        backend
+            .collision_mesh(moving)
+            .zip(backend.collision_mesh(stat))
+    } else {
+        None
+    };
+    let pose = |backend: &mut _, at: f64, reach: f64| {
+        slide_pose(
+            backend,
+            meshes.as_ref(),
+            (moving, stat),
+            axis,
+            at,
+            reach * speed,
+            allowance,
+        )
+    };
+    if lo <= 0.0 {
+        match pose(backend, 0.0, 0.0) {
+            SlidePose::Apart => {}
+            SlidePose::Halve => return Slide::Open,
+            SlidePose::Stop(s) => return s,
+        }
+    }
+    let mut intervals = vec![(lo, hi)];
+    let mut poses = 0usize;
+    while let Some((lo, hi)) = intervals.pop() {
+        poses += 1;
+        if poses > SLIDE_POSES {
+            return Slide::Open;
+        }
+        let half = 0.5 * (hi - lo);
+        let mid = lo + half;
+        match pose(backend, mid, half) {
+            SlidePose::Apart => {}
+            // Apart, but by less than an interval this short travels: nothing left to halve.
+            SlidePose::Halve if half * speed <= SLIDE_TOUCH_MM => return Slide::Open,
+            SlidePose::Halve => intervals.extend([(mid, hi), (lo, mid)]),
+            SlidePose::Stop(s) => return s,
+        }
+    }
+    Slide::Clear
+}
+
+/// `moving` carried `at` mm along `axis` against `stat` ([`slide_level`]): apart by more
+/// than `reach` mm (the meshes' proven gap, else the kernel's separation), above the
+/// allowance (the meshes' proof, else the kernel's common volume), touching (the kernel's
+/// separation at most [`SLIDE_TOUCH_MM`]), or apart by less.
+fn slide_pose(
+    backend: &mut impl GeometryBackend,
+    meshes: Option<&(crate::collide::MeshInstance, crate::collide::MeshInstance)>,
+    (moving, stat): (Handle, Handle),
+    axis: [f64; 3],
+    at: f64,
+    reach: f64,
+    allowance: f64,
+) -> SlidePose {
+    let need = reach + SLIDE_TOUCH_MM;
+    if let Some((mi, si)) = meshes {
+        let posed = mi.moved(&Transform::translation(
+            axis[0] * at,
+            axis[1] * at,
+            axis[2] * at,
+        ));
+        match crate::collide::judge(&posed, si, allowance, need + 1.0) {
+            // The real solids' gap (both meshes' deviations taken off).
+            crate::collide::Verdict::Apart(d) if d > need => return SlidePose::Apart,
+            crate::collide::Verdict::Collide => return SlidePose::Stop(Slide::Collide),
+            _ => {}
+        }
+    }
+    let mark = backend.arena_mark();
+    let probe = (|| {
+        let posed = translate_sample(backend, moving, axis, at).ok()?;
+        if backend.separation_exceeds(posed, stat, need).ok()? {
+            return Some(SlidePose::Apart);
+        }
+        let v = backend.common_volume(posed, stat).ok()?;
+        match decide_overlap(v, allowance) {
+            Status::Fail => return Some(SlidePose::Stop(Slide::Collide)),
+            Status::Indeterminate => return Some(SlidePose::Stop(Slide::Open)),
+            Status::Pass => {}
+        }
+        let gap = backend.separation(posed, stat).ok()?;
+        Some(if !gap.is_finite() {
+            SlidePose::Stop(Slide::Open)
+        } else if gap <= SLIDE_TOUCH_MM {
+            SlidePose::Stop(Slide::Contact(at))
+        } else {
+            SlidePose::Halve
+        })
+    })();
+    if backend.arena_truncate(mark).is_err() {
+        return SlidePose::Stop(Slide::Open);
+    }
+    probe.unwrap_or(SlidePose::Stop(Slide::Open))
 }
 
 /// Rotate `handle` about the mating-axis LINE — the axis DIRECTION `axis_dir` passing through
