@@ -3103,7 +3103,18 @@ mode — a part set down on a `rest`, say) moves as its loops do: its travel is 
 any loop's, and only a stop reaction or driver effort asked for can still lack a bound. A
 printed spring's clearance from a linkage the driver moves (a part on neither of the two
 translating sides) is then bounded by where that linkage really goes: its sampled poses,
-each grown by its certified travel to the next sample.
+each grown by its certified travel to the next sample. Where that box still meets the
+printed coil's swept box, the linkage's own solid is measured against the coil's swept tube:
+clear when, in every sample interval, its separation at one end exceeds that interval's travel.
+A part every coupling of which to the moving side (connectors, spring seats and guides,
+`spring_stop`s) runs through the ground's rigid side, and that is held there only by `rest`s
+and fixing connectors — a part set down on the frame — does not move in the sweep: its own
+box and solid bound it (one on a free pivot, slide or rail is still bounded by its whole free
+travel). Each sweep holds every other driver
+at its pose (its `at`), so a joint of such a driver counts as fixed in that sweep: a coil whose
+two seats then sit on one rigid side keeps its shape, and a part the driver carries across the
+coil's axis is clear when its separation from the coil's tube at an end of the travel exceeds
+the whole travel.
 
 **Fix:** bound or constrain the driver, simplify the spring seats or guides, or
 increase moving clearance over the reported interval.

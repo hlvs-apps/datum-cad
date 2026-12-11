@@ -1,0 +1,33 @@
+// A printed coil (as `examples/printed_coil_spring.datum`) between a base and a carriage that
+// rides a rail up the coil's axis: the rail's sweep compresses nothing but lengthens the coil
+// from 12 mm to 13.5 mm. A block is only SET DOWN (`rest`) on the base, beside the coil: its
+// corner comes within about 1.3 mm of the coil's tube, inside the tube's bounding box. Nothing
+// couples the block to the carriage, so the rail cannot move it.
+struct Guide { d: Length }
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let rod = move(cylinder(16.3mm, 14mm, datum_z()), 15mm, 15mm, 3mm);
+    let base = fuse(box(60mm, 30mm, 3mm), rod);
+    let bore = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let carriage = cut(box(34mm, 30mm, 3mm), bore);
+    let z_guide = move(cylinder(1mm, 11mm, datum_z()), 31mm, 15mm, 15mm);
+    let z_bore = move(cylinder(1.6mm, 1mm, datum_z()), 31mm, 15mm, 0mm);
+    rail(provide(base.z, Guide { d: 1mm }, z_guide),
+         provide(carriage.bore, Guide { d: 1.6mm }, z_bore), 0mm, 1.5mm, 0mm);
+
+    // the block, standing on the base's top face beside the coil
+    let block = box(5mm, 5mm, 8mm);
+    let stand = move(cylinder(1mm, 1mm, datum_z()), 24mm, 24mm, 3mm);
+    let foot = cylinder(1mm, 1mm, datum_z());
+    rest(provide(base.stand, Seat { d: 1mm }, stand), provide(block.foot, Seat { d: 1mm }, foot));
+
+    let s = provide(base.spring_seat, Seat { d: 20mm }, rod);
+    let t = provide(carriage.spring_seat, Seat { d: 20mm }, bore);
+    let guide = spring_rod(provide(base.rod, Seat { d: 16.3mm }, rod), 0.6mm);
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    let bias = spring(s, t, coil, guide);
+    obligation(spring_force(bias) >= 0.05N, fdm);
+    emit assembly(base, carriage, block);
+}
