@@ -21,8 +21,9 @@
 //!
 //! Only a spring released in the FINISHED assembly may be held (else nothing ever takes the
 //! push), at most [`MAX_HELD`] closing member is held at a time (one pair of hands), and a
-//! printed coil's guide must be fastened to the first seat when the hold ends: the guide may
-//! arrive after the closing member, but before the release.
+//! printed coil's guide must be fastened to the first seat before the closing member compresses
+//! the coil, exactly as without a hold (the hand holds the closing member, not the coil), so it
+//! is in when the hold ends too.
 
 use super::{Scene, AXIAL_EPS};
 use crate::assembly::world_interface_frame;

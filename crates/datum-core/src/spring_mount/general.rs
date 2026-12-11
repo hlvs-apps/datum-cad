@@ -390,7 +390,9 @@ impl GeneralInstalled {
         }
         // A HELD closing member ([`super::hold`]): it goes in compressing the spring and is
         // held there until a later part takes the push. That part's withdrawal (where the
-        // hold began, in this reverse search) proved the release and the coil's guide.
+        // hold began, in this reverse search) proved the release. The hold replaces only the
+        // secured load path: a printed coil is compressed on its guide either way, since the
+        // hand holds the closing member, not the coil.
         let held = scene
             .general_index(p.site)
             .is_some_and(|i| scene.held_spring(present, i));
@@ -403,8 +405,7 @@ impl GeneralInstalled {
         let mut entry_profile = None;
         let (action, stroke, peak, mut tube) = match self.mount {
             Mount::PrintedCoil(c) => {
-                if !held
-                    && c.guide.member != p.members.a
+                if c.guide.member != p.members.a
                     && !scene.secured(
                         &Scene::without(present, moving),
                         c.guide.member,

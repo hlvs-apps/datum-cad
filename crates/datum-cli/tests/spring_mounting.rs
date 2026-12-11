@@ -963,6 +963,29 @@ fn a_hold_is_refused_for_two_closers_or_a_late_coil_guide() {
     assert!(err.contains("W0832"), "{err}");
 }
 
+// Value: protects=a held closing member compresses its printed coil only with the coil's guide
+// already fastened to the first seat, as an unheld one does; fails_when=the held path skips the
+// guide check and the lid compresses the unguided coil, its rod inserted only afterwards (here
+// the rod's head passes the keeper but not the lid, so it can only go in after the lid);
+// why_new=LATE_GUIDE's rod comes after the keeper too, so only the release check refused it;
+// seam=none; no_claim=a coil captured by its seats or a fixture without a guide (unproven).
+#[test]
+fn a_held_lid_compresses_its_coil_only_on_a_guide_already_in() {
+    let open = LATE_GUIDE.replace(
+        "move(cylinder(17mm, 6mm, datum_z()), 15mm, 15mm, 17mm)",
+        "move(cylinder(24.5mm, 6mm, datum_z()), 15mm, 15mm, 17mm)",
+    );
+    assert_ne!(open, LATE_GUIDE);
+    let (out, err) = assemble(&open, 3);
+    assert!(
+        !out.contains("ORDERED: a collision-free insertion order exists")
+            && out
+                .contains("printed coil guide must be fixed to the first seat during installation"),
+        "{out}"
+    );
+    assert!(err.contains("W0832"), "{err}");
+}
+
 #[test]
 fn continuous_second_leg_distinguishes_a_box_overlap_from_a_spring_hit() {
     use datum_core::discharge::Status;

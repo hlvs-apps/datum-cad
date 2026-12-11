@@ -3150,7 +3150,8 @@ every `slide` / `rail` of it runs along the push, sits at its end stop, is measu
 engaged on its finished guide, ends on a part fastened to the first seat, and together
 they lock its spin (a keyed rail or two round slides on distinct axes); it bears
 measurably on one of them. The coil's guide
-must then be fastened to the first seat when the hold ends. W0832 names a hold that
+must be fastened to the first seat before the closing member compresses the coil, held or
+not ("printed coil guide must be fixed to the first seat during installation"). W0832 names a hold that
 breaks these rules ("more than 1 closing member would have to be held at once", "printed
 coil guide must be fixed to the first seat when the held closing member is released").
 
