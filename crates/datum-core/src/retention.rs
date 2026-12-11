@@ -1470,13 +1470,14 @@ fn groove_engagement(
     r
 }
 
-/// [`groove_engagement`]'s search; `tried` counts the candidate centres measured. Every
-/// station and candidate within the budget is measured, and each direction takes the
-/// largest bound among the certificates found: each certificate alone proves its range,
-/// and a move in one direction only needs one chain holding along its own path (the two
-/// directions' bounds may come from different certificates; one direction's range is
-/// never joined from two). A kernel failure ends the search with what was proven before
-/// it.
+/// [`groove_engagement`]'s search; `tried` counts the candidate centres measured. The
+/// budget [`GROOVE_CANDIDATES`] is shared out among the stations by candidate rank (round
+/// robin: every station's first candidates before any station's later ones), every
+/// candidate within it is measured, and each direction takes the largest bound among the
+/// certificates found: each certificate alone proves its range, and a move in one
+/// direction only needs one chain holding along its own path (the two directions' bounds
+/// may come from different certificates; one direction's range is never joined from two).
+/// A kernel failure ends the search with what was proven before it.
 fn groove_search(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1542,12 +1543,9 @@ fn groove_search(
             })
             .collect()
     };
-    let mut budget = GROOVE_CANDIDATES;
-    let mut best: Option<(f64, f64)> = None;
-    'stations: for f in GROOVE_STATIONS {
-        if budget == 0 {
-            break;
-        }
+    // Every station's candidates first, then the budget shared out among them.
+    let mut stations: Vec<(f64, Vec<[f64; 2]>)> = Vec::with_capacity(GROOVE_STATIONS.len());
+    for f in GROOVE_STATIONS {
         let u = s0 + f * (s1 - s0);
         // Candidate centres: the axis point, then just inside the carriage where a ray from
         // the axis leaves it with the guide next (with clearance first, then in contact).
@@ -1590,9 +1588,30 @@ fn groove_search(
                 cands.push(p);
             }
         }
-        cands.truncate(budget);
-        for chunk in cands.chunks(GROOVE_BATCH) {
-            budget -= chunk.len();
+        stations.push((u, cands));
+    }
+    // The budget by candidate rank, round robin over the stations (each station's best
+    // candidates first, then the next rank): one station with many candidates never uses
+    // up the others' share.
+    let mut share = vec![0usize; stations.len()];
+    let mut budget = GROOVE_CANDIDATES;
+    for rank in 0.. {
+        let mut any = false;
+        for (n, (_, cands)) in stations.iter().enumerate() {
+            if budget > 0 && cands.len() > rank {
+                share[n] += 1;
+                budget -= 1;
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+    let mut best: Option<(f64, f64)> = None;
+    'stations: for ((u, cands), take) in stations.iter().zip(share) {
+        let u = *u;
+        for chunk in cands[..take].chunks(GROOVE_BATCH) {
             *tried += chunk.len();
             let Some(found) = groove_try(
                 backend,

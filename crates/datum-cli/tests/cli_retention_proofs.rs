@@ -510,6 +510,58 @@ fn a_groove_capture_holds_only_while_its_certified_section_faces_the_walls() {
     );
 }
 
+/// A Ø6 round tenon (x = 20..30) on a 1.6 mm neck in a Ø6.6 keyhole channel under a 2 mm
+/// neck, the rail's frame on the tenon's axis: its section has more distinct candidate
+/// centres than the whole budget. The groove ends at x = 40, an end block stands at
+/// x = 47..52 — 17 mm ahead of the tenon.
+const KEYHOLE_ROUND: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let groove = fuse(move(rotate(cylinder(6.6mm, 51mm, datum_z()), 0, 1, 0, 90deg), -1mm, 10mm, 7mm),
+                      move(box(51mm, 2mm, 8mm), -1mm, 9mm, 7mm));
+    let base = fuse(cut(box(40mm, 20mm, 14mm), groove), box(52mm, 20mm, 2mm),
+                    move(box(5mm, 20mm, 25mm), 47mm, 0mm, 0mm));
+    let tenon = fuse(move(rotate(cylinder(6mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 7mm),
+                     move(box(10mm, 1.6mm, 8mm), 20mm, 9.2mm, 7mm),
+                     move(box(10mm, 20mm, 4.5mm), 20mm, 0mm, 14.5mm));
+    let along = move(rotate(fuse(cylinder(1mm, 0.2mm, datum_z()), move(cylinder(1mm, 50mm, datum_z()), 0mm, 0mm, -20mm)), 0, 1, 0, 90deg), 20mm, 10mm, 7mm);
+    let key = move(rotate(cylinder(1mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 7mm);
+    rail(provide(base.slot, S { d: 6.6mm }, along), provide(tenon.key, S { d: 6mm }, key), 0mm, 5mm);
+    let demo = assembly(base, tenon);
+    emit demo;
+}
+"#;
+
+// Value: protects=the groove search's candidate budget is shared by every section station:
+// the rearmost station (x = 21.25) proves the tenon held for 18.75 mm, so the end block
+// 17 mm ahead stops it (RETAINED) and only the open end slides off (NOT RETAINED, E0366);
+// fails_when=the midpoint station uses up all 48 candidates and proves only 15 mm (pass-2
+// review outside-voice#3: no stop proven at the block); why_new=p2 outside-voice#3;
+// seam=the kernel's rays and point classifier; no_claim=a station whose proving centre
+// ranks past its share of the budget
+#[test]
+fn every_groove_station_gets_a_share_of_the_candidate_budget() {
+    let dir = scratch("keyhole_round");
+    let f = write(&dir, "round.datum", KEYHOLE_ROUND);
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{out}");
+    assert_eq!(
+        out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0")
+            .count(),
+        1,
+        "the end block stops the tenon while a certified section holds it:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off \
+             its pin / guide this way"
+        ) && out.contains("[E0366]"),
+        "the open end:\n{out}"
+    );
+    assert!(!out.contains("INDETERMINATE: part #1"), "{out}");
+}
+
 /// The spring plunger of `datum-core`'s statics fixtures: a plate with a 7 mm square hole
 /// riding a 6 mm square key of the base (`rail`), a coil between them, a glued cap.
 const PLUNGER: &str = include_str!("../../datum-core/tests/fixtures/spring_statics_plunger.datum");
