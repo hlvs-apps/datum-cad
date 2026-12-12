@@ -1573,6 +1573,14 @@ Printed by `datum assembly`, by the gate, and with the obligations of `verify` /
 `export`; the command exits `3`. **Fix:** build the screwed part from coaxial primitives
 (cylinders, a regular-profile head, cuts of those).
 
+The same bound decides where a printed screw's thread may engage: the thread zone is forgiven
+without the thread's core and without wherever the screw's other material stands or passes
+(LANGUAGE.md §9.5), so a loose bound of that material can swallow the whole zone and report a
+seated pair as a collision of exactly its engagement annulus. An `intersect` is therefore
+bounded by its first operand clipped to the axial span and radius every other operand holds
+(the intersection lies inside each of them): a body cut out of a tall helper body is bounded
+where it really is, not over the helper's whole length — even when it sits far from the thread.
+
 #### W0772 — the part a `screw` turns looks held (warning)
 A `screw` without `turning(…)` turns its THREAD's part, but that part is the ground part or fixed
 to it through connectors that each hold all six DOF (a panel mount, a bond, a lock, an attached

@@ -467,3 +467,83 @@ fn a_far_moving_pair_of_an_untraced_screwed_part_is_not_passed() {
     assert!(out.contains("INDETERMINATE: motion of pivot #1"), "{out}");
     assert!(!out.contains("PASS: motion of pivot"), "{out}");
 }
+
+/// A printed hex nut turned onto a stud fused onto a block (`turning(hole)`: the NUT turns,
+/// so every check of it is swept through every angle — which fills its own thread groove).
+/// The block also carries a guide block bounded as an `intersect` whose FIRST operand is a
+/// 400 mm helper body, the way a real part is cut out of an unbounded helper: the block
+/// itself is 2 mm high, 10 mm below the stud. `SIZEmm` / `PITCHmm` are the thread, `NECKmm`
+/// the neck under it, `SWmm` the nut across flats, `FILLER` material fused next to the
+/// thread (`""`: nothing).
+const NUT_ON_STUD: &str = r#"
+fn main() {
+    process fdm;
+    let thread = printed_thread(SIZEmm, PITCHmm, 5mm);
+    let helper = move(box(12mm, 12mm, 400mm), -6mm, -6mm, -200mm);
+    let limit = move(box(12mm, 12mm, 2mm), -6mm, -6mm, -12mm);
+    let stud = fuse(move(box(20mm, 20mm, 12mm), -10mm, -10mm, -12mm), intersect(helper, limit),
+                    move(cylinder(NECKmm, 0.22mm, datum_z()), 0mm, 0mm, -0.21mm), thread FILLER);
+    let hole = printed_thread_hole(SIZEmm, PITCHmm, 5mm);
+    let nut = cut(extrude(regular_profile(6, SWmm), 4mm, datum_z()), hole);
+    screw(hole, thread, turning(hole));
+    let demo = assembly(stud, nut);
+    emit demo;
+}
+"#;
+
+// Value: protects=a printed nut seated on its printed stud is SCREWED IN, not a collision, when
+// the stud's part also carries a body bounded by an `intersect` — the thread-zone exemption is
+// cut by where the screw's other material really is, not by the first operand of an intersect
+// alone; and material genuinely fused next to the thread is still caught there;
+// fails_when=`intersect` is bounded by its first operand only, so a 400 mm helper body puts the
+// stud's "rest" over the whole thread zone, the exemption is cut away to nothing and the engaged
+// thread reads as a hard collision of exactly the engagement annulus (M8: 48.1312mm³ of
+// 3-BS-A-2049_Pfostenmutter_M8 on its post); why_new=every screw-pair proof test used parts built
+// from primitives and cuts only, so a loose `intersect` bound never reached the exemption;
+// seam=mechanism::trace_envelope's `K::Intersect`; no_claim=the envelope of an intersection of
+// intersections (each operand only bounds the result, it is not intersected exactly)
+#[test]
+fn a_printed_nut_is_screwed_in_beside_an_intersected_body() {
+    let dir = scratch("nut_on_stud");
+    // M8 (the plain ISO profile: the crest reaches 0.51 mm past the hole's minor bore) and M6
+    // (the tested printed profile: 0.115 mm).
+    for (size, pitch, neck, sw, filler) in [
+        ("8mm", "1.25mm", "6.6mm", "13mm", "7.6mm"),
+        ("6mm", "1mm", "4.8mm", "10mm", "5.5mm"),
+    ] {
+        let src = |extra: &str| {
+            NUT_ON_STUD
+                .replace("SIZEmm", size)
+                .replace("PITCHmm", pitch)
+                .replace("NECKmm", neck)
+                .replace("SWmm", sw)
+                .replace(" FILLER", extra)
+        };
+        let f = write(&dir, "seated.datum", &src(""));
+        let (code, out) = run(&["assembly", &f]);
+        assert_eq!(code, Some(0), "{size}:\n{out}");
+        assert!(
+            out.contains("PASS: parts #0 / #1 — screwed in: overlap only inside the thread zone"),
+            "{size}: the seated thread is the engagement, not a collision:\n{out}"
+        );
+        assert!(
+            out.contains("ORDERED: a collision-free insertion order exists"),
+            "{size}:\n{out}"
+        );
+        // The proof still holds: material fused next to the thread fills the nut's grooves.
+        let f = write(
+            &dir,
+            "filled.datum",
+            &src(&format!(", cylinder({filler}, 4mm, datum_z())")),
+        );
+        let (code, out) = run(&["assembly", &f]);
+        assert_eq!(code, Some(1), "{size}:\n{out}");
+        assert!(
+            out.contains("FAIL: parts #0 / #1")
+                && out.contains(
+                    "inside the thread zone the screw meets its hole part with more than its thread"
+                ),
+            "{size}: a filled groove still collides:\n{out}"
+        );
+    }
+}

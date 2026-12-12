@@ -3160,10 +3160,17 @@ hole is cut into holds along the thread (its primitives' axial extent; a 6 mm cu
 2 mm plate engages 2 mm) (`E0772`). The collision check lets the two parts overlap ONLY
 inside the thread zone (the screw's major diameter, one pitch outside the entry to the depth): a
 shoulder too long for its cheek, a head sunk into the part or a thread running past a blind hole
-is a collision. A screwed part's final angle is not controlled: every check of it against OTHER
+is a collision. Inside the zone only the screw's THREAD may meet the hole's thread: the zone
+is forgiven without the thread's core (the hole's minor bore) and without wherever the screw's
+OTHER material stands or passes on its way in, bounded from the IR the same way as a turn
+envelope — so a collar fused onto the thread or a groove filled up is still a collision there,
+and material left in the hole's bore too. A screwed part's final angle is not controlled: every
+check of it against OTHER
 parts uses its TURN ENVELOPE (traced from the IR — coaxial cylinders / cones exactly, a regular
-prism by its circumradius, anything else by the box of its corners; a `printed_thread_hole` cut on
-the axis keeps its minor bore empty; untraceable: `W0771`).
+prism by its circumradius, anything else by the box of its corners; an `intersect` by its first
+operand clipped to the axial span and radius each other operand holds (the result lies inside
+every operand, so a body cut out of a tall helper is bounded where it really is); a
+`printed_thread_hole` cut on the axis keeps its minor bore empty; untraceable: `W0771`).
 
 Which part TURNS is the thread's part unless the third argument says otherwise:
 `screw(hole, thread, turning(hole))` turns the hole's part (a NUT turned onto a fixed stud — the

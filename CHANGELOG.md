@@ -85,6 +85,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- A printed nut seated on its printed stud is no longer reported as a collision
+  because of a feature elsewhere in the stud's part. The thread zone is forgiven
+  without the places the screw's material besides the thread stands, and those
+  were bounded by the FIRST operand of an `intersect` alone. A part whose body
+  is cut out of a tall helper body with `intersect` was therefore bounded over
+  the helper's whole length, which swallowed the zone and left the engaged
+  thread reported as a hard collision of exactly its engagement annulus. An
+  `intersect` is now bounded where its operands meet — its first operand clipped
+  to the span and radius each other operand holds — in the thread zone and in
+  every turn envelope. Material really fused onto a thread, filling its grooves
+  or left in a hole's bore is still a collision. On the Hochhaus-Verschalung the
+  ten M8 post nuts (`3-BS-A-2049_Pfostenmutter_M8`, 48.1312 mm³ each, from a
+  guide block 100 mm below the stud) now read "screwed in".
 - A connector to a shape that belongs to no emitted part is now one clear
   `E0368` error that names both causes, a second call of a builder function
   or a whole part left out of the `emit`. Before, the connector was dropped

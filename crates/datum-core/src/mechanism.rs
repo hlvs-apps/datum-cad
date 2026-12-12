@@ -1826,12 +1826,15 @@ pub struct EnvelopeBand {
 ///   (a vertex of the polygon, the rim of the disc) over its axial extent;
 /// - any other placement of those, and a `box`: the box of its corners (the radial
 ///   distance is convex, so its maximum over a box is at a corner);
-/// - `cut` / `intersect` / `shell` / `bore_hole`: the base (they only remove material) —
-///   a `cut` by a `printed_thread_hole` cutter on the turn axis also keeps the hole's
-///   minor bore empty (the cutter holds it at every angle: a nut turned on a stud never
-///   sweeps through the stud); `fuse` / `union`: every operand; a fillet / chamfer: its
-///   base, each band grown by the radius along the axis (a concave fillet adds material
-///   next to a step) and its kept-empty bore shrunk by it;
+/// - `cut` / `shell` / `bore_hole`: the base (they only remove material) — a `cut` by a
+///   `printed_thread_hole` cutter on the turn axis also keeps the hole's minor bore empty
+///   (the cutter holds it at every angle: a nut turned on a stud never sweeps through the
+///   stud); `intersect`: the first operand's bands, each clipped to the span and radius
+///   every other operand's own bands hold ([`clip_bands`]) — the intersection lies inside
+///   each of them, so a shape cut down out of a tall helper body is bounded where it
+///   really is, not over the helper's whole length; `fuse` / `union`: every operand; a
+///   fillet / chamfer: its base, each band grown by the radius along the axis (a concave
+///   fillet adds material next to a step) and its kept-empty bore shrunk by it;
 /// - a `printed_thread`: its major cylinder; a `printed_thread_hole` cutter: its major
 ///   cylinder and, one pitch outside its entry, its countersink's widest radius.
 ///
@@ -1960,6 +1963,42 @@ fn empty_bore(bands: Vec<EnvelopeBand>, (z0, z1, r): (f64, f64, f64)) -> Vec<Env
         }
     }
     out
+}
+
+/// One band `(z0, z1, r)` that holds every band of `bands` — whatever material they bound
+/// lies inside it. `None` for no bands at all: they bound nothing, so they bound no
+/// INTERSECTION either (the caller then leaves that operand out instead of emptying the
+/// intersection on a trace that found no primitive).
+fn bands_bound(bands: &[EnvelopeBand]) -> Option<(f64, f64, f64)> {
+    let mut it = bands.iter();
+    let first = it.next()?;
+    let (mut z0, mut z1, mut r) = (first.z0, first.z1, first.r);
+    for b in it {
+        z0 = z0.min(b.z0);
+        z1 = z1.max(b.z1);
+        r = r.max(b.r);
+    }
+    Some((z0, z1, r))
+}
+
+/// `bands` clipped to the bound `(z0, z1, r)`: each band cut down to that span and radius,
+/// dropped when nothing of it is left (its radius down inside its own kept-empty bore
+/// included: the band then holds no material the bound keeps). Still a SUPERSET of an
+/// intersection both bound.
+fn clip_bands(bands: Vec<EnvelopeBand>, (z0, z1, r): (f64, f64, f64)) -> Vec<EnvelopeBand> {
+    const EPS: f64 = 1e-9;
+    bands
+        .into_iter()
+        .filter_map(|b| {
+            let band = EnvelopeBand {
+                z0: b.z0.max(z0),
+                z1: b.z1.min(z1),
+                r: b.r.min(r),
+                r_in: b.r_in,
+            };
+            (band.z1 - band.z0 > EPS && band.r - band.r_in > EPS).then_some(band)
+        })
+        .collect()
 }
 
 /// How many on-axis thread-hole cuts may nest in one turned part ([`trace_envelope`]
@@ -2124,7 +2163,58 @@ fn trace_envelope(
                 }
                 bands.extend(sub);
             }
-            K::Intersect | K::BoreHole { .. } | K::Shell { .. } => {
+            K::Intersect => {
+                let Some(&base) = inputs.first() else {
+                    continue;
+                };
+                // An intersection lies inside EVERY operand, not only the first: each
+                // further operand's own envelope bounds it too ([`bands_bound`]), so the
+                // first operand's bands are clipped to those bounds. Taking the first
+                // operand alone is sound but can be wildly loose — a tall helper box
+                // intersected down to a 2 mm block would otherwise bound the block over
+                // the helper's whole length. An operand the tracer cannot bound (or whose
+                // trace is empty: no bound at all) simply does not clip.
+                let clips: Vec<(f64, f64, f64)> = if depth >= MAX_BORE_NESTING {
+                    Vec::new()
+                } else {
+                    inputs
+                        .iter()
+                        .skip(1)
+                        .filter_map(|&other| {
+                            let traced = trace_envelope(
+                                design,
+                                other,
+                                local,
+                                grow,
+                                to_axis,
+                                exclude,
+                                budget,
+                                depth + 1,
+                            );
+                            bands_bound(traced.ok()?.as_slice())
+                        })
+                        .collect()
+                };
+                if clips.is_empty() {
+                    stack.push((base, local, grow));
+                    continue;
+                }
+                let mut sub = trace_envelope(
+                    design,
+                    base,
+                    local,
+                    grow,
+                    to_axis,
+                    exclude,
+                    budget,
+                    depth + 1,
+                )?;
+                for clip in clips {
+                    sub = clip_bands(sub, clip);
+                }
+                bands.extend(sub);
+            }
+            K::BoreHole { .. } | K::Shell { .. } => {
                 if let Some(&i) = inputs.first() {
                     stack.push((i, local, grow));
                 }
@@ -3144,6 +3234,62 @@ mod tests {
             env.iter()
                 .any(|b| b.z0 <= -1.0 + 1e-9 && b.r >= rh.major + 1.0 - 1e-9),
             "{env:?}"
+        );
+    }
+
+    /// A printed M8 hex nut turned onto a stud fused onto a block (`turning(hole)`). The
+    /// block also carries a guide block bounded as an `intersect` whose FIRST operand is a
+    /// 400 mm helper body — the block itself sits 10 mm below the stud, 2 mm high
+    /// (`hardware/hochhaus-verschalung`'s `pf_bodenfuehrung`, a feature 100 mm from the
+    /// stud, is built that way).
+    const NUT_ON_INTERSECTED_STUD: &str = r#"
+        fn main() {
+            process fdm;
+            let thread = printed_thread(8mm, 1.25mm, 5mm);
+            let helper = move(box(12mm, 12mm, 400mm), -6mm, -6mm, -200mm);
+            let limit = move(box(12mm, 12mm, 2mm), -6mm, -6mm, -12mm);
+            let stud = fuse(move(box(20mm, 20mm, 12mm), -10mm, -10mm, -12mm), intersect(helper, limit),
+                            move(cylinder(6.6mm, 0.22mm, datum_z()), 0mm, 0mm, -0.21mm), thread);
+            let hole = printed_thread_hole(8mm, 1.25mm, 5mm);
+            let nut = cut(extrude(regular_profile(6, 13mm), 4mm, datum_z()), hole);
+            screw(hole, thread, turning(hole));
+            let demo = assembly(stud, nut);
+            emit demo;
+        }
+    "#;
+
+    // Value: protects=an `intersect` is bounded where its operands MEET, so a body cut out of a
+    // tall helper does not put the screwed part's material over the whole thread zone (the
+    // thread-zone exemption is then cut away to nothing and the engaged thread of a seated
+    // printed pair reads as a hard collision); fails_when=`K::Intersect` is traced through its
+    // first operand alone — the 400 mm helper then bounds the 2 mm guide block over its whole
+    // length and a band wider than the zone reaches past the hole's entry; why_new=no test
+    // traced an envelope through an `intersect` whose first operand is far larger than the
+    // result; seam=none (pure IR tracing); no_claim=the exact envelope of an intersection (each
+    // operand only bounds the result)
+    #[test]
+    fn an_intersects_envelope_is_bounded_where_its_operands_meet() {
+        let r = crate::pipeline::compile(NUT_ON_INTERSECTED_STUD);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.unwrap();
+        let g = crate::assembly::build_graph(&d);
+        let zone_r = thread_zone_radius(&d, 0).expect("a printed screw");
+        let bands = screw_rest_bands(&d, &g, 0).expect("the stud's part is bounded");
+        // Nothing of the stud's part besides its thread stands inside the thread zone above
+        // the hole's entry: the block ends at the entry, the neck is thinner than the zone,
+        // and the guide block is bounded 10 mm below it.
+        assert!(
+            bands
+                .iter()
+                .all(|b| b.z1 <= 1e-6 || b.r < zone_r - REST_MARGIN_MM),
+            "{bands:?} (zone radius {zone_r})"
+        );
+        // It is still bounded where it really is: the guide block's own band.
+        assert!(
+            bands
+                .iter()
+                .any(|b| (b.z0 + 12.0).abs() < 1e-6 && (b.z1 + 10.0).abs() < 1e-6),
+            "{bands:?}"
         );
     }
 
