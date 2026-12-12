@@ -1474,19 +1474,8 @@ fn a_collision_during_the_carry_stroke_refuses_it() {
     assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 }
 
-// Value: protects=the carry is never certified where a guide's section grows toward the
-// closer by a square shoulder that moves into the loaded active turns during the stroke (a turn
-// off-centre on the thinner part would catch on it) and nothing at the first seat centres the
-// coil that closely — the Hochhaus-Verschalung's Ø16 → Ø18 leg step, with the numbers — and it
-// is left UNPROVEN (INDETERMINATE, W0832), not refused: where the turns sit inside their play
-// is not measured, so no catch is witnessed; fails_when=the carry is certified on the nominal
-// sweep alone (ORDERED), the shoulder is reported without its clearance, or the possible catch
-// is reported as a determinate NO-ORDER (E0840); why_new=the carry is new, and the owner's legs
-// have this step; seam=`carry_coil_rule`'s shoulder probe; no_claim=a chamfered or filleted step
-// (a lead-in datum does not measure: unproven too).
-#[test]
-fn a_square_shoulder_moving_into_the_loaded_turns_leaves_the_carry_unproven() {
-    let step = CARRY
+fn stepped_carry() -> String {
+    CARRY
         .replace(
             "let shank1 = move(cylinder(16.3mm, 17.5mm, datum_z()), 15mm, 15mm, 0.5mm);",
             "let shank1 = move(cylinder(16.3mm, 14.5mm, datum_z()), 15mm, 15mm, 3.5mm);",
@@ -1510,7 +1499,52 @@ fn a_square_shoulder_moving_into_the_loaded_turns_leaves_the_carry_unproven() {
         .replace(
             "let s2 = move(cylinder(17mm, 18mm, datum_z()), 45mm, 15mm, 0.5mm);",
             "let s2 = move(cylinder(17mm, 15mm, datum_z()), 45mm, 15mm, 3.5mm);",
-        );
+        )
+}
+
+// Value: protects=the full stroke of a measured lead-in with the coils centered;
+// fails_when=a shallow taper is refused like a square shoulder or a steep one is accepted;
+// why_new=issue #28; seam=carry guide profile and swept envelope;
+// no_claim=automatic centering or friction under load.
+#[test]
+fn measured_coil_lead_in_uses_the_centered_path() {
+    let taper = |run: &str| {
+        let (start, stem) = if run == "1.15mm" {
+            ("2.35mm", "1.86mm")
+        } else {
+            ("3.25mm", "2.76mm")
+        };
+        stepped_carry()
+            .replace(
+                "3.01mm, datum_z()), 15mm, 15mm, 0.5mm),",
+                &format!("{stem}, datum_z()), 15mm, 15mm, 0.5mm), move(cone(14mm, 16.3mm, {run}, datum_z()), 15mm, 15mm, {start}),"),
+            )
+            .replace(
+                "3.01mm, datum_z()), 45mm, 15mm, 0.5mm),",
+                &format!("{stem}, datum_z()), 45mm, 15mm, 0.5mm), move(cone(14mm, 16.3mm, {run}, datum_z()), 45mm, 15mm, {start}),"),
+            )
+    };
+    let shallow = taper("1.15mm");
+    let (out, err) = assemble(&shallow, 0);
+    assert!(out.contains("Keep each coil centered"), "{out}");
+    assert!(!err.contains("W0832"), "{err}");
+    let (out, err) = assemble(&taper("0.25mm"), 3);
+    assert!(verdict(&out).contains("not proven"), "{out}");
+    assert!(err.contains("W0832"), "{err}");
+}
+
+// Value: protects=the carry is never certified where a guide's section grows toward the
+// closer by a square shoulder that moves into the loaded active turns during the stroke (a turn
+// off-centre on the thinner part would catch on it) and nothing at the first seat centres the
+// coil that closely — the Hochhaus-Verschalung's Ø16 → Ø18 leg step, with the numbers — and it
+// is left UNPROVEN (INDETERMINATE, W0832), not refused: where the turns sit inside their play
+// is not measured, so no catch is witnessed; fails_when=the carry is certified on the nominal
+// sweep alone (ORDERED), the shoulder is reported without its clearance, or the possible catch
+// is reported as a determinate NO-ORDER (E0840); why_new=the carry is new, and the owner's legs
+// have this step; seam=`carry_coil_rule`'s shoulder probe; no_claim=measured tapered guides.
+#[test]
+fn a_square_shoulder_moving_into_the_loaded_turns_leaves_the_carry_unproven() {
+    let step = stepped_carry();
     assert_eq!(step.matches("3.5mm);").count(), 4);
     let (out, err) = assemble(&step, 3);
     assert!(
@@ -1652,8 +1686,8 @@ fn a_guide_threading_through_the_carried_hardware_refuses_the_carry() {
     assert!(
         verdict(&out).starts_with("INDETERMINATE:")
             && verdict(&out).ends_with(
-                "the approach through the closing member of `rod1` (member #2) (55.5 mm down \
-                 (−Z)) is not certified clear of the hardware carried in with `lid` (member #1)"
+                "`rod1` (member #2) is not certified clear of the hardware carried in with `lid` \
+                 (member #1) during the carry"
             ),
         "{out}"
     );
@@ -1693,14 +1727,12 @@ fn a_guide_the_closer_does_not_bear_on_leaves_the_carry_unproven() {
     assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 }
 
-// Value: protects=the carry threads each guide in on its own, so guides fastened to each
-// other (here bonded head to head) are no carry: it is not tried, unproven (W0832), and the
-// stall says why; fails_when=the carry ignores the fastening between its carriers and
-// certifies the order (ORDERED); why_new=the Gemini review of the carry (hardware and bonds
-// between carriers were taken as put in with the group); seam=`withdraw_carry`'s
-// carrier-fastening check; no_claim=a carrier group pre-assembled on its own (TODOS P2).
+// Value: protects=guides fastened together are bench-assembled and threaded in as a unit;
+// fails_when=the graph of fastenings keeps the carry unproven or the instructions thread each
+// guide separately; why_new=issue #28; seam=carry search and mounting instructions;
+// no_claim=other threading directions.
 #[test]
-fn guides_fastened_to_each_other_are_not_carried_one_by_one() {
+fn fastened_guides_go_in_as_a_preassembled_carrier_group() {
     let src = CARRY
         .replace(
             "let rod2 = fuse(shank2, move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18mm));",
@@ -1715,16 +1747,36 @@ fn guides_fastened_to_each_other_are_not_carried_one_by_one() {
              emit assembly(base, lid, rod1, rod2);",
         );
     assert!(src.contains("rod1.rod2"));
-    let (out, err) = assemble(&src, 3);
+    let (out, err) = assemble(&src, 0);
+    assert!(verdict(&out).contains("pre-assembled"), "{out}");
     assert!(
-        verdict(&out).starts_with("INDETERMINATE:")
-            && verdict(&out).ends_with(
-                "the carry of `lid` (member #1) is not tried here: its guides `rod1` (member #2) \
-                 and `rod2` (member #3) are fastened to each other"
-            ),
+        out.contains("Pre-assemble `rod2`, `rod1` on their own"),
         "{out}"
     );
-    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+    assert!(
+        out.contains("through `lid` and spring #0 and spring #1 until its stops meet `lid`")
+            || out.contains("through `lid` and spring #1 and spring #0 until its stops meet `lid`"),
+        "{out}"
+    );
+    assert!(!err.contains("W0832"), "{err}");
+
+    // This post and overhang leave the guides clear in their final pose. The bridge
+    // on rod2 nevertheless hits the fixed overhang as the pair threads in.
+    let blocked = src
+        .replace(
+            "let base = cut(cut(box(60mm, 30mm, 3mm), sock1), sock2);",
+            "let base = fuse(cut(cut(box(60mm, 30mm, 3mm), sock1), sock2), \
+             move(box(2mm, 2mm, 22mm), 29mm, 10mm, 2mm), \
+             move(box(2mm, 6mm, 2mm), 29mm, 10mm, 23mm));",
+        )
+        .replace(
+            "let lid = cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2);",
+            "let lid = cut(cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2), \
+             move(box(3mm, 7mm, 6mm), 28.5mm, 9.5mm, 14mm));",
+        );
+    let (out, err) = assemble(&blocked, 3);
+    assert!(verdict(&out).contains("pre-assembled with `rod1`"), "{out}");
+    assert!(err.contains("W0832"), "{err}");
 }
 
 #[test]

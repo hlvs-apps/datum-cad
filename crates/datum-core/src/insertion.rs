@@ -167,7 +167,10 @@
 //! verdicts. A pair's verdict never depends on the order it was computed in, so the order,
 //! the withdrawals and every verdict are those of the sequential search.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod fastener_path;
+pub use fastener_path::{FastenerPath, FastenerPose};
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
@@ -368,6 +371,8 @@ pub struct InsertionOrder {
     /// straight one: the member left along it first, then along its `withdrawals` axis
     /// (so it goes in the other way round). Empty when none was recorded.
     pub withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
+    /// Certified screw exits that change the screw axis, by member.
+    pub fastener_paths: BTreeMap<usize, FastenerPath>,
     /// Spring seating and preload actions, in mounting order.
     pub spring_steps: Vec<crate::spring_mount::SpringStep>,
     /// SUBASSEMBLIES of the spring-mounting search, in mounting order: parts joined by
@@ -394,6 +399,15 @@ pub struct Carry {
     pub stroke: f64,
     /// `(carrier, spring site)`: the coils each carrier goes in through, by carrier.
     pub threads: Vec<(usize, usize)>,
+    /// The CARRIER GROUPS, in the order they go in: each guide with the parts fastened to it
+    /// that come in with it, in their pre-assembly order (the group's base first). A guide
+    /// fastened to nothing else is a group of one; a group of more than one member is put
+    /// together on its own ([`InsertionOrder::subassemblies`] holds it too) and threaded in as
+    /// one unit. Empty for a carry recorded before carrier groups existed: then every guide
+    /// goes in on its own.
+    pub carrier_groups: Vec<Vec<usize>>,
+    /// Whether the carry requires the coils to be kept centered on the guide axes.
+    pub center_coils: bool,
 }
 
 /// One pre-assembled group of the mounting order (see [`InsertionOrder::subassemblies`]).
@@ -590,6 +604,7 @@ fn fold_untraced(
         withdrawals: Vec::new(),
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
+        fastener_paths: BTreeMap::new(),
         spring_steps: Vec::new(),
         subassemblies: Vec::new(),
         carries: Vec::new(),
@@ -618,6 +633,7 @@ fn solve_order_legacy(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            fastener_paths: BTreeMap::new(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
@@ -659,6 +675,7 @@ fn solve_order_legacy(
                 withdrawals: Vec::new(),
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
+                fastener_paths: BTreeMap::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
@@ -694,6 +711,7 @@ fn solve_order_legacy(
                     withdrawals: Vec::new(),
                     maneuvers: Vec::new(),
                     withdrawal_pre: Vec::new(),
+                    fastener_paths: BTreeMap::new(),
                     spring_steps: Vec::new(),
                     subassemblies: Vec::new(),
                     carries: Vec::new(),
@@ -725,6 +743,7 @@ fn solve_order_legacy(
                 withdrawals: Vec::new(),
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
+                fastener_paths: BTreeMap::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
@@ -789,6 +808,7 @@ fn solve_order_legacy(
                 withdrawals: Vec::new(),
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
+                fastener_paths: BTreeMap::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
@@ -861,6 +881,7 @@ fn solve_order_legacy(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            fastener_paths: BTreeMap::new(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
@@ -941,6 +962,7 @@ fn solve_order_located_on(
         withdrawals: Vec::new(),
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
+        fastener_paths: BTreeMap::new(),
         spring_steps: Vec::new(),
         subassemblies: Vec::new(),
         carries: Vec::new(),
@@ -1210,17 +1232,16 @@ fn solve_order_located_on(
         if ex.unbounded.is_some() {
             continue;
         }
-        let Some(axis) = design
+        let Some(frame) = design
             .connectors
             .get(e.connector)
             .and_then(|c| crate::assembly::world_interface_frame(design, graph, solved, c.a, e.a))
-            .map(|f| f.z_axis())
         else {
             continue;
         };
         // The deeper region's own cut, when it is not the way-out one.
         let deeper = ex.deeper.map(|r| (r != ex.region).then_some(r));
-        exempt.push((e, axis, ex.region, deeper));
+        exempt.push((e, frame, ex.region, deeper));
     }
     let mut jobs = Vec::new();
     for &(e, _, region, deeper) in &exempt {
@@ -1231,7 +1252,7 @@ fn solve_order_located_on(
     }
     let mut cuts = backend.booleans(&jobs).into_iter();
     let mut screw_cuts = Vec::new();
-    for (e, axis, _, deeper) in exempt {
+    for (e, frame, _, deeper) in exempt {
         let out = cuts.next();
         let deeper_cut = match deeper {
             Some(Some(_)) => cuts.next(),
@@ -1252,7 +1273,8 @@ fn solve_order_located_on(
             connector: e.connector,
             hole: e.a,
             screw: e.b,
-            axis,
+            axis: frame.z_axis(),
+            origin: frame.trans,
             out,
             deeper,
         });
@@ -1477,6 +1499,7 @@ fn solve_order_located_on(
                 withdrawals: chosen,
                 maneuvers: maneuvers.clone(),
                 withdrawal_pre: chosen_pre,
+                fastener_paths: BTreeMap::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
@@ -1695,6 +1718,7 @@ fn solve_order_located_on(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            fastener_paths: BTreeMap::new(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
@@ -1933,6 +1957,7 @@ fn solve_spring_order(
         carry_plans: BTreeMap::new(),
         carry_pairs: BTreeMap::new(),
         carry_refusals: BTreeMap::new(),
+        carry_blockers: BTreeMap::new(),
     };
     // ENVIRONMENT geometry (`reference(…)`, imports: the field, a string drawn for one pose)
     // is not mounted, so it is absent from this search as from the rigid one
@@ -1987,7 +2012,15 @@ fn solve_spring_order(
         Ok(_) => {}
     }
     let t_search = std::time::Instant::now();
-    let searched = search.withdraw(backend, present);
+    let mut searched = search.withdraw(backend, present.clone());
+    if search.exhausted && !search.carry_blockers.is_empty() {
+        // Retry with obstructions learned late in the first traversal. Keep the
+        // geometry certificates and the fully explored dead ends.
+        search.steps.clear();
+        search.exhausted = false;
+        search.states_left = n.saturating_add(BACKTRACK_STATES);
+        searched = search.withdraw(backend, present);
+    }
     crate::ride_assembly::note("  mounting search: the withdrawals", t_search);
     match searched {
         Err(d) => {
@@ -2034,6 +2067,7 @@ fn solve_spring_order(
                 withdrawals,
                 withdrawal_pre,
                 order,
+                fastener_paths,
                 mut spring_steps,
                 subassemblies,
                 carries,
@@ -2070,6 +2104,7 @@ fn solve_spring_order(
                 order,
                 withdrawals,
                 withdrawal_pre,
+                fastener_paths,
                 spring_steps,
                 subassemblies,
                 carries,
@@ -2084,6 +2119,7 @@ fn solve_spring_order(
 struct Mounted {
     withdrawals: Vec<Option<[f64; 3]>>,
     withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
+    fastener_paths: BTreeMap<usize, FastenerPath>,
     order: Vec<usize>,
     spring_steps: Vec<crate::spring_mount::SpringStep>,
     subassemblies: Vec<Subassembly>,
@@ -2100,6 +2136,9 @@ impl Mounted {
             let m = rec.member;
             self.withdrawals[m] = Some(rec.candidate.axis);
             self.withdrawal_pre[m] = rec.candidate.pre;
+            if let Some(path) = rec.fastener_path {
+                self.fastener_paths.insert(m, path);
+            }
             self.spring_steps.extend(rec.springs);
             let start = self.order.len();
             self.order.push(m);
@@ -2114,11 +2153,26 @@ impl Mounted {
                     },
                 );
             }
-            // A carry's guides follow its closing member (or the closer's whole group).
-            if let Some(carry) = rec.carry {
-                for &g in &carry.carriers {
-                    self.withdrawals[g] = Some(rec.candidate.axis);
-                    self.order.push(g);
+            // A carry's guides follow its closing member (or the closer's whole group), each
+            // CARRIER GROUP as one unit: its base, then its own pre-assembly (recorded as one
+            // [`Subassembly`], like the closer's group).
+            if let Some(mut carry) = rec.carry {
+                for (base, inner) in rec.carriers {
+                    let start = self.order.len();
+                    self.withdrawals[base] = Some(rec.candidate.axis);
+                    self.order.push(base);
+                    if let Some(inner) = inner {
+                        let at = self.subassemblies.len();
+                        self.extend(inner);
+                        self.subassemblies.insert(
+                            at,
+                            Subassembly {
+                                members: self.order[start..].to_vec(),
+                                axis: rec.candidate.axis,
+                            },
+                        );
+                    }
+                    carry.carrier_groups.push(self.order[start..].to_vec());
                 }
                 self.carries.push(carry);
             }
@@ -2287,6 +2341,37 @@ fn group_axes(geom: &LocatedGeom<'_>, group: &[usize]) -> Vec<[f64; 3]> {
     axes
 }
 
+/// One rigid sweep of a carry ([`SpringSearch::withdraw_carry`]).
+struct CarrySweep {
+    /// The member swept.
+    member: usize,
+    /// How far it moves along the carry's axis (mm).
+    travel: f64,
+    /// The present parts it is swept against.
+    against: Vec<bool>,
+    /// What the sweep is, for the message.
+    what: &'static str,
+    /// The other members of its carrier group, for the message (empty for a member that
+    /// moves on its own).
+    with: Vec<usize>,
+}
+
+/// The union of the boxes of `members` — the extent of a unit that moves as one (a carrier
+/// group), for its retraction ([`retraction_along`]). Empty members: an empty box.
+fn box_union(boxes: &[BBox], members: &[usize]) -> BBox {
+    let mut union = BBox {
+        min: [f64::INFINITY; 3],
+        max: [f64::NEG_INFINITY; 3],
+    };
+    for b in members.iter().filter_map(|&m| boxes.get(m)) {
+        for k in 0..3 {
+            union.min[k] = union.min[k].min(b.min[k]);
+            union.max[k] = union.max[k].max(b.max[k]);
+        }
+    }
+    union
+}
+
 /// How far a part with box `b` withdraws along unit `axis` to clear every box in `boxes`
 /// (the whole assembly's extent along it) plus the margin — the straight candidates' rule.
 fn retraction_along(boxes: &[BBox], b: &BBox, axis: [f64; 3]) -> f64 {
@@ -2319,6 +2404,7 @@ struct StepRec {
     member: usize,
     /// Its certified withdrawal (a group's: the direction the whole group left along).
     candidate: Candidate,
+    fastener_path: Option<FastenerPath>,
     /// The spring actions it caused.
     springs: Vec<crate::spring_mount::SpringStep>,
     /// The spring sites whose held closing member this withdrawal begins to hold (in the
@@ -2326,6 +2412,10 @@ struct StepRec {
     releases: Vec<usize>,
     /// A subassembly withdrawn as one unit: its members' own pre-assembly withdrawals.
     group: Option<Vec<StepRec>>,
+    /// A CARRY's CARRIER GROUPS, in the order they go in: each group's base and, for a group
+    /// of more than one member, its own pre-assembly withdrawals (as [`Self::group`]). Empty
+    /// unless [`Self::carry`] is set.
+    carriers: Vec<(usize, Option<Vec<StepRec>>)>,
     /// A CARRY ([`SpringSearch::withdraw_carry`]): `member` (the closing member) brought
     /// home by its guides.
     carry: Option<Carry>,
@@ -2335,6 +2425,8 @@ struct StepRec {
 enum Trial {
     /// A member's straight (`false`) or L-shaped (`true`) withdrawals.
     Single(usize, bool),
+    /// A screw that changes orientation once it has disengaged.
+    TiltFastener(usize),
     /// The subassemblies ([`SpringSearch::withdraw_groups`]) whose withdrawal begins a
     /// hold (`true`) or not.
     Groups(bool),
@@ -2386,10 +2478,11 @@ struct SpringSearch<'a> {
     /// The carries' sampled pair verdicts, by axis and travel bits
     /// ([`Self::translation_clear`]).
     carry_pairs: BTreeMap<([u64; 3], u64), PairMemo>,
-    /// The deepest refusal (by search depth, the first of equal ones) of each closing
-    /// member's carry ([`Self::withdraw_carry`]): such a member goes in no other way, so when
-    /// the search stalls with it left this is why.
-    carry_refusals: BTreeMap<usize, (usize, crate::diag::Diagnostic)>,
+    /// One reason per closing member when its carry is unproven. Prefer states with more
+    /// of the guides' resting riders grouped with them, then deeper states.
+    carry_refusals: BTreeMap<usize, ((usize, usize), crate::diag::Diagnostic)>,
+    /// Parts witnessed obstructing a carry, by closing member. These only order trials.
+    carry_blockers: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 impl SpringSearch<'_> {
@@ -2462,27 +2555,97 @@ impl SpringSearch<'_> {
         // member's straight withdrawal before paying for those two-leg sweeps.
         // Then the pre-assembled subassemblies ([`Self::withdraw_groups`]); the
         // withdrawals that begin a hold come last.
+        // Try the carry before dismantling a carrier group. Otherwise the reverse search
+        // eagerly removes the screws that make the guide and its plate one movable unit.
+        // Singles are still tried if the carry fails in this state.
+        let carrier_member = self.carrier_priority(&present);
         let mut trials = Vec::new();
-        for hold in [false, true] {
-            for bent in [false, true] {
-                for &m in &members {
-                    if begins[m] == hold {
-                        trials.push(Trial::Single(m, bent));
-                    }
+        let mut priority = self.carry_blocker_priority(&present);
+        let held_carry = self.carry_plans.keys().any(|b| held.contains(b));
+        if held_carry {
+            trials.push(Trial::Carry);
+        }
+        for &m in &members {
+            priority[m] &= !carrier_member[m] && !begins[m];
+            if priority[m] {
+                trials.extend([Trial::Single(m, false), Trial::Single(m, true)]);
+                if !self.screws[m].is_empty() {
+                    trials.push(Trial::TiltFastener(m));
                 }
             }
-            trials.push(Trial::Groups(hold));
         }
-        // The carries come last — unless one carries a HELD closing member: like a held
-        // member's own withdrawal (above), it is tried first, so the hold spans few steps.
-        if self.carry_plans.keys().any(|b| held.contains(b)) {
-            trials.insert(0, Trial::Carry);
-        } else {
-            trials.push(Trial::Carry);
+        for deferred in [false, true] {
+            if deferred && !held_carry {
+                trials.push(Trial::Carry);
+            }
+            for hold in [false, true] {
+                for bent in [false, true] {
+                    for &m in &members {
+                        if !priority[m] && carrier_member[m] == deferred && begins[m] == hold {
+                            trials.push(Trial::Single(m, bent));
+                        }
+                    }
+                }
+                for &m in &members {
+                    if !priority[m]
+                        && carrier_member[m] == deferred
+                        && begins[m] == hold
+                        && !self.screws[m].is_empty()
+                    {
+                        trials.push(Trial::TiltFastener(m));
+                    }
+                }
+                if !deferred {
+                    trials.push(Trial::Groups(hold));
+                }
+            }
         }
         for trial in trials {
             let (m, bent) = match trial {
                 Trial::Single(m, bent) => (m, bent),
+                Trial::TiltFastener(m) => {
+                    if tried_removal[m] {
+                        continue;
+                    }
+                    let mark = backend.arena_mark();
+                    let path = self.tilt_fastener(backend, &present, m);
+                    if let Err(e) = backend.arena_truncate(mark) {
+                        return Err(self.warning(&e.message));
+                    }
+                    let Some((candidate, path)) = path else {
+                        continue;
+                    };
+                    let mut remaining = present.clone();
+                    remaining[m] = false;
+                    let releases = match self.scene.hold_transition(&present, &remaining) {
+                        Ok(releases) => releases,
+                        Err(d) => {
+                            unresolved.get_or_insert(d);
+                            continue;
+                        }
+                    };
+                    tried_removal[m] = true;
+                    descended = true;
+                    self.steps.push(StepRec {
+                        member: m,
+                        candidate,
+                        fastener_path: Some(path),
+                        springs: Vec::new(),
+                        releases,
+                        group: None,
+                        carriers: Vec::new(),
+                        carry: None,
+                    });
+                    let result = self.withdraw(backend, remaining);
+                    if result.is_ok() || self.exhausted {
+                        return result;
+                    }
+                    self.steps.pop();
+                    if let Err(d) = result {
+                        unresolved.get_or_insert(d);
+                    }
+                    continue;
+                }
                 Trial::Carry => {
                     let mut errors = Vec::new();
                     let mut refused = None;
@@ -2844,9 +3007,11 @@ impl SpringSearch<'_> {
                         self.steps.push(StepRec {
                             member: m,
                             candidate: *candidate,
+                            fastener_path: None,
                             springs: step,
                             releases,
                             group: None,
+                            carriers: Vec::new(),
                             carry: None,
                         });
                         let result = self.withdraw(backend, remaining);
@@ -2895,6 +3060,147 @@ impl SpringSearch<'_> {
         }
         self.failed.insert((present, self.sub_base), d.clone());
         Err(d)
+    }
+
+    fn tilt_fastener(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        m: usize,
+    ) -> Option<(Candidate, FastenerPath)> {
+        if !self.attached[m].is_empty()
+            || self.scene.is_spring_seat(m)
+            || !self.geom.both_ways[m]
+            || !matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
+        {
+            return None;
+        }
+        let extra = &self.geom.extra[m];
+        if extra.unbuilt
+            || extra.carved_self.is_some()
+            || !extra.partners.is_empty()
+            || !extra.press.is_empty()
+            || !extra.locked_by.is_empty()
+        {
+            return None;
+        }
+        let mut engaged = self.screws[m]
+            .iter()
+            .filter(|s| present[s.hole] && present[s.thread]);
+        let screw = engaged.next()?;
+        if !screw.turns || screw.thread != m || engaged.next().is_some() {
+            return None;
+        }
+        let cut = self
+            .geom
+            .screw_cuts
+            .iter()
+            .find(|c| c.hole == screw.hole && c.screw == m)?;
+        let lead = screw.disengagement?[0] + FASTENER_EXIT_CLEARANCE_MM;
+        let outward = cut.axis.map(|x| -x);
+        if !lead.is_finite() || lead <= 0.0 {
+            return None;
+        }
+        let bounds = self.geom.sboxes[m]?;
+        let body = self.geom.handles[m];
+        let mut obstacles = Vec::new();
+        for (o, &is_present) in present.iter().enumerate() {
+            if o == m || !is_present {
+                continue;
+            }
+            let whole = (self.geom.handles[o], self.geom.sboxes[o]?);
+            let (stationary, b) = if o == cut.hole {
+                (cut.out.0, cut.out.1?)
+            } else {
+                whole
+            };
+            let checked = continuous_slide_status(
+                backend,
+                body,
+                &bounds,
+                stationary,
+                &b,
+                outward,
+                lead,
+                PRESS_FIT_ALLOWANCE,
+                self.geom.coax.contains(m, o),
+            );
+            if checked != Status::Pass {
+                if crate::ride_assembly::profiling() {
+                    eprintln!("[assembly-profile]     mounting search: tilted withdrawal of {} cannot certify its {lead:.3} mm lead past {} ({checked:?})", self.member(m), self.member(o));
+                }
+                return None;
+            }
+            obstacles.push(whole);
+        }
+        for (stationary, b) in self.scene.carried_hardware(present)? {
+            if continuous_slide_status(
+                backend,
+                body,
+                &bounds,
+                stationary,
+                &b,
+                outward,
+                lead,
+                PRESS_FIT_ALLOWANCE,
+                false,
+            ) != Status::Pass
+            {
+                return None;
+            }
+            obstacles.push((stationary, b));
+        }
+        if !self
+            .scene
+            .transition(backend, present, m, outward, lead, true)
+            .ok()?
+            .is_empty()
+        {
+            return None;
+        }
+        let springs = self.scene.departure_spring_bounds(present);
+        let scene_bounds: Vec<_> = obstacles
+            .iter()
+            .map(|&(_, bounds)| bounds)
+            .chain(springs.iter().copied())
+            .collect();
+        let tip = (0..3)
+            .map(|i| {
+                let side = if outward[i] >= 0.0 {
+                    bounds.min[i]
+                } else {
+                    bounds.max[i]
+                };
+                (side - cut.origin[i]) * outward[i]
+            })
+            .sum::<f64>();
+        let pivot = std::array::from_fn(|i| cut.origin[i] + outward[i] * tip);
+        let t0 = std::time::Instant::now();
+        let path = fastener_path::Search {
+            body,
+            bounds,
+            obstacles: &obstacles,
+            scene_bounds: &scene_bounds,
+            springs: &springs,
+            outward,
+            pivot,
+            lead,
+        }
+        .find(backend);
+        if crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]     mounting search: tilted withdrawal of {} (lead {lead:.3} mm): {} in {:.2} s",
+                self.member(m), if path.is_some() { "certified" } else { "no path found" }, t0.elapsed().as_secs_f64()
+            );
+        }
+        Some((
+            Candidate {
+                axis: outward,
+                retraction: lead,
+                pre: None,
+            },
+            path?,
+        ))
     }
 
     /// Whether closing member `b` leaves by a PLAIN straight withdrawal only, so that a
@@ -3301,9 +3607,11 @@ impl SpringSearch<'_> {
                         retraction: travel,
                         pre: None,
                     },
+                    fastener_path: None,
                     springs: Vec::new(),
                     releases,
                     group: Some(inner),
+                    carriers: Vec::new(),
                     carry: None,
                 });
                 match self.withdraw(backend, after) {
@@ -3324,22 +3632,32 @@ impl SpringSearch<'_> {
     /// closing member `b` goes in to one stroke short of its seat with its coils relaxed and is
     /// held there, each guide that carries it goes in through `b` and its coil until its stop
     /// meets `b`, and `b` and its guides go home together through the closing stroke. Here,
-    /// in reverse, the unit leaves at once. For a carry open to `b`
-    /// ([`Self::guide_conflicts`]) whose unit is in `present` — no fixed, carried or
-    /// carrying member, every one plain ([`Self::plain`]), no printed screw engaged, the
-    /// coils ready ([`crate::spring_mount::Scene::carry_ready`]) and the hold transition
-    /// allowed — it certifies, each member swept straight along the carry's axis from its
-    /// finished pose on the sampled sweeps and CONTINUOUSLY ([`Self::translation_clear`]):
+    /// in reverse, the unit leaves at once. The unit is made of UNITS that each move as one:
+    /// `b`'s fastened group ([`Self::closer_group`]) and the CARRIER GROUPS
+    /// ([`Self::carrier_groups`]) — a guide with the present parts fastened to it (a plate
+    /// resting on the shoulders of two guides and screwed to both), put together on the bench
+    /// and threaded in as one. For a carry open to `b` ([`Self::guide_conflicts`]) whose unit
+    /// is in `present` — no fixed, carried or carrying member, every one plain
+    /// ([`Self::plain`]), no printed screw engaged across two units, the coils ready
+    /// ([`crate::spring_mount::Scene::carry_ready`]) and the hold transition allowed — it
+    /// certifies, each member swept straight along the carry's axis from its finished pose on
+    /// the sampled sweeps and CONTINUOUSLY ([`Self::translation_clear`]):
     ///
     /// - the STROKE: every member of the unit over the stroke, against every present part
     ///   outside it;
-    /// - `b`'s approach: over its retraction past the assembly, against the parts outside the
-    ///   unit (its guides are not in yet; the path from one stroke out is part of it);
-    /// - each guide's approach: over its retraction plus the stroke, against every other
-    ///   present part — the parts that stay at their finished poses (its path from its stop
-    ///   pose out is part of it), and `b` and the other guides at their stroke-out poses
-    ///   (relative to them it moves over its retraction at most);
-    /// - the coils' envelopes ([`crate::spring_mount::Scene::carry_coils`]).
+    /// - `b`'s approach: every member of its group over its retraction past the assembly,
+    ///   against the parts outside the unit (its guides are not in yet; the path from one
+    ///   stroke out is part of it);
+    /// - each carrier group's approach: every one of its members over the group's threading
+    ///   travel (its box union's retraction plus the stroke — they move together), against
+    ///   every present part outside THAT group — the parts that stay at their finished poses
+    ///   (its path from its stop pose out is part of it), and `b`'s group and the other
+    ///   carrier groups at their stroke-out poses (relative to them it moves over the
+    ///   retraction at most);
+    /// - the hardware each unit carries in ([`Self::carried_hardware`]), swept like a member;
+    /// - the coils' envelopes ([`crate::spring_mount::Scene::carry_coils`]);
+    /// - and every unit of more than one member is pre-assemblable on its own
+    ///   ([`Self::subassembly`]).
     ///
     /// Returns `Ok(true)` when a carry led to a complete order; a failure after the descent
     /// goes to `errors`, the first refused sweep to `refused`.
@@ -3380,9 +3698,42 @@ impl SpringSearch<'_> {
                 self.skip_carry(b, "a carrier or a fixed part is fastened to it", refused);
                 continue;
             };
-            let unit: Vec<usize> = group.iter().chain(&plan.carriers).copied().collect();
+            // The CARRIER GROUPS: each guide with the present parts fastened to it goes in as
+            // one pre-assembled unit (today's single guide is a group of one).
+            let Some(carrier_groups) = self.carrier_groups(present, b, &group, &plan.carriers)
+            else {
+                self.skip_carry(
+                    b,
+                    "a guide is fastened to the closing member's own group",
+                    refused,
+                );
+                continue;
+            };
+            // Prefer a diagnosed obstruction with the resting riders still fastened to
+            // their guides over a later stall after dismantling that carrier group.
+            let riding = geom
+                .graph
+                .edges
+                .iter()
+                .filter(|e| {
+                    plan.carriers.contains(&e.a)
+                        && matches!(
+                            geom.design.connectors[e.connector].kind,
+                            ConnectorKind::Rest { .. }
+                        )
+                        && carrier_groups
+                            .iter()
+                            .any(|g| g.contains(&e.a) && g.contains(&e.b))
+                })
+                .count();
+            // The carry's UNITS, each moving as one: the closer's group, then the carrier
+            // groups in the order they go in.
+            let units: Vec<Vec<usize>> = std::iter::once(group.clone())
+                .chain(carrier_groups.iter().cloned())
+                .collect();
+            let unit_of = |m: usize| units.iter().position(|u| u.contains(&m));
+            let unit: Vec<usize> = units.iter().flatten().copied().collect();
             let inside: Vec<bool> = (0..n).map(|m| unit.contains(&m)).collect();
-            let grouped: Vec<bool> = (0..n).map(|m| group.contains(&m)).collect();
             let carried = |m: usize| self.attached.iter().any(|g| g.contains(&m));
             if let Some(&m) = unit.iter().find(|&&m| {
                 self.fixed[m]
@@ -3400,48 +3751,38 @@ impl SpringSearch<'_> {
             }
             if let Some(&m) = unit.iter().find(|&&m| {
                 self.screws[m].iter().any(|s| {
-                    here(s.hole) && here(s.thread) && !(grouped[s.hole] && grouped[s.thread])
+                    here(s.hole)
+                        && here(s.thread)
+                        && !(unit_of(s.hole).is_some() && unit_of(s.hole) == unit_of(s.thread))
                 })
             }) {
                 let why = format!("{} is still in a printed thread", self.member(m));
                 self.skip_carry(b, &why, refused);
                 continue;
             }
-            if !self.scene.carry_ready(present, &plan, &grouped) {
+            if !self.scene.carry_ready(present, &plan, &units) {
                 self.skip_carry(
                     b,
                     "its coils are not ready (another spring installed or a leaf standing, \
-                     hardware on a guide or out of its group, or no hold)",
+                     hardware between units or outside its unit, or no hold)",
                     refused,
                 );
                 continue;
             }
-            // Two guides fastened to each other (bonded, screwed, keyed): the carry threads
-            // each in on its own, which the fastening does not let them.
-            if let Some((g, h)) = self.geom.graph.edges.iter().find_map(|e| {
-                let joined = plan.carriers.contains(&e.a)
-                    && plan.carriers.contains(&e.b)
-                    && e.a != e.b
-                    && self
-                        .geom
-                        .design
-                        .connectors
-                        .get(e.connector)
-                        .is_some_and(|c| binds(c.kind));
-                joined.then_some((e.a, e.b))
-            }) {
-                let why = format!(
-                    "its guides {} and {} are fastened to each other",
-                    self.member(g.min(h)),
-                    self.member(g.max(h))
-                );
-                self.skip_carry(b, &why, refused);
-                continue;
+            // Every unit's own hardware (bolts, panel nuts): installed while that unit is put
+            // together, it comes in with it.
+            let mut hardware: Vec<Vec<(Handle, BBox)>> = Vec::with_capacity(units.len());
+            for u in &units {
+                let mask: Vec<bool> = (0..n).map(|m| u.contains(&m)).collect();
+                match self.scene.carried_hardware(&mask) {
+                    Some(items) => hardware.push(items),
+                    None => break,
+                }
             }
-            let Some(hardware) = self.scene.carried_hardware(&grouped) else {
+            if hardware.len() < units.len() {
                 self.skip_carry(b, "the hardware carried in with it is unmeasured", refused);
                 continue;
-            };
+            }
             let mut after = present.to_vec();
             for &m in &unit {
                 after[m] = false;
@@ -3453,41 +3794,85 @@ impl SpringSearch<'_> {
             let axis = plan.axis;
             let stroke = plan.stroke;
             let outside: Vec<bool> = (0..n).map(|o| present[o] && !inside[o]).collect();
-            let mut sweeps: Vec<(usize, f64, Vec<bool>, &str)> = unit
-                .iter()
-                .map(|&m| (m, stroke, outside.clone(), "the carry stroke"))
-                .collect();
-            let mut riders = Vec::with_capacity(group.len());
-            for &m in &group {
-                let travel = retraction_along(&geom.boxes, &geom.boxes[m], axis);
-                sweeps.push((
-                    m,
-                    travel,
-                    outside.clone(),
-                    "the approach to its carried start",
-                ));
-                riders.push((m, travel));
-            }
-            // A guide comes in from beyond every member AND the carried hardware (which can
-            // stand out past every member's box): its threading starts clear of both.
+            let Some(staying_hardware) = self.scene.carried_hardware(&outside) else {
+                self.skip_carry(b, "the hardware outside the carry is unmeasured", refused);
+                continue;
+            };
             let reach: Vec<BBox> = geom
                 .boxes
                 .iter()
                 .copied()
-                .chain(hardware.iter().map(|&(_, bounds)| bounds))
+                .chain(hardware.iter().flatten().map(|&(_, bounds)| bounds))
+                .chain(staying_hardware.iter().map(|&(_, bounds)| bounds))
                 .collect();
-            let mut threading = Vec::with_capacity(plan.carriers.len());
-            for &g in &plan.carriers {
-                let travel = retraction_along(&reach, &geom.boxes[g], axis) + stroke;
-                let mut others = present.to_vec();
-                others[g] = false;
-                sweeps.push((g, travel, others, "the approach through the closing member"));
-                threading.push((g, travel));
+            let travels: Vec<f64> = units
+                .iter()
+                .zip(&hardware)
+                .map(|(members, hardware)| {
+                    let mut bounds = box_union(&geom.boxes, members);
+                    for &(_, h) in hardware {
+                        for i in 0..3 {
+                            bounds.min[i] = bounds.min[i].min(h.min[i]);
+                            bounds.max[i] = bounds.max[i].max(h.max[i]);
+                        }
+                    }
+                    retraction_along(&reach, &bounds, axis) + stroke
+                })
+                .collect();
+            let approach = travels[0];
+            // Against stationary geometry the stroke and approach use the same path.
+            // Earlier units stand one stroke out when the next unit threads through them.
+            let mut sweeps: Vec<_> = unit
+                .iter()
+                .map(|&member| CarrySweep {
+                    member,
+                    travel: stroke,
+                    against: outside.clone(),
+                    what: "the carry stroke",
+                    with: Vec::new(),
+                })
+                .collect();
+            for (i, members) in units.iter().enumerate() {
+                let earlier: Vec<bool> =
+                    (0..n).map(|m| unit_of(m).is_some_and(|u| u < i)).collect();
+                for &m in members {
+                    let what = if i == 0 {
+                        "the approach to its carried start"
+                    } else {
+                        "the approach through the closing member"
+                    };
+                    sweeps.push(CarrySweep {
+                        member: m,
+                        travel: travels[i],
+                        against: outside.clone(),
+                        what,
+                        with: members.iter().copied().filter(|&x| x != m).collect(),
+                    });
+                    if i > 0 {
+                        sweeps.push(CarrySweep {
+                            member: m,
+                            travel: travels[i] - stroke,
+                            against: earlier.clone(),
+                            what,
+                            with: members.iter().copied().filter(|&x| x != m).collect(),
+                        });
+                    }
+                }
             }
             let mut failure = None;
-            for (m, travel, against, what) in sweeps {
-                let (status, obstacle) =
-                    self.translation_clear(backend, m, axis, travel, &against)?;
+            for sweep in &sweeps {
+                let (status, obstacle) = self.translation_clear(
+                    backend,
+                    sweep.member,
+                    axis,
+                    sweep.travel,
+                    &sweep.against,
+                )?;
+                if status == Status::Fail {
+                    if let Some(o) = obstacle.filter(|&o| outside[o] && !self.fixed[o]) {
+                        self.carry_blockers.entry(b).or_default().insert(o);
+                    }
+                }
                 if status != Status::Pass {
                     let verb = if status == Status::Fail {
                         "collides with"
@@ -3496,65 +3881,98 @@ impl SpringSearch<'_> {
                     };
                     let mut message = format!(
                         "{} of {} ({} mm {}) {verb}",
-                        what,
-                        self.member(m),
-                        crate::mounting::fmt(travel),
+                        sweep.what,
+                        self.member(sweep.member),
+                        crate::mounting::fmt(sweep.travel),
                         crate::mounting::direction_words(axis.map(|x| -x)),
                     );
                     match obstacle {
                         Some(o) => message.push_str(&format!(" {}", self.member(o))),
                         None => message.push_str(" a present part"),
                     }
+                    if !sweep.with.is_empty() {
+                        let with: Vec<String> =
+                            sweep.with.iter().map(|&x| self.member(x)).collect();
+                        message.push_str(&format!(
+                            " (it comes in pre-assembled with {})",
+                            crate::mounting::and_list(&with)
+                        ));
+                    }
                     failure = Some(self.warning(&message));
                     break;
                 }
             }
-            // The hardware fastening the group's members to each other was put in on the
-            // bench: it comes in with the group, swept like a member against the parts
-            // outside the unit (its stroke moves it with everything it could meet in the unit),
-            // and each guide threading in through the group is swept against it like against
-            // the group's members (relative to them it moves its threading travel at most).
+            // Check the same paths for pairs containing hardware. Seated hardware inside
+            // a bench-assembled unit moves rigidly with its members.
             let mark = backend.arena_mark();
             if failure.is_none() {
-                'hardware: for &(handle, bounds) in &hardware {
-                    for &(g, travel) in &threading {
-                        let status = continuous_translation_status(
-                            backend,
-                            geom.handles[g],
-                            handle,
-                            (geom.boxes[g], bounds),
-                            axis,
-                            travel,
-                        );
-                        if status != Status::Pass {
-                            failure = Some(self.warning(&format!(
-                                "the approach through the closing member of {} ({} mm {}) is \
-                                 not certified clear of the hardware carried in with {}",
-                                self.member(g),
-                                crate::mounting::fmt(travel),
-                                crate::mounting::direction_words(axis.map(|x| -x)),
-                                self.member(b)
-                            )));
-                            break 'hardware;
+                'hardware: for (i, members) in units.iter().enumerate() {
+                    let owner = self.member(if i == 0 { b } else { group_base(geom, members) });
+                    for &(handle, bounds) in &hardware[i] {
+                        for o in (0..n).filter(|&o| outside[o] || unit_of(o).is_some_and(|u| u < i))
+                        {
+                            let travel = if outside[o] {
+                                travels[i]
+                            } else {
+                                travels[i] - stroke
+                            };
+                            if continuous_translation_status(
+                                backend,
+                                handle,
+                                geom.handles[o],
+                                (bounds, geom.boxes[o]),
+                                axis,
+                                travel,
+                            ) != Status::Pass
+                            {
+                                failure = Some(self.warning(&format!(
+                                    "the hardware carried in with {owner} is not certified clear of {}",
+                                    self.member(o)
+                                )));
+                                break 'hardware;
+                            }
                         }
                     }
-                    let travel = retraction_along(&geom.boxes, &bounds, axis);
-                    for o in (0..n).filter(|&o| outside[o]) {
-                        let status = continuous_translation_status(
-                            backend,
-                            handle,
-                            geom.handles[o],
-                            (bounds, geom.boxes[o]),
-                            axis,
-                            travel,
-                        );
-                        if status != Status::Pass {
-                            failure = Some(self.warning(&format!(
-                                "the hardware carried in with {} is not certified clear of {}",
-                                self.member(b),
-                                self.member(o)
-                            )));
-                            break 'hardware;
+                    let parts = members
+                        .iter()
+                        .map(|&m| (geom.handles[m], geom.boxes[m], self.member(m)));
+                    let fittings = hardware[i]
+                        .iter()
+                        .map(|&(h, b)| (h, b, format!("the hardware carried in with {owner}")));
+                    for (handle, bounds, moving) in parts.chain(fittings) {
+                        for (fixed, travel, stationary) in std::iter::once((
+                            &staying_hardware,
+                            travels[i],
+                            "installed hardware".to_owned(),
+                        ))
+                        .chain(hardware[..i].iter().enumerate().map(|(j, h)| {
+                            let owner = if j == 0 {
+                                b
+                            } else {
+                                group_base(geom, &units[j])
+                            };
+                            (
+                                h,
+                                travels[i] - stroke,
+                                format!("the hardware carried in with {}", self.member(owner)),
+                            )
+                        })) {
+                            for &(other, other_bounds) in fixed {
+                                if continuous_translation_status(
+                                    backend,
+                                    handle,
+                                    other,
+                                    (bounds, other_bounds),
+                                    axis,
+                                    travel,
+                                ) != Status::Pass
+                                {
+                                    failure = Some(self.warning(&format!(
+                                        "{moving} is not certified clear of {stationary} during the carry"
+                                    )));
+                                    break 'hardware;
+                                }
+                            }
                         }
                     }
                 }
@@ -3563,21 +3981,27 @@ impl SpringSearch<'_> {
                 return Err(self.warning(&e.message));
             }
             if let Some(d) = failure {
-                self.refuse_carry(b, &d);
+                self.refuse_carry(b, riding, &d);
                 refused.get_or_insert(d);
                 continue;
             }
             let mark = backend.arena_mark();
+            // Every member of the unit with the travel of the unit it moves with.
+            let moves: Vec<(usize, f64)> = units
+                .iter()
+                .zip(&travels)
+                .flat_map(|(members, &travel)| members.iter().map(move |&m| (m, travel)))
+                .collect();
             let coils = self
                 .scene
-                .carry_coils(backend, present, &plan, &inside, &riders, &threading);
+                .carry_coils(backend, present, &plan, &inside, approach, &moves);
             if let Err(e) = backend.arena_truncate(mark) {
                 return Err(self.warning(&e.message));
             }
             let springs = match coils {
                 Ok(springs) => springs,
                 Err(d) => {
-                    self.refuse_carry(b, &d);
+                    self.refuse_carry(b, riding, &d);
                     refused.get_or_insert(d);
                     continue;
                 }
@@ -3591,7 +4015,7 @@ impl SpringSearch<'_> {
                             "the parts fastened to {} cannot be put together with it on their own",
                             self.member(b)
                         ));
-                        self.refuse_carry(b, &d);
+                        self.refuse_carry(b, riding, &d);
                         refused.get_or_insert(d);
                         continue;
                     }
@@ -3599,7 +4023,33 @@ impl SpringSearch<'_> {
             } else {
                 (b, None)
             };
-            let approach = riders.iter().map(|&(_, t)| t).fold(0.0, f64::max);
+            // So must every CARRIER GROUP of more than one member: the person puts it together
+            // on the bench and threads it in as one (a single guide goes in on its own).
+            let mut carriers: Vec<(usize, Option<Vec<StepRec>>)> =
+                Vec::with_capacity(carrier_groups.len());
+            let mut unproven = None;
+            for cg in &carrier_groups {
+                if cg.len() == 1 {
+                    carriers.push((cg[0], None));
+                    continue;
+                }
+                match self.subassembly(backend, cg)? {
+                    Some(inner) => carriers.push((group_base(geom, cg), Some(inner))),
+                    None => {
+                        let who: Vec<String> = cg.iter().map(|&m| self.member(m)).collect();
+                        unproven = Some(self.warning(&format!(
+                            "{}, fastened to each other, cannot be put together on their own",
+                            crate::mounting::and_list(&who)
+                        )));
+                        break;
+                    }
+                }
+            }
+            if let Some(d) = unproven {
+                self.refuse_carry(b, riding, &d);
+                refused.get_or_insert(d);
+                continue;
+            }
             self.steps.push(StepRec {
                 member: base,
                 candidate: Candidate {
@@ -3607,14 +4057,19 @@ impl SpringSearch<'_> {
                     retraction: approach,
                     pre: None,
                 },
+                fastener_path: None,
                 springs,
                 releases,
                 group: inner,
+                carriers,
                 carry: Some(Carry {
                     closer: b,
                     carriers: plan.carriers.clone(),
                     stroke,
                     threads: plan.threads.clone(),
+                    // Filled in mounting order by the read-back ([`Mounted::extend`]).
+                    carrier_groups: Vec::new(),
+                    center_coils: plan.center_coils,
                 }),
             });
             match self.withdraw(backend, after) {
@@ -3644,20 +4099,27 @@ impl SpringSearch<'_> {
             "the carry of {} is not tried here: {why}",
             self.member(b)
         ));
-        self.refuse_carry(b, &d);
+        self.refuse_carry(b, 0, &d);
         refused.get_or_insert(d);
     }
 
-    /// Record a refusal `d` of closing member `b`'s carry at the current depth
-    /// ([`Self::carry_refusals`]).
-    fn refuse_carry(&mut self, b: usize, d: &crate::diag::Diagnostic) {
+    /// Record the carry obstruction, taking into account which riders still travel with
+    /// the guides ([`Self::carry_refusals`]).
+    fn refuse_carry(&mut self, b: usize, riders: usize, d: &crate::diag::Diagnostic) {
         let depth = self.steps.len();
+        let progress = (riders, depth);
         if self
             .carry_refusals
             .get(&b)
-            .is_none_or(|&(deepest, _)| depth > deepest)
+            .is_none_or(|&(best, _)| progress > best)
         {
-            self.carry_refusals.insert(b, (depth, d.clone()));
+            if crate::ride_assembly::profiling() {
+                eprintln!(
+                    "[assembly-profile]     mounting search: carry of #{b} at depth {depth}: {}",
+                    d.message
+                );
+            }
+            self.carry_refusals.insert(b, (progress, d.clone()));
         }
     }
 
@@ -3692,6 +4154,147 @@ impl SpringSearch<'_> {
             }
         }
         Some((0..n).filter(|&m| inside[m]).collect())
+    }
+
+    /// Try a witnessed obstruction and the pins or screws that hold it before
+    /// dismantling unrelated parts. All withdrawals still go through their sweeps.
+    fn carry_blocker_priority(&self, present: &[bool]) -> Vec<bool> {
+        let mut priority = vec![false; present.len()];
+        if self.sub_base.is_some() {
+            return priority;
+        }
+        for (&closer, blockers) in &self.carry_blockers {
+            if !present[closer] {
+                continue;
+            }
+            for &m in blockers.iter().filter(|&&m| present[m]) {
+                priority[m] = true;
+                for e in &self.geom.graph.edges {
+                    let kind = self.geom.design.connectors[e.connector].kind;
+                    if e.b == m && matches!(kind, ConnectorKind::Pivot { .. }) {
+                        priority[e.a] = true;
+                    } else if e.a == m && kind.screw().is_some() {
+                        priority[e.b] = true;
+                    }
+                }
+            }
+        }
+        priority
+    }
+
+    /// Keep a rider that rests on a guide, and the fasteners holding it to the guide,
+    /// available for the carry. Stop the walk at the guides: a head screw or a foot
+    /// fitting on the opposite side of one may have to come out before the carry.
+    fn carrier_priority(&self, present: &[bool]) -> Vec<bool> {
+        let mut deferred = vec![false; present.len()];
+        if self.sub_base.is_some() {
+            return deferred;
+        }
+        let edges = &self.geom.graph.edges;
+        let connectors = &self.geom.design.connectors;
+        for plan in self.carry_plans.values() {
+            if !present[plan.closer] || !plan.carriers.iter().all(|&g| present[g]) {
+                continue;
+            }
+            let Some(groups) =
+                self.carrier_groups(present, plan.closer, &[plan.closer], &plan.carriers)
+            else {
+                continue;
+            };
+            for group in groups.iter().filter(|group| group.len() > 1) {
+                let mut riders: Vec<_> = edges
+                    .iter()
+                    .filter(|e| {
+                        plan.carriers.contains(&e.a)
+                            && group.contains(&e.b)
+                            && matches!(connectors[e.connector].kind, ConnectorKind::Rest { .. })
+                    })
+                    .map(|e| e.b)
+                    .collect();
+                for &g in group.iter().filter(|g| plan.carriers.contains(g)) {
+                    deferred[g] = true;
+                }
+                while let Some(m) = riders.pop() {
+                    if std::mem::replace(&mut deferred[m], true) {
+                        continue;
+                    }
+                    riders.extend(edges.iter().filter_map(|e| {
+                        let other = if e.a == m {
+                            e.b
+                        } else if e.b == m {
+                            e.a
+                        } else {
+                            return None;
+                        };
+                        (group.contains(&other)
+                            && !deferred[other]
+                            && binds(connectors[e.connector].kind))
+                        .then_some(other)
+                    }));
+                }
+            }
+        }
+        deferred
+    }
+
+    /// The CARRIER GROUPS of a carry in `present` ([`Self::withdraw_carry`]): one group per
+    /// connected component of `carriers` under the fastening relation ([`binds`]), each with
+    /// every present part reachable from it through fastenings without passing a fixed part
+    /// (the first seats the guides are fastened to) — the unit the person puts together on the
+    /// bench and threads in as one. A guide fastened to nothing else is a group of one, as
+    /// every guide was before. Each group ascending, the groups in the order of their first
+    /// guide; `None` when a guide is fastened to the closer's own `group` (no carry: the
+    /// closing member would have to come in with its guide).
+    fn carrier_groups(
+        &self,
+        present: &[bool],
+        closer: usize,
+        group: &[usize],
+        carriers: &[usize],
+    ) -> Option<Vec<Vec<usize>>> {
+        let n = present.len();
+        let seats = self.scene.axial_first_seats(closer);
+        let mut seen = vec![false; n];
+        let mut groups: Vec<Vec<usize>> = Vec::with_capacity(carriers.len());
+        for &c in carriers {
+            if c >= n || seen[c] {
+                continue;
+            }
+            let mut inside = vec![false; n];
+            inside[c] = true;
+            seen[c] = true;
+            let mut todo = vec![c];
+            while let Some(m) = todo.pop() {
+                for e in &self.geom.graph.edges {
+                    if !(e.a == m || e.b == m) {
+                        continue;
+                    }
+                    let other = if e.a == m { e.b } else { e.a };
+                    let fastened = self
+                        .geom
+                        .design
+                        .connectors
+                        .get(e.connector)
+                        .is_some_and(|k| binds(k.kind));
+                    if !fastened || other >= n || !present[other] || inside[other] {
+                        continue;
+                    }
+                    if group.contains(&other) {
+                        return None;
+                    }
+                    // A fixed part (a first seat) is no rider: the guides are fastened to it
+                    // after the carry, and the fastening is not traversed.
+                    if self.fixed[other] || seats.contains(&other) {
+                        continue;
+                    }
+                    inside[other] = true;
+                    seen[other] = true;
+                    todo.push(other);
+                }
+            }
+            groups.push((0..n).filter(|&m| inside[m]).collect());
+        }
+        Some(groups)
     }
 
     /// Member `m` translated `travel` mm along `axis` from its finished pose, against every
@@ -5951,6 +6554,7 @@ struct ScrewCut {
     screw: usize,
     /// The hole frame's `+Z` (into the hole, world).
     axis: [f64; 3],
+    origin: [f64; 3],
     /// The screw leaving OUT of the hole (or across it): the cut hole part and its box.
     out: (Handle, Option<BBox>),
     /// The screw going DEEPER through the hole; `None`: nothing is exempt that way (the
@@ -12182,20 +12786,20 @@ fn main() {
     /// two bodies' common volume is their boxes' overlap, their separation the boxes' gap,
     /// a body's collision mesh its box (none for the `unmeshed` ones: the kernel judges
     /// them). Counts the common-volume booleans.
-    struct BoxWorld {
+    pub(super) struct BoxWorld {
         inner: StubBackend,
         boxes: BTreeMap<Handle, BBox>,
         unmeshed: Vec<Handle>,
         booleans: usize,
         /// Whether `intersect` cuts a box down to a box (else it errors, like the default).
-        clips: bool,
+        pub(super) clips: bool,
         /// Every handle `collision_mesh` was asked to mesh, in order.
         meshed: Vec<Handle>,
     }
 
     impl BoxWorld {
         /// A world of `boxes` (`(min, max)` each) and their handles.
-        fn of(boxes: &[([f64; 3], [f64; 3])]) -> (BoxWorld, Vec<Handle>) {
+        pub(super) fn of(boxes: &[([f64; 3], [f64; 3])]) -> (BoxWorld, Vec<Handle>) {
             let mut w = BoxWorld {
                 inner: StubBackend::new(),
                 boxes: BTreeMap::new(),
@@ -12747,6 +13351,7 @@ fn main() {
             screw: 1,
             // Into the hole is -Z: the first leg (+Z) is the screw's way out.
             axis: [0.0, 0.0, -1.0],
+            origin: [0.0; 3],
             out: (h[3], trusted_box(&boxes[3])),
             deeper: None,
         });

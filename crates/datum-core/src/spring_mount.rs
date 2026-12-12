@@ -54,7 +54,7 @@ pub enum MountAction {
 mod carry;
 mod general;
 mod hold;
-pub(crate) use carry::{CarryPlan, CarryRefusal};
+pub(crate) use carry::{CarryPlan, CarryRefusal, CARRY_CENTERING_MM};
 use general::GeneralInstalled;
 
 #[derive(Clone, Copy)]

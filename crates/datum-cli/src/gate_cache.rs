@@ -258,6 +258,8 @@ struct OrderRec {
     /// An L-shaped withdrawal's first leg per member (axis, length), `f64::to_bits`.
     withdrawal_pre: Vec<Option<([u64; 3], u64)>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fastener_paths: Vec<FastenerPathRec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spring_steps: Vec<SpringStepRec>,
     /// The pre-assembled groups (members in pre-assembly order, axis `f64::to_bits`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -267,6 +269,14 @@ struct OrderRec {
     carries: Vec<CarryRec>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FastenerPathRec {
+    member: usize,
+    pivot: [u64; 3],
+    axis: [u64; 3],
+    poses: Vec<([u64; 3], u64)>,
+}
+
 /// One carry; its stroke `f64::to_bits` like [`LineRec::margin`].
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CarryRec {
@@ -274,6 +284,11 @@ struct CarryRec {
     carriers: Vec<usize>,
     stroke: u64,
     threads: Vec<(usize, usize)>,
+    /// Carrier groups in pre-assembly order. Older records have one unit per guide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    carrier_groups: Vec<Vec<usize>>,
+    #[serde(default)]
+    center_coils: bool,
 }
 
 fn is_zero(x: &u8) -> bool {
@@ -518,6 +533,22 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         carriers: c.carriers.clone(),
                         stroke: c.stroke.to_bits(),
                         threads: c.threads.clone(),
+                        carrier_groups: c.carrier_groups.clone(),
+                        center_coils: c.center_coils,
+                    })
+                    .collect(),
+                fastener_paths: o
+                    .fastener_paths
+                    .iter()
+                    .map(|(&member, path)| FastenerPathRec {
+                        member,
+                        pivot: vec_bits(path.pivot),
+                        axis: vec_bits(path.axis),
+                        poses: path
+                            .poses
+                            .iter()
+                            .map(|p| (vec_bits(p.offset), p.angle.to_bits()))
+                            .collect(),
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -655,6 +686,29 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         carriers: c.carriers,
                         stroke: f64::from_bits(c.stroke),
                         threads: c.threads,
+                        carrier_groups: c.carrier_groups,
+                        center_coils: c.center_coils,
+                    })
+                    .collect(),
+                fastener_paths: o
+                    .fastener_paths
+                    .into_iter()
+                    .map(|path| {
+                        (
+                            path.member,
+                            datum_core::insertion::FastenerPath {
+                                pivot: vec_of_bits(path.pivot),
+                                axis: vec_of_bits(path.axis),
+                                poses: path
+                                    .poses
+                                    .into_iter()
+                                    .map(|(offset, angle)| datum_core::insertion::FastenerPose {
+                                        offset: vec_of_bits(offset),
+                                        angle: f64::from_bits(angle),
+                                    })
+                                    .collect(),
+                            },
+                        )
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -1098,7 +1152,20 @@ mod tests {
                         carriers: vec![2, 3],
                         stroke: tight,
                         threads: vec![(2, 0), (3, 1)],
+                        carrier_groups: vec![vec![2, 4], vec![3]],
+                        center_coils: true,
                     }],
+                    fastener_paths: std::collections::BTreeMap::from([(
+                        2,
+                        datum_core::insertion::FastenerPath {
+                            pivot: [0.0, tight, 0.0],
+                            axis: [0.0, 0.0, 1.0],
+                            poses: vec![datum_core::insertion::FastenerPose {
+                                offset: [0.0, 10.0, 0.0],
+                                angle: 0.25,
+                            }],
+                        },
+                    )]),
                     withdrawal_pre: vec![
                         None,
                         Some(([0.0, 1.0, 0.0], 16.5)),
@@ -1113,6 +1180,10 @@ mod tests {
         let json = serde_json::to_vec(&entry_of(&key, &v)).unwrap();
         let back = verdict_of(serde_json::from_slice(&json).unwrap()).unwrap();
         assert_eq!(back.orders[0].1.spring_steps, v.orders[0].1.spring_steps);
+        assert_eq!(
+            back.orders[0].1.fastener_paths,
+            v.orders[0].1.fastener_paths
+        );
         // NaN != NaN, so compare every float bit for bit
         let bits = |o: &InsertionOrder| {
             let w: Vec<Option<[u64; 3]>> = o

@@ -203,6 +203,20 @@ pub struct CylindricalSpan {
     pub axial: [f64; 2],
 }
 
+/// A finished full-ring CONICAL surface relative to a guide locator — the lead-in
+/// ([`GeometryBackend::conical_spans`]). The origin lies at locator Z = 0 and the axis
+/// points towards +Z; `radius[k]` is the cone's radius at `axial[k]`, and `axial` is
+/// ascending. A cone face that does not cover a complete ring is not reported at all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConicalSpan {
+    /// The axial limits (mm) of the ring, ascending.
+    pub axial: [f64; 2],
+    /// The radius (mm) at `axial[0]` and at `axial[1]`.
+    pub radius: [f64; 2],
+    pub origin: [f64; 3],
+    pub axis: [f64; 3],
+}
+
 /// One component of an assembled STEP export
 /// ([`GeometryBackend::write_step_assembly`]): a placed solid, its product name, and
 /// its display colour (linear RGB in `0..=1`).
@@ -2356,6 +2370,27 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Vec<CylindricalSpan>> {
         Err(GeometryError::new(
             "this backend cannot measure cylindrical spring guides",
+        ))
+    }
+
+    /// The finished, FULL-RING conical surfaces of `member` in the locator frame — the
+    /// LEAD-INS of a guide (`spring_mount/carry.rs` NO CATCH): each a coaxial frustum with
+    /// its axial limits and the radius at each of them. `bore` asks for the faces whose
+    /// material lies outside them (a bore) instead of inside (a rod), exactly like
+    /// [`Self::cylindrical_spans`]; `nominal_radius` only orders the result. A cone face
+    /// that covers less than a complete ring (a trimmed, keyed or flattened taper) is NOT
+    /// reported, so a caller measures nothing for it and claims nothing.
+    ///
+    /// An empty result means the member has no such cone. A backend that cannot measure
+    /// (the dependency-free [`StubBackend`]) returns an `Err`, never a fabricated span.
+    fn conical_spans(
+        &mut self,
+        _member: Handle,
+        _nominal_radius: f64,
+        _bore: bool,
+    ) -> GeometryResult<Vec<ConicalSpan>> {
+        Err(GeometryError::new(
+            "this backend cannot measure conical spring guides",
         ))
     }
 

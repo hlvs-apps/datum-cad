@@ -9445,6 +9445,100 @@ rust::Vec<double> OcctCtx::cylindrical_spans(std::size_t member, double nominal_
   }
 }
 
+rust::Vec<double> OcctCtx::conical_spans(std::size_t member, double nominal_radius,
+                                         bool bore) const {
+  try {
+    struct Span {
+      double radius_lo, radius_hi, x, y, ax, ay, az, z_lo, z_hi;
+    };
+    constexpr double eps = 1e-7;
+    const double two_pi = 2.0 * M_PI;
+    const double cos_limit = std::cos(M_PI / 1800.0);
+    std::vector<Span> spans;
+    TopTools_IndexedMapOfShape faces;
+    for (TopExp_Explorer solid(at(member), TopAbs_SOLID); solid.More(); solid.Next()) {
+      TopExp::MapShapes(solid.Current(), TopAbs_FACE, faces);
+    }
+    if (faces.IsEmpty()) {
+      throw std::runtime_error("spring guide needs a solid with oriented faces");
+    }
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces(i));
+      const BRepAdaptor_Surface surface(face);
+      if (surface.GetType() != GeomAbs_Cone) {
+        continue;
+      }
+      const gp_Cone cone = surface.Cone();
+      const bool inward = cone.Direct() == (face.Orientation() == TopAbs_REVERSED);
+      if (inward != bore) {
+        continue;
+      }
+      const gp_Dir dir = cone.Axis().Direction();
+      if (std::abs(dir.Z()) < cos_limit) {
+        continue;
+      }
+      const gp_Pnt base = cone.Location();
+      const gp_Pnt origin = base.Translated(gp_Vec(dir) * (-base.Z() / dir.Z()));
+      if (std::hypot(origin.X(), origin.Y()) > 0.025 + eps) {
+        continue;
+      }
+      const gp_Dir axis = dir.Z() > 0.0 ? dir : dir.Reversed();
+      double u0, u1, v0, v1;
+      BRepTools::UVBounds(face, u0, u1, v0, v1);
+      // A COMPLETE RING only: a trimmed taper (a flat, a key, a notch in it) is not
+      // reported at all, so the caller measures nothing for it.
+      if (std::abs(u1 - u0 - two_pi) > eps) {
+        continue;
+      }
+      // Geom_ConicalSurface: P(u, v) = Loc + (R + v sin a) (cos u X + sin u Y) + v cos a Z,
+      // so |dP/dv| = 1 (v is the slant length) and the frustum's lateral area between
+      // v0 and v1 is pi (r0 + r1) |v1 - v0|.
+      const double semi = cone.SemiAngle();
+      const double r0 = cone.RefRadius() + v0 * std::sin(semi);
+      const double r1 = cone.RefRadius() + v1 * std::sin(semi);
+      const double z0 = base.Z() + v0 * std::cos(semi) * dir.Z();
+      const double z1 = base.Z() + v1 * std::cos(semi) * dir.Z();
+      if (!std::isfinite(r0) || !std::isfinite(r1) || !std::isfinite(z0) ||
+          !std::isfinite(z1) || r0 < -eps || r1 < -eps || std::abs(z1 - z0) <= eps) {
+        continue;
+      }
+      const double full_area = M_PI * (r0 + r1) * std::abs(v1 - v0);
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(face, props, 1e-10);
+      if (!(full_area > 0.0) ||
+          std::abs(props.Mass() - full_area) > eps * std::max(1.0, full_area)) {
+        continue;
+      }
+      const bool up = z0 <= z1;
+      spans.push_back({up ? r0 : r1, up ? r1 : r0, origin.X(), origin.Y(), axis.X(),
+                       axis.Y(), axis.Z(), std::min(z0, z1), std::max(z0, z1)});
+    }
+    std::sort(spans.begin(), spans.end(), [nominal_radius](const Span& a, const Span& b) {
+      const auto key = [nominal_radius](const Span& s) {
+        return std::tuple(std::abs(s.radius_lo - nominal_radius),
+                          std::abs(s.radius_hi - nominal_radius), s.z_lo, s.z_hi, s.radius_lo,
+                          s.radius_hi, s.x, s.y);
+      };
+      return key(a) < key(b);
+    });
+    rust::Vec<double> result;
+    for (const Span& s : spans) {
+      for (double value : {s.radius_lo, s.radius_hi, s.x, s.y, s.ax, s.ay, s.az, s.z_lo,
+                           s.z_hi}) {
+        result.push_back(value);
+      }
+    }
+    return result;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT spring lead-in: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;  // already a clear std::runtime_error (e.g. a stale arena handle)
+  } catch (...) {
+    // Never let a foreign exception reach cxx (it would terminate; also on a batch worker).
+    throw std::runtime_error("OCCT spring lead-in: unknown C++ exception");
+  }
+}
+
 // `common_volume` of two resolved shapes (its body; the caller translates the exceptions).
 // Every boolean here is NON-DESTRUCTIVE (its operands are never modified) and runs on one
 // thread, so it only READS the operands' shared TShapes: several may run at once on
