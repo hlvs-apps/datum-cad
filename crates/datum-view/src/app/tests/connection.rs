@@ -1,6 +1,11 @@
 //! Connecting, losing the connection and picking up where things were.
 
+use std::net::TcpListener;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+
 use super::*;
+use crate::app::link::{dial, LinkEvent, LinkState};
 
 fn wait(rig: &mut Rig, seconds: f64) {
     // One step is a quarter of a second.
@@ -149,4 +154,64 @@ fn a_refused_message_comes_back_to_be_corrected() {
     let server = rig.server.get();
     assert_eq!(server.sent()[1].picks, server.sent()[0].picks);
     assert_ne!(server.sent()[1].client_id, server.sent()[0].client_id);
+}
+
+/// The link alone, over a real socket: hello, a scene, a cut line, and the way back.
+#[test]
+fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let (heard, hears) = channel();
+    let server = std::thread::spawn(move || {
+        for generation in [1, 2] {
+            let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            heard.send(ws.read().unwrap().into_text().unwrap()).unwrap();
+            let hello = ServerMsg::Hello {
+                proto: PROTO_VERSION,
+                datum: "test".into(),
+                title: "kopf".into(),
+            };
+            let text = serde_json::to_string(&hello).unwrap();
+            ws.send(tungstenite::Message::Text(text)).unwrap();
+            let scene = encode_scene(&demo::scene(generation)).unwrap();
+            ws.send(tungstenite::Message::Binary(scene)).unwrap();
+            heard.send(ws.read().unwrap().into_text().unwrap()).unwrap();
+            // Dropped without a goodbye, as when a process dies.
+        }
+    });
+
+    let mut link = Link::new(url, dial());
+    let ctx = egui::Context::default();
+    let start = Instant::now();
+    let mut events = Vec::new();
+    let mut until = |link: &mut Link, done: &dyn Fn(&LinkEvent) -> bool| {
+        while !events.iter().any(done) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{events:?}");
+            events.extend(link.poll(&ctx, start.elapsed().as_secs_f64()));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        events.clear();
+    };
+    for generation in [1, 2] {
+        until(
+            &mut link,
+            &|e| matches!(e, LinkEvent::Scene(s) if *s == demo::scene(generation)),
+        );
+        assert_eq!(link.state, LinkState::Online);
+        assert!(link.send(&ClientMsg::Reload));
+        until(&mut link, &|e| matches!(e, LinkEvent::Lost));
+        assert!(!link.send(&ClientMsg::Reload));
+    }
+    server.join().unwrap();
+    let parsed: Vec<ClientMsg> = hears
+        .iter()
+        .map(|t| serde_json::from_str(&t).unwrap())
+        .collect();
+    let hello = ClientMsg::Hello {
+        proto: PROTO_VERSION,
+    };
+    assert_eq!(
+        parsed,
+        [hello.clone(), ClientMsg::Reload, hello, ClientMsg::Reload]
+    );
 }

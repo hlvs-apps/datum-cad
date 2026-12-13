@@ -20,6 +20,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
+# The version ewebsock uses natively.
+tungstenite = "0.24"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"

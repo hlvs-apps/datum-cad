@@ -30,8 +30,9 @@ pub fn dial() -> Dial {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         let options = ewebsock::Options {
-            // A scene is one frame, and a big machine is a big scene.
-            max_incoming_frame_size: 2 * 1024 * 1024 * 1024 - 1,
+            // A scene is one frame, and a big machine is a big scene. The browser has no
+            // limit; natively the WebSocket library still stops at 64 MiB a message.
+            max_incoming_frame_size: usize::MAX,
             ..Default::default()
         };
         let sender = ewebsock::ws_connect(

@@ -68,6 +68,8 @@ impl Rig {
         for _ in 0..4 {
             self.h.step();
         }
+        // In every state every control has a name a screen reader can say.
+        self.h.check_accessibility();
     }
 
     fn app(&self) -> &ViewerApp {
