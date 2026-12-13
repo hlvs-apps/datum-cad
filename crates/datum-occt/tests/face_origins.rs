@@ -9,14 +9,18 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use datum_core::assembly::Transform;
 use datum_core::geom::origin::{FaceOrigin, OriginStep};
 use datum_core::geom::parallel::jobs_adopted;
 use datum_core::geom::{
-    face_origins, lower_shape_to, lower_with_placements, GeometryBackend, Handle,
+    face_origins, lower_shape_to, lower_with_placements, member_transforms, BrepDesc, BrepFrame,
+    BrepSurface, GeometryBackend, Handle,
 };
 use datum_core::ir::{Design, ShapeId, ShapeKind};
 use datum_core::pipeline::{compile, compile_path};
+use datum_core::placement::{self, Xform};
 use datum_occt::OcctBackend;
 
 /// What a fixture shows about its kind.
@@ -700,6 +704,212 @@ fn the_next_process() {
     println!("{:?}", found.root);
 }
 
+/// Where the construction puts the thing `o` ends at: the frame of the maker in the root's,
+/// from the parameters of the moves, patterns and placed members on the path. Nothing of it
+/// comes from the recorded history. `poses` holds the members' solved places per union.
+fn frame_of(
+    design: &Design,
+    root: ShapeId,
+    poses: &mut BTreeMap<ShapeId, Vec<Transform>>,
+    o: &FaceOrigin,
+) -> Xform {
+    let mut at = Xform::identity();
+    for pair in o.path.windows(2) {
+        let (above, below) = (&design.shapes[pair[0].shape.0], &pair[1]);
+        let copy = below.copy.unwrap_or(0) as i64;
+        let step = match &above.kind {
+            ShapeKind::Translate { dx, dy, dz } => Xform::translation(dx.value, dy.value, dz.value),
+            ShapeKind::Rotate { ax, ay, az, angle } => {
+                Xform::rotation(ax.value, ay.value, az.value, angle.value)
+            }
+            ShapeKind::Mirror { nx, ny, nz } => Xform::mirror(nx.value, ny.value, nz.value),
+            ShapeKind::LinearPattern { spacing, .. } => {
+                let [x, y, z] = placement::linear_pattern_offset(copy, spacing.value);
+                Xform::translation(x, y, z)
+            }
+            ShapeKind::CircularPattern { count, radius } => {
+                let [x, y, z] = placement::circular_pattern_arm(radius.value);
+                let turn = placement::circular_pattern_angle(copy, count.value as i64);
+                Xform::rotation(0.0, 0.0, 1.0, turn).compose(&Xform::translation(x, y, z))
+            }
+            ShapeKind::Union | ShapeKind::Fuse => {
+                let k = above.inputs.iter().position(|i| *i == below.shape);
+                let placed = poses
+                    .entry(above.id)
+                    .or_insert_with(|| member_transforms(design, root, above.id));
+                let t = placed[k.expect("an input")];
+                Xform {
+                    r: t.rot,
+                    t: t.trans,
+                }
+            }
+            _ => Xform::identity(),
+        };
+        at = at.compose(&step);
+    }
+    at
+}
+
+/// Whether surface `a`, moved by `at`, is the surface `b` (as a point set, untrimmed).
+fn same_surface(a: &BrepSurface, at: &Xform, b: &BrepSurface) -> bool {
+    use BrepSurface::*;
+    const NEAR: f64 = 1e-5;
+    let sub = |p: [f64; 3], q: [f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let len = |p: [f64; 3]| dot(p, p).sqrt();
+    let turn = |p: [f64; 3]| sub(at.apply(p), at.t);
+    let parallel = |p, q| (dot(p, q).abs() - 1.0).abs() < 1e-9;
+    // The distance of p from the line through o along z.
+    let off_axis = |p: [f64; 3], o: [f64; 3], z: [f64; 3]| {
+        let d = sub(p, o);
+        let along = dot(d, z);
+        len(sub(d, [along * z[0], along * z[1], along * z[2]]))
+    };
+    let apex = |f: &BrepFrame, r: f64, a: f64| {
+        let up = -r / a.tan();
+        std::array::from_fn(|i| f.origin[i] + up * f.z[i])
+    };
+    match (a, b) {
+        (Plane { frame: f }, Plane { frame: g }) => {
+            parallel(turn(f.z), g.z) && dot(sub(at.apply(f.origin), g.origin), g.z).abs() < NEAR
+        }
+        (
+            Cylinder {
+                frame: f,
+                radius: r,
+            },
+            Cylinder {
+                frame: g,
+                radius: q,
+            },
+        ) => {
+            parallel(turn(f.z), g.z)
+                && (r - q).abs() < NEAR
+                && off_axis(at.apply(f.origin), g.origin, g.z) < NEAR
+        }
+        (
+            Cone {
+                frame: f,
+                radius: r,
+                semi_angle: a,
+            },
+            Cone {
+                frame: g,
+                radius: q,
+                semi_angle: b,
+            },
+        ) => {
+            parallel(turn(f.z), g.z)
+                && (a.abs() - b.abs()).abs() < 1e-9
+                && len(sub(at.apply(apex(f, *r, *a)), apex(g, *q, *b))) < NEAR
+        }
+        (
+            Sphere {
+                frame: f,
+                radius: r,
+            },
+            Sphere {
+                frame: g,
+                radius: q,
+            },
+        ) => (r - q).abs() < NEAR && len(sub(at.apply(f.origin), g.origin)) < NEAR,
+        (
+            Torus {
+                frame: f,
+                major_radius: r,
+                minor_radius: s,
+            },
+            Torus {
+                frame: g,
+                major_radius: q,
+                minor_radius: t,
+            },
+        ) => {
+            parallel(turn(f.z), g.z)
+                && (r - q).abs() < NEAR
+                && (s - t).abs() < NEAR
+                && len(sub(at.apply(f.origin), g.origin)) < NEAR
+        }
+        (BSpline(a), BSpline(b)) => {
+            a.poles.len() == b.poles.len()
+                && a.poles
+                    .iter()
+                    .zip(&b.poles)
+                    .all(|(p, q)| len(sub(at.apply(*p), *q)) < NEAR)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a node of this kind makes faces of its own. The others only keep, trim, move and
+/// group the faces of their inputs: a face said to be theirs is one the kernel lost track of.
+fn makes_faces(kind: &ShapeKind) -> bool {
+    !matches!(
+        kind,
+        ShapeKind::Cut
+            | ShapeKind::CutOpt
+            | ShapeKind::Intersect
+            | ShapeKind::Fuse
+            | ShapeKind::Union
+            | ShapeKind::Translate { .. }
+            | ShapeKind::Rotate { .. }
+            | ShapeKind::Mirror { .. }
+            | ShapeKind::LinearPattern { .. }
+            | ShapeKind::CircularPattern { .. }
+            | ShapeKind::Stitch
+            | ShapeKind::TrimSurface { .. }
+    )
+}
+
+/// Holds every exact origin of `h` (the result of `root`) against the geometry: the maker,
+/// built on its own and put where the construction puts it, must have a face on the same
+/// surface, and its inputs must not (then the face would be theirs). Returns how many faces
+/// could be held against it (all shapes have to have an exact description), and what failed.
+fn held_against_the_geometry(
+    design: &Design,
+    b: &mut OcctBackend,
+    root: ShapeId,
+    h: Handle,
+) -> (usize, Vec<String>) {
+    let found = origins(design, b, root, h);
+    let (mut checked, mut wrong) = (0, Vec::new());
+    let described = b.describe_brep(h).ok();
+    let Some(whole) = described.filter(|d| d.faces.len() == found.len()) else {
+        return (0, wrong);
+    };
+    let mut makers: BTreeMap<ShapeId, Option<Rc<BrepDesc>>> = BTreeMap::new();
+    let mut poses = BTreeMap::new();
+    // (The same backend: a maker's shape is an input of something in `h`, so it is mostly a
+    // memo copy; its description is the same either way.)
+    let mut alone = |id: ShapeId| {
+        let made = makers.entry(id).or_insert_with(|| {
+            let (h, _) = lower_shape_to(design, b, id).ok()?;
+            b.describe_brep(h).ok().map(Rc::new)
+        });
+        made.clone()
+    };
+    for (o, face) in found.iter().zip(&whole.faces) {
+        if !o.exact {
+            continue;
+        }
+        let maker = &design.shapes[o.node().expect("a path").0];
+        let Some(made) = alone(maker.id) else {
+            continue;
+        };
+        checked += 1;
+        let at = frame_of(design, root, &mut poses, o);
+        let on = |d: &BrepDesc| {
+            let mut faces = d.faces.iter();
+            faces.any(|f| same_surface(&f.surface, &at, &face.surface))
+        };
+        let inputs: Vec<Rc<BrepDesc>> = maker.inputs.iter().filter_map(|i| alone(*i)).collect();
+        if !makes_faces(&maker.kind) || !on(&made) || inputs.iter().any(|d| on(d)) {
+            wrong.push(format!("{} as {}", show(design, o), face.surface.kind()));
+        }
+    }
+    (checked, wrong)
+}
+
 /// Every example (each file, each sub-directory as a module).
 fn examples() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -724,13 +934,14 @@ fn examples() -> Vec<PathBuf> {
 }
 
 // Value: protects=on real designs too, every face of every part has an origin, the same one on
-// every path, and only supplied geometry is approximate; fails_when=a design reaches an
-// operation the fixtures do not; why_new=the fixtures are small; seam=none; no_claim=designs
-// outside examples/
+// every path, only supplied geometry is approximate, and an exact origin is TRUE: its maker has
+// that very surface; fails_when=a design reaches an operation the fixtures do not, or a history
+// names the wrong operand; why_new=the fixtures are small; seam=none; no_claim=designs outside
+// examples/
 #[test]
 fn the_examples_have_exact_origins_on_every_path() {
     let _turn = workers_for_me();
-    let (mut faces, mut exact, mut designs) = (0usize, 0usize, 0usize);
+    let (mut faces, mut exact, mut designs, mut held) = (0usize, 0usize, 0usize, 0usize);
     for path in examples() {
         let Some(design) = compile_path(&path).design else {
             continue;
@@ -749,6 +960,12 @@ fn the_examples_have_exact_origins_on_every_path() {
             assert_same(&design, &found, &expected, &how);
         }
         designs += 1;
+        let mut b = backend(false, false, None);
+        let (h, placements) = lower_with_placements(&design, &mut b).expect("lowers");
+        let &(root, _) = placements.last().expect("the root");
+        let (checked, wrong) = held_against_the_geometry(&design, &mut b, root, h);
+        assert!(wrong.is_empty(), "{}: {wrong:?}", path.display());
+        held += checked;
         for o in &expected.root {
             faces += 1;
             exact += usize::from(o.exact);
@@ -762,8 +979,9 @@ fn the_examples_have_exact_origins_on_every_path() {
             assert!(o.exact || supplied, "{}: {o:?}", path.display());
         }
     }
-    eprintln!("{designs} designs, {faces} faces, {exact} exact");
+    eprintln!("{designs} designs, {faces} faces, {exact} exact, {held} held against the geometry");
     assert!(designs > 40, "{designs}");
+    assert!(held * 10 > exact * 9, "{held} of {exact}");
 }
 
 // Value: protects=origins go with their shapes when the arena releases them, so a shape in a
@@ -786,4 +1004,44 @@ fn a_released_shape_takes_its_origins_with_it() {
     assert!(origins(&design, &mut b, root, again)
         .iter()
         .all(|o| o.exact));
+}
+
+/// The same on a design of your own:
+/// `DATUM_TEST_ORIGINS_DESIGN=… cargo test -p datum-occt --test face_origins -- --ignored
+/// --nocapture a_design_of_your_own`.
+#[test]
+#[ignore = "needs DATUM_TEST_ORIGINS_DESIGN"]
+fn a_design_of_your_own() {
+    let path = std::env::var_os("DATUM_TEST_ORIGINS_DESIGN").expect("the design's path");
+    let r = compile_path(Path::new(&path));
+    let design = r.design.expect("compiles");
+    let mut b = backend(true, true, None);
+    let (h, placements) = lower_with_placements(&design, &mut b).expect("lowers");
+    let &(root, _) = placements.last().expect("the root");
+    let found = origins(&design, &mut b, root, h);
+    let exact = found.iter().filter(|o| o.exact).count();
+    let mut vague: BTreeMap<String, usize> = BTreeMap::new();
+    for o in found.iter().filter(|o| !o.exact) {
+        let kind = name(&design.shapes[o.node().expect("a path").0].kind);
+        *vague.entry(kind.to_string()).or_default() += 1;
+    }
+    println!(
+        "{} faces, {exact} exact, approximate at {vague:?}",
+        found.len()
+    );
+    // Part by part: an assembly with one body that has no exact description has none itself.
+    let (mut held, mut wrong, mut parts) = (0, Vec::new(), vec![root]);
+    while let Some(part) = parts.pop() {
+        let shape = &design.shapes[part.0];
+        if matches!(shape.kind, ShapeKind::Union) {
+            parts.extend(&shape.inputs);
+            continue;
+        }
+        let h = lower(&design, &mut b, part);
+        let (n, w) = held_against_the_geometry(&design, &mut b, part, h);
+        held += n;
+        wrong.extend(w);
+    }
+    println!("{held} held against the geometry, {} wrong", wrong.len());
+    assert!(wrong.is_empty(), "{:?}", &wrong[..wrong.len().min(20)]);
 }
