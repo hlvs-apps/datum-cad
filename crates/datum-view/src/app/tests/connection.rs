@@ -1,0 +1,217 @@
+//! Connecting, losing the connection and picking up where things were.
+
+use std::net::TcpListener;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::app::link::{dial, LinkEvent, LinkState};
+
+fn wait(rig: &mut Rig, seconds: f64) {
+    // One step is a quarter of a second.
+    for _ in 0..(seconds * 4.0) as usize {
+        rig.h.step();
+    }
+}
+
+#[test]
+fn a_server_that_is_not_there_is_tried_again_ever_more_slowly() {
+    let mut server = FakeServer::with(demo::scene(12));
+    server.down = true;
+    let mut rig = Rig::new(server);
+    rig.must_say("datum does not answer");
+    rig.must_say("connection refused");
+    wait(&mut rig, 60.0);
+    let tries = rig.server.get().dials;
+    assert!((8..=14).contains(&tries), "{tries} tries in a minute");
+
+    rig.server.get().down = false;
+    rig.click("Try now");
+    rig.must_say("Build 12");
+    assert!(!rig.says("datum does not answer"));
+}
+
+#[test]
+fn a_dropped_connection_costs_nothing_when_nothing_changed() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    rig.type_message("wider");
+    rig.server.get().down = true;
+    rig.server.get().hang_up();
+    rig.settle();
+    rig.must_say("Connection lost");
+    // Nothing can be sent into the void, and nothing typed is lost.
+    let send = rig.h.get_by_label("Send");
+    assert!(send.accesskit_node().is_disabled());
+
+    rig.server.get().down = false;
+    wait(&mut rig, 3.0);
+    assert!(!rig.says("Connection lost"));
+    assert_eq!(rig.selected(), ["bore_hole"]);
+    rig.click("Send");
+    assert_eq!(rig.server.get().sent()[0].text, "wider");
+}
+
+#[test]
+fn a_restarted_server_is_believed_in_everything() {
+    let mut server = FakeServer::with(demo::scene(12));
+    server.messages = messaging::conversation();
+    server.params = Some(parameters::params());
+    let mut rig = Rig::new(server);
+    rig.must_say("Make the plate 2 mm thicker");
+    rig.server.get().restart(FakeServer::idle());
+    wait(&mut rig, 3.0);
+    rig.must_say("No design yet");
+    assert!(!rig.says("Make the plate 2 mm thicker"));
+    assert!(!rig.says("Parameters"));
+    assert!(rig.app().scene.is_none());
+}
+
+#[test]
+fn a_message_lost_on_the_way_is_sent_again_under_the_same_id() {
+    let mut rig = Rig::ready();
+    rig.server.get().mute = true;
+    rig.type_message("wider");
+    rig.click("Send");
+    rig.must_say("sending");
+    rig.server.get().hang_up();
+    rig.server.get().mute = false;
+    wait(&mut rig, 3.0);
+    let server = rig.server.get();
+    let ids: Vec<_> = server.sent().iter().map(|m| m.client_id.clone()).collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(server.messages.len(), 1);
+    drop(server);
+    assert!(!rig.says("sending"));
+    rig.must_say("on its way");
+}
+
+#[test]
+fn a_frame_nobody_understands_is_reported() {
+    let mut rig = Rig::ready();
+    rig.server.get().garbage("{\"type\":\"surprise\"}");
+    rig.settle();
+    rig.must_say("The server sent something this page could not read");
+    // A failure stays until it was seen.
+    wait(&mut rig, 30.0);
+    rig.must_say("The server sent something this page could not read");
+}
+
+#[test]
+fn a_refusal_is_shown_with_its_reason() {
+    let mut rig = Rig::ready();
+    rig.server.get().say(ServerMsg::Failed {
+        what: "save".into(),
+        why: "kopf_configured.datum is read-only".into(),
+    });
+    rig.settle();
+    rig.must_say("The parameters were not saved: kopf_configured.datum is read-only");
+}
+
+#[test]
+fn another_design_in_the_same_session_keeps_the_conversation() {
+    let mut server = FakeServer::with(demo::scene(12));
+    server.messages = messaging::conversation();
+    let mut rig = Rig::new(server);
+    rig.hit("plate", 0, "");
+    rig.server.get().open("gear.datum");
+    rig.settle();
+    rig.must_say("gear.datum");
+    rig.must_say("No design yet");
+    rig.must_say("Make the plate 2 mm thicker");
+    rig.must_say("Agent is waiting for messages");
+    assert!(rig.selected().is_empty());
+
+    let mut gear = demo::crowd(3, 2);
+    gear.title = "gear.datum".into();
+    rig.server.get().rebuilt(gear);
+    rig.settle();
+    rig.must_say("part_2, part");
+    // The old viewpoint says nothing about another design.
+    let views = rig.view.get().views.clone();
+    assert_eq!(views, [(NamedView::Iso, vec![])]);
+}
+
+#[test]
+fn a_refused_message_comes_back_to_be_corrected() {
+    let mut rig = Rig::ready();
+    rig.server.get().mute = true;
+    rig.hit("bore_hole", 2, "");
+    rig.type_message("wider");
+    rig.click("Send");
+    rig.server.get().say(ServerMsg::Failed {
+        what: "message".into(),
+        why: "the text is too long".into(),
+    });
+    rig.settle();
+    rig.must_say("The message was not taken: the text is too long");
+    let text = rig.h.get_by_label("Message to the agent");
+    assert_eq!(text.value().as_deref(), Some("wider"));
+    assert!(!rig.says("sending"));
+    rig.server.get().mute = false;
+    rig.click("Send");
+    let server = rig.server.get();
+    assert_eq!(server.sent()[1].picks, server.sent()[0].picks);
+    assert_ne!(server.sent()[1].client_id, server.sent()[0].client_id);
+}
+
+/// The link alone, over a real socket: hello, a scene, a cut line, and the way back.
+#[test]
+fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let (heard, hears) = channel();
+    let server = std::thread::spawn(move || {
+        for generation in [1, 2] {
+            let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            heard.send(ws.read().unwrap().into_text().unwrap()).unwrap();
+            let hello = ServerMsg::Hello {
+                proto: PROTO_VERSION,
+                datum: "test".into(),
+                title: "kopf".into(),
+            };
+            let text = serde_json::to_string(&hello).unwrap();
+            ws.send(tungstenite::Message::Text(text)).unwrap();
+            let scene = encode_scene(&demo::scene(generation)).unwrap();
+            ws.send(tungstenite::Message::Binary(scene)).unwrap();
+            heard.send(ws.read().unwrap().into_text().unwrap()).unwrap();
+            // Dropped without a goodbye, as when a process dies.
+        }
+    });
+
+    let mut link = Link::new(url, dial());
+    let ctx = egui::Context::default();
+    let start = Instant::now();
+    let mut events = Vec::new();
+    let mut until = |link: &mut Link, done: &dyn Fn(&LinkEvent) -> bool| {
+        while !events.iter().any(done) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{events:?}");
+            events.extend(link.poll(&ctx, start.elapsed().as_secs_f64()));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        events.clear();
+    };
+    for generation in [1, 2] {
+        until(
+            &mut link,
+            &|e| matches!(e, LinkEvent::Scene(s) if *s == demo::scene(generation)),
+        );
+        assert_eq!(link.state, LinkState::Online);
+        assert!(link.send(&ClientMsg::Reload));
+        until(&mut link, &|e| matches!(e, LinkEvent::Lost));
+        assert!(!link.send(&ClientMsg::Reload));
+    }
+    server.join().unwrap();
+    let parsed: Vec<ClientMsg> = hears
+        .iter()
+        .map(|t| serde_json::from_str(&t).unwrap())
+        .collect();
+    let hello = ClientMsg::Hello {
+        proto: PROTO_VERSION,
+    };
+    assert_eq!(
+        parsed,
+        [hello.clone(), ClientMsg::Reload, hello, ClientMsg::Reload]
+    );
+}

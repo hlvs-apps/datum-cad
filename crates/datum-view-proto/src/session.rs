@@ -322,6 +322,8 @@ pub enum AgentLink {
     Absent,
     /// The session is over; the viewer is read-only.
     Ended,
+    /// No agent belongs to this session (`datum configure`).
+    Absent,
 }
 
 // ---------------------------------------------------------------------------

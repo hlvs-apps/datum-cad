@@ -1,0 +1,168 @@
+//! The cut view: which plane, where, and whether it cuts anything.
+
+use datum_view_proto::{Face, Scene, SectionPlane, Surface};
+
+use super::geo::{across, dot, wide, V};
+use super::view::corners;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Along {
+    X,
+    Y,
+    Z,
+    /// A picked face, or whatever plane the agent set.
+    Free,
+}
+
+#[derive(Debug)]
+pub struct Section {
+    pub on: bool,
+    pub along: Along,
+    /// The plane without the flip, so that flipping leaves the slider alone.
+    normal: V,
+    pub offset: f64,
+    pub flipped: bool,
+    /// How far the visible model reaches along the normal.
+    pub reach: Option<(f64, f64)>,
+}
+
+impl Default for Section {
+    fn default() -> Self {
+        Section {
+            on: false,
+            along: Along::X,
+            normal: [1.0, 0.0, 0.0],
+            offset: f64::NAN,
+            flipped: false,
+            reach: None,
+        }
+    }
+}
+
+impl Section {
+    pub fn plane(&self) -> Option<SectionPlane> {
+        (self.on && self.offset.is_finite()).then(|| {
+            let s = if self.flipped { -1.0 } else { 1.0 };
+            SectionPlane {
+                normal: self.normal.map(|x| s * x + 0.0),
+                offset: s * self.offset,
+            }
+        })
+    }
+
+    /// Cut across an axis, through the middle.
+    pub fn across_axis(&mut self, along: Along, scene: &Scene, shown: &[bool]) {
+        self.along = along;
+        self.turn(
+            match along {
+                Along::X | Along::Free => [1.0, 0.0, 0.0],
+                Along::Y => [0.0, 1.0, 0.0],
+                Along::Z => [0.0, 0.0, 1.0],
+            },
+            f64::NAN,
+            scene,
+            shown,
+        );
+    }
+
+    /// Cut along a flat face, or through the axis of a round one.
+    pub fn along_face(&mut self, face: &Face, scene: &Scene, shown: &[bool]) {
+        if let Some((normal, at)) = cut_for(&face.surface) {
+            self.along = Along::Free;
+            self.turn(normal, at, scene, shown);
+        }
+    }
+
+    /// The agent's plane, as it is.
+    pub fn set(&mut self, plane: Option<SectionPlane>, scene: &Scene, shown: &[bool]) {
+        self.on = plane.is_some();
+        if let Some(p) = plane {
+            self.flipped = false;
+            self.normal = p.normal;
+            self.offset = p.offset;
+            self.along = [Along::X, Along::Y, Along::Z]
+                .into_iter()
+                .zip(p.normal)
+                .find(|(_, n)| *n > 1.0 - 1e-9)
+                .map_or(Along::Free, |(a, _)| a);
+            self.measure(scene, shown);
+        }
+    }
+
+    fn turn(&mut self, normal: V, at: f64, scene: &Scene, shown: &[bool]) {
+        self.on = true;
+        self.flipped = false;
+        self.normal = normal;
+        self.offset = at;
+        self.measure(scene, shown);
+        // A plane that only touches the outside would look like nothing happened.
+        if self.misses() || !self.offset.is_finite() {
+            self.offset = self.reach.map_or(0.0, |(a, b)| (a + b) / 2.0);
+        }
+    }
+
+    /// The visible model changed.
+    pub fn measure(&mut self, scene: &Scene, shown: &[bool]) {
+        if self.on {
+            self.reach = reach(scene, shown, self.normal);
+        }
+    }
+
+    /// The plane cuts nothing that is visible.
+    pub fn misses(&self) -> bool {
+        self.on
+            && self.reach.is_none_or(|(a, b)| {
+                let hair = 1e-6 * (b - a).max(1.0);
+                self.offset <= a + hair || self.offset >= b - hair
+            })
+    }
+}
+
+/// The plane a face suggests.
+pub fn cut_for(s: &Surface) -> Option<(V, f64)> {
+    match s {
+        Surface::Plane { origin, normal } => Some((*normal, dot(*origin, *normal))),
+        Surface::Cylinder { origin, axis, .. }
+        | Surface::Cone { origin, axis, .. }
+        | Surface::Torus {
+            center: origin,
+            axis,
+            ..
+        } => {
+            let n = across(*axis);
+            Some((n, dot(*origin, n)))
+        }
+        Surface::Sphere { .. } | Surface::Other { .. } => None,
+    }
+}
+
+/// From where to where the visible faces reach along `normal`. `shown` is per node.
+fn reach(scene: &Scene, shown: &[bool], normal: V) -> Option<(f64, f64)> {
+    let visible = |f: u32| {
+        scene
+            .faces
+            .get(f as usize)
+            .and_then(|f| shown.get(f.node as usize))
+            .is_some_and(|s| *s)
+    };
+    let mut out: Option<(f64, f64)> = None;
+    let mut take = |p: V| {
+        let d = dot(p, normal);
+        out = Some(out.map_or((d, d), |(a, b)| (a.min(d), b.max(d))));
+    };
+    let m = &scene.mesh;
+    if m.triangles.is_empty() {
+        for (i, f) in scene.faces.iter().enumerate() {
+            if visible(i as u32) {
+                corners(&f.bbox).into_iter().for_each(&mut take);
+            }
+        }
+    } else {
+        for (t, f) in m.triangles.iter().zip(&m.triangle_face) {
+            if visible(*f) {
+                t.iter().for_each(|v| take(wide(m.positions[*v as usize])));
+            }
+        }
+    }
+    out
+}

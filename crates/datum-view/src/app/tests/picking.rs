@@ -1,0 +1,350 @@
+//! What a click selects, what goes up, and what a rebuild does to it.
+
+use super::*;
+
+#[test]
+fn a_click_takes_the_deepest_step_and_says_where_it_comes_from() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    assert_eq!(rig.selected(), ["bore_hole"]);
+    rig.must_say("A step of 2101_kopf, made with cylinder");
+    rig.must_say("kopf.datum:42");
+    rig.must_say("cylinder(d: 6mm, h: 20mm)");
+    rig.must_say("called from kopf.datum:88 (in bore_row)");
+    rig.must_say("pass i = 2 of the loop at kopf.datum:41");
+    rig.must_say("Bore wall");
+    // The same bore is marked in the view and in the tree, which opened up to it.
+    let bore = rig.node("bore_hole", 2);
+    assert_eq!(
+        rig.view.get().look.selected,
+        [crate::viewport::Marked::Node(bore)]
+    );
+    let rows: Vec<_> = rig.h.query_all_by_label("bore_hole, step").collect();
+    let on: Vec<_> = rows
+        .iter()
+        .map(|r| r.accesskit_node().is_selected() == Some(true))
+        .collect();
+    assert_eq!(on, [false, false, true, false]);
+}
+
+#[test]
+fn escape_and_the_breadcrumb_go_up_and_remember_the_face() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 1, "alt");
+    assert_eq!(rig.selected(), ["face of bore_hole"]);
+    let face = rig.app().selection.picks[0].face;
+    assert!(face.is_some());
+    for up in ["bore_hole", "bores", "2101_kopf", "kopf_assembly"] {
+        rig.key(egui::Key::Escape);
+        assert_eq!(rig.selected(), [up]);
+        assert_eq!(rig.app().selection.picks[0].face, face);
+    }
+    rig.key(egui::Key::Escape);
+    assert!(rig.selected().is_empty());
+
+    rig.hit("bore_hole", 1, "");
+    rig.click("Go up to 2101_kopf");
+    assert_eq!(rig.selected(), ["2101_kopf"]);
+    let pick = &rig.app().selection.picks[0].context;
+    assert_eq!(pick.scope, PickScope::Part);
+    assert_eq!(pick.path.len(), 2);
+    assert!(pick.face.is_some());
+}
+
+#[test]
+fn shift_adds_and_takes_back_and_the_background_clears() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 0, "");
+    rig.hit("2102_leg", 1, "shift");
+    assert_eq!(rig.selected(), ["bore_hole", "2102_leg"]);
+    // Missing the second thing does not lose the first.
+    rig.view.click(None, "shift");
+    rig.settle();
+    assert_eq!(rig.selected(), ["bore_hole", "2102_leg"]);
+    rig.hit("bore_hole", 0, "shift");
+    assert_eq!(rig.selected(), ["2102_leg"]);
+    rig.hit("plate", 0, "");
+    assert_eq!(rig.selected(), ["plate"]);
+    rig.view.click(None, "");
+    rig.settle();
+    assert!(rig.selected().is_empty());
+    rig.must_say("Nothing selected");
+}
+
+#[test]
+fn an_approximate_face_is_called_so() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 0, "alt");
+    // The bar counts such faces, so the tag itself is looked for.
+    let tag = |rig: &Rig| rig.h.query_by_label("approximate").is_some();
+    assert!(!tag(&rig));
+    rig.hit("M6x20_ISO4762", 0, "alt");
+    assert!(tag(&rig));
+    rig.must_say("does not record which of its inputs");
+    rig.must_say("No line of the source makes this directly");
+}
+
+#[test]
+fn a_double_click_zooms_without_turning() {
+    let mut rig = Rig::ready();
+    let before = rig.view.get().camera.unwrap();
+    rig.hit("bore_hole", 2, "double");
+    let after = rig.view.get().camera.unwrap();
+    assert!(after.height < before.height / 4.0);
+    assert_eq!(after.target, [75.0, 40.0, 66.0]);
+    rig.key(egui::Key::F);
+    assert!(rig.view.get().camera.unwrap().height > 80.0);
+}
+
+#[test]
+fn a_rebuild_clears_the_selection_and_says_so() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.settle();
+    assert!(rig.selected().is_empty());
+    rig.must_say("Build 13 is here. The selection was cleared.");
+    rig.must_say("the design as a whole");
+}
+
+#[test]
+fn copy_reference_gives_the_line_the_name_and_the_pass() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    rig.h.get_by_label("Copy reference").click();
+    let mut copied = None;
+    for _ in 0..4 {
+        rig.h.step();
+        for c in &rig.h.output().platform_output.commands {
+            if let egui::OutputCommand::CopyText(t) = c {
+                copied = Some(t.clone());
+            }
+        }
+    }
+    assert_eq!(
+        copied.as_deref(),
+        Some("kopf.datum:42 bore_hole (called from kopf.datum:88, pass i = 2)")
+    );
+}
+
+#[test]
+fn the_agents_layout_is_applied_once_its_build_is_here() {
+    let mut rig = Rig::ready();
+    let leg = rig.node("2102_leg", 1);
+    let bore = rig.node("bore_hole", 2);
+    let layout = Layout {
+        generation: 13,
+        camera: Some(CameraSpec::Named {
+            name: NamedView::Top,
+            fit: vec![bore],
+        }),
+        hidden: vec![leg],
+        highlight: vec![bore],
+        color_by: ColorBy::Feature,
+        section: Some(SectionPlane {
+            normal: [0.0, 0.0, 1.0],
+            offset: 66.0,
+        }),
+    };
+    rig.server.get().say(ServerMsg::Layout(layout.clone()));
+    rig.settle();
+    assert!(rig.view.get().views.is_empty());
+
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.settle();
+    rig.must_say("The agent set the view.");
+    rig.must_say("The agent marked bore_hole");
+    {
+        let view = rig.view.get();
+        assert_eq!(view.views, [(NamedView::Top, vec![bore])]);
+        assert!(view.look.hidden.contains(&leg));
+        assert!(view.look.highlight.contains(&bore));
+        assert_eq!(view.look.section, layout.section);
+        assert_eq!(view.look.color_by, ColorBy::Feature);
+    }
+    // Everything stays in the user's hands.
+    rig.click("Take the marks away");
+    rig.click("Show all");
+    rig.click("Close the section");
+    let view = rig.view.get();
+    assert!(view.look.hidden.is_empty() && view.look.highlight.is_empty());
+    assert_eq!(view.look.section, None);
+}
+
+#[test]
+fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
+    let mut rig = Rig::ready();
+    rig.key(egui::Key::S);
+    let plane = |rig: &Rig| rig.view.get().look.section;
+    assert_eq!(
+        plane(&rig),
+        Some(SectionPlane {
+            normal: [1.0, 0.0, 0.0],
+            offset: 60.0
+        })
+    );
+    rig.click("Keep the other side");
+    assert_eq!(
+        plane(&rig),
+        Some(SectionPlane {
+            normal: [-1.0, 0.0, 0.0],
+            offset: -60.0
+        })
+    );
+    // Through the axis of the bore, whichever way it is turned.
+    rig.hit("bore_hole", 2, "");
+    rig.click("Cut along the selected face");
+    let p = plane(&rig).unwrap();
+    let axis_point = [75.0, 40.0, 0.0];
+    let d: f64 = (0..3).map(|i| p.normal[i] * axis_point[i]).sum();
+    assert!((d - p.offset).abs() < 1e-9 && p.normal[2].abs() < 1e-9);
+    assert!(!rig.says("misses the model"));
+
+    // The outermost face itself would cut nothing, so the cut starts inside.
+    let scene = rig.scene();
+    rig.view.click_face(&scene, 0, "");
+    rig.settle();
+    assert_eq!(scene.faces[0].bbox.max[0], 0.0);
+    rig.click("Cut along the selected face");
+    assert_eq!(
+        plane(&rig),
+        Some(SectionPlane {
+            normal: [-1.0, 0.0, 0.0],
+            offset: -60.0
+        })
+    );
+
+    rig.h.state_mut().section.offset = 1e4;
+    rig.settle();
+    rig.must_say("The plane misses the model");
+    rig.key(egui::Key::S);
+    assert_eq!(plane(&rig), None);
+}
+
+#[test]
+fn keys_belong_to_the_text_field_while_one_types() {
+    let mut rig = Rig::ready();
+    rig.h.get_by_label("Message to the agent").focus();
+    rig.settle();
+    for k in [egui::Key::M, egui::Key::S, egui::Key::Num2] {
+        rig.key(k);
+    }
+    assert!(!rig.app().measure.on && !rig.app().section.on);
+    assert!(rig.view.get().views.is_empty());
+    // Leaving the field with Esc is not also going up.
+    rig.hit("bore_hole", 0, "");
+    rig.h.get_by_label("Message to the agent").focus();
+    rig.settle();
+    rig.key(egui::Key::Escape);
+    assert_eq!(rig.selected(), ["bore_hole"]);
+    rig.key(egui::Key::Num2);
+    assert_eq!(rig.view.get().views, [(NamedView::Front, vec![])]);
+}
+
+#[test]
+fn a_slash_goes_to_the_message_box_on_every_keyboard() {
+    let mut rig = Rig::ready();
+    // German: Shift and 7.
+    rig.h
+        .key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Num7);
+    rig.h.event(egui::Event::Text("/".into()));
+    rig.settle();
+    let text = rig.h.get_by_label("Message to the agent");
+    assert!(text.is_focused());
+    assert_eq!(text.value().as_deref(), Some(""));
+    assert!(rig.view.get().views.is_empty());
+}
+
+#[test]
+fn the_agents_old_layout_does_not_come_back_over_the_users_changes() {
+    let mut server = FakeServer::with(demo::scene(12));
+    let leg = demo::node(&demo::scene(12), "2102_leg", 1);
+    let plate = demo::node(&demo::scene(12), "plate", 0);
+    let layout = |generation, hidden: &[u32], camera| Layout {
+        generation,
+        hidden: hidden.to_vec(),
+        camera,
+        ..Default::default()
+    };
+    let top = CameraSpec::Named {
+        name: NamedView::Top,
+        fit: vec![],
+    };
+    server.layout = Some(layout(12, &[leg], Some(top)));
+    let mut rig = Rig::new(server);
+    rig.click("Show all");
+    let hidden = |rig: &Rig| -> Vec<u32> { rig.view.get().look.hidden.iter().copied().collect() };
+
+    // The server repeats it with the next build and after a reconnect.
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.server
+        .get()
+        .say(ServerMsg::Layout(layout(13, &[leg], None)));
+    rig.settle();
+    assert!(hidden(&rig).is_empty());
+    {
+        let mut s = rig.server.get();
+        let camera = s.layout.take().and_then(|l| l.camera);
+        s.layout = Some(layout(13, &[leg], camera));
+    }
+    rig.server.get().hang_up();
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(rig.server.get().dials, 2);
+    assert!(hidden(&rig).is_empty());
+    assert_eq!(rig.view.get().views.len(), 1);
+
+    // What the agent newly asks for counts, also when it asks for the same again.
+    let say = |rig: &mut Rig, l| {
+        rig.server.get().say(ServerMsg::Layout(l));
+        rig.settle();
+    };
+    say(&mut rig, layout(13, &[leg], None));
+    assert_eq!(hidden(&rig), [leg]);
+    say(&mut rig, layout(13, &[plate], None));
+    assert_eq!(hidden(&rig), [plate]);
+}
+
+#[test]
+fn the_pointer_reaches_the_view_but_not_through_the_tools() {
+    let mut rig = Rig::ready();
+    let at = |rig: &mut Rig, p: egui::Pos2| {
+        rig.h.hover_at(p);
+        rig.h.drag_at(p);
+        rig.h.drop_at(p);
+        rig.settle();
+    };
+    let middle = rig.app().view_rect.center();
+    at(&mut rig, middle);
+    assert_eq!(rig.view.get().clicks, 1);
+    let tool = rig.h.get_by_label("Measure").rect().center();
+    at(&mut rig, tool);
+    assert_eq!(rig.view.get().clicks, 1);
+    assert!(rig.app().measure.on);
+}
+
+#[test]
+fn the_face_can_be_had_without_the_alt_key() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    rig.click("Go up to 2101_kopf");
+    rig.click("Select only this face");
+    assert_eq!(rig.selected(), ["face of bore_hole"]);
+}
+
+#[test]
+fn selecting_does_not_move_the_model_under_the_pointer() {
+    for size in [[1280.0, 800.0], [1000.0, 600.0]] {
+        let server = FakeServer::with(demo::scene(12));
+        let mut rig = Rig::sized(server, size, egui::Theme::Dark);
+        let before = rig.app().view_rect;
+        rig.hit("bore_hole", 2, "");
+        assert_eq!(rig.app().view_rect, before);
+        rig.hit("2102_leg", 1, "shift");
+        assert_eq!(rig.app().view_rect, before);
+        rig.key(egui::Key::M);
+        rig.hit("plate", 0, "");
+        assert_eq!(rig.app().view_rect, before);
+    }
+}

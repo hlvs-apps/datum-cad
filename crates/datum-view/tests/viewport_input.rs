@@ -1,0 +1,377 @@
+//! What the pointer does to the 3D view. No graphics device is needed for that.
+
+#[path = "../examples/viewport/demo.rs"]
+mod demo;
+
+use std::sync::Arc;
+
+use datum_view::viewport::{Look, Marked, Snap, Viewport, ViewportOutput};
+use datum_view_proto::{Camera, NamedView, Scene};
+use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2};
+
+const SIZE: [f32; 2] = [800.0, 600.0];
+const MIDDLE: Pos2 = pos2(400.0, 300.0);
+
+struct Window {
+    ctx: egui::Context,
+    view: Viewport,
+    look: Look,
+    time: f64,
+    repaint: bool,
+}
+
+impl Window {
+    fn new() -> Window {
+        Window {
+            ctx: egui::Context::default(),
+            view: Viewport::new(),
+            look: Look::default(),
+            time: 0.0,
+            repaint: false,
+        }
+    }
+
+    /// A 40 mm cube on the origin, seen from the front, at rest.
+    fn with_cube() -> Window {
+        let mut w = Window::new();
+        w.view.set_scene(Arc::new(cube(40.0)));
+        w.view.look_from(NamedView::Front, &[], &Look::default());
+        w.settle();
+        w
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> ViewportOutput {
+        self.time += 0.02;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, SIZE.into())),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ViewportOutput::default();
+        let mut full = self
+            .ctx
+            .run_ui(input, |ui| out = self.view.ui(ui, &self.look));
+        full.textures_delta.clear();
+        self.repaint = full
+            .viewport_output
+            .values()
+            .any(|v| v.repaint_delay.is_zero());
+        out
+    }
+
+    fn settle(&mut self) -> ViewportOutput {
+        let mut out = self.frame(vec![]);
+        for _ in 0..200 {
+            if !self.repaint {
+                return out;
+            }
+            out = self.frame(vec![]);
+        }
+        panic!("the view never comes to rest");
+    }
+
+    fn camera(&self) -> Camera {
+        self.view.camera().expect("a scene was framed")
+    }
+
+    /// Press at `from`, move by `by` in steps, release.
+    fn drag(&mut self, button: PointerButton, from: Pos2, by: egui::Vec2) -> ViewportOutput {
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.frame(vec![press(from, button, true)]);
+        let mut moved = false;
+        for i in 1..=10 {
+            let p = from + by * (i as f32 / 10.0);
+            let out = self.frame(vec![Event::PointerMoved(p)]);
+            moved |= out.camera_moved;
+            assert!(out.hover.is_none(), "nothing is hovered during a drag");
+        }
+        let mut out = self.frame(vec![press(from + by, button, false)]);
+        out.camera_moved |= moved;
+        out
+    }
+
+    fn click(&mut self, at: Pos2) -> ViewportOutput {
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.frame(vec![press(at, PointerButton::Primary, true)]);
+        self.frame(vec![press(at, PointerButton::Primary, false)])
+    }
+}
+
+fn press(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn wheel(delta: egui::Vec2, modifiers: Modifiers) -> Event {
+    Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers,
+    }
+}
+
+fn cube(side: f64) -> Scene {
+    let mut b = demo::Builder::default();
+    let h = side / 2.0;
+    b.block("cube", [-h; 3], [h; 3]);
+    b.finish("cube.datum")
+}
+
+fn back(c: &Camera) -> [f64; 3] {
+    let d: [f64; 3] = std::array::from_fn(|k| c.eye[k] - c.target[k]);
+    let l = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+    d.map(|x| x / l)
+}
+
+#[test]
+fn no_scene_and_an_empty_scene_are_fine_and_the_first_real_one_is_framed() {
+    let mut w = Window::new();
+    assert_eq!(w.settle(), ViewportOutput::default());
+    assert_eq!(w.view.camera(), None);
+    w.view.set_scene(Arc::new(Scene::default()));
+    w.drag(PointerButton::Primary, MIDDLE, vec2(50.0, 10.0));
+    w.click(MIDDLE);
+    w.view.look_from(NamedView::Top, &[3, 9], &Look::default());
+    w.settle();
+
+    w.view.set_scene(Arc::new(cube(40.0)));
+    w.settle();
+    let c = w.camera();
+    assert!(c.height > 40.0 && c.height < 120.0, "{c:?}");
+    assert!(!c.perspective, "orthographic by default");
+    let hit = w.click(MIDDLE).click.unwrap().hit;
+    assert!(hit.is_some());
+}
+
+#[test]
+fn another_scene_keeps_the_camera() {
+    let mut w = Window::with_cube();
+    w.drag(PointerButton::Primary, MIDDLE, vec2(120.0, 60.0));
+    let before = w.camera();
+    w.view.set_scene(Arc::new(cube(500.0)));
+    w.settle();
+    assert_eq!(w.camera(), before);
+}
+
+#[test]
+fn a_click_reports_what_it_hit_and_moves_nothing() {
+    let mut w = Window::with_cube();
+    let before = w.camera();
+    let click = w.click(MIDDLE).click.unwrap();
+    let hit = click.hit.unwrap();
+    assert!((hit.point[1] + 20.0).abs() < 1e-6, "{:?}", hit.point);
+    assert_eq!(
+        (click.double, click.alt, click.shift),
+        (false, false, false)
+    );
+    let again = w.click(MIDDLE).click.unwrap();
+    assert!(again.double);
+    let beside = w.click(pos2(30.0, 560.0)).click.unwrap();
+    assert_eq!(beside.hit, None);
+    assert_eq!(w.camera(), before);
+}
+
+#[test]
+fn the_keys_held_come_with_the_click() {
+    let mut w = Window::with_cube();
+    w.frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+    let click = w.click(MIDDLE).click.unwrap();
+    assert!(click.alt && !click.shift);
+}
+
+#[test]
+fn a_left_drag_turns_around_the_grabbed_point() {
+    let mut w = Window::with_cube();
+    let at = pos2(330.0, 260.0);
+    let grabbed = w.frame(vec![Event::PointerMoved(at)]).hover.unwrap().point;
+    let before = w.camera();
+    let out = w.drag(PointerButton::Primary, at, vec2(60.0, 40.0));
+    assert!(out.camera_moved && out.click.is_none());
+    let after = w.camera();
+    assert_ne!(back(&before), back(&after));
+    assert_eq!(before.height, after.height);
+    // The same point is still at the same pixel.
+    let out = w.frame(vec![Event::PointerMoved(at)]);
+    let now = out.hover.unwrap().point;
+    for k in 0..3 {
+        assert!((grabbed[k] - now[k]).abs() < 1e-3, "{grabbed:?} {now:?}");
+    }
+}
+
+#[test]
+fn middle_right_and_shift_drags_move_the_model_with_the_pointer() {
+    for (button, shift) in [
+        (PointerButton::Middle, false),
+        (PointerButton::Secondary, false),
+        (PointerButton::Primary, true),
+    ] {
+        let mut w = Window::with_cube();
+        let held = if shift {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        };
+        w.frame(vec![Event::ModifiersChanged(held)]);
+        let grabbed = w
+            .frame(vec![Event::PointerMoved(MIDDLE)])
+            .hover
+            .unwrap()
+            .point;
+        let before = w.camera();
+        let by = vec2(90.0, -35.0);
+        w.drag(button, MIDDLE, by);
+        let after = w.camera();
+        assert_eq!(back(&before), back(&after), "{button:?} must not turn");
+        let now = w
+            .frame(vec![Event::PointerMoved(MIDDLE + by)])
+            .hover
+            .unwrap()
+            .point;
+        for k in 0..3 {
+            assert!((grabbed[k] - now[k]).abs() < 1e-3, "{button:?} {now:?}");
+        }
+    }
+}
+
+#[test]
+fn the_wheel_zooms_to_the_pointer_and_with_shift_moves() {
+    let mut w = Window::with_cube();
+    let at = pos2(300.0, 350.0);
+    let under = w.frame(vec![Event::PointerMoved(at)]).hover.unwrap().point;
+    let before = w.camera();
+    w.frame(vec![wheel(vec2(0.0, 1.0), Modifiers::NONE)]);
+    w.settle();
+    let after = w.camera();
+    let factor = before.height / after.height;
+    assert!((1.1..1.35).contains(&factor), "a notch zooms by {factor}");
+    let now = w.frame(vec![Event::PointerMoved(at)]).hover.unwrap().point;
+    for k in 0..3 {
+        assert!((under[k] - now[k]).abs() < 1e-3, "{under:?} {now:?}");
+    }
+
+    // Pinching on a touch pad arrives as a zoom factor and is taken as it is.
+    w.frame(vec![Event::Zoom(1.5)]);
+    w.settle();
+    assert!((after.height / w.camera().height - 1.5).abs() < 1e-3);
+
+    let before = w.camera();
+    w.frame(vec![
+        Event::ModifiersChanged(Modifiers::SHIFT),
+        wheel(vec2(0.0, 1.0), Modifiers::SHIFT),
+    ]);
+    w.settle();
+    let after = w.camera();
+    assert_eq!(before.height, after.height);
+    assert_ne!(before.target, after.target);
+}
+
+#[test]
+fn the_view_cube_turns_the_model_and_is_not_clicked_through() {
+    let mut w = Window::with_cube();
+    // Seen from the front the cube shows its front; its right rim leads to the corner view.
+    let cube = pos2(SIZE[0] - 69.0, 69.0);
+    let out = w.click(cube + vec2(26.0, -26.0));
+    assert!(out.click.is_none(), "the model behind it was not clicked");
+    assert!(out.camera_moved);
+    w.settle();
+    let b = back(&w.camera());
+    for (k, sign) in [1.0, -1.0, 1.0].into_iter().enumerate() {
+        assert!((b[k] - sign / 3.0_f64.sqrt()).abs() < 1e-9, "{b:?}");
+    }
+    let height = w.camera().height;
+    assert!(height > 40.0 && height < 120.0, "framed: {height}");
+}
+
+#[test]
+fn at_rest_nothing_asks_for_another_frame() {
+    let mut w = Window::with_cube();
+    w.frame(vec![Event::PointerMoved(MIDDLE)]);
+    w.settle();
+    for _ in 0..3 {
+        w.frame(vec![]);
+        assert!(!w.repaint);
+    }
+    // The answer to a hover is a new look; the view asks for the frame that shows it.
+    w.frame(vec![Event::PointerMoved(pos2(5.0, 5.0))]);
+    w.settle();
+    let out = w.frame(vec![Event::PointerMoved(MIDDLE)]);
+    assert!(out.hover.is_some() && w.repaint);
+}
+
+#[test]
+fn looking_at_a_node_frames_just_that_and_hidden_ones_do_not_count() {
+    let mut b = demo::Builder::default();
+    b.block("small", [0.0; 3], [10.0; 3]);
+    b.block("big", [100.0; 3], [400.0; 3]);
+    let mut w = Window::new();
+    w.view.set_scene(Arc::new(b.finish("")));
+    w.settle();
+    let all = w.camera().height;
+
+    w.view.look_from(NamedView::Top, &[0], &Look::default());
+    w.settle();
+    let c = w.camera();
+    assert!(c.height < 15.0, "{c:?}");
+    assert!((c.target[0] - 5.0).abs() < 1e-6 && (c.target[1] - 5.0).abs() < 1e-6);
+    assert!(all > 300.0);
+
+    let mut look = Look::default();
+    look.hidden.insert(1);
+    w.view.look_from(NamedView::Iso, &[], &look);
+    w.settle();
+    assert!(w.camera().height < 25.0);
+}
+
+#[test]
+fn a_camera_set_by_the_app_arrives_and_a_drag_takes_over() {
+    let mut w = Window::with_cube();
+    let goal = Camera {
+        eye: [100.0, 0.0, 0.0],
+        target: [0.0; 3],
+        up: [0.0, 0.0, 1.0],
+        height: 77.0,
+        perspective: true,
+    };
+    w.view.set_camera(goal);
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.repaint, "on its way");
+    w.settle();
+    let c = w.camera();
+    assert!((c.height - 77.0).abs() < 1e-9 && c.perspective);
+    assert!((back(&c)[0] - 1.0).abs() < 1e-9);
+
+    // Setting it before the first scene wins over the framing.
+    let mut w = Window::new();
+    w.view.set_camera(goal);
+    w.view.set_scene(Arc::new(cube(1000.0)));
+    w.settle();
+    assert!((w.camera().height - 77.0).abs() < 1e-9);
+
+    // Nonsense changes nothing.
+    w.view.set_camera(Camera {
+        height: f64::NAN,
+        ..goal
+    });
+    w.settle();
+    assert!((w.camera().height - 77.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_look_with_indices_of_another_scene_is_survived() {
+    let mut w = Window::with_cube();
+    w.look.hidden.insert(999);
+    w.look.highlight.insert(12345);
+    w.look.selected = vec![Marked::Node(77), Marked::Face(99), Marked::Edge(1000)];
+    w.look.hovered = Some(Marked::Edge(4000));
+    let out = w.click(MIDDLE);
+    let hit = out.click.unwrap().hit.unwrap();
+    assert!(matches!(hit.snap, Snap::Face(_)));
+}

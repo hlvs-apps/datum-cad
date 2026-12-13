@@ -1,0 +1,320 @@
+//! The message bar: what is said to the agent and what comes back.
+
+use datum_view_proto::{
+    AgentLink, MessageRecord, MessageState, PickContext, PickScope, ViewerMessage, MAX_MESSAGE_TEXT,
+};
+use egui::{Key, RichText, Ui};
+
+use super::icons::{self, Icon};
+use super::selection::Selection;
+use super::theme::tokens;
+use super::{words, Action};
+
+/// The height of a pick's chip.
+const CHIP: f32 = 28.0;
+
+/// What the user is writing.
+#[derive(Default)]
+pub struct Draft {
+    pub text: String,
+    /// Picks from earlier builds that were attached while this was being written.
+    pub kept: Vec<PickContext>,
+    /// Room for more of the conversation.
+    tall: bool,
+    /// Put the cursor into the box.
+    pub focus: bool,
+}
+
+impl Draft {
+    /// The scene is about to change: what the text refers to stays with it.
+    pub fn keep(&mut self, selection: &Selection) {
+        if self.text.trim().is_empty() {
+            self.kept.clear();
+        } else {
+            self.kept
+                .extend(selection.picks.iter().map(|p| p.context.clone()));
+        }
+    }
+
+    pub fn picks(&self, selection: &Selection) -> Vec<PickContext> {
+        let live = selection.picks.iter().map(|p| p.context.clone());
+        self.kept.iter().cloned().chain(live).collect()
+    }
+}
+
+pub struct Around<'a> {
+    pub messages: &'a [MessageRecord],
+    /// Sent, but not yet confirmed by the server.
+    pub outbox: &'a [ViewerMessage],
+    pub selection: &'a Selection,
+    pub link: Option<AgentLink>,
+    pub online: bool,
+    pub generation: Option<u64>,
+}
+
+pub fn box_id() -> egui::Id {
+    egui::Id::unique("message to the agent")
+}
+
+/// Why Send is off, in words for the tooltip; `None`: it is on.
+fn blocked(draft: &Draft, around: &Around) -> Option<String> {
+    let over = draft.text.len().saturating_sub(MAX_MESSAGE_TEXT);
+    if around.link == Some(AgentLink::Ended) {
+        Some("The agent session has ended, nobody would read it".into())
+    } else if !around.online {
+        Some("Not connected. Your text stays here until the connection is back".into())
+    } else if draft.text.trim().is_empty() {
+        Some("Write something first".into())
+    } else if over > 0 {
+        Some(format!("{over} characters too long"))
+    } else {
+        None
+    }
+}
+
+pub fn show(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
+    conversation(ui, draft, around);
+    // Always there, and as high as a chip: if this row came and went, the 3D view would
+    // change its size at every click and the model would jump under the pointer.
+    let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, CHIP);
+    ui.horizontal_wrapped(|ui| {
+        ui.weak("About");
+        if draft.kept.is_empty() && around.selection.picks.is_empty() {
+            ui.weak("the design as a whole. Click something, and the message is about that.");
+        } else {
+            attached(ui, draft, around, out);
+        }
+    });
+    ui.spacing_mut().interact_size.y = normal;
+    write(ui, draft, around, out);
+}
+
+fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
+    let count = around.messages.len() + around.outbox.len();
+    if count == 0 {
+        return;
+    }
+    let share = if draft.tall { 0.5 } else { 0.18 };
+    let most = (ui.ctx().content_rect().height() * share).max(72.0);
+    ui.horizontal_top(|ui| {
+        let size = egui::vec2(ui.available_width() - 34.0, 0.0);
+        let down = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(size, down, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("conversation")
+                .max_height(most)
+                .auto_shrink([false, true])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for m in around.messages {
+                        record(ui, m, around.link);
+                    }
+                    for m in around.outbox {
+                        let state = if around.online {
+                            "sending"
+                        } else {
+                            "waiting for the connection"
+                        };
+                        message(ui, m, state, false);
+                    }
+                });
+        });
+        let (icon, label) = if draft.tall {
+            (Icon::Down, "Show less of the conversation")
+        } else {
+            (Icon::Up, "Show more of the conversation")
+        };
+        if icons::button(ui, icon, label, "", false).clicked() {
+            draft.tall = !draft.tall;
+        }
+    });
+    ui.separator();
+}
+
+fn record(ui: &mut Ui, m: &MessageRecord, link: Option<AgentLink>) {
+    let t = tokens(ui);
+    let state = words::message_state(m.state, link);
+    message(ui, &m.message, state, m.state == MessageState::Answered);
+    if let (Some(now), Some(then)) = (
+        m.sent_at_generation,
+        m.message.picks.iter().map(|p| p.generation).min(),
+    ) {
+        ui.label(
+            RichText::new(format!(
+                "Picked in build {then}; the model was already at build {now} when this was sent."
+            ))
+            .small()
+            .color(t.warn),
+        );
+    }
+    for reply in &m.replies {
+        ui.horizontal_top(|ui| {
+            ui.add_space(22.0);
+            ui.label(RichText::new("Agent").small().color(t.accent));
+            ui.add(egui::Label::new(RichText::new(reply).color(t.strong)).wrap());
+        });
+    }
+}
+
+fn message(ui: &mut Ui, m: &ViewerMessage, state: &str, answered: bool) {
+    let t = tokens(ui);
+    // As high as a chip, so that text and chips stand level.
+    let high = if m.picks.is_empty() { 20.0 } else { CHIP };
+    let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, high);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("You").small().color(t.weak));
+        for p in &m.picks {
+            chip(ui, p, None, false);
+        }
+        ui.label(&m.text);
+        let color = if answered { t.ok } else { t.weak };
+        ui.label(RichText::new(format!("· {state}")).small().color(color));
+    });
+    ui.spacing_mut().interact_size.y = normal;
+}
+
+/// What a pick is called on its chip.
+pub fn pick_name(p: &PickContext) -> String {
+    let name = p.path.last().map_or("?", |n| n.name.as_str());
+    match (p.scope, &p.face) {
+        (PickScope::Face, Some(f)) => {
+            format!(
+                "{} of {name}",
+                words::surface_name(&f.surface).to_lowercase()
+            )
+        }
+        _ => name.to_owned(),
+    }
+}
+
+/// A pick as a small label; whether its cross was clicked.
+fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> bool {
+    let t = tokens(ui);
+    let name = pick_name(p);
+    let mut gone = false;
+    let frame = egui::Frame::new()
+        .fill(t.card)
+        .stroke(egui::Stroke::new(1.0, if stale { t.warn } else { t.line }))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(6, 1));
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.horizontal(|ui| {
+            if let Some(n) = number {
+                ui.label(RichText::new(n.to_string()).small().color(t.accent));
+            }
+            ui.label(RichText::new(&name).color(t.strong))
+                .on_hover_text(path_words(p));
+            if let Some(at) = p.path.last().and_then(|n| n.source.as_ref()) {
+                ui.label(RichText::new(words::place(at)).monospace().color(t.weak));
+            }
+            if stale {
+                ui.label(
+                    RichText::new(format!("build {}", p.generation))
+                        .small()
+                        .color(t.warn),
+                )
+                .on_hover_text(
+                    "The model was rebuilt since you picked this. The agent is told exactly \
+                     what you picked and in which build.",
+                );
+            }
+            if number.is_some() {
+                let label = format!("Remove {name} from the message");
+                gone = icons::button(ui, Icon::Close, &label, "", false).clicked();
+            }
+        });
+    });
+    gone
+}
+
+fn path_words(p: &PickContext) -> String {
+    let names: Vec<&str> = p.path.iter().map(|n| n.name.as_str()).collect();
+    names.join(" › ")
+}
+
+fn attached(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
+    let mut gone = None;
+    for (i, p) in draft.kept.iter().enumerate() {
+        let stale = Some(p.generation) != around.generation;
+        if chip(ui, p, Some(i + 1), stale) {
+            gone = Some(i);
+        }
+    }
+    for (i, p) in around.selection.picks.iter().enumerate() {
+        if chip(ui, &p.context, Some(draft.kept.len() + i + 1), false) {
+            out.push(Action::Unpick(i));
+        }
+    }
+    if let Some(i) = gone {
+        draft.kept.remove(i);
+    }
+}
+
+fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
+    let t = tokens(ui);
+    let id = box_id();
+    let ended = around.link == Some(AgentLink::Ended);
+    let has_focus = ui.memory(|m| m.has_focus(id));
+    // Before the text field takes it for a new line; that is Shift+Enter.
+    let enter = has_focus
+        && ui.input_mut(|i| {
+            !i.modifiers.shift
+                && (i.consume_key(egui::Modifiers::NONE, Key::Enter)
+                    || i.consume_key(egui::Modifiers::COMMAND, Key::Enter))
+        });
+    let stop = blocked(draft, around);
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 84.0).max(80.0);
+        let hint = if ended {
+            "The agent session has ended"
+        } else {
+            "Tell the agent what to change"
+        };
+        let rows = draft.text.lines().count().clamp(1, 6);
+        let edit = egui::TextEdit::multiline(&mut draft.text)
+            .id(id)
+            .hint_text(hint)
+            .desired_rows(rows)
+            .desired_width(width)
+            .margin(egui::Margin::symmetric(8, 5))
+            .return_key(egui::KeyboardShortcut::new(
+                egui::Modifiers::SHIFT,
+                Key::Enter,
+            ));
+        let r = ui
+            .scope(|ui| {
+                ui.visuals_mut().selection.stroke.color = t.accent;
+                ui.add_enabled(!ended, edit)
+            })
+            .inner
+            .accessible_name("Message to the agent");
+        if std::mem::take(&mut draft.focus) {
+            r.request_focus();
+        }
+        let label = RichText::new("Send").color(t.on_accent);
+        let button = egui::Button::new(label)
+            .fill(t.accent)
+            .min_size(egui::vec2(72.0, 30.0));
+        let tip = stop
+            .as_deref()
+            .unwrap_or("Enter sends, Shift+Enter starts a new line");
+        let send = ui
+            .add_enabled(stop.is_none(), button)
+            .on_hover_text(tip)
+            .on_disabled_hover_text(tip);
+        if stop.is_none() && (send.clicked() || enter) {
+            out.push(Action::Send);
+        }
+    });
+    if draft.text.len() > MAX_MESSAGE_TEXT * 7 / 8 {
+        let left = MAX_MESSAGE_TEXT as i64 - draft.text.len() as i64;
+        let (text, color) = if left >= 0 {
+            (format!("{left} characters left"), t.weak)
+        } else {
+            (format!("{} characters too long", -left), t.error)
+        };
+        ui.label(RichText::new(text).small().color(color));
+    }
+}
