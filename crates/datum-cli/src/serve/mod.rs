@@ -32,6 +32,7 @@ mod messages;
 mod outbox;
 mod panel;
 mod query;
+mod render;
 mod session;
 #[cfg(all(test, unix))]
 mod tests;
@@ -43,8 +44,8 @@ use std::time::Duration;
 
 #[allow(unused_imports)] // `mcp/` again.
 pub use handle::{
-    Answered, CameraRequest, LayoutRequest, LayoutResult, Open, Panel, Push, SessionError,
-    SessionHandle, SessionStatus, Shown,
+    Answered, CameraRequest, LayoutRequest, LayoutResult, Open, Panel, Push, Rendered,
+    SessionError, SessionHandle, SessionStatus, Shown,
 };
 
 #[cfg_attr(not(feature = "occt"), allow(unused_imports))]

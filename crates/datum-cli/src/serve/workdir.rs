@@ -80,6 +80,13 @@ impl GenDir {
         self.0.path().join("build.log")
     }
 
+    /// A folder of its own for one picture, removed when dropped.
+    pub fn picture(&self) -> io::Result<TempDir> {
+        tempfile::Builder::new()
+            .prefix("picture-")
+            .tempdir_in(self.0.path())
+    }
+
     pub fn query_log(&self) -> PathBuf {
         self.0.path().join("query.log")
     }
