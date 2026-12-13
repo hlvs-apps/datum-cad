@@ -12,4 +12,5 @@
 //! share.
 
 pub mod app;
+pub mod palette;
 pub mod viewport;
