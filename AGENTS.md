@@ -207,6 +207,9 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     assembly_collision.rs    collision detection
     retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
+    insertion/rigid_path.rs  the last resort of a stalled order: a bounded search for a path with turns, certified over every interval (work counted in mesh judgements)
+    insertion/advanced.rs    that search on an assembly state: single parts, pre-assembled groups, and up to two ranged joints opened and closed again within the step
+    insertion/fastener_path.rs  a printed screw tilted out after its threads are clear
     collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check, attachment
     joint_lock.rs            W5c locked snaps (snap_locked) + rigid snap pegs (peg_joint): collar/pawl sizing, strength + lock proofs

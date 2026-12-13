@@ -93,6 +93,16 @@
 //! A retained joint's partner (its snap carve / keyed turn has one sense), a lock collar,
 //! a ride link and a bayonet keep their parent connector's single motion, unchanged.
 //!
+//! ## A path with turns, when every straight way is blocked
+//!
+//! Only when no part leaves along a mate axis (and no maneuver frees one) does the search
+//! look for a path with turns ([`rigid_path`]): a single part or a group fastened together,
+//! in all six degrees of freedom, with up to two ranged pivots, slides or rails opened
+//! meanwhile and closed again. Each leg is certified over its whole interval, the work is
+//! counted and bounded, and the poses go into the mounting instructions
+//! ([`InsertionOrder::rigid_paths`]). It can only turn a trapped part into an ordered one.
+//! Finding no path proves nothing new, so the verdict stays what the straight search said.
+//!
 //! ## Determinism
 //!
 //! The ground is placed first; at each step the not-yet-placed parts are scanned in
@@ -169,8 +179,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod advanced;
 mod fastener_path;
+mod rigid_path;
 pub use fastener_path::{FastenerPath, FastenerPose};
+pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
@@ -373,6 +386,8 @@ pub struct InsertionOrder {
     pub withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
     /// Certified screw exits that change the screw axis, by member.
     pub fastener_paths: BTreeMap<usize, FastenerPath>,
+    /// Certified rigid pose paths, keyed by member or by a group's base.
+    pub rigid_paths: BTreeMap<usize, RigidPath>,
     /// Spring seating and preload actions, in mounting order.
     pub spring_steps: Vec<crate::spring_mount::SpringStep>,
     /// SUBASSEMBLIES of the spring-mounting search, in mounting order: parts joined by
@@ -605,6 +620,7 @@ fn fold_untraced(
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
         fastener_paths: BTreeMap::new(),
+        rigid_paths: BTreeMap::new(),
         spring_steps: Vec::new(),
         subassemblies: Vec::new(),
         carries: Vec::new(),
@@ -634,6 +650,7 @@ fn solve_order_legacy(
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
             fastener_paths: BTreeMap::new(),
+            rigid_paths: BTreeMap::new(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
@@ -676,6 +693,7 @@ fn solve_order_legacy(
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
                 fastener_paths: BTreeMap::new(),
+                rigid_paths: BTreeMap::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
@@ -712,6 +730,7 @@ fn solve_order_legacy(
                     maneuvers: Vec::new(),
                     withdrawal_pre: Vec::new(),
                     fastener_paths: BTreeMap::new(),
+                    rigid_paths: BTreeMap::new(),
                     spring_steps: Vec::new(),
                     subassemblies: Vec::new(),
                     carries: Vec::new(),
@@ -744,6 +763,7 @@ fn solve_order_legacy(
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
                 fastener_paths: BTreeMap::new(),
+                rigid_paths: BTreeMap::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
@@ -809,6 +829,7 @@ fn solve_order_legacy(
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
                 fastener_paths: BTreeMap::new(),
+                rigid_paths: BTreeMap::new(),
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
@@ -882,6 +903,7 @@ fn solve_order_legacy(
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
             fastener_paths: BTreeMap::new(),
+            rigid_paths: BTreeMap::new(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
@@ -963,6 +985,7 @@ fn solve_order_located_on(
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
         fastener_paths: BTreeMap::new(),
+        rigid_paths: BTreeMap::new(),
         spring_steps: Vec::new(),
         subassemblies: Vec::new(),
         carries: Vec::new(),
@@ -1418,6 +1441,8 @@ fn solve_order_located_on(
     let mut chosen: Vec<Option<[f64; 3]>> = vec![None; n];
     let mut chosen_pre: Vec<Option<([f64; 3], f64)>> = vec![None; n];
     let mut maneuvers: Vec<Maneuver> = Vec::new();
+    let mut rigid_paths = BTreeMap::new();
+    let mut subassemblies = Vec::new();
     let clusters = crate::retention::rigid_clusters(design, graph);
     // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
     // workpieces, a plug's room) is not mounted: absent from the search and the order.
@@ -1452,6 +1477,8 @@ fn solve_order_located_on(
         if remaining.is_empty() {
             let mut order = vec![0usize];
             order.extend(removed_order.iter().rev().copied());
+            // Found taking the machine apart, listed in mounting order.
+            subassemblies.reverse();
             let mut detail = order_detail(&order_excluding_ground(&order));
             let mut outcome = OrderOutcome::Ordered;
             let mut chain_diagnostics = Vec::new();
@@ -1500,8 +1527,9 @@ fn solve_order_located_on(
                 maneuvers: maneuvers.clone(),
                 withdrawal_pre: chosen_pre,
                 fastener_paths: BTreeMap::new(),
+                rigid_paths,
                 spring_steps: Vec::new(),
-                subassemblies: Vec::new(),
+                subassemblies,
                 carries: Vec::new(),
             };
         }
@@ -1648,6 +1676,54 @@ fn solve_order_located_on(
                 }
             }
         }
+        // Each part that is stuck gets a full work limit of its own.
+        let rigid_budget = rigid_path::Budget::full();
+        let mut path_searched = false;
+        if chain.is_empty() && unapplied.is_none() {
+            let mark = backend.arena_mark();
+            let moved: Vec<bool> = (0..n)
+                .map(|m| maneuvers.iter().any(|mv| mv.members.contains(&m)))
+                .collect();
+            let (found, searched) = advanced::RigidAssembly {
+                geom: &geom,
+                solved,
+                present: &present,
+                moved: &moved,
+                budget: &rigid_budget,
+            }
+            .withdraw(backend);
+            path_searched = searched;
+            if let Err(e) = backend.arena_truncate(mark) {
+                unapplied = Some(e.message);
+            } else if let Some(advanced::Removal { base, bench, path }) = found {
+                if !bench.is_empty() {
+                    let members = std::iter::once(base)
+                        .chain(bench.iter().rev().map(|(m, _)| *m))
+                        .collect();
+                    subassemblies.push(Subassembly {
+                        members,
+                        axis: [0.0; 3],
+                    });
+                }
+                rigid_paths.insert(base, path);
+                for (m, withdrawal) in bench
+                    .into_iter()
+                    .map(|(m, w)| (m, Some(w)))
+                    .chain(std::iter::once((base, None)))
+                {
+                    chosen[m] = withdrawal.map(|w| w.0);
+                    chosen_pre[m] = withdrawal.and_then(|w| w.1);
+                    present[m] = false;
+                    removed_order.push(m);
+                    for p in parent_touch(graph, &parents, m).into_iter().flatten() {
+                        if let Some(d) = dependents.get_mut(p) {
+                            *d = d.saturating_sub(1);
+                        }
+                    }
+                }
+                continue;
+            }
+        }
         // (Profiling only: time the chain's assembly anyway — its verdict is not used.)
         if crate::ride_assembly::profiling() && !chain.is_empty() {
             crate::ride_assembly::note("insertion order: the structure (blocked)", t_order);
@@ -1694,8 +1770,18 @@ fn solve_order_located_on(
                 OrderOutcome::Blocked,
                 format!(
                     "no insertion order: parts {} are trapped — none can be withdrawn along a \
-                     mate axis without colliding with the others{}",
+                     mate axis without colliding with the others{}{}",
                     member_list(&remaining),
+                    match (path_searched, rigid_budget.spent()) {
+                        (false, _) => "",
+                        (true, false) => {
+                            ", and a bounded search for a path with turns found no way out"
+                        }
+                        (true, true) => {
+                            ", and the search for a path with turns reached its work limit without \
+                             finding a way out"
+                        }
+                    },
                     if pressed.is_empty() {
                         String::new()
                     } else {
@@ -1719,6 +1805,7 @@ fn solve_order_located_on(
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
             fastener_paths: BTreeMap::new(),
+            rigid_paths: BTreeMap::new(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
@@ -1958,6 +2045,9 @@ fn solve_spring_order(
         carry_pairs: BTreeMap::new(),
         carry_refusals: BTreeMap::new(),
         carry_blockers: BTreeMap::new(),
+        rigid_budget: rigid_path::Budget::full(),
+        bench_budget: rigid_path::Budget::full(),
+        widen: false,
     };
     // ENVIRONMENT geometry (`reference(…)`, imports: the field, a string drawn for one pose)
     // is not mounted, so it is absent from this search as from the rigid one
@@ -2019,7 +2109,26 @@ fn solve_spring_order(
         search.steps.clear();
         search.exhausted = false;
         search.states_left = n.saturating_add(BACKTRACK_STATES);
-        searched = search.withdraw(backend, present);
+        searched = search.withdraw(backend, present.clone());
+    }
+    if let Err(standard) = searched {
+        // Retry only after the existing path families have had their full search.
+        // A failed state or bench order may now have additional legal moves.
+        let standard_stall = search.deepest_stall.take();
+        let exhausted = search.exhausted;
+        search.steps.clear();
+        search.failed.clear();
+        search.sub_orders.clear();
+        search.exhausted = false;
+        search.states_left = n.saturating_add(BACKTRACK_STATES);
+        search.widen = true;
+        searched = if search.withdraw(backend, present).is_ok() {
+            Ok(())
+        } else {
+            search.deepest_stall = standard_stall;
+            search.exhausted = exhausted;
+            Err(standard)
+        };
     }
     crate::ride_assembly::note("  mounting search: the withdrawals", t_search);
     match searched {
@@ -2068,6 +2177,7 @@ fn solve_spring_order(
                 withdrawal_pre,
                 order,
                 fastener_paths,
+                rigid_paths,
                 mut spring_steps,
                 subassemblies,
                 carries,
@@ -2105,6 +2215,7 @@ fn solve_spring_order(
                 withdrawals,
                 withdrawal_pre,
                 fastener_paths,
+                rigid_paths,
                 spring_steps,
                 subassemblies,
                 carries,
@@ -2120,6 +2231,7 @@ struct Mounted {
     withdrawals: Vec<Option<[f64; 3]>>,
     withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
     fastener_paths: BTreeMap<usize, FastenerPath>,
+    rigid_paths: BTreeMap<usize, RigidPath>,
     order: Vec<usize>,
     spring_steps: Vec<crate::spring_mount::SpringStep>,
     subassemblies: Vec<Subassembly>,
@@ -2134,10 +2246,15 @@ impl Mounted {
     fn extend(&mut self, steps: Vec<StepRec>) {
         for rec in steps.into_iter().rev() {
             let m = rec.member;
-            self.withdrawals[m] = Some(rec.candidate.axis);
+            if rec.candidate.axis != [0.0; 3] {
+                self.withdrawals[m] = Some(rec.candidate.axis);
+            }
             self.withdrawal_pre[m] = rec.candidate.pre;
             if let Some(path) = rec.fastener_path {
                 self.fastener_paths.insert(m, path);
+            }
+            if let Some(path) = rec.rigid_path {
+                self.rigid_paths.insert(m, path);
             }
             self.spring_steps.extend(rec.springs);
             let start = self.order.len();
@@ -2405,6 +2522,7 @@ struct StepRec {
     /// Its certified withdrawal (a group's: the direction the whole group left along).
     candidate: Candidate,
     fastener_path: Option<FastenerPath>,
+    rigid_path: Option<RigidPath>,
     /// The spring actions it caused.
     springs: Vec<crate::spring_mount::SpringStep>,
     /// The spring sites whose held closing member this withdrawal begins to hold (in the
@@ -2421,12 +2539,24 @@ struct StepRec {
     carry: Option<Carry>,
 }
 
+struct FastenerLead {
+    body: Handle,
+    bounds: BBox,
+    obstacles: Vec<rigid_path::Solid>,
+    springs: Vec<BBox>,
+    outward: [f64; 3],
+    pivot: [f64; 3],
+    lead: f64,
+}
+
 /// What [`SpringSearch::withdraw`] tries in one state, in order.
 enum Trial {
     /// A member's straight (`false`) or L-shaped (`true`) withdrawals.
     Single(usize, bool),
     /// A screw that changes orientation once it has disengaged.
     TiltFastener(usize),
+    /// Wider searches after the cheaper moves have stalled.
+    RigidPaths,
     /// The subassemblies ([`SpringSearch::withdraw_groups`]) whose withdrawal begins a
     /// hold (`true`) or not.
     Groups(bool),
@@ -2483,6 +2613,11 @@ struct SpringSearch<'a> {
     carry_refusals: BTreeMap<usize, ((usize, usize), crate::diag::Diagnostic)>,
     /// Parts witnessed obstructing a carry, by closing member. These only order trials.
     carry_blockers: BTreeMap<usize, BTreeSet<usize>>,
+    rigid_budget: rigid_path::Budget,
+    /// The work limit of every bench assembly together ([`Self::subassembly`]), so that
+    /// what was spent on the machine cannot keep a group from being put together.
+    bench_budget: rigid_path::Budget,
+    widen: bool,
 }
 
 impl SpringSearch<'_> {
@@ -2600,9 +2735,24 @@ impl SpringSearch<'_> {
                 }
             }
         }
+        if self.widen {
+            trials.push(Trial::RigidPaths);
+        }
         for trial in trials {
             let (m, bent) = match trial {
                 Trial::Single(m, bent) => (m, bent),
+                Trial::RigidPaths => {
+                    if self.withdraw_rigid_paths(
+                        backend,
+                        &present,
+                        &members,
+                        &tried_removal,
+                        &tried_groups,
+                    )? {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 Trial::TiltFastener(m) => {
                     if tried_removal[m] {
                         continue;
@@ -2630,6 +2780,7 @@ impl SpringSearch<'_> {
                         member: m,
                         candidate,
                         fastener_path: Some(path),
+                        rigid_path: None,
                         springs: Vec::new(),
                         releases,
                         group: None,
@@ -3008,6 +3159,7 @@ impl SpringSearch<'_> {
                             member: m,
                             candidate: *candidate,
                             fastener_path: None,
+                            rigid_path: None,
                             springs: step,
                             releases,
                             group: None,
@@ -3062,12 +3214,197 @@ impl SpringSearch<'_> {
         Err(d)
     }
 
-    fn tilt_fastener(
+    fn withdraw_rigid_paths(
         &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
+        members: &[usize],
+        tried: &[bool],
+        tried_groups: &[Vec<usize>],
+    ) -> Result<bool, crate::diag::Diagnostic> {
+        if self.rigid_budget.spent() {
+            return Ok(false);
+        }
+        let groups: Vec<_> = members
+            .iter()
+            .copied()
+            .filter(|&m| !tried[m])
+            .map(|m| vec![m])
+            .chain(
+                advanced::components(self.geom, present)
+                    .into_iter()
+                    .filter(|g| {
+                        self.sub_base.is_none()
+                            && g.len() > 1
+                            && !g.iter().any(|&m| self.fixed[m])
+                            && !tried_groups.contains(g)
+                    }),
+            )
+            .filter(|g| {
+                g.iter().all(|&m| {
+                    !self.scene.is_spring_seat(m)
+                        && self.attached[m].is_empty()
+                        && self.scene.installed_coil_guided_by(present, m).is_none()
+                }) && advanced::free_to_remove(self.geom, present, g)
+            })
+            .take(8)
+            .collect();
+        let envelopes = self.scene.departure_spring_bounds(present);
+        // The quick poses of every part first, before the grid spends the work limit on one.
+        for seed_only in [true, false] {
+            for group in &groups {
+                let mut after = present.to_vec();
+                let mut inside = vec![false; present.len()];
+                for &m in group {
+                    after[m] = false;
+                    inside[m] = true;
+                }
+                if !self.scene.springs_unchanged(present, &after) {
+                    continue;
+                }
+                let Ok(releases) = self.scene.hold_transition(present, &after) else {
+                    continue;
+                };
+                let Some(mut moving) = advanced::solids(self.geom, group.iter().copied()) else {
+                    continue;
+                };
+                let Some(hardware) = self.scene.carried_hardware(&inside) else {
+                    continue;
+                };
+                moving.extend(hardware);
+                let Some(mut fixed) =
+                    advanced::solids(self.geom, advanced::remaining(present, group))
+                else {
+                    continue;
+                };
+                let Some(hardware) = self.scene.carried_hardware(&after) else {
+                    continue;
+                };
+                fixed.extend(hardware);
+                let Some(pivot) = rigid_path::center(&moving) else {
+                    continue;
+                };
+                let axes = group_axes(self.geom, group);
+                let mark = backend.arena_mark();
+                let path = rigid_path::Search {
+                    moving: &moving,
+                    fixed: &fixed,
+                    envelopes: &envelopes,
+                    joints: &[],
+                    pivot,
+                    preferred: &axes,
+                    budget: &self.rigid_budget,
+                }
+                .find(backend, RigidWaypoint::default(), false, seed_only);
+                if let Err(e) = backend.arena_truncate(mark) {
+                    return Err(self.warning(&e.message));
+                }
+                let Some(path) = path else {
+                    continue;
+                };
+                let base = group_base(self.geom, group);
+                let inner = if group.len() > 1 {
+                    let Some(inner) = self.subassembly(backend, group)? else {
+                        continue;
+                    };
+                    Some(inner)
+                } else {
+                    None
+                };
+                self.steps.push(StepRec {
+                    member: base,
+                    candidate: Candidate {
+                        axis: [0.0; 3],
+                        retraction: 0.0,
+                        pre: None,
+                    },
+                    fastener_path: None,
+                    rigid_path: Some(path),
+                    springs: Vec::new(),
+                    releases,
+                    group: inner,
+                    carriers: Vec::new(),
+                    carry: None,
+                });
+                let result = self.withdraw(backend, after);
+                if result.is_ok() || self.exhausted {
+                    return result.map(|()| true);
+                }
+                self.steps.pop();
+            }
+            let screws: Vec<_> = members
+                .iter()
+                .copied()
+                .filter(|&m| !tried[m] && !self.screws[m].is_empty())
+                .take(8)
+                .collect();
+            for m in screws {
+                let mut after = present.to_vec();
+                after[m] = false;
+                if !self.scene.springs_unchanged(present, &after) {
+                    continue;
+                }
+                let Ok(releases) = self.scene.hold_transition(present, &after) else {
+                    continue;
+                };
+                let mark = backend.arena_mark();
+                let planned = self.fastener_lead(backend, present, m).and_then(|lead| {
+                    let search = rigid_path::Search {
+                        moving: &[(lead.body, lead.bounds)],
+                        fixed: &lead.obstacles,
+                        envelopes: &lead.springs,
+                        joints: &[],
+                        pivot: lead.pivot,
+                        preferred: &[lead.outward],
+                        budget: &self.rigid_budget,
+                    };
+                    let start = RigidWaypoint {
+                        offset: lead.outward.map(|d| d * lead.lead),
+                        ..Default::default()
+                    };
+                    let path = search.find(backend, start, true, seed_only)?;
+                    Some((
+                        Candidate {
+                            axis: lead.outward,
+                            retraction: lead.lead,
+                            pre: None,
+                        },
+                        path,
+                    ))
+                });
+                if let Err(e) = backend.arena_truncate(mark) {
+                    return Err(self.warning(&e.message));
+                }
+                let Some((candidate, path)) = planned else {
+                    continue;
+                };
+                self.steps.push(StepRec {
+                    member: m,
+                    candidate,
+                    fastener_path: None,
+                    rigid_path: Some(path),
+                    springs: Vec::new(),
+                    releases,
+                    group: None,
+                    carriers: Vec::new(),
+                    carry: None,
+                });
+                let result = self.withdraw(backend, after);
+                if result.is_ok() || self.exhausted {
+                    return result.map(|()| true);
+                }
+                self.steps.pop();
+            }
+        }
+        Ok(false)
+    }
+
+    fn fastener_lead(
+        &self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
         m: usize,
-    ) -> Option<(Candidate, FastenerPath)> {
+    ) -> Option<FastenerLead> {
         if !self.attached[m].is_empty()
             || self.scene.is_spring_seat(m)
             || !self.geom.both_ways[m]
@@ -3159,11 +3496,6 @@ impl SpringSearch<'_> {
             return None;
         }
         let springs = self.scene.departure_spring_bounds(present);
-        let scene_bounds: Vec<_> = obstacles
-            .iter()
-            .map(|&(_, bounds)| bounds)
-            .chain(springs.iter().copied())
-            .collect();
         let tip = (0..3)
             .map(|i| {
                 let side = if outward[i] >= 0.0 {
@@ -3175,6 +3507,37 @@ impl SpringSearch<'_> {
             })
             .sum::<f64>();
         let pivot = std::array::from_fn(|i| cut.origin[i] + outward[i] * tip);
+        Some(FastenerLead {
+            body,
+            bounds,
+            obstacles,
+            springs,
+            outward,
+            pivot,
+            lead,
+        })
+    }
+
+    fn tilt_fastener(
+        &self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        m: usize,
+    ) -> Option<(Candidate, FastenerPath)> {
+        let FastenerLead {
+            body,
+            bounds,
+            obstacles,
+            springs,
+            outward,
+            pivot,
+            lead,
+        } = self.fastener_lead(backend, present, m)?;
+        let scene_bounds: Vec<_> = obstacles
+            .iter()
+            .map(|&(_, bounds)| bounds)
+            .chain(springs.iter().copied())
+            .collect();
         let t0 = std::time::Instant::now();
         let path = fastener_path::Search {
             body,
@@ -3608,6 +3971,7 @@ impl SpringSearch<'_> {
                         pre: None,
                     },
                     fastener_path: None,
+                    rigid_path: None,
                     springs: Vec::new(),
                     releases,
                     group: Some(inner),
@@ -4058,6 +4422,7 @@ impl SpringSearch<'_> {
                     pre: None,
                 },
                 fastener_path: None,
+                rigid_path: None,
                 springs,
                 releases,
                 group: inner,
@@ -4454,7 +4819,9 @@ impl SpringSearch<'_> {
         let stall = self.deepest_stall.take();
         self.sub_base = Some(base);
         let mark = self.steps.len();
+        std::mem::swap(&mut self.rigid_budget, &mut self.bench_budget);
         let result = self.withdraw(backend, alone);
+        std::mem::swap(&mut self.rigid_budget, &mut self.bench_budget);
         self.sub_base = None;
         self.fixed[base] = was_fixed;
         self.deepest_stall = stall;

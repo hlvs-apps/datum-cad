@@ -1,0 +1,466 @@
+//! Connect the rigid path search to assembly states and their existing mates.
+
+use super::rigid_path::{self, JointTrial, Solid};
+use super::{BBox, GeometryBackend, LocatedGeom, PathJoint, RigidPath, RigidWaypoint, Withdrawal};
+use crate::assembly::SolveResult;
+use crate::discharge::Status;
+use crate::ir::ConnectorKind;
+use std::collections::BTreeMap;
+
+pub(super) fn plain(geom: &LocatedGeom<'_>, m: usize) -> bool {
+    matches!(geom.motions.get(m), Some(super::JointMotion::Straight))
+        && geom.extra.get(m).is_some_and(|x| {
+            !x.unbuilt
+                && x.carved_self.is_none()
+                && x.partners.is_empty()
+                && x.press.is_empty()
+                && x.locked_by.is_empty()
+        })
+}
+
+/// The spring and rigid solvers use the same path scene after they have found
+/// the moving members and verified any required joint-specific lead.
+pub(super) fn solids(
+    geom: &LocatedGeom<'_>,
+    members: impl IntoIterator<Item = usize>,
+) -> Option<Vec<Solid>> {
+    members
+        .into_iter()
+        .map(|m| Some((geom.handles[m], geom.sboxes[m]?)))
+        .collect()
+}
+
+pub(super) fn remaining<'a>(
+    present: &'a [bool],
+    except: &'a [usize],
+) -> impl Iterator<Item = usize> + 'a {
+    present
+        .iter()
+        .enumerate()
+        .filter(|&(m, p)| *p && !except.contains(&m))
+        .map(|(m, _)| m)
+}
+
+pub(super) fn free_to_remove(geom: &LocatedGeom<'_>, present: &[bool], moving: &[usize]) -> bool {
+    moving
+        .iter()
+        .all(|&m| plain(geom, m) && !super::environment(geom.design, geom.graph.parts[m].shape))
+        && geom
+            .graph
+            .edges
+            .iter()
+            .filter(|e| {
+                present[e.a] && present[e.b] && (moving.contains(&e.a) != moving.contains(&e.b))
+            })
+            .all(|e| {
+                let c = &geom.design.connectors[e.connector];
+                super::both_ways_kind(c.kind)
+                    && !matches!(
+                        c.kind,
+                        ConnectorKind::Screw { .. }
+                            | ConnectorKind::Bolted { .. }
+                            | ConnectorKind::BoltedWithWasher { .. }
+                            | ConnectorKind::PanelMount
+                            | ConnectorKind::Attach
+                    )
+                    && crate::assembly::connector_is_located(geom.design, c)
+            })
+}
+
+fn has_missing_attachment(geom: &LocatedGeom<'_>, present: &[bool], member: usize) -> bool {
+    geom.graph.edges.iter().any(|e| {
+        geom.design.connectors[e.connector].kind == ConnectorKind::Attach
+            && ((e.a == member && !present[e.b]) || (e.b == member && !present[e.a]))
+    })
+}
+
+pub(super) fn components(geom: &LocatedGeom<'_>, present: &[bool]) -> Vec<Vec<usize>> {
+    let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+    let mut labels: Vec<_> = (0..present.len()).collect();
+    for e in &geom.graph.edges {
+        if e.a == 0 || e.b == 0 {
+            continue;
+        }
+        if !(present[e.a] && present[e.b] && super::binds(geom.design.connectors[e.connector].kind))
+        {
+            continue;
+        }
+        let a = labels[e.a];
+        let b = labels[e.b];
+        if a != b {
+            for id in &mut labels {
+                if *id == b {
+                    *id = a;
+                }
+            }
+        }
+    }
+    for (m, &here) in present.iter().enumerate() {
+        if here {
+            groups.entry(labels[m]).or_default().push(m);
+        }
+    }
+    groups.into_values().collect()
+}
+
+pub(super) struct Removal {
+    pub base: usize,
+    /// From the last mounted bench part to the first, followed by the base separately.
+    pub bench: Vec<(usize, Withdrawal)>,
+    pub path: RigidPath,
+}
+
+struct Blocker {
+    motion: PathJoint,
+    anchor: usize,
+    limits: (f64, f64),
+}
+
+pub(super) struct RigidAssembly<'a, 'g> {
+    pub geom: &'a LocatedGeom<'g>,
+    pub solved: &'a SolveResult,
+    pub present: &'a [bool],
+    /// The members earlier maneuvers moved off their seated poses.
+    pub moved: &'a [bool],
+    pub budget: &'a rigid_path::Budget,
+}
+
+impl RigidAssembly<'_, '_> {
+    /// The first certified removal, and whether any path was searched for.
+    pub(super) fn withdraw(&self, backend: &mut impl GeometryBackend) -> (Option<Removal>, bool) {
+        let geom = self.geom;
+        let present = self.present;
+        let groups: Vec<_> = (1..present.len())
+            .filter(|&m| present[m])
+            .map(|m| vec![m])
+            .chain(
+                components(geom, present)
+                    .into_iter()
+                    .filter(|g| g.len() > 1 && !g.contains(&0)),
+            )
+            // A path's offsets are measured from the seated pose.
+            .filter(|g| !g.iter().any(|&m| self.moved[m]) && free_to_remove(geom, present, g))
+            .collect();
+        if groups.is_empty() {
+            return (None, false);
+        }
+        if self.budget.spent() {
+            return (None, true);
+        }
+        let displaced = self.moved.contains(&true);
+        let members: Vec<_> = geom.handles.iter().copied().map(Some).collect();
+        let mut hardware = Vec::new();
+        let has_hardware = geom.graph.edges.iter().any(|e| {
+            matches!(
+                geom.design.connectors[e.connector].kind,
+                ConnectorKind::Bolted { .. }
+                    | ConnectorKind::BoltedWithWasher { .. }
+                    | ConnectorKind::PanelMount
+            )
+        });
+        // The hardware is measured at the solved poses only.
+        if has_hardware && displaced {
+            return (None, false);
+        }
+        if has_hardware {
+            for item in crate::assembly_collision::spring_hardware(
+                geom.design,
+                geom.graph,
+                self.solved,
+                &members,
+                backend,
+            ) {
+                let (Some(owner), Ok(handle)) = (item.owner, item.handle) else {
+                    return (None, false);
+                };
+                if item.members.iter().all(|&m| present[m]) {
+                    let Some(bounds) = super::member_box(backend, handle) else {
+                        return (None, false);
+                    };
+                    hardware.push((owner, (handle, bounds)));
+                }
+            }
+        }
+        // Try cheap poses first. Add nearby joint coordinates before spending
+        // the wider search's budget on any one choice of moving bodies.
+        for (count, seed_only) in [
+            (0, true),
+            (1, true),
+            (2, true),
+            (0, false),
+            (1, false),
+            (2, false),
+        ] {
+            for group in groups.iter().take(16) {
+                if self.budget.spent() {
+                    return (None, true);
+                }
+                let Some(mut moving) = solids(geom, group.iter().copied()) else {
+                    continue;
+                };
+                moving.extend(
+                    hardware
+                        .iter()
+                        .filter(|(m, _)| group.contains(m))
+                        .map(|&(_, h)| h),
+                );
+                let Some(pivot) = rigid_path::center(&moving) else {
+                    continue;
+                };
+                let axes = super::group_axes(geom, group);
+                let joints = if count == 0 {
+                    Vec::new()
+                } else {
+                    if displaced {
+                        break;
+                    }
+                    self.joints(group)
+                };
+                let combinations = match count {
+                    0 => vec![vec![]],
+                    1 => joints.iter().map(|j| vec![j]).collect(),
+                    _ => joints
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(i, a)| {
+                            joints[i + 1..]
+                                .iter()
+                                .filter(move |b| {
+                                    !a.motion.members.contains(&b.anchor)
+                                        && !b.motion.members.contains(&a.anchor)
+                                })
+                                .map(move |b| vec![a, b])
+                        })
+                        .collect(),
+                };
+                for blockers in combinations {
+                    let mut excluded = group.clone();
+                    let joint_solids: Option<Vec<_>> = blockers
+                        .iter()
+                        .map(|j| {
+                            let members = &j.motion.members;
+                            let mut bodies = solids(geom, members.iter().copied())?;
+                            bodies.extend(
+                                hardware
+                                    .iter()
+                                    .filter(|(m, _)| members.contains(m))
+                                    .map(|&(_, h)| h),
+                            );
+                            excluded.extend(members);
+                            Some(bodies)
+                        })
+                        .collect();
+                    let Some(joint_solids) = joint_solids else {
+                        continue;
+                    };
+                    let joint_data: Vec<_> = blockers
+                        .iter()
+                        .zip(&joint_solids)
+                        .map(|(j, bodies)| JointTrial {
+                            motion: &j.motion,
+                            limits: j.limits,
+                            bodies,
+                        })
+                        .collect();
+                    let Some(mut fixed) = solids(geom, remaining(present, &excluded)) else {
+                        continue;
+                    };
+                    fixed.extend(
+                        hardware
+                            .iter()
+                            .filter(|(m, _)| !excluded.contains(m))
+                            .map(|&(_, h)| h),
+                    );
+                    let search = rigid_path::Search {
+                        moving: &moving,
+                        fixed: &fixed,
+                        envelopes: &[],
+                        joints: &joint_data,
+                        pivot,
+                        preferred: &axes,
+                        budget: self.budget,
+                    };
+                    let began = std::time::Instant::now();
+                    let path = search.find(backend, RigidWaypoint::default(), false, seed_only);
+                    if path.is_some() || began.elapsed().as_secs_f64() >= 1.0 {
+                        crate::ride_assembly::note(
+                            &format!(
+                                "  structure: rigid path for {} with {count} moving joints ({})",
+                                super::member_list(group),
+                                if path.is_some() {
+                                    "certified"
+                                } else {
+                                    "unverified"
+                                }
+                            ),
+                            began,
+                        );
+                    }
+                    let Some(path) = path else {
+                        continue;
+                    };
+                    let base = super::group_base(geom, group);
+                    if let Some(bench) = self.bench_order(backend, group, base) {
+                        return (Some(Removal { base, bench, path }), true);
+                    }
+                }
+            }
+        }
+        (None, true)
+    }
+
+    fn bench_order(
+        &self,
+        backend: &mut impl GeometryBackend,
+        group: &[usize],
+        base: usize,
+    ) -> Option<Vec<(usize, Withdrawal)>> {
+        let mut present: Vec<_> = (0..self.present.len())
+            .map(|m| group.contains(&m))
+            .collect();
+        let mut bench = Vec::new();
+        for _ in 1..group.len() {
+            let (m, withdrawal) = group
+                .iter()
+                .copied()
+                .filter(|&m| present[m] && m != base)
+                .find_map(|m| self.bench_withdrawal(backend, m, &present).map(|w| (m, w)))?;
+            present[m] = false;
+            bench.push((m, withdrawal));
+        }
+        Some(bench)
+    }
+
+    /// The first straight way `m` leaves the others of its group on the bench: clear on the
+    /// samples and, like a group's own way in, continuously between them.
+    fn bench_withdrawal(
+        &self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        present: &[bool],
+    ) -> Option<Withdrawal> {
+        let geom = self.geom;
+        let body = geom.sboxes[m]?;
+        (0..geom.cands[m].len())
+            .find(|&k| {
+                let way = geom.cands[m][k];
+                way.pre.is_none()
+                    && geom.status_exhaustive_along(backend, m, k, present) == Status::Pass
+                    && remaining(present, &[m]).all(|o| {
+                        geom.sboxes[o].is_some_and(|other| {
+                            super::continuous_slide_status(
+                                backend,
+                                geom.handles[m],
+                                &body,
+                                geom.handles[o],
+                                &other,
+                                way.axis,
+                                way.retraction,
+                                super::PRESS_FIT_ALLOWANCE,
+                                geom.coax.contains(m, o),
+                            ) == Status::Pass
+                        })
+                    })
+            })
+            .map(|k| (geom.cands[m][k].axis, None))
+    }
+
+    fn joints(&self, moving: &[usize]) -> Vec<Blocker> {
+        let geom = self.geom;
+        let joints = crate::mechanism::joint_values(geom.design, geom.graph, self.solved);
+        let clusters =
+            crate::retention::rigid_clusters_present(geom.design, geom.graph, self.present);
+        let mut seen = Vec::new();
+        let mut result = Vec::new();
+        for m in remaining(self.present, moving).filter(|&m| clusters[m] != clusters[0]) {
+            let cluster = clusters[m];
+            if seen.contains(&cluster) {
+                continue;
+            }
+            seen.push(cluster);
+            let members: Vec<_> = (1..self.present.len())
+                .filter(|&i| self.present[i] && clusters[i] == cluster)
+                .collect();
+            if members.iter().any(|&i| {
+                moving.contains(&i)
+                    || !plain(geom, i)
+                    || has_missing_attachment(geom, self.present, i)
+                    || super::environment(geom.design, geom.graph.parts[i].shape)
+            }) {
+                continue;
+            }
+            let mut edges = geom.graph.edges.iter().filter(|e| {
+                self.present[e.a]
+                    && self.present[e.b]
+                    && (members.contains(&e.a) != members.contains(&e.b))
+            });
+            let Some(e) = edges.next() else {
+                continue;
+            };
+            if edges.next().is_some() || !members.contains(&e.b) || moving.contains(&e.a) {
+                continue;
+            }
+            let conn = &geom.design.connectors[e.connector];
+            let (joint, angular) = match conn.kind {
+                ConnectorKind::Pivot { joint } => (joint, true),
+                ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint } => (joint, false),
+                _ => continue,
+            };
+            let Some(q) = joints
+                .get(joint)
+                .and_then(|v| v.as_ref())
+                .and_then(|v| v.first())
+                .copied()
+            else {
+                continue;
+            };
+            let Some((lo, hi)) = geom.design.mech_joints.get(joint).and_then(|s| s.range) else {
+                continue;
+            };
+            if lo > q + 1e-8 || hi < q - 1e-8 {
+                continue;
+            }
+            let Some(frame) = crate::assembly::world_interface_frame(
+                geom.design,
+                geom.graph,
+                self.solved,
+                conn.a,
+                e.a,
+            ) else {
+                continue;
+            };
+            let gap = moving
+                .iter()
+                .flat_map(|&a| {
+                    members
+                        .iter()
+                        .map(move |&b| box_gap(geom.boxes[a], geom.boxes[b]))
+                })
+                .fold(f64::INFINITY, f64::min);
+            result.push((
+                gap,
+                Blocker {
+                    motion: PathJoint {
+                        members,
+                        connector: e.connector,
+                        angular,
+                        axis: frame.z_axis(),
+                        origin: frame.trans,
+                    },
+                    limits: ((lo - q).min(0.0), (hi - q).max(0.0)),
+                    anchor: e.a,
+                },
+            ));
+        }
+        // The nearest joints first. What the search already measured must not decide it: the
+        // pruned and the exhaustive search know different pairs and have to agree.
+        result.sort_by(|a, b| a.0.total_cmp(&b.0));
+        result.into_iter().take(3).map(|(_, j)| j).collect()
+    }
+}
+
+fn box_gap(a: BBox, b: BBox) -> f64 {
+    (0..3)
+        .map(|i| (a.min[i] - b.max[i]).max(b.min[i] - a.max[i]))
+        .fold(f64::NEG_INFINITY, f64::max)
+}

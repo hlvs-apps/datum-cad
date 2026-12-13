@@ -633,7 +633,8 @@ fn main() {{
     // Walls on the open sides box the plate in: it cannot go in at all, together or not.
     let boxed = shelf(
         ", move(box(88mm, 4mm, 22.5mm), -38mm, -138mm, -4mm), \
-         move(box(4mm, 72mm, 22.5mm), -38mm, -138mm, -4mm)",
+         move(box(4mm, 72mm, 22.5mm), -38mm, -138mm, -4mm), \
+         move(box(88mm, 4mm, 22.5mm), -38mm, -66mm, -4mm)",
     );
     let (out, err) = assemble(&boxed, 3);
     assert!(
@@ -846,8 +847,13 @@ fn a_pre_assembled_group_carries_its_hardware_through_the_sweep() {
             && out.contains("parts #3, #2 go in pre-assembled"),
         "{out}"
     );
-    // A rib beside the socket body, in the nut's way only.
-    let ribbed = NUT_SHELF.replace(" RIB", ", move(box(12mm, 4mm, 3mm), 115mm, -128mm, -4mm)");
+    // Opposed ribs leave the 27.5 mm socket clearance through a 27.6 mm gap.
+    // The hex nut is wider in every orientation, even if the group shifts sideways.
+    let ribbed = NUT_SHELF.replace(
+        " RIB",
+        ", move(box(20.2mm, 4mm, 5mm), 66mm, -128mm, -5mm), \
+         move(box(20.2mm, 4mm, 5mm), 113.8mm, -128mm, -5mm)",
+    );
     let (out, err) = assemble(&ribbed, 3);
     assert!(
         !out.contains("ORDERED: a collision-free insertion order exists")

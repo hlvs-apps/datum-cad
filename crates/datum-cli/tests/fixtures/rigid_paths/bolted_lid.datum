@@ -1,0 +1,25 @@
+// The key goes in before the lid that closes its channel. Out again, the lid takes its bolts along.
+struct Seat { d: Length }
+struct Hole { d: Length }
+fn main() {
+    process fdm;
+    let z: Axis = datum_z();
+    let body = move(box(16mm, 60mm, 12mm), -8mm, -10mm, 0mm);
+    let channel = move(box(8mm, 60mm, 20mm), -4mm, -8mm, 8mm);
+    let roof = move(box(16mm, 20mm, 3mm), -8mm, -8mm, 10.6mm);
+    let c1 = move(cylinder(3.4mm, 20mm, z), 0mm, 16mm, -5mm);
+    let c2 = move(cylinder(3.4mm, 20mm, z), 0mm, 23mm, -5mm);
+    let frame = cut(cut(fuse(cut(body, channel), roof), c1), c2);
+    let key = move(box(7.4mm, 10mm, 2mm), -3.7mm, 0mm, 8.3mm);
+    let plate = move(box(7.4mm, 14mm, 2mm), -3.7mm, 12.5mm, 8mm);
+    let lid = cut(cut(plate, move(cylinder(3.4mm, 20mm, z), 0mm, 16mm, 0mm)), move(cylinder(3.4mm, 20mm, z), 0mm, 23mm, 0mm));
+    let marker = cylinder(1mm, 1mm, z);
+    glue(provide(frame.seat, Seat { d: 1mm }, marker), provide(key.seat, Seat { d: 1mm }, marker));
+    provide(frame.h1, Hole { d: 3.0mm }, move(cylinder(3.0mm, 1.0mm, z), 0mm, 16mm, 8mm));
+    provide(frame.h2, Hole { d: 3.0mm }, move(cylinder(3.0mm, 1.0mm, z), 0mm, 23mm, 8mm));
+    provide(lid.h1, Hole { d: 3.0mm }, move(cylinder(3.0mm, 1.0mm, z), 0mm, 16mm, 8mm));
+    provide(lid.h2, Hole { d: 3.0mm }, move(cylinder(3.0mm, 1.0mm, z), 0mm, 23mm, 8mm));
+    bolt(frame.h1, lid.h1, cap_screw(M3, 10));
+    bolt(frame.h2, lid.h2, cap_screw(M3, 10));
+    emit assembly(frame, key, lid);
+}

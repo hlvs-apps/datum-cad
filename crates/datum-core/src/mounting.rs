@@ -76,6 +76,60 @@ pub fn direction_words(d: [f64; 3]) -> String {
     format!("along ({:.3}, {:.3}, {:.3})", d[0], d[1], d[2])
 }
 
+fn rigid_path_line(
+    what: &str,
+    path: &crate::insertion::RigidPath,
+    name: &impl Fn(usize) -> String,
+) -> String {
+    let vec = |v: [f64; 3]| format!("({:.6}, {:.6}, {:.6})", v[0], v[1], v[2]);
+    let mut line = format!("Guide {what} through these poses in order. Offsets are measured from its seated pose in millimetres. Rotate about the stated axes through {} mm and interpolate each orientation along the shortest arc as you move.", vec(path.pivot));
+    for (i, j) in path.joints.iter().enumerate() {
+        let who = group_name(&j.members, name);
+        let how = if j.angular {
+            "turn about"
+        } else {
+            "slide along"
+        };
+        line.push_str(&format!(" For joint {}, {how} axis {} through {} mm to move {who} by the specified displacement from its seated position.", i + 1, vec(j.axis), vec(j.origin)));
+    }
+    let poses = path
+        .poses
+        .iter()
+        .rev()
+        .map(|p| {
+            let a = p.rotation[0].hypot(p.rotation[1]).hypot(p.rotation[2]);
+            let orientation = if a == 0.0 {
+                "seated orientation".to_owned()
+            } else {
+                format!(
+                    "{:.6}° about {}",
+                    a.to_degrees(),
+                    vec(p.rotation.map(|v| v / a))
+                )
+            };
+            let joint = path
+                .joints
+                .iter()
+                .enumerate()
+                .map(|(i, j)| {
+                    if j.angular {
+                        format!(" with joint {} at {:.6}°", i + 1, p.joints[i].to_degrees())
+                    } else {
+                        format!(" with joint {} at {:.6} mm", i + 1, p.joints[i])
+                    }
+                })
+                .collect::<String>();
+            format!("{} mm at {orientation}{joint}", vec(p.offset))
+        })
+        .collect::<Vec<_>>()
+        .join(" → ");
+    line.push_str(&format!(" {poses}."));
+    if path.threaded_lead {
+        line.push_str(" The last pose lines up the threads for the axial turn into the hole.");
+    }
+    line
+}
+
 /// Generate the mounting instructions for an ORDERED insertion result.
 pub fn instructions(
     design: &Design,
@@ -408,6 +462,11 @@ pub fn instructions(
                 name(m), vector(path.axis), vector(path.pivot),
             ));
         }
+        // (A pre-assembled group's own path is kept under its base, whose line is written
+        // above: any other member of it was turned in on the bench.)
+        if let Some(path) = order.rigid_paths.get(&m) {
+            parts.push(rigid_path_line(&format!("`{}`", name(m)), path, &name));
+        }
         let spring = order
             .spring_steps
             .iter()
@@ -577,7 +636,14 @@ pub fn instructions(
             let mut text = match (closer, carrier) {
                 (Some(c), _) => carry_closer_line(order, c, &what, &d, &name),
                 (None, Some(c)) => carry_guide_line(c, &what, &d, &sub.members, &name),
-                (None, None) => format!("Insert {what} as one unit, moving {d}."),
+                (None, None) => sub
+                    .members
+                    .first()
+                    .and_then(|b| order.rigid_paths.get(b))
+                    .map_or_else(
+                        || format!("Insert {what} as one unit, moving {d}."),
+                        |path| rigid_path_line(&format!("{what} as one unit"), path, &name),
+                    ),
             };
             if carrier.is_some()
                 && graph.edges.iter().any(|e| {

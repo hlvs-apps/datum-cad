@@ -3197,8 +3197,13 @@ then exit sideways. When translations fail, it also searches for a tilted exit a
 checks clearance continuously against the full solids after disengagement. The
 mounting instructions give the poses to follow in reverse. A part witnessed blocking
 a spring carry and the fasteners holding it are tried earlier in the backward search.
-The search takes a group of parts fastened only to each other out as one unit (put together on its own, then inserted whole, with the bolts and panel
-nuts fastening it swept along), and lets one closing
+When the cheaper candidates stall, a bounded search translates and rotates a single part or
+a pre-assembled group in three dimensions, and the mounting instructions list the verified
+poses. It only adds ways in: when it finds none, the stall it started from is reported
+unchanged.
+The search takes a group of parts fastened only to each other out as one unit (put together
+on its own, then inserted whole, with the bolts and panel nuts fastening it swept along), and
+lets one closing
 member of a printed coil or strip be HELD until the parts that take its push are in:
 every `slide` / `rail` of it runs along the push, sits at its end stop, is measured
 engaged on its finished guide, ends on a part fastened to the first seat, and together
