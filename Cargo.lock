@@ -1174,7 +1174,6 @@ dependencies = [
  "clap",
  "console",
  "datum-core",
- "datum-gui",
  "datum-occt",
  "datum-param",
  "datum-view-proto",
