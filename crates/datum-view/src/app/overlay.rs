@@ -208,63 +208,53 @@ fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
     }
 }
 
+/// The measurements over the view, for when the panel on the right is closed.
 pub fn measuring(ui: &Ui, view: Rect, m: &Measure, online: bool, out: &mut Vec<Action>) {
-    if !m.on {
-        return;
-    }
-    let t = tokens(ui);
     let at = view.left_bottom() + egui::vec2(8.0, -8.0);
-    card(
-        ui,
-        view,
-        "measure",
-        "Measure",
-        Align2::LEFT_BOTTOM,
-        at,
-        |ui| {
-            ui.set_width(264.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Measure").color(t.strong));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icons::button(
-                        ui,
-                        Icon::Close,
-                        "Stop measuring",
-                        "Stop measuring (Esc)",
-                        false,
-                    )
-                    .clicked()
-                    {
-                        out.push(Action::Measure(false));
-                    }
-                    if m.entries.len() > 1 && ui.small_button("Clear").clicked() {
-                        out.push(Action::ClearMeasures);
-                    }
-                });
-            });
-            if !m.entries.is_empty() {
-                egui::ScrollArea::vertical()
-                    .max_height((view.height() - 160.0).max(80.0))
-                    .auto_shrink([false, true])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for (i, e) in m.entries.iter().enumerate() {
-                            ui.separator();
-                            ui.push_id(i, |ui| entry(ui, e, i, online, out));
-                        }
-                    });
+    let pivot = Align2::LEFT_BOTTOM;
+    card(ui, view, "measure", "Measure", pivot, at, |ui| {
+        ui.set_width(264.0);
+        measure_title(ui, m, out);
+        if !m.entries.is_empty() {
+            egui::ScrollArea::vertical()
+                .max_height((view.height() - 160.0).max(80.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| measurements(ui, m, online, out));
+        }
+    });
+}
+
+/// What is being measured, how to go on and how to stop.
+pub fn measure_title(ui: &mut Ui, m: &Measure, out: &mut Vec<Action>) {
+    let t = tokens(ui);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Measure").heading().color(t.strong));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let tip = "Stop measuring (Esc)";
+            if icons::button(ui, Icon::Close, "Stop measuring", tip, false).clicked() {
+                out.push(Action::Measure(false));
             }
-            let hint = if m.open {
-                "Click a second thing for the distance to it."
-            } else if m.entries.is_empty() {
-                "Click a corner, an edge, a face, or a name in the tree."
-            } else {
-                "Click again to measure something else."
-            };
-            ui.separator();
-            ui.label(RichText::new(hint).color(t.weak));
-        },
-    );
+            if m.entries.len() > 1 && ui.small_button("Clear").clicked() {
+                out.push(Action::ClearMeasures);
+            }
+        });
+    });
+    let hint = if m.open {
+        "Click a second thing for the distance to it."
+    } else if m.entries.is_empty() {
+        "Click a corner, an edge, a face, or a name in the tree."
+    } else {
+        "Click again to measure something else."
+    };
+    ui.add(egui::Label::new(RichText::new(hint).color(t.weak)).wrap());
+}
+
+/// All of them, the newest on top, where one looks for it.
+pub fn measurements(ui: &mut Ui, m: &Measure, online: bool, out: &mut Vec<Action>) {
+    for (i, e) in m.entries.iter().enumerate().rev() {
+        ui.separator();
+        ui.push_id(i, |ui| entry(ui, e, i, online, out));
+    }
 }
 
 fn entry(ui: &mut Ui, e: &super::measure::Entry, i: usize, online: bool, out: &mut Vec<Action>) {

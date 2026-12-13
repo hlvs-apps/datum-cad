@@ -571,12 +571,13 @@ impl ViewerApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         match self.scene.as_ref().filter(|s| !s.faces.is_empty()) {
+                            Some(_) if self.measure.on => {
+                                let online = self.link.online();
+                                overlay::measure_title(ui, &self.measure, &mut out);
+                                overlay::measurements(ui, &self.measure, online, &mut out);
+                            }
                             Some(s) => {
-                                let around = inspector::Around {
-                                    alone: self.alone,
-                                    measuring: self.measure.on,
-                                };
-                                inspector::show(ui, s, &self.selection, around, &mut out);
+                                inspector::show(ui, s, &self.selection, self.alone, &mut out);
                             }
                             None => {
                                 ui.weak("Details of what you click appear here.");
@@ -864,7 +865,10 @@ impl ViewerApp {
             face: cut_face(&scene, &self.selection),
         };
         overlay::toolbar(ui, rect, &mut tools, out);
-        overlay::measuring(ui, rect, &self.measure, self.link.online(), out);
+        // The numbers are in the panel on the right; over the model they would hide it.
+        if self.measure.on && !self.right.open {
+            overlay::measuring(ui, rect, &self.measure, self.link.online(), out);
+        }
         let names: Vec<&str> = self
             .look
             .highlight
