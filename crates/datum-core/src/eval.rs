@@ -29,6 +29,7 @@
 use std::collections::BTreeMap;
 
 use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, ForIter, Item, Program, Stmt, UnOp};
+use crate::build_chain::{Chain, Step};
 use crate::context::module_of;
 use crate::diag::Diagnostic;
 use crate::geom_stub;
@@ -1778,11 +1779,12 @@ impl<'a> Evaluator<'a> {
                 let hi = self.eval_count_bound(end, GuardKind::LoopBound, scope)?;
                 // The loop variable is a CONSTANT per iteration (the bounds that decide how
                 // many there are are guards).
-                for i in lo..hi {
+                for (pass, i) in (lo..hi).enumerate() {
                     self.spend(span)?; // <-- MANDATORY per-iteration fuel
                     let item = Value::konst(Quantity::count(i as f64));
-                    let outcome =
-                        self.in_pass(var, item, scope, |me, scope| me.eval_block(body, scope))?;
+                    let outcome = self.in_pass(var, pass, item, span, scope, |me, scope| {
+                        me.eval_block(body, scope)
+                    })?;
                     if let BlockOutcome::Returned(v) = outcome {
                         return Ok(BlockOutcome::Returned(v));
                     }
@@ -1802,10 +1804,11 @@ impl<'a> Evaluator<'a> {
                         return Err(Abort);
                     }
                 };
-                for item in items {
+                for (pass, item) in items.into_iter().enumerate() {
                     self.spend(span)?; // <-- MANDATORY per-iteration fuel
-                    let outcome =
-                        self.in_pass(var, item, scope, |me, scope| me.eval_block(body, scope))?;
+                    let outcome = self.in_pass(var, pass, item, span, scope, |me, scope| {
+                        me.eval_block(body, scope)
+                    })?;
                     if let BlockOutcome::Returned(v) = outcome {
                         return Ok(BlockOutcome::Returned(v));
                     }
@@ -1855,12 +1858,12 @@ impl<'a> Evaluator<'a> {
                 }
                 // Never reserve more than the remaining fuel can pay for.
                 out.reserve(n.min(self.fuel) as usize);
-                for i in lo..hi {
+                for (pass, i) in (lo..hi).enumerate() {
                     self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
                     let item = Value::konst(Quantity::count(i as f64));
-                    out.push(
-                        self.in_pass(var, item, scope, |me, scope| me.eval_expr(elem, scope))?,
-                    );
+                    out.push(self.in_pass(var, pass, item, span, scope, |me, scope| {
+                        me.eval_expr(elem, scope)
+                    })?);
                 }
             }
             ForIter::List(list_e) => {
@@ -1883,32 +1886,47 @@ impl<'a> Evaluator<'a> {
                     return too_long(self, items.len() as u64);
                 }
                 out.reserve(items.len());
-                for item in items {
+                for (pass, item) in items.into_iter().enumerate() {
                     self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
-                    out.push(
-                        self.in_pass(var, item, scope, |me, scope| me.eval_expr(elem, scope))?,
-                    );
+                    out.push(self.in_pass(var, pass, item, span, scope, |me, scope| {
+                        me.eval_expr(elem, scope)
+                    })?);
                 }
             }
         }
         Ok(Value::List(out))
     }
 
-    /// Run `body` as one pass of a loop (or comprehension), with `var` bound to `item` for
-    /// it only. The nesting and the binding are undone on every way out, an abort included.
+    /// Run `body` as pass `pass` of the loop (or comprehension) at `span`, with `var`
+    /// bound to `item` for it only. What `body` changes about the running position is
+    /// undone on every way out, an abort included.
     fn in_pass<T>(
         &mut self,
         var: &Spanned<String>,
+        pass: usize,
         item: Value,
+        span: Span,
         scope: &mut Scope,
         body: impl FnOnce(&mut Self, &mut Scope) -> EvalOut<T>,
     ) -> EvalOut<T> {
+        let step = Step::Loop {
+            var: var.node.clone(),
+            pass: pass as u64,
+            value: match &item {
+                Value::Number(q, _) => Some(*q),
+                _ => None,
+            },
+            span,
+        };
+        let chain = self.design.build_chains.running().with(step);
+        let outer = self.design.build_chains.run_in(chain);
         let mark = scope.bindings.len();
         scope.bind(var.node.clone(), item);
         self.block_nesting += 1; // override gate: nested => ineligible
         let out = body(self, scope);
         self.block_nesting -= 1;
         scope.bindings.truncate(mark);
+        self.design.build_chains.put_back(outer);
         out
     }
 
@@ -4439,7 +4457,14 @@ impl<'a> Evaluator<'a> {
                     }
                 };
                 let v = self
-                    .eval_flat_struct(&sp, pinned, None, p.name.span, &|_, _, _| FlatDecl::Hidden)
+                    .eval_flat_struct(
+                        &sp,
+                        pinned,
+                        None,
+                        p.name.span,
+                        self.default_call_span(p),
+                        &|_, _, _| FlatDecl::Hidden,
+                    )
                     .ok()?;
                 scope.bind_prov(p.name.node.clone(), v, crate::ir::Provenance::None);
                 continue;
@@ -4520,7 +4545,14 @@ impl<'a> Evaluator<'a> {
                     }
                 };
                 let v = self
-                    .eval_flat_struct(&sp, pinned, None, p.name.span, &decide)
+                    .eval_flat_struct(
+                        &sp,
+                        pinned,
+                        None,
+                        p.name.span,
+                        self.default_call_span(p),
+                        &decide,
+                    )
                     .ok()?;
                 scope.bind(p.name.node.clone(), v);
                 continue;
@@ -6063,11 +6095,13 @@ impl<'a> Evaluator<'a> {
             Default(&'e Expr),
             Override(Quantity),
             /// A flattened struct parameter with overridden fields (`c.tb`): its
-            /// constructor call, the caller's own constructor arguments if it passed one.
+            /// constructor call, the caller's own constructor arguments if it passed one,
+            /// and the span of the constructor call that counts.
             Flat(
                 crate::configure::StructParam,
                 BTreeMap<String, Quantity>,
                 Option<&'e [Arg]>,
+                Span,
             ),
         }
         let mut sources: Vec<(String, Source)> = Vec::with_capacity(params.len());
@@ -6131,7 +6165,11 @@ impl<'a> Evaluator<'a> {
                             Err(()) => return Err(Abort),
                         }
                     }
-                    sources.push((p.name.node.clone(), Source::Flat(sp, checked, passed)));
+                    let ctor_span = slot[i].map_or_else(|| self.default_call_span(p), |e| e.span());
+                    sources.push((
+                        p.name.node.clone(),
+                        Source::Flat(sp, checked, passed, ctor_span),
+                    ));
                     continue;
                 }
             }
@@ -6165,6 +6203,7 @@ impl<'a> Evaluator<'a> {
             }
         }
 
+        let call = self.call_chain(f, span);
         let mut callee_scope = Scope::new();
         for (param_name, src) in sources {
             let (v, prov) = match src {
@@ -6184,19 +6223,19 @@ impl<'a> Evaluator<'a> {
                     // `callee_scope` (params 0..i already bound below in this loop),
                     // left-to-right. Provenance stays `None` — the default's reads do
                     // not leak into dim provenance.
-                    let v = self.in_callee(f, |me| me.eval_expr(expr, &mut callee_scope))?;
+                    let v = self.in_callee(f, &call, |me| me.eval_expr(expr, &mut callee_scope))?;
                     (v, crate::ir::Provenance::None)
                 }
                 Source::Override(q) => (Value::konst(q), crate::ir::Provenance::None),
-                Source::Flat(sp, fields, passed) => {
+                Source::Flat(sp, fields, passed, at) => {
                     let hidden = |_: &str, _: FlatRole, _: Option<&Expr>| FlatDecl::Hidden;
                     let v = match passed {
                         Some(a) => {
                             let passed = Some((a, &mut *scope));
-                            self.eval_flat_struct(&sp, &fields, passed, span, &hidden)
+                            self.eval_flat_struct(&sp, &fields, passed, span, at, &hidden)
                         }
-                        None => self.in_callee(f, |me| {
-                            me.eval_flat_struct(&sp, &fields, None, span, &hidden)
+                        None => self.in_callee(f, &call, |me| {
+                            me.eval_flat_struct(&sp, &fields, None, span, at, &hidden)
                         }),
                     };
                     (v?, crate::ir::Provenance::None)
@@ -6208,20 +6247,47 @@ impl<'a> Evaluator<'a> {
                 callee_scope.bind(param_name, v);
             }
         }
-        self.run_fn_body(f, callee_scope)
+        self.run_fn_body(f, callee_scope, &call)
     }
 
-    /// Run code of the function `f` (its body, a parameter's default) in the module that
-    /// declares `f`; the caller's is back on every way out, an abort included.
+    /// The running chain with the call of `f` at `span` in it. A context's synthesized
+    /// default function is no step: nobody wrote a call of it.
+    fn call_chain(&self, f: &FnDecl, span: Span) -> Chain {
+        let running = self.design.build_chains.running();
+        let symbol = f.name.node.as_str();
+        if crate::context::default_fn_context(symbol).is_some() {
+            return running.clone();
+        }
+        running.with(Step::Call {
+            function: if module_of(symbol) == self.module {
+                unmangle_name(symbol).to_string()
+            } else {
+                crate::context::display_symbol(symbol)
+            },
+            span,
+        })
+    }
+
+    /// Run code of the function `f` (its body, a parameter's default) as part of `call`:
+    /// in the module that declares `f` and with `call` as the build chain. Both go back to
+    /// the caller's on every way out, an abort included.
     fn in_callee<T>(
         &mut self,
         f: &'a FnDecl,
+        call: &Chain,
         code: impl FnOnce(&mut Self) -> EvalOut<T>,
     ) -> EvalOut<T> {
         let module = std::mem::replace(&mut self.module, module_of(&f.name.node));
+        let outer = self.design.build_chains.run_in(call.clone());
         let out = code(self);
+        self.design.build_chains.put_back(outer);
         self.module = module;
         out
+    }
+
+    /// Where the constructor call in the default of the struct parameter `p` is written.
+    fn default_call_span(&self, p: &crate::ast::FnParam) -> Span {
+        crate::configure::effective_default(self.program, p).map_or(p.name.span, Expr::span)
     }
 
     /// The value of the FLATTENED struct parameter `sp` (a module context or a struct
@@ -6235,14 +6301,15 @@ impl<'a> Evaluator<'a> {
     /// it: a field it leaves out is the constructor's own default, never the default
     /// call's. With the parametric shadow on, `decide` says per field whether it is a FREE
     /// parameter (its own `Param` leaf), a DERIVED one (declared with its expression) or no
-    /// parameter at all (its value, untouched). Run the default call
-    /// [`Self::in_callee`], since it is the callee's code.
+    /// parameter at all (its value, untouched). `ctor_span` is the constructor call as
+    /// written; run the default call [`Self::in_callee`], since it is the callee's code.
     fn eval_flat_struct<'p>(
         &mut self,
         sp: &crate::configure::StructParam,
         fixed: &BTreeMap<String, Quantity>,
         passed: Option<(&'p [Arg], &mut Scope)>,
         span: Span,
+        ctor_span: Span,
         decide: &dyn Fn(&str, FlatRole, Option<&Expr>) -> FlatDecl,
     ) -> EvalOut<Value> {
         let Some(ctor) = self.fns.get(sp.ctor.as_str()).copied() else {
@@ -6274,6 +6341,7 @@ impl<'a> Evaluator<'a> {
                 by_name.push((q, &a.value));
             }
         }
+        let call = self.call_chain(ctor, ctor_span);
         let mut ctor_scope = Scope::new();
         for q in &ctor.params {
             let qn = q.name.node.as_str();
@@ -6295,7 +6363,7 @@ impl<'a> Evaluator<'a> {
                 let v = self.eval_expr(e, &mut Scope::new())?;
                 (v, FlatRole::Default { constant: true }, None)
             } else if let Some(d) = &q.default {
-                let v = self.in_callee(ctor, |me| me.eval_expr(d, &mut ctor_scope))?;
+                let v = self.in_callee(ctor, &call, |me| me.eval_expr(d, &mut ctor_scope))?;
                 let constant = crate::configure::is_constant(d);
                 (v, FlatRole::Default { constant }, None)
             } else {
@@ -6361,12 +6429,17 @@ impl<'a> Evaluator<'a> {
             self.resolved_args.insert(key, qv);
             ctor_scope.bind(qn.to_string(), Value::Number(qv, sym));
         }
-        self.run_fn_body(ctor, ctor_scope)
+        self.run_fn_body(ctor, ctor_scope, &call)
     }
 
-    /// Run the body of the user function `f` in its bound `callee_scope` (one call level
-    /// deeper, its own `if` / `for` nesting, in the module that declares it).
-    fn run_fn_body(&mut self, f: &'a FnDecl, mut callee_scope: Scope) -> EvalOut<Value> {
+    /// Run the body of the user function `f` in its bound `callee_scope` as part of `call`
+    /// (one call level deeper, its own `if` / `for` nesting, in the module that declares it).
+    fn run_fn_body(
+        &mut self,
+        f: &'a FnDecl,
+        mut callee_scope: Scope,
+        call: &Chain,
+    ) -> EvalOut<Value> {
         self.depth += 1;
         // A fn body is a fresh statement sequence: its OWN `for`/`if` nesting is
         // tracked from zero (the callee runs at depth >= 1, so its calls are
@@ -6374,7 +6447,7 @@ impl<'a> Evaluator<'a> {
         // the count is balanced across the call boundary.
         let saved_nesting = self.block_nesting;
         self.block_nesting = 0;
-        let result = self.in_callee(f, |me| me.eval_block(&f.body, &mut callee_scope));
+        let result = self.in_callee(f, call, |me| me.eval_block(&f.body, &mut callee_scope));
         self.block_nesting = saved_nesting;
         self.depth -= 1;
         // A `return <v>` yields its value; falling off the end yields `Unit`.
@@ -6418,6 +6491,7 @@ impl<'a> Evaluator<'a> {
             Some(e) => (e.set.clone(), e.constant_defaults.clone(), e.only.clone()),
             None => Default::default(),
         };
+        let call = self.call_chain(f, span);
         let mut callee_scope = Scope::new();
         self.param_live = true;
         for (i, p) in f.params.iter().enumerate() {
@@ -6474,14 +6548,15 @@ impl<'a> Evaluator<'a> {
                         FlatRole::Default { constant: false } => FlatDecl::Derived,
                     }
                 };
+                let at = bound.map_or_else(|| self.default_call_span(p), Expr::span);
                 let v = match passed {
                     Some(a) => {
                         let passed = Some((a, &mut *scope));
-                        self.eval_flat_struct(&sp, &set, passed, span, &decide)
+                        self.eval_flat_struct(&sp, &set, passed, span, at, &decide)
                     }
-                    None => {
-                        self.in_callee(f, |me| me.eval_flat_struct(&sp, &set, None, span, &decide))
-                    }
+                    None => self.in_callee(f, &call, |me| {
+                        me.eval_flat_struct(&sp, &set, None, span, at, &decide)
+                    }),
                 }?;
                 callee_scope.bind(name.to_string(), v);
                 continue;
@@ -6525,7 +6600,7 @@ impl<'a> Evaluator<'a> {
                 .as_ref()
                 .filter(|_| constant_defaults.contains(name))
             {
-                match self.in_callee(f, |me| me.eval_expr(default, &mut callee_scope))? {
+                match self.in_callee(f, &call, |me| me.eval_expr(default, &mut callee_scope))? {
                     Value::Number(q, _) => Some((q, ParamOrigin::Default)),
                     other => {
                         self.fatal(
@@ -6577,7 +6652,7 @@ impl<'a> Evaluator<'a> {
                         );
                         return Err(Abort);
                     };
-                    match self.in_callee(f, |me| me.eval_expr(default, &mut callee_scope))? {
+                    match self.in_callee(f, &call, |me| me.eval_expr(default, &mut callee_scope))? {
                         Value::Number(q, sym) => (
                             q,
                             sym,
@@ -6606,7 +6681,7 @@ impl<'a> Evaluator<'a> {
             }
             callee_scope.bind(name.to_string(), Value::Number(q, sym));
         }
-        let out = self.run_fn_body(f, callee_scope);
+        let out = self.run_fn_body(f, callee_scope, &call);
         self.param_live = false;
         let v = out?;
         self.entry_value = Some(v.clone());
