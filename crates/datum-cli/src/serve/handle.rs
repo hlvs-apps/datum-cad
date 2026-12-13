@@ -14,6 +14,8 @@ use datum_view_proto::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+use crate::display::protocol::{Legend, RenderSpec};
+
 use super::panel::PanelState;
 use super::session::{Claim, Cmd, Tab};
 
@@ -87,6 +89,16 @@ pub struct Answered {
     /// The last build failed, so the answer is about older source.
     pub stale: bool,
     pub answer: Answer,
+}
+
+/// A picture of the scene on screen.
+#[derive(Clone, Debug)]
+pub struct Rendered {
+    pub generation: u64,
+    /// As in [`Answered`].
+    pub stale: bool,
+    pub png: Vec<u8>,
+    pub legend: Legend,
 }
 
 #[derive(Clone, Debug)]
@@ -301,6 +313,14 @@ impl SessionHandle {
                 .await
                 .unwrap_or_else(|e| Err(QueryError::Kernel { why: e.to_string() }))
         }
+    }
+
+    /// Draw the scene on screen. Node numbers in `spec` are the current scene's; the result
+    /// names the generation it was drawn from. Dropping the future stops the drawing.
+    pub async fn render(&self, spec: RenderSpec) -> Result<Rendered, QueryError> {
+        self.ask(|reply| Cmd::Render { spec, reply })
+            .await
+            .unwrap_or_else(|e| Err(QueryError::Kernel { why: e.to_string() }))
     }
 
     /// The scene on screen: the last good build of the open design.

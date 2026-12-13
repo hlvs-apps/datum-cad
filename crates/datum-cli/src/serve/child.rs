@@ -1,9 +1,11 @@
 //! Child processes that never outlive their use: each is the leader of its own process group,
 //! killed as a whole and reaped.
 
+use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Command, ExitStatus};
+use std::time::Duration;
 
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::oneshot;
@@ -88,6 +90,31 @@ impl Child {
         #[cfg(not(unix))]
         let _ = self.0.start_kill();
     }
+}
+
+pub(super) enum End {
+    /// By itself, or the system cannot tell.
+    Ended(io::Result<ExitStatus>),
+    TimedOut,
+    Cancelled,
+}
+
+/// Wait for a child that should end by itself. Whatever is returned, it is dead and reaped.
+pub(super) async fn watch(
+    mut child: Child,
+    limit: Duration,
+    cancelled: impl Future<Output = ()>,
+) -> End {
+    let end = tokio::select! {
+        biased;
+        () = cancelled => End::Cancelled,
+        ended = tokio::time::timeout(limit, child.wait()) => match ended {
+            Ok(status) => return End::Ended(status),
+            Err(_) => End::TimedOut,
+        },
+    };
+    let _ = child.kill().await;
+    end
 }
 
 impl Drop for Child {

@@ -10,7 +10,7 @@ use axum::body::Bytes;
 use datum_view_proto::{decode_scene, encode_scene, Diagnostic, Scene};
 use tokio::sync::oneshot;
 
-use super::child::{self, Spawner};
+use super::child::{self, End, Spawner};
 use super::workdir::GenDir;
 use crate::display::protocol::{Summary, DIAGNOSTICS_FILE, SCENE_FILE, SUMMARY_FILE};
 
@@ -57,21 +57,17 @@ pub(super) async fn run(
         Err(e) => return Some(not_started(&job.exe, &e)),
     };
     // Not cancellable: it takes no time, and a child nobody holds could not be waited for.
-    let mut child = match spawner.spawn(command).await {
+    let child = match spawner.spawn(command).await {
         Ok(child) => child,
         Err(e) => return Some(not_started(&job.exe, &e)),
     };
-    let ended = tokio::select! {
-        biased;
-        _ = &mut *cancel => {
-            let _ = child.kill().await;
-            return None;
-        }
-        ended = tokio::time::timeout(job.timeout, child.wait()) => ended,
+    let cancelled = async {
+        let _ = (&mut *cancel).await;
     };
-    let Ok(status) = ended else {
-        let _ = child.kill().await;
-        return Some(Outcome::TimedOut);
+    let status = match child::watch(child, job.timeout, cancelled).await {
+        End::Ended(status) => status,
+        End::TimedOut => return Some(Outcome::TimedOut),
+        End::Cancelled => return None,
     };
     // The files are big: read them off the async threads.
     let read = tokio::task::spawn_blocking(move || match status {

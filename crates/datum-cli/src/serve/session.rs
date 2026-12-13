@@ -26,15 +26,19 @@ use tokio::task::JoinHandle;
 
 use super::build::{self, Outcome};
 use super::child::Spawner;
-use super::handle::{Answered, LayoutRequest, LayoutResult, SessionError, SessionStatus, Shown};
+use super::handle::{
+    Answered, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus, Shown,
+};
 use super::http::HttpServer;
 use super::layout;
 use super::messages::{Accepted, Messages};
 use super::outbox::Outbox;
 use super::panel::{PanelState, Reading};
 use super::query::{Desk, Question, Setup};
+use super::render;
 use super::workdir::{GenDir, Workdir};
 use super::SessionConfig;
+use crate::display::protocol::RenderSpec;
 
 type Reply<T> = oneshot::Sender<T>;
 
@@ -89,6 +93,10 @@ pub(super) enum Cmd {
         generation: Option<u64>,
         query: Query,
         reply: Reply<Result<Answered, QueryError>>,
+    },
+    Render {
+        spec: RenderSpec,
+        reply: Reply<Result<Rendered, QueryError>>,
     },
     Scene {
         reply: Reply<Option<Arc<Scene>>>,
@@ -212,6 +220,8 @@ pub(super) struct Session {
     running: Option<Running>,
     /// `show` calls waiting for the running build, with the generation each asked for.
     waiting: Vec<(u64, Reply<Result<Shown, SessionError>>)>,
+    /// Pictures being drawn.
+    drawing: Vec<Running>,
     /// Tasks that still have to reap a child.
     reaping: Vec<JoinHandle<()>>,
     layout: Option<Wanted>,
@@ -245,6 +255,7 @@ impl Session {
             shows: None,
             running: None,
             waiting: Vec::new(),
+            drawing: Vec::new(),
             reaping: Vec::new(),
             layout: None,
             messages: Messages::default(),
@@ -353,6 +364,7 @@ impl Session {
                 query,
                 reply,
             } => self.query(generation, query, reply),
+            Cmd::Render { spec, reply } => self.render(spec, reply),
             Cmd::Scene { reply } => {
                 let _ = reply.send(self.shows.as_ref().map(|s| s.scene.clone()));
             }
@@ -681,6 +693,27 @@ impl Session {
         });
     }
 
+    /// Several may be drawn at once. One goes on when the scene is replaced: it holds that
+    /// build's files, and its result says which build it shows.
+    fn render(&mut self, spec: RenderSpec, reply: Reply<Result<Rendered, QueryError>>) {
+        let Some(shows) = &self.shows else {
+            let _ = reply.send(Err(QueryError::NoScene));
+            return;
+        };
+        self.drawing.retain(|running| !running.task.is_finished());
+        let job = render::Job {
+            exe: self.cfg.datum_exe.clone(),
+            generation: shows.generation,
+            stale: self.status.stale(),
+            dir: shows.dir.clone(),
+            timeout: self.cfg.build_timeout,
+            spec,
+        };
+        let (cancel, cancelled) = oneshot::channel();
+        let task = tokio::spawn(render::run(self.spawner.clone(), job, cancelled, reply));
+        self.drawing.push(Running { cancel, task });
+    }
+
     /// The remembered layout for the scene on screen, sent to the tabs. Its camera goes out
     /// only once: after a rebuild the user keeps the view they turned to.
     fn send_layout(&mut self) -> (Option<Layout>, Vec<String>) {
@@ -880,6 +913,10 @@ impl Session {
         self.drop_scene(QueryError::Kernel {
             why: SessionError::Ended.to_string(),
         });
+        for drawing in self.drawing.drain(..) {
+            let _ = drawing.cancel.send(());
+            self.reaping.push(drawing.task);
+        }
         for (_, reply) in self.waiting.drain(..) {
             let _ = reply.send(Err(SessionError::Ended));
         }
