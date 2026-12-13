@@ -29,6 +29,7 @@ mod geom_cache;
 mod measure_batch;
 mod pair_batch;
 pub mod shared_meshes;
+mod viewer;
 
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
 
@@ -4502,6 +4503,55 @@ impl GeometryBackend for OcctBackend {
             positions: mesh_positions,
             tris,
         })
+    }
+
+    fn display_mesh(
+        &mut self,
+        h: Handle,
+        deflection: f64,
+    ) -> GeometryResult<datum_core::geom::display::DisplayMesh> {
+        viewer::display_mesh(&self.ctx, h.0, deflection)
+    }
+
+    fn closest_points(
+        &mut self,
+        a: datum_core::geom::display::SubShape,
+        b: datum_core::geom::display::SubShape,
+    ) -> GeometryResult<datum_core::geom::display::ClosestPoints> {
+        viewer::closest_points(&self.ctx, a, b)
+    }
+
+    /// The exact bytes of the geometry cache (they read back to a shape with the same bytes,
+    /// or are refused), sealed with a checksum.
+    fn save_shape(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
+        let bytes = geom_cache::seal(&self.exact_brep_bytes(h)?);
+        write_atomically(path, |staged| {
+            std::fs::write(staged, &bytes)
+                .map_err(|e| GeometryError::new(format!("write {}: {e}", path.display())))
+        })
+    }
+
+    fn load_shape(&mut self, path: &Path) -> GeometryResult<Handle> {
+        let sealed = std::fs::read(path)
+            .map_err(|e| GeometryError::new(format!("read {}: {e}", path.display())))?;
+        let bytes = geom_cache::unseal(&sealed).ok_or_else(|| {
+            GeometryError::new(format!("{} is not a whole saved shape", path.display()))
+        })?;
+        self.ctx
+            .pin_mut()
+            .brep_load(&bytes)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn render_ids(
+        &mut self,
+        items: &[datum_core::geom::display::IdColored],
+        view: &datum_core::geom::display::RenderView,
+        w: u32,
+        hgt: u32,
+    ) -> GeometryResult<Vec<u8>> {
+        viewer::render_ids(&self.ctx, items, view, w, hgt)
     }
 }
 
