@@ -49,6 +49,7 @@ use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod display;
 mod fusion_push;
 mod fusion_sync;
 mod gate_cache;
@@ -64,6 +65,7 @@ mod simulate;
 mod spring_report;
 mod threemf;
 mod verdict_cache;
+mod web_assets;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design

@@ -60,8 +60,10 @@ use crate::ir::{
 use crate::span::Span;
 
 pub mod brep;
+pub mod display;
 pub mod fem;
 pub mod memo;
+pub mod origin;
 pub mod parallel;
 
 pub use parallel::{ArenaBundle, LoweringFork, PARALLEL_LOWERING_ENV};
@@ -1687,6 +1689,61 @@ pub trait GeometryBackend {
     fn triangulate(&mut self, _h: Handle, _deflection: f64) -> GeometryResult<TriMesh> {
         Err(GeometryError::new(
             "this backend does not triangulate solids (triangulate unimplemented)",
+        ))
+    }
+
+    /// Mesh shape `h` for the viewer: triangles tagged with their face ordinal, plus the
+    /// exact facts of every face and edge ([`display::DisplayMesh`]). Deterministic for a
+    /// given shape and deflection. The default errors.
+    fn display_mesh(
+        &mut self,
+        _h: Handle,
+        _deflection: f64,
+    ) -> GeometryResult<display::DisplayMesh> {
+        Err(GeometryError::new(
+            "this backend does not mesh shapes for display (display_mesh unimplemented)",
+        ))
+    }
+
+    /// The smallest exact distance between two sub-shapes (faces and edges by the ordinals
+    /// of [`display_mesh`](Self::display_mesh)). The default errors.
+    fn closest_points(
+        &mut self,
+        _a: display::SubShape,
+        _b: display::SubShape,
+    ) -> GeometryResult<display::ClosestPoints> {
+        Err(GeometryError::new(
+            "this backend does not measure sub-shapes (closest_points unimplemented)",
+        ))
+    }
+
+    /// Write shape `h` exactly (no mesh) to `path`, so another process can measure it.
+    /// [`load_shape`](Self::load_shape) gives the same faces and edges under the same
+    /// ordinals. The default errors.
+    fn save_shape(&mut self, _h: Handle, _path: &std::path::Path) -> GeometryResult<()> {
+        Err(GeometryError::new(
+            "this backend does not save shapes (save_shape unimplemented)",
+        ))
+    }
+
+    /// Read a shape [`save_shape`](Self::save_shape) wrote. The default errors.
+    fn load_shape(&mut self, _path: &std::path::Path) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not load shapes (load_shape unimplemented)",
+        ))
+    }
+
+    /// Render shapes with a colour per face into a `w` x `hgt` RGB raster (row-major,
+    /// top-down): pictures whose colours a legend names. The default errors.
+    fn render_ids(
+        &mut self,
+        _items: &[display::IdColored],
+        _view: &display::RenderView,
+        _w: u32,
+        _hgt: u32,
+    ) -> GeometryResult<Vec<u8>> {
+        Err(GeometryError::new(
+            "this backend does not render (render_ids unimplemented)",
         ))
     }
 
@@ -5529,6 +5586,20 @@ pub fn lower_with_placements(
     backend: &mut impl GeometryBackend,
 ) -> Result<(Handle, Placements), Vec<Diagnostic>> {
     lower_with_placements_with_warnings(design, backend).map(|l| (l.handle, l.placements))
+}
+
+/// The [`origin::FaceOrigin`] of every face of `h`, by face ordinal
+/// ([`display::DisplayMesh::tri_face`] uses the same ordinals). `h` is what lowering `root`
+/// gave, as it is or moved rigidly ([`GeometryBackend::locate`] and the like keep faces).
+pub fn face_origins(
+    _design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+    h: Handle,
+) -> GeometryResult<Vec<origin::FaceOrigin>> {
+    // Until the lowering records face history, every face is the root's, approximately.
+    let faces = backend.survey(h)?.faces;
+    Ok(vec![origin::FaceOrigin::approximate(root); faces])
 }
 
 /// The environment variable that switches the [`LoweringMemo`] off (`off` / `0` / `false`
