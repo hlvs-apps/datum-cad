@@ -648,18 +648,18 @@ enum Command {
         infer: bool,
     },
 
-    /// Generate a configured wrapper for a part function's arguments.
+    /// Try a part function's arguments in the browser and save them as a wrapper function.
     ///
-    /// Discovers the tunable arguments of a part function (a number of any named
-    /// dimension: Length, Angle, Count, Force, Stress, Area, Mass, …), pins each to
-    /// a value (its default, overridden by `--set name=value`), and
-    /// writes a Go-style private-sibling wrapper `fn <part>_configured()` to `-o`
-    /// — no `pub`, no `import`, no `fn main`, so other files in the same module
-    /// folder call it directly. The generated file is compile-checked; a function
-    /// the wrapper cannot resolve in its folder is the usage error E0476.
+    /// Serves the viewer with a parameter panel: change a value, see the part rebuilt, save
+    /// the wrapper. It opens in the browser and runs until Ctrl+C. `--headless` and
+    /// `--render` open nothing.
     ///
-    /// Without `--headless` it serves the viewer with a parameter panel: change a value,
-    /// see the part rebuilt, save the wrapper. It opens in the browser and runs until Ctrl+C.
+    /// Every argument that is a number of a named dimension (Length, Angle, Count, Force,
+    /// Stress, Area, Mass, …) can be tuned. The wrapper at `-o`, `fn <part>_configured()`,
+    /// pins each to its value (its default, overridden by `--set name=value`). It is a
+    /// private function beside the part — no `pub`, no `fn main` — that other files in the
+    /// same module folder call. It is compile-checked; a function it cannot resolve in its
+    /// folder is the usage error E0476.
     Configure {
         /// The .datum source file containing the part function.
         file: PathBuf,
@@ -682,8 +682,8 @@ enum Command {
         #[arg(long)]
         headless: bool,
 
-        /// Headless render: write PNGs (3D view + each feature plan) to this dir and
-        /// exit — for inspecting the output without a display.
+        /// No viewer: write PNGs (the shaded part and its three plans with the arguments as
+        /// dimensions) to this folder.
         #[arg(long)]
         render: Option<PathBuf>,
 

@@ -219,12 +219,12 @@ pub struct ConfigureEval {
     pub diagnostics: Vec<Diagnostic>,
     /// The final bound value of every parameter of the configured function (V13):
     /// a param resolved via its (possibly DERIVED) default appears here with its
-    /// computed value. This is the map the GUI shows for unpinned derived rows.
+    /// computed value. This is what the parameter panel shows for unpinned derived rows.
     /// Key-ordered by parameter name for determinism.
     pub resolved_args: BTreeMap<String, Quantity>,
 }
 
-/// Evaluate one part FUNCTION directly with the GUI's pinned argument values,
+/// Evaluate one part FUNCTION directly with the pinned argument values,
 /// capturing argument→dimension provenance (the `datum configure` entry point).
 /// Unlike [`evaluate`], this does NOT run `fn main`: it invokes `fn_name` with the
 /// `pinned` values (falling back to a parameter's default when a value is absent)
@@ -4484,7 +4484,7 @@ impl<'a> Evaluator<'a> {
                     None => continue,
                 },
             };
-            // Record the resolved value for the GUI's unpinned-derived display (V13).
+            // Record the resolved value for the parameter panel's unpinned derived rows (V13).
             self.resolved_args.insert(p.name.node.clone(), q);
             // A param resolved via its default keeps its own `Direct` provenance
             // (it IS that param), so a derived param's dimension stays editable.

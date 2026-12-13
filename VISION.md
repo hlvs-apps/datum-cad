@@ -136,14 +136,20 @@ assembly tree — and **recompiles fast** so editing the text updates the view
 near-instantly. The text and the geometry stay in lockstep; clicking a face can
 point you back to the source span that produced it.
 
-**Today.** Headless only — you build to STL/STEP and open it elsewhere. No
-viewer, no incremental recompile.
+**Today.** The viewer exists: a Rust app compiled to wasm, contained in the
+`datum` binary and opened in the browser by an agent (`datum mcp`) or by `datum
+configure`. It shows the assembly as a tree, hides and isolates parts, cuts the
+model with a plane and measures exactly, with the kernel. A click selects a
+part, a construction step (one bore of a plate) or a face and names the source
+line that made it, with the calls and loop passes that led there. The parameter
+panel rebuilds a part while you change its arguments. A rebuild reuses cached
+geometry that did not change; the source is evaluated again as a whole.
 
-**Gap.** A viewer (likely a small web/WASM or native GL app) fed by the
-deterministic IR, plus **incremental evaluation** so a one-line edit doesn't
-rebuild the world. The determinism invariant makes stable element identity (and
-therefore source-span ↔ geometry mapping, and reliable hiding) tractable. *This
-viewer is also the AI's eyes — see Pillar 7.*
+**Gap.** The viewer does not edit text and does not watch files: a build starts
+when the agent or the user asks for one. Evaluation is **not incremental**, and
+a big assembly still takes seconds to minutes. Some faces know only the
+operation they came through, not the exact step. It shows geometry only: no
+motion, no FEM results, no verdicts of the assembly checks.
 
 ### Pillar 5 — Import foreign geometry & derive features against it
 
@@ -213,11 +219,16 @@ check it against the request — so it can self-correct in a closed loop.
 **Today.** The single most important enabler already exists: **the compiler is a
 machine-readable judge.** `datum check` → `[E####]` → `docs/ERRORS.md` → repair
 is a loop an AI runs *today* with no human. The determinism + total-evaluator +
-no-silent-failure invariants are precisely what make AI authorship safe.
+no-silent-failure invariants are precisely what make AI authorship safe. An
+agent can also look at what it built: the tools of `datum mcp` (and `datum
+lookup`, `inspect`, `draw --color-by`) measure, cut, find the source line at a
+point and draw pictures whose legend names every colour. And a human can point:
+what they click in the viewer reaches the agent as a source line with their
+words.
 
-**Gap.** (a) The **viewer-as-renderer** from Pillar 4, exposed as a tool an AI
-can call to *see* its output (render to image, measure, diff against intent);
-(b) a **vision front-end** that turns a drawing photo into candidate datum
+**Gap.** (a) A **comparison against the request**: the agent can see and measure,
+but nothing tells it whether the part is what was asked for; (b) a **vision
+front-end** that turns a drawing photo into candidate datum
 source; (c) the self-correction harness that closes generate → build → render →
 critique → repair. Pillars 1–6 give the AI the vocabulary; Pillar 7 gives it
 eyes and a loop.
@@ -262,10 +273,10 @@ contract; each phase must hold all three invariants and the same-IR rule.
 | **M12** | **Import + fit-to-foreign** (Pillar 5) | STEP/STL **import** as immutable reference solid; **insertion-bevel / lead-in** builder parameterized by tolerance + clearance + distance (packaging) — design: [`docs/design/pillar5-import-and-insertion-bevel.md`](docs/design/pillar5-import-and-insertion-bevel.md) |
 | **M12.5** | **Insertion channels** (Pillar 5) | exact swept-silhouette clearance channel (`swept_outline`, OCCT HLR projection) so a complex **non-round** STEP insert slides past a body's path-blocking material along a box-face axis (off the `+Z`-only assumption via a general `rotate`); `insertion_channel` / `_fit` / `_through`, verified by `datum assembly` |
 | **M13** | **Norm library + BOM** (Pillar 3) | large norm-part catalog (generated from tables) with procurement metadata; `datum bom` emits a purchasable bill of materials |
-| **M14** | **Viewer + incremental recompile** (Pillar 4) | interactive 3D viewer: hide/isolate/section/measure, fast incremental rebuild, source-span ↔ geometry linkage |
+| **M14** | **Viewer + incremental recompile** (Pillar 4) — *viewer shipped* | **Shipped:** the browser viewer (`datum mcp`, `datum configure`): hide / isolate / section / measure, a click names the source line that made the face, messages to an agent, a parameter panel. **Still ahead:** incremental evaluation; today only unchanged geometry is reused |
 | **M15** | **Manufacturing output I** (Pillar 6) | per-process plans: FDM slice/orientation, then CNC mill/turn toolpaths; DFM checks that *reject* unmanufacturable parts |
 | **M16** | **Casting + robotic assembly** (Pillar 6) | sand-cast mold+core (one-way, plastic core) generation with draft/shrink/gating; assembly solver → robot-executable sequence (approach, grip, screw/click/weld/rivet) |
-| **M17** | **AI loop** (Pillar 7) | render-to-image + measure tools for an AI; drawing-photo → candidate source; closed generate→build→render→critique→repair harness |
+| **M17** | **AI loop** (Pillar 7) — *tools shipped* | **Shipped:** render-to-image, measure, section and lookup tools for an AI (`datum mcp`). **Still ahead:** drawing-photo → candidate source; closed generate→build→render→critique→repair harness |
 
 ---
 

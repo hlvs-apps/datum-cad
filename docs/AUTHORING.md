@@ -1688,6 +1688,13 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    cannot make is `E0792` on stderr and exit `3` — check the file, not the source. Analysing a
    supplier's or a tester's STEP is a `datum inspect` run — never a hand-written kernel or mesh
    script.
+8. **Find the line that made something.** `datum lookup <path> --at x,y,z` names the part, the
+   construction step and the source line of the surface at that point. `datum draw <path> -o
+   part.png --color-by part` (or `feature`) paints each one in its own flat colour and prints which
+   colour is what.
+9. **Show it to the user.** With the `datum mcp` server registered, `open(design)` gives you a
+   link for them; they click what they mean and you get the source line with their words. See
+   [AGENTS.md → Viewer](../AGENTS.md#viewer).
 
 CLI exit codes: `0` accepted (and all obligations measured + passing); `1` rejected
 (hard errors) **or** a measured obligation/collision hard-FAILs; `2` usage/I/O (file

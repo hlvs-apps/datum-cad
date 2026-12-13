@@ -2570,7 +2570,7 @@ pub enum Provenance {
 
 /// One `(shape, dim_index) -> provenance` entry, recorded as a parallel sidecar on
 /// [`Design::dim_provenance`]. `dim_index` follows the fixed per-`ShapeKind`
-/// dimensional ordering used by the `datum configure` GUI (Box 0/1/2 = dx/dy/dz,
+/// dimensional ordering of [`crate::dimension`] (Box 0/1/2 = dx/dy/dz,
 /// Cylinder 0/1 = diameter/height, Cone 0/1/2, Revolve 0/1/2, Translate 0/1/2,
 /// LinearPattern 0/1 = count/spacing, CircularPattern 0/1 = count/radius).
 #[derive(Clone, Debug, PartialEq)]
@@ -2635,7 +2635,7 @@ pub struct Design {
     pub standard_parts: Vec<StandardPart>,
     /// Declared process targets, by name (e.g. "fdm" -> its parameters).
     pub targets: BTreeMap<String, TargetInfo>,
-    /// Arg -> dimension provenance for the `datum configure` GUI, pushed in
+    /// Arg -> dimension provenance for `datum configure --render`'s plans, pushed in
     /// evaluation order (deterministic; never a `HashMap`). EMPTY on every
     /// ordinary compile; populated only when the evaluator runs in configure mode.
     /// No other pass reads this — adding it must not change any existing behavior.
