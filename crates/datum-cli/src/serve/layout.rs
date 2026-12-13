@@ -42,7 +42,7 @@ pub(super) fn resolve(request: &LayoutRequest, scene: &Scene) -> (Layout, Vec<St
 /// `file.datum:42`: what the builder calls starting on that line make, through helper
 /// functions too; without one there, the innermost call that spans the line. Anything else is
 /// a name: of parts and groups first, of construction steps only when no part has it.
-fn select(name: &str, scene: &Scene) -> Vec<u32> {
+pub(crate) fn select(name: &str, scene: &Scene) -> Vec<u32> {
     let pick = |wanted: &dyn Fn(&Node) -> bool| topmost(scene, wanted);
     let first_found = |found: Vec<u32>, otherwise: &dyn Fn() -> Vec<u32>| {
         if found.is_empty() {
