@@ -49,7 +49,7 @@ use self::section::{Along, Section};
 use self::selection::{Pick, Selection};
 use self::tree::Tree;
 use self::view::View3d;
-use crate::palette;
+use crate::viewport::palette;
 use crate::viewport::{Look, Marked, Snap, Viewport, ViewportOutput};
 
 /// Narrower than this, the side panels start closed.
@@ -180,11 +180,11 @@ impl ViewerApp {
     /// `server` is the WebSocket address (`ws://host:port/ws`).
     pub fn new(cc: &eframe::CreationContext<'_>, server: String) -> Self {
         theme::install(&cc.egui_ctx);
-        Self::with(
-            Link::new(server, link::dial()),
-            Box::new(Viewport::new()),
-            instance(),
-        )
+        let mut view = Viewport::new();
+        if let Some(gpu) = &cc.wgpu_render_state {
+            view.attach_gpu(gpu.clone());
+        }
+        Self::with(Link::new(server, link::dial()), Box::new(view), instance())
     }
 
     fn with(link: Link, view: Box<dyn View3d>, instance: String) -> Self {

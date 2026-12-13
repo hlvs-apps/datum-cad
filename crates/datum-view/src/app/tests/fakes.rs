@@ -7,7 +7,7 @@ use datum_view_proto::*;
 
 use crate::app::link::{Dial, Wire, WireEvent};
 use crate::app::view::View3d;
-use crate::palette;
+use crate::viewport::palette;
 use crate::viewport::{Click, Hit, Look, Marked, Snap, ViewportOutput};
 
 // ---- the server ------------------------------------------------------------------------
