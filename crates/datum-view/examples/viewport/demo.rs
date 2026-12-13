@@ -662,3 +662,45 @@ pub fn machine() -> Scene {
     }
     b.finish("shaft_stand.datum")
 }
+
+/// A row-by-row field of machines with at least this many triangles.
+pub fn field(triangles: usize) -> Scene {
+    let one = machine();
+    let copies = triangles.div_ceil(one.mesh.triangles.len());
+    let side = (copies as f64).sqrt().ceil() as usize;
+    let mut out = Scene {
+        generation: 1,
+        title: format!("{copies} machines"),
+        ..Default::default()
+    };
+    for i in 0..copies {
+        let shift = [(i % side) as f64 * 170.0, (i / side) as f64 * 120.0, 0.0];
+        let moved = |p: &[f32; 3]| std::array::from_fn(|k| p[k] + shift[k] as f32);
+        let nodes = out.nodes.len() as u32;
+        let faces = out.faces.len() as u32;
+        let points = out.mesh.edge_points.len() as u32;
+        let vertices = out.mesh.positions.len() as u32;
+        out.nodes.extend(one.nodes.iter().cloned().map(|mut n| {
+            n.parent = n.parent.map(|p| p + nodes);
+            n
+        }));
+        out.faces.extend(one.faces.iter().cloned().map(|mut f| {
+            f.node += nodes;
+            f
+        }));
+        out.edges.extend(one.edges.iter().cloned().map(|mut e| {
+            e.points += points;
+            e.faces.iter_mut().for_each(|f| *f += faces);
+            e
+        }));
+        let m = &mut out.mesh;
+        m.positions.extend(one.mesh.positions.iter().map(moved));
+        m.normals.extend(&one.mesh.normals);
+        m.edge_points.extend(one.mesh.edge_points.iter().map(moved));
+        m.triangles
+            .extend(one.mesh.triangles.iter().map(|t| t.map(|v| v + vertices)));
+        m.triangle_face
+            .extend(one.mesh.triangle_face.iter().map(|f| f + faces));
+    }
+    out
+}

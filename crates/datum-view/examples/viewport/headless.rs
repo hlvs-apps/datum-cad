@@ -104,6 +104,17 @@ impl Headless {
         seconds: f64,
         events: Vec<egui::Event>,
     ) -> (ViewportOutput, Picture) {
+        let (out, full) = self.run(view, look, seconds, events);
+        (out, self.paint(full))
+    }
+
+    fn run(
+        &mut self,
+        view: &mut Viewport,
+        look: &Look,
+        seconds: f64,
+        events: Vec<egui::Event>,
+    ) -> (ViewportOutput, egui::FullOutput) {
         self.time += seconds;
         let ppp = self.pixels_per_point;
         let mut input = egui::RawInput {
@@ -126,8 +137,26 @@ impl Headless {
             .viewport_output
             .values()
             .any(|v| v.repaint_delay.is_zero());
-        let picture = self.paint(full);
-        (out, picture)
+        (out, full)
+    }
+
+    /// Like [`Self::frame`], but how long it took instead of the picture: the widget's own
+    /// work and the drawing it submitted, until the device is done.
+    pub fn time(
+        &mut self,
+        view: &mut Viewport,
+        look: &Look,
+        events: Vec<egui::Event>,
+    ) -> (ViewportOutput, std::time::Duration) {
+        let start = std::time::Instant::now();
+        let (out, mut full) = self.run(view, look, 0.016, events);
+        self.state
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the device finishes the picture");
+        let spent = start.elapsed();
+        full.textures_delta.clear();
+        (out, spent)
     }
 
     /// Frames until the view stands still.
