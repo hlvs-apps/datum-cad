@@ -213,3 +213,27 @@ fn a_narrow_window_starts_with_the_model_alone() {
     assert!(!rig.says("2101_kopf"));
     rig.must_say("Nothing selected");
 }
+
+#[test]
+fn a_window_in_which_nothing_happens_comes_to_rest() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    assert!(rig.h.try_run().is_ok(), "it keeps drawing for nothing");
+}
+
+#[test]
+fn the_view_menus_turn_the_camera_and_the_colours() {
+    let mut rig = Rig::ready();
+    rig.click("View ▾");
+    rig.click("Perspective");
+    assert!(rig.view.get().camera.unwrap().perspective);
+    rig.click("View ▾");
+    rig.click("Top");
+    assert_eq!(rig.view.get().views, [(NamedView::Top, vec![])]);
+    let before = rig.app().colors.clone();
+    rig.click("Colours ▾");
+    rig.click("One per step");
+    assert_eq!(rig.view.get().look.color_by, ColorBy::Feature);
+    // The swatches follow, or they would lie.
+    assert_ne!(rig.app().colors, before);
+}

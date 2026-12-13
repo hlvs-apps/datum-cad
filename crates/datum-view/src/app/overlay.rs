@@ -99,7 +99,7 @@ pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
                 ui.menu_button("View ▾", |ui| {
                     for (i, (view, name)) in VIEWS.iter().enumerate() {
                         let b = egui::Button::new(*name).shortcut_text((i + 1).to_string());
-                        if ui.add(b).clicked() {
+                        if ui.add(b).accessible_name(*name).clicked() {
                             out.push(Action::Look(*view));
                             ui.close();
                         }

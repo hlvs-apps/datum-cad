@@ -1,11 +1,14 @@
-//! Pictures of the app, to look at: `DATUM_VIEW_SHOTS=<dir> cargo test -p datum-view shots`.
-//! Without the variable nothing is drawn and nothing is claimed.
+//! Pictures of the app, to look at. They claim nothing.
+//!
+//! ```sh
+//! DATUM_VIEW_SHOTS=target/shots cargo test -p datum-view shots -- --ignored
+//! ```
 
 use super::fakes::done;
 use super::*;
 
 fn shoot(rig: &mut Rig, name: &str) {
-    let dir = std::env::var_os("DATUM_VIEW_SHOTS").unwrap_or_default();
+    let dir = std::env::var_os("DATUM_VIEW_SHOTS").expect("the folder to write to");
     let image = rig.h.render().expect("a renderer");
     std::fs::create_dir_all(&dir).unwrap();
     image
@@ -14,10 +17,8 @@ fn shoot(rig: &mut Rig, name: &str) {
 }
 
 #[test]
+#[ignore = "draws pictures for people"]
 fn shots() {
-    if std::env::var_os("DATUM_VIEW_SHOTS").is_none() {
-        return;
-    }
     let mut rig = Rig::ready();
     shoot(&mut rig, "ready");
 
