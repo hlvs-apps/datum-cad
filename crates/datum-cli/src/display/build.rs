@@ -1,0 +1,692 @@
+//! The DISPLAY BUILD: compile a design, build every emitted body where it belongs, and turn
+//! the result into a [`Scene`].
+//!
+//! The source goes through the loader and the checks of `datum build`, and the geometry
+//! through the same lowering and geometry cache, so a design the agent just built is read
+//! back instead of built again. An assembly is shown SOLVED, with its bolts, nuts and
+//! springs, by the planner `datum assembly -o` and `datum draw` use.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::Path;
+
+use datum_core::assembly::{layout_warnings, leaf_members, member_display_names};
+use datum_core::assembly_export::{hardware, plan_deliverable, DeliverablePlan};
+use datum_core::ast::Program;
+use datum_core::diag::SourceMap;
+use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface};
+use datum_core::geom::origin::FaceOrigin;
+use datum_core::geom::{
+    face_origins, lower_shape_to_with_warnings, lower_standard_part, placement_of, GeometryBackend,
+    GeometryResult, Handle,
+};
+use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
+use datum_core::{Severity, Span};
+use datum_occt::OcctBackend;
+use datum_view_proto::{BBox, Curve, Diagnostic, Edge, Face, NodeRole, Scene, Surface};
+
+use super::protocol::Summary;
+use super::source::{Names, Places};
+use super::tree::{add_boxes, joined, Tree};
+
+/// What to build.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BuildArgs {
+    /// One chord tolerance for every part, mm; `None`: by the size of each ([`deflection`]).
+    pub deflection: Option<f64>,
+    /// Build this part function alone (the parameter panel) instead of `fn main`.
+    pub function: Option<String>,
+    /// `name=value` arguments for `function`.
+    pub sets: Vec<String>,
+}
+
+pub(crate) enum Outcome {
+    Built(Box<Built>),
+    /// The source was rejected, by a check or by the kernel.
+    Rejected(Vec<Diagnostic>),
+    /// The invocation is wrong.
+    Usage(String),
+}
+
+/// A good build: the scene, and the exact shapes it was meshed from.
+pub(crate) struct Built {
+    pub scene: Scene,
+    pub summary: Summary,
+    pub bodies: Vec<Body>,
+    pub backend: OcctBackend,
+}
+
+/// One body of the scene. Its faces and edges are a run of the scene's lists, in the
+/// kernel's order.
+#[derive(Clone, Debug)]
+pub(crate) struct Body {
+    /// The part it is.
+    pub node: u32,
+    pub handle: Handle,
+    pub faces: Range<u32>,
+    pub edges: Range<u32>,
+}
+
+/// The chord tolerance a body is drawn with: a 2000th of its diagonal, so a part looks
+/// equally round at any size, but never finer than the mesh `datum export` writes and never
+/// coarser than 0.2 mm, which a close look at a big part would show.
+fn deflection(diagonal: f64) -> f64 {
+    (diagonal / 2000.0).clamp(crate::MESH_DEFLECTION_MM, 0.2)
+}
+
+/// Build `design` for display.
+pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
+    let name = design.display().to_string();
+    let compiled = match &args.function {
+        None => {
+            let r = crate::compile_input(design);
+            Compiled {
+                source: r.source_map(&name),
+                emits: r
+                    .emits
+                    .iter()
+                    .map(|e| Emit {
+                        name: e.name.clone(),
+                        shape: e.shape,
+                    })
+                    .collect(),
+                program: r.program,
+                diagnostics: r.diagnostics,
+                design: r.design,
+            }
+        }
+        Some(function) => match compile_function(design, &name, function, &args.sets) {
+            Ok(c) => c,
+            Err(why) => return Outcome::Usage(why),
+        },
+    };
+    let mut places = Places::new(&compiled.source, design);
+    let is_error = |d: &&datum_core::Diagnostic| d.severity == Severity::Error;
+    let title = design
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or(name);
+    if compiled.diagnostics.iter().any(|d| is_error(&d)) {
+        // `fn main` without an `emit` is a design just begun, not a broken one.
+        let only_empty = compiled
+            .diagnostics
+            .iter()
+            .filter(is_error)
+            .all(|d| d.code.as_deref() == Some("E0391"));
+        let mut all = places.diagnostics(&compiled.diagnostics);
+        if !only_empty {
+            return Outcome::Rejected(all);
+        }
+        all.iter_mut().for_each(|d| d.error = false);
+        return Outcome::Built(Box::new(Built {
+            scene: Scene {
+                title,
+                ..Scene::default()
+            },
+            summary: Summary {
+                empty: true,
+                warnings: all,
+                ..Summary::default()
+            },
+            bodies: Vec::new(),
+            backend: OcctBackend::new(),
+        }));
+    }
+    let Some(ir) = &compiled.design else {
+        return Outcome::Rejected(places.diagnostics(&[datum_core::Diagnostic::error(
+            "internal: compile succeeded but produced no IR",
+            Span::new(0, 0),
+        )]));
+    };
+    let mut warnings = places.diagnostics(&compiled.diagnostics);
+    let names = Names::of(&compiled.program);
+    let mut scene = Assembling {
+        scene: Scene {
+            title,
+            ..Scene::default()
+        },
+        bodies: Vec::new(),
+        backend: OcctBackend::new(),
+        own_boxes: BTreeMap::new(),
+        deflection: args.deflection,
+    };
+    let mut part_names = std::collections::BTreeSet::new();
+    for emit in &compiled.emits {
+        let scoped = datum_core::joint::scoped_design(ir, emit.shape);
+        let mut tree = Tree::new(
+            &scoped,
+            &names,
+            Places::new(&compiled.source, design),
+            std::mem::take(&mut scene.scene.nodes),
+            std::mem::take(&mut part_names),
+        );
+        match scene.add_deliverable(&mut tree, emit) {
+            Ok(found) => warnings.extend(places.diagnostics(&found)),
+            Err(found) => return Outcome::Rejected(places.diagnostics(&found)),
+        }
+        (scene.scene.nodes, part_names) = tree.into_nodes();
+    }
+    let Assembling {
+        mut scene,
+        bodies,
+        backend,
+        own_boxes,
+        ..
+    } = scene;
+    add_boxes(&mut scene.nodes, &own_boxes);
+    let summary = Summary {
+        triangles: scene.mesh.triangles.len() as u64,
+        faces: scene.faces.len() as u64,
+        faces_exact: scene.faces.iter().filter(|f| f.exact).count() as u64,
+        empty: bodies.is_empty(),
+        warnings,
+    };
+    Outcome::Built(Box::new(Built {
+        scene,
+        summary,
+        bodies,
+        backend,
+    }))
+}
+
+struct Compiled {
+    source: SourceMap,
+    program: Program,
+    diagnostics: Vec<datum_core::Diagnostic>,
+    design: Option<Design>,
+    emits: Vec<Emit>,
+}
+
+struct Emit {
+    name: String,
+    /// `None`: a purchased part emitted on its own.
+    shape: Option<ShapeId>,
+}
+
+/// The parameter panel's build: one part function run with the pinned arguments, as `datum
+/// configure` runs it. `Err` is a usage error (no such function, a bad `--set`).
+fn compile_function(
+    design: &Path,
+    name: &str,
+    function: &str,
+    sets: &[String],
+) -> Result<Compiled, String> {
+    let loaded = datum_core::module::load(design);
+    let source = SourceMap::new(name, loaded.source.clone(), loaded.files.clone());
+    let mut out = Compiled {
+        source,
+        diagnostics: loaded.diagnostics.clone(),
+        program: loaded.program.clone(),
+        design: None,
+        emits: Vec::new(),
+    };
+    if loaded.has_errors() {
+        return Ok(out);
+    }
+    let target = datum_core::configure::resolve_target(
+        &loaded.program,
+        &loaded.entry_imports,
+        Some(function),
+    )
+    .map_err(|e| format!("[{}] {}", e.code(), e.message()))?;
+    let model = datum_core::configure::discover_args(&loaded.program, &target.symbol)
+        .map_err(|e| format!("[{}] {}", e.code(), e.message()))?;
+    let mut pinned = BTreeMap::new();
+    for set in sets {
+        let (name, value) =
+            crate::parse_set(set, &model).map_err(|why| format!("[E0477] {why}"))?;
+        pinned.insert(name, value);
+    }
+    // The evaluator recurses over the source; see `compile_input` for the big stack.
+    let run = || datum_core::eval::evaluate_for_configure(&loaded.program, &target.symbol, &pinned);
+    let eval = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("datum-evaluate".into())
+            .stack_size(crate::COMPILE_STACK_BYTES)
+            .spawn_scoped(scope, run)
+            .map(|h| h.join())
+    });
+    let eval = match eval {
+        Ok(Ok(eval)) => eval,
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(_) => run(),
+    };
+    out.diagnostics.extend(eval.diagnostics);
+    // The configure evaluation records whether each `require` holds; nothing else checks it.
+    out.diagnostics.extend(
+        eval.design
+            .requirements
+            .iter()
+            .filter(|r| !r.holds)
+            .map(|r| {
+                datum_core::Diagnostic::error(
+                    format!("requirement does not hold: {}", r.description),
+                    r.span,
+                )
+            }),
+    );
+    match eval.root {
+        Some(root) => out.emits.push(Emit {
+            name: function.to_string(),
+            shape: Some(root),
+        }),
+        None if out
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error) =>
+        {
+            out.diagnostics.push(datum_core::Diagnostic::error(
+                format!("`{function}` builds no solid to show"),
+                Span::new(0, 0),
+            ));
+        }
+        None => {}
+    }
+    out.design = Some(eval.design);
+    Ok(out)
+}
+
+/// The scene being put together.
+struct Assembling {
+    scene: Scene,
+    bodies: Vec<Body>,
+    backend: OcctBackend,
+    /// The box of each node's own faces.
+    own_boxes: BTreeMap<u32, BBox>,
+    deflection: Option<f64>,
+}
+
+type Diagnostics = Vec<datum_core::Diagnostic>;
+
+impl Assembling {
+    /// Adds one `emit` as a root; returns its warnings.
+    fn add_deliverable(
+        &mut self,
+        tree: &mut Tree,
+        emit: &Emit,
+    ) -> Result<Diagnostics, Diagnostics> {
+        let Some(root) = emit.shape else {
+            return self.add_purchased(tree);
+        };
+        let planned = match plan_deliverable(tree.design(), root, &mut self.backend) {
+            Ok(p) => p,
+            // A design `datum draw` can show is shown, without what could not be placed.
+            Err(why) => return self.add_unplaced(tree, emit, root, why),
+        };
+        let DeliverablePlan {
+            graph,
+            solved,
+            plan,
+            mut warnings,
+        } = planned;
+        warnings.extend(layout_warnings(tree.design(), &graph, &solved));
+        let display = member_display_names(tree.design(), &graph);
+        let top = self.add_members(tree, emit, root, &display, plan.items.len() > plan.members);
+        for (part, item) in graph.parts.iter().zip(&plan.items) {
+            if let Some(&node) = top.members.get(&part.shape) {
+                self.add_body(tree, node, Some(part.shape), item.handle)?;
+            }
+        }
+        let named = hardware(tree.design(), &graph, display);
+        let mut items = plan.items[plan.members..].iter();
+        for (fastener, item) in named.fasteners.iter().zip(&mut items) {
+            let part = &tree.design().standard_parts[fastener.part];
+            let (kind, span) = (part.designation.clone(), part.span);
+            let source = tree.places.at(span);
+            let node = tree.add_part(top.group, NodeRole::Part, &fastener.name, kind, source);
+            self.add_body(tree, node, None, item.handle)?;
+        }
+        for (nut, item) in named.nuts.iter().zip(&mut items) {
+            let (node, made_from) = match nut.site.nut.nut {
+                NutRef::Solid(shape) => {
+                    let node = tree.add_shape_part(top.group, shape, &nut.name);
+                    tree.expand(node, shape);
+                    (node, Some(shape))
+                }
+                NutRef::Standard(i) => {
+                    let part = tree.design().standard_parts.get(i);
+                    let kind = part.map_or("nut".to_string(), |p| p.designation.clone());
+                    let span = part.map_or(Span::new(0, 0), |p| p.span);
+                    let source = tree.places.at(span);
+                    let node = tree.add_part(top.group, NodeRole::Part, &nut.name, kind, source);
+                    (node, None)
+                }
+            };
+            self.add_body(tree, node, made_from, item.handle)?;
+        }
+        for (site, item) in plan.spring_sites.iter().zip(&mut items) {
+            let span = tree.design().spring_sites[site.0].span;
+            let source = tree.places.at(span);
+            // `<product>\t<instance>` in the STEP; people read it as `instance «product»`.
+            let name = match item.name.split_once('\t') {
+                Some((product, instance)) => format!("{instance} «{product}»"),
+                None => item.name.clone(),
+            };
+            let node = tree.add_part(top.group, NodeRole::Part, &name, "spring".into(), source);
+            self.add_body(tree, node, None, item.handle)?;
+        }
+        Ok(warnings)
+    }
+
+    /// The deliverable as it lowers, where its full plan failed for `why`.
+    fn add_unplaced(
+        &mut self,
+        tree: &mut Tree,
+        emit: &Emit,
+        root: ShapeId,
+        why: Diagnostics,
+    ) -> Result<Diagnostics, Diagnostics> {
+        // A plain part was lowered and nothing else: its error is the answer.
+        let Ok(lowered) = lower_shape_to_with_warnings(tree.design(), &mut self.backend, root)
+        else {
+            return Err(why);
+        };
+        let graph = datum_core::assembly::build_graph_for(tree.design(), root);
+        let display = member_display_names(tree.design(), &graph);
+        let top = self.add_members(tree, emit, root, &display, false);
+        for part in &graph.parts {
+            let placed = placement_of(&lowered.placements, part.shape);
+            if let (Some(&node), Some(handle)) = (top.members.get(&part.shape), placed) {
+                self.add_body(tree, node, Some(part.shape), handle)?;
+            }
+        }
+        let mut warnings = lowered.warnings;
+        warnings.extend(why.into_iter().map(|d| datum_core::Diagnostic {
+            severity: Severity::Warning,
+            message: format!("the assembly is shown without its hardware: {}", d.message),
+            ..d
+        }));
+        Ok(warnings)
+    }
+
+    /// A bolt or bearing emitted on its own.
+    fn add_purchased(&mut self, tree: &mut Tree) -> Result<Diagnostics, Diagnostics> {
+        let Some(part) = tree.design().standard_parts.last() else {
+            return Ok(Vec::new());
+        };
+        let handle = lower_standard_part(part, &mut self.backend)
+            .map_err(|e| vec![e.into_diagnostic(part.span)])?;
+        let name = format!("{} {}", part.kind.norm_reference(), part.designation);
+        let (kind, span) = (part.designation.clone(), part.span);
+        let source = tree.places.at(span);
+        let node = tree.add_part(None, NodeRole::Part, &name, kind, source);
+        self.add_body(tree, node, None, handle)?;
+        Ok(Vec::new())
+    }
+
+    /// The groups and parts of `root`, with every part's construction below it.
+    /// `with_hardware`: the deliverable has bolts or springs too, so even a single part needs
+    /// a group to stand in with them.
+    fn add_members(
+        &mut self,
+        tree: &mut Tree,
+        emit: &Emit,
+        root: ShapeId,
+        display: &[String],
+        with_hardware: bool,
+    ) -> Members {
+        let leaves = leaf_members(tree.design(), root);
+        let labelled = |tree: &Tree, shape: ShapeId, name: &str| {
+            datum_core::assembly::labelled(tree.design(), shape, name)
+        };
+        let mut out = Members::default();
+        let is_union = |tree: &Tree, shape: ShapeId| {
+            matches!(
+                tree.design().shapes.get(shape.0).map(|s| &s.kind),
+                Some(ShapeKind::Union)
+            )
+        };
+        if !is_union(tree, root) {
+            let name = labelled(tree, root, &emit.name);
+            if with_hardware {
+                let (group, part) = (format!("{} assembly", emit.name), name);
+                let group = tree.add_part(None, NodeRole::Group, &group, "assembly".into(), None);
+                out.group = Some(group);
+                out.members
+                    .insert(root, tree.add_shape_part(Some(group), root, &part));
+            } else {
+                out.members
+                    .insert(root, tree.add_shape_part(None, root, &name));
+            }
+            tree.expand(out.members[&root], root);
+            return out;
+        }
+        // (shape, the group it stands in, the union above it, its nesting)
+        let mut todo = vec![(root, None::<u32>, None::<ShapeId>, 0usize)];
+        while let Some((shape, parent, above, depth)) = todo.pop() {
+            if out.members.contains_key(&shape) {
+                continue;
+            }
+            let leaf = leaves.iter().position(|l| *l == shape);
+            let name = match (leaf.and_then(|i| display.get(i)), above) {
+                (Some(n), _) => n.clone(),
+                (None, None) => emit.name.clone(),
+                (None, Some(above)) => tree
+                    .member_name(above, shape)
+                    .or_else(|| self.group_name(tree.design(), shape, &leaves, display, depth))
+                    .or_else(|| tree.feature_name(shape))
+                    .unwrap_or_else(|| "group".to_string()),
+            };
+            let name = labelled(tree, shape, &name);
+            let node = tree.add_shape_part(parent, shape, &name);
+            out.members.insert(shape, node);
+            if leaf.is_some() {
+                tree.expand(node, shape);
+                continue;
+            }
+            if parent.is_none() {
+                out.group = Some(node);
+            }
+            let inputs = tree.design().shapes[shape.0].inputs.clone();
+            todo.extend(
+                inputs
+                    .into_iter()
+                    .rev()
+                    .map(|i| (i, Some(node), Some(shape), depth + 1)),
+            );
+        }
+        out
+    }
+
+    /// A nested assembly's name: its members are called `br/arm`, `br/foot`, so it is `br`.
+    fn group_name(
+        &self,
+        design: &Design,
+        group: ShapeId,
+        leaves: &[ShapeId],
+        display: &[String],
+        depth: usize,
+    ) -> Option<String> {
+        let first = *leaf_members(design, group).first()?;
+        let name = display.get(leaves.iter().position(|l| *l == first)?)?;
+        let parts: Vec<&str> = name.split('/').collect();
+        (parts.len() > depth).then(|| parts[..depth].join("/"))
+    }
+
+    /// Mesh `handle` and add it as the body of `node`. `made_from`: the shape it was lowered
+    /// from; `None` for a purchased part or a spring, which is one thing whole.
+    fn add_body(
+        &mut self,
+        tree: &mut Tree,
+        node: u32,
+        made_from: Option<ShapeId>,
+        handle: Handle,
+    ) -> Result<(), Diagnostics> {
+        let span = made_from
+            .and_then(|s| tree.design().shapes.get(s.0))
+            .map_or(Span::new(0, 0), |s| s.span);
+        let fail = |e: datum_core::geom::GeometryError| vec![e.into_diagnostic(span)];
+        let mesh = self.mesh(handle).map_err(fail)?;
+        let origins = match made_from {
+            Some(shape) => {
+                let found =
+                    face_origins(tree.design(), &mut self.backend, shape, handle).map_err(fail)?;
+                // A table that does not fit names wrong faces; the part itself is certain.
+                if found.len() == mesh.faces.len() {
+                    found
+                } else {
+                    vec![FaceOrigin::approximate(shape); mesh.faces.len()]
+                }
+            }
+            None => Vec::new(),
+        };
+        let first_face = self.scene.faces.len() as u32;
+        for (i, f) in mesh.faces.iter().enumerate() {
+            let (at, exact) = match origins.get(i) {
+                Some(o) => (tree.face_node(node, o), o.exact),
+                None => (node, true),
+            };
+            let bbox = BBox {
+                min: f.bbox_min,
+                max: f.bbox_max,
+            };
+            self.own_boxes
+                .entry(at)
+                .and_modify(|b| *b = joined(*b, bbox))
+                .or_insert(bbox);
+            self.scene.faces.push(Face {
+                node: at,
+                exact,
+                surface: surface(&f.surface),
+                area: f.area,
+                centroid: f.centroid,
+                bbox,
+            });
+        }
+        let first_edge = self.scene.edges.len() as u32;
+        self.add_mesh(&mesh, first_face)
+            .map_err(|why| vec![datum_core::Diagnostic::error(why, span)])?;
+        self.bodies.push(Body {
+            node,
+            handle,
+            faces: first_face..self.scene.faces.len() as u32,
+            edges: first_edge..self.scene.edges.len() as u32,
+        });
+        Ok(())
+    }
+
+    fn mesh(&mut self, handle: Handle) -> GeometryResult<DisplayMesh> {
+        let tolerance = match self.deflection {
+            Some(d) => d,
+            None => {
+                let b = self.backend.measure_bbox(handle)?;
+                let diagonal = (0..3)
+                    .map(|i| (b.max[i] - b.min[i]).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                deflection(diagonal)
+            }
+        };
+        self.backend.display_mesh(handle, tolerance)
+    }
+
+    fn add_mesh(&mut self, mesh: &DisplayMesh, first_face: u32) -> Result<(), String> {
+        let out = &mut self.scene.mesh;
+        let single = |p: &[f64; 3]| p.map(|v| v as f32);
+        let base = out.positions.len();
+        if u32::try_from(base + mesh.positions.len()).is_err() {
+            return Err("the design has more mesh vertices than the viewer can draw".into());
+        }
+        let base = base as u32;
+        out.positions.extend(mesh.positions.iter().map(single));
+        out.normals.extend(mesh.normals.iter().map(single));
+        out.triangles
+            .extend(mesh.tris.iter().map(|t| t.map(|v| v + base)));
+        out.triangle_face
+            .extend(mesh.tri_face.iter().map(|f| f + first_face));
+        for e in &mesh.edges {
+            let points = out.edge_points.len() as u32;
+            out.edge_points.extend(e.points.iter().map(single));
+            self.scene.edges.push(edge(e, points, first_face));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Members {
+    /// Where bolts and springs go: the deliverable's own group.
+    group: Option<u32>,
+    members: BTreeMap<ShapeId, u32>,
+}
+
+fn edge(e: &DisplayEdge, points: u32, first_face: u32) -> Edge {
+    Edge {
+        curve: match &e.curve {
+            EdgeCurve::Line { direction } => Curve::Line {
+                direction: *direction,
+            },
+            EdgeCurve::Circle {
+                center,
+                axis,
+                radius,
+                full,
+            } => Curve::Circle {
+                center: *center,
+                axis: *axis,
+                radius: *radius,
+                full: *full,
+            },
+            EdgeCurve::Other { kind } => Curve::Other { name: kind.clone() },
+        },
+        length: e.length,
+        points,
+        count: e.points.len() as u32,
+        faces: e.faces.iter().map(|f| f + first_face).collect(),
+        smooth: e.smooth,
+    }
+}
+
+fn surface(s: &FaceSurface) -> Surface {
+    match s {
+        FaceSurface::Plane { origin, normal } => Surface::Plane {
+            origin: *origin,
+            normal: *normal,
+        },
+        FaceSurface::Cylinder {
+            origin,
+            axis,
+            radius,
+            internal,
+        } => Surface::Cylinder {
+            origin: *origin,
+            axis: *axis,
+            radius: *radius,
+            internal: *internal,
+        },
+        FaceSurface::Cone {
+            origin,
+            axis,
+            radius,
+            semi_angle,
+            internal,
+        } => Surface::Cone {
+            origin: *origin,
+            axis: *axis,
+            radius: *radius,
+            half_angle_deg: semi_angle.to_degrees(),
+            internal: *internal,
+        },
+        FaceSurface::Sphere {
+            center,
+            radius,
+            internal,
+        } => Surface::Sphere {
+            center: *center,
+            radius: *radius,
+            internal: *internal,
+        },
+        FaceSurface::Torus {
+            center,
+            axis,
+            major_radius,
+            minor_radius,
+        } => Surface::Torus {
+            center: *center,
+            axis: *axis,
+            major_radius: *major_radius,
+            minor_radius: *minor_radius,
+        },
+        FaceSurface::Other { kind } => Surface::Other { name: kind.clone() },
+    }
+}

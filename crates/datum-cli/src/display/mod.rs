@@ -1,5 +1,134 @@
 //! The DISPLAY BUILD of the viewer: a hidden child process builds the design and writes one
-//! generation's files, another answers exact queries about them. The kernel runs only in
-//! these children, so a crash or a hang in it never takes the viewer server down.
+//! generation's files, others answer exact queries about them and draw them. The kernel runs
+//! only in these children, so a crash or a hang in it never takes the viewer server down.
+//! `datum lookup` and `datum draw --color-by` are the same code for one question on the
+//! command line.
 
+// Without the kernel the commands still parse, and then only say what is missing.
+#![cfg_attr(not(feature = "occt"), allow(dead_code))]
+
+#[cfg(feature = "occt")]
+mod build;
+#[cfg(feature = "occt")]
+mod commands;
+#[cfg(feature = "occt")]
+mod lookup;
+#[cfg(feature = "occt")]
+mod picture;
 pub mod protocol;
+#[cfg(feature = "occt")]
+mod query;
+#[cfg(feature = "occt")]
+mod source;
+#[cfg(feature = "occt")]
+mod tree;
+
+#[cfg(feature = "occt")]
+pub(crate) use commands::run;
+
+use std::path::PathBuf;
+
+use clap::{Args, ValueEnum};
+
+/// What colours a picture separates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ColorByArg {
+    /// Every part in its own colour.
+    Part,
+    /// Every construction step (a bore, a fillet) in its own colour.
+    Feature,
+}
+
+impl From<ColorByArg> for datum_view_proto::ColorBy {
+    fn from(c: ColorByArg) -> Self {
+        match c {
+            ColorByArg::Part => datum_view_proto::ColorBy::Part,
+            ColorByArg::Feature => datum_view_proto::ColorBy::Feature,
+        }
+    }
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct DisplayBuildArgs {
+    design: PathBuf,
+    /// The folder to write into (created if missing).
+    #[arg(long)]
+    out: PathBuf,
+    /// One chord tolerance (mm) for every part, instead of one by the size of each.
+    #[arg(long, value_parser = crate::parse_deflection)]
+    deflection: Option<f64>,
+    /// Build this part function alone, as the parameter panel does.
+    #[arg(long = "fn")]
+    function: Option<String>,
+    /// One of its arguments, `name=value`. Repeatable.
+    #[arg(long = "set", requires = "function")]
+    set: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct DisplayRenderArgs {
+    /// What `datum __display-build` wrote.
+    dir: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long)]
+    legend: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct LookupArgs {
+    /// The .datum source file or module directory.
+    file: PathBuf,
+
+    /// The point, `x,y,z` in mm, in the coordinates `datum inspect` and the exported STEP
+    /// use (an assembly: as assembled).
+    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true, value_parser = parse_point)]
+    at: [f64; 3],
+
+    /// Print the same as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+/// `datum draw --color-by`.
+#[derive(Debug)]
+pub(crate) struct ColorDrawArgs {
+    pub file: PathBuf,
+    pub output: PathBuf,
+    pub by: ColorByArg,
+    pub legend: Option<PathBuf>,
+    pub sections: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum DisplayCommand {
+    Build(DisplayBuildArgs),
+    Query { dir: PathBuf },
+    Render(DisplayRenderArgs),
+    Lookup(LookupArgs),
+    Draw(ColorDrawArgs),
+}
+
+fn parse_point(s: &str) -> Result<[f64; 3], String> {
+    let numbers: Option<Vec<f64>> = s
+        .split(',')
+        .map(|t| {
+            let t = t.trim();
+            let t = t.strip_suffix("mm").unwrap_or(t).trim_end();
+            t.parse::<f64>().ok().filter(|v| v.is_finite())
+        })
+        .collect();
+    numbers
+        .and_then(|v| <[f64; 3]>::try_from(v).ok())
+        .ok_or_else(|| "expected x,y,z in mm, for example 12.5,0,-3".to_string())
+}
+
+/// Without the kernel nothing can be built or measured.
+#[cfg(not(feature = "occt"))]
+pub(crate) fn run(_command: DisplayCommand) -> std::process::ExitCode {
+    eprintln!(
+        "error: this `datum` was built without OCCT (--no-default-features); the viewer, \
+         `lookup` and `draw` need the `occt` feature"
+    );
+    std::process::ExitCode::from(crate::EXIT_INDETERMINATE)
+}

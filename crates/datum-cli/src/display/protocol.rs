@@ -9,13 +9,19 @@
 //!
 //! datum __display-query <dir>
 //!   one Ask per stdin line, one Reply per stdout line, in order; ends with stdin
+//!
+//! datum __display-render <dir> --out <png> --legend <json>
+//!   a RenderSpec as JSON on stdin; writes the picture and its Legend
+//!   exit 0   both files are written
+//!   exit 2   the spec or a file cannot be read / written (stderr says which)
+//!   exit 3   the kernel could not draw it (stderr says why)
 //! ```
 //!
-//! Neither child writes anything else to stdout. Both log to stderr.
-// Used by `serve/` and the two hidden commands as they land on this branch.
-#![allow(dead_code)]
+//! None of them writes anything else to stdout. All log to stderr.
 
-use datum_view_proto::{Answer, Diagnostic, Query, QueryError};
+use datum_view_proto::{
+    Answer, CameraSpec, ChainStep, ColorBy, Diagnostic, Query, QueryError, SectionPlane, SourceRef,
+};
 use serde::{Deserialize, Serialize};
 
 /// The scene as [`datum_view_proto::encode_scene`] wrote it, with generation 0.
@@ -24,6 +30,8 @@ pub const SCENE_FILE: &str = "scene.bin";
 pub const SUMMARY_FILE: &str = "summary.json";
 /// A list of [`Diagnostic`]s.
 pub const DIAGNOSTICS_FILE: &str = "diagnostics.json";
+/// A list of [`SavedBody`]s.
+pub const BODIES_FILE: &str = "bodies.json";
 
 /// What a good build reports besides its scene.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -35,6 +43,19 @@ pub struct Summary {
     /// The design compiles but emits nothing.
     pub empty: bool,
     pub warnings: Vec<Diagnostic>,
+}
+
+/// One exact shape beside the scene.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedBody {
+    /// Its file in the same folder.
+    pub file: String,
+    /// The scene node it is.
+    pub node: u32,
+    /// Its faces are the scene's `faces[0] .. faces[1]`, in the kernel's order.
+    pub faces: [u32; 2],
+    /// Likewise its edges.
+    pub edges: [u32; 2],
 }
 
 /// A question to the query child.
@@ -49,4 +70,69 @@ pub struct Ask {
 pub struct Reply {
     pub request: u64,
     pub result: Result<Answer, QueryError>,
+}
+
+/// A picture to draw.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenderSpec {
+    /// Of the whole picture, pixels.
+    pub width: u32,
+    pub height: u32,
+    /// One view each, side by side in a grid; empty: top, iso, front and right.
+    #[serde(default)]
+    pub cameras: Vec<CameraSpec>,
+    #[serde(default)]
+    pub color_by: ColorBy,
+    /// Material on the positive side of the plane is cut away.
+    #[serde(default)]
+    pub section: Option<SectionPlane>,
+    /// Scene nodes to leave out, with everything below them. A construction step cannot be
+    /// taken out of the solid it shaped: only whole bodies disappear.
+    #[serde(default)]
+    pub hidden: Vec<u32>,
+}
+
+/// What the colours of a picture mean.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Legend {
+    pub color_by: ColorBy,
+    pub background: String,
+    /// Where each view is in the picture, pixels from the top left.
+    pub views: Vec<LegendView>,
+    /// There are more things than colours: some entries have `same_color_as`.
+    pub ambiguous: bool,
+    /// Everything that can be seen, biggest first.
+    pub entries: Vec<LegendEntry>,
+    /// Parts that are hidden, or behind others in every view.
+    pub not_visible: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LegendView {
+    /// `top`, `iso`, …, or `given` for an exact camera.
+    pub name: String,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LegendEntry {
+    /// In plain words (`orange`).
+    pub color: String,
+    pub hex: String,
+    pub name: String,
+    /// The part it belongs to; itself for a part.
+    pub part: Option<String>,
+    /// Its scene node.
+    pub node: u32,
+    /// Names from the root down to it.
+    pub path: Vec<String>,
+    pub source: Option<SourceRef>,
+    pub chain: Vec<ChainStep>,
+    /// Pixels of exactly this colour that show it, over all views.
+    pub pixels: u64,
+    /// Other entries drawn in the same colour: tell them apart by place.
+    pub same_color_as: Vec<String>,
 }
