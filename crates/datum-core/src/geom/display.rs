@@ -19,7 +19,8 @@ pub enum FaceSurface {
         radius: f64,
         internal: bool,
     },
-    /// `radius` at `origin`; `semi_angle` in rad.
+    /// `radius` at `origin`; `semi_angle` in rad, negative where the cone narrows along
+    /// `axis`.
     Cone {
         origin: [f64; 3],
         axis: [f64; 3],
@@ -38,7 +39,7 @@ pub enum FaceSurface {
         major_radius: f64,
         minor_radius: f64,
     },
-    /// Any other surface, by the kernel's name for its kind (`b-spline`).
+    /// Any other surface: `bezier`, `b-spline`, `revolution`, `extrusion`, `offset`, `other`.
     Other { kind: String },
 }
 
@@ -67,6 +68,8 @@ pub enum EdgeCurve {
         radius: f64,
         full: bool,
     },
+    /// `ellipse`, `hyperbola`, `parabola`, `bezier`, `b-spline`, `offset`, `other`, or `point`
+    /// for an edge that is a single point (the tip of a cone).
     Other {
         kind: String,
     },
@@ -93,7 +96,8 @@ pub struct DisplayMesh {
     /// Vertices, mm. A vertex is never shared by two faces, so a viewer can shade each
     /// face with its own normals.
     pub positions: Vec<[f64; 3]>,
-    /// Unit outward normal per vertex, from the exact surface.
+    /// Unit outward normal per vertex, from the exact surface (its triangle's where the
+    /// surface has none, at the tip of a cone).
     pub normals: Vec<[f64; 3]>,
     /// Counter-clockwise seen from outside.
     pub tris: Vec<[u32; 3]>,
@@ -106,7 +110,7 @@ pub struct DisplayMesh {
 /// One side of an exact measurement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SubShape {
-    /// The whole shape.
+    /// The whole shape. A solid is its material: what lies wholly inside it is at distance 0.
     Whole(Handle),
     /// Face `1` (ordinal) of shape `0`.
     Face(Handle, u32),
@@ -125,7 +129,7 @@ pub struct ClosestPoints {
 }
 
 /// A shape to draw in [`super::GeometryBackend::render_ids`], with one colour per face
-/// ordinal (a single entry colours the whole shape).
+/// ordinal (a single entry colours the whole shape, cut surfaces too).
 #[derive(Clone, Debug, PartialEq)]
 pub struct IdColored {
     pub shape: Handle,
@@ -142,9 +146,13 @@ pub struct RenderView {
     /// Orthographic framing: the point at the picture's centre and the picture's height in
     /// mm. `None` fits everything drawn.
     pub frame: Option<([f64; 3], f64)>,
-    /// Material on the positive side of the plane `normal · p = offset` is cut away.
+    /// Material on the positive side of the plane `normal · p = offset` is cut away. The cut
+    /// surface of a closed body is filled: with the shape's colour when it has just one, else
+    /// (no face is there) with the background when `flat`, grey when shaded. `frame: None`
+    /// still fits the uncut shapes.
     pub clip: Option<([f64; 3], f64)>,
     /// Flat: every pixel has exactly its face's colour (no light, no anti-aliasing), so a
-    /// legend can be matched to pixels. Otherwise shaded.
+    /// legend can be matched to pixels. Otherwise shaded, with black face borders. The
+    /// background is white.
     pub flat: bool,
 }
