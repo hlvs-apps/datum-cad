@@ -15,3 +15,10 @@ egui = "0.38"
 # WebGPU with a WebGL2 fallback.
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 egui-wgpu = "0.38"
+bytemuck = { version = "1.25", features = ["derive"] }
+
+[dev-dependencies]
+# The example opens a window; the app's own native features are the packaging's business.
+eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+pollster = "1"
+png = "0.18"
