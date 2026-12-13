@@ -1,0 +1,178 @@
+//! The parameter panel: pins reach the build, and Save writes what `--headless` writes.
+
+use super::*;
+use datum_view_proto::{ParamRow, Params};
+
+impl Bench {
+    async fn open_panel(&self, pins: BTreeMap<String, String>) -> Result<(), SessionError> {
+        let panel = Panel {
+            function: None,
+            output: self.path("tuned.gen.datum"),
+            pins,
+        };
+        let open = Open {
+            panel: Some(panel),
+            ..self.plain()
+        };
+        self.session.open(open).await
+    }
+
+    async fn params(&self) -> Params {
+        self.session.status().await.unwrap().params.unwrap()
+    }
+
+    async fn row(&self, name: &str) -> ParamRow {
+        let params = self.params().await;
+        params.rows.into_iter().find(|r| r.name == name).unwrap()
+    }
+
+    fn last_call(&self) -> String {
+        self.read("calls").lines().last().unwrap().to_string()
+    }
+}
+
+/// `datum configure --headless` with these `--set`s, as `run_configure` does it.
+fn headless(bench: &Bench, sets: &[(&str, &str)]) -> String {
+    let (file, output) = (bench.path("design.datum"), bench.path("tuned.gen.datum"));
+    std::fs::remove_file(&output).unwrap();
+    let target = crate::configure::load(&file, None, &output)
+        .unwrap_or_else(|fail| panic!("{}", fail.report));
+    let sets = sets
+        .iter()
+        .map(|(name, value)| crate::parse_set(&format!("{name}={value}"), &target.model).unwrap())
+        .collect();
+    crate::configure::write_wrapper(&file, &output, &target, &sets)
+        .unwrap_or_else(|fail| panic!("{}", fail.report));
+    bench.read("tuned.gen.datum")
+}
+
+#[tokio::test]
+async fn pins_reach_the_build_and_the_rows_show_the_result() {
+    let bench = Bench::new().await;
+    bench.open_panel(BTreeMap::new()).await.unwrap();
+    bench.show().await;
+    assert!(
+        bench.last_call().ends_with("--fn plate"),
+        "{}",
+        bench.last_call()
+    );
+    let h = bench.row("h").await;
+    assert_eq!((h.value, h.formula.as_deref()), (Some(10.0), Some("w / 2")));
+    assert_eq!(bench.row("turn").await.value, Some(90.0));
+
+    let generation = bench
+        .session
+        .set_params(pins(&[("w", "30mm")]))
+        .await
+        .unwrap();
+    // An agent's `show` keeps the user's pins.
+    let shown = bench.show().await;
+    assert!(shown.asked > generation);
+    assert!(
+        bench.last_call().ends_with("--fn plate --set w=30mm"),
+        "{}",
+        bench.last_call()
+    );
+    let w = bench.row("w").await;
+    assert_eq!(
+        (w.value, w.pin.as_deref(), w.range),
+        (Some(30.0), Some("30mm"), Some([0.0, 40.0]))
+    );
+    assert_eq!(bench.row("h").await.value, Some(15.0));
+}
+
+#[tokio::test]
+async fn a_wrong_pin_refuses_the_whole_change() {
+    let bench = Bench::new().await;
+    assert!(bench.open_panel(pins(&[("w", "3N")])).await.is_err());
+    bench.open_panel(pins(&[("w", "30mm")])).await.unwrap();
+    let generation = bench.show().await.status.generation;
+
+    let change = pins(&[("w", "40mm"), ("turn", "5mm")]);
+    assert!(bench.session.set_params(change).await.is_err());
+    let status = bench.session.status().await.unwrap().build;
+    assert_eq!(status.generation, generation);
+    let turn = bench.row("turn").await;
+    assert_eq!(turn.pin.as_deref(), Some("5mm"));
+    assert!(turn.error.unwrap().contains("`turn` is an Angle"));
+    assert_eq!(bench.row("w").await.error, None);
+    // What is on screen cannot be saved, and the pins in force are still the old ones.
+    assert!(bench.session.save_params().await.is_err());
+    bench.show().await;
+    assert!(
+        bench.last_call().ends_with("--set w=30mm"),
+        "{}",
+        bench.last_call()
+    );
+}
+
+#[tokio::test]
+async fn save_writes_what_headless_writes_and_the_next_panel_takes_it_over() {
+    let bench = Bench::new().await;
+    for sets in [
+        &[][..],
+        &[("w", "30mm"), ("h", "7.5mm"), ("turn", "12.3deg")],
+    ] {
+        let _ = std::fs::remove_file(bench.path("tuned.gen.datum"));
+        bench.open_panel(pins(sets)).await.unwrap();
+        let path = soon(bench.session.save_params()).await.unwrap();
+        assert_eq!(path, bench.path("tuned.gen.datum"));
+        let saved = bench.read("tuned.gen.datum");
+        assert_eq!(saved, headless(&bench, sets));
+
+        // Opened again: the pins that differ from the defaults come back as pins.
+        bench.open_panel(BTreeMap::new()).await.unwrap();
+        let kept: BTreeMap<_, _> = bench
+            .params()
+            .await
+            .rows
+            .into_iter()
+            .filter_map(|row| Some((row.name, row.pin?)))
+            .collect();
+        assert_eq!(kept, pins(sets));
+    }
+}
+
+#[tokio::test]
+async fn a_file_of_the_user_is_never_overwritten() {
+    let bench = Bench::new().await;
+    bench.open_panel(BTreeMap::new()).await.unwrap();
+    bench.put("tuned.gen.datum", b"fn mine() {}\n");
+    match soon(bench.session.save_params()).await {
+        Err(SessionError::Refused(why)) => {
+            assert!(
+                why.starts_with("[E0479]") && !why.contains('\u{1b}'),
+                "{why}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(bench.read("tuned.gen.datum"), "fn mine() {}\n");
+}
+
+#[tokio::test]
+async fn a_pin_whose_parameter_is_gone_is_dropped() {
+    let bench = Bench::new().await;
+    bench
+        .open_panel(pins(&[("turn", "45deg"), ("w", "30mm")]))
+        .await
+        .unwrap();
+    bench.put(
+        "design.datum",
+        DESIGN.replace("turn: Angle = 90deg, ", "").as_bytes(),
+    );
+    bench.show().await;
+    assert!(
+        bench.last_call().ends_with("--fn plate --set w=30mm"),
+        "{}",
+        bench.last_call()
+    );
+    let names: Vec<_> = bench
+        .params()
+        .await
+        .rows
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(names, ["w", "h"]);
+}

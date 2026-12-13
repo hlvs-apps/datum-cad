@@ -899,7 +899,7 @@ fn compile_input(file: &Path) -> CompileResult {
 
 /// The stack reserved for the compile thread (virtual memory — pages are committed only
 /// as they are touched).
-const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Guard the documented "missing file = exit 2" convention BEFORE compiling.
 ///
