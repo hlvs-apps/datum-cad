@@ -49,6 +49,9 @@ pub use handle::{
 
 #[cfg_attr(not(feature = "occt"), allow(unused_imports))]
 pub use host::host_configure;
+/// What a name in a layout means, for every other place that takes such names.
+#[allow(unused_imports)] // `mcp/` again.
+pub(crate) use layout::select;
 pub use log::log_to_file;
 
 /// How long a display build (or one exact query) may take before it is killed.
