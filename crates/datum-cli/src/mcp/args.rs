@@ -75,6 +75,41 @@ pub enum View {
     Bottom,
 }
 
+/// Where the iso view stands, seen from the model: in front, right and above.
+const ISO: [f64; 3] = [1.0, -1.0, 1.0];
+
+impl View {
+    /// Where the camera stands, seen from the model.
+    fn side(self) -> [f64; 3] {
+        match self {
+            View::Iso => ISO,
+            View::Front => [0.0, -1.0, 0.0],
+            View::Back => [0.0, 1.0, 0.0],
+            View::Left => [-1.0, 0.0, 0.0],
+            View::Right => [1.0, 0.0, 0.0],
+            View::Top => [0.0, 0.0, 1.0],
+            View::Bottom => [0.0, 0.0, -1.0],
+        }
+    }
+}
+
+impl LayoutArgs {
+    pub fn cut(&self) -> Result<Option<SectionPlane>, String> {
+        let side = match (&self.camera, self.view) {
+            (Some(c), _) => [0, 1, 2].map(|i| c.eye[i] - c.target[i]),
+            (None, view) => view.unwrap_or(View::Iso).side(),
+        };
+        self.section.as_ref().map(|s| s.plane(side)).transpose()
+    }
+}
+
+impl RenderArgs {
+    pub fn cut(&self) -> Result<Option<SectionPlane>, String> {
+        let side = self.view.unwrap_or(View::Iso).side();
+        self.section.as_ref().map(|s| s.plane(side)).transpose()
+    }
+}
+
 impl From<View> for NamedView {
     fn from(v: View) -> Self {
         match v {
@@ -166,17 +201,18 @@ impl CameraArgs {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum PlaneArg {
-    /// `x=…`, `y=…` or `z=…` in mm. The material on the positive side is cut away: `z=12.5`
-    /// removes everything above 12.5.
+    /// `x=…`, `y=…` or `z=…` in mm. What is on the camera's side of it is cut away, so that the
+    /// cut can be seen: above z with the `top` view, below it with `bottom`. Without a camera
+    /// in the call: as for `iso`, so right of x, in front of y, above z.
     Axis(String),
-    /// The plane `normal · p = offset`; the side the normal points to is cut away. To remove
-    /// what is BELOW z = 12.5: normal [0, 0, -1], offset -12.5.
+    /// The plane `normal · p = offset`; the side the normal points to is cut away, wherever
+    /// the camera is. To remove what is BELOW z = 12.5: normal [0, 0, -1], offset -12.5.
     Exact { normal: [f64; 3], offset: f64 },
 }
 
 impl PlaneArg {
-    /// The plane with a unit normal.
-    pub fn plane(&self) -> Result<SectionPlane, String> {
+    /// The plane with a unit normal, which for an axis plane points to `side`.
+    pub fn plane(&self, side: [f64; 3]) -> Result<SectionPlane, String> {
         match self {
             PlaneArg::Axis(text) => {
                 let spec = datum_core::draw::parse_section_spec(text).map_err(|_| {
@@ -186,14 +222,19 @@ impl PlaneArg {
                     )
                 })?;
                 use datum_core::draw::SectionAxis::{X, Y, Z};
-                let normal = match spec.axis {
-                    X => [1.0, 0.0, 0.0],
-                    Y => [0.0, 1.0, 0.0],
-                    Z => [0.0, 0.0, 1.0],
+                let i = match spec.axis {
+                    X => 0,
+                    Y => 1,
+                    Z => 2,
                 };
+                // A camera looking along the plane sees neither side better.
+                let along = side[i].abs() <= 1e-6 * norm(side);
+                let sign = if along { ISO[i] } else { side[i].signum() };
+                let mut normal = [0.0; 3];
+                normal[i] = sign;
                 Ok(SectionPlane {
                     normal,
-                    offset: spec.offset,
+                    offset: sign * spec.offset,
                 })
             }
             PlaneArg::Exact { normal, offset } => {
@@ -331,20 +372,39 @@ mod tests {
 
     #[test]
     fn a_plane_is_an_axis_or_a_normal_of_any_length() {
-        let axis = PlaneArg::Axis("z=12.5mm".into()).plane().unwrap();
+        let axis = PlaneArg::Axis("z=12.5mm".into()).plane(ISO).unwrap();
         assert_eq!((axis.normal, axis.offset), ([0.0, 0.0, 1.0], 12.5));
         // 2z = 25 is the same plane.
         let scaled = PlaneArg::Exact {
             normal: [0.0, 0.0, 2.0],
             offset: 25.0,
         };
-        assert_eq!(scaled.plane().unwrap(), axis);
-        assert!(PlaneArg::Axis("5".into()).plane().is_err());
+        assert_eq!(scaled.plane(ISO).unwrap(), axis);
+        assert!(PlaneArg::Axis("5".into()).plane(ISO).is_err());
         let zero = PlaneArg::Exact {
             normal: [0.0; 3],
             offset: 1.0,
         };
-        assert!(zero.plane().is_err());
+        assert!(zero.plane(ISO).is_err());
+    }
+
+    /// Cutting away the far side would show nothing of the cut.
+    #[test]
+    fn an_axis_plane_takes_the_side_of_the_camera_away() {
+        let cut = |view, plane: &str| {
+            let section = Some(PlaneArg::Axis(plane.into()));
+            let args = RenderArgs {
+                view,
+                section,
+                ..RenderArgs::default()
+            };
+            let p = args.cut().unwrap().unwrap();
+            (p.normal, p.offset)
+        };
+        assert_eq!(cut(Some(View::Front), "y=5"), ([0.0, -1.0, 0.0], -5.0));
+        assert_eq!(cut(Some(View::Back), "y=5"), ([0.0, 1.0, 0.0], 5.0));
+        assert_eq!(cut(None, "y=5"), ([0.0, -1.0, 0.0], -5.0));
+        assert_eq!(cut(Some(View::Front), "z=5"), ([0.0, 0.0, 1.0], 5.0));
     }
 
     #[test]

@@ -18,6 +18,8 @@ use datum_view_proto::{
     encode_scene, AgentLink, ClientMsg, MessageRecord, MessageState, PickContext, Scene, ServerMsg,
     ViewState, ViewerMessage, PROTO_VERSION,
 };
+#[cfg(feature = "occt")]
+use datum_view_proto::{PickScope, PickedNode, Surface};
 use futures_util::{SinkExt, StreamExt};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig,
@@ -480,7 +482,8 @@ async fn a_layout_reaches_the_tab() {
     // `lid` is node 5, the two bores of line 42 are nodes 3 and 4.
     assert_eq!(layout.hidden, [5]);
     assert_eq!(layout.highlight, [3, 4]);
-    assert_eq!(layout.section.unwrap().normal, [0.0, 1.0, 0.0]);
+    // What is between the front camera and the plane goes, so that the cut can be seen.
+    assert_eq!(layout.section.unwrap().normal, [0.0, -1.0, 0.0]);
     agent.close().await;
 }
 
@@ -763,6 +766,114 @@ async fn stdout_carries_the_protocol_and_nothing_else() {
         assert_eq!(fd(1), fd(2));
         assert_eq!(fd(0), Path::new("/dev/null"));
     }
+    agent.close().await;
+}
+
+/// The same with the real child on an example of the repository: what the user clicks, what the
+/// agent looks up and what it changes are one and the same bore.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
+    let agent = Agent::with(false, false).await;
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sub_assembly.datum");
+    let source = std::fs::read_to_string(example).unwrap();
+    agent.put("sub_assembly.datum", &source);
+    let design = agent.dir.path().join("sub_assembly.datum");
+    let bore = 1 + source
+        .lines()
+        .position(|l| l.contains("bore_hole("))
+        .unwrap();
+    let (_, data) = agent.ok("open", json!({"design": design})).await;
+    assert!(data["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "br/a"));
+
+    let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+    let scene = tab.scene().await;
+    let on_bore = [4.0, 0.0, 3.0];
+    let (face, hit) = (0u32..)
+        .zip(&scene.faces)
+        .find(|(_, f)| {
+            matches!(f.surface, Surface::Cylinder { internal: true, .. })
+                && (0..3).all(|i| (f.bbox.min[i]..=f.bbox.max[i]).contains(&on_bore[i]))
+        })
+        .expect("the bore of the base plate");
+    let path = scene.path(hit.node).into_iter().map(|i| {
+        let n = scene.nodes[i as usize].clone();
+        PickedNode {
+            role: n.role,
+            name: n.name,
+            kind: n.kind,
+            source: n.source,
+            chain: n.chain,
+            copy: n.copy,
+            bbox: n.bbox,
+        }
+    });
+    let click = PickContext {
+        generation: scene.generation,
+        scope: PickScope::Face,
+        path: path.collect(),
+        face: Some(hit.clone()),
+        point: Some(on_bore),
+    };
+    tab.send("a", "this hole must be 10 mm", vec![click]).await;
+    let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    println!("{said}");
+    assert!(
+        said.contains(&format!("source: sub_assembly.datum:{bore}:")),
+        "{said}"
+    );
+    assert!(
+        said.contains("plate, called from sub_assembly.datum:"),
+        "{said}"
+    );
+    assert!(said.contains("the face: bore wall Ø8 mm"), "{said}");
+
+    // The kernel names the same face, and its id measures it.
+    let (said, data) = agent.ok("lookup", json!({"point": on_bore})).await;
+    assert_eq!(data["face_id"], format!("face:{face}@1"), "{said}");
+    let measure = json!({"a": data["face_id"]});
+    let (_, data) = agent.ok("measure", measure.clone()).await;
+    assert_eq!(data["measured"]["diameter"], 8.0);
+    let (said, _) = agent.ok("section", json!({"plane": "z=3"})).await;
+    assert!(said.contains("circle Ø8 mm, centre (0, 0, 3)"), "{said}");
+
+    let result = agent
+        .call(
+            "render",
+            json!({"view": "iso", "parts": ["br/a"], "color_by": "part"}),
+        )
+        .await;
+    let said = text(&result);
+    assert_ne!(result.is_error, Some(true), "{said}");
+    assert!(said.contains("br/a") && said.contains("100 %"), "{said}");
+    // "iVBOR…" is how a PNG starts.
+    assert!(result.content[1]
+        .as_image()
+        .unwrap()
+        .data
+        .starts_with("iVBORw0KGgo"));
+
+    agent.put(
+        "sub_assembly.datum",
+        source.replacen("axis), 8.0mm, axis)", "axis), 10.0mm, axis)", 1),
+    );
+    agent.ok("show", json!({})).await;
+    let why = agent.refused("measure", measure).await;
+    assert!(
+        why.contains("from build 1, the scene is now build 2"),
+        "{why}"
+    );
+    let (_, data) = agent.ok("lookup", json!({"point": [5, 0, 3]})).await;
+    assert_eq!(data["face"]["surface"]["radius"], 5.0);
+    agent
+        .ok("reply", json!({"message_id": 1, "text": "Done: 10 mm."}))
+        .await;
+    let answered = tab.message(MessageState::Answered).await;
+    assert_eq!(answered.replies, ["Done: 10 mm."]);
     agent.close().await;
 }
 

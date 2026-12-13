@@ -561,7 +561,8 @@ impl Tools {
     }
 
     pub async fn section(&self, args: SectionArgs) -> Result<Reply, Refused> {
-        let plane = args.plane.plane()?;
+        // The outline is the same from both sides.
+        let plane = args.plane.plane([1.0; 3])?;
         let session = self.session().await?;
         let answered = ask(&session, None, Query::Section { plane }).await?;
         let Answer::Section(outline) = &answered.answer else {
@@ -575,7 +576,7 @@ impl Tools {
     }
 
     pub async fn render(&self, args: RenderArgs) -> Result<Reply, Refused> {
-        let section = args.section.as_ref().map(PlaneArg::plane).transpose()?;
+        let section = args.cut()?;
         let session = self.session().await?;
         let scene = current_scene(&session).await?;
         let mut hidden = Vec::new();
@@ -618,7 +619,10 @@ impl Tools {
                 "the scene was rebuilt while the picture was drawn. Call render again".to_string(),
             );
         }
-        let (text, data) = legend_text(&drawn.legend, drawn.generation);
+        let (mut text, data) = legend_text(&drawn.legend, drawn.generation);
+        if let Some(p) = &section {
+            text = format!("Cut open at {}. {text}", text::cut(p));
+        }
         let mut reply = self
             .answer(&session, drawn.generation, drawn.stale, text, data)
             .await;
@@ -1038,9 +1042,7 @@ fn check_layout(args: &LayoutArgs) -> Result<(), Refused> {
         }
         camera.camera()?;
     }
-    if let Some(section) = &args.section {
-        section.plane()?;
-    }
+    args.cut()?;
     Ok(())
 }
 
@@ -1083,7 +1085,7 @@ async fn apply_layout(
             fit: lines(&args.frame),
         }),
     };
-    let section = args.section.as_ref().map(PlaneArg::plane).transpose()?;
+    let section = args.cut()?;
     let request = LayoutRequest {
         camera,
         hide: hide.clone(),
