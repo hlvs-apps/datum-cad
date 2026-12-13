@@ -1092,6 +1092,8 @@ unsafe impl Send for SendBundle {}
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
+    /// The meshes `render_ids` drew last.
+    picture_meshes: cxx::UniquePtr<viewer::PictureMeshes>,
     /// FEM configuration + the once-per-backend Gmsh lookup (W4b).
     fem: fem::FemState,
     /// The P2 geometry memo (`datum_core::geom::memo`): ON unless `DATUM_GEOM_MEMO=off`
@@ -1556,6 +1558,7 @@ impl OcctBackend {
     pub fn new() -> Self {
         OcctBackend {
             ctx: ffi::new_ctx(),
+            picture_meshes: viewer::new_picture_meshes(),
             fem: fem::FemState::default(),
             memo: GeomMemo::from_env(),
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
@@ -4558,7 +4561,7 @@ impl GeometryBackend for OcctBackend {
         w: u32,
         hgt: u32,
     ) -> GeometryResult<Vec<u8>> {
-        viewer::render_ids(&self.ctx, items, view, w, hgt)
+        viewer::render_ids(&self.ctx, &self.picture_meshes, items, view, w, hgt)
     }
 }
 
