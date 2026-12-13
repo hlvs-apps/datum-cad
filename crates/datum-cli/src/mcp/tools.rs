@@ -3,13 +3,14 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use datum_view_proto::{
     Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, MessageRecord,
     MessageState, NodeRole, Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
 };
+use rmcp::model::ClientCapabilities;
 use rmcp::service::{Peer, RoleServer};
 use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex};
@@ -63,6 +64,8 @@ pub struct Setup {
 
 pub struct Tools {
     setup: Setup,
+    /// The client's name from the handshake.
+    client: OnceLock<String>,
     session: Mutex<Option<Session>>,
     push: Arc<Push>,
     /// Counts the calls of `inbox`: a newer one ends an older one that still waits.
@@ -81,6 +84,7 @@ impl Tools {
     pub fn new(setup: Setup) -> Self {
         Tools {
             setup,
+            client: OnceLock::new(),
             session: Mutex::new(None),
             push: Arc::new(Push::new()),
             inbox_calls: watch::Sender::new(0),
@@ -88,8 +92,10 @@ impl Tools {
         }
     }
 
-    pub fn push(&self) -> &Push {
-        &self.push
+    /// A client has connected.
+    pub fn connected(&self, name: &str, capabilities: &ClientCapabilities) {
+        let _ = self.client.set(name.to_string());
+        self.push.declared(capabilities);
     }
 
     pub async fn shutdown(&self) {
@@ -128,6 +134,9 @@ impl Tools {
             })
             .await
             .map_err(|e| refused(&e, "The design was not opened"))?;
+        if let Some(session) = self.session.lock().await.as_mut() {
+            session.design = design.clone();
+        }
         let mut reply = self.build(&handle, &design).await?;
         let mut notes = Vec::new();
         if let Some(layout) = &args.layout {
@@ -171,8 +180,7 @@ impl Tools {
         design: &Path,
     ) -> Result<SessionHandle, Refused> {
         let mut slot = self.session.lock().await;
-        if let Some(session) = slot.as_mut() {
-            session.design = design.to_path_buf();
+        if let Some(session) = slot.as_ref() {
             return Ok(session.handle.clone());
         }
         let mut cfg = SessionConfig::new().map_err(|e| {
@@ -211,12 +219,22 @@ impl Tools {
                 "push",
             )
         } else {
+            // Claude Code moves a call that runs longer than two minutes to the background and
+            // wakes the agent with its result.
+            let wait = if self.client.get().is_some_and(|c| c == "claude-code") {
+                "call inbox(wait_seconds = 1500) when you would otherwise end your turn. It may \
+                 move to the background; its result then comes to you as soon as the user writes, \
+                 so one call at a time is enough."
+            } else {
+                "call it whenever you would otherwise end your turn, and again when it comes back \
+                 empty."
+            };
             (
-                "Messages of the user wait in inbox: call it whenever you would otherwise end \
-                 your turn, and again when it comes back empty. Should a <channel> event of this \
-                 server say that a message is waiting, do what it says: messages then arrive by \
-                 themselves."
-                    .to_string(),
+                format!(
+                    "Messages of the user wait in inbox: {wait} Should a <channel> event of this \
+                     server say that a message is waiting, do what it says: messages then arrive \
+                     by themselves."
+                ),
                 "inbox",
             )
         }
@@ -482,8 +500,11 @@ impl Tools {
                 num(found.distance)
             )
         }];
-        lines.push(indented(&text::pick(&found.pick, Some(generation)), "  "));
-        let mut data = text::pick_json(&found.pick, Some(generation));
+        lines.push(indented(&text::found(&found.pick), "  "));
+        // The query process does not know which build it answers for.
+        let mut pick = found.pick.clone();
+        pick.generation = generation;
+        let mut data = text::pick_json(&pick, Some(generation));
         data["distance_mm"] = json!(found.distance);
         data["face_id"] = json!(face_id(found.face, generation));
         if let Some(scene) = session
@@ -760,6 +781,10 @@ fn edited_since(scene: &Scene, design: &Path, at: SystemTime) -> Option<String> 
         design.parent()?
     };
     let mut files: Vec<PathBuf> = vec![design.to_path_buf()];
+    if design.is_dir() {
+        let inside = std::fs::read_dir(design).ok()?.flatten().map(|e| e.path());
+        files.extend(inside.filter(|f| f.extension().is_some_and(|x| x == "datum")));
+    }
     for source in scene.nodes.iter().filter_map(|n| n.source.as_ref()) {
         let file = folder.join(&source.file);
         if !files.contains(&file) {
@@ -1091,7 +1116,7 @@ async fn apply_layout(
         said.push("camera moved".to_string());
     }
     if let Some(p) = &section {
-        said.push(format!("cut open at {}", text::plane(p)));
+        said.push(format!("cut open at {}", text::cut(p)));
     }
     let said = if said.is_empty() {
         "everything visible, nothing marked".to_string()

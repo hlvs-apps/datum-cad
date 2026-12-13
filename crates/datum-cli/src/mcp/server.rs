@@ -279,7 +279,8 @@ impl ServerHandler for Server {
             protocol = %request.protocol_version,
             "client connected"
         );
-        self.tools.push().declared(&request.capabilities);
+        self.tools
+            .connected(&request.client_info.name, &request.capabilities);
         context.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
     }

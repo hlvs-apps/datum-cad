@@ -251,8 +251,30 @@ pub fn node_line(scene: &Scene, node: u32) -> String {
     line
 }
 
-/// What was picked, as indented lines. `now`: the build on screen.
+/// What the user selected, a line per fact. `now`: the build on screen.
 pub fn pick(p: &PickContext, now: Option<u64>) -> String {
+    let label = match p.scope {
+        PickScope::Face => "the face",
+        PickScope::Part | PickScope::Feature => "face under the cursor",
+    };
+    let mut lines = what(p, label);
+    if let Some(at) = p.point {
+        lines.push(format!("clicked at: {}", vec3(at)));
+    }
+    lines.push(format!("build: {}", build_age(p.generation, now)));
+    lines.join("\n")
+}
+
+/// What lies at a point that was asked for.
+pub fn found(p: &PickContext) -> String {
+    let mut lines = what(p, "the face there");
+    if let Some(at) = p.point {
+        lines.push(format!("the point on it: {}", vec3(at)));
+    }
+    lines.join("\n")
+}
+
+fn what(p: &PickContext, face_label: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let part = p.path.iter().rev().find(|n| n.role == NodeRole::Part);
     if let Some(selected) = p.path.last() {
@@ -288,11 +310,7 @@ pub fn pick(p: &PickContext, now: Option<u64>) -> String {
         }
     }
     if let Some(f) = &p.face {
-        let label = match p.scope {
-            PickScope::Face => "the face",
-            _ => "face under the cursor",
-        };
-        lines.push(format!("{label}: {}", face(f)));
+        lines.push(format!("{face_label}: {}", face(f)));
         if !f.exact {
             lines.push(
                 "approximate: an operation without face history stands in between, so the step \
@@ -301,11 +319,7 @@ pub fn pick(p: &PickContext, now: Option<u64>) -> String {
             );
         }
     }
-    if let Some(at) = p.point {
-        lines.push(format!("clicked at: {}", vec3(at)));
-    }
-    lines.push(format!("build: {}", build_age(p.generation, now)));
-    lines.join("\n")
+    lines
 }
 
 /// A purchased or generated body has no source line; the assembly that placed it has.
@@ -354,23 +368,29 @@ pub fn looking(c: &Camera) -> String {
     )
 }
 
+/// `z = 4`.
 pub fn plane(p: &SectionPlane) -> String {
     match axis_name(p.normal) {
-        Some(name) => {
+        Some(_) => {
             let i = (0..3).find(|i| p.normal[*i].abs() > 0.5).unwrap_or(0);
             format!(
-                "{} = {} ({} side cut away)",
+                "{} = {}",
                 ["x", "y", "z"][i],
-                num(p.offset * p.normal[i].signum()),
-                name
+                num(p.offset * p.normal[i].signum())
             )
         }
         None => format!(
-            "normal {} at offset {} mm (the side it points to is cut away)",
+            "with normal {} at offset {} mm",
             vec3(p.normal),
             num(p.offset)
         ),
     }
+}
+
+/// A cut view: the plane, and the side that is gone.
+pub fn cut(p: &SectionPlane) -> String {
+    let side = axis_name(p.normal).unwrap_or("side the normal points to");
+    format!("{} ({side} cut away)", plane(p))
 }
 
 /// What the user's 3D view shows.
@@ -383,7 +403,7 @@ pub fn view(v: &ViewState) -> String {
         said.push(format!("hidden: {}", v.hidden.join(", ")));
     }
     if let Some(s) = &v.section {
-        said.push(format!("cut open at {}", plane(s)));
+        said.push(format!("cut open at {}", cut(s)));
     }
     match v.color_by {
         ColorBy::Part => {}
@@ -572,7 +592,7 @@ mod tests {
         assert_eq!(
             view(&v),
             "seen from the front and the right and above, centred on (0, 0, 0), 90 mm high; \
-             hidden: lid; cut open at z = 4 (-Z side cut away)"
+             hidden: lid; cut open at z = 4 (-Z cut away)"
         );
         v = ViewState::default();
         assert_eq!(view(&v), "everything visible");

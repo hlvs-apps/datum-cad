@@ -579,6 +579,56 @@ exit 1"#,
     agent.close().await;
 }
 
+/// What a point belongs to, and the ids `measure` takes next.
+#[tokio::test(flavor = "multi_thread")]
+async fn lookup_and_section_answer_in_words_with_ids() {
+    let agent = Agent::new().await;
+    agent.open().await;
+    // The child answers for generation 0, as the real one does.
+    let found = json!({"Ok": {"answer": "lookup", "face": 1, "distance": 0.25, "pick": pick(0)}});
+    let part = |radius: f64| {
+        json!({"part": 1, "points": [[23, 0, 4], [23, 0, 4]], "curve":
+            {"kind": "circle", "center": [20, 0, 4], "axis": [0, 0, 1], "radius": radius, "full": true}})
+    };
+    let cut = json!({"Ok": {"answer": "section", "curves": [part(3.0)]}});
+    agent.put("found", format!("{found}\n"));
+    agent.put("cut", format!("{cut}\n"));
+    agent.put(
+        "query.sh",
+        r#"while read -r line; do
+            request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
+            case "$line" in *lookup*) result=$(cat "$here/found") ;; *) result=$(cat "$here/cut") ;; esac
+            echo "{\"request\":$request,\"result\":$result}"
+        done"#,
+    );
+    let (said, data) = agent.ok("lookup", json!({"point": "20, 0, 4"})).await;
+    assert!(
+        said.starts_with("(20, 0, 4) is 0.25 mm away from the nearest face"),
+        "{said}"
+    );
+    assert!(said.contains("source: plate.datum:42"), "{said}");
+    assert!(
+        said.contains("edge:0@1  circle Ø6 mm, centre (20, 0, 8)"),
+        "{said}"
+    );
+    assert_eq!(data["face_id"], "face:1@1");
+    assert_eq!(data["step_id"], "node:4@1");
+    assert_eq!((&data["build"], &data["stale"]), (&json!(1), &json!(false)));
+
+    let (said, _) = agent
+        .ok(
+            "section",
+            json!({"plane": {"normal": [0, 0, 1], "offset": 4}}),
+        )
+        .await;
+    assert_eq!(
+        said,
+        "The plane z = 4 cuts 1 part:\n\
+         plate (node:1@1), 1 curve\n  circle Ø6 mm, centre (20, 0, 4)"
+    );
+    agent.close().await;
+}
+
 /// The source changed and nobody called `show`: nothing failed, and still the numbers are old.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_about_source_edited_since_says_so() {
