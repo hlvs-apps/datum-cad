@@ -1,0 +1,951 @@
+//! `datum mcp` as an agent's client runs it: the real binary over stdio, spoken to by an MCP
+//! client, with a browser tab on its socket. Most tests build with the stand-in child of the
+//! viewer server (`fixtures/fake_datum.sh`), so they need no kernel; one uses the real one.
+#![cfg(unix)]
+
+#[path = "../src/mcp/sample.rs"]
+mod sample;
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use datum_view_proto::{
+    encode_scene, AgentLink, ClientMsg, MessageRecord, MessageState, PickContext, Scene, ServerMsg,
+    ViewState, ViewerMessage, PROTO_VERSION,
+};
+#[cfg(feature = "occt")]
+use datum_view_proto::{PickScope, PickedNode, Surface};
+use futures_util::{SinkExt, StreamExt};
+use rmcp::model::{
+    CallToolRequest, CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig,
+    ClientRequest, CustomNotification, Implementation,
+};
+use rmcp::service::{NotificationContext, Peer, PeerRequestOptions, RoleClient, RunningService};
+use rmcp::{ClientHandler, ServiceExt};
+use serde_json::{json, Map, Value};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+
+const CHANNEL: &str = "claude/channel";
+
+/// Fail instead of hanging when something never comes.
+async fn soon<T>(what: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(120), what)
+        .await
+        .expect("it never came")
+}
+
+// ---------------------------------------------------------------------------
+// The agent's side
+// ---------------------------------------------------------------------------
+
+/// Everything the server wrote to stdout.
+#[derive(Clone, Default)]
+struct Tape(Arc<Mutex<Vec<u8>>>);
+
+struct Taped(ChildStdout, Tape);
+
+impl AsyncRead for Taped {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.0).poll_read(cx, buf);
+        self.1
+             .0
+            .lock()
+            .unwrap()
+            .extend_from_slice(&buf.filled()[before..]);
+        polled
+    }
+}
+
+/// An MCP client that keeps the channel events it gets.
+struct Client {
+    info: ClientConfig,
+    events: mpsc::UnboundedSender<Value>,
+}
+
+impl ClientHandler for Client {
+    fn get_info(&self) -> ClientConfig {
+        self.info.clone()
+    }
+
+    async fn on_custom_notification(
+        &self,
+        notification: CustomNotification,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        assert_eq!(notification.method, "notifications/claude/channel");
+        let _ = self.events.send(notification.params.unwrap_or_default());
+    }
+}
+
+struct Agent {
+    service: RunningService<RoleClient, Client>,
+    server: Child,
+    events: mpsc::UnboundedReceiver<Value>,
+    tape: Tape,
+    dir: tempfile::TempDir,
+}
+
+/// A folder with its own project file, so one further up is not looked for.
+fn folder() -> tempfile::TempDir {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    std::fs::write(dir.path().join("datum.toml"), "").unwrap();
+    dir
+}
+
+fn spawn(dir: &Path, fake: bool) -> Child {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_datum"));
+    command.arg("mcp");
+    if fake {
+        let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_datum.sh");
+        command.arg("--datum-exe").arg(exe);
+    }
+    command
+        .current_dir(dir)
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+impl Agent {
+    async fn new() -> Self {
+        Self::with(true, false).await
+    }
+
+    /// `fake`: build with the stand-in child. `channels`: the client says it takes channel
+    /// events.
+    async fn with(fake: bool, channels: bool) -> Self {
+        let dir = folder();
+        let mut server = spawn(dir.path(), fake);
+        let tape = Tape::default();
+        let input = Taped(server.stdout.take().unwrap(), tape.clone());
+        let (events, received) = mpsc::unbounded_channel();
+        let mut capabilities = ClientCapabilities::default();
+        if channels {
+            capabilities.experimental = Some([(CHANNEL.to_string(), Map::new())].into());
+        }
+        let client = Client {
+            info: ClientConfig::new(capabilities, Implementation::new("test-agent", "1")),
+            events,
+        };
+        let service = soon(client.serve((input, server.stdin.take().unwrap())))
+            .await
+            .unwrap();
+        let agent = Agent {
+            service,
+            server,
+            events: received,
+            tape,
+            dir,
+        };
+        agent.scene(&sample::scene());
+        agent.build("good");
+        agent.put("plate.datum", "fn main() {}\n");
+        agent
+    }
+
+    fn put(&self, name: &str, text: impl AsRef<[u8]>) {
+        std::fs::write(self.dir.path().join(name), text).unwrap();
+    }
+
+    /// What the next build child does (`fixtures/fake_datum.sh`).
+    fn build(&self, script: &str) {
+        self.put("build.sh", script);
+    }
+
+    /// What the next `good` build makes.
+    fn scene(&self, scene: &Scene) {
+        self.put("scene.bin", encode_scene(scene).unwrap());
+        self.put(
+            "summary.json",
+            json!({"triangles": 12, "faces": 2, "faces_exact": 2, "empty": false, "warnings": []})
+                .to_string(),
+        );
+    }
+
+    fn design(&self) -> PathBuf {
+        self.dir.path().join("plate.datum")
+    }
+
+    async fn call(&self, tool: &'static str, args: Value) -> CallToolResult {
+        soon(call(self.service.peer().clone(), tool, args)).await
+    }
+
+    /// Call a tool that must work; its text and data.
+    async fn ok(&self, tool: &'static str, args: Value) -> (String, Value) {
+        let result = self.call(tool, args).await;
+        let text = text(&result);
+        assert_ne!(result.is_error, Some(true), "{tool}: {text}");
+        let data = result.structured_content.unwrap();
+        assert_eq!(
+            data["summary"], text,
+            "clients show one or the other, so both must say it all"
+        );
+        (text, data)
+    }
+
+    /// Call a tool that must refuse; what it says.
+    async fn refused(&self, tool: &'static str, args: Value) -> String {
+        let result = self.call(tool, args).await;
+        let text = text(&result);
+        assert_eq!(result.is_error, Some(true), "{tool}: {text}");
+        text
+    }
+
+    /// Open the design and a browser tab on it, and take the tab to the first scene.
+    async fn open(&self) -> (Tab, Value) {
+        let (_, data) = self.ok("open", json!({"design": self.design()})).await;
+        let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+        tab.scene().await;
+        (tab, data)
+    }
+
+    async fn event(&mut self) -> Value {
+        soon(self.events.recv()).await.unwrap()
+    }
+
+    /// End the connection as a client does and check what went over it.
+    async fn close(mut self) {
+        self.service.cancel().await.unwrap();
+        let ended = soon(self.server.wait()).await.unwrap();
+        assert!(ended.success(), "{ended}");
+        let tape = self.tape.0.lock().unwrap().clone();
+        for line in String::from_utf8(tape).unwrap().lines() {
+            let frame: Value = serde_json::from_str(line)
+                .unwrap_or_else(|_| panic!("not a protocol frame on stdout: {line}"));
+            assert_eq!(frame["jsonrpc"], "2.0", "{line}");
+        }
+    }
+}
+
+async fn call(peer: Peer<RoleClient>, tool: &'static str, args: Value) -> CallToolResult {
+    peer.call_tool(params(tool, args)).await.unwrap()
+}
+
+fn params(tool: &'static str, args: Value) -> CallToolRequestParams {
+    let Value::Object(args) = args else {
+        panic!("arguments are an object")
+    };
+    CallToolRequestParams::new(tool).with_arguments(args)
+}
+
+fn text(result: &CallToolResult) -> String {
+    result.content[0].as_text().unwrap().text.clone()
+}
+
+// ---------------------------------------------------------------------------
+// The user's side
+// ---------------------------------------------------------------------------
+
+struct Tab(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+
+impl Tab {
+    async fn connect(url: &str) -> Self {
+        let url = format!("{}ws", url.replace("http://", "ws://"));
+        // A scene is one frame, however big.
+        let config = WebSocketConfig::default()
+            .max_frame_size(None)
+            .max_message_size(None);
+        let connect = tokio_tungstenite::connect_async_with_config(url, Some(config), false);
+        let mut tab = Tab(soon(connect).await.unwrap().0);
+        tab.say(&ClientMsg::Hello {
+            proto: PROTO_VERSION,
+        })
+        .await;
+        tab
+    }
+
+    async fn say(&mut self, msg: &ClientMsg) {
+        let text = serde_json::to_string(msg).unwrap();
+        soon(self.0.send(Message::text(text))).await.unwrap();
+    }
+
+    async fn send(&mut self, client_id: &str, text: &str, picks: Vec<PickContext>) {
+        self.say(&ClientMsg::Send(ViewerMessage {
+            client_id: client_id.into(),
+            text: text.into(),
+            picks,
+            view: ViewState {
+                hidden: vec!["lid".into()],
+                ..ViewState::default()
+            },
+        }))
+        .await;
+    }
+
+    async fn scene(&mut self) -> Scene {
+        loop {
+            if let Message::Binary(bytes) = soon(self.0.next()).await.unwrap().unwrap() {
+                return datum_view_proto::decode_scene(&bytes).unwrap();
+            }
+        }
+    }
+
+    /// Skip to the first message `wanted` takes.
+    async fn until<T>(&mut self, mut wanted: impl FnMut(ServerMsg) -> Option<T>) -> T {
+        loop {
+            if let Message::Text(text) = soon(self.0.next()).await.unwrap().unwrap() {
+                if let Some(found) = wanted(serde_json::from_str(&text).unwrap()) {
+                    return found;
+                }
+            }
+        }
+    }
+
+    async fn link(&mut self, wanted: AgentLink) {
+        self.until(|m| matches!(m, ServerMsg::Agent { link } if link == wanted).then_some(()))
+            .await;
+    }
+
+    async fn message(&mut self, state: MessageState) -> MessageRecord {
+        self.until(|m| match m {
+            ServerMsg::Message(record) if record.state == state => Some(record),
+            _ => None,
+        })
+        .await
+    }
+}
+
+/// A click into the second bore, on build `generation`.
+fn pick(generation: u64) -> PickContext {
+    PickContext {
+        generation,
+        ..sample::pick()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_whole_loop_from_open_to_the_answer_under_the_message() {
+    let agent = Agent::new().await;
+    let (said, data) = agent.ok("open", json!({"design": agent.design()})).await;
+    let url = data["url"].as_str().unwrap();
+    assert!(said.starts_with("OK: build 1 of plate.datum"), "{said}");
+    assert!(
+        said.contains(&format!("Give the user this link: {url}")),
+        "{said}"
+    );
+    assert_eq!(data["messages_arrive"], "inbox");
+    let names: Vec<&Value> = data["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["name"])
+        .collect();
+    assert_eq!(names, ["plate", "lid"]);
+
+    let mut tab = Tab::connect(url).await;
+    assert_eq!(tab.scene().await.generation, 1);
+
+    // The agent waits, and the user sees that somebody listens.
+    let peer = agent.service.peer().clone();
+    let waiting = tokio::spawn(call(peer, "inbox", json!({"wait_seconds": 100})));
+    tab.link(AgentLink::Polling).await;
+    tab.send("a", "make this 2 mm bigger", vec![pick(1)]).await;
+    let got = soon(waiting).await.unwrap();
+    let said = text(&got);
+    for needed in [
+        "MESSAGE 1 from the user: \"make this 2 mm bigger\"",
+        "construction step bore_hole, in part plate",
+        "breadcrumb: tower > plate > plate > bore_hole",
+        "source: plate.datum:42:12  `bore_hole(body, 6mm, axis)`",
+        "bolt_hole, called from plate.datum:88, pass i = 1",
+        "bore wall Ø6 mm, axis along Z through (20, 0, 0)",
+        "clicked at: (23, 0, 5)",
+        "build: 1 (the one on screen)",
+        "The user's view: hidden: lid",
+    ] {
+        assert!(said.contains(needed), "`{needed}` is missing in:\n{said}");
+    }
+    let message = &got.structured_content.unwrap()["messages"][0];
+    assert_eq!(message["message_id"], 1);
+    assert_eq!(message["picks"][0]["source"]["line"], 42);
+    assert_eq!(message["stale"], false);
+    tab.message(MessageState::Delivered).await;
+
+    // Once is enough.
+    let (said, _) = agent.ok("inbox", json!({"wait_seconds": 0})).await;
+    assert!(said.starts_with("No new message"), "{said}");
+
+    let (said, _) = agent.ok("show", json!({})).await;
+    assert!(said.starts_with("OK: build 2"), "{said}");
+    agent
+        .ok(
+            "reply",
+            json!({"message_id": 1, "text": "The bore is 8 mm now."}),
+        )
+        .await;
+    let answered = tab.message(MessageState::Answered).await;
+    assert_eq!(answered.replies, ["The bore is 8 mm now."]);
+
+    // A click on the build before says that it is old.
+    tab.send("b", "and this?", vec![pick(1)]).await;
+    let (said, data) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    assert!(said.contains("STALE: the scene is now build 2"), "{said}");
+    assert_eq!(data["messages"][0]["stale"], true);
+
+    let why = agent
+        .refused("reply", json!({"message_id": 9, "text": "?"}))
+        .await;
+    assert!(why.contains("Still without an answer: 2"), "{why}");
+    agent.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_design_every_tool_says_to_open_one() {
+    let agent = Agent::new().await;
+    for (tool, args) in [
+        ("show", json!({})),
+        ("layout", json!({"hide": ["lid"]})),
+        ("inbox", json!({})),
+        ("reply", json!({"message_id": 1, "text": "done"})),
+        ("lookup", json!({"point": [0, 0, 0]})),
+        ("measure", json!({"a": "plate"})),
+        ("section", json!({"plane": "z=1"})),
+        ("render", json!({})),
+    ] {
+        let why = agent.refused(tool, args).await;
+        assert!(why.contains("Call open("), "{tool}: {why}");
+    }
+    let why = agent.refused("open", json!({"design": "nope.datum"})).await;
+    assert!(why.contains("there is no /"), "{why}");
+    let why = agent
+        .refused("open", json!({"desing": "plate.datum"}))
+        .await;
+    assert!(why.contains("desing") && why.contains("design"), "{why}");
+    let why = agent.refused("rotate", json!({})).await;
+    assert!(why.contains("open, show, layout"), "{why}");
+    // The connection has survived all of it.
+    agent.open().await;
+    agent.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_does_not_exist_comes_back_with_the_closest() {
+    let agent = Agent::new().await;
+    agent.open().await;
+    let why = agent.refused("measure", json!({"a": "plte"})).await;
+    assert!(why.contains("Closest: plate"), "{why}");
+    let why = agent
+        .refused("layout", json!({"hide": ["lidd", "plate"], "view": "top"}))
+        .await;
+    assert!(why.contains("`lidd`: Closest: lid"), "{why}");
+    assert!(why.contains("hidden: lidd, plate"), "{why}");
+    let why = agent.refused("layout", json!({"only": ["lidd"]})).await;
+    assert!(why.contains("nothing was changed"), "{why}");
+    // Ids of another build are refused, not taken for this one's.
+    let why = agent.refused("measure", json!({"a": "face:0@7"})).await;
+    assert!(why.contains("build 7") && why.contains("build 1"), "{why}");
+    agent.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_layout_reaches_the_tab() {
+    let agent = Agent::new().await;
+    let (mut tab, _) = agent.open().await;
+    let (said, _) = agent
+        .ok(
+            "layout",
+            json!({"only": ["plate"], "highlight": ["plate.datum:42:12"], "view": "front",
+                   "section": "y=0"}),
+        )
+        .await;
+    assert!(said.contains("only plate visible"), "{said}");
+    let layout = tab
+        .until(|m| match m {
+            ServerMsg::Layout(l) if !l.hidden.is_empty() => Some(l),
+            _ => None,
+        })
+        .await;
+    // `lid` is node 5, the two bores of line 42 are nodes 3 and 4.
+    assert_eq!(layout.hidden, [5]);
+    assert_eq!(layout.highlight, [3, 4]);
+    // What is between the front camera and the plane goes, so that the cut can be seen.
+    assert_eq!(layout.section.unwrap().normal, [0.0, -1.0, 0.0]);
+    agent.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_comes_with_what_its_colours_mean() {
+    let agent = Agent::new().await;
+    agent.open().await;
+    let view = json!({"name": "front", "x": 0, "y": 0, "width": 1200, "height": 900});
+    let entry = json!({
+        "color": "red", "hex": "#e02020", "name": "plate", "part": "plate", "node": 1,
+        "path": ["tower", "plate"], "source": null, "chain": [], "pixels": 750,
+        "same_color_as": []
+    });
+    let mut second = entry.clone();
+    second["name"] = json!("lid");
+    second["color"] = json!("blue");
+    second["pixels"] = json!(250);
+    let legend = json!({
+        "color_by": "part", "background": "white", "views": [view], "ambiguous": false,
+        "entries": [entry, second], "not_visible": ["nut"]
+    });
+    agent.put("legend.json", legend.to_string());
+    agent.put(
+        "render.sh",
+        r#"printf PNG > "$png"; cp "$here/legend.json" "$legend""#,
+    );
+    let result = agent
+        .call(
+            "render",
+            json!({"view": "front", "parts": ["plate"], "section": "z=4"}),
+        )
+        .await;
+    let said = text(&result);
+    assert_ne!(result.is_error, Some(true), "{said}");
+    assert!(
+        said.contains("red (#e02020)  plate  node:1@1  75 %"),
+        "{said}"
+    );
+    assert!(said.contains("Not to be seen: nut"), "{said}");
+    // Clients that find structured content drop the picture.
+    assert!(result.structured_content.is_none());
+    let image = result.content[1].as_image().unwrap();
+    assert_eq!(
+        (image.data.as_str(), image.mime_type.as_str()),
+        ("UE5H", "image/png")
+    );
+
+    let spec = std::fs::read(agent.dir.path().join("spec.json")).unwrap();
+    let spec: Value = serde_json::from_slice(&spec).unwrap();
+    // Node 5 is the lid.
+    assert_eq!(spec["hidden"], json!([5]));
+    assert_eq!(spec["section"]["offset"], 4.0);
+    let why = agent.refused("render", json!({"parts": ["palte"]})).await;
+    assert!(why.contains("Closest: plate"), "{why}");
+    agent.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_source_is_an_error_with_the_diagnostics_and_the_old_scene_stays() {
+    let agent = Agent::new().await;
+    agent.open().await;
+    agent.put(
+        "query.sh",
+        r#"while read -r line; do
+            request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
+            echo "{\"request\":$request,\"result\":{\"Ok\":{\"answer\":\"measure\",\"diameter\":6.0}}}"
+        done"#,
+    );
+    agent.build(
+        r#"cat > "$out/diagnostics.json" <<'END'
+[{"code":"E0100","error":true,"message":"unknown function `bx`","source":null,
+  "rendered":"[E0100] Error: unknown function `bx`\n  9 | bx(1mm)"}]
+END
+exit 1"#,
+    );
+    let why = agent.refused("show", json!({})).await;
+    assert!(why.starts_with("REJECTED: build 2 has 1 error."), "{why}");
+    assert!(
+        why.contains("[E0100] Error: unknown function `bx`\n  9 | bx(1mm)"),
+        "{why}"
+    );
+    assert!(why.contains("still shows build 1"), "{why}");
+
+    // Questions are still answered, about the build before, and say so.
+    let (said, data) = agent.ok("measure", json!({"a": "face:1@1"})).await;
+    assert!(said.starts_with("STALE: the last build failed"), "{said}");
+    assert!(said.contains("diameter: 6 mm"), "{said}");
+    assert_eq!((&data["stale"], &data["build"]), (&json!(true), &json!(1)));
+
+    agent.build("kill -SEGV $$");
+    let why = agent.refused("show", json!({})).await;
+    assert!(
+        why.starts_with("CRASHED") && why.contains("datum build"),
+        "{why}"
+    );
+    agent.close().await;
+}
+
+/// What a point belongs to, and the ids `measure` takes next.
+#[tokio::test(flavor = "multi_thread")]
+async fn lookup_and_section_answer_in_words_with_ids() {
+    let agent = Agent::new().await;
+    agent.open().await;
+    // The child answers for generation 0, as the real one does.
+    let found = json!({"Ok": {"answer": "lookup", "face": 1, "distance": 0.25, "pick": pick(0)}});
+    let part = |radius: f64| {
+        json!({"part": 1, "points": [[23, 0, 4], [23, 0, 4]], "curve":
+            {"kind": "circle", "center": [20, 0, 4], "axis": [0, 0, 1], "radius": radius, "full": true}})
+    };
+    let cut = json!({"Ok": {"answer": "section", "curves": [part(3.0)]}});
+    agent.put("found", format!("{found}\n"));
+    agent.put("cut", format!("{cut}\n"));
+    agent.put(
+        "query.sh",
+        r#"while read -r line; do
+            request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
+            case "$line" in *lookup*) result=$(cat "$here/found") ;; *) result=$(cat "$here/cut") ;; esac
+            echo "{\"request\":$request,\"result\":$result}"
+        done"#,
+    );
+    let (said, data) = agent.ok("lookup", json!({"point": "20, 0, 4"})).await;
+    assert!(
+        said.starts_with("(20, 0, 4) is 0.25 mm away from the nearest face"),
+        "{said}"
+    );
+    assert!(said.contains("source: plate.datum:42"), "{said}");
+    assert!(
+        said.contains("edge:0@1  circle Ø6 mm, centre (20, 0, 8)"),
+        "{said}"
+    );
+    assert_eq!(data["face_id"], "face:1@1");
+    assert_eq!(data["step_id"], "node:4@1");
+    assert_eq!((&data["build"], &data["stale"]), (&json!(1), &json!(false)));
+
+    let (said, _) = agent
+        .ok(
+            "section",
+            json!({"plane": {"normal": [0, 0, 1], "offset": 4}}),
+        )
+        .await;
+    assert_eq!(
+        said,
+        "The plane z = 4 cuts 1 part:\n\
+         plate (node:1@1), 1 curve\n  circle Ø6 mm, centre (20, 0, 4)"
+    );
+    agent.close().await;
+}
+
+/// The source changed and nobody called `show`: nothing failed, and still the numbers are old.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_about_source_edited_since_says_so() {
+    let agent = Agent::new().await;
+    agent.open().await;
+    agent.put("query.sh", "answer");
+    let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
+    assert_eq!(data["stale"], false, "{said}");
+    // Newer than the build, however coarse the file system's clock is.
+    let edited = std::fs::File::options()
+        .write(true)
+        .open(agent.design())
+        .unwrap();
+    edited
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
+    assert!(
+        said.starts_with("STALE: plate.datum was changed after build 1"),
+        "{said}"
+    );
+    assert_eq!(data["stale"], true);
+    agent.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_with_channels_gets_every_message_pushed_and_nothing_twice() {
+    let mut agent = Agent::with(true, true).await;
+    let (mut tab, data) = agent.open().await;
+    assert_eq!(data["messages_arrive"], "push");
+    tab.send("a", "rounder", vec![pick(1)]).await;
+    let event = agent.event().await;
+    assert_eq!(event["meta"], json!({"kind": "message", "message_id": "1"}));
+    let content = event["content"].as_str().unwrap();
+    assert!(
+        content.contains("\"rounder\"") && content.contains("plate.datum:42"),
+        "{content}"
+    );
+    tab.message(MessageState::Delivered).await;
+    // Waiting makes no sense now, so it does not.
+    let (said, data) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    assert_eq!(data["messages"], json!([]));
+    assert!(said.contains("Do not wait in inbox"), "{said}");
+    agent.close().await;
+}
+
+/// Claude Code without channels drops a push silently, so the message itself is not pushed
+/// before the agent has shown that pushes arrive.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_pushed_only_after_the_agent_proved_that_pushes_arrive() {
+    let mut agent = Agent::new().await;
+    let (mut tab, _) = agent.open().await;
+
+    // Nobody waits in the inbox: a notice goes out, without the message.
+    tab.send("a", "first words", vec![]).await;
+    let notice = agent.event().await;
+    assert_eq!(notice["meta"]["kind"], "notice");
+    assert!(!notice.to_string().contains("first words"), "{notice}");
+
+    // An agent that never saw the notice loses nothing.
+    let (said, _) = agent.ok("inbox", json!({"wait_seconds": 0})).await;
+    assert!(said.contains("first words"), "{said}");
+
+    tab.send("b", "second words", vec![]).await;
+    let notice = agent.event().await;
+    let code = notice["meta"]["push_code"].clone();
+    let (said, data) = agent
+        .ok("inbox", json!({"push_code": "nope", "wait_seconds": 0}))
+        .await;
+    assert!(said.contains("second words"), "{said}");
+    assert_eq!(data["messages_arrive"], "inbox");
+
+    // The code brings the messages that wait and turns pushing on.
+    tab.send("c", "third words", vec![]).await;
+    agent.event().await;
+    let (said, data) = agent.ok("inbox", json!({"push_code": code})).await;
+    assert!(said.contains("third words"), "{said}");
+    assert_eq!(data["messages_arrive"], "push");
+    tab.link(AgentLink::Push).await;
+    tab.send("d", "fourth words", vec![]).await;
+    let event = agent.event().await;
+    assert_eq!(event["meta"]["message_id"], "4");
+    let (_, data) = agent.ok("inbox", json!({})).await;
+    assert_eq!(data["messages"], json!([]));
+    agent.close().await;
+}
+
+/// An agent that stops waiting (the user pressed Esc) must not take a message with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_or_replaced_wait_swallows_no_message() {
+    let agent = Agent::new().await;
+    let (mut tab, _) = agent.open().await;
+    let wait = |seconds: u64| {
+        ClientRequest::CallToolRequest(CallToolRequest::new(params(
+            "inbox",
+            json!({"wait_seconds": seconds}),
+        )))
+    };
+    let peer = agent.service.peer();
+    let cancelled = peer
+        .send_cancellable_request(wait(1000), PeerRequestOptions::no_options())
+        .await
+        .unwrap();
+    tab.link(AgentLink::Polling).await;
+    cancelled.cancel(None).await.unwrap();
+    tab.link(AgentLink::NotListening).await;
+
+    // Two waits: the older one comes back empty at once.
+    let older = tokio::spawn(call(peer.clone(), "inbox", json!({"wait_seconds": 1000})));
+    tab.link(AgentLink::Polling).await;
+    let newer = tokio::spawn(call(peer.clone(), "inbox", json!({"wait_seconds": 1000})));
+    let said = text(&soon(older).await.unwrap());
+    assert!(said.contains("took over"), "{said}");
+    tab.send("a", "still there?", vec![]).await;
+    let said = text(&soon(newer).await.unwrap());
+    assert!(said.contains("still there?"), "{said}");
+    agent.close().await;
+}
+
+/// The session ends with the client, also in the middle of a wait: nothing stays behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_leaves_during_a_call_ends_the_server_at_once() {
+    let mut agent = Agent::new().await;
+    let (mut tab, data) = agent.open().await;
+    let peer = agent.service.peer().clone();
+    let waiting = tokio::spawn(async move {
+        peer.call_tool(params("inbox", json!({"wait_seconds": 1000})))
+            .await
+    });
+    tab.link(AgentLink::Polling).await;
+    let left = std::time::Instant::now();
+    agent.service.cancel().await.unwrap();
+    assert!(soon(agent.server.wait()).await.unwrap().success());
+    // The protocol library alone waits 5 s for the call.
+    assert!(
+        left.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        left.elapsed()
+    );
+    assert!(soon(waiting).await.unwrap().is_err());
+    let address = data["url"].as_str().unwrap().replace("http://", "");
+    let address = address.trim_end_matches('/');
+    assert!(tokio::net::TcpStream::connect(address).await.is_err());
+}
+
+/// A build that prints, and a print in this process, must not reach the protocol.
+#[tokio::test(flavor = "multi_thread")]
+async fn stdout_carries_the_protocol_and_nothing_else() {
+    let agent = Agent::new().await;
+    agent.build("echo noise; echo more noise >&2; good");
+    agent.open().await;
+    agent.ok("show", json!({})).await;
+    #[cfg(target_os = "linux")]
+    {
+        // What a `println!` or the kernel's `cout` writes to is stderr.
+        let pid = agent.server.id().unwrap();
+        let fd = |n: u32| std::fs::read_link(format!("/proc/{pid}/fd/{n}")).unwrap();
+        assert_eq!(fd(1), fd(2));
+        assert_eq!(fd(0), Path::new("/dev/null"));
+    }
+    agent.close().await;
+}
+
+/// The same with the real child on an example of the repository: what the user clicks, what the
+/// agent looks up and what it changes are one and the same bore.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
+    let agent = Agent::with(false, false).await;
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sub_assembly.datum");
+    let source = std::fs::read_to_string(example).unwrap();
+    agent.put("sub_assembly.datum", &source);
+    let design = agent.dir.path().join("sub_assembly.datum");
+    let bore = 1 + source
+        .lines()
+        .position(|l| l.contains("bore_hole("))
+        .unwrap();
+    let (_, data) = agent.ok("open", json!({"design": design})).await;
+    assert!(data["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "br/a"));
+
+    let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+    let scene = tab.scene().await;
+    let on_bore = [4.0, 0.0, 3.0];
+    let (face, hit) = (0u32..)
+        .zip(&scene.faces)
+        .find(|(_, f)| {
+            matches!(f.surface, Surface::Cylinder { internal: true, .. })
+                && (0..3).all(|i| (f.bbox.min[i]..=f.bbox.max[i]).contains(&on_bore[i]))
+        })
+        .expect("the bore of the base plate");
+    let path = scene.path(hit.node).into_iter().map(|i| {
+        let n = scene.nodes[i as usize].clone();
+        PickedNode {
+            role: n.role,
+            name: n.name,
+            kind: n.kind,
+            source: n.source,
+            chain: n.chain,
+            copy: n.copy,
+            bbox: n.bbox,
+        }
+    });
+    let click = PickContext {
+        generation: scene.generation,
+        scope: PickScope::Face,
+        path: path.collect(),
+        face: Some(hit.clone()),
+        point: Some(on_bore),
+    };
+    tab.send("a", "this hole must be 10 mm", vec![click]).await;
+    let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    println!("{said}");
+    assert!(
+        said.contains(&format!("source: sub_assembly.datum:{bore}:")),
+        "{said}"
+    );
+    assert!(
+        said.contains("plate, called from sub_assembly.datum:"),
+        "{said}"
+    );
+    assert!(said.contains("the face: bore wall Ø8 mm"), "{said}");
+
+    // The kernel names the same face, and its id measures it.
+    let (said, data) = agent.ok("lookup", json!({"point": on_bore})).await;
+    assert_eq!(data["face_id"], format!("face:{face}@1"), "{said}");
+    let measure = json!({"a": data["face_id"]});
+    let (_, data) = agent.ok("measure", measure.clone()).await;
+    assert_eq!(data["measured"]["diameter"], 8.0);
+    let (said, _) = agent.ok("section", json!({"plane": "z=3"})).await;
+    assert!(said.contains("circle Ø8 mm, centre (0, 0, 3)"), "{said}");
+
+    let result = agent
+        .call(
+            "render",
+            json!({"view": "iso", "parts": ["br/a"], "color_by": "part"}),
+        )
+        .await;
+    let said = text(&result);
+    assert_ne!(result.is_error, Some(true), "{said}");
+    assert!(said.contains("br/a") && said.contains("100 %"), "{said}");
+    // "iVBOR…" is how a PNG starts.
+    assert!(result.content[1]
+        .as_image()
+        .unwrap()
+        .data
+        .starts_with("iVBORw0KGgo"));
+
+    agent.put(
+        "sub_assembly.datum",
+        source.replacen("axis), 8.0mm, axis)", "axis), 10.0mm, axis)", 1),
+    );
+    agent.ok("show", json!({})).await;
+    let why = agent.refused("measure", measure).await;
+    assert!(
+        why.contains("from build 1, the scene is now build 2"),
+        "{why}"
+    );
+    let (_, data) = agent.ok("lookup", json!({"point": [5, 0, 3]})).await;
+    assert_eq!(data["face"]["surface"]["radius"], 5.0);
+    agent
+        .ok("reply", json!({"message_id": 1, "text": "Done: 10 mm."}))
+        .await;
+    let answered = tab.message(MessageState::Answered).await;
+    assert_eq!(answered.replies, ["Done: 10 mm."]);
+    agent.close().await;
+}
+
+/// Claude Code asks every stdio server for protocol 2026-07-28 first, and does not register a
+/// server that takes it as a channel. Ours must refuse it and still offer the handshake.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_protocol_revision_without_channels_is_refused() {
+    let dir = folder();
+    let mut server = spawn(dir.path(), true);
+    let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
+    let mut input = server.stdin.take().unwrap();
+    async fn ask(input: &mut ChildStdin, frame: Value) {
+        soon(input.write_all(format!("{frame}\n").as_bytes()))
+            .await
+            .unwrap();
+    }
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "claude-code", "version": "2"},
+    });
+    ask(
+        &mut input,
+        json!({"jsonrpc": "2.0", "id": 0, "method": "server/discover", "params": {"_meta": meta}}),
+    )
+    .await;
+    let answer: Value =
+        serde_json::from_str(&soon(lines.next_line()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(answer["error"]["code"], -32022, "{answer}");
+    let supported = answer["error"]["data"]["supported"].as_array().unwrap();
+    assert!(!supported.is_empty() && !supported.contains(&json!("2026-07-28")));
+
+    ask(
+        &mut input,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "2"}}}),
+    )
+    .await;
+    let answer: Value =
+        serde_json::from_str(&soon(lines.next_line()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(answer["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(
+        answer["result"]["capabilities"]["experimental"][CHANNEL],
+        json!({})
+    );
+    drop(input);
+    assert!(soon(server.wait()).await.unwrap().success());
+}
