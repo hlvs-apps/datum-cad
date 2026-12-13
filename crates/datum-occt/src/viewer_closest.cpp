@@ -1,10 +1,11 @@
 // `closest_points`: the exact distance between two sub-shapes, and where it is taken.
 //
-// BRepExtrema measures it, but between two curved walls its solver starts from a coarse grid
-// and can settle beside the closest place (two spheres 0.02 mm apart read 0.07). So where a
-// curved wall is near, the closest places of the two MESHES are looked up as well and each is
-// polished on the exact surfaces. Every candidate is a pair of points on the two shapes, so
-// looking further can only correct the distance downwards.
+// The closest places of the two MESHES are looked up and each is polished on the exact
+// surfaces. BRepExtrema alone is not enough: between two curved walls its solver starts from
+// a coarse grid and can settle beside the closest place (two spheres 0.02 mm apart read 0.07),
+// and between two threads it takes many seconds. It is asked only when the polished places
+// are farther apart than the meshes allow. Every candidate is a pair of points on the two
+// shapes, so looking further can only correct the distance downwards.
 
 #include "src/viewer.h"
 
@@ -67,17 +68,6 @@ struct Atoms {
     }
   }
 };
-
-bool is_curved(const TopoDS_Shape& s) {
-  switch (s.ShapeType()) {
-    case TopAbs_FACE:
-      return BRepAdaptor_Surface(TopoDS::Face(s), Standard_False).GetType() != GeomAbs_Plane;
-    case TopAbs_EDGE:
-      return BRepAdaptor_Curve(TopoDS::Edge(s)).GetType() != GeomAbs_Line;
-    default:
-      return false;
-  }
-}
 
 // The diagonal of the box around the atoms in reach (0.0 when one has no bound).
 double size_of(const Atoms& a, const std::vector<bool>& in_reach) {
@@ -358,6 +348,11 @@ struct Carrier {
     }
   }
 
+  // Whether parameter `k` sits at an end of its range and downhill leads out of it.
+  bool pushed_out(const double* x, int k, double slope) const {
+    return !(period[k] > 0.0) && ((x[k] <= lo[k] && slope > 0.0) || (x[k] >= hi[k] && slope < 0.0));
+  }
+
   // Whether the point at `x` belongs to the sub-shape (a face is only part of its surface).
   bool holds(const double* x) const {
     if (dim < 2) {
@@ -398,9 +393,12 @@ std::pair<gp_XYZ, gp_XYZ> polish(const Carrier& a, double* x, const Carrier& b, 
     }
     double grad[4], hess[4][4];
     bool still = true;  // the line between the points is square to both
+    std::array<bool, 4> held{};
     for (int i = 0; i < n; ++i) {
       grad[i] = col[i].Dot(r);
-      still = still && std::fabs(grad[i]) <= 1e-13 * col[i].Modulus() * (1.0 + r.Modulus());
+      held[i] = i < a.dim ? a.pushed_out(x, i, grad[i]) : b.pushed_out(y, i - a.dim, grad[i]);
+      still = still && (held[i] || std::fabs(grad[i]) <=
+                                       1e-13 * col[i].Modulus() * (1.0 + r.Modulus()));
       for (int j = 0; j < n; ++j) {
         hess[i][j] = col[i].Dot(col[j]);
       }
@@ -416,6 +414,15 @@ std::pair<gp_XYZ, gp_XYZ> polish(const Carrier& a, double* x, const Carrier& b, 
     for (int i = 0; i < b.dim; ++i) {
       for (int j = 0; j < b.dim; ++j) {
         hess[a.dim + i][a.dim + j] -= r.Dot(i == j ? ddb[i] : ddb[2]);
+      }
+    }
+    // The others move as if a held parameter were a constant.
+    for (int i = 0; i < n; ++i) {
+      if (held[i]) {
+        grad[i] = 0.0;
+        for (int j = 0; j < n; ++j) {
+          hess[i][j] = hess[j][i] = i == j ? 1.0 : 0.0;
+        }
       }
     }
     bool moved = false;
@@ -598,8 +605,13 @@ struct Side {
     std::vector<std::tuple<double, std::size_t, double>> near;
     for (std::size_t i = 0; i < p.borders.size(); ++i) {
       std::pair<double, double> best{std::numeric_limits<double>::infinity(), 0.0};
-      for (const auto& [t, q] : p.samples[i]) {
-        best = std::min(best, {(q - here).SquareModulus(), t});
+      for (std::size_t k = 0; k + 1 < p.samples[i].size(); ++k) {
+        const auto& [t0, q0] = p.samples[i][k];
+        const auto& [t1, q1] = p.samples[i][k + 1];
+        const gp_XYZ along = q1 - q0;
+        const double l2 = along.SquareModulus();
+        const double s = l2 > 0.0 ? std::clamp((here - q0).Dot(along) / l2, 0.0, 1.0) : 0.0;
+        best = std::min(best, {(q0 + along * s - here).SquareModulus(), t0 + (t1 - t0) * s});
       }
       near.emplace_back(best.first, i, best.second);
     }
@@ -612,11 +624,11 @@ struct Side {
 };
 
 // Offer every closest place of the two sides that their meshes show and that could beat
-// `best()`; returns false when a place the meshes prove to be closer could not be reached.
+// `best()`. Returns a distance the true one does not exceed, by the meshes.
 template <typename Best, typename Offer>
-bool search_by_mesh(Side& a, Side& b, const Best& best, const Offer& offer) {
+double search_by_mesh(Side& a, Side& b, const Best& best, const Offer& offer) {
   if (a.cells.empty() || b.cells.empty()) {
-    return true;
+    return best();
   }
   const double slack = a.deviation + b.deviation;
   const CellTree ta(a.cells), tb(b.cells);
@@ -634,7 +646,7 @@ bool search_by_mesh(Side& a, Side& b, const Best& best, const Offer& offer) {
   Near closest{best() + slack, -1, -1, {}, {}};
   near_cells(ta, 0, tb, 0, [&] { return closest.dist; }, [&](const Near& n) { closest = n; });
   if (closest.a < 0) {
-    return true;
+    return best();
   }
   try_at(closest);
   // Other places the meshes cannot tell from the closest one: the nearest of each
@@ -668,7 +680,7 @@ bool search_by_mesh(Side& a, Side& b, const Best& best, const Offer& offer) {
       try_at(n);
     }
   }
-  return best() <= closest.dist + slack + Precision::Confusion();
+  return closest.dist + slack;
 }
 
 // A point of `inner` inside a solid of `outer`, once their boundaries are known to be apart.
@@ -687,27 +699,60 @@ bool point_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner, gp_Pnt& 
   return false;
 }
 
+// Offer the closest points of every pair of atoms nearer than `best()` as BRepExtrema finds
+// them, nearest boxes first. It is handed no boxes of its own: BRepBndLib's are samples that
+// can fall short of a curved wall, and then it drops the pair that is closest.
+template <typename Best, typename Offer>
+void search_by_kernel(const Atoms& as, const Atoms& bs, const Best& best, const Offer& offer) {
+  struct Pair {
+    double apart;
+    int kinds;
+    std::size_t i, j;
+  };
+  std::vector<Pair> pairs;
+  for (std::size_t i = 0; i < as.shapes.size(); ++i) {
+    for (std::size_t j = 0; j < bs.shapes.size(); ++j) {
+      const double apart = box_distance(as.boxes[i], bs.boxes[j]);
+      if (apart < best()) {
+        pairs.push_back({apart, as.kinds[i] + bs.kinds[j], i, j});
+      }
+    }
+  }
+  std::sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) {
+    return std::tie(x.apart, x.kinds, x.i, x.j) < std::tie(y.apart, y.kinds, y.i, y.j);
+  });
+  const Bnd_Box same(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(1.0, 1.0, 1.0));
+  for (const Pair& p : pairs) {
+    if (p.apart >= best()) {
+      break;
+    }
+    const BRepExtrema_DistanceSS tool(as.shapes[p.i], bs.shapes[p.j], same, same, best(),
+                                      Precision::Confusion());
+    const BRepExtrema_SeqOfSolution &on_a = tool.Seq1Value(), &on_b = tool.Seq2Value();
+    for (int k = 1; k <= std::min(on_a.Length(), on_b.Length()); ++k) {
+      // On long spline walls its distance may not be that of its points: theirs counts.
+      offer(on_a.Value(k).Point(), on_b.Value(k).Point());
+    }
+  }
+}
+
 }  // namespace
 
-// The smallest distance over every pair of a vertex, edge or face of `a` and one of `b`, as
-// BRepExtrema_DistShapeShape takes it, then corrected by the meshes (see the top), and:
-// - its boxes are samples that can fall short of a curved wall, and then it drops the pair
-//   that is closest: a pair is only skipped here by boxes that are proven to enclose;
-// - on long spline walls it can report a distance its two points do not have: only the
-//   distance between the points counts here;
-// - a body wholly inside a solid has distance 0 (as `separation` says it);
-// - one thread, in a fixed order: of several equally close places the same one is named.
+// The smallest distance between a point of `a` and one of `b`. A body wholly inside a solid
+// has distance 0 (as `separation` says it). One thread, in a fixed order: of several equally
+// close places the same one is named.
 ClosestRaw closest_points(const OcctCtx& ctx, const SubShapeRaw& a, const SubShapeRaw& b) {
   try {
     const TopoDS_Shape sa = resolve(ctx, a), sb = resolve(ctx, b);
     const Atoms as(sa), bs(sb);
-    double best = std::numeric_limits<double>::infinity();
+    double distance = std::numeric_limits<double>::infinity();
     gp_Pnt pa, pb;
-    auto offer = [&](const gp_Pnt& p, const gp_Pnt& q) {
+    const auto best = [&] { return distance; };
+    const auto offer = [&](const gp_Pnt& p, const gp_Pnt& q) {
       const double d = p.Distance(q);
       // A gain within rounding would let the place named depend on the last bit.
-      if (d < best - 1e-12) {
-        best = d;
+      if (d < distance - 1e-12) {
+        distance = d;
         pa = p;
         pb = q;
       }
@@ -718,76 +763,42 @@ ClosestRaw closest_points(const OcctCtx& ctx, const SubShapeRaw& a, const SubSha
               BRep_Tool::Pnt(TopoDS::Vertex(bs.shapes[j])));
       }
     }
-    struct Pair {
-      double apart;
-      int kinds;
-      std::uint32_t i, j;
-    };
-    std::vector<Pair> pairs;
+    if (!std::isfinite(distance)) {
+      throw std::runtime_error("a shape without a vertex cannot be measured");
+    }
+    // Only what is nearer than the nearest vertices is meshed.
+    std::vector<bool> near_a(as.shapes.size(), false), near_b(bs.shapes.size(), false);
     for (std::size_t i = 0; i < as.shapes.size(); ++i) {
       for (std::size_t j = 0; j < bs.shapes.size(); ++j) {
-        const int kinds = as.kinds[i] + bs.kinds[j];
-        const double apart = box_distance(as.boxes[i], bs.boxes[j]);
-        if (kinds > 0 && apart < best) {
-          pairs.push_back({apart, kinds, static_cast<std::uint32_t>(i),
-                           static_cast<std::uint32_t>(j)});
-        }
-      }
-    }
-    // Nearest boxes first, so a small distance rules out the rest early.
-    std::sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) {
-      return std::tie(x.apart, x.kinds, x.i, x.j) < std::tie(y.apart, y.kinds, y.i, y.j);
-    });
-    // The same box twice: DistanceSS skips no pair of its own accord.
-    const Bnd_Box same(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(1.0, 1.0, 1.0));
-    for (const Pair& p : pairs) {
-      if (p.apart >= best || best <= Precision::Confusion()) {
-        break;
-      }
-      const double start = std::isfinite(best) ? best : Precision::Infinite();
-      const BRepExtrema_DistanceSS tool(as.shapes[p.i], bs.shapes[p.j], same, same, start,
-                                        Precision::Confusion());
-      const BRepExtrema_SeqOfSolution &on_a = tool.Seq1Value(), &on_b = tool.Seq2Value();
-      for (int k = 1; k <= std::min(on_a.Length(), on_b.Length()); ++k) {
-        offer(on_a.Value(k).Point(), on_b.Value(k).Point());
-      }
-    }
-    if (!std::isfinite(best)) {
-      throw std::runtime_error("the kernel found no distance");
-    }
-    // Flat faces and straight edges have no other closest place. Around them, what is within
-    // `best` of the other side is meshed.
-    std::vector<bool> near_a(as.shapes.size(), false), near_b(bs.shapes.size(), false);
-    bool round = false;
-    for (std::size_t i = 0; i < as.shapes.size() && best > Precision::Confusion(); ++i) {
-      for (std::size_t j = 0; j < bs.shapes.size(); ++j) {
-        if (box_distance(as.boxes[i], bs.boxes[j]) < best) {
+        if (box_distance(as.boxes[i], bs.boxes[j]) < distance) {
           near_a[i] = true;
           near_b[j] = true;
-          round = round || is_curved(as.shapes[i]) || is_curved(bs.shapes[j]);
         }
       }
     }
-    if (round) {
-      // Coarse: the meshes only say where to look.
-      const auto deflection = [](double size) { return std::clamp(5e-3 * size, 0.005, 0.5); };
-      Side side_a(as, near_a, deflection(size_of(as, near_a)));
-      Side side_b(bs, near_b, deflection(size_of(bs, near_b)));
-      if (!search_by_mesh(side_a, side_b, [&] { return best; }, offer)) {
+    // Coarse: the meshes only say where to look.
+    const auto deflection = [](double size) { return std::clamp(5e-3 * size, 0.005, 0.5); };
+    Side side_a(as, near_a, deflection(size_of(as, near_a)));
+    Side side_b(bs, near_b, deflection(size_of(bs, near_b)));
+    const double at_most =
+        search_by_mesh(side_a, side_b, best, offer) + Precision::Confusion();
+    if (distance > at_most) {
+      search_by_kernel(as, bs, best, offer);
+      if (distance > at_most) {
         throw std::runtime_error("the closest place could not be found exactly");
       }
     }
-    if (best > Precision::Confusion()) {
+    if (distance > Precision::Confusion()) {
       gp_Pnt inside;
       if ((a.kind == SubKindRaw::Whole && point_inside(sa, sb, inside)) ||
           (b.kind == SubKindRaw::Whole && point_inside(sb, sa, inside))) {
-        best = 0.0;
+        distance = 0.0;
         pa = inside;
         pb = inside;
       }
     }
     ClosestRaw out{};
-    out.distance = best;
+    out.distance = distance;
     out.a = {pa.X(), pa.Y(), pa.Z()};
     out.b = {pb.X(), pb.Y(), pb.Z()};
     return out;
