@@ -201,6 +201,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
+    geom/origin.rs           face origins: which construction node made each face of a lowered shape (GeometryBackend::face_history per kernel operation → OriginTable, relative, kept with memo slots / cache entries / worker bundles → face_origins)
     geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     assembly.rs              connector-pair graph solver
@@ -545,7 +546,10 @@ computes a CONTENT DIGEST of every cacheable shape (`memo::content_digests`: the
 kinds without its closed-subtree rule, plus `fuse` / `union` in a design without connectors,
 assemblies, joints, rides or FEM cases whose members no obligation measures —
 `geom::cacheable_compound`), asks the cache BEFORE building one (a hit skips the subtree) and
-stores every shape that took ≥ 40 ms. `DATUM_GEOM_CACHE` is the directory (`off` / empty
+stores every shape that took ≥ 40 ms, with the origins of its faces in front of it
+(`geom::origin::OriginTable`: which construction node made each face, for the viewer's picks;
+every build records them, and a table that does not fit its shape is dropped, never the shape).
+`DATUM_GEOM_CACHE` is the directory (`off` / empty
 disables it; default `$XDG_CACHE_HOME/datum/geom` or `~/.cache/datum/geom`; entries live in its own subdirectory `<dir>/datum-geom-cache-v1/`, nothing else there is read or deleted), capped at
 `DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted). It also holds small
 AUXILIARY records about shapes, not counted in its statistics, each kind under its own key

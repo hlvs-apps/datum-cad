@@ -507,12 +507,13 @@ static const unsigned HANDLE_SLOT_BITS = 32;
 static const std::size_t HANDLE_SLOT_MASK = 0xFFFFFFFFull;
 static_assert(sizeof(std::size_t) >= 8, "the arena handle encoding needs a 64-bit size_t");
 
-std::size_t OcctCtx::push(const TopoDS_Shape& s) {
+std::size_t OcctCtx::push(const TopoDS_Shape& s, FaceHist hist) {
   if (shapes.size() >= HANDLE_SLOT_MASK) {
     throw std::runtime_error("the shape arena is full (2^32 shapes)");
   }
   shapes.push_back(s);
   gens.push_back(epoch);
+  hists.push_back(std::move(hist));
   return (static_cast<std::size_t>(epoch) << HANDLE_SLOT_BITS) | (shapes.size() - 1);
 }
 
@@ -559,6 +560,7 @@ void OcctCtx::arena_truncate(std::size_t len, std::uint64_t mark_epoch) {
   // data (TShape, geometry, triangulations) of every shape created since the mark.
   shapes.resize(len);
   gens.resize(len);
+  hists.resize(len);
   ++epoch;
 }
 
@@ -574,9 +576,27 @@ std::unique_ptr<ShapeBundle> OcctCtx::arena_export(std::size_t len, std::uint64_
   try {
     auto bundle = std::make_unique<ShapeBundle>();
     bundle->shapes.reserve(shapes.size() - len);
+    bundle->hists.reserve(shapes.size() - len);
+    // An operand named by its position in the bundle; one that stays behind has none.
+    const auto in_bundle = [&](std::size_t& operand) {
+      const std::size_t slot = operand & HANDLE_SLOT_MASK;
+      if (slot < len) {
+        return false;
+      }
+      operand = slot - len;
+      return true;
+    };
     for (std::size_t slot = len; slot < shapes.size(); ++slot) {
       handles.push_back((static_cast<std::size_t>(gens[slot]) << HANDLE_SLOT_BITS) | slot);
       bundle->shapes.push_back(shapes[slot]);
+      FaceHist hist = std::move(hists[slot]);
+      bool whole = hist.kind != FaceHist::Same || in_bundle(hist.of);
+      if (hist.sources) {
+        for (std::size_t& operand : hist.sources->operands) {
+          whole = in_bundle(operand) && whole;
+        }
+      }
+      bundle->hists.push_back(whole ? std::move(hist) : FaceHist());
     }
     // The arena lets go of every exported shape: the bundle holds the only references
     // this context had (its kept memo shapes are deep copies sharing no TShape with them).
@@ -601,8 +621,18 @@ rust::Vec<std::size_t> OcctCtx::arena_import(std::unique_ptr<ShapeBundle> bundle
       throw std::runtime_error("the shape arena is full (2^32 shapes)");
     }
     out.reserve(bundle->shapes.size());
-    for (const TopoDS_Shape& s : bundle->shapes) {
-      out.push_back(push(s));
+    for (std::size_t i = 0; i < bundle->shapes.size(); ++i) {
+      FaceHist hist = i < bundle->hists.size() ? std::move(bundle->hists[i]) : FaceHist();
+      // The operands precede their result, so they are in this arena already.
+      if (hist.kind == FaceHist::Same) {
+        hist.of = out[hist.of];
+      }
+      if (hist.sources) {
+        for (std::size_t& operand : hist.sources->operands) {
+          operand = out[operand];
+        }
+      }
+      out.push_back(push(bundle->shapes[i], std::move(hist)));
     }
     return out;
   } catch (const Standard_Failure& e) {
@@ -611,6 +641,125 @@ rust::Vec<std::size_t> OcctCtx::arena_import(std::unique_ptr<ShapeBundle> bundle
     throw;
   } catch (...) {
     throw std::runtime_error("OCCT arena_import: unknown C++ exception");
+  }
+}
+
+// ---- face HISTORY -----------------------------------------------------------------
+// Which operand face each face of an operation's result was taken over from (`FaceHist`).
+
+// One operand of a recorded operation: its arena handle and the shape the operation was
+// GIVEN (the arena shape, or a private copy of it, which has the same face order).
+using HistOperand = std::pair<std::size_t, TopoDS_Shape>;
+
+// Gives every face of `result` its source: for each operand face in (operand, face) order,
+// the faces `images(face, take)` passes to `take`. A face two operands lie on (coplanar faces
+// merged by a fuse) keeps the first one, so the table does not depend on the kernel's own
+// order. A failure to read the history never fails the operation: the faces are then unknown.
+template <class Images>
+static FaceHist face_table(const TopoDS_Shape& result, const std::vector<HistOperand>& operands,
+                           Images images) {
+  try {
+    FaceHist hist;
+    hist.kind = FaceHist::Table;
+    hist.sources = std::make_unique<FaceHist::Sources>();
+    FaceHist::Sources& src = *hist.sources;
+    TopTools_IndexedMapOfShape made;
+    TopExp::MapShapes(result, TopAbs_FACE, made);
+    src.faces.assign(static_cast<std::size_t>(made.Extent()), 0);
+    std::uint32_t code = 1;
+    for (const HistOperand& operand : operands) {
+      src.operands.push_back(operand.first);
+      src.starts.push_back(code - 1);
+      TopTools_IndexedMapOfShape faces;
+      TopExp::MapShapes(operand.second, TopAbs_FACE, faces);
+      for (Standard_Integer i = 1; i <= faces.Extent(); ++i, ++code) {
+        images(faces(i), [&](const TopoDS_Shape& face) {
+          const Standard_Integer at = made.FindIndex(face);
+          if (at > 0 && src.faces[static_cast<std::size_t>(at - 1)] == 0) {
+            src.faces[static_cast<std::size_t>(at - 1)] = code;
+          }
+        });
+      }
+    }
+    return hist;
+  } catch (const Standard_Failure&) {
+    return FaceHist();
+  } catch (const std::exception&) {
+    return FaceHist();
+  }
+}
+
+// The history of a finished BRepBuilderAPI_MakeShape-like builder (a boolean, a blend, a
+// shell): a face is taken over where the builder calls it modified, or where it is still
+// there as it was. Every other face of `result` was made by the operation.
+template <class Builder>
+static FaceHist builder_faces(Builder& op, const TopoDS_Shape& result,
+                              const std::vector<HistOperand>& operands) {
+  return face_table(result, operands, [&](const TopoDS_Shape& face, const auto& take) {
+    take(face);
+    for (TopTools_ListOfShape::Iterator it(op.Modified(face)); it.More(); it.Next()) {
+      take(it.Value());
+    }
+  });
+}
+
+std::size_t OcctCtx::face_total(std::size_t h) const {
+  try {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(at(h), TopAbs_FACE, faces);
+    return static_cast<std::size_t>(faces.Extent());
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT face_total: ") + e.GetMessageString());
+  }
+}
+
+std::uint8_t OcctCtx::face_history(std::size_t h, rust::Vec<std::size_t>& operands,
+                                   rust::Vec<std::uint32_t>& faces) const {
+  try {
+    const TopoDS_Shape& shape = at(h);
+    const FaceHist& hist = hists[h & HANDLE_SLOT_MASK];
+    if (hist.kind == FaceHist::Same) {
+      operands.push_back(hist.of);
+    }
+    if (!hist.sources) {
+      return hist.kind;
+    }
+    FaceHist looked_up;
+    if (hist.kind == FaceHist::Shared) {
+      std::vector<HistOperand> parts;
+      for (const std::size_t operand : hist.sources->operands) {
+        parts.emplace_back(operand, at(operand));
+      }
+      looked_up = face_table(shape, parts,
+                             [](const TopoDS_Shape& face, const auto& take) { take(face); });
+    }
+    const FaceHist::Sources* src =
+        hist.kind == FaceHist::Shared ? looked_up.sources.get() : hist.sources.get();
+    if (src == nullptr) {
+      return FaceHist::Unknown;
+    }
+    for (const std::size_t operand : src->operands) {
+      operands.push_back(operand);
+    }
+    faces.reserve(2 * src->faces.size());
+    for (const std::uint32_t code : src->faces) {
+      if (code == 0) {
+        faces.push_back(0xFFFFFFFFu);
+        faces.push_back(0xFFFFFFFFu);
+        continue;
+      }
+      const auto next = std::upper_bound(src->starts.begin(), src->starts.end(), code - 1);
+      const std::size_t operand = static_cast<std::size_t>(next - src->starts.begin()) - 1;
+      faces.push_back(static_cast<std::uint32_t>(operand));
+      faces.push_back(code - 1 - src->starts[operand]);
+    }
+    return FaceHist::Table;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT face_history: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT face_history: unknown C++ exception");
   }
 }
 
@@ -1208,7 +1357,7 @@ std::size_t OcctCtx::cylinder(double diameter, double height) {
     gp_Ax2 axis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
     TopoDS_Shape s =
         BRepPrimAPI_MakeCylinder(axis, diameter / 2.0, height).Shape();
-    return push(s);
+    return push(s, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT cylinder: ") +
                              e.GetMessageString());
@@ -1237,7 +1386,7 @@ std::size_t OcctCtx::cone(double base_r, double top_r, double height) {
     gp_Ax2 axis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
     TopoDS_Shape s =
         BRepPrimAPI_MakeCone(axis, base_r, top_r, height).Shape();
-    return push(s);
+    return push(s, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT cone: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -1258,7 +1407,7 @@ std::size_t OcctCtx::box3(double dx, double dy, double dz) {
       throw std::runtime_error("box: all extents must be positive and finite");
     }
     TopoDS_Shape s = BRepPrimAPI_MakeBox(dx, dy, dz).Shape();
-    return push(s);
+    return push(s, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT box: ") + e.GetMessageString());
   } catch (const std::exception&) {
@@ -1309,7 +1458,7 @@ std::size_t OcctCtx::revolve(double width, double height, double angle) {
     if (solid.IsNull()) {
       throw std::runtime_error("revolve: produced a null solid");
     }
-    return push(solid);
+    return push(solid, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT revolve: ") +
                              e.GetMessageString());
@@ -1416,7 +1565,7 @@ std::size_t OcctCtx::sphere(double diameter) {
       throw std::runtime_error("the diameter must be positive and finite");
     }
     TopoDS_Shape s = BRepPrimAPI_MakeSphere(gp_Pnt(0.0, 0.0, 0.0), diameter / 2.0).Shape();
-    return push(require_valid_positive_solid(s));
+    return push(require_valid_positive_solid(s), FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT sphere: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -1489,7 +1638,7 @@ std::size_t OcctCtx::revolve_profile(std::size_t h, double ax, double ay, double
     if (!revol.IsDone()) {
       throw std::runtime_error("the revolution failed");
     }
-    return push(require_valid_positive_solid(revol.Shape()));
+    return push(require_valid_positive_solid(revol.Shape()), FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT revolve_profile: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -1566,7 +1715,7 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
     if (solid.IsNull()) {
       throw std::runtime_error("gear_prism: produced a null solid");
     }
-    return push(solid);
+    return push(solid, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT gear_prism: ") +
                              e.GetMessageString());
@@ -1581,7 +1730,8 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
 
 // The boolean difference `a − b` (`cut`'s body): reads only its two operands and keeps
 // nothing, so `cut_measures` runs it on many pairs at once. Throws on any failure.
-static TopoDS_Shape cut_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+static TopoDS_Shape cut_of(const TopoDS_Shape& a, const TopoDS_Shape& b, std::size_t ha = 0,
+                           std::size_t hb = 0, FaceHist* hist = nullptr) {
   // Build the boolean difference and REQUIRE it to report success before reading
   // the result: an un-checked .Shape() on a failed BRepAlgoAPI_Cut hands back a
   // null or half-built shape that a later op silently consumes (a no-silent-failure
@@ -1605,6 +1755,9 @@ static TopoDS_Shape cut_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   if (s.IsNull()) {
     throw std::runtime_error("cut: produced a null shape");
   }
+  if (hist != nullptr) {
+    *hist = builder_faces(op, s, {{ha, a}, {hb, b}});
+  }
   return s;
 }
 
@@ -1627,7 +1780,9 @@ std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
   try {
     const TopoDS_Shape& sa = at(a);  // `a` first: its error is the one a stale pair reports
     const TopoDS_Shape& sb = at(b);
-    return push(cut_of(sa, sb));
+    FaceHist hist;
+    const TopoDS_Shape s = cut_of(sa, sb, a, b, &hist);
+    return push(s, std::move(hist));
   } catch (...) {
     throw std::runtime_error(cut_error());
   }
@@ -1659,7 +1814,7 @@ std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
     if (s.IsNull()) {
       throw std::runtime_error("fuse: produced a null shape");
     }
-    return push(s);
+    return push(s, builder_faces(op, s, {{a, at(a)}, {b, at(b)}}));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -1703,7 +1858,11 @@ std::size_t OcctCtx::fuse_many(rust::Slice<const std::size_t> parts) {
     if (s.IsNull()) {
       throw std::runtime_error("fuse: produced a null shape");
     }
-    return push(s);
+    std::vector<HistOperand> operands;
+    for (const std::size_t part : parts) {
+      operands.emplace_back(part, at(part));
+    }
+    return push(s, builder_faces(op, s, operands));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -1715,7 +1874,8 @@ std::size_t OcctCtx::fuse_many(rust::Slice<const std::size_t> parts) {
 
 // The boolean intersection `a ∩ b` (`intersect`'s body): reads only its two operands and
 // keeps nothing, so `booleans` runs it on many pairs at once. Throws on any failure.
-static TopoDS_Shape intersect_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+static TopoDS_Shape intersect_of(const TopoDS_Shape& a, const TopoDS_Shape& b, std::size_t ha = 0,
+                                 std::size_t hb = 0, FaceHist* hist = nullptr) {
   // As in cut(): REQUIRE success before reading the result, so a failed Common can
   // never hand a half-built shape to a later op.
   BRepAlgoAPI_Common op;
@@ -1737,6 +1897,9 @@ static TopoDS_Shape intersect_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   if (s.IsNull()) {
     throw std::runtime_error("intersect: produced a null shape");
   }
+  if (hist != nullptr) {
+    *hist = builder_faces(op, s, {{ha, a}, {hb, b}});
+  }
   return s;
 }
 
@@ -1757,7 +1920,9 @@ std::size_t OcctCtx::intersect(std::size_t a, std::size_t b) {
   try {
     const TopoDS_Shape& sa = at(a);  // `a` first: its error is the one a stale pair reports
     const TopoDS_Shape& sb = at(b);
-    return push(intersect_of(sa, sb));
+    FaceHist hist;
+    const TopoDS_Shape s = intersect_of(sa, sb, a, b, &hist);
+    return push(s, std::move(hist));
   } catch (...) {
     throw std::runtime_error(intersect_error());
   }
@@ -1778,7 +1943,7 @@ std::size_t OcctCtx::trim_surface(std::size_t h, double u0, double u1, double v0
     }
     TopoDS_Face result = cut.Face();
     result.Orientation(face.Orientation());
-    return push(result);
+    return push(result, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT trim_surface: ") + e.GetMessageString());
   }
@@ -1811,7 +1976,7 @@ std::size_t OcctCtx::mirror(std::size_t h, double nx, double ny, double nz) {
     if (!BRepCheck_Analyzer(s).IsValid()) {
       throw std::runtime_error("mirror: the reflected shape is not a valid solid");
     }
-    return push(s);
+    return push(s, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT mirror: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -1835,7 +2000,7 @@ std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
     t.SetTranslation(gp_Vec(dx, dy, dz));
     // copy = true so the original shape in the arena is untouched.
     TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
-    return push(s);
+    return push(s, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT translate: ") +
                              e.GetMessageString());
@@ -1885,7 +2050,7 @@ std::size_t OcctCtx::locate(std::size_t h, double ax, double ay, double az,
   try {
     const gp_Trsf m = locate_trsf(ax, ay, az, angle, dx, dy, dz);
     TopoDS_Shape s = locate_moved(at(h), m);
-    return push(s);
+    return push(s, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT locate: ") + e.GetMessageString());
   } catch (const std::exception&) {
@@ -1903,7 +2068,7 @@ std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
     gp_Trsf t;
     t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), angle);
     TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
-    return push(s);
+    return push(s, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT rotate_z: ") +
                              e.GetMessageString());
@@ -1933,7 +2098,7 @@ std::size_t OcctCtx::rotate(std::size_t h, double ax, double ay, double az,
     if (s.IsNull()) {
       throw std::runtime_error("rotate: the rotation produced a null shape");
     }
-    return push(s);
+    return push(s, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT rotate: ") +
                              e.GetMessageString());
@@ -1980,7 +2145,7 @@ std::size_t OcctCtx::fillet(std::size_t h, double radius) {
     if (result.IsNull()) {
       throw std::runtime_error("fillet: produced a null solid");
     }
-    return push(result);
+    return push(result, builder_faces(mk, result, {{h, solid}}));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fillet: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -2030,7 +2195,7 @@ std::size_t OcctCtx::chamfer(std::size_t h, double distance) {
     if (result.IsNull()) {
       throw std::runtime_error("chamfer: produced a null solid");
     }
-    return push(result);
+    return push(result, builder_faces(mk, result, {{h, solid}}));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT chamfer: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -2076,7 +2241,7 @@ std::size_t OcctCtx::profile(rust::Slice<const double> pts) {
     if (result.IsNull()) {
       throw std::runtime_error("profile: produced a null face");
     }
-    return push(result);
+    return push(result, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT profile: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -2153,7 +2318,7 @@ std::size_t OcctCtx::profile_outline(rust::Slice<const double> pts) {
     if (!(props.Mass() > 0.0)) {
       throw std::runtime_error("the outline face has no area");
     }
-    return push(f);
+    return push(f, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT profile_outline: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -2236,7 +2401,7 @@ std::size_t OcctCtx::finish_profile_face(TopoDS_Face face, const char* what) {
   if (!(std::fabs(props.Mass()) > 1e-9)) {
     throw std::runtime_error(std::string(what) + ": the result has no area");
   }
-  return push(face);
+  return push(face, FaceHist::made());
 }
 
 // Fill the wire on the exact sketch plane.
@@ -2287,7 +2452,7 @@ std::size_t OcctCtx::surface_patch(std::size_t cols, rust::Slice<const double> c
     if (!std::isfinite(props.Mass()) || props.Mass() <= Precision::SquareConfusion()) {
       throw std::runtime_error("the control net produces a zero-area or unmeasurable face");
     }
-    return push(make.Face());
+    return push(make.Face(), FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT surface_patch: ") + e.GetMessageString());
   }
@@ -2528,7 +2693,7 @@ std::size_t OcctCtx::extrude(std::size_t h, double height) {
     if (solid.IsNull()) {
       throw std::runtime_error("extrude: produced a null solid");
     }
-    return push(solid);
+    return push(solid, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT extrude: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -2994,7 +3159,7 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
       throw std::runtime_error(
           "swept_outline: the swept silhouette has no positive volume");
     }
-    return push(result);
+    return push(result, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT swept_outline: ") +
                              e.GetMessageString());
@@ -3212,7 +3377,7 @@ std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
           "geometry may be too complex to offset; reduce the clearance or supply a "
           "simpler (STEP) solid");
     }
-    return push(result);
+    return push(result, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT offset_shape: ") +
                              e.GetMessageString());
@@ -3529,7 +3694,7 @@ std::size_t OcctCtx::shell(std::size_t h, rust::Slice<const double> open_faces,
           "shell: the wall is too thick — the solid could not be hollowed (the "
           "result removed no material)");
     }
-    return push(result);
+    return push(result, builder_faces(mk, result, {{h, solid}}));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT shell: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -3631,7 +3796,7 @@ std::size_t OcctCtx::fillet_edges(std::size_t h, rust::Slice<const double> edges
     if (result.IsNull()) {
       throw std::runtime_error("fillet_edges: produced a null solid");
     }
-    return push(result);
+    return push(result, builder_faces(mk, result, {{h, solid}}));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fillet_edges: ") +
                              e.GetMessageString());
@@ -3672,7 +3837,7 @@ std::size_t OcctCtx::chamfer_edges(std::size_t h, rust::Slice<const double> edge
     if (result.IsNull()) {
       throw std::runtime_error("chamfer_edges: produced a null solid");
     }
-    return push(result);
+    return push(result, builder_faces(mk, result, {{h, solid}}));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT chamfer_edges: ") +
                              e.GetMessageString());
@@ -4794,14 +4959,17 @@ std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
     }
     // build_round guarantees a non-null, VALID result containing a solid.
     TopoDS_Shape result;
+    FaceHist hist;
     if (chamfer) {
       BRepFilletAPI_MakeChamfer mk(solid);
       result = build_round(mk, solid, selected, size);
+      hist = builder_faces(mk, result, {{h, solid}});
     } else {
       BRepFilletAPI_MakeFillet mk(solid);
       result = build_round(mk, solid, selected, size);
+      hist = builder_faces(mk, result, {{h, solid}});
     }
-    return push(result);
+    return push(result, std::move(hist));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error("OCCT " + op + " on " + std::to_string(nsel) +
                              " selected edge(s)" + sel_desc + ": " + e.GetMessageString());
@@ -5281,7 +5449,7 @@ std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
         throw std::runtime_error("sweep: produced a null solid");
       }
       declare_pipe_error(solid, err);
-      return push(solid);
+      return push(solid, FaceHist::made());
     }
     // HELIX: about the axis through (-radius, 0, 0) parallel to +Z, starting at the
     // origin, rising `pitch` per turn for `turns` turns — see `helix_sweep`. (The previous
@@ -5317,7 +5485,7 @@ std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
           "the pitch, so each turn would run into the next — reduce the profile or raise "
           "the pitch");
     }
-    return push(helix_sweep(TopoDS::Face(face), radius, pitch, turns));
+    return push(helix_sweep(TopoDS::Face(face), radius, pitch, turns), FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT sweep: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -5807,7 +5975,7 @@ std::size_t OcctCtx::analytic_sweep_sections(rust::Slice<const std::size_t> prof
     }
     auto solid = sew_stretches(pieces, caps);
     check_varying_sweep(solid);
-    return push(solid);
+    return push(solid, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT analytic sweep: ") + e.GetMessageString());
   }
@@ -6162,7 +6330,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
       }
       const auto solid = pieces.size() == 1 ? pieces.front().solid : sew_stretches(pieces, caps);
       check_varying_sweep(solid);
-      return push(solid);
+      return push(solid, FaceHist::made());
     }
     // The sweep itself is built stretch by stretch whenever there is more than one: one
     // long pipe over many turns (a coil of 10+ turns) makes OCCT's guide law fail.
@@ -6286,7 +6454,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
       }
       solid = sew_stretches(pieces, caps);
     }
-    return push(solid);
+    return push(solid, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT sweep_point_path: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -6390,12 +6558,14 @@ std::size_t OcctCtx::stitch(rust::Slice<const std::size_t> faces) {
     }
     BRepBuilderAPI_Sewing sewing(1e-6);
     sewing.SetMaxTolerance(1e-6);
+    std::vector<HistOperand> operands;
     for (const auto id : faces) {
       const auto& face = at(id);
       if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
         throw std::runtime_error("stitch requires surface faces");
       }
-      sewing.Add(private_operand(face, "stitch"));
+      operands.emplace_back(id, private_operand(face, "stitch"));
+      sewing.Add(operands.back().second);
     }
     sewing.Perform();
     if (sewing.NbFreeEdges() || sewing.NbMultipleEdges() || sewing.NbDeletedFaces()) {
@@ -6418,7 +6588,13 @@ std::size_t OcctCtx::stitch(rust::Slice<const std::size_t> faces) {
     if (!BRepLib::OrientClosedSolid(solid)) {
       throw std::runtime_error("the sewn shell has no consistent inside and outside");
     }
-    return push(checked_surface_solid(solid));
+    const TopoDS_Shape result = checked_surface_solid(solid);
+    return push(result, face_table(result, operands,
+                                   [&](const TopoDS_Shape& face, const auto& take) {
+                                     take(face);
+                                     take(sewing.Modified(face));
+                                     take(sewing.ModifiedSubShape(face));
+                                   }));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT stitch: ") + e.GetMessageString());
   }
@@ -6432,9 +6608,25 @@ std::size_t OcctCtx::thicken(std::size_t id, double distance) {
       throw std::runtime_error("thicken requires one face and a finite nonzero offset");
     }
     BRepOffsetAPI_MakeThickSolid make;
-    make.MakeThickSolidBySimple(private_operand(face, "thicken"), distance);
+    const TopoDS_Shape patch = private_operand(face, "thicken");
+    make.MakeThickSolidBySimple(patch, distance);
     if (!make.IsDone()) throw std::runtime_error("could not offset and close the patch");
-    return push(checked_surface_solid(make.Shape()));
+    const TopoDS_Shape result = checked_surface_solid(make.Shape());
+    // The patch itself is one wall of the solid, kept or rebuilt on the same surface object.
+    // (The builder's Modified names the offset wall, which lies on a surface of its own.)
+    TopLoc_Location patch_at;
+    const Handle(Geom_Surface) surface = BRep_Tool::Surface(TopoDS::Face(patch), patch_at);
+    return push(result, face_table(result, {{id, patch}},
+                                   [&](const TopoDS_Shape&, const auto& take) {
+                                     for (TopExp_Explorer ex(result, TopAbs_FACE); ex.More();
+                                          ex.Next()) {
+                                       TopLoc_Location at;
+                                       if (BRep_Tool::Surface(TopoDS::Face(ex.Current()), at) ==
+                                           surface) {
+                                         take(ex.Current());
+                                       }
+                                     }
+                                   }));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT thicken: ") + e.GetMessageString());
   }
@@ -6491,7 +6683,7 @@ std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections, bool check_in
     if (check_intersections) {
       solid = checked_surface_solid(solid);
     }
-    return push(solid);
+    return push(solid, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT loft: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -6512,7 +6704,7 @@ std::size_t OcctCtx::compound(rust::Slice<const std::size_t> parts) {
     for (std::size_t i = 0; i < parts.size(); ++i) {
       builder.Add(comp, at(parts[i]));
     }
-    return push(comp);
+    return push(comp, FaceHist::shared({parts.begin(), parts.end()}));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT compound: ") +
                              e.GetMessageString());
@@ -9859,7 +10051,7 @@ rust::Vec<std::size_t> OcctCtx::compound_children(std::size_t h) {
     }
     rust::Vec<std::size_t> out;
     for (const TopoDS_Shape& c : children) {
-      out.push_back(push(c));
+      out.push_back(push(c, FaceHist::shared({h})));
     }
     return out;
   } catch (const Standard_Failure& e) {
@@ -10115,6 +10307,7 @@ void OcctCtx::booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const st
   struct Built {
     bool done = false;
     TopoDS_Shape shape;
+    FaceHist hist;
     std::string error;
   };
   std::vector<Built> out(n);
@@ -10137,7 +10330,8 @@ void OcctCtx::booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const st
     try {
       const TopoDS_Shape& sa = self.at(a[k]);  // `a` first, as the methods read them
       const TopoDS_Shape& sb = self.at(b[k]);
-      m.shape = ops[k] == 0 ? cut_of(sa, sb) : intersect_of(sa, sb);
+      m.shape = ops[k] == 0 ? cut_of(sa, sb, a[k], b[k], &m.hist)
+                            : intersect_of(sa, sb, a[k], b[k], &m.hist);
       m.done = true;
     } catch (...) {
       try {
@@ -10152,7 +10346,7 @@ void OcctCtx::booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const st
     const char* op = ops[k] == 0 ? "cut" : "intersect";
     if (m.done) {
       try {
-        handles.push_back(push(m.shape));
+        handles.push_back(push(m.shape, std::move(m.hist)));
         ok.push_back(1);
         errors.push_back(rust::String());
         continue;
@@ -10508,7 +10702,7 @@ rust::Vec<std::size_t> OcctCtx::solids_of(std::size_t h) {
     }
     rust::Vec<std::size_t> out;
     for (const TopoDS_Shape& x : solids) {
-      out.push_back(push(x));
+      out.push_back(push(x, FaceHist::shared({h})));
     }
     return out;
   } catch (const Standard_Failure& e) {

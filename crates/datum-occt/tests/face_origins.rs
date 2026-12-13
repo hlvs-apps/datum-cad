@@ -1,0 +1,789 @@
+//! Face origins (`datum_core::geom::face_origins`) against the real kernel: a click on a bore
+//! must name the bore.
+//!
+//! - THE CENSUS: one fixture per construction kind, with the maker of every face of it. The
+//!   table is an exhaustive `match`, so a new kind does not compile until it has a fixture.
+//! - The same origins however a shape came about: built, copied by the memo, read from the
+//!   cache (in this process or the next), lowered by a worker, moved.
+//! - What is not known is said to be approximate, never guessed and never missing.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use datum_core::geom::origin::{FaceOrigin, OriginStep};
+use datum_core::geom::parallel::jobs_adopted;
+use datum_core::geom::{
+    face_origins, lower_shape_to, lower_with_placements, GeometryBackend, Handle,
+};
+use datum_core::ir::{Design, ShapeId, ShapeKind};
+use datum_core::pipeline::{compile, compile_path};
+use datum_occt::OcctBackend;
+
+/// What a fixture shows about its kind.
+enum Expect {
+    /// Every face of the last shape of the kind: how many, on which surface, made by whom.
+    /// `a > b` is a path, `b#2` copy 2 of `b`, a leading `~` approximate.
+    Faces(&'static [(usize, &'static str, &'static str)]),
+    /// The kind has no geometry, for this reason.
+    NoGeometry(&'static str),
+}
+
+struct Fixture {
+    /// The statements of `fn main`.
+    body: &'static str,
+    /// Supplied geometry (examples/vendor) the body names, as `import_…` items.
+    items: &'static str,
+    expect: Expect,
+}
+
+macro_rules! census {
+    ($($pattern:pat => $name:ident, $items:expr, $body:expr, $expect:expr;)*) => {
+        /// The kind's name in an expected path.
+        fn name(kind: &ShapeKind) -> &'static str {
+            match kind { $($pattern => stringify!($name)),* }
+        }
+        fn fixtures() -> Vec<(&'static str, Fixture)> {
+            vec![$((stringify!($name), Fixture { items: $items, body: $body, expect: $expect })),*]
+        }
+    };
+}
+
+use Expect::{Faces, NoGeometry};
+
+const NONE: &str = "";
+
+census! {
+    ShapeKind::Axis => axis, NONE,
+        "emit cylinder(4mm, 10mm, datum_z());",
+        NoGeometry("a construction datum");
+    ShapeKind::Opaque => opaque, NONE,
+        "emit box(1mm, 1mm, 1mm);",
+        NoGeometry("no kernel lowering: building one is an error");
+    ShapeKind::Cylinder { .. } => cylinder, NONE,
+        "emit cylinder(4mm, 10mm, datum_z());",
+        Faces(&[(1, "Cylinder", "cylinder"), (2, "Plane", "cylinder")]);
+    ShapeKind::Cone { .. } => cone, NONE,
+        "emit cone(8mm, 4mm, 3mm, datum_z());",
+        Faces(&[(1, "Cone", "cone"), (2, "Plane", "cone")]);
+    ShapeKind::Box { .. } => box_, NONE,
+        "emit box(10mm, 20mm, 30mm);",
+        Faces(&[(6, "Plane", "box_")]);
+    ShapeKind::Sphere { .. } => sphere, NONE,
+        "emit sphere(10mm);",
+        Faces(&[(1, "Sphere", "sphere")]);
+    ShapeKind::Revolve { .. } => revolve, NONE,
+        "emit revolve(20mm, 6mm, 90deg, datum_z());",
+        Faces(&[(1, "Cylinder", "revolve"), (4, "Plane", "revolve")]);
+    ShapeKind::RevolveProfile { .. } => revolve_profile, NONE,
+        "emit revolve(circle_profile(8mm), 360deg, 20mm);",
+        Faces(&[(2, "Torus", "revolve_profile")]);
+    ShapeKind::Extrude { .. } => extrude, NONE,
+        "emit extrude(rounded_rect_profile(40mm, 20mm, 5mm), 8mm, datum_z());",
+        Faces(&[(4, "Cylinder", "extrude"), (6, "Plane", "extrude")]);
+    ShapeKind::Sweep { .. } => sweep, NONE,
+        "emit sweep(circle_profile(10mm), arc_path(30mm, 90deg));",
+        Faces(&[(2, "Plane", "sweep"), (2, "Torus", "sweep")]);
+    ShapeKind::SweepSections { .. } => sweep_sections, NONE,
+        "emit sweep_sections([circle_profile(6mm), circle_profile(12mm)], arc_path(30mm, \
+         90deg));",
+        Faces(&[(2, "BSpline", "sweep_sections"), (2, "Plane", "sweep_sections")]);
+    ShapeKind::Loft { .. } => loft, NONE,
+        "emit loft([rect_profile(40mm, 20mm), rect_profile(20mm, 10mm)], 30mm, datum_z());",
+        Faces(&[(4, "BSpline", "loft"), (2, "Plane", "loft")]);
+    ShapeKind::PlacedLoft { .. } => placed_loft, NONE,
+        "emit loft_sections([(rect_profile(40mm, 20mm), (0mm, 0mm, 0mm), (0deg, 0deg, 0deg)), \
+         (rect_profile(20mm, 10mm), (0mm, 0mm, 30mm), (0deg, 0deg, 0deg))]);",
+        Faces(&[(4, "BSpline", "placed_loft"), (2, "Plane", "placed_loft")]);
+    ShapeKind::Gear { .. } => gear, NONE,
+        "emit spur_gear(2mm, 12, 20deg, 6mm);",
+        Faces(&[(446, "Plane", "gear")]);
+    ShapeKind::SurfacePatch { .. } => surface_patch, NONE,
+        "emit \
+         thicken(surface_patch([[(0mm,0mm,0mm),(10mm,0mm,0mm)],[(0mm,8mm,0mm),(10mm,8mm,2mm)]]), \
+         2mm);",
+        Faces(&[(1, "BSpline", "surface_patch")]);
+    ShapeKind::TrimSurface { .. } => trim_surface, NONE,
+        "emit \
+         thicken(trim_surface(surface_patch([[(0mm,0mm,0mm),(10mm,0mm,0mm)],[(0mm,8mm,0mm),(10mm,8mm,2mm)]]), \
+         0.25, 0.75, 0, 1), 2mm);",
+        Faces(&[(1, "BSpline", "trim_surface > surface_patch")]);
+    ShapeKind::Thicken { .. } => thicken, NONE,
+        "emit \
+         thicken(surface_patch([[(0mm,0mm,0mm),(10mm,0mm,0mm)],[(0mm,8mm,0mm),(10mm,8mm,2mm)]]), \
+         2mm);",
+        Faces(&[(4, "BSpline", "thicken"), (1, "BSpline", "thicken > surface_patch"),
+                (1, "Offset", "thicken")]);
+    ShapeKind::Stitch => stitch, NONE,
+        "let o = (0mm, 0mm, 0mm); let x = (10mm, 0mm, 0mm); let y = (0mm, 8mm, 0mm); let xy = \
+         (10mm, 8mm, 0mm); let z = (0mm, 0mm, 6mm); let xz = (10mm, 0mm, 6mm); let yz = (0mm, \
+         8mm, 6mm); let xyz = (10mm, 8mm, 6mm); emit stitch([surface_patch([[o, x], [y, xy]]), \
+         surface_patch([[z, xz], [yz, xyz]]), surface_patch([[o, x], [z, xz]]), \
+         surface_patch([[y, xy], [yz, xyz]]), surface_patch([[o, y], [z, yz]]), \
+         surface_patch([[x, xy], [xz, xyz]])]);",
+        Faces(&[(6, "BSpline", "stitch > surface_patch")]);
+    ShapeKind::Translate { .. } => move_, NONE,
+        "emit move(box(10mm, 20mm, 30mm), 1mm, 2mm, 3mm);",
+        Faces(&[(6, "Plane", "move_ > box_")]);
+    ShapeKind::Rotate { .. } => rotate, NONE,
+        "emit rotate(box(10mm, 20mm, 30mm), 1, 0, 0, 30deg);",
+        Faces(&[(6, "Plane", "rotate > box_")]);
+    ShapeKind::Mirror { .. } => mirror, NONE,
+        "emit mirror(move(cone(8mm, 4mm, 3mm, datum_z()), 9mm, 0mm, 0mm), 1, 0, 0);",
+        Faces(&[(1, "Cone", "mirror > move_ > cone"), (2, "Plane", "mirror > move_ > cone")]);
+    ShapeKind::BoreHole { .. } => bore_hole, NONE,
+        "emit bore_hole(cylinder(20mm, 10mm, datum_z()), 8mm, datum_z());",
+        Faces(&[(1, "Cylinder", "bore_hole"), (1, "Cylinder", "bore_hole > cylinder"),
+                (2, "Plane", "bore_hole > cylinder")]);
+    ShapeKind::Cut => cut, NONE,
+        "emit cut(box(40mm, 20mm, 5mm), move(cylinder(6mm, 20mm, datum_z()), 10mm, 10mm, \
+         -5mm));",
+        Faces(&[(1, "Cylinder", "cut > move_ > cylinder"), (6, "Plane", "cut > box_")]);
+    ShapeKind::CutOpt => cut_opt, NONE,
+        "emit cut_opt(box(40mm, 20mm, 5mm), move(cylinder(6mm, 20mm, datum_z()), 10mm, 10mm, \
+         -5mm));",
+        Faces(&[(1, "Cylinder", "cut_opt > move_ > cylinder"), (6, "Plane", "cut_opt > box_")]);
+    ShapeKind::Intersect => intersect, NONE,
+        "emit intersect(box(40mm, 20mm, 5mm), move(cylinder(16mm, 20mm, datum_z()), 10mm, 10mm, \
+         -5mm));",
+        Faces(&[(1, "Cylinder", "intersect > move_ > cylinder"), (2, "Plane", "intersect > box_")]);
+    ShapeKind::Fuse => fuse, NONE,
+        "emit fuse(box(40mm, 20mm, 5mm), move(box(10mm, 20mm, 5mm), 35mm, 0mm, 0mm), \
+         move(cylinder(6mm, 20mm, datum_z()), 10mm, 10mm, 2mm));",
+        Faces(&[(1, "Cylinder", "fuse > move_ > cylinder"), (9, "Plane", "fuse > box_"),
+                (5, "Plane", "fuse > move_ > box_"), (1, "Plane", "fuse > move_ > cylinder")]);
+    ShapeKind::Union => union, NONE,
+        "emit union(box(4mm, 2mm, 5mm), move(cylinder(6mm, 20mm, datum_z()), 10mm, 10mm, 2mm));",
+        Faces(&[(1, "Cylinder", "union > move_ > cylinder"), (6, "Plane", "union > box_"),
+                (2, "Plane", "union > move_ > cylinder")]);
+    ShapeKind::LinearPattern { .. } => linear_pattern, NONE,
+        "emit linear_pattern(cylinder(6mm, 5mm, datum_z()), 3, 10mm, datum_z());",
+        Faces(&[(1, "Cylinder", "linear_pattern > cylinder#0"),
+                (1, "Cylinder", "linear_pattern > cylinder#1"),
+                (1, "Cylinder", "linear_pattern > cylinder#2"),
+                (2, "Plane", "linear_pattern > cylinder#0"),
+                (2, "Plane", "linear_pattern > cylinder#1"),
+                (2, "Plane", "linear_pattern > cylinder#2")]);
+    ShapeKind::CircularPattern { .. } => circular_pattern, NONE,
+        "emit circular_pattern(cylinder(6mm, 5mm, datum_z()), 3, 20mm, datum_z());",
+        Faces(&[(1, "Cylinder", "circular_pattern > cylinder#0"),
+                (1, "Cylinder", "circular_pattern > cylinder#1"),
+                (1, "Cylinder", "circular_pattern > cylinder#2"),
+                (2, "Plane", "circular_pattern > cylinder#0"),
+                (2, "Plane", "circular_pattern > cylinder#1"),
+                (2, "Plane", "circular_pattern > cylinder#2")]);
+    ShapeKind::Fillet { .. } => fillet, NONE,
+        "emit fillet(box(50mm, 30mm, 20mm), 4mm);",
+        Faces(&[(12, "Cylinder", "fillet"), (6, "Plane", "fillet > box_"), (8, "Sphere", "fillet")]);
+    ShapeKind::Chamfer { .. } => chamfer, NONE,
+        "emit chamfer(box(50mm, 30mm, 20mm), 4mm);",
+        Faces(&[(20, "Plane", "chamfer"), (6, "Plane", "chamfer > box_")]);
+    ShapeKind::FilletEdges { .. } => fillet_edges, NONE,
+        "let b = box(50mm, 30mm, 20mm); emit fillet_edges(b.edge_vertical, 5mm);",
+        Faces(&[(4, "Cylinder", "fillet_edges"), (6, "Plane", "fillet_edges > box_")]);
+    ShapeKind::ChamferEdges { .. } => chamfer_edges, NONE,
+        "let b = box(50mm, 30mm, 20mm); emit chamfer_edges(b.edge_top, 2mm);",
+        Faces(&[(4, "Plane", "chamfer_edges"), (6, "Plane", "chamfer_edges > box_")]);
+    ShapeKind::FilletIn { .. } => fillet_in, NONE,
+        "emit fillet_in(box(50mm, 30mm, 20mm), 2mm, move(box(60mm, 4mm, 4mm), -5mm, -2mm, \
+         18mm));",
+        Faces(&[(1, "Cylinder", "fillet_in"), (6, "Plane", "fillet_in > box_")]);
+    ShapeKind::ChamferIn { .. } => chamfer_in, NONE,
+        "emit chamfer_in(box(50mm, 30mm, 20mm), 2mm, move(box(60mm, 4mm, 4mm), -5mm, -2mm, \
+         18mm));",
+        Faces(&[(1, "Plane", "chamfer_in"), (6, "Plane", "chamfer_in > box_")]);
+    ShapeKind::Shell { .. } => shell, NONE,
+        "let b = box(50mm, 30mm, 20mm); emit shell(b, b.face_top, 2mm);",
+        Faces(&[(5, "Plane", "shell"), (6, "Plane", "shell > box_")]);
+    ShapeKind::ImportedSolid { .. } => imported, "import_geometry cube \"cube.step\";",
+        "emit cut(cube, cylinder(4mm, 100mm, datum_z()));",
+        Faces(&[(6, "Plane", "~imported")]);
+    ShapeKind::ImportedAssembly { .. } => imported_assembly, "import_assembly asm \"asm.step\";",
+        "emit asm;",
+        Faces(&[(1, "Cylinder", "~imported_assembly"), (8, "Plane", "~imported_assembly")]);
+    ShapeKind::PocketToFit { .. } => pocket_to_fit, "import_geometry plug \"plug.step\";",
+        "emit pocket_to_fit(box(60mm, 40mm, 25mm), plug.mate_outer, g6);",
+        Faces(&[(1, "Cylinder", "pocket_to_fit"), (6, "Plane", "pocket_to_fit > box_")]);
+    ShapeKind::InsertionBevel { .. } => insertion_bevel, "import_geometry plug \"plug.step\";",
+        "let pocket = pocket_to_fit(box(60mm, 40mm, 25mm), plug.mate_outer, g6); emit \
+         insertion_bevel(pocket, pocket.edge_top, plug.mate_outer, 0.15mm, 3mm, g6);",
+        Faces(&[(1, "Cone", "insertion_bevel"), (1, "Cylinder", "insertion_bevel > pocket_to_fit"),
+                (6, "Plane", "insertion_bevel > pocket_to_fit > box_")]);
+    ShapeKind::InsertionChannel { .. } => insertion_channel, "import_geometry widget \"widget.step\";",
+        "let block = box(60mm, 40mm, 40mm); emit insertion_channel(block, widget, \
+         block.face_top, 14mm, 0.3mm);",
+        Faces(&[(4, "Cylinder", "insertion_channel"), (4, "Extrusion", "insertion_channel"),
+                (1, "Plane", "insertion_channel"), (6, "Plane", "insertion_channel > box_")]);
+}
+
+fn show(design: &Design, o: &FaceOrigin) -> String {
+    let steps: Vec<String> = o
+        .path
+        .iter()
+        .map(|s| {
+            let n = name(&design.shapes[s.shape.0].kind);
+            match s.copy {
+                Some(c) => format!("{n}#{c}"),
+                None => n.to_string(),
+            }
+        })
+        .collect();
+    format!("{}{}", if o.exact { "" } else { "~" }, steps.join(" > "))
+}
+
+fn vendor(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/vendor")
+        .join(file)
+}
+
+/// A project directory with `main.datum` and the supplied files next to it.
+fn project(items: &str, body: &str) -> (tempfile::TempDir, Design) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The search for a project file (`datum.toml`) stops here, whatever lies in the temp dir.
+    std::fs::create_dir(dir.path().join(".git")).expect("mkdir");
+    for f in ["cube.step", "plug.step", "widget.step"] {
+        std::fs::copy(vendor(f), dir.path().join(f)).expect("copy");
+    }
+    if items.contains("asm.step") {
+        let mut b = OcctBackend::new();
+        let a = b.box3(10.0, 10.0, 10.0).expect("box");
+        let c = b.cylinder(5.0, 10.0).expect("cylinder");
+        let c = b.translate(c, 30.0, 0.0, 0.0).expect("move");
+        let asm = b.compound(&[a, c]).expect("compound");
+        b.write_step(asm, &dir.path().join("asm.step"))
+            .expect("STEP");
+    }
+    let path = dir.path().join("main.datum");
+    std::fs::write(
+        &path,
+        format!("{items}\nfn main() {{ process fdm; {body} }}\n"),
+    )
+    .expect("write");
+    let r = compile_path(&path);
+    assert!(r.accepted(), "{body}: {:?}", r.diagnostics);
+    (dir, r.design.expect("design"))
+}
+
+fn source(src: &str) -> Design {
+    let r = compile(src);
+    assert!(r.accepted(), "{src}: {:?}", r.diagnostics);
+    r.design.expect("design")
+}
+
+/// A backend that builds every shape itself.
+fn plain() -> OcctBackend {
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    b.set_geom_memo(false);
+    b.set_lowering_memo(false);
+    b.set_parallel_lowering(false);
+    b
+}
+
+fn last_of(design: &Design, kind: &str) -> ShapeId {
+    let shapes = design.shapes.iter().rev();
+    let mut found = shapes.filter(|s| name(&s.kind) == kind);
+    found.next().unwrap_or_else(|| panic!("no {kind}")).id
+}
+
+/// The emitted shape of a fixture: the last one nothing else reads.
+fn emitted(design: &Design) -> ShapeId {
+    let read = |id| design.shapes.iter().any(|s| s.inputs.contains(&id));
+    let mut roots = design.shapes.iter().rev().filter(|s| !read(s.id));
+    roots.next().expect("a root").id
+}
+
+fn lower(design: &Design, b: &mut OcctBackend, root: ShapeId) -> Handle {
+    let lowered = lower_shape_to(design, b, root);
+    lowered.unwrap_or_else(|e| panic!("{e:?}")).0
+}
+
+fn origins(design: &Design, b: &mut OcctBackend, root: ShapeId, h: Handle) -> Vec<FaceOrigin> {
+    let out = face_origins(design, b, root, h).expect("origins");
+    assert_eq!(out.len(), b.face_count(h).expect("faces"), "one per face");
+    for o in &out {
+        // A path is one through the construction tree, from the root.
+        assert_eq!(o.path.first().map(|s| s.shape), Some(root));
+        for pair in o.path.windows(2) {
+            let above = &design.shapes[pair[0].shape.0];
+            assert!(above.inputs.contains(&pair[1].shape), "{o:?}");
+        }
+    }
+    out
+}
+
+/// Area and centroid of every face, by ordinal (shapes within 400 mm of the origin).
+fn places(b: &mut OcctBackend, h: Handle) -> Vec<[f64; 4]> {
+    let all = b.box3(800.0, 800.0, 800.0).expect("box");
+    let all = b.translate(all, -400.0, -400.0, -400.0).expect("move");
+    let faces = b.faces_in_region(h, all).expect("faces");
+    assert_eq!(faces.len(), b.face_count(h).expect("faces"));
+    let place = |f: &datum_core::geom::RegionFace| {
+        let [x, y, z] = f.centroid;
+        [f.area, x, y, z]
+    };
+    faces.iter().map(place).collect()
+}
+
+fn near(a: [f64; 4], b: [f64; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6)
+}
+
+// Value: protects=every construction kind names the maker of every face of it; fails_when=a
+// kind is added without a fixture (does not compile), an operation stops recording, or a
+// face goes to the wrong node; why_new=new; seam=none; no_claim=every parameter combination
+#[test]
+fn census_every_kind_names_the_maker_of_each_face() {
+    for (kind, f) in fixtures() {
+        let (_dir, mut design) = project(f.items, f.body);
+        let mut b = plain();
+        let expected = match f.expect {
+            Faces(faces) => faces,
+            NoGeometry(why) => {
+                // No source writes an opaque shape: the fixture's only solid becomes one.
+                if kind == "opaque" {
+                    let last = design.shapes.last_mut().expect("a shape");
+                    last.kind = ShapeKind::Opaque;
+                }
+                let at = last_of(&design, kind);
+                assert!(
+                    lower_shape_to(&design, &mut b, at).is_err(),
+                    "{kind}: {why}"
+                );
+                continue;
+            }
+        };
+        let root = last_of(&design, kind);
+        let h = lower(&design, &mut b, root);
+        let surfaces = b.face_surface_types(h).expect("surface types");
+        let mut found: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for (o, s) in origins(&design, &mut b, root, h).iter().zip(&surfaces) {
+            let face = (format!("{s:?}"), show(&design, o));
+            *found.entry(face).or_default() += 1;
+        }
+        let expected: BTreeMap<(String, String), usize> = expected
+            .iter()
+            .map(|&(n, surface, path)| ((surface.to_string(), path.to_string()), n))
+            .collect();
+        assert_eq!(found, expected, "{kind}");
+        // Only supplied geometry may be approximate: it has no construction to name.
+        let supplied = matches!(kind, "imported" | "imported_assembly");
+        let approximate = found.keys().any(|(_, path)| path.starts_with('~'));
+        assert_eq!(approximate, supplied, "{kind}");
+    }
+}
+
+// Value: protects=THE promise: the bore's wall is the bore's, by the node's identity and not
+// only its kind, and the plate keeps its own faces; fails_when=faces of two like operands are
+// swapped; why_new=new; seam=none; no_claim=the viewer's picking
+#[test]
+fn a_bore_wall_names_its_own_bore() {
+    let design = source(
+        "fn main() { process fdm; let z = datum_z(); let plate = box(60mm, 20mm, 5mm);
+         let a = move(cylinder(6mm, 9mm, z), 10mm, 10mm, -2mm);
+         let b = move(cylinder(6mm, 9mm, z), 30mm, 10mm, -2mm);
+         let c = move(cylinder(6mm, 9mm, z), 50mm, 10mm, -2mm);
+         emit cut(cut(cut(plate, a), b), c); }",
+    );
+    let root = emitted(&design);
+    let mut b = plain();
+    let h = lower(&design, &mut b, root);
+    let found = origins(&design, &mut b, root, h);
+    let mut bores = 0;
+    for (o, at) in found.iter().zip(places(&mut b, h)) {
+        assert!(o.exact);
+        let maker = &design.shapes[o.node().expect("a path").0];
+        match maker.kind {
+            ShapeKind::Cylinder { .. } => {
+                // The move above the cylinder says where the bore is: the wall is there.
+                let above = &design.shapes[o.path[o.path.len() - 2].shape.0];
+                let ShapeKind::Translate { dx, .. } = &above.kind else {
+                    panic!("{above:?}");
+                };
+                assert!((dx.value - at[1]).abs() < 1e-6, "{o:?} at {at:?}");
+                bores += 1;
+            }
+            ShapeKind::Box { .. } => {}
+            _ => panic!("{maker:?}"),
+        }
+    }
+    assert_eq!((bores, found.len()), (3, 9));
+}
+
+// Value: protects=a pattern's copy index is the copy the face is on, also through operations on
+// the base and below another node; fails_when=copies are numbered in another order or lost
+// above the pattern; why_new=new; seam=none; no_claim=none
+#[test]
+fn a_pattern_face_names_the_copy_it_is_on() {
+    let design = source(
+        "fn main() { process fdm; let z = datum_z();
+         let ring = bore_hole(cylinder(8mm, 4mm, z), 4mm, z);
+         emit move(linear_pattern(ring, 4, 10mm, z), 0mm, 0mm, 100mm); }",
+    );
+    let root = emitted(&design);
+    let mut b = plain();
+    let h = lower(&design, &mut b, root);
+    let found = origins(&design, &mut b, root, h);
+    let mut per_copy = [0; 4];
+    for (o, at) in found.iter().zip(places(&mut b, h)) {
+        // move > pattern > ring#k [> cylinder]
+        let OriginStep { copy, .. } = o.path[2];
+        let copy = copy.expect("a copy") as usize;
+        assert!(o.exact && o.path[0].copy.is_none() && o.path[1].copy.is_none());
+        assert_eq!(copy, ((at[3] - 100.0) / 10.0).floor() as usize, "{at:?}");
+        per_copy[copy] += 1;
+    }
+    assert_eq!(per_copy, [4; 4]);
+
+    // One copy is the base itself: nothing repeats, so there is no copy to name.
+    let one = source(
+        "fn main() { process fdm; let z = datum_z();
+         emit linear_pattern(cylinder(8mm, 4mm, z), 1, 10mm, z); }",
+    );
+    let (root, mut b) = (emitted(&one), plain());
+    let h = lower(&one, &mut b, root);
+    for o in origins(&one, &mut b, root, h) {
+        assert_eq!(show(&one, &o), "linear_pattern > cylinder");
+    }
+}
+
+// Value: protects=face ordinals survive every way a shape is moved or copied, which a move's
+// recorded history ("the same faces, in order") takes for granted; fails_when=a kernel
+// version rebuilds a moved shape in another face order; why_new=nothing asserted it;
+// seam=none; no_claim=none
+#[test]
+fn moving_or_copying_a_shape_keeps_its_face_order() {
+    let design = source(
+        "fn main() { process fdm; let z = datum_z(); let b = box(50mm, 30mm, 20mm);
+         let cup = shell(b, b.face_top, 3mm);
+         let pin = move(fillet(box(9mm, 9mm, 30mm), 2mm), 4mm, 5mm, 1mm);
+         emit cut(fuse(cup, pin), move(cylinder(6mm, 90mm, z), 30mm, 15mm, -5mm)); }",
+    );
+    let root = emitted(&design);
+    let mut b = plain();
+    let h = lower(&design, &mut b, root);
+    let (at, from) = (places(&mut b, h), origins(&design, &mut b, root, h));
+    let slot = b.memo_keep(h).expect("keep");
+    let quarter = std::f64::consts::FRAC_PI_2;
+    type Map = fn([f64; 4]) -> [f64; 4];
+    let moved: [(Handle, Map); 6] = [
+        (
+            b.translate(h, 1.0, 2.0, 3.0).expect("move"),
+            |[a, x, y, z]| [a, x + 1.0, y + 2.0, z + 3.0],
+        ),
+        (b.rotate_z(h, quarter).expect("turn"), |[a, x, y, z]| {
+            [a, -y, x, z]
+        }),
+        (
+            b.rotate(h, 1.0, 0.0, 0.0, quarter).expect("turn"),
+            |[a, x, y, z]| [a, x, -z, y],
+        ),
+        (
+            b.mirror(h, 1.0, 0.0, 0.0).expect("mirror"),
+            |[a, x, y, z]| [a, -x, y, z],
+        ),
+        (
+            b.locate(h, [0.0, 0.0, 1.0], quarter, [1.0, 0.0, 0.0])
+                .expect("locate"),
+            |[a, x, y, z]| [a, 1.0 - y, x, z],
+        ),
+        (b.memo_instance(slot).expect("copy"), |f| f),
+    ];
+    for (i, (m, map)) in moved.into_iter().enumerate() {
+        for (was, is) in at.iter().zip(places(&mut b, m)) {
+            assert!(near(map(*was), is), "move {i}: {was:?} became {is:?}");
+        }
+        // A rigid move answers for the same root. The last one is a bare copy that no lowering
+        // asked for: it is known to be nothing, so nothing is claimed about it.
+        let found = origins(&design, &mut b, root, m);
+        if i < 5 {
+            assert_eq!(found, from, "move {i}");
+        } else {
+            assert!(found.iter().all(|o| !o.exact && o.path.len() == 1));
+        }
+    }
+}
+
+// Value: protects=two coplanar faces merged by a fuse keep the first operand's name, whatever
+// order the kernel lists them in; fails_when=the last contributor wins or the pick depends on
+// the kernel; why_new=new; seam=none; no_claim=none
+#[test]
+fn a_face_two_parts_share_goes_to_the_first() {
+    for flip in [false, true] {
+        // Two plates that overlap in x = 10..20, flush at the top and the bottom.
+        let order = if flip { "b, a" } else { "a, b" };
+        let design = source(&format!(
+            "fn main() {{ process fdm; let a = box(20mm, 10mm, 5mm);
+             let b = move(box(20mm, 10mm, 5mm), 10mm, 0mm, 0mm); emit fuse({order}); }}"
+        ));
+        let root = emitted(&design);
+        let mut b = plain();
+        let h = lower(&design, &mut b, root);
+        let found = origins(&design, &mut b, root, h);
+        let first = design.shapes[root.0].inputs[0];
+        let mut shared = 0;
+        for (o, [_, x, _, z]) in found.iter().zip(places(&mut b, h)) {
+            assert!(o.exact);
+            if (x - 15.0).abs() < 1e-6 && (z < 1e-6 || z > 5.0 - 1e-6) {
+                assert_eq!(o.path[1].shape, first, "flip {flip}");
+                shared += 1;
+            }
+        }
+        assert_eq!(
+            shared, 2,
+            "the overlap's top and bottom are faces of their own"
+        );
+    }
+}
+
+// Value: protects=a tool's faces are exact even on a body without history, and the body's are
+// flagged at the node that brought it in; fails_when="unknown" spreads to faces the kernel does
+// know, or an imported face passes as exact; why_new=new; seam=none; no_claim=none
+#[test]
+fn cutting_an_imported_body_flags_only_the_imported_faces() {
+    let (_dir, design) = project(
+        "import_geometry cube \"cube.step\";",
+        "emit cut(cube, move(cylinder(4mm, 100mm, datum_z()), 1mm, 1mm, -50mm));",
+    );
+    let root = last_of(&design, "cut");
+    let mut b = plain();
+    let h = lower(&design, &mut b, root);
+    let mut found: Vec<String> = origins(&design, &mut b, root, h)
+        .iter()
+        .map(|o| show(&design, o))
+        .collect();
+    found.sort();
+    found.dedup();
+    assert_eq!(found, ["cut > move_ > cylinder", "~cut > imported"]);
+}
+
+// Value: protects=each member of an assembly answers for itself at its solved place, and a
+// union of one part and a cut_opt that missed (whose result IS the part) still name both nodes;
+// fails_when=the union's record overwrites its member's; why_new=new; seam=none; no_claim=none
+#[test]
+fn a_node_that_changes_nothing_shares_its_inputs_faces() {
+    let design = source(
+        "fn main() { process fdm; let p = box(10mm, 10mm, 10mm);
+         emit union(cut_opt(p, move(box(1mm, 1mm, 1mm), 50mm, 0mm, 0mm))); }",
+    );
+    let (root, opt) = (emitted(&design), last_of(&design, "cut_opt"));
+    let mut b = plain();
+    let h = lower(&design, &mut b, root);
+    for (from, path) in [(root, "union > cut_opt > box_"), (opt, "cut_opt > box_")] {
+        for o in origins(&design, &mut b, from, h) {
+            assert_eq!(show(&design, &o), path);
+        }
+    }
+}
+
+struct AllOrigins {
+    root: Vec<FaceOrigin>,
+    placed: BTreeMap<ShapeId, Vec<FaceOrigin>>,
+}
+
+/// Origins of the emitted shape and of every placed part, as `lower_with_placements` hands
+/// them to a viewer.
+fn all_origins(design: &Design, b: &mut OcctBackend) -> Option<AllOrigins> {
+    let (h, placements) = lower_with_placements(design, b).ok()?;
+    // The lowering records the root last.
+    let &(root, _) = placements.iter().rev().find(|(_, p)| *p == h)?;
+    let mut placed = BTreeMap::new();
+    for (id, h) in placements {
+        placed
+            .entry(id)
+            .or_insert_with(|| origins(design, b, id, h));
+    }
+    let root = origins(design, b, root, h);
+    Some(AllOrigins { root, placed })
+}
+
+/// Every shape of `found` has the origins `expected` has for it, with the first difference in
+/// the message. (A compound read back from the cache does not place the pieces of its fuses.)
+fn assert_same(design: &Design, found: &AllOrigins, expected: &AllOrigins, how: &str) {
+    let parts = found.placed.iter().map(|(id, a)| (a, &expected.placed[id]));
+    for (a, b) in std::iter::once((&found.root, &expected.root)).chain(parts) {
+        assert_eq!(a.len(), b.len(), "{how}");
+        for (i, (a, b)) in a.iter().zip(b).enumerate() {
+            let (x, y) = (show(design, a), show(design, b));
+            assert_eq!(a, b, "{how}: face {i}: {x} instead of {y}");
+        }
+    }
+}
+
+/// The lowerings of a process share one limit on workers, so the tests that need some take
+/// turns.
+fn workers_for_me() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One way to come by the shapes of a design.
+fn backend(memo: bool, parallel: bool, cache: Option<&Path>) -> OcctBackend {
+    let mut b = plain();
+    b.set_geom_memo(memo);
+    b.set_parallel_lowering(parallel);
+    b.set_geom_cache_dir(cache.map(Path::to_path_buf));
+    // Every cacheable shape is stored, not only the dear ones.
+    b.set_geom_cache_min_build(std::time::Duration::ZERO);
+    b
+}
+
+/// Many parts with shared, patterned and fused pieces: every reuse path has work.
+const MANY: &str = "
+    fn foot(x: Length) -> Solid {
+        let z = datum_z(); let b = box(12mm, 12mm, 8mm);
+        let body = fuse(fillet_edges(b.edge_vertical, 2mm), move(cylinder(6mm, 20mm, z), 6mm, 6mm, 0mm));
+        return move(cut(body, move(cylinder(3mm, 30mm, z), 6mm, 6mm, -1mm)), x, 0mm, 0mm);
+    }
+    fn rail(y: Length) -> Solid {
+        let z = datum_z();
+        let row = linear_pattern(cylinder(2mm, 30mm, z), 3, 40mm, z);
+        return move(fuse(rotate(box(4mm, 8mm, 110mm), 0, 0, 1, 0deg), row), 0mm, y, 0mm);
+    }
+    fn main() { process fdm;
+        emit union(foot(0mm), foot(30mm), foot(60mm), rail(40mm), rail(60mm),
+                   union(foot(90mm), mirror(foot(90mm), 1, 0, 0)));
+    }";
+
+// Value: protects=origins do not depend on how a shape came about: built, copied by the memo,
+// lowered by a worker, read from a cold or warm cache, or in which process; fails_when=a reuse
+// path drops or misplaces a table, or a shape read back has another face order; why_new=each
+// path carries the table separately; seam=none; no_claim=none
+#[test]
+fn every_way_to_come_by_a_shape_gives_the_same_origins() {
+    let _turn = workers_for_me();
+    let design = source(MANY);
+    let expected = all_origins(&design, &mut backend(false, false, None)).expect("lowers");
+    let check = |b: &mut OcctBackend, how: &str| {
+        let found = all_origins(&design, b).expect("lowers");
+        assert_same(&design, &found, &expected, how);
+    };
+    assert!(expected.root.iter().all(|o| o.exact));
+
+    let mut memo = backend(true, false, None);
+    check(&mut memo, "a memo copy");
+    assert!(memo.geom_memo_stats().hits > 0);
+
+    let adopted = jobs_adopted();
+    let mut workers = backend(true, true, None);
+    check(&mut workers, "a worker");
+    assert!(jobs_adopted() > adopted, "no worker lowered anything");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cold = backend(false, false, Some(dir.path()));
+    check(&mut cold, "a cold cache");
+    assert!(cold.geom_cache_stats().stores > 0);
+    let mut warm = backend(false, false, Some(dir.path()));
+    check(&mut warm, "a warm cache");
+    let stats = warm.geom_cache_stats();
+    assert!(stats.hits > 0 && stats.misses == 0, "{stats:?}");
+
+    // The next process reads what this one stored.
+    let exe = std::env::current_exe().expect("test binary");
+    let out = std::process::Command::new(exe)
+        .args(["--exact", "the_next_process", "--ignored", "--nocapture"])
+        .env("DATUM_TEST_ORIGINS_CACHE", dir.path())
+        .output()
+        .expect("run");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains(&format!("{:?}", expected.root)), "{stdout}");
+}
+
+#[test]
+#[ignore = "run by every_way_to_come_by_a_shape_gives_the_same_origins"]
+fn the_next_process() {
+    let dir = std::env::var_os("DATUM_TEST_ORIGINS_CACHE").expect("the cache directory");
+    let mut b = backend(true, true, Some(Path::new(&dir)));
+    let found = all_origins(&source(MANY), &mut b).expect("lowers");
+    assert!(b.geom_cache_stats().misses == 0);
+    println!("{:?}", found.root);
+}
+
+/// Every example (each file, each sub-directory as a module).
+fn examples() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir).expect("read examples/");
+        let mut entries: Vec<PathBuf> = entries.map(|e| e.expect("entry").path()).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                out.push(p.clone());
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "datum") {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        &mut out,
+    );
+    out
+}
+
+// Value: protects=on real designs too, every face of every part has an origin, the same one on
+// every path, and only supplied geometry is approximate; fails_when=a design reaches an
+// operation the fixtures do not; why_new=the fixtures are small; seam=none; no_claim=designs
+// outside examples/
+#[test]
+fn the_examples_have_exact_origins_on_every_path() {
+    let _turn = workers_for_me();
+    let (mut faces, mut exact, mut designs) = (0usize, 0usize, 0usize);
+    for path in examples() {
+        let Some(design) = compile_path(&path).design else {
+            continue;
+        };
+        let Some(expected) = all_origins(&design, &mut backend(false, false, None)) else {
+            continue;
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (how, mut b) in [
+            ("workers", backend(true, true, None)),
+            ("cold cache", backend(true, false, Some(dir.path()))),
+            ("warm cache", backend(true, false, Some(dir.path()))),
+        ] {
+            let found = all_origins(&design, &mut b).expect("lowers");
+            let how = format!("{} ({how})", path.display());
+            assert_same(&design, &found, &expected, &how);
+        }
+        designs += 1;
+        for o in &expected.root {
+            faces += 1;
+            exact += usize::from(o.exact);
+            let supplied = o.node().is_some_and(|n| {
+                let kind = &design.shapes[n.0].kind;
+                matches!(
+                    kind,
+                    ShapeKind::ImportedSolid { .. } | ShapeKind::ImportedAssembly { .. }
+                )
+            });
+            assert!(o.exact || supplied, "{}: {o:?}", path.display());
+        }
+    }
+    eprintln!("{designs} designs, {faces} faces, {exact} exact");
+    assert!(designs > 40, "{designs}");
+}
+
+// Value: protects=origins go with their shapes when the arena releases them, so a shape in a
+// reused slot never answers with the released one's; fails_when=the record outlives the shape;
+// why_new=new; seam=none; no_claim=none
+#[test]
+fn a_released_shape_takes_its_origins_with_it() {
+    let design = source("fn main() { process fdm; emit box(1mm, 2mm, 3mm); }");
+    let root = emitted(&design);
+    let mut b = plain();
+    let mark = b.arena_mark();
+    let h = lower(&design, &mut b, root);
+    b.arena_truncate(mark).expect("release");
+    assert!(face_origins(&design, &mut b, root, h).is_err());
+    let other = b.cylinder(1.0, 1.0).expect("cylinder");
+    assert!(origins(&design, &mut b, root, other)
+        .iter()
+        .all(|o| !o.exact));
+    let again = lower(&design, &mut b, root);
+    assert!(origins(&design, &mut b, root, again)
+        .iter()
+        .all(|o| o.exact));
+}
