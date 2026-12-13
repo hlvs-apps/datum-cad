@@ -39,7 +39,10 @@ use crate::serve;
 type Input = Box<dyn AsyncRead + Send + Unpin>;
 type Output = Box<dyn AsyncWrite + Send + Unpin>;
 
-pub fn run(setup: Setup) -> ExitCode {
+pub fn run(mut setup: Setup) -> ExitCode {
+    // Asked now and not at the first build: once `datum` is installed anew, the system names
+    // the file of this process "datum (deleted)".
+    setup.datum_exe = setup.datum_exe.or_else(|| std::env::current_exe().ok());
     let fail = |why: String| {
         eprintln!("error: {why}");
         ExitCode::from(2)
