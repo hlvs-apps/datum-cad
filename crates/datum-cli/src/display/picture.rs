@@ -287,6 +287,11 @@ fn legend(
             .map(|i| scene.nodes[*i as usize].name.clone())
             .collect()
     };
+    // From the part down: a big machine repeats these names by the hundred.
+    let short = |node: u32| {
+        let above = scene.part_of(node).map_or(0, |p| scene.path(p).len() - 1);
+        path(node)[above..].join(" > ")
+    };
     let plain = spec.color_by == ColorBy::Plain;
     let entries: Vec<LegendEntry> = (ranked.iter().filter(|_| !plain))
         .map(|(node, _)| {
@@ -306,7 +311,7 @@ fn legend(
                 pixels: pixels.get(node).copied().unwrap_or(0),
                 same_color_as: (ranked.iter())
                     .filter(|(other, _)| other != node && color_of[other] == color)
-                    .map(|(other, _)| path(*other).join(" > "))
+                    .map(|(other, _)| short(*other))
                     .collect(),
             }
         })

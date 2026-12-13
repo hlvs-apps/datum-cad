@@ -39,19 +39,42 @@ pub(crate) fn text(r: &Report) -> String {
         ));
     }
     for (i, f) in r.found.iter().enumerate() {
+        // Two faces of one bore: the step was said already.
+        let same = i > 0 && f.pick.path == r.found[i - 1].pick.path;
         if i > 0 {
-            out.push_str("also there:\n");
+            out.push_str(if same {
+                "also there, of the same step:\n"
+            } else {
+                "also there:\n"
+            });
         }
-        hit(&mut out, f);
+        hit(&mut out, f, !same);
     }
     out
 }
 
-fn hit(out: &mut String, f: &Found) {
+/// One face; `with_step`: also the part, the step and where that step comes from.
+fn hit(out: &mut String, f: &Found, with_step: bool) {
     let mut line = |label: &str, text: &str| {
         out.push_str(format!("  {label:<9}{text}").trim_end());
         out.push('\n');
     };
+    if with_step {
+        step(&mut line, f);
+    }
+    if let Some(face) = &f.pick.face {
+        line("surface", &surface(&face.surface));
+        line("face", &facts(face));
+        if !face.exact {
+            line(
+                "origin",
+                "approximate: the kernel cannot tell which step inside this one made the face",
+            );
+        }
+    }
+}
+
+fn step(line: &mut impl FnMut(&str, &str), f: &Found) {
     line(
         "distance",
         &if f.distance <= ON_IT {
@@ -108,16 +131,6 @@ fn hit(out: &mut String, f: &Found) {
                 };
                 line("loop", &format!("{}  {now}", place(at)));
             }
-        }
-    }
-    if let Some(face) = &f.pick.face {
-        line("surface", &surface(&face.surface));
-        line("face", &facts(face));
-        if !face.exact {
-            line(
-                "origin",
-                "approximate: the kernel cannot tell which step inside this one made the face",
-            );
         }
     }
 }

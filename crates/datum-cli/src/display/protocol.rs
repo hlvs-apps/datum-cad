@@ -133,6 +133,7 @@ pub struct LegendEntry {
     pub chain: Vec<ChainStep>,
     /// Pixels of exactly this colour that show it, over all views.
     pub pixels: u64,
-    /// Other entries drawn in the same colour: tell them apart by place.
+    /// Other entries drawn in the same colour, each from its part down: tell them apart by
+    /// place.
     pub same_color_as: Vec<String>,
 }
