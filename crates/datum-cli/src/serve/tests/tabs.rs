@@ -198,6 +198,41 @@ async fn two_tabs_send_at_once() {
     assert_eq!(bench.session.messages().await.unwrap().len(), 2);
 }
 
+/// The agent waits in `inbox`, so a message is delivered in the moment it is sent. An older
+/// state that came after would stay on screen: "queued, the agent is not listening".
+#[tokio::test]
+async fn a_tab_hears_every_state_of_its_message_once_and_in_order() {
+    let bench = Bench::new().await;
+    let mut tab = Browser::connect(&bench).await;
+    tab.greeting().await;
+    let session = bench.session.clone();
+    let inbox = tokio::spawn(async move { session.inbox(Duration::from_secs(3600)).await });
+    let listens = |msg| match msg {
+        ServerMsg::Agent { link } => Some(link),
+        _ => None,
+    };
+    assert_eq!(tab.until(listens).await, AgentLink::Polling);
+
+    let send = ClientMsg::Send(message("a", 0));
+    tab.say(&send).await;
+    assert_eq!(soon(inbox).await.unwrap().unwrap().len(), 1);
+    // Sent again after a lost connection: the tab must hear that it had arrived.
+    tab.say(&send).await;
+    tab.say(&ClientMsg::SaveParams).await;
+    let mut states = Vec::new();
+    tab.until(|msg| match msg {
+        ServerMsg::Message(r) => {
+            states.push(r.state);
+            None
+        }
+        // The refused save is the end of what there is to hear.
+        other => failed(other),
+    })
+    .await;
+    use MessageState::{Delivered, Queued};
+    assert_eq!(states, [Queued, Delivered, Delivered]);
+}
+
 /// One tab stops reading in the middle of a scene bigger than any socket buffer. The session
 /// and the other tab go on; once it reads again, it gets the newest scene and not all of them.
 #[tokio::test(flavor = "multi_thread")]

@@ -59,6 +59,23 @@ fn two_bores_give_their_axis_distance_first_as_an_estimate_then_exactly() {
     assert!(rig.view.get().look.dimensions.is_empty());
 }
 
+/// In the panel on the right while that is open, so that the model stays in sight; else over
+/// the view.
+#[test]
+fn the_numbers_are_seen_with_and_without_the_side_panel() {
+    for width in [1280.0, 800.0] {
+        let server = FakeServer::with(demo::scene(12));
+        let mut rig = Rig::sized(server, [width, 700.0], egui::Theme::Light);
+        rig.key(egui::Key::M);
+        rig.hit("bore_hole", 0, "");
+        rig.hit("bore_hole", 2, "");
+        let number = rig.h.get_by_label("60.00 mm").rect();
+        assert_eq!(rig.app().view_rect.contains_rect(number), width < 900.0);
+        rig.click("Stop measuring");
+        assert!(!rig.app().measure.on);
+    }
+}
+
 #[test]
 fn a_late_answer_to_the_first_pick_does_not_pass_for_the_pair() {
     let mut rig = Rig::ready();

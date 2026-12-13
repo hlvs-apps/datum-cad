@@ -10,7 +10,7 @@ fn a_click_takes_the_deepest_step_and_says_where_it_comes_from() {
     rig.must_say("A step of 2101_kopf, made with cylinder");
     rig.must_say("kopf.datum:42");
     rig.must_say("cylinder(d: 6mm, h: 20mm)");
-    rig.must_say("called from kopf.datum:88 (in bore_row)");
+    rig.must_say("bore_row, called from kopf.datum:88");
     rig.must_say("pass i = 2 of the loop at kopf.datum:41");
     rig.must_say("Bore wall");
     // The same bore is marked in the view and in the tree, which opened up to it.
@@ -87,13 +87,12 @@ fn an_approximate_face_is_called_so() {
 #[test]
 fn a_double_click_zooms_without_turning() {
     let mut rig = Rig::ready();
-    let before = rig.view.get().camera.unwrap();
     rig.hit("bore_hole", 2, "double");
-    let after = rig.view.get().camera.unwrap();
-    assert!(after.height < before.height / 4.0);
-    assert_eq!(after.target, [75.0, 40.0, 66.0]);
     rig.key(egui::Key::F);
-    assert!(rig.view.get().camera.unwrap().height > 80.0);
+    let bore = rig.node("bore_hole", 2);
+    let view = rig.view.get();
+    assert_eq!(view.fits, [vec![bore], vec![]]);
+    assert!(view.views.is_empty());
 }
 
 #[test]
@@ -123,7 +122,10 @@ fn copy_reference_gives_the_line_the_name_and_the_pass() {
     }
     assert_eq!(
         copied.as_deref(),
-        Some("kopf.datum:42 bore_hole (called from kopf.datum:88, pass i = 2)")
+        Some(
+            "kopf.datum:42 bore_hole (bore_row, called from kopf.datum:88, \
+             pass i = 2 of the loop at kopf.datum:41)"
+        )
     );
 }
 
@@ -200,6 +202,11 @@ fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
     assert!((d - p.offset).abs() < 1e-9 && p.normal[2].abs() < 1e-9);
     assert!(!rig.says("misses the model"));
 
+    // The eye is in front, at -Y: what is nearer to it goes away.
+    rig.click("Cut across Y");
+    let p = plane(&rig).unwrap();
+    assert_eq!((p.normal, p.offset < 0.0), ([0.0, -1.0, 0.0], true));
+
     // The outermost face itself would cut nothing, so the cut starts inside.
     let scene = rig.scene();
     rig.view.click_face(&scene, 0, "");
@@ -209,8 +216,8 @@ fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
     assert_eq!(
         plane(&rig),
         Some(SectionPlane {
-            normal: [-1.0, 0.0, 0.0],
-            offset: -60.0
+            normal: [1.0, 0.0, 0.0],
+            offset: 60.0
         })
     );
 

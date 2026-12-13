@@ -12,6 +12,7 @@
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
+use datum_view_proto::{Curve, Scene};
 use egui_wgpu::wgpu::{self, util::DeviceExt as _};
 
 use super::camera::View;
@@ -59,6 +60,9 @@ struct LineVertex {
     a: [f32; 3],
     b: [f32; 3],
     edge: u32,
+    /// How much room there is around the line, mm, for the shader to fade it where many
+    /// lines would run together into a black patch.
+    room: f32,
 }
 
 /// A triangle of a curved face; the shader draws the line across it where the surface
@@ -280,6 +284,7 @@ impl Renderer {
                 [x, y, z, 0]
             })
             .collect();
+        let rooms = room_around_edges(&model.scene);
         let lines: Vec<LineVertex> = model
             .pieces
             .iter()
@@ -287,6 +292,7 @@ impl Renderer {
                 a: p.a,
                 b: p.b,
                 edge: p.edge,
+                room: rooms[p.edge as usize],
             })
             .collect();
         let mut piece_start = vec![0u32; model.scene.edges.len() + 1];
@@ -444,6 +450,7 @@ impl Renderer {
                 a: narrow(s.point(l.a)),
                 b: narrow(s.point(l.b)),
                 edge: 0,
+                room: 0.0,
             })
             .collect();
         let usage = wgpu::BufferUsages::VERTEX;
@@ -612,6 +619,24 @@ impl MeshBuffers {
         pass.set_vertex_buffer(2, self.faces.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
     }
+}
+
+/// Per edge: its own size, or how wide the narrower of its faces is, whichever is less. The
+/// facets of a gear tooth have long edges close to each other; a small bore has a short one.
+fn room_around_edges(scene: &Scene) -> Vec<f32> {
+    let width = |area: f64, length: f64| area / length.max(1e-6);
+    scene
+        .edges
+        .iter()
+        .map(|e| {
+            let own = match e.curve {
+                Curve::Circle { full: true, .. } => e.length / std::f64::consts::PI,
+                _ => e.length,
+            };
+            let faces = e.faces.iter().filter_map(|f| scene.faces.get(*f as usize));
+            faces.fold(own, |room, f| room.min(width(f.area, e.length))) as f32
+        })
+        .collect()
 }
 
 fn attachment<'a>(
@@ -870,6 +895,7 @@ fn pipelines(
         attribute(Format::Float32x3, 0, 0),
         attribute(Format::Float32x3, 12, 1),
         attribute(Format::Uint32, 24, 2),
+        attribute(Format::Float32, 28, 3),
     ];
     let line = [buffer(
         std::mem::size_of::<LineVertex>() as u64,
@@ -1066,5 +1092,65 @@ fn pipelines(
             samples: 1,
             layout: &both,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datum_view_proto::{BBox, Edge, Face, Surface};
+
+    /// What decides whether a line fades: the facets of a gear tooth (6 mm long, 0.3 mm wide)
+    /// and a small bore must fade early, the edge of a plate never before the plate is tiny.
+    #[test]
+    fn the_room_around_an_edge_is_its_own_size_or_its_narrower_face() {
+        let face = |area| Face {
+            node: 0,
+            exact: true,
+            surface: Surface::Plane {
+                origin: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+            },
+            area,
+            centroid: [0.0; 3],
+            bbox: BBox {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+        };
+        let edge = |curve, length, faces: &[u32]| Edge {
+            curve,
+            length,
+            points: 0,
+            count: 2,
+            faces: faces.into(),
+            smooth: false,
+        };
+        let line = || Curve::Line {
+            direction: [0.0, 0.0, 1.0],
+        };
+        let circle = Curve::Circle {
+            center: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            radius: 1.0,
+            full: true,
+        };
+        let pi = std::f64::consts::PI;
+        let scene = Scene {
+            // A facet, its neighbour, a plate, the wall of a bore 10 deep.
+            faces: [1.8, 1.8, 5000.0, 20.0 * pi].map(face).into(),
+            edges: vec![
+                edge(line(), 6.0, &[0, 1]),
+                edge(circle, 2.0 * pi, &[2, 3]),
+                edge(line(), 100.0, &[2]),
+            ],
+            ..Scene::default()
+        };
+        let rooms = room_around_edges(&scene);
+        let wanted = [0.3, 2.0, 50.0];
+        assert!(
+            rooms.iter().zip(wanted).all(|(r, w)| (r - w).abs() < 1e-5),
+            "{rooms:?}"
+        );
     }
 }

@@ -18,6 +18,8 @@ struct Window {
     look: Look,
     time: f64,
     repaint: bool,
+    /// So much of the window's lower end is taken by something else.
+    below: f32,
 }
 
 impl Window {
@@ -28,6 +30,7 @@ impl Window {
             look: Look::default(),
             time: 0.0,
             repaint: false,
+            below: 0.0,
         }
     }
 
@@ -49,9 +52,13 @@ impl Window {
             ..Default::default()
         };
         let mut out = ViewportOutput::default();
-        let mut full = self
-            .ctx
-            .run_ui(input, |ui| out = self.view.ui(ui, &self.look));
+        let mut full = self.ctx.run_ui(input, |ui| {
+            let mut rect = ui.max_rect();
+            rect.max.y -= self.below;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                out = self.view.ui(ui, &self.look);
+            });
+        });
         full.textures_delta.clear();
         self.repaint = full
             .viewport_output
@@ -415,6 +422,69 @@ fn a_camera_set_by_the_app_arrives_and_a_drag_takes_over() {
     });
     w.settle();
     assert!((w.camera().height - 77.0).abs() < 1e-9);
+}
+
+#[test]
+fn fitting_does_not_turn_and_keeps_clear_of_the_tools() {
+    let mut w = Window::with_cube();
+    w.look.covered = 200.0;
+    w.view.set_camera(Camera {
+        eye: [300.0, -300.0, 0.0],
+        target: [200.0, -200.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+        height: 7.0,
+        perspective: false,
+    });
+    w.settle();
+    let before = back(&w.camera());
+    w.view.fit(&[], &w.look.clone());
+    w.settle();
+    let c = w.camera();
+    let turned = (0..3).map(|k| (back(&c)[k] - before[k]).abs()).sum::<f64>();
+    assert!(turned < 1e-9);
+    // The upper edge of the 40 mm cube, in points from the top of the view.
+    let scale = f64::from(SIZE[1]) / c.height;
+    let upper = 300.0 - (20.0 - c.target[2]) * scale;
+    assert!((200.0..260.0).contains(&upper), "{upper}");
+    assert!(40.0 * scale > 300.0, "too small");
+}
+
+/// The message box grows while one types. Nothing may move under the pointer for that, until
+/// the model would run out of the picture; and one who looks at a detail is left alone.
+#[test]
+fn the_model_stays_put_when_the_view_gets_a_little_lower() {
+    let mut w = Window::with_cube();
+    // Points of the screen per mm, and where the cube's middle is.
+    let seen = |w: &Window| {
+        let c = w.camera();
+        let height = f64::from(SIZE[1] - w.below);
+        let scale = height / c.height;
+        (scale, height / 2.0 + c.target[2] * scale)
+    };
+    let before = seen(&w);
+    for below in [22.0, 35.0] {
+        w.below = below;
+        w.frame(vec![]);
+        let now = seen(&w);
+        assert!((now.0 - before.0).abs() < 1e-9 && (now.1 - before.1).abs() < 1e-9);
+        assert!(!w.repaint, "it moves at {below}");
+    }
+    w.below = 120.0;
+    w.settle();
+    let (scale, middle) = seen(&w);
+    assert!(middle + 20.0 * scale < 480.0 && middle - 20.0 * scale > 0.0);
+    assert!(scale < before.0);
+
+    w.view.set_camera(Camera {
+        height: 10.0,
+        ..w.camera()
+    });
+    w.settle();
+    let before = seen(&w);
+    w.below = 0.0;
+    w.settle();
+    let now = seen(&w);
+    assert!((now.0 - before.0).abs() < 1e-9 && (now.1 - before.1).abs() < 1e-9);
 }
 
 #[test]

@@ -139,7 +139,23 @@ fn a_design_without_parts_says_how_to_emit_one() {
     };
     let rig = Rig::new(server);
     rig.must_say("This design makes nothing");
-    rig.must_say("emit bracket();");
+    rig.must_say("emit\u{a0}bracket();");
+}
+
+/// While one tries out parameters, a `require` that fails is no error of the source.
+#[test]
+fn values_that_break_a_requirement_are_not_blamed_on_the_source() {
+    let BuildState::Rejected { mut diagnostics } = rejected() else {
+        unreachable!()
+    };
+    for d in &mut diagnostics {
+        d.code = None;
+    }
+    let mut server = FakeServer::state(BuildState::Rejected { diagnostics }, old());
+    server.agent = AgentLink::Absent;
+    let rig = Rig::new(server);
+    rig.must_say("These values do not work together");
+    assert!(!rig.says("The source has"));
 }
 
 #[test]

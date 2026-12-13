@@ -44,6 +44,8 @@ pub fn conversation() -> Vec<MessageRecord> {
 fn a_message_carries_both_picks_and_the_view() {
     let mut rig = Rig::ready();
     rig.hit("bore_hole", 2, "");
+    // All three bores are called so and come from the same line.
+    rig.h.get_by_label("i = 2");
     rig.hit("2102_leg", 1, "shift");
     rig.type_message("Move this so it aligns with that");
     rig.h.get_by_label("Hide M6x20_ISO4762").click_accesskit();

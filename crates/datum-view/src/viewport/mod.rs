@@ -76,6 +76,9 @@ pub struct Look {
     pub stale: bool,
     /// Measurement lines and labels, drawn over everything.
     pub dimensions: Vec<Dimension>,
+    /// So many points along the upper edge are under the app's tools. Whatever is framed
+    /// stays clear of them.
+    pub covered: f32,
 }
 
 /// Something marked in the view.
@@ -158,6 +161,8 @@ pub struct Viewport {
     framing: Framing,
     /// Of the widget in points, once it was shown.
     size: Option<[f64; 2]>,
+    /// Where the widget and the whole window were in the last frame.
+    place: Option<(Rect, Rect)>,
     drag: Option<Drag>,
     seen: Option<Seen>,
     hover: Option<Hovered>,
@@ -225,6 +230,7 @@ impl Viewport {
             motion: None,
             framing: Framing::Never,
             size: None,
+            place: None,
             drag: None,
             seen: None,
             hover: None,
@@ -277,11 +283,12 @@ impl Viewport {
         self.size = Some(size);
         if let Framing::Wanted(view, points) = &self.framing {
             let mut view = *view;
-            view.frame(points, size);
+            view.frame(points, size, look.covered.into());
             self.camera = view;
             self.motion = None;
             self.framing = Framing::Done;
         }
+        self.follow(rect, ui.ctx().content_rect(), look);
         self.look_at(look);
 
         let now = ui.input(|i| i.time);
@@ -312,7 +319,7 @@ impl Viewport {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         let mut to = self.goal().looking_from(gizmo::direction(z));
-                        to.frame(&self.corners_shown(&[], look), size);
+                        to.frame(&self.corners_shown(&[], look), size, look.covered.into());
                         self.travel(to, By::User);
                         out.camera_moved = true;
                         ui.ctx().request_repaint();
@@ -404,11 +411,63 @@ impl Viewport {
         let points = self.corners_shown(nodes, look);
         match self.size {
             Some(size) if matches!(self.framing, Framing::Done) => {
-                to.frame(&points, size);
+                to.frame(&points, size, look.covered.into());
                 self.travel(to, By::App);
             }
             _ if points.is_empty() => self.camera = to,
             _ => self.framing = Framing::Wanted(to, points),
+        }
+    }
+
+    /// Show the box of `nodes` (empty: everything that is not in `look.hidden`) without
+    /// turning the camera.
+    pub fn fit(&mut self, nodes: &[u32], look: &Look) {
+        if let (Some(size), Framing::Done) = (self.size, &self.framing) {
+            let points = self.corners_shown(nodes, look);
+            let mut to = self.goal();
+            to.frame(&points, size, look.covered.into());
+            self.travel(to, By::App);
+        }
+    }
+
+    /// Whether everything that is not in `look.hidden` is in the picture.
+    pub fn shows_all(&self, look: &Look) -> bool {
+        self.size
+            .is_some_and(|size| self.goal().holds(&self.corners_shown(&[], look), size))
+    }
+
+    /// The widget got another size or place in the window. The height often changes a little
+    /// without anybody asking for it, when the message grows by a line or a notice appears:
+    /// then the model stays where it is, above all under the pointer. But what was all in
+    /// the picture stays all in the picture.
+    fn follow(&mut self, rect: Rect, window: Rect, look: &Look) {
+        let Some((old, old_window)) = self.place.replace((rect, window)) else {
+            return;
+        };
+        if old == rect || !matches!(self.framing, Framing::Done) {
+            return;
+        }
+        let size = |r: Rect| [f64::from(r.width()), f64::from(r.height())];
+        let (from, to) = (size(old), size(rect));
+        let points = self.corners_shown(&[], look);
+        let held = self.goal().holds(&points, from);
+        let little = (to[1] - from[1]).abs() < 0.25 * to[1].max(from[1]);
+        if window == old_window && old.x_range() == rect.x_range() && little {
+            let d = rect.center() - old.center();
+            let stay = |view: &mut View| {
+                view.stay_put(from, to, [f64::from(d.x), f64::from(d.y)]);
+            };
+            stay(&mut self.camera);
+            if let Some((motion, by)) = self.motion {
+                let mut goal = motion.goal();
+                stay(&mut goal);
+                self.motion = Some((Motion::new(self.camera, goal), by));
+            }
+        }
+        let mut goal = self.goal();
+        if held && !goal.holds(&points, to) {
+            goal.frame(&points, to, look.covered.into());
+            self.motion = Some((Motion::new(self.camera, goal), By::App));
         }
     }
 

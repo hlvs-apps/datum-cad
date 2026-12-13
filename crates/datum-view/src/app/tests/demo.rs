@@ -91,7 +91,11 @@ impl Build {
         });
         for n in self.scene.path(node) {
             let b = &mut self.scene.nodes[n as usize].bbox;
-            *b = super::super::measure::union(*b, Some(bbox));
+            let old = b.unwrap_or(bbox);
+            *b = Some(BBox {
+                min: std::array::from_fn(|k| old.min[k].min(min[k])),
+                max: std::array::from_fn(|k| old.max[k].max(max[k])),
+            });
         }
     }
 

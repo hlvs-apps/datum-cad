@@ -1,7 +1,7 @@
 //! Measuring: what was picked, the estimate from the mesh at once, the exact answer later.
 
 use datum_view_proto::{
-    Answer, BBox, Curve, Measurement, NodeRole, Query, QueryError, Scene, Surface, Target,
+    Answer, Curve, Measurement, NodeRole, Query, QueryError, Scene, Surface, Target,
 };
 
 use super::geo::*;
@@ -26,6 +26,8 @@ pub struct Entry {
     /// Both ends are bores or planes and at least one a bore: what counts is where the axes
     /// are, not where the walls are.
     by_axis: bool,
+    /// What the distance between two axes or straight edges is called.
+    lines: &'static str,
 }
 
 impl Entry {
@@ -46,6 +48,11 @@ impl Entry {
         let mut out = self.best().map(rows).unwrap_or_default();
         let first = self.headline();
         out.retain(|row| Some(row) != first.as_ref());
+        for row in &mut out {
+            if row.0 == "Axis distance" {
+                row.0 = self.lines;
+            }
+        }
         out
     }
 
@@ -91,6 +98,13 @@ impl Measure {
                 e.b = Some(target);
                 e.names.1 = Some(name);
                 e.by_axis = by_axis(scene, e.a, target);
+                let round = |t| axis_of(scene, t).is_some();
+                let flat = |t| plane_of(scene, t).is_some();
+                e.lines = match (round(e.a) || round(target), flat(e.a) || flat(target)) {
+                    (true, _) => "Axis distance",
+                    (false, true) => "Line to plane",
+                    (false, false) => "Between lines",
+                };
                 e.estimate = estimate(scene, e.a, e.b);
                 e.exact = None;
                 e.request = None;
@@ -107,6 +121,7 @@ impl Measure {
                     exact: None,
                     request: None,
                     by_axis: false,
+                    lines: "Axis distance",
                 });
                 self.open = true;
             }
@@ -549,15 +564,4 @@ fn closest(a: &Pieces, b: &Pieces) -> Option<[V; 2]> {
         }
     }
     best.map(|b| b.1)
-}
-
-/// The box around both, for zooming.
-pub fn union(a: Option<BBox>, b: Option<BBox>) -> Option<BBox> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(BBox {
-            min: std::array::from_fn(|i| a.min[i].min(b.min[i])),
-            max: std::array::from_fn(|i| a.max[i].max(b.max[i])),
-        }),
-        (a, b) => a.or(b),
-    }
 }

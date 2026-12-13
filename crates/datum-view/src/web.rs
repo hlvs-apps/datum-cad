@@ -3,9 +3,10 @@
 //! Whatever goes wrong ends as text on the page, over the canvas, and in the console. A
 //! blank page would leave the user and the agent with nothing to report.
 
-use wasm_bindgen::prelude::wasm_bindgen;
+use egui_wgpu::wgpu;
+use wasm_bindgen::prelude::{wasm_bindgen, Closure};
 use wasm_bindgen::JsCast as _;
-use web_sys::{Document, HtmlCanvasElement, HtmlElement};
+use web_sys::{Document, HtmlCanvasElement, HtmlDocument, HtmlElement, HtmlTextAreaElement};
 
 use crate::app::ViewerApp;
 
@@ -25,12 +26,9 @@ fn start() {
     let runner = eframe::WebRunner::new();
 
     wasm_bindgen_futures::spawn_local(async move {
-        match run(&runner).await {
-            Ok(()) => hide_notice(),
-            Err(reason) => {
-                log::error!("the viewer could not start: {reason}");
-                show_notice(&start_failure(&reason));
-            }
+        if let Err(reason) = run(&runner).await {
+            log::error!("the viewer could not start: {reason}");
+            show_notice(&start_failure(&reason));
         }
     });
 }
@@ -53,14 +51,131 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
     };
     let server = format!("{scheme}://{host}/ws");
 
+    // WebGL tells the canvas that it lost the device, WebGPU tells the device's owner.
+    let lost = Closure::<dyn FnMut()>::new(device_lost);
+    canvas
+        .add_event_listener_with_callback("webglcontextlost", lost.as_ref().unchecked_ref())
+        .map_err(|e| format!("{e:?}"))?;
+    // It listens as long as the page lives.
+    lost.forget();
+
     runner
         .start(
             canvas,
             eframe::WebOptions::default(),
-            Box::new(|cc| Ok(Box::new(ViewerApp::new(cc, server)))),
+            Box::new(|cc| {
+                if let Some(gpu) = &cc.wgpu_render_state {
+                    gpu.device.set_device_lost_callback(|reason, _| {
+                        // Destroyed: by ourselves, when the page goes away.
+                        if reason != wgpu::DeviceLostReason::Destroyed {
+                            device_lost();
+                        }
+                    });
+                }
+                Ok(Box::new(Page {
+                    app: ViewerApp::new(cc, server),
+                    frames: 0,
+                }))
+            }),
         )
         .await
         .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
+}
+
+/// The app, and the notice over it until there is something to see. The first frame is slow:
+/// the browser compiles our shaders for it, and until then the canvas is an empty white page.
+struct Page {
+    app: ViewerApp,
+    /// Drawn so far, counted up to [`Page::SEEN`].
+    frames: u8,
+}
+
+impl Page {
+    /// When the browser asks for this frame, the first one is on the screen: it lets a page
+    /// get ahead of the graphics device by one frame, not by two.
+    const SEEN: u8 = 3;
+}
+
+impl eframe::App for Page {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.app.logic(ctx, frame);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.app.ui(ui, frame);
+        if self.frames < Self::SEEN {
+            self.frames += 1;
+            ui.ctx().request_repaint();
+            if self.frames == Self::SEEN {
+                hide_notice();
+            }
+        }
+    }
+
+    /// Browsers offer the clipboard only to pages from this computer or over https. Opened
+    /// from another one (over a VPN, say), the page has to go the old way.
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if web_sys::window().is_some_and(|w| w.is_secure_context()) {
+            return;
+        }
+        output.platform_output.commands.retain(|command| {
+            let egui::OutputCommand::CopyText(text) = command else {
+                return true;
+            };
+            if copy_by_selecting(text).is_none() {
+                self.app.not_copied(text);
+            }
+            false
+        });
+    }
+}
+
+/// Select `text` in a field made for it and run the browser's own copy command.
+fn copy_by_selecting(text: &str) -> Option<()> {
+    let document = document()?;
+    let field: HtmlTextAreaElement = document.create_element("textarea").ok()?.dyn_into().ok()?;
+    field.set_value(text);
+    // In sight for the browser, or it does not copy, but not for the user.
+    let style = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+    field.set_attribute("style", style).ok()?;
+    let body = document.body()?;
+    // The keyboard goes to whatever has the focus, and must go there again afterwards.
+    let focused = document.active_element();
+    body.append_child(&field).ok()?;
+    field.select();
+    let page: Option<HtmlDocument> = document.dyn_into().ok();
+    let copied = page.and_then(|d| d.exec_command("copy").ok());
+    field.remove();
+    if let Some(element) = focused.and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
+        let _ = element.focus();
+    }
+    (copied == Some(true)).then_some(())
+}
+
+/// The graphics device is gone: the driver was reset, or the computer woke up. Nothing would
+/// ever be drawn again, so the page starts anew; the server still has the model and the
+/// conversation. Not twice in a row, or a broken driver would keep it starting forever.
+fn device_lost() {
+    const KEY: &str = "datum-restarted";
+    const APART_MS: f64 = 30_000.0;
+    let now = js_sys::Date::now();
+    let memory = web_sys::window().and_then(|w| w.session_storage().ok().flatten());
+    let before = memory.as_ref().and_then(|m| m.get_item(KEY).ok().flatten());
+    let just_did = before
+        .and_then(|t| t.parse::<f64>().ok())
+        .is_some_and(|t| now - t < APART_MS);
+    let noted = memory.is_some_and(|m| m.set_item(KEY, &now.to_string()).is_ok());
+    if noted && !just_did {
+        show_notice("The graphics device was reset. Starting the viewer again…");
+        if let Some(window) = web_sys::window() {
+            let _ = window.location().reload();
+        }
+        return;
+    }
+    show_notice(
+        "The browser lost the graphics device, so nothing can be drawn.\n\nReload the page to \
+         try again. If that does not help, restart the browser.",
+    );
 }
 
 /// What the page says when the app did not start.

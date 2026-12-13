@@ -34,8 +34,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    AgentLink, BBox, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Face, Layout,
-    MessageRecord, NamedView, Params, Scene, SectionPlane, ServerMsg, Target, ViewState,
+    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Face, Layout,
+    MessageRecord, NamedView, Params, Scene, SectionPlane, ServerMsg, Target, Trigger, ViewState,
     ViewerMessage,
 };
 use egui::{Key, Panel, Rect, Ui};
@@ -69,6 +69,8 @@ pub struct ViewerApp {
     build: Option<BuildStatus>,
     /// When the running build was first heard of.
     build_since: f64,
+    /// The last build was for changed parameters.
+    tuned: bool,
     messages: Vec<MessageRecord>,
     agent: Option<AgentLink>,
     /// No agent belongs to this session: the window is for tuning parameters. Outlives a lost
@@ -200,6 +202,7 @@ impl ViewerApp {
             scene: None,
             build: None,
             build_since: 0.0,
+            tuned: false,
             messages: Vec::new(),
             agent: None,
             alone: false,
@@ -233,6 +236,14 @@ impl ViewerApp {
             keys_taken: false,
             wrote: f64::NEG_INFINITY,
         }
+    }
+
+    /// The browser refused the clipboard after all.
+    #[cfg(target_arch = "wasm32")]
+    pub fn not_copied(&mut self, text: &str) {
+        self.toasts.forget("Copied.");
+        let text = format!("The browser did not allow copying this: {text}");
+        self.toasts.add(self.now, Tone::Bad, text);
     }
 
     // ---- what the server says ------------------------------------------------------------
@@ -349,6 +360,9 @@ impl ViewerApp {
         if running && !self.build.as_ref().is_some_and(was_running) {
             self.build_since = self.now;
         }
+        if let BuildState::Running { trigger } = b.state {
+            self.tuned = trigger == Trigger::Params;
+        }
         // While a build runs, the model is as old as it was before.
         if !running {
             self.look.stale = b.stale();
@@ -368,7 +382,9 @@ impl ViewerApp {
         if self.scene.is_some() {
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
-            self.measure.clear();
+            // A cut or a measurement of the old design says nothing about the next one.
+            self.measure.leave();
+            self.section = Section::default();
             self.scene = None;
             self.look.hidden.clear();
             self.look.highlight.clear();
@@ -403,6 +419,7 @@ impl ViewerApp {
                 (false, true, _) => " The measurements were cleared.",
                 _ => "",
             };
+            self.toasts.forget("Build ");
             let text = format!("Build {} is here.{what}", scene.generation);
             self.toasts.add(self.now, Tone::Info, text);
         }
@@ -412,9 +429,14 @@ impl ViewerApp {
             self.title = scene.title.clone();
         }
         let scene = Arc::new(scene);
+        let whole = self.view.shows_all(&self.look);
         self.view.set_scene(scene.clone());
         self.scene = Some(scene);
         self.visibility();
+        // The camera is the user's. But who makes a part longer wants to see its end.
+        if self.tuned && whole && !self.view.shows_all(&self.look) {
+            self.view.fit(&[], &self.look);
+        }
         if std::mem::take(&mut self.reframe) {
             self.view.look_from(NamedView::Iso, &[], &self.look);
         }
@@ -566,10 +588,19 @@ impl ViewerApp {
             .show_collapsible(ui, &mut right, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match &self.scene {
-                        Some(s) => inspector::show(ui, s, &self.selection, self.alone, &mut out),
-                        None => {
-                            ui.weak("Details of what you click appear here.");
+                    .show(ui, |ui| {
+                        match self.scene.as_ref().filter(|s| !s.faces.is_empty()) {
+                            Some(_) if self.measure.on => {
+                                let online = self.link.online();
+                                overlay::measure_title(ui, &self.measure, &mut out);
+                                overlay::measurements(ui, &self.measure, online, &mut out);
+                            }
+                            Some(s) => {
+                                inspector::show(ui, s, &self.selection, self.alone, &mut out);
+                            }
+                            None => {
+                                ui.weak("Details of what you click appear here.");
+                            }
                         }
                     });
             });
@@ -705,6 +736,7 @@ impl ViewerApp {
         let seen = tree::Seen {
             scene,
             colors: &self.colors,
+            color_by: self.look.color_by,
             hidden: &self.look.hidden,
             shown: &self.shown,
             selected: &selected,
@@ -733,6 +765,7 @@ impl ViewerApp {
             self.look.hovered = Some(Marked::Node(n));
         }
         self.look.section = self.section.plane();
+        self.look.covered = overlay::covered(&self.section);
         if self.measure.on {
             self.look.selected = self.measure.marked();
             self.look.dimensions = match &self.scene {
@@ -851,7 +884,10 @@ impl ViewerApp {
             face: cut_face(&scene, &self.selection),
         };
         overlay::toolbar(ui, rect, &mut tools, out);
-        overlay::measuring(ui, rect, &self.measure, self.link.online(), out);
+        // The numbers are in the panel on the right; over the model they would hide it.
+        if self.measure.on && !self.right.open {
+            overlay::measuring(ui, rect, &self.measure, self.link.online(), out);
+        }
         let names: Vec<&str> = self
             .look
             .highlight
@@ -951,19 +987,8 @@ impl ViewerApp {
                 self.look.hidden.clear();
                 self.visibility();
             }
-            Action::Zoom(node) => {
-                let b = scene.nodes.get(node as usize).and_then(|n| n.bbox);
-                self.frame(b, &[node]);
-            }
-            Action::Fit => {
-                let shown = |f: &&Face| self.shown.get(f.node as usize).is_some_and(|s| *s);
-                let b = scene
-                    .faces
-                    .iter()
-                    .filter(shown)
-                    .fold(None, |b, f| measure::union(b, Some(f.bbox)));
-                self.frame(b, &[]);
-            }
+            Action::Zoom(node) => self.view.fit(&[node], &self.look),
+            Action::Fit => self.view.fit(&[], &self.look),
             Action::Look(view) => self.view.look_from(view, &[], &self.look),
             Action::Perspective(on) => {
                 if let Some(c) = self.view.camera() {
@@ -989,14 +1014,19 @@ impl ViewerApp {
                 if self.section.plane().is_none() {
                     self.section
                         .across_axis(self.section.along, &scene, &self.shown);
+                    self.open_cut();
                 }
                 self.section.measure(&scene, &self.shown);
             }
             Action::Section(false) => self.section.on = false,
-            Action::CutAcross(along) => self.section.across_axis(along, &scene, &self.shown),
+            Action::CutAcross(along) => {
+                self.section.across_axis(along, &scene, &self.shown);
+                self.open_cut();
+            }
             Action::CutFace => {
                 if let Some(f) = cut_face(&scene, &self.selection) {
                     self.section.along_face(f, &scene, &self.shown);
+                    self.open_cut();
                 }
             }
             Action::Unmark => self.look.highlight.clear(),
@@ -1026,6 +1056,13 @@ impl ViewerApp {
             }
             Action::ShowProblems(on) => self.problems = on,
             _ => {}
+        }
+    }
+
+    /// The user just chose a cut: let them see into it.
+    fn open_cut(&mut self) {
+        if let Some(c) = self.view.camera() {
+            self.section.open_towards(geo::sub(c.eye, c.target));
         }
     }
 
@@ -1059,16 +1096,6 @@ impl ViewerApp {
             .map(|(i, _)| i as u32)
             .collect();
         self.visibility();
-    }
-
-    /// Show `what` without turning the camera.
-    fn frame(&mut self, what: Option<BBox>, nodes: &[u32]) {
-        let aspect = f64::from(self.view_rect.width() / self.view_rect.height().max(1.0));
-        match (self.view.camera(), what) {
-            (Some(c), Some(b)) => self.view.set_camera(view::framed(&c, &b, aspect)),
-            (None, _) => self.view.look_from(NamedView::Iso, nodes, &self.look),
-            (Some(_), None) => {}
-        }
     }
 
     fn view_state(&self) -> ViewState {

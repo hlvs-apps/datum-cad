@@ -81,6 +81,20 @@ impl Rig {
         self.settle();
     }
 
+    /// Move the mouse there and leave it for a moment.
+    fn point_at(&mut self, at: egui::Pos2) {
+        self.h.hover_at(at);
+        self.settle();
+    }
+
+    /// Press and release where the mouse is, each in a frame of its own.
+    fn mouse_click(&mut self, at: egui::Pos2) {
+        self.h.drag_at(at);
+        self.h.step();
+        self.h.drop_at(at);
+        self.settle();
+    }
+
     fn key(&mut self, key: egui::Key) {
         self.h.key_press(key);
         self.settle();

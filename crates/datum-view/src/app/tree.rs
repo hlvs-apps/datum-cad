@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use datum_view_proto::{NodeRole, Scene};
+use datum_view_proto::{ColorBy, NodeRole, Scene};
 use egui::{vec2, Align2, Key, Rect, Sense, Ui};
 
 use super::icons::{self, Icon};
 use super::theme::tokens;
 use super::{words, Action};
-use crate::viewport::Marked;
+use crate::viewport::{palette, Marked};
 
 const ROW: f32 = 24.0;
 const STEP: f32 = 14.0;
@@ -179,6 +179,7 @@ impl Tree {
 pub struct Seen<'a> {
     pub scene: &'a Scene,
     pub colors: &'a [[u8; 3]],
+    pub color_by: ColorBy,
     /// Hidden itself.
     pub hidden: &'a BTreeSet<u32>,
     /// Visible, counting what is above.
@@ -190,14 +191,29 @@ pub struct Seen<'a> {
 /// Draw the tree; returns the node under the pointer.
 pub fn show(ui: &mut Ui, tree: &mut Tree, seen: &Seen, out: &mut Vec<Action>) -> Option<u32> {
     filter_box(ui, tree);
-    if !seen.hidden.is_empty() {
-        ui.horizontal(|ui| {
-            ui.weak(format!("{} hidden", seen.hidden.len()));
-            if ui.small_button("Show all").clicked() {
-                out.push(Action::ShowAll);
-            }
+    // Under the rows, and its room is always kept: above them it pushed every row down at the
+    // first click on an eye, and the second click met the eye of another part.
+    let foot = egui::Layout::bottom_up(egui::Align::Min);
+    ui.with_layout(foot, |ui| {
+        ui.allocate_ui(vec2(ui.available_width(), ROW), |ui| {
+            ui.horizontal_centered(|ui| {
+                if !seen.hidden.is_empty() {
+                    ui.weak(format!("{} hidden", seen.hidden.len()));
+                    if ui.small_button("Show all").clicked() {
+                        out.push(Action::ShowAll);
+                    }
+                }
+            });
         });
-    }
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            list(ui, tree, seen, out)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn list(ui: &mut Ui, tree: &mut Tree, seen: &Seen, out: &mut Vec<Action>) -> Option<u32> {
     tree.layout(seen.scene);
     if tree.rows.is_empty() {
         ui.add_space(8.0);
@@ -285,6 +301,11 @@ fn row(
     let n = &seen.scene.nodes[node as usize];
     let t = tokens(ui);
     let selected = seen.selected.contains(&Marked::Node(node));
+    // A single selected face has no row of its own; show at least which step it is from.
+    let has_face = seen.selected.iter().any(|m| match m {
+        Marked::Face(f) => seen.scene.faces.get(*f as usize).map(|f| f.node) == Some(node),
+        _ => false,
+    });
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
     let r = ui.interact(rect, row_id(node), Sense::click());
     let role = words::role(n.role);
@@ -304,6 +325,12 @@ fn row(
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
+    } else if has_face {
+        p.rect_filled(
+            rect,
+            4.0,
+            ui.visuals().selection.bg_fill.gamma_multiply(0.4),
+        );
     } else if hovered {
         p.rect_filled(rect, 4.0, t.text.gamma_multiply(0.08));
     }
@@ -332,8 +359,17 @@ fn row(
         icons::paint(p, arrow.shrink(5.0), icon, dim(t.weak));
     }
     x += 20.0;
-    if n.role == NodeRole::Part {
-        let c = seen.colors.get(node as usize).copied().unwrap_or([128; 3]);
+    let c = seen
+        .colors
+        .get(node as usize)
+        .copied()
+        .unwrap_or(palette::PLAIN);
+    // Next to everything that has a colour of its own in the view.
+    let own_color = match seen.color_by {
+        ColorBy::Feature => c != palette::PLAIN,
+        ColorBy::Part | ColorBy::Plain => n.role == NodeRole::Part,
+    };
+    if own_color {
         let swatch = Rect::from_center_size(cell(x, 12.0).center(), vec2(10.0, 10.0));
         p.rect_filled(swatch, 3.0, dim(egui::Color32::from_rgb(c[0], c[1], c[2])));
         x += 18.0;
@@ -399,8 +435,9 @@ fn row(
         note(n.kind.clone(), dim(t.weak));
     }
     if seen.highlight.contains(&node) {
-        note("● marked by the agent".into(), t.warn);
+        note("● marked".into(), t.warn);
     }
+    let cut_off = after - 6.0 > text_end;
 
     let toggle = r.clicked()
         && open.is_some()
@@ -416,6 +453,11 @@ fn row(
     if r.has_focus() {
         keys_on_row(ui, tree, rows, i, out);
     }
+    let r = if cut_off {
+        r.on_hover_text(format!("{}\n{}", n.name, n.kind))
+    } else {
+        r
+    };
     r.context_menu(|ui| menu(ui, seen, node, out));
     hovered
 }

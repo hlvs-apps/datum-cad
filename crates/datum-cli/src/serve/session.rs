@@ -777,6 +777,8 @@ impl Session {
             }
             Ok(Accepted::Repeat(record)) => {
                 tracing::info!(message = record.id, "sent again, ignored");
+                // The only sign for the sender that it had arrived.
+                self.tell(&ServerMsg::Message(record.clone()));
                 Ok(record)
             }
             Err(why) => Err(SessionError::Refused(why)),

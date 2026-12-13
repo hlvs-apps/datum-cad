@@ -252,11 +252,13 @@ async fn react(session: &SessionHandle, outbox: &std::sync::Arc<Outbox>, msg: Cl
                 failed("reload", e);
             }
         }
-        ClientMsg::Send(message) => match session.send_message(message).await {
-            // Once more to the sender: for a repeat this is the only sign that it arrived.
-            Ok(record) => outbox.event(ServerMsg::Message(record)),
-            Err(e) => failed("message", e),
-        },
+        // What became of it the session itself tells. A record written into the outbox here
+        // could be overtaken by "delivered" and then undo it on screen.
+        ClientMsg::Send(message) => {
+            if let Err(e) = session.send_message(message).await {
+                failed("message", e);
+            }
+        }
         // Takes as long as the kernel does, so the tab's next frames must not wait for it.
         ClientMsg::Query {
             request,

@@ -120,6 +120,14 @@ fn snapped(v: f64, dimension: &str) -> f64 {
     (v * grid).round() / grid
 }
 
+/// The number typed into a field: with or without the unit, with a point or a comma.
+fn typed(text: &str, unit: &str) -> Option<f64> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let number = text.strip_suffix(unit).unwrap_or(&text);
+    let number = number.strip_suffix('°').unwrap_or(number);
+    number.replace('−', "-").replace(',', ".").parse().ok()
+}
+
 /// The change per pixel of dragging.
 fn speed(dimension: &str) -> f64 {
     match dimension {
@@ -205,6 +213,9 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
     let mut v = panel.value(r).unwrap_or(0.0);
     let before = v;
     let mut done = false;
+    // Typed, but not a number in this unit. The server says what is wrong with it; dropped
+    // silently it would look as if the field were broken.
+    let other = std::cell::RefCell::new(None);
     ui.horizontal(|ui| {
         ui.label(RichText::new(&r.name).color(t.strong));
         if needs {
@@ -229,6 +240,13 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
             let field = egui::DragValue::new(&mut v)
                 .speed(speed(&r.dimension))
                 .suffix(suffix)
+                .custom_parser(|text| {
+                    let number = typed(text, &r.unit);
+                    if number.is_none() && !text.trim().is_empty() {
+                        other.replace(Some(text.trim().to_owned()));
+                    }
+                    number
+                })
                 .max_decimals(if r.dimension == "Count" { 0 } else { 6 })
                 .update_while_editing(false);
             let resp = ui
@@ -263,6 +281,10 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
     if v != before {
         let text = format!("{}{}", snapped(v, &r.dimension), r.unit);
         panel.edit(p, &r.name, Some(text), now);
+    }
+    if let Some(text) = other.into_inner() {
+        panel.edit(p, &r.name, Some(text), now);
+        done = true;
     }
     if let Some(doc) = &r.doc {
         ui.label(RichText::new(doc.trim()).small().color(t.weak));
@@ -318,18 +340,36 @@ fn footer_ui(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, out: &mut Vec<Act
         )
     } else if refused {
         (
-            "Before saving, correct the value marked red".into(),
+            "Nothing is built or saved until the value marked red is corrected".into(),
             t.error,
         )
     } else {
         (format!("Save writes {}", p.output), t.weak)
     };
-    ui.label(RichText::new(text).small().color(color));
+    ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_may_come_with_its_unit_and_a_comma() {
+        for (text, unit, v) in [
+            ("5", "mm", Some(5.0)),
+            ("5 mm", "mm", Some(5.0)),
+            (" 5,25mm", "mm", Some(5.25)),
+            ("−3", "mm", Some(-3.0)),
+            ("45°", "deg", Some(45.0)),
+            ("45deg", "deg", Some(45.0)),
+            ("7", "", Some(7.0)),
+            // What to say about these the server knows.
+            ("1cm", "mm", None),
+            ("five", "mm", None),
+        ] {
+            assert_eq!(typed(text, unit), v, "{text}");
+        }
+    }
 
     #[test]
     fn scrubbed_values_are_short_and_small_ratios_survive() {

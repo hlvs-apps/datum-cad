@@ -73,6 +73,12 @@ impl Section {
         }
     }
 
+    /// Take away the half that is nearer to the user, who would otherwise look at an outside
+    /// that merely got smaller and not see the cut. `back` points from the model to the eye.
+    pub fn open_towards(&mut self, back: V) {
+        self.flipped = dot(self.normal, back) < -1e-6 * dot(back, back).sqrt();
+    }
+
     /// The agent's plane, as it is.
     pub fn set(&mut self, plane: Option<SectionPlane>, scene: &Scene, shown: &[bool]) {
         self.on = plane.is_some();
@@ -151,7 +157,10 @@ fn reach(scene: &Scene, shown: &[bool], normal: V) -> Option<(f64, f64)> {
         out = Some(out.map_or((d, d), |(a, b)| (a.min(d), b.max(d))));
     };
     let m = &scene.mesh;
-    if m.triangles.is_empty() {
+    // The boxes are exact, the corners of the mesh are not: the middle of a round part came out
+    // at 0.01 mm. Along a slanted direction a box reaches too far, so there it is the mesh.
+    let along_axis = normal.iter().any(|n| n.abs() > 1.0 - 1e-9);
+    if along_axis || m.triangles.is_empty() {
         for (i, f) in scene.faces.iter().enumerate() {
             if visible(i as u32) {
                 corners(&f.bbox).into_iter().for_each(&mut take);

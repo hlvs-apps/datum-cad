@@ -273,8 +273,29 @@ impl View {
         self.height = height;
     }
 
-    /// Center `points` and fill the picture with them.
-    pub fn frame(&mut self, points: &[Vec3], size: [f64; 2]) {
+    /// The picture got another height and its middle moved by `moved` points: keep everything
+    /// at the target as large and where it was on the screen.
+    pub fn stay_put(&mut self, from: [f64; 2], to: [f64; 2], moved: [f64; 2]) {
+        let k = self.height / from[1].max(1.0);
+        self.height = k * to[1].max(1.0);
+        self.target = along(
+            along(self.target, self.right, moved[0] * k),
+            self.up,
+            -moved[1] * k,
+        );
+    }
+
+    /// Whether all of `points` are in the picture.
+    pub fn holds(&self, points: &[Vec3], size: [f64; 2]) -> bool {
+        points.iter().all(|p| {
+            self.project(*p, size)
+                .is_some_and(|s| (0..2).all(|k| s[k] >= -0.5 && s[k] <= size[k] + 0.5))
+        })
+    }
+
+    /// Center `points` in the picture below its upper `covered` points and fill that with them.
+    pub fn frame(&mut self, points: &[Vec3], size: [f64; 2], covered: f64) {
+        let free = (size[1] - covered).max(0.5 * size[1]);
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         let axes = [self.right, self.up, self.back];
@@ -292,7 +313,7 @@ impl View {
         for k in 0..3 {
             self.target = along(self.target, axes[k], 0.5 * (lo[k] + hi[k]));
         }
-        let aspect = size[0].max(1.0) / size[1].max(1.0);
+        let aspect = size[0].max(1.0) / free.max(1.0);
         let wanted = if self.perspective {
             // The distance at which each point is just inside the picture.
             let t = tan_half_fov();
@@ -307,7 +328,10 @@ impl View {
         };
         // A single point or an edge seen end on still needs a size.
         let depth = hi[2] - lo[2];
-        self.height = (wanted * FIT_MARGIN).max(depth * 0.05).max(1e-3);
+        let height = (wanted * FIT_MARGIN).max(depth * 0.05).max(1e-3);
+        let k = height / free.max(1.0);
+        self.height = k * size[1].max(1.0);
+        self.target = along(self.target, self.up, 0.5 * (size[1] - free) * k);
     }
 
     /// Near and far distance from the eye that hold the sphere around `center`.
@@ -612,12 +636,14 @@ mod tests {
         .corners();
         for mut v in views() {
             for size in [SIZE, [300.0, 900.0]] {
-                v.frame(&corners, size);
+                let top = 90.0;
+                v.frame(&corners, size, top);
                 let mut used = 0.0_f64;
                 for c in corners {
                     let p = v.project(c, size).unwrap();
                     let x = (p[0] / size[0] * 2.0 - 1.0).abs();
-                    let y = (p[1] / size[1] * 2.0 - 1.0).abs();
+                    // Nothing may be under the tools along the upper edge either.
+                    let y = ((p[1] - top) / (size[1] - top) * 2.0 - 1.0).abs();
                     assert!(x < 1.0 && y < 1.0, "{v:?} {p:?}");
                     used = used.max(x).max(y);
                 }
