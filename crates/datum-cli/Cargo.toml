@@ -32,6 +32,14 @@ ureq = "3"
 # `datum export`: the DEFLATE entries and CRC-32 of each deliverable's 3MF print file (src/threemf.rs).
 flate2 = "1"
 
+# The viewer server. Only src/serve/ and src/mcp/ are async; the compiler is not.
+tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# Its log goes to a file: stdout belongs to the MCP protocol.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+
 # The verdict cache records what a check prints through the stdout / stderr descriptors
 # (src/verdict_cache.rs: pipe, dup2, poll).
 [target.'cfg(unix)'.dependencies]
@@ -56,3 +64,5 @@ occt = ["dep:datum-occt", "dep:datum-gui"]
 insta = "1"
 console = "0.16"
 sha2 = "0.10"
+# The browser's end of the viewer socket, in the server's tests.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }

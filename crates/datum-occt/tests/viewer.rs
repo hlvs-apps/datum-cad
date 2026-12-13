@@ -1,8 +1,10 @@
 //! What the viewer asks of the kernel (`datum_core::geom::display`), on real geometry.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use datum_core::geom::display::{DisplayMesh, IdColored, RenderView, SubShape};
+use datum_core::geom::display::{
+    DisplayMesh, EdgeCurve, FaceSurface, IdColored, RenderView, SubShape,
+};
 use datum_core::geom::{GeometryBackend, Handle, ProfileAxis};
 use datum_occt::OcctBackend;
 
@@ -193,6 +195,193 @@ fn a_display_mesh_agrees_with_the_shape() {
     }
 }
 
+/// The exact surfaces and curves, and which side of a round wall the material is on.
+#[test]
+fn faces_and_edges_carry_their_exact_geometry() {
+    let mut b = OcctBackend::new();
+    let mesh = |b: &mut OcctBackend, h| b.display_mesh(h, 0.05).expect("mesh");
+
+    let cube = b.box3(10.0, 20.0, 30.0).expect("box");
+    for f in mesh(&mut b, cube).faces {
+        let FaceSurface::Plane { origin, normal } = f.surface else {
+            panic!("{f:?}");
+        };
+        let out = sub(f.centroid, [5.0, 10.0, 15.0]);
+        assert!(dot(normal, out) > 0.0, "{normal:?} points into the box");
+        assert!(dot(sub(f.centroid, origin), normal).abs() < 1e-9);
+    }
+
+    let plate = plate_with_bore(&mut b);
+    let m = mesh(&mut b, plate);
+    let walls: Vec<_> = (m.faces.iter())
+        .filter_map(|f| match f.surface {
+            FaceSurface::Cylinder {
+                origin,
+                axis,
+                radius,
+                internal,
+            } => Some((origin, axis, radius, internal)),
+            _ => None,
+        })
+        .collect();
+    let [(origin, axis, radius, internal)] = walls[..] else {
+        panic!("{walls:?}");
+    };
+    assert!(internal && (radius - 4.0).abs() < 1e-9 && (axis[2].abs() - 1.0).abs() < 1e-9);
+    assert!(close([origin[0], origin[1], 0.0], [20.0, 15.0, 0.0], 1e-9));
+    let rims = (m.edges.iter())
+        .filter(|e| matches!(e.curve, EdgeCurve::Circle { radius, full: true, .. } if (radius - 4.0).abs() < 1e-9));
+    assert_eq!(rims.clone().count(), 2);
+    assert!(rims
+        .clone()
+        .all(|e| (e.length - 8.0 * std::f64::consts::PI).abs() < 1e-6));
+    assert!(m.edges.iter().all(|e| !e.smooth));
+    assert_eq!(m.edges.iter().filter(|e| e.points.is_empty()).count(), 1);
+
+    // A pin has its material inside, a spherical cavity outside.
+    let pin = b.cylinder(8.0, 10.0).expect("pin");
+    let m = mesh(&mut b, pin);
+    assert!((m.faces.iter()).any(|f| matches!(
+        f.surface,
+        FaceSurface::Cylinder {
+            internal: false,
+            ..
+        }
+    )));
+    let ball = b.sphere(6.0).expect("ball");
+    let ball = b.translate(ball, 5.0, 10.0, 15.0).expect("moved");
+    let hollow = b.cut(cube, ball).expect("hollowed");
+    let m = mesh(&mut b, hollow);
+    assert!((m.faces.iter()).any(|f| matches!(f.surface,
+        FaceSurface::Sphere { center, radius, internal: true }
+            if close(center, [5.0, 10.0, 15.0], 1e-9) && (radius - 3.0).abs() < 1e-9)));
+
+    // The radius at any height of a cone follows from its three numbers.
+    let cone = b.cone(8.0, 3.0, 12.0).expect("cone");
+    let m = mesh(&mut b, cone);
+    let side = (m.faces.iter()).find_map(|f| match f.surface {
+        FaceSurface::Cone {
+            origin,
+            axis,
+            radius,
+            semi_angle,
+            internal,
+        } => Some((origin, axis, radius, semi_angle, internal)),
+        _ => None,
+    });
+    let (origin, axis, radius, semi_angle, internal) = side.expect("a cone");
+    let radius_at = |z: f64| radius + dot(sub([0.0, 0.0, z], origin), axis) * semi_angle.tan();
+    let ends: Vec<f64> = (m.edges.iter())
+        .filter_map(|e| match e.curve {
+            EdgeCurve::Circle { center, radius, .. } => Some(radius - radius_at(center[2])),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 2);
+    assert!(!internal && ends.iter().all(|d| d.abs() < 1e-9), "{ends:?}");
+
+    let ring = torus(&mut b);
+    let m = mesh(&mut b, ring);
+    for f in &m.faces {
+        let FaceSurface::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } = f.surface
+        else {
+            panic!("{f:?}");
+        };
+        assert!((major_radius - 12.0).abs() < 1e-9 && (minor_radius - 3.0).abs() < 1e-9);
+    }
+
+    // Every border of a fillet is a tangent one; a fully filleted box has no other.
+    let x = b.box3(12.0, 10.0, 8.0).expect("box");
+    let filleted = b.fillet(x, 2.0).expect("filleted");
+    let m = mesh(&mut b, filleted);
+    assert!(m.edges.iter().all(|e| e.smooth || e.points.is_empty()));
+
+    // One part in two places: its faces count once for each.
+    let moved = b.translate(plate, 0.0, 0.0, 50.0).expect("moved");
+    let one = mesh(&mut b, plate);
+    let pair = b.compound(&[plate, moved]).expect("pair");
+    let two = mesh(&mut b, pair);
+    let n = one.faces.len();
+    assert_eq!(two.faces.len(), 2 * n);
+    for (k, f) in two.faces.iter().enumerate() {
+        let up = if k < n { 0.0 } else { 50.0 };
+        let c = one.faces[k % n].centroid;
+        assert!(close(f.centroid, [c[0], c[1], c[2] + up], 1e-6), "face {k}");
+    }
+}
+
+/// What was looked at before an export never shows in its bytes.
+#[test]
+fn looking_at_a_shape_leaves_its_export_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stl = |looked: bool| {
+        let mut b = OcctBackend::new();
+        let h = plate_with_bore(&mut b);
+        if looked {
+            for deflection in [0.5, 0.001] {
+                b.display_mesh(h, deflection).expect("mesh");
+            }
+            let item = IdColored {
+                shape: h,
+                colors: vec![[9, 9, 9]],
+            };
+            b.render_ids(&[item], &FRONT, 64, 48).expect("rendered");
+            b.render_shaded(h, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, 64, 48)
+                .expect("rendered");
+            b.closest_points(SubShape::Whole(h), SubShape::Point([20.0, 15.0, 3.0]))
+                .expect("measured");
+        }
+        let path = dir.path().join("plate.stl");
+        b.write_stl(h, &path, 0.1).expect("written");
+        std::fs::read(&path).expect("read")
+    };
+    assert!(stl(true) == stl(false), "the export changed");
+}
+
+/// The viewer and its query process must count faces alike.
+#[test]
+fn a_display_mesh_is_the_same_in_another_process() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    const CHILD: &str = "DATUM_TEST_DISPLAY_MESH_CHILD";
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    let mut digest = DefaultHasher::new();
+    for (name, h) in shapes(&mut b) {
+        let m = b.display_mesh(h, 0.05).expect(name);
+        format!("{m:?}").hash(&mut digest);
+    }
+    let line = format!("digest {:016x}", digest.finish());
+    if std::env::var_os(CHILD).is_some() {
+        println!("{line}");
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args([
+            "--exact",
+            "--nocapture",
+            "a_display_mesh_is_the_same_in_another_process",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .expect("runs");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains(&line), "{line} here, there: {said}");
+}
+
+#[test]
+fn a_shape_that_does_not_mesh_is_an_error() {
+    let mut b = OcctBackend::new();
+    let cube = b.box3(1.0, 1.0, 1.0).expect("box");
+    for deflection in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(b.display_mesh(cube, deflection).is_err(), "{deflection}");
+    }
+    assert!(b.display_mesh(Handle(9999), 0.1).is_err());
+}
+
 /// A saved shape read by another backend has the same faces and edges under the same numbers.
 #[test]
 fn a_saved_shape_keeps_its_ordinals() {
@@ -241,31 +430,257 @@ fn the_closest_points_of_curved_walls_are_exact() {
     }
 }
 
+/// Looking along +Y with Z up.
+const FRONT: RenderView = RenderView {
+    direction: [0.0, 1.0, 0.0],
+    up: [0.0, 0.0, 1.0],
+    frame: None,
+    clip: None,
+    flat: true,
+};
+const WHITE: [u8; 3] = [255, 255, 255];
+
+/// How many pixels of each colour a picture has.
+fn colors_of(rgb: &[u8]) -> BTreeMap<[u8; 3], usize> {
+    let mut out = BTreeMap::new();
+    for p in rgb.as_chunks::<3>().0 {
+        *out.entry(*p).or_default() += 1;
+    }
+    out
+}
+
 /// Every pixel of a flat picture has a colour its legend names.
 #[test]
 fn a_flat_picture_has_only_the_given_colours() {
     let mut b = OcctBackend::new();
     let plate = plate_with_bore(&mut b);
+    let thread = threaded(&mut b);
+    let thread = b.translate(thread, 8.0, 8.0, 6.0).expect("placed");
     let faces = b.survey(plate).expect("survey").faces;
-    let colors: Vec<[u8; 3]> = (0..faces).map(|k| [3 + 31 * k as u8, 200, 77]).collect();
+    // Neighbouring numbers, as a picture that tells faces apart by colour uses them.
+    let mut given: Vec<[u8; 3]> = (0..faces).map(|k| [0, 0, 1 + k as u8]).collect();
+    let items = [
+        IdColored {
+            shape: plate,
+            colors: given.clone(),
+        },
+        IdColored {
+            shape: thread,
+            colors: vec![[200, 101, 3]],
+        },
+    ];
     let view = RenderView {
         direction: [1.0, 1.0, -1.0],
-        up: [0.0, 0.0, 1.0],
-        frame: None,
-        clip: None,
-        flat: true,
+        ..FRONT
     };
+    for clip in [None, Some(([0.0, -1.0, 0.0], -15.0))] {
+        let rgb = b
+            .render_ids(&items, &RenderView { clip, ..view }, 320, 240)
+            .expect("rendered");
+        let seen = colors_of(&rgb);
+        given.extend([[200, 101, 3], WHITE]);
+        assert!(seen.keys().all(|c| given.contains(c)), "{seen:?}");
+        // Three sides, or two and the bore; the screw and the background.
+        assert!(seen.len() >= 5, "{seen:?}");
+    }
+}
+
+#[test]
+fn a_frame_sets_the_scale_of_a_picture() {
+    let mut b = OcctBackend::new();
+    let cube = b.box3(10.0, 10.0, 10.0).expect("box");
     let item = IdColored {
-        shape: plate,
-        colors: colors.clone(),
+        shape: cube,
+        colors: vec![[10, 20, 30]],
     };
-    let rgb = b.render_ids(&[item], &view, 320, 240).expect("rendered");
-    let seen: BTreeSet<[u8; 3]> = rgb.as_chunks::<3>().0.iter().copied().collect();
-    let mut given: BTreeSet<[u8; 3]> = colors.into_iter().collect();
-    given.insert([255, 255, 255]);
-    assert!(seen.is_subset(&given), "{seen:?}");
-    assert!(
-        seen.len() >= 5,
-        "three sides, the bore and the background: {seen:?}"
-    );
+    // 40 mm high: 0.2 mm a pixel across the wide picture, 0.1 mm across the tall one.
+    for (w, h, side) in [(400u32, 200u32, 50usize), (200, 400, 100)] {
+        let view = RenderView {
+            // The cube is 5 mm left of the middle.
+            frame: Some(([10.0, 5.0, 5.0], 40.0)),
+            ..FRONT
+        };
+        let rgb = b
+            .render_ids(std::slice::from_ref(&item), &view, w, h)
+            .expect("rendered");
+        let drawn: Vec<(usize, usize)> = (rgb.as_chunks::<3>().0.iter().enumerate())
+            .filter(|(_, p)| **p != WHITE)
+            .map(|(i, _)| (i % w as usize, i / w as usize))
+            .collect();
+        let range = |v: &dyn Fn(&(usize, usize)) -> usize| {
+            let all = drawn.iter().map(v);
+            (all.clone().min().expect("drawn"), all.max().expect("drawn"))
+        };
+        let ((x0, x1), (y0, y1)) = (range(&|p| p.0), range(&|p| p.1));
+        let near = |a: usize, b: usize| a.abs_diff(b) <= 1;
+        assert!(
+            near(x1 - x0 + 1, side) && near(y1 - y0 + 1, side),
+            "{w}x{h}"
+        );
+        assert!(near(x1 + 1, w as usize / 2), "{w}x{h}: {x0}..{x1}");
+        assert!(near(y0 + side / 2, h as usize / 2), "{w}x{h}: {y0}..{y1}");
+    }
+}
+
+#[test]
+fn a_cut_shows_the_inside() {
+    let mut b = OcctBackend::new();
+    let plate = plate_with_bore(&mut b);
+    let m = b.display_mesh(plate, 0.1).expect("mesh");
+    let bore = (m.faces.iter())
+        .position(|f| matches!(f.surface, FaceSurface::Cylinder { .. }))
+        .expect("a bore");
+    let mut each = vec![[200, 0, 0]; m.faces.len()];
+    each[bore] = [0, 0, 200];
+    // 48 x 12 mm at 10 pixels per mm around the 40 x 6 mm plate.
+    let frame = Some(([20.0, 15.0, 3.0], 12.0));
+    let half = Some(([0.0, -1.0, 0.0], -15.0));
+    let mut draw = |colors: &[[u8; 3]], clip| {
+        let item = IdColored {
+            shape: plate,
+            colors: colors.to_vec(),
+        };
+        let view = RenderView {
+            frame,
+            clip,
+            ..FRONT
+        };
+        colors_of(&b.render_ids(&[item], &view, 480, 120).expect("rendered"))
+    };
+    let near = |n: usize, want: usize| n.abs_diff(want) * 50 < want;
+
+    let whole = draw(&each, None);
+    assert!(near(whole[&[200, 0, 0]], 24000) && !whole.contains_key(&[0, 0, 200]));
+    // Cut through the middle, the bore's far half is all there is of a face; the material
+    // beside it belongs to none.
+    let cut = draw(&each, half);
+    assert!(near(cut[&[0, 0, 200]], 4800), "{cut:?}");
+    assert!(cut.get(&[200, 0, 0]).is_none_or(|n| *n < 100), "{cut:?}");
+    // A shape of one colour fills the cut with it.
+    let cut = draw(&[[7, 8, 9]], half);
+    assert!(near(cut[&[7, 8, 9]], 24000), "{cut:?}");
+}
+
+#[test]
+fn a_shaded_picture_has_light_and_lines() {
+    let mut b = OcctBackend::new();
+    let ball = b.sphere(10.0).expect("ball");
+    let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+    let cube = b.translate(cube, 10.0, -5.0, -5.0).expect("moved");
+    let items = [(ball, [200, 60, 60]), (cube, [60, 60, 200])].map(|(shape, c)| IdColored {
+        shape,
+        colors: vec![c],
+    });
+    let view = RenderView {
+        flat: false,
+        ..FRONT
+    };
+    let seen = colors_of(&b.render_ids(&items, &view, 320, 240).expect("rendered"));
+    let reds = seen
+        .keys()
+        .filter(|c| c[0] > c[2].saturating_add(40))
+        .count();
+    assert!(reds > 20, "the ball has {reds} shades");
+    assert!(seen[&[0, 0, 0]] > 200, "the box has an outline");
+}
+
+#[test]
+fn a_picture_that_cannot_be_drawn_is_an_error() {
+    let mut b = OcctBackend::new();
+    let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+    let item = |n: usize| IdColored {
+        shape: cube,
+        colors: vec![[1, 2, 3]; n],
+    };
+    let mut fails = |items: &[IdColored], view: RenderView, w| {
+        b.render_ids(items, &view, w, 48)
+            .expect_err("refused")
+            .message
+    };
+    assert!(fails(&[item(5)], FRONT, 64).contains("6 faces but 5 colours"));
+    fails(&[item(0)], FRONT, 64);
+    fails(&[], FRONT, 64);
+    fails(&[item(1)], FRONT, 0);
+    let none = [0.0; 3];
+    for view in [
+        RenderView {
+            direction: none,
+            ..FRONT
+        },
+        RenderView {
+            frame: Some((none, 0.0)),
+            ..FRONT
+        },
+        RenderView {
+            clip: Some((none, 1.0)),
+            ..FRONT
+        },
+    ] {
+        fails(&[item(1)], view, 64);
+    }
+}
+
+/// A point in a bore, on its axis too, where every point of the wall is equally close.
+#[test]
+fn a_point_in_a_bore_is_measured_to_its_wall() {
+    let mut b = OcctBackend::new();
+    let plate = plate_with_bore(&mut b);
+    for off in [0.0, 0.001, 0.1, 1.0, 3.0] {
+        let p = [20.0 + off, 15.0, 2.5];
+        let c = b
+            .closest_points(SubShape::Point(p), SubShape::Whole(plate))
+            .expect("measured");
+        assert!((c.distance - (4.0 - off)).abs() < 1e-9, "{off}: {c:?}");
+        assert!((len(sub(c.b, [20.0, 15.0, 2.5])) - 4.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn sub_shapes_are_measured_by_their_numbers() {
+    let mut b = OcctBackend::new();
+    let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+    let other = b.box3(2.0, 2.0, 2.0).expect("box");
+    let other = b.translate(other, 14.0, 4.0, 4.0).expect("moved");
+    let m = b.display_mesh(cube, 0.1).expect("mesh");
+    // From each side of the cube to the block, whose near side is at x = 14.
+    for (k, f) in m.faces.iter().enumerate() {
+        let c = b
+            .closest_points(SubShape::Face(cube, k as u32), SubShape::Whole(other))
+            .expect("measured");
+        let want = match f.centroid.map(|v| v.round() as i32) {
+            [10, _, _] => 4.0,
+            [0, _, _] => 14.0,
+            // 4 mm beside the block, along the far or near end.
+            _ => (4.0f64 * 4.0 + 4.0 * 4.0).sqrt(),
+        };
+        assert!((c.distance - want).abs() < 1e-9, "face {k}: {c:?}");
+    }
+    for (k, e) in m.edges.iter().enumerate() {
+        let c = b
+            .closest_points(SubShape::Edge(cube, k as u32), SubShape::Point([5.0; 3]))
+            .expect("measured");
+        assert!((c.distance - 50f64.sqrt()).abs() < 1e-9, "edge {k}: {c:?}");
+        assert!(e.length > 9.9);
+    }
+    let c = b
+        .closest_points(SubShape::Point([0.0; 3]), SubShape::Point([3.0, 4.0, 0.0]))
+        .expect("measured");
+    assert_eq!(c.distance, 5.0);
+
+    let e = b
+        .closest_points(SubShape::Face(cube, 6), SubShape::Whole(other))
+        .expect_err("there is no seventh face");
+    assert!(e.message.contains("6 faces"), "{}", e.message);
+
+    // Wholly inside, the boundaries 3 mm apart: the two share material.
+    let inner = b.translate(other, -11.0, -1.0, -1.0).expect("moved");
+    let c = b
+        .closest_points(SubShape::Whole(inner), SubShape::Whole(cube))
+        .expect("measured");
+    assert_eq!((c.distance, c.a), (0.0, c.b));
+    // Its faces have no inside.
+    let c = b
+        .closest_points(SubShape::Face(cube, 0), SubShape::Whole(inner))
+        .expect("measured");
+    assert!(c.distance > 2.9, "{c:?}");
 }

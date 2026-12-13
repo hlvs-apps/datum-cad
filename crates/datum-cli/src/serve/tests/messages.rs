@@ -1,0 +1,187 @@
+//! The two promises: a message's picks are what the user saw (I1), and every message reaches
+//! the agent at most once and is never lost (I2).
+
+use super::*;
+use datum_view_proto::{AgentLink, MessageState, MAX_MESSAGE_TEXT};
+use std::task::Poll;
+
+const NOW: Duration = Duration::ZERO;
+const LONG: Duration = Duration::from_secs(3600);
+
+fn ids(records: &[MessageRecord]) -> Vec<u64> {
+    records.iter().map(|r| r.id).collect()
+}
+
+/// Start an `inbox` call and wait until the session knows of it.
+async fn waiting_inbox(
+    bench: &Bench,
+) -> tokio::task::JoinHandle<Result<Vec<MessageRecord>, SessionError>> {
+    let session = bench.session.clone();
+    let call = tokio::spawn(async move { session.inbox(LONG).await });
+    until(bench, AgentLink::Polling).await;
+    call
+}
+
+/// Until the link is this. Yielding lets the call's own task run on this one thread.
+async fn until(bench: &Bench, link: AgentLink) {
+    soon(async {
+        while bench.session.status().await.unwrap().link != link {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn picks_stay_what_the_user_saw_whenever_the_rebuild_lands() {
+    let bench = Bench::new().await;
+    bench.show().await;
+
+    // Sent, then rebuilt.
+    let before = bench.send("before", 1).await;
+    assert_eq!(before.sent_at_generation, None);
+    bench.show().await;
+    // Picked, rebuilt, then sent.
+    let after = bench.send("after", 1).await;
+    assert_eq!(after.sent_at_generation, Some(2));
+
+    let got = bench.session.inbox(NOW).await.unwrap();
+    let sent = [message("before", 1), message("after", 1)];
+    assert!(got.iter().map(|r| &r.message).eq(&sent));
+    assert_eq!(got[0].sent_at_generation, None);
+}
+
+#[tokio::test]
+async fn the_inbox_delivers_once_and_answers_are_kept() {
+    let bench = Bench::new().await;
+    assert!(bench.session.inbox(NOW).await.unwrap().is_empty());
+    assert!(bench
+        .session
+        .inbox(Duration::from_millis(1))
+        .await
+        .unwrap()
+        .is_empty());
+    bench.send("a", 0).await;
+    bench.send("b", 0).await;
+    let got = bench.session.inbox(NOW).await.unwrap();
+    assert_eq!(ids(&got), [1, 2]);
+    assert!(got.iter().all(|r| r.state == MessageState::Delivered));
+    assert!(bench.session.inbox(NOW).await.unwrap().is_empty());
+
+    bench.session.reply(2, "one".into()).await.unwrap();
+    let record = bench.session.reply(2, "two".into()).await.unwrap();
+    assert_eq!(record.state, MessageState::Answered);
+    assert_eq!(record.replies, ["one", "two"]);
+    for unknown in [0, 3] {
+        assert_eq!(
+            bench.session.reply(unknown, "?".into()).await,
+            Err(SessionError::NoSuchMessage(unknown))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_inbox_gets_the_message_when_it_is_sent() {
+    let bench = Bench::new().await;
+    let call = waiting_inbox(&bench).await;
+    bench.send("a", 0).await;
+    assert_eq!(ids(&soon(call).await.unwrap().unwrap()), [1]);
+    until(&bench, AgentLink::NotListening).await;
+}
+
+/// A cancelled call is no longer shown as listening, and takes no message with it.
+#[tokio::test]
+async fn a_cancelled_inbox_call_loses_nothing() {
+    let bench = Bench::new().await;
+    let call = waiting_inbox(&bench).await;
+    call.abort();
+    until(&bench, AgentLink::NotListening).await;
+    bench.send("a", 0).await;
+    assert_eq!(ids(&bench.session.inbox(NOW).await.unwrap()), [1]);
+
+    // Cancelled after the message was handed over, before the caller ran again.
+    {
+        let mut call = std::pin::pin!(bench.session.inbox(LONG));
+        let waits = std::future::poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx).is_pending()));
+        assert!(waits.await);
+        bench.send("b", 0).await;
+        let queue = bench.session.messages().await.unwrap();
+        assert_eq!(queue[1].state, MessageState::Queued);
+    }
+    assert_eq!(ids(&bench.session.inbox(NOW).await.unwrap()), [2]);
+}
+
+/// Pushed first, then polled; polled first, then pushed. Between taking a message and having
+/// written it, nobody else gets it; a push that failed gives it back.
+#[tokio::test]
+async fn push_and_inbox_never_both_deliver() {
+    let bench = Bench::new().await;
+    let session = &bench.session;
+    session.set_agent_push(true).await.unwrap();
+    until(&bench, AgentLink::Push).await;
+
+    bench.send("a", 0).await;
+    let push = soon(session.next_push()).await.unwrap();
+    assert_eq!(push.record.id, 1);
+    assert!(session.inbox(NOW).await.unwrap().is_empty());
+    assert_eq!(
+        session.messages().await.unwrap()[0].state,
+        MessageState::Queued
+    );
+    push.delivered();
+    assert!(session.inbox(NOW).await.unwrap().is_empty());
+    assert_eq!(
+        session.messages().await.unwrap()[0].state,
+        MessageState::Delivered
+    );
+
+    // The transport broke.
+    bench.send("b", 0).await;
+    drop(soon(session.next_push()).await.unwrap());
+    assert_eq!(ids(&session.inbox(NOW).await.unwrap()), [2]);
+
+    // Polled first: the push side gets the next one, not this one.
+    bench.send("c", 0).await;
+    assert_eq!(ids(&session.inbox(NOW).await.unwrap()), [3]);
+    bench.send("d", 0).await;
+    assert_eq!(soon(session.next_push()).await.unwrap().record.id, 4);
+}
+
+/// Without a channel to push into, nothing is taken from the inbox.
+#[tokio::test]
+async fn nothing_is_pushed_while_pushing_is_off() {
+    let bench = Bench::new().await;
+    let session = bench.session.clone();
+    let pusher = tokio::spawn(async move { session.next_push().await.map(|p| p.record.id) });
+    bench.send("a", 0).await;
+    tokio::task::yield_now().await;
+    assert_eq!(ids(&bench.session.inbox(NOW).await.unwrap()), [1]);
+    bench.send("b", 0).await;
+    bench.session.set_agent_push(true).await.unwrap();
+    assert_eq!(soon(pusher).await.unwrap(), Some(2));
+}
+
+#[tokio::test]
+async fn a_repeat_is_ignored_and_a_bad_message_refused() {
+    let bench = Bench::new().await;
+    let first = bench.send("a", 0).await;
+    bench.session.reply(1, "done".into()).await.unwrap();
+    let again = bench.send("a", 0).await;
+    assert_eq!((again.id, again.state), (first.id, MessageState::Answered));
+
+    for text in ["x".repeat(MAX_MESSAGE_TEXT + 1), " \n".into()] {
+        let message = ViewerMessage {
+            text,
+            ..message("b", 0)
+        };
+        assert!(matches!(
+            bench.session.send_message(message).await,
+            Err(SessionError::Refused(_))
+        ));
+    }
+    let longest = ViewerMessage {
+        text: "x".repeat(MAX_MESSAGE_TEXT),
+        ..message("b", 0)
+    };
+    assert_eq!(bench.session.send_message(longest).await.unwrap().id, 2);
+}

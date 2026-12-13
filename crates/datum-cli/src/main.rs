@@ -51,6 +51,7 @@ use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod configure;
 mod display;
 mod fusion_push;
 mod fusion_sync;
@@ -63,6 +64,7 @@ mod names;
 mod param_export;
 mod part_export;
 mod phases;
+mod serve;
 mod simulate;
 mod spring_report;
 mod threemf;
@@ -653,8 +655,8 @@ enum Command {
     /// folder call it directly. The generated file is compile-checked; a function
     /// the wrapper cannot resolve in its folder is the usage error E0476.
     ///
-    /// (The interactive 3D/2D configure GUI launches from this command in an
-    /// OCCT-enabled build; this headless form drives the same wrapper generation.)
+    /// Without `--headless` it serves the viewer with a parameter panel: change a value,
+    /// see the part rebuilt, save the wrapper. It opens in the browser and runs until Ctrl+C.
     Configure {
         /// The .datum source file containing the part function.
         file: PathBuf,
@@ -673,7 +675,7 @@ enum Command {
         #[arg(long = "set")]
         set: Vec<String>,
 
-        /// Skip the window: generate the wrapper headlessly from defaults + `--set`.
+        /// No viewer: write the wrapper from the defaults + `--set`.
         #[arg(long)]
         headless: bool,
 
@@ -681,6 +683,11 @@ enum Command {
         /// exit — for inspecting the output without a display.
         #[arg(long)]
         render: Option<PathBuf>,
+
+        /// The address the viewer is served at; port 0 takes a free one. Anyone who can
+        /// reach it can use the viewer, e.g. `--bind 0.0.0.0:8080` to watch over a VPN.
+        #[arg(long, default_value = "127.0.0.1:0", value_name = "ADDRESS:PORT")]
+        bind: std::net::SocketAddr,
     },
 
     /// Part names and the project's name REGISTRY (LANGUAGE.md §7.5): list the design's
@@ -894,6 +901,7 @@ fn main() -> ExitCode {
             set,
             headless,
             render,
+            bind,
         } => run_configure(
             &file,
             fn_name.as_deref(),
@@ -901,6 +909,7 @@ fn main() -> ExitCode {
             &set,
             headless,
             render.as_deref(),
+            bind,
         ),
         Command::Lex { file } => run_lex(&file),
     }
@@ -946,7 +955,7 @@ fn compile_input(file: &Path) -> CompileResult {
 
 /// The stack reserved for the compile thread (virtual memory — pages are committed only
 /// as they are touched).
-const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Guard the documented "missing file = exit 2" convention BEFORE compiling.
 ///
@@ -1135,85 +1144,20 @@ fn run_configure(
     sets: &[String],
     headless: bool,
     render: Option<&Path>,
+    bind: std::net::SocketAddr,
 ) -> ExitCode {
-    use datum_core::configure::{discover_args, render_wrapper, resolve_target};
-
     if let Some(code) = missing_file_guard(file) {
         return code;
     }
-    let filename = file.display().to_string();
-
-    // The module loader: every `import` resolved, imported names mangled, cross-module
-    // paths rewritten — the flat program `build` would evaluate. A PREVIOUS generated
-    // wrapper at `-o` (a sibling inside the entry module) is left out of this load, so
-    // a stale one (e.g. its `import` no longer resolves) can always be regenerated.
-    let stale_wrapper = std::fs::read_to_string(output)
-        .ok()
-        .filter(|t| t.contains(datum_core::configure::GENERATED_HEADER))
-        .is_some()
-        && !same_file(output, file);
-    let loaded = if stale_wrapper {
-        datum_core::module::load_with_sibling(file, output, "")
-    } else {
-        datum_core::module::load(file)
+    let target = match configure::load(file, fn_name, output) {
+        Ok(target) => target,
+        Err(fail) => return fail.print(),
     };
-    let sources = SourceMap::new(
-        filename.clone(),
-        loaded.source.clone(),
-        loaded.files.clone(),
-    );
-    if loaded.has_errors() {
-        eprint!("{}", render_all_mapped(&loaded.diagnostics, &sources));
-        eprintln!("error: `{}` rejected at load/parse time", filename);
-        return ExitCode::FAILURE;
-    }
-    let program = loaded.program;
-
-    // Resolve the part function: `--fn` (local or `alias::name`), else the FIRST
-    // `emit` in `fn main` (local or `alias::name`).
-    let target = match resolve_target(&program, &loaded.entry_imports, fn_name) {
-        Ok(t) => t,
-        Err(e) => {
-            match fn_name {
-                Some(_) => eprintln!("error: [{}] {}", e.code(), e.message()),
-                None => eprintln!(
-                    "error: [E0473] no `--fn <name>` given and the first `emit` in \
-                     `fn main` does not name a user function to configure"
-                ),
-            }
-            return ExitCode::from(2);
-        }
-    };
-    // The evaluator runs the flat-program symbol (mangled for an imported module).
-    let chosen = target.symbol.clone();
-
-    let model = match discover_args(&program, &chosen) {
-        Ok(m) => m.for_target(&target),
-        Err(e) => {
-            eprintln!("error: [{}] {}", e.code(), e.message());
-            return ExitCode::from(2);
-        }
-    };
-
-    // Seed pins from the FREE (non-derived) rows' defaults only — a DERIVED row
-    // stays live (unpinned) so it follows its formula off its drivers. `--set` then
-    // pins any row (free or derived).
-    let mut pinned = std::collections::BTreeMap::new();
-    for row in &model.rows {
-        if !row.derived {
-            if let Some(d) = row.default {
-                pinned.insert(row.name.clone(), d);
-            }
-        }
-    }
-    // The explicit `--set` overrides, kept separately so they can layer on top of an
-    // existing wrapper's re-seeded pins when opening the GUI (C7).
     let mut set_pins = std::collections::BTreeMap::new();
     for spec in sets {
-        match parse_set(spec, &model) {
+        match parse_set(spec, &target.model) {
             Ok((name, q)) => {
-                set_pins.insert(name.clone(), q);
-                pinned.insert(name, q);
+                set_pins.insert(name, q);
             }
             Err(msg) => {
                 eprintln!("error: [E0477] {msg}");
@@ -1224,197 +1168,54 @@ fn run_configure(
 
     // `--render <dir>`: write PNGs of the views and exit (no window, no wrapper).
     if let Some(dir) = render {
-        return run_configure_render(&program, &chosen, &pinned, dir);
+        let mut pinned = configure::default_pins(&target.model);
+        pinned.extend(set_pins);
+        return run_configure_render(&target.program, &target.symbol, &pinned, dir);
     }
 
-    // Default: open the interactive window. `--headless` generates the wrapper below.
+    // Default: the viewer with a parameter panel. It starts from the pins of an existing
+    // wrapper at `-o`, the only record of an earlier session, overlaid with any `--set`.
     if !headless {
-        // C7 — Wrapper round-trip: an existing `-o` is the SOLE record of the user's
-        // pin set (the wrapper is pinned-only). Re-seed the GUI from it so a returning
-        // user's tuned values (and pin choices) survive, overlaid with any `--set`.
-        // A `-o` that is NOT one of our generated wrappers is a hand-written user file
-        // — REFUSE to overwrite it (E0479) rather than clobber it on the next Save.
-        let mut seed = std::collections::BTreeMap::new();
-        let mut have_seed = false;
-        if let Ok(existing) = std::fs::read_to_string(output) {
-            match datum_core::configure::parse_generated_wrapper(&existing, &model) {
-                Some(map) => {
-                    seed.extend(map);
-                    have_seed = true;
-                }
-                None => {
-                    eprintln!(
-                        "error: [E0479] `{}` already exists and is not a `datum configure` \
-                         generated wrapper — refusing to overwrite a hand-written file; \
-                         choose a different `-o`",
-                        output.display()
-                    );
-                    return ExitCode::from(2);
-                }
+        if let Err(fail) = configure::existing_pins(output, &target.model) {
+            return fail.print();
+        }
+        let typed = sets.iter().filter_map(|spec| spec.split_once('='));
+        let panel = serve::Panel {
+            function: Some(target.model.callee),
+            output: output.to_path_buf(),
+            pins: typed.map(|(n, v)| (n.into(), v.into())).collect(),
+        };
+        return open_configure_viewer(file, panel, bind);
+    }
+
+    match configure::write_wrapper(file, output, &target, &set_pins) {
+        Ok(written) => {
+            println!("{}", written.line);
+            if let Some(note) = written.note {
+                eprintln!("{note}");
             }
+            ExitCode::SUCCESS
         }
-        // `--set` overrides layer on top of the re-seeded pins (each pins its row).
-        if !set_pins.is_empty() {
-            seed.extend(set_pins);
-            have_seed = true;
-        }
-        let seed = have_seed.then_some(seed);
-        return launch_configure_gui(program, chosen, model, output, seed);
-    }
-
-    // E0478: a REQUIRED parameter (no default at all, not derived) with no pinned
-    // value has nothing to write — the old silent-0mm hole. Fail loudly (exit 2).
-    for row in &model.rows {
-        if row.is_required() && !pinned.contains_key(&row.name) {
-            eprintln!(
-                "error: [E0478] required parameter `{}` of `{}` has no value — pass \
-                 `--set {}=<value>` or set it in the GUI",
-                row.name, model.fn_name, row.name
-            );
-            return ExitCode::from(2);
-        }
-    }
-
-    // V5: a default that FAILS to evaluate (divide-by-zero, unit mismatch, …) is a
-    // SOURCE error (exit 1) with its real span — what `datum build` would say — not
-    // a usage code. Validate the pinned + derived resolution BEFORE the E0476
-    // wrapper compile-check. `evaluate_for_configure` is pure datum-core (no OCCT).
-    let cfg = datum_core::eval::evaluate_for_configure(&program, &chosen, &pinned);
-    let cfg_errors: Vec<datum_core::Diagnostic> = cfg
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == datum_core::Severity::Error)
-        .cloned()
-        .collect();
-    if !cfg_errors.is_empty() {
-        eprint!("{}", render_all_mapped(&cfg_errors, &sources));
-        eprintln!(
-            "error: `{}` rejected — a parameter default failed to evaluate",
-            filename
-        );
-        return ExitCode::FAILURE;
-    }
-
-    let text = render_wrapper(&model, &pinned);
-
-    // A `-o` that already exists and is NOT one of our generated wrappers is a
-    // hand-written user file (or the input source itself — `configure part.datum
-    // --headless -o part.datum`). REFUSE to clobber it (E0479) rather than destroy
-    // source with the wrapper text. Checked BEFORE the compile-check, which would
-    // otherwise judge the wrapper standing in for that very file.
-    if let Ok(existing) = std::fs::read_to_string(output) {
-        if datum_core::configure::parse_generated_wrapper(&existing, &model).is_none() {
-            eprintln!(
-                "error: [E0479] `{}` already exists and is not a `datum configure` \
-                 generated wrapper — refusing to overwrite a hand-written file; \
-                 choose a different `-o`",
-                output.display()
-            );
-            return ExitCode::from(2);
-        }
-    }
-
-    // Compile-check the wrapper as a SIBLING file of the entry module (the Go-style
-    // folder, through the same module loader): its call resolves the part and its
-    // `import` (an imported part) resolves against the entry's directory. A wrapper
-    // that cannot resolve the part is E0476.
-    let check = datum_core::pipeline::compile_path_with_sibling(file, output, &text);
-    if !check.accepted() {
-        let check_sources = check.source_map(&filename);
-        eprint!("{}", render_all_mapped(&check.diagnostics, &check_sources));
-        eprintln!(
-            "error: [E0476] the generated wrapper does not compile against `{}` — put \
-             the part in its own single-module directory so the Go-style sibling resolves it",
-            filename
-        );
-        return ExitCode::FAILURE;
-    }
-
-    if let Err(e) = std::fs::write(output, &text) {
-        eprintln!("error: cannot write `{}`: {}", output.display(), e);
-        return ExitCode::from(2);
-    }
-    println!(
-        "OK: wrote {} — fn {}_configured() pins {} argument(s)",
-        output.display(),
-        model.fn_name,
-        pinned.len()
-    );
-    // The wrapper is a Go-style SIBLING: its call (and its `import`, written relative
-    // to the entry module's directory) resolve only when it is saved in that folder.
-    let module_dir = if file.is_dir() {
-        Some(file.to_path_buf())
-    } else {
-        file.parent().map(|p| {
-            if p.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                p
-            }
-            .to_path_buf()
-        })
-    };
-    let out_dir = output.parent().map(|p| {
-        if p.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            p
-        }
-        .to_path_buf()
-    });
-    if let (Some(m), Some(o)) = (module_dir, out_dir) {
-        if !same_file(&m, &o) {
-            eprintln!(
-                "note: `{}` is not in the entry module's folder `{}`: the wrapper is a Go-style \
-                 sibling — move it there for `{}_configured()` (and its import) to resolve",
-                output.display(),
-                m.display(),
-                model.fn_name
-            );
-        }
-    }
-    ExitCode::SUCCESS
-}
-
-/// Whether two paths name the same file / directory on disk (canonicalized; a path
-/// that cannot be resolved is never "the same").
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => false,
+        Err(fail) => fail.print(),
     }
 }
 
-/// Open the interactive configure window for an already-validated part (OCCT build).
+/// Serve the viewer for an already-validated part until Ctrl+C.
 #[cfg(feature = "occt")]
-fn launch_configure_gui(
-    program: datum_core::ast::Program,
-    fn_name: String,
-    model: datum_core::configure::ArgModel,
-    output: &Path,
-    seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
-) -> ExitCode {
-    match datum_gui::launch(program, fn_name, model, output.to_path_buf(), seed) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: configure GUI failed: {e}");
-            ExitCode::FAILURE
-        }
-    }
+fn open_configure_viewer(file: &Path, panel: serve::Panel, bind: std::net::SocketAddr) -> ExitCode {
+    serve::host_configure(file, panel, bind)
 }
 
-/// Without the OCCT backend there is no geometry to preview, so the window cannot run.
+/// Without the OCCT backend there is no geometry to show.
 #[cfg(not(feature = "occt"))]
-fn launch_configure_gui(
-    _program: datum_core::ast::Program,
-    _fn_name: String,
-    _model: datum_core::configure::ArgModel,
-    _output: &Path,
-    _seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
+fn open_configure_viewer(
+    _file: &Path,
+    _panel: serve::Panel,
+    _bind: std::net::SocketAddr,
 ) -> ExitCode {
     eprintln!(
-        "error: the configure GUI needs the `occt` build; re-run with `--headless` to \
-         generate the wrapper without a window"
+        "error: the viewer needs the `occt` build; re-run with `--headless` to \
+         generate the wrapper without it"
     );
     ExitCode::from(2)
 }
@@ -1470,12 +1271,7 @@ fn parse_set(
     let (name, valstr) = spec
         .split_once('=')
         .ok_or_else(|| format!("`--set {spec}` must be `name=value`"))?;
-    let row = model
-        .rows
-        .iter()
-        .find(|r| r.name == name)
-        .ok_or_else(|| format!("`{name}` is not a tunable argument of `{}`", model.fn_name))?;
-    let q = datum_core::configure::parse_value(name, valstr, row.dim)?;
+    let q = configure::parse_pin(model, name, valstr)?;
     Ok((name.to_string(), q))
 }
 

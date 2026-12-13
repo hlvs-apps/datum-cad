@@ -37,6 +37,7 @@
 #include <OpenGl_GraphicDriver.hxx>
 #include <Prs3d_Drawer.hxx>
 #include <Prs3d_LineAspect.hxx>
+#include <Prs3d_ShadingAspect.hxx>
 #include <Quantity_Color.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
@@ -463,10 +464,11 @@ rust::Vec<std::uint8_t> render_ids(const OcctCtx& ctx, rust::Slice<const std::si
       // one, else a colour that names no face.
       const Rgb cut = own.size() == 1 ? own[0] : view.flat ? BACKGROUND : CUT_GREY;
 
-      Graphic3d_MaterialAspect material(Graphic3d_NameOfMaterial_DEFAULT);
-      Handle(Graphic3d_AspectFillArea3d) fill = new Graphic3d_AspectFillArea3d(
-          Aspect_IS_SOLID, Quantity_Color(Quantity_NOC_WHITE), Quantity_Color(Quantity_NOC_BLACK),
-          Aspect_TOL_SOLID, 1.0, material, material);
+      // AIS's own material, so shaded parts look as in `render_shaded`; white, because the
+      // vertices bring the colour.
+      Handle(Prs3d_ShadingAspect) shading = new Prs3d_ShadingAspect();
+      shading->SetColor(Quantity_Color(Quantity_NOC_WHITE));
+      const Handle(Graphic3d_AspectFillArea3d)& fill = shading->Aspect();
       if (view.flat) {
         fill->SetShadingModel(Graphic3d_TypeOfShadingModel_Unlit);
       }
