@@ -208,9 +208,7 @@ impl GeomCache {
     /// shapes. A hit refreshes the entry's time.
     pub(crate) fn load_aux(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
         let path = self.entry_path(key)?;
-        let payload = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| parse_entry(&bytes))?;
+        let payload = std::fs::read(&path).ok().and_then(|bytes| unseal(&bytes))?;
         if let Ok(f) = std::fs::File::options().write(true).open(&path) {
             let _ = f.set_modified(std::time::SystemTime::now());
         }
@@ -264,11 +262,7 @@ impl GeomCache {
         if std::fs::create_dir_all(&dir).is_err() {
             return None;
         }
-        let mut entry = Vec::with_capacity(MAGIC.len() + 40 + payload.len());
-        entry.extend_from_slice(MAGIC);
-        entry.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-        entry.extend_from_slice(&Sha256::digest(payload));
-        entry.extend_from_slice(payload);
+        let entry = seal(payload);
         let written = tempfile::NamedTempFile::new_in(&dir)
             .ok()
             .and_then(|mut tmp| {
@@ -306,8 +300,18 @@ fn default_dir() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".cache").join("datum").join("geom"))
 }
 
+/// An entry's bytes: the magic, the payload's length and SHA-256, the payload.
+pub(crate) fn seal(payload: &[u8]) -> Vec<u8> {
+    let mut entry = Vec::with_capacity(MAGIC.len() + 40 + payload.len());
+    entry.extend_from_slice(MAGIC);
+    entry.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    entry.extend_from_slice(&Sha256::digest(payload));
+    entry.extend_from_slice(payload);
+    entry
+}
+
 /// The payload of a well-formed entry: the magic, the length and the SHA-256 all check.
-fn parse_entry(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn unseal(bytes: &[u8]) -> Option<Vec<u8>> {
     let rest = bytes.strip_prefix(MAGIC)?;
     if rest.len() < 40 {
         return None;
