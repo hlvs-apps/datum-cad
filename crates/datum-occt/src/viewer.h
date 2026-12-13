@@ -61,7 +61,7 @@ void tessellate(const TopoDS_Shape& shape, double deflection, Tessellation& out)
 
 struct BoundaryIndex;
 
-double mesh_for_export(const TopoDS_Shape& shape, double deflection);
+double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parallel = false);
 TopoDS_Shape private_operand(const TopoDS_Shape& s, const char* what);
 bool face_normal_on_edge(const TopoDS_Edge& edge, const TopoDS_Face& face, double frac,
                          gp_Vec& normal);

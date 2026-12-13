@@ -18,7 +18,6 @@ datum-param = { path = "../datum-param" }
 # The wire types of the viewer (src/display/, src/serve/, src/mcp/).
 datum-view-proto = { path = "../datum-view-proto" }
 datum-occt = { path = "../datum-occt", optional = true }
-datum-gui = { path = "../datum-gui", optional = true }
 serde_json.workspace = true
 serde.workspace = true
 # Each lane of `datum assembly` runs its parallel batches on a pool of its own (src/phases.rs).
@@ -55,7 +54,7 @@ sha2 = "0.10"
 # get a CLI that still compiles and `check`s on a machine without OCCT (the
 # `build` subcommand then exits with a clear "built without OCCT" message).
 default = ["occt"]
-occt = ["dep:datum-occt", "dep:datum-gui"]
+occt = ["dep:datum-occt"]
 
 # Golden snapshot test (tests/golden_check.rs): insta stores, diffs and blesses one
 # snapshot per `datum check` case; console strips ariadne's ANSI styling for the
