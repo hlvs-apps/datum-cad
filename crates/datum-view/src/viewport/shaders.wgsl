@@ -269,6 +269,7 @@ fn vs_edge(
     @location(0) a: vec3<f32>,
     @location(1) b: vec3<f32>,
     @location(2) edge: u32,
+    @location(3) room: f32,
 ) -> LineOut {
     let state = textureLoad(edge_state, slot(edge), 0);
     if (state.a & HIDDEN) != 0u {
@@ -276,11 +277,21 @@ fn vs_edge(
         out.clip = GONE;
         return out;
     }
+    // Lines that stand closer than a few points melt into a black patch that hides the
+    // colours, so they get fainter there. Never invisible: both edges of a narrow chamfer
+    // together are what one sees of the corner of a box.
+    var mm = frame.origin.w;
+    if frame.back.w > 0.0 {
+        mm = frame.back.w * max(depth_of(0.5 * (a + b) - frame.origin.xyz), 0.0);
+    }
+    let points = room / max(mm * frame.size.z, 1e-9);
+    let clear = mix(0.3, 1.0, smoothstep(2.0, 7.0, points));
     if (state.a & SMOOTH) != 0u {
         // See-through and without round ends, which would show as dots where they overlap.
-        return line(vertex, a, b, 1.0, vec4<f32>(frame.edge.rgb, 0.22), false);
+        return line(vertex, a, b, 1.0, vec4<f32>(frame.edge.rgb, 0.22 * clear), false);
     }
-    return line(vertex, a, b, 1.25, frame.edge, true);
+    let color = vec4<f32>(frame.edge.rgb, frame.edge.a * clear);
+    return line(vertex, a, b, 1.25, color, clear > 0.99);
 }
 
 fn facing(rel: vec3<f32>, normal: vec3<f32>) -> f32 {
