@@ -272,11 +272,6 @@ fn chain_row(ui: &mut Ui, step: &ChainStep) {
     let at = match step {
         ChainStep::Call { at, .. } | ChainStep::Loop { at, .. } => at,
     };
-    let mut text = words::chain_step(step);
-    match step {
-        ChainStep::Call { function, .. } => text += &format!(" (in {function})"),
-        ChainStep::Loop { .. } => text += &format!(" of the loop at {}", words::place(at)),
-    }
-    ui.add(egui::Label::new(text).wrap())
+    ui.add(egui::Label::new(words::chain_step(step)).wrap())
         .on_hover_text(RichText::new(&at.excerpt).monospace());
 }

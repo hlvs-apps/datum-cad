@@ -155,16 +155,20 @@ pub fn surface_facts(s: &Surface) -> Vec<(&'static str, String)> {
     }
 }
 
-/// One step of the way that led to a builder call.
+/// One step of the way that led to a builder call, as the agent reads it too: a call names the
+/// function that was called, for "called from line 30" alone reads as if it were about line 30.
 pub fn chain_step(step: &ChainStep) -> String {
     match step {
-        ChainStep::Call { at, .. } => format!("called from {}", place(at)),
+        ChainStep::Call { function, at } => format!("{function}, called from {}", place(at)),
         ChainStep::Loop {
             var,
             value: Some(v),
+            at,
             ..
-        } => format!("pass {var} = {v}"),
-        ChainStep::Loop { var, pass, .. } => format!("pass {} over {var}", pass + 1),
+        } => format!("pass {var} = {v} of the loop at {}", place(at)),
+        ChainStep::Loop { var, pass, at, .. } => {
+            format!("pass {} over {var} of the loop at {}", pass + 1, place(at))
+        }
     }
 }
 
@@ -181,10 +185,20 @@ pub fn pass(steps: &[ChainStep]) -> Option<String> {
     })
 }
 
-/// The whole way, nearest first: `called from kopf.datum:88, pass i = 2`.
+/// The whole way, nearest first: `bore_row, called from kopf.datum:88, pass i = 2 of the loop
+/// at kopf.datum:87; rig, called from kopf.datum:12`.
 pub fn chain(steps: &[ChainStep]) -> String {
-    let words: Vec<_> = steps.iter().rev().map(chain_step).collect();
-    words.join(", ")
+    let mut out = String::new();
+    for step in steps.iter().rev() {
+        if !out.is_empty() {
+            out += match step {
+                ChainStep::Call { .. } => "; ",
+                ChainStep::Loop { .. } => ", ",
+            };
+        }
+        out += &chain_step(step);
+    }
+    out
 }
 
 /// What "copy reference" puts on the clipboard: `kopf.datum:42 bore_hole`, with the way there
@@ -275,14 +289,23 @@ mod tests {
                 at: at(88),
             },
         ];
-        assert_eq!(chain(&steps), "called from kopf.datum:88, pass i = 2");
+        let way = "bore_row, called from kopf.datum:88, pass i = 2 of the loop at kopf.datum:87";
+        assert_eq!(chain(&steps), way);
+        let outer = ChainStep::Call {
+            function: "rig".into(),
+            at: at(12),
+        };
+        assert_eq!(
+            chain(&[&[outer], &steps[..]].concat()),
+            format!("{way}; rig, called from kopf.datum:12")
+        );
         assert_eq!(
             reference("bore_hole", Some(&at(42)), &[]),
             "kopf.datum:42 bore_hole"
         );
         assert_eq!(
             reference("bore_hole", Some(&at(42)), &steps),
-            "kopf.datum:42 bore_hole (called from kopf.datum:88, pass i = 2)"
+            format!("kopf.datum:42 bore_hole ({way})")
         );
     }
 }

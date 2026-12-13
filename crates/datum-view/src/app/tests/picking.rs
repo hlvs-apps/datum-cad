@@ -10,7 +10,7 @@ fn a_click_takes_the_deepest_step_and_says_where_it_comes_from() {
     rig.must_say("A step of 2101_kopf, made with cylinder");
     rig.must_say("kopf.datum:42");
     rig.must_say("cylinder(d: 6mm, h: 20mm)");
-    rig.must_say("called from kopf.datum:88 (in bore_row)");
+    rig.must_say("bore_row, called from kopf.datum:88");
     rig.must_say("pass i = 2 of the loop at kopf.datum:41");
     rig.must_say("Bore wall");
     // The same bore is marked in the view and in the tree, which opened up to it.
@@ -123,7 +123,10 @@ fn copy_reference_gives_the_line_the_name_and_the_pass() {
     }
     assert_eq!(
         copied.as_deref(),
-        Some("kopf.datum:42 bore_hole (called from kopf.datum:88, pass i = 2)")
+        Some(
+            "kopf.datum:42 bore_hole (bore_row, called from kopf.datum:88, \
+             pass i = 2 of the loop at kopf.datum:41)"
+        )
     );
 }
 
