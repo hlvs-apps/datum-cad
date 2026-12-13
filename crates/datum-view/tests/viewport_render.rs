@@ -1,0 +1,361 @@
+//! What the 3D view looks like, read back from the picture. Runs on any Vulkan or GL
+//! driver, Mesa's software one included.
+
+#[path = "../examples/viewport/demo.rs"]
+mod demo;
+#[path = "../examples/viewport/headless.rs"]
+mod headless;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use datum_view::viewport::{node_colors, Dimension, Look, Marked, Viewport};
+use datum_view_proto::{ColorBy, NamedView, Scene, SectionPlane};
+use headless::{Headless, Picture};
+
+const SIZE: [u32; 2] = [480, 360];
+
+/// One scene seen from one side.
+struct Stage {
+    screen: Headless,
+    view: Viewport,
+    scene: Arc<Scene>,
+}
+
+impl Stage {
+    fn new(scene: Scene, from: NamedView, dark: bool) -> Stage {
+        let screen = Headless::new(SIZE, 1.0, dark).unwrap_or_else(|e| panic!("{e}"));
+        let scene = Arc::new(scene);
+        let mut view = Viewport::new();
+        view.attach_gpu(screen.state.clone());
+        view.set_scene(scene.clone());
+        view.look_from(from, &[], &Look::default());
+        Stage {
+            screen,
+            view,
+            scene,
+        }
+    }
+
+    fn shoot(&mut self, look: &Look) -> Picture {
+        self.screen.settle(&mut self.view, look)
+    }
+
+    /// The pixel where a scene point is seen. Only for orthographic views.
+    fn pixel(&self, p: [f64; 3]) -> [u32; 2] {
+        let c = self.view.camera().unwrap();
+        let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| a[k] - b[k]) };
+        let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
+        let back = sub(c.eye, c.target);
+        let right = [
+            c.up[1] * back[2] - c.up[2] * back[1],
+            c.up[2] * back[0] - c.up[0] * back[2],
+            c.up[0] * back[1] - c.up[1] * back[0],
+        ];
+        let l = dot(right, right).sqrt();
+        let d = sub(p, c.target);
+        let px = f64::from(SIZE[1]) / c.height;
+        [
+            (f64::from(SIZE[0]) / 2.0 + dot(d, right) / l * px) as u32,
+            (f64::from(SIZE[1]) / 2.0 - dot(d, c.up) * px) as u32,
+        ]
+    }
+
+    /// The mean colour of the few pixels around a scene point.
+    fn color(&self, picture: &Picture, p: [f64; 3]) -> [f64; 3] {
+        let [x, y] = self.pixel(p);
+        let mut sum = [0.0; 3];
+        for dx in 0..7 {
+            for dy in 0..7 {
+                let c = picture.at(x + dx - 3, y + dy - 3);
+                for k in 0..3 {
+                    sum[k] += f64::from(c[k]) / 49.0;
+                }
+            }
+        }
+        sum
+    }
+
+    fn node(&self, name: &str) -> u32 {
+        self.scene
+            .nodes
+            .iter()
+            .position(|n| n.name == name)
+            .unwrap() as u32
+    }
+}
+
+/// Hue as a unit vector, so brightness and shading do not matter; the length is how
+/// colourful it is.
+fn hue(c: [f64; 3]) -> [f64; 2] {
+    let a = c[0] - 0.5 * (c[1] + c[2]);
+    let b = 0.866 * (c[1] - c[2]);
+    [a / 255.0, b / 255.0]
+}
+
+fn like(a: [f64; 3], b: [f64; 3]) -> bool {
+    let (p, q) = (hue(a), hue(b));
+    let (lp, lq) = (p[0].hypot(p[1]), q[0].hypot(q[1]));
+    lp > 0.03 && lq > 0.03 && (p[0] * q[0] + p[1] * q[1]) / (lp * lq) > 0.94
+}
+
+fn differ(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max)
+}
+
+/// Two parts side by side on the ground (z = 0) with a gap between, and `inside`, a small
+/// part in the hollow middle of nothing: it stands INSIDE the solid `left`.
+fn parts() -> Scene {
+    let mut b = demo::Builder::default();
+    b.block("ground", [-40.0, -30.0, -4.0], [40.0, 30.0, 0.0]);
+    b.block("left", [-30.0, -15.0, 0.0], [-5.0, 15.0, 20.0]);
+    b.block("right", [5.0, -15.0, 0.0], [30.0, 15.0, 20.0]);
+    b.block("inside", [-22.0, -6.0, 5.0], [-13.0, 6.0, 15.0]);
+    b.finish("parts.datum")
+}
+
+fn palette(scene: &Scene, node: u32) -> [f64; 3] {
+    node_colors(scene, ColorBy::Part)[node as usize].map(f64::from)
+}
+
+fn cut(normal: [f64; 3], offset: f64) -> Look {
+    Look {
+        section: Some(SectionPlane { normal, offset }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn every_part_has_its_palette_colour() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let p = s.shoot(&Look::default());
+    let (left, right) = ([-17.0, 0.0, 20.0], [17.0, 0.0, 20.0]);
+    let (l, r) = (s.color(&p, left), s.color(&p, right));
+    assert!(like(l, palette(&s.scene, s.node("left"))), "{l:?}");
+    assert!(like(r, palette(&s.scene, s.node("right"))), "{r:?}");
+    assert!(!like(l, r), "{l:?} {r:?}");
+
+    let plain = s.shoot(&Look {
+        color_by: ColorBy::Plain,
+        ..Default::default()
+    });
+    assert!(differ(s.color(&plain, left), s.color(&plain, right)) < 4.0);
+}
+
+#[test]
+fn shading_tells_the_sides_of_a_box_apart() {
+    let mut s = Stage::new(parts(), NamedView::Iso, false);
+    let p = s.shoot(&Look::default());
+    let sides = [[17.0, 0.0, 20.0], [17.0, -15.0, 10.0], [30.0, 0.0, 10.0]]
+        .map(|at| s.color(&p, at).iter().sum::<f64>() / 3.0);
+    assert!(sides[0] > sides[1] + 12.0, "the top is lightest: {sides:?}");
+    assert!((sides[1] - sides[2]).abs() > 8.0, "{sides:?}");
+}
+
+#[test]
+fn edges_are_dark_lines() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let p = s.shoot(&Look::default());
+    let [x, y] = s.pixel([5.0, 0.0, 20.0]);
+    let darkest = (x - 2..=x + 2)
+        .map(|x| p.at(x, y).iter().map(|c| u32::from(*c)).sum::<u32>())
+        .min()
+        .unwrap();
+    assert!(darkest < 3 * 90, "{darkest}");
+}
+
+#[test]
+fn a_hidden_part_is_gone_and_shows_what_is_behind() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let all = s.shoot(&Look::default());
+    let look = Look {
+        hidden: BTreeSet::from([s.node("right")]),
+        ..Default::default()
+    };
+    let p = s.shoot(&look);
+    let ground = s.color(&all, [0.0, 25.0, 0.0]);
+    assert!(differ(s.color(&p, [17.0, 0.0, 0.0]), ground) < 4.0);
+    // Its edges too.
+    assert!(differ(s.color(&p, [5.0, 0.0, 0.0]), ground) < 4.0);
+    let left = [-17.0, 0.0, 20.0];
+    assert!(differ(s.color(&p, left), s.color(&all, left)) < 2.0);
+}
+
+#[test]
+fn caps_are_filled_in_the_colour_of_each_part() {
+    for dark in [false, true] {
+        let mut s = Stage::new(parts(), NamedView::Top, dark);
+        let p = s.shoot(&cut([0.0, 0.0, 1.0], 10.0));
+        for (name, at) in [
+            ("left", [-27.0, 0.0, 10.0]),
+            ("right", [17.0, 0.0, 10.0]),
+            // Not covered by the bigger part it is inside of.
+            ("inside", [-17.5, 0.0, 10.0]),
+        ] {
+            let c = s.color(&p, at);
+            assert!(like(c, palette(&s.scene, s.node(name))), "{name}: {c:?}");
+        }
+        // Between the two parts the cap of neither runs on: the ground is seen.
+        let whole = s.shoot(&Look::default());
+        let gap = [0.0, 0.0, 0.0];
+        assert!(differ(s.color(&p, gap), s.color(&whole, gap)) < 4.0);
+        // A hidden part has no cap.
+        let mut look = cut([0.0, 0.0, 1.0], 10.0);
+        look.hidden.insert(s.node("right"));
+        let p = s.shoot(&look);
+        let c = s.color(&p, [17.0, 0.0, 0.0]);
+        assert!(!like(c, palette(&s.scene, s.node("right"))), "{c:?}");
+    }
+}
+
+#[test]
+fn a_cap_is_hatched_and_a_bore_in_it_stays_open() {
+    let mut s = Stage::new(demo::machine(), NamedView::Top, false);
+    let p = s.shoot(&cut([0.0, 0.0, 1.0], 6.0));
+    // Through the window of the plate one sees the background, as beside the plate.
+    let window = s.color(&p, [0.0, 0.0, 6.0]);
+    let [x, y] = s.pixel([0.0, 0.0, 6.0]);
+    let beside = p.at(8, y).map(f64::from);
+    assert!(differ(window, beside) < 4.0, "{window:?} {beside:?} at {x}");
+    // The hatch: light and dark pixels on a line across the cap.
+    let [x, y] = s.pixel([0.0, -40.0, 6.0]);
+    let row: Vec<u32> = (x - 30..x + 30)
+        .map(|x| p.at(x, y).iter().map(|c| u32::from(*c)).sum())
+        .collect();
+    let (lo, hi) = (row.iter().min().unwrap(), row.iter().max().unwrap());
+    assert!(hi - lo > 60, "{lo} {hi}");
+}
+
+#[test]
+fn a_plane_on_a_face_leaves_no_film_of_the_part_above() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let hidden = Look {
+        hidden: ["left", "right", "inside"].map(|n| s.node(n)).into(),
+        ..Default::default()
+    };
+    let bare = s.shoot(&hidden);
+    let p = s.shoot(&cut([0.0, 0.0, 1.0], 0.0));
+    for at in [[17.0, 0.0, 0.0], [-17.0, 3.0, 0.0], [5.0, 0.0, 0.0]] {
+        let (a, b) = (s.color(&p, at), s.color(&bare, at));
+        assert!(differ(a, b) < 4.0, "{at:?}: {a:?} {b:?}");
+    }
+}
+
+#[test]
+fn a_selection_shines_through_material_and_a_mark_looks_different() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let inside = s.node("inside");
+    let (over, beside) = ([-17.5, 0.0, 20.0], [-27.0, 0.0, 20.0]);
+    let plain = s.shoot(&Look::default());
+    assert!(
+        differ(s.color(&plain, over), s.color(&plain, beside)) < 2.0,
+        "unselected, it cannot be seen"
+    );
+
+    let selected = s.shoot(&Look {
+        selected: vec![Marked::Node(inside)],
+        ..Default::default()
+    });
+    let c = s.color(&selected, over);
+    let b = s.color(&selected, beside);
+    assert!(c[2] - c[0] > b[2] - b[0] + 40.0, "bluer: {c:?} than {b:?}");
+    assert!(differ(b, s.color(&plain, beside)) < 2.0, "only there");
+
+    let marked = s.shoot(&Look {
+        highlight: BTreeSet::from([inside]),
+        ..Default::default()
+    });
+    let m = s.color(&marked, over);
+    assert!(m[0] - m[2] > c[0] - c[2] + 60.0, "orange: {m:?} not {c:?}");
+
+    // On the surface it is stronger than through material.
+    let right = s.node("right");
+    let top = s.shoot(&Look {
+        selected: vec![Marked::Node(right)],
+        ..Default::default()
+    });
+    let c = s.color(&top, [17.0, 0.0, 20.0]);
+    assert!(c[2] - c[0] > 120.0, "{c:?}");
+}
+
+#[test]
+fn hovering_is_lighter_than_selecting() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let right = s.node("right");
+    let at = [17.0, 0.0, 20.0];
+    let plain = s.shoot(&Look::default());
+    let hovered = s.shoot(&Look {
+        hovered: Some(Marked::Node(right)),
+        ..Default::default()
+    });
+    let selected = s.shoot(&Look {
+        selected: vec![Marked::Node(right)],
+        ..Default::default()
+    });
+    let plain = s.color(&plain, at);
+    let (h, c) = (s.color(&hovered, at), s.color(&selected, at));
+    assert!(differ(h, plain) > 10.0, "{h:?} {plain:?}");
+    assert!(differ(c, plain) > 2.0 * differ(h, plain), "{c:?} {h:?}");
+}
+
+#[test]
+fn marked_edges_and_points_and_measurements_are_drawn_on_top() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    // An edge of `inside`, buried in `left`.
+    let inside = s.node("inside");
+    let edge = s
+        .scene
+        .edges
+        .iter()
+        .position(|e| {
+            let p = &s.scene.mesh.edge_points[e.points as usize..][..2];
+            s.scene.faces[e.faces[0] as usize].node == inside
+                && p.iter().all(|p| p[1] == 6.0 && p[2] == 15.0)
+        })
+        .unwrap() as u32;
+    let plain = s.shoot(&Look::default());
+    let p = s.shoot(&Look {
+        selected: vec![Marked::Edge(edge), Marked::Point([17.0, 10.0, 0.0])],
+        dimensions: vec![Dimension {
+            a: [8.0, -8.0, 0.0],
+            b: [27.0, -8.0, 0.0],
+            text: "19.00".into(),
+        }],
+        ..Default::default()
+    });
+    for at in [[-17.5, 6.0, 15.0], [17.0, 10.0, 0.0], [17.5, -8.0, 0.0]] {
+        let (a, b) = (s.color(&p, at), s.color(&plain, at));
+        assert!(differ(a, b) > 15.0, "{at:?}: {a:?} {b:?}");
+    }
+}
+
+#[test]
+fn a_stale_scene_is_grey() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let p = s.shoot(&Look {
+        stale: true,
+        ..cut([0.0, 0.0, 1.0], 10.0)
+    });
+    for at in [[-27.0, 0.0, 10.0], [17.0, 0.0, 10.0], [0.0, 25.0, 0.0]] {
+        let c = s.color(&p, at);
+        assert!(differ(c, [c[1]; 3]) < 12.0, "{at:?}: {c:?}");
+    }
+}
+
+#[test]
+fn perspective_and_an_empty_scene_are_drawn() {
+    let mut s = Stage::new(parts(), NamedView::Iso, true);
+    s.shoot(&Look::default());
+    let mut c = s.view.camera().unwrap();
+    c.perspective = true;
+    s.view.set_camera(c);
+    let p = s.shoot(&cut([0.0, -1.0, 0.0], 0.0));
+    let middle = p.at(SIZE[0] / 2, SIZE[1] / 2).map(f64::from);
+    let background = p.at(4, SIZE[1] / 2).map(f64::from);
+    assert!(differ(middle, background) > 20.0);
+
+    s.view.set_scene(Arc::new(Scene::default()));
+    let p = s.shoot(&cut([0.0, -1.0, 0.0], 0.0));
+    let middle = p.at(SIZE[0] / 2, SIZE[1] / 2).map(f64::from);
+    assert!(differ(middle, background) < 4.0);
+}

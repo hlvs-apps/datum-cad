@@ -1,14 +1,62 @@
 //! The 3D view as an egui widget.
+//!
+//! ```text
+//! Scene ─► model   (once per scene: triangles by face, BVHs, bodies)
+//! Look  ─► Shown   (hidden and cut away) ─► Section (outline per body)
+//!            │                                 │
+//! pointer ─► pick ◄────────────────────────────┤   on the CPU, against what is drawn
+//!            ▼                                 ▼
+//!          Hit / Snap                        render ─► texture ─► image in the Ui
+//!                                            gizmo, overlay: painted over it by egui
+//! ```
+//!
+//! The picture is drawn again only when something it shows has changed.
+//!
+//! | Input | Does |
+//! |---|---|
+//! | left drag, one finger | turn around the point under the pointer |
+//! | middle drag, right drag, Shift + left drag | move |
+//! | wheel, two-finger scroll, pinch | zoom to the pointer |
+//! | Shift + wheel / two-finger scroll | move |
+//! | two fingers on a touch screen | move and zoom |
+//! | click on the view cube | look from that face, edge or corner |
+//! | drag on the view cube | turn around the middle of the picture |
+
+mod bvh;
+mod camera;
+mod gizmo;
+mod marks;
+mod math;
+mod model;
+mod overlay;
+pub mod palette;
+mod pick;
+mod render;
+mod section;
+
+/// Small solids to test with, shared with the example.
+#[cfg(test)]
+#[path = "../../examples/viewport/demo.rs"]
+mod demo;
+#[cfg(test)]
+mod tests;
+
+pub use palette::{node_colors, palette_color};
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use datum_view_proto::{Camera, ColorBy, NamedView, Scene, SectionPlane};
+use egui::{pos2, vec2, Color32, PointerButton, Pos2, Rect, Sense, TextureId, Vec2};
+use egui_wgpu::wgpu;
 
-/// The 3D view: keeps the camera, the GPU buffers and the pick structure of one scene.
-pub struct Viewport {
-    scene: Option<Arc<Scene>>,
-}
+use camera::{Motion, View};
+use marks::{CapColor, Marks};
+use math::Vec3;
+use model::{Model, Shown};
+use pick::Picker;
+use render::{Renderer, Shot, Theme};
+use section::Section;
 
 /// Everything about HOW the scene is drawn that the app decides, given anew every frame.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,6 +134,75 @@ pub struct ViewportOutput {
     pub camera_moved: bool,
 }
 
+/// Zoom per point of scrolling. A notch of a wheel arrives as about 40 points natively and
+/// as 100 to 120 in a browser; either way it zooms by about a fifth.
+const ZOOM_PER_POINT: f64 = if cfg!(target_arch = "wasm32") {
+    1.0 / 600.0
+} else {
+    1.0 / 220.0
+};
+
+/// The 3D view: keeps the camera, the GPU buffers and the pick structure of one scene.
+pub struct Viewport {
+    gpu: Option<Gpu>,
+    /// Shown instead of the picture.
+    trouble: Option<String>,
+    model: Option<Model>,
+    /// Counts scenes, so nothing computed for one is used for the next.
+    scene_count: u64,
+    camera: View,
+    motion: Option<(Motion, By)>,
+    framing: Framing,
+    /// Of the widget in points, once it was shown.
+    size: Option<[f64; 2]>,
+    drag: Option<Drag>,
+    seen: Option<Seen>,
+    hover: Option<Hovered>,
+    /// The last picture's inputs; the picture is still good while they stay the same.
+    drawn: Option<Shot>,
+}
+
+struct Gpu {
+    state: egui_wgpu::RenderState,
+    renderer: Renderer,
+    picture: Option<TextureId>,
+}
+
+/// Who moves the camera.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    User,
+    App,
+}
+
+enum Framing {
+    /// No scene with anything in it was shown yet.
+    Never,
+    /// Look from there at these points as soon as the size of the widget is known.
+    Wanted(View, Vec<Vec3>),
+    Done,
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    Orbit { pivot: Vec3 },
+    Pan { grabbed: Vec3 },
+}
+
+/// What follows from the scene and the look.
+struct Seen {
+    look: Look,
+    shown: Shown,
+    section: Option<Section>,
+}
+
+struct Hovered {
+    pos: Pos2,
+    size: [f64; 2],
+    camera: View,
+    hit: Option<Hit>,
+}
+
 impl Default for Viewport {
     fn default() -> Self {
         Self::new()
@@ -93,31 +210,630 @@ impl Default for Viewport {
 }
 
 impl Viewport {
+    /// Without a graphics device: the camera and picking work, and a note stands where the
+    /// picture would be. [`Viewport::attach_gpu`] gives it one.
     pub fn new() -> Self {
-        Viewport { scene: None }
+        Viewport {
+            gpu: None,
+            trouble: None,
+            model: None,
+            scene_count: 0,
+            camera: View::default(),
+            motion: None,
+            framing: Framing::Never,
+            size: None,
+            drag: None,
+            seen: None,
+            hover: None,
+            drawn: None,
+        }
+    }
+
+    /// Draw with this device from now on: `eframe::CreationContext::wgpu_render_state` or
+    /// `eframe::Frame::wgpu_render_state`, cloned. Call it once, before the first frame.
+    pub fn attach_gpu(&mut self, state: egui_wgpu::RenderState) {
+        let mut renderer = Renderer::new(&state.device, &state.queue);
+        if let Some(model) = &self.model {
+            self.trouble = renderer.set_model(model).err();
+        }
+        self.seen = None;
+        self.drawn = None;
+        self.gpu = Some(Gpu {
+            state,
+            renderer,
+            picture: None,
+        });
     }
 
     /// Show another scene. The camera stays where it is, except for the first scene, which
     /// is framed.
     pub fn set_scene(&mut self, scene: Arc<Scene>) {
-        self.scene = Some(scene);
+        let model = Model::new(scene);
+        if let Some(gpu) = &mut self.gpu {
+            self.trouble = gpu.renderer.set_model(&model).err();
+        }
+        self.scene_count += 1;
+        self.seen = None;
+        self.hover = None;
+        self.drag = None;
+        self.drawn = None;
+        if matches!(self.framing, Framing::Never) && !model.bounds.is_empty() {
+            self.framing = Framing::Wanted(self.camera, corners(&model, None, None));
+        }
+        self.model = Some(model);
     }
 
     /// Draw into the rest of `ui` and report what the pointer did.
-    pub fn ui(&mut self, ui: &mut egui::Ui, _look: &Look) -> ViewportOutput {
-        let size = ui.available_size();
-        ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-        ViewportOutput::default()
+    pub fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput {
+        let mut out = ViewportOutput::default();
+        let (rect, response) = ui.allocate_exact_size(
+            ui.available_size().max(Vec2::splat(1.0)),
+            Sense::click_and_drag(),
+        );
+        let size = [f64::from(rect.width()), f64::from(rect.height())];
+        self.size = Some(size);
+        if let Framing::Wanted(view, points) = &self.framing {
+            let mut view = *view;
+            view.frame(points, size);
+            self.camera = view;
+            self.motion = None;
+            self.framing = Framing::Done;
+        }
+        self.look_at(look);
+
+        let now = ui.input(|i| i.time);
+        if let Some((motion, by)) = &mut self.motion {
+            let (view, arrived) = motion.step(now);
+            self.camera = view;
+            out.camera_moved |= *by == By::User;
+            if arrived {
+                self.motion = None;
+            }
+            ui.ctx().request_repaint();
+        }
+
+        // The cube lies over the picture, so it is asked first.
+        let cube = gizmo::area(rect);
+        let mut zone = None;
+        if let Some(area) = cube {
+            let r = ui.interact(area, response.id.with("view cube"), Sense::click_and_drag());
+            if r.dragged() {
+                let d = r.drag_delta();
+                let pivot = self.pivot_without_hit(size);
+                self.stop();
+                self.camera.orbit([f64::from(d.x), f64::from(d.y)], pivot);
+                out.camera_moved = true;
+            } else if let Some(pos) = r.hover_pos() {
+                zone = gizmo::zone_at(&self.camera, area, pos);
+                if let Some(z) = zone {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if r.clicked() {
+                        let mut to = self.goal().looking_from(gizmo::direction(z));
+                        to.frame(&self.corners_shown(&[], look), size);
+                        self.travel(to, By::User);
+                        out.camera_moved = true;
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+        }
+
+        let at = |p: Pos2| [f64::from(p.x - rect.min.x), f64::from(p.y - rect.min.y)];
+        out.camera_moved |= self.navigate(ui, &response, size, &at);
+
+        if response.clicked_by(PointerButton::Primary) {
+            let modifiers = ui.input(|i| i.modifiers);
+            let hit = response
+                .interact_pointer_pos()
+                .and_then(|p| self.pick(at(p), size));
+            out.click = Some(Click {
+                hit,
+                alt: modifiers.alt,
+                shift: modifiers.shift,
+                double: response.double_clicked(),
+            });
+            // What the click changes is drawn in the next frame.
+            ui.ctx().request_repaint();
+        }
+
+        let pointer = response
+            .hover_pos()
+            .filter(|_| zone.is_none() && self.drag.is_none() && self.motion.is_none());
+        let before = self.hover.as_ref().and_then(|h| h.hit);
+        match pointer {
+            None => self.hover = None,
+            Some(pos) => {
+                let current = self
+                    .hover
+                    .as_ref()
+                    .is_some_and(|h| h.pos == pos && h.camera == self.camera && h.size == size);
+                if !current {
+                    self.hover = Some(Hovered {
+                        pos,
+                        size,
+                        camera: self.camera,
+                        hit: self.pick(at(pos), size),
+                    });
+                }
+            }
+        }
+        out.hover = self.hover.as_ref().and_then(|h| h.hit);
+        if before.map(|h| (h.face, h.snap)) != out.hover.map(|h| (h.face, h.snap)) {
+            // The app answers with another look, which is drawn in the next frame.
+            ui.ctx().request_repaint();
+        }
+
+        let dark = ui.visuals().dark_mode;
+        let painter = ui.painter_at(rect);
+        self.paint_picture(&painter, rect, dark, look.stale);
+        self.paint_overlay(&painter, rect, size, dark, look);
+        if let Some(area) = cube {
+            gizmo::paint(&painter, &self.camera, area, dark, zone);
+        }
+        out
     }
 
+    /// Where the camera stands; during an animated move, where it is right now. `None`
+    /// before anything was framed.
     pub fn camera(&self) -> Option<Camera> {
-        None
+        matches!(self.framing, Framing::Done).then(|| self.camera.to_camera())
     }
 
-    /// Move the camera (animated).
-    pub fn set_camera(&mut self, _camera: Camera) {}
+    /// Move the camera (animated). A camera without a direction or size is ignored. The
+    /// opening angle is fixed: of a perspective camera `target`, `height` and the direction
+    /// to `eye` count, and the eye is put at the distance that gives this height.
+    pub fn set_camera(&mut self, camera: Camera) {
+        let Some(view) = View::from_camera(&camera) else {
+            return;
+        };
+        if self.size.is_some() && matches!(self.framing, Framing::Done) {
+            self.travel(view, By::App);
+        } else {
+            self.camera = view;
+            self.framing = Framing::Done;
+        }
+    }
 
     /// Look from a standard direction at the box of `nodes` (empty: everything that is not
     /// in `look.hidden`).
-    pub fn look_from(&mut self, _view: NamedView, _nodes: &[u32], _look: &Look) {}
+    pub fn look_from(&mut self, view: NamedView, nodes: &[u32], look: &Look) {
+        let mut to = self.goal().looking_from(camera::direction(view));
+        let points = self.corners_shown(nodes, look);
+        match self.size {
+            Some(size) if matches!(self.framing, Framing::Done) => {
+                to.frame(&points, size);
+                self.travel(to, By::App);
+            }
+            _ if points.is_empty() => self.camera = to,
+            _ => self.framing = Framing::Wanted(to, points),
+        }
+    }
+
+    /// Where the camera will be when it stands still.
+    fn goal(&self) -> View {
+        self.motion.as_ref().map_or(self.camera, |(m, _)| m.goal())
+    }
+
+    fn travel(&mut self, to: View, by: By) {
+        self.drag = None;
+        self.motion = Some((Motion::new(self.camera, to), by));
+    }
+
+    /// The user takes over: an animated move ends where it is.
+    fn stop(&mut self) {
+        self.motion = None;
+    }
+
+    /// Corners of the boxes of what is to be framed: `nodes`, or everything visible when
+    /// they name nothing that can be seen.
+    fn corners_shown(&self, nodes: &[u32], look: &Look) -> Vec<Vec3> {
+        let Some(model) = &self.model else {
+            return Vec::new();
+        };
+        let shown = Shown::new(model, &look.hidden, None);
+        if !nodes.is_empty() {
+            let wanted = model.at_or_below(|n| nodes.contains(&n));
+            let c = corners(model, Some(&shown), Some(&wanted));
+            if !c.is_empty() {
+                return c;
+            }
+        }
+        let c = corners(model, Some(&shown), None);
+        if c.is_empty() {
+            corners(model, None, None)
+        } else {
+            c
+        }
+    }
+
+    /// Recompute what depends on the look, as far as it changed.
+    fn look_at(&mut self, look: &Look) {
+        let Some(model) = &self.model else {
+            return;
+        };
+        if self.seen.as_ref().is_some_and(|s| s.look == *look) {
+            return;
+        }
+        let same_geometry = self
+            .seen
+            .as_ref()
+            .is_some_and(|s| s.look.hidden == look.hidden && s.look.section == look.section);
+        let (shown, section) = match self.seen.take() {
+            Some(s) if same_geometry => (s.shown, s.section),
+            _ => {
+                let shown = Shown::new(model, &look.hidden, look.section.as_ref());
+                let section = Section::new(model, &shown);
+                self.hover = None;
+                (shown, section)
+            }
+        };
+        if let Some(gpu) = &mut self.gpu {
+            upload_look(&mut gpu.renderer, model, &shown, section.as_ref(), look);
+        }
+        self.drawn = None;
+        self.seen = Some(Seen {
+            look: look.clone(),
+            shown,
+            section,
+        });
+    }
+
+    fn picker(&self, size: [f64; 2]) -> Option<Picker<'_>> {
+        let seen = self.seen.as_ref()?;
+        Some(Picker {
+            model: self.model.as_ref()?,
+            shown: &seen.shown,
+            section: seen.section.as_ref(),
+            view: &self.camera,
+            size,
+        })
+    }
+
+    fn pick(&self, pos: [f64; 2], size: [f64; 2]) -> Option<Hit> {
+        self.picker(size)?.pick(pos)
+    }
+
+    /// The surface point at a position of the view.
+    fn surface_point(&self, pos: [f64; 2], size: [f64; 2]) -> Option<Vec3> {
+        let ray = self.camera.ray(pos, size);
+        Some(ray.at(self.picker(size)?.surface(&ray)?.t))
+    }
+
+    /// What to turn around when the pointer is on the background: what is in the middle of
+    /// the picture, so a detail one looks at stays in view.
+    fn pivot_without_hit(&self, size: [f64; 2]) -> Vec3 {
+        let middle = [0.5 * size[0], 0.5 * size[1]];
+        if let Some(p) = self.surface_point(middle, size) {
+            return p;
+        }
+        // On the line of sight, as deep as the middle of the scene.
+        let Some(model) = self.model.as_ref().filter(|m| !m.bounds.is_empty()) else {
+            return self.camera.target;
+        };
+        let c = model.bounds.center();
+        let deep = math::dot(math::sub(c, self.camera.target), self.camera.back);
+        math::along(self.camera.target, self.camera.back, deep)
+    }
+
+    /// The point under the pointer for zooming and moving; on the background a point as
+    /// deep as the target.
+    fn grab(&self, pos: [f64; 2], size: [f64; 2]) -> Vec3 {
+        self.surface_point(pos, size).unwrap_or_else(|| {
+            let ray = self.camera.ray(pos, size);
+            let down = -math::dot(ray.dir, self.camera.back);
+            let t = math::dot(math::sub(ray.origin, self.camera.target), self.camera.back) / down;
+            ray.at(t)
+        })
+    }
+
+    fn zoom_limits(&self) -> [f64; 2] {
+        let s = self.model.as_ref().map_or(1.0, Model::size);
+        [s * 1e-4, s * 50.0]
+    }
+
+    /// Drags, wheel and gestures. Whether the camera moved.
+    fn navigate(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        size: [f64; 2],
+        at: &impl Fn(Pos2) -> [f64; 2],
+    ) -> bool {
+        let before = self.camera;
+        let touch = ui.input(egui::InputState::multi_touch);
+        if let Some(t) = touch.filter(|_| response.contains_pointer() || response.dragged()) {
+            // Two fingers: the first one's drag must not turn the model as well.
+            self.drag = None;
+            self.stop();
+            let anchor = self.grab(at(t.center_pos), size);
+            self.camera.pan(
+                [
+                    f64::from(t.translation_delta.x),
+                    f64::from(t.translation_delta.y),
+                ],
+                anchor,
+                size,
+            );
+            let limits = self.zoom_limits();
+            self.camera.zoom(f64::from(t.zoom_delta), anchor, limits);
+            return self.camera != before;
+        }
+
+        if response.drag_started() {
+            let (origin, shift) = ui.input(|i| (i.pointer.press_origin(), i.modifiers.shift));
+            let pos = origin.or(response.interact_pointer_pos()).map(at);
+            self.stop();
+            let turn = response.drag_started_by(PointerButton::Primary) && !shift;
+            self.drag = pos.map(|pos| {
+                if turn {
+                    Drag::Orbit {
+                        pivot: self
+                            .surface_point(pos, size)
+                            .unwrap_or_else(|| self.pivot_without_hit(size)),
+                    }
+                } else {
+                    Drag::Pan {
+                        grabbed: self.grab(pos, size),
+                    }
+                }
+            });
+            // Egui waits a few points before it calls it a drag. Catch up, so what was
+            // grabbed is under the pointer.
+            if let (Some(drag), Some(d)) = (self.drag, response.total_drag_delta()) {
+                self.apply(drag, d - response.drag_delta(), size);
+            }
+        }
+        if response.dragged() {
+            if let Some(drag) = self.drag {
+                self.apply(drag, response.drag_delta(), size);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+        } else if self.drag.take().is_some() {
+            // The pivot mark goes away.
+            ui.ctx().request_repaint();
+        }
+
+        if response.contains_pointer() {
+            if let Some(pos) = response.hover_pos() {
+                self.wheel(ui, at(pos), size);
+            }
+        }
+        self.camera != before
+    }
+
+    fn apply(&mut self, drag: Drag, d: Vec2, size: [f64; 2]) {
+        let d = [f64::from(d.x), f64::from(d.y)];
+        match drag {
+            Drag::Orbit { pivot } => self.camera.orbit(d, pivot),
+            Drag::Pan { grabbed } => self.camera.pan(d, grabbed, size),
+        }
+    }
+
+    fn wheel(&mut self, ui: &egui::Ui, pos: [f64; 2], size: [f64; 2]) {
+        let (scroll, pinch, slide) = ui.input_mut(|i| {
+            // With Shift, egui turns the whole scroll sideways; to move the model both
+            // directions are needed as they came in.
+            let slide = i.raw.events.iter().fold(Vec2::ZERO, |sum, e| match e {
+                egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    ..
+                } if modifiers.shift => {
+                    sum + match unit {
+                        egui::MouseWheelUnit::Point => *delta,
+                        egui::MouseWheelUnit::Line => *delta * 40.0,
+                        egui::MouseWheelUnit::Page => *delta * size[1] as f32,
+                    }
+                }
+                _ => sum,
+            });
+            let scroll = std::mem::take(&mut i.smooth_scroll_delta);
+            (
+                if i.modifiers.shift { 0.0 } else { scroll.y },
+                i.zoom_delta(),
+                slide,
+            )
+        });
+        if slide != Vec2::ZERO {
+            self.stop();
+            let grabbed = self.grab(pos, size);
+            self.camera
+                .pan([f64::from(slide.x), f64::from(slide.y)], grabbed, size);
+        }
+        let factor = f64::from(pinch) * (f64::from(scroll) * ZOOM_PER_POINT).exp();
+        if factor != 1.0 {
+            self.stop();
+            let anchor = self.grab(pos, size);
+            let limits = self.zoom_limits();
+            self.camera.zoom(factor, anchor, limits);
+        }
+    }
+
+    fn paint_picture(&mut self, painter: &egui::Painter, rect: Rect, dark: bool, stale: bool) {
+        let ppp = painter.ctx().pixels_per_point();
+        // On whole pixels, so the picture is shown exactly as drawn.
+        let min = [rect.min.x, rect.min.y].map(|x| (x * ppp).round());
+        let max = [rect.max.x, rect.max.y].map(|x| (x * ppp).round());
+        let size = [0, 1].map(|k| (max[k] - min[k]).max(1.0) as u32);
+        let place = Rect::from_min_max(
+            pos2(min[0] / ppp, min[1] / ppp),
+            pos2(max[0] / ppp, max[1] / ppp),
+        );
+
+        let mut trouble = self.trouble.clone();
+        match &mut self.gpu {
+            None => trouble = Some("The 3D view has no graphics device.".into()),
+            Some(gpu) => {
+                let shot = Shot {
+                    view: self.camera,
+                    size,
+                    pixels_per_point: ppp,
+                    dark,
+                    stale,
+                    cut: self.seen.as_ref().and_then(|s| s.shown.cut),
+                };
+                if self.drawn != Some(shot) || gpu.picture.is_none() {
+                    if gpu.draw(&shot) {
+                        self.drawn = Some(shot);
+                    } else {
+                        trouble = Some(format!(
+                            "The 3D view is too large for the graphics device ({} x {} pixels).",
+                            size[0], size[1]
+                        ));
+                    }
+                }
+                if let Some(id) = gpu.picture.filter(|_| self.drawn == Some(shot)) {
+                    let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    painter.image(id, place, all, Color32::WHITE);
+                }
+            }
+        }
+        if let Some(text) = trouble {
+            if self.drawn.is_none() {
+                let [r, g, b] = Theme::new(dark).bottom;
+                painter.rect_filled(rect, 0, Color32::from_rgb(r, g, b));
+            }
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(14.0),
+                if dark { Color32::WHITE } else { Color32::BLACK },
+            );
+        }
+    }
+
+    fn paint_overlay(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        size: [f64; 2],
+        dark: bool,
+        look: &Look,
+    ) {
+        let on_screen = |p: Vec3| {
+            self.camera
+                .project(p, size)
+                .filter(|p| p.iter().all(|x| x.abs() < 1e6))
+                .map(|p| rect.min + vec2(p[0] as f32, p[1] as f32))
+        };
+        let theme = Theme::new(dark);
+        for d in &look.dimensions {
+            if let (Some(a), Some(b)) = (on_screen(d.a), on_screen(d.b)) {
+                overlay::dimension(painter, a, b, d, dark);
+            }
+        }
+        let hovered = look.hovered.iter().map(|m| (m, false));
+        for (m, strong) in hovered.chain(look.selected.iter().map(|m| (m, true))) {
+            if let Marked::Point(p) = m {
+                if let Some(at) = on_screen(*p) {
+                    let color = if strong {
+                        theme.selected
+                    } else {
+                        theme.hovered
+                    };
+                    overlay::point(painter, at, color, strong);
+                }
+            }
+        }
+        if let Some(Drag::Orbit { pivot }) = self.drag {
+            if let Some(at) = on_screen(pivot) {
+                overlay::pivot(painter, at, dark);
+            }
+        }
+    }
+}
+
+impl Gpu {
+    /// `false` when the device cannot make a picture of this size.
+    fn draw(&mut self, shot: &Shot) -> bool {
+        let Some((_, view, fresh)) = self.renderer.picture(shot.size) else {
+            return false;
+        };
+        let device = &self.state.device;
+        let nearest = wgpu::FilterMode::Nearest;
+        match self.picture {
+            None => {
+                let mut egui = self.state.renderer.write();
+                self.picture = Some(egui.register_native_texture(device, view, nearest));
+            }
+            Some(id) if fresh => {
+                let mut egui = self.state.renderer.write();
+                egui.update_egui_texture_from_wgpu_texture(device, view, nearest, id);
+            }
+            Some(_) => {}
+        }
+        self.renderer.draw(shot);
+        true
+    }
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        if let Some(id) = self.picture {
+            self.state.renderer.write().free_texture(&id);
+        }
+    }
+}
+
+/// The corners of the boxes of all faces that are `shown` and below a `wanted` node.
+fn corners(model: &Model, shown: Option<&Shown>, wanted: Option<&[bool]>) -> Vec<Vec3> {
+    model
+        .scene
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| {
+            shown.is_none_or(|s| s.faces[*i])
+                && wanted.is_none_or(|w| w.get(f.node as usize) == Some(&true))
+                && !model.face_box[*i].is_empty()
+        })
+        .flat_map(|(i, _)| model.face_box[i].corners())
+        .collect()
+}
+
+/// Send the colours, marks and caps of a look to the renderer.
+fn upload_look(
+    renderer: &mut Renderer,
+    model: &Model,
+    shown: &Shown,
+    section: Option<&Section>,
+    look: &Look,
+) {
+    let mut nodes = [Vec::new(), Vec::new()];
+    let mut faces = [Vec::new(), Vec::new()];
+    let mut edges = [Vec::new(), Vec::new()];
+    let hovered = look.hovered.iter().map(|m| (0, m));
+    for (k, m) in hovered.chain(look.selected.iter().map(|m| (1, m))) {
+        match m {
+            Marked::Node(n) => nodes[k].push(*n),
+            Marked::Face(f) => faces[k].push(*f),
+            Marked::Edge(e) => edges[k].push(*e),
+            // Painted over the picture.
+            Marked::Point(_) => {}
+        }
+    }
+    let marked: Vec<u32> = look.highlight.iter().copied().collect();
+    let marks = Marks {
+        hovered_nodes: &nodes[0],
+        selected_nodes: &nodes[1],
+        hovered_faces: &faces[0],
+        selected_faces: &faces[1],
+        hovered_edges: &edges[0],
+        selected_edges: &edges[1],
+        marked_nodes: &marked,
+    };
+    let colors = node_colors(&model.scene, look.color_by);
+    renderer.set_states(model, &marks::states(model, shown, &colors, &marks));
+
+    let caps: Vec<CapColor> = section.map_or_else(Vec::new, |s| {
+        // By part even when the faces are coloured by step: a cap belongs to no step.
+        let by = match look.color_by {
+            ColorBy::Plain => ColorBy::Plain,
+            ColorBy::Part | ColorBy::Feature => ColorBy::Part,
+        };
+        marks::cap_colors(model, s, &node_colors(&model.scene, by), &marks)
+    });
+    renderer.set_caps(section, &caps);
 }
