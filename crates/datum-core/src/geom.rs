@@ -2734,6 +2734,26 @@ pub trait GeometryBackend {
         None
     }
 
+    /// Where the faces of `h` come from, as the operation that built it recorded it (by
+    /// face ordinal). The default knows nothing; [`origin`] turns the answers into
+    /// [`face_origins`].
+    fn face_history(&mut self, _h: Handle) -> origin::FaceHistory {
+        origin::FaceHistory::Unknown
+    }
+
+    /// The number of faces of `h` (the faces its ordinals count).
+    fn face_count(&mut self, h: Handle) -> GeometryResult<usize> {
+        Ok(self.survey(h)?.faces)
+    }
+
+    /// The backend's record of the construction nodes its shapes are the results of
+    /// ([`origin::OriginStore`]). `None` (the default): the backend records no face history,
+    /// and every origin is approximate. A backend that returns `Some` keeps the store in step
+    /// with its arena, its memo slots and its cache entries.
+    fn origin_store(&mut self) -> Option<&mut origin::OriginStore> {
+        None
+    }
+
     /// P2 — the backend's geometry MEMO ([`memo`]: the structural intern table, the
     /// kept-shape index and its counters), consulted by the lowering to reuse identical
     /// unplaced geometry instead of rebuilding it. `None` (the default) means the backend
@@ -2763,13 +2783,15 @@ pub trait GeometryBackend {
 
     /// P4 — the shape cached under `key`, read back as a fresh handle, or `None` (a miss,
     /// a corrupt or foreign entry, a cache that cannot be read: the shape is built). Never
-    /// an error — the cache only ever saves work.
+    /// an error — the cache only ever saves work. The origins stored with the shape are given
+    /// to [`origin_store`](Self::origin_store) for the new handle.
     fn geom_cache_load(&mut self, _key: &memo::GeomDigest) -> Option<Handle> {
         None
     }
 
-    /// P4 — store shape `h` (just built, before any consumer saw it) under `key`. Best
-    /// effort: a failed store is ignored.
+    /// P4 — store shape `h` (just built, before any consumer saw it) under `key`, with the
+    /// origins of its faces ([`origin::OriginStore::current`]). Best effort: a failed store is
+    /// ignored.
     fn geom_cache_store(&mut self, _key: &memo::GeomDigest, _h: Handle) {}
 
     /// The direct children of compound `h`, in order, each as a fresh handle — how a union
@@ -2785,7 +2807,8 @@ pub trait GeometryBackend {
     /// P2 — KEEP a pristine deep copy of shape `h` OUTSIDE the truncatable shape arena
     /// and return its slot. The copy shares no kernel topology with `h`, and no
     /// [`arena_truncate`](Self::arena_truncate) ever releases it, so a memo slot can never
-    /// go stale. The default refuses (the lowering then simply builds every instance).
+    /// go stale. The origins of its faces are kept with it, for the instances. The default
+    /// refuses (the lowering then simply builds every instance).
     fn memo_keep(&mut self, _h: Handle) -> GeometryResult<MemoSlot> {
         Err(GeometryError::new(
             "this backend has no geometry memo storage (memo_keep unimplemented)",
@@ -5581,6 +5604,12 @@ pub fn placement_of(placements: &Placements, id: ShapeId) -> Option<Handle> {
 /// members (their placed handles). Used by the discharge engine, which needs each
 /// referenced part's geometry in its assembled position; ordinary export uses
 /// [`lower`], which discards the placement map.
+///
+/// Like every lowering it also records which node each shape it made is the result of, so
+/// that [`face_origins`] can name the node behind any face: of the returned root (asked as
+/// the design's root) and of each placed member (asked as the member's shape). The record
+/// covers shapes copied by the memos, read from the geometry cache and lowered by workers,
+/// and it lasts as long as the backend keeps the shape.
 pub fn lower_with_placements(
     design: &Design,
     backend: &mut impl GeometryBackend,
@@ -5591,14 +5620,20 @@ pub fn lower_with_placements(
 /// The [`origin::FaceOrigin`] of every face of `h`, by face ordinal
 /// ([`display::DisplayMesh::tri_face`] uses the same ordinals). `h` is what lowering `root`
 /// gave, as it is or moved rigidly ([`GeometryBackend::locate`] and the like keep faces).
+///
+/// Nothing is missing and nothing is guessed: a face whose maker is not known for certain (an
+/// imported body, a backend without face history, an `h` that `root` does not explain) ends
+/// at the node it is known for, with [`origin::FaceOrigin::exact`] false.
 pub fn face_origins(
-    _design: &Design,
+    design: &Design,
     backend: &mut impl GeometryBackend,
     root: ShapeId,
     h: Handle,
 ) -> GeometryResult<Vec<origin::FaceOrigin>> {
-    // Until the lowering records face history, every face is the root's, approximately.
-    let faces = backend.survey(h)?.faces;
+    if let Some(table) = origin::table_of(design, backend, root, h)? {
+        return Ok(table.resolve(design, root));
+    }
+    let faces = backend.face_count(h)?;
     Ok(vec![origin::FaceOrigin::approximate(root); faces])
 }
 
@@ -5611,7 +5646,8 @@ pub const LOWERING_MEMO_ENV: &str = "DATUM_LOWERING_MEMO";
 /// A backend's memo of lowerings keyed by design value and deliverable root, each with
 /// the arena mark right after its lowering. An entry is served only while that mark is
 /// live ([`GeometryBackend::arena_mark_live`]), i.e. its shapes are all still there — so
-/// the checks of one `datum assembly` that share a backend lower their view once. At most
+/// the checks of one `datum assembly` that share a backend lower their view once. Their
+/// face origins are served with them: the record of both is the backend's, by handle. At most
 /// [`CAPACITY`](Self::CAPACITY) designs are kept (the oldest stored goes first). Off when
 /// [`LOWERING_MEMO_ENV`] says so.
 pub struct LoweringMemo {
@@ -6637,10 +6673,22 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// shape STRUCTURALLY identical to one built before is served as a private copy of
     /// it by the backend geometry memo (P2, [`memo`]) instead of being rebuilt. Only the
     /// kernel work is shared: the IR shape keeps its own id, membership and placement.
+    ///
+    /// However the shape came about, its handle is marked as the result of `id` here, which is
+    /// all [`face_origins`] needs to name the node of every face later ([`origin`]).
     fn lower_shape(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
         if let Some(Some(h)) = self.cache.get(id.0) {
             return Ok(Some(*h));
         }
+        let lowered = self.lower_shape_anew(id)?;
+        if let Some(h) = lowered {
+            origin::mark(self.backend, id, h);
+        }
+        Ok(lowered)
+    }
+
+    /// [`lower_shape`](Self::lower_shape) for a shape this walk has not lowered yet.
+    fn lower_shape_anew(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
         // A sub-tree a worker backend lowered for this walk ([`parallel`]): adopted here,
         // where the walk would have lowered it.
         if self.jobs.is_some() {
@@ -6671,7 +6719,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                         *slot = Some(h);
                     }
                     if let Some(sid) = sid {
-                        self.memo_keep(sid, h);
+                        self.memo_keep(sid, id, h);
                     }
                     return Ok(Some(h));
                 }
@@ -6693,7 +6741,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             // recorded a warning or a placement could not be replayed by a copy, so it is
             // never kept (and therefore never served).
             if (self.warnings.len(), self.placements.len()) == side_effects {
-                self.memo_keep(sid, h);
+                self.memo_keep(sid, id, h);
             }
         }
         if let (Some(key), Some(h), Some(t0)) = (digest, built, started) {
@@ -6704,6 +6752,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             if self.warnings.len() == side_effects.0
                 && t0.elapsed() >= self.backend.geom_cache_min_build()
             {
+                origin::settle(self.design, self.backend, id, h);
                 self.backend.geom_cache_store(&key, h);
             }
         }
@@ -6750,7 +6799,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         if let Some(key) = digest {
             if let Some(h) = self.backend.geom_cache_load(&key) {
                 if let Some(sid) = sid {
-                    self.memo_keep(sid, h);
+                    self.memo_keep(sid, shape.id, h);
                 }
                 return Ok(h);
             }
@@ -6758,10 +6807,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let started = digest.map(|_| std::time::Instant::now());
         let h = build(self.backend)?;
         if let Some(sid) = sid {
-            self.memo_keep(sid, h);
+            self.memo_keep(sid, shape.id, h);
         }
         if let (Some(key), Some(started)) = (digest, started) {
             if started.elapsed() >= self.backend.geom_cache_min_build() {
+                origin::settle(self.design, self.backend, shape.id, h);
                 self.backend.geom_cache_store(&key, h);
             }
         }
@@ -6778,9 +6828,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         if !self.cached_union_placements(id, h, &mut recorded, 0) {
             return false;
         }
+        // The union's table explains its members' faces, so it is marked before they are.
+        origin::mark(self.backend, id, h);
         for &(member, child) in &recorded {
             if let Some(slot @ None) = self.cache.get_mut(member.0) {
                 *slot = Some(child);
+                origin::mark(self.backend, member, child);
             }
         }
         self.placements.extend(recorded);
@@ -6840,8 +6893,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
 
     /// P2: right after the FIRST build of a structure the design holds more than once,
     /// keep a pristine copy of it (before any consumer sees the shape) for the later
-    /// instances. A refusal is counted and ignored (the instances are then built).
-    fn memo_keep(&mut self, sid: memo::StructId, h: Handle) {
+    /// instances, with the origins of its faces. A refusal is counted and ignored (the
+    /// instances are then built).
+    fn memo_keep(&mut self, sid: memo::StructId, id: ShapeId, h: Handle) {
         if !self.memo.as_ref().is_some_and(|plan| plan.shared(sid)) {
             return;
         }
@@ -6849,6 +6903,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             Some(memo) if memo.kept(sid).is_none() && memo.has_room() => {}
             _ => return,
         }
+        origin::settle(self.design, self.backend, id, h);
         let result = self.backend.memo_keep(h);
         if let Some(memo) = self.backend.geom_memo() {
             match result {

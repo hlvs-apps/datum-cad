@@ -18,6 +18,12 @@
 //! the datum version — any change to any of them is a miss. An entry is the shape as OCCT
 //! binary BRep (exact doubles, no mesh) behind a header with its length and SHA-256: a
 //! truncated, corrupt or foreign file is a miss (and is rebuilt over), never an error.
+//! In front of the BRep stands the shape's origin table (which construction node made each
+//! face, `datum_core::geom::origin`): every build records it, so a viewer that reads a part
+//! back can still name the bore under the cursor. It names input positions, not shapes of one
+//! design, because the entry serves every design with the same content. The faces read back in
+//! the order they were written; should a table ever not have one entry per face, it is dropped
+//! and the origins are approximate, while the shape is served as always.
 //! Stores are written to a temporary file and renamed into place, so a concurrent reader
 //! never sees half an entry. The booleans never modify their operands
 //! (`SetNonDestructive`), so a shape read back is the shape a fresh build makes: the outputs
@@ -298,6 +304,25 @@ fn default_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(|h| PathBuf::from(h).join(".cache").join("datum").join("geom"))
+}
+
+/// A shape entry's payload: the length of the origins, the origins
+/// (`datum_core::geom::origin::OriginTable::to_bytes`, empty when none are known), then the
+/// BRep bytes.
+pub(crate) fn pack_shape(brep: &[u8], origins: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + origins.len() + brep.len());
+    out.extend_from_slice(&(origins.len() as u64).to_le_bytes());
+    out.extend_from_slice(origins);
+    out.extend_from_slice(brep);
+    out
+}
+
+/// The BRep bytes and the origins of a [`pack_shape`] payload.
+pub(crate) fn unpack_shape(payload: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, rest) = payload.split_at_checked(8)?;
+    let len = usize::try_from(u64::from_le_bytes(len.try_into().ok()?)).ok()?;
+    let (origins, brep) = rest.split_at_checked(len)?;
+    Some((brep, origins))
 }
 
 /// An entry's bytes: the magic, the payload's length and SHA-256, the payload.

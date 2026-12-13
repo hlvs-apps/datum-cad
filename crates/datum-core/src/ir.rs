@@ -26,9 +26,11 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ShapeId(pub usize);
 
-/// A shape produced by a geometry builder (`cylinder`, `bore_hole`, `union`): a node of the
-/// build graph plus the symbolic construction-history names it exposes (`.inner`,
-/// `.axis`). It holds no geometry; the lowering ([`crate::geom`]) builds that in the kernel.
+/// One node of the construction tree, produced by a geometry builder (`cylinder`,
+/// `bore_hole`, `union`): what to build from which inputs, plus the symbolic
+/// construction-history names it exposes (`.inner`, `.axis`). It holds no geometry; the
+/// lowering ([`crate::geom`]) builds that from the tree, and [`crate::geom::face_origins`]
+/// leads from a face of the built shape back to the node that made it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     pub id: ShapeId,

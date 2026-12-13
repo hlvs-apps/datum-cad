@@ -269,3 +269,68 @@ fn a_flat_picture_has_only_the_given_colours() {
         "three sides, the bore and the background: {seen:?}"
     );
 }
+
+/// A point in a bore, on its axis too, where every point of the wall is equally close.
+#[test]
+fn a_point_in_a_bore_is_measured_to_its_wall() {
+    let mut b = OcctBackend::new();
+    let plate = plate_with_bore(&mut b);
+    for off in [0.0, 0.001, 0.1, 1.0, 3.0] {
+        let p = [20.0 + off, 15.0, 2.5];
+        let c = b
+            .closest_points(SubShape::Point(p), SubShape::Whole(plate))
+            .expect("measured");
+        assert!((c.distance - (4.0 - off)).abs() < 1e-9, "{off}: {c:?}");
+        assert!((len(sub(c.b, [20.0, 15.0, 2.5])) - 4.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn sub_shapes_are_measured_by_their_numbers() {
+    let mut b = OcctBackend::new();
+    let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+    let other = b.box3(2.0, 2.0, 2.0).expect("box");
+    let other = b.translate(other, 14.0, 4.0, 4.0).expect("moved");
+    let m = b.display_mesh(cube, 0.1).expect("mesh");
+    // From each side of the cube to the block, whose near side is at x = 14.
+    for (k, f) in m.faces.iter().enumerate() {
+        let c = b
+            .closest_points(SubShape::Face(cube, k as u32), SubShape::Whole(other))
+            .expect("measured");
+        let want = match f.centroid.map(|v| v.round() as i32) {
+            [10, _, _] => 4.0,
+            [0, _, _] => 14.0,
+            // 4 mm beside the block, along the far or near end.
+            _ => (4.0f64 * 4.0 + 4.0 * 4.0).sqrt(),
+        };
+        assert!((c.distance - want).abs() < 1e-9, "face {k}: {c:?}");
+    }
+    for (k, e) in m.edges.iter().enumerate() {
+        let c = b
+            .closest_points(SubShape::Edge(cube, k as u32), SubShape::Point([5.0; 3]))
+            .expect("measured");
+        assert!((c.distance - 50f64.sqrt()).abs() < 1e-9, "edge {k}: {c:?}");
+        assert!(e.length > 9.9);
+    }
+    let c = b
+        .closest_points(SubShape::Point([0.0; 3]), SubShape::Point([3.0, 4.0, 0.0]))
+        .expect("measured");
+    assert_eq!(c.distance, 5.0);
+
+    let e = b
+        .closest_points(SubShape::Face(cube, 6), SubShape::Whole(other))
+        .expect_err("there is no seventh face");
+    assert!(e.message.contains("6 faces"), "{}", e.message);
+
+    // Wholly inside, the boundaries 3 mm apart: the two share material.
+    let inner = b.translate(other, -11.0, -1.0, -1.0).expect("moved");
+    let c = b
+        .closest_points(SubShape::Whole(inner), SubShape::Whole(cube))
+        .expect("measured");
+    assert_eq!((c.distance, c.a), (0.0, c.b));
+    // Its faces have no inside.
+    let c = b
+        .closest_points(SubShape::Face(cube, 0), SubShape::Whole(inner))
+        .expect("measured");
+    assert!(c.distance > 2.9, "{c:?}");
+}

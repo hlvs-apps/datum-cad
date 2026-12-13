@@ -50,7 +50,9 @@
 //! one and no memo entry can go stale. Every later instance gets its OWN fresh deep copy
 //! pushed into the arena ([`super::GeometryBackend::memo_instance`]): instances never
 //! share kernel topology, exactly like independent builds, and the handle handed out is
-//! always a fresh, live arena handle.
+//! always a fresh, live arena handle. The origins of a kept shape's faces go with every copy
+//! ([`super::origin`]): they name input positions, so each instance answers with its OWN
+//! nodes, not with those of the instance that was built.
 //!
 //! ## The switch
 //!

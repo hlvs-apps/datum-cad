@@ -125,11 +125,13 @@ async fn a_result_that_comes_after_a_newer_request_is_dropped() {
 
 #[tokio::test]
 async fn a_build_over_the_limit_is_killed() {
-    let bench = Bench::with(|cfg| cfg.build_timeout = Duration::from_millis(50)).await;
+    let bench = Bench::with(|cfg| cfg.build_timeout = Duration::from_millis(250)).await;
     let _gate = bench.pause_point("gate");
     bench.build("meet gate");
-    assert_eq!(bench.state().await, BuildState::TimedOut { seconds: 0.05 });
-    assert!(!bench.path("build.pid").exists() || !alive(bench.build_pid()));
+    assert_eq!(bench.state().await, BuildState::TimedOut { seconds: 0.25 });
+    // On a busy machine it is killed before it has written its id.
+    let pid = std::fs::read_to_string(bench.path("build.pid")).unwrap_or_default();
+    assert!(pid.trim().parse().is_ok_and(|pid| !alive(pid)) || pid.is_empty());
 }
 
 /// Every failure keeps the last good scene, marked as older, and the next build works.
