@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <mutex>
 #include <stdexcept>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -19,6 +20,7 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <GProp_GProps.hxx>
+#include <OSD_Parallel.hxx>
 #include <Poly_Polygon3D.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
@@ -285,6 +287,30 @@ EdgeRaw edge_facts(const Tessellation& t, int k) {
   return out;
 }
 
+// `out[k] = facts(t, k)` for `k` in `0 .. n` on OCCT's threads. The facts only read the shape.
+template <typename T>
+std::vector<T> in_parallel(const Tessellation& t, int n, T (*facts)(const Tessellation&, int)) {
+  std::vector<T> out(static_cast<std::size_t>(n));
+  // The failure reported is that of the first one, whichever thread met its own first.
+  std::mutex lock;
+  std::pair<int, std::string> failure{n, std::string()};
+  OSD_Parallel::For(0, n, [&](int k) {
+    try {
+      out[static_cast<std::size_t>(k)] = facts(t, k);
+    } catch (...) {
+      const std::string why = kernel_error("display_mesh");
+      const std::lock_guard<std::mutex> hold(lock);
+      if (k < failure.first) {
+        failure = {k, why};
+      }
+    }
+  });
+  if (failure.first < n) {
+    throw std::runtime_error(failure.second);
+  }
+  return out;
+}
+
 }  // namespace
 
 void tessellate(const TopoDS_Shape& shape, double deflection, Tessellation& out) {
@@ -297,7 +323,7 @@ void tessellate(const TopoDS_Shape& shape, double deflection, Tessellation& out)
     throw std::runtime_error("the shape has no face");
   }
   const TopoDS_Shape copy = private_operand(shape, "the display mesh");
-  mesh_for_export(copy, deflection);
+  mesh_for_export(copy, deflection, /*parallel=*/true);
   // The copy keeps the order of the sub-shapes: its ordinals are the shape's.
   TopTools_IndexedMapOfShape faces, edges;
   TopExp::MapShapes(copy, TopAbs_FACE, faces);
@@ -350,6 +376,8 @@ MeshRaw display_mesh(const OcctCtx& ctx, std::size_t h, double deflection) {
     };
     put_all(out.positions, t.points);
     put_all(out.normals, t.normals);
+    const std::vector<FaceRaw> faces = in_parallel(t, t.faces.Extent(), face_facts);
+    const std::vector<EdgeRaw> edges = in_parallel(t, t.edges.Extent(), edge_facts);
     for (int k = 0; k < t.faces.Extent(); ++k) {
       for (std::uint32_t i = t.first_tri[k]; i < t.first_tri[k + 1]; ++i) {
         for (std::uint32_t v : t.tris[i]) {
@@ -357,10 +385,10 @@ MeshRaw display_mesh(const OcctCtx& ctx, std::size_t h, double deflection) {
         }
         out.tri_face.push_back(static_cast<std::uint32_t>(k));
       }
-      out.faces.push_back(face_facts(t, k));
+      out.faces.push_back(faces[k]);
     }
     for (int k = 0; k < t.edges.Extent(); ++k) {
-      out.edges.push_back(edge_facts(t, k));
+      out.edges.push_back(edges[k]);
       put_all(out.edge_points, t.edge_points[k]);
       for (std::uint32_t f : t.edge_faces[k]) {
         out.edge_faces.push_back(f);

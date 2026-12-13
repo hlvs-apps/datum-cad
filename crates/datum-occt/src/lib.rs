@@ -4513,6 +4513,13 @@ impl GeometryBackend for OcctBackend {
         viewer::display_mesh(&self.ctx, h.0, deflection)
     }
 
+    fn display_meshes(
+        &mut self,
+        shapes: &[(Handle, f64)],
+    ) -> Vec<GeometryResult<datum_core::geom::display::DisplayMesh>> {
+        viewer::display_meshes(&self.ctx, shapes)
+    }
+
     fn closest_points(
         &mut self,
         a: datum_core::geom::display::SubShape,

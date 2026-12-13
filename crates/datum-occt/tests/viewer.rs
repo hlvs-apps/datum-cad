@@ -372,6 +372,32 @@ fn a_display_mesh_is_the_same_in_another_process() {
     assert!(said.contains(&line), "{line} here, there: {said}");
 }
 
+/// Meshed side by side, each shape has the mesh it has alone, and the one that fails fails
+/// alone. A fine mesh on several threads is the one an export makes on one.
+#[test]
+fn many_threads_make_the_same_meshes() {
+    let mut b = OcctBackend::new();
+    let shapes = shapes(&mut b);
+    let mut asked: Vec<(Handle, f64)> = shapes.iter().map(|(_, h)| (*h, 0.02)).collect();
+    asked.insert(3, (Handle(9999), 0.02));
+    let mut together = b.display_meshes(&asked);
+    assert!(together.remove(3).is_err());
+    for ((name, h), mesh) in shapes.into_iter().zip(together) {
+        let mesh = mesh.expect(name);
+        assert_eq!(mesh, b.display_mesh(h, 0.02).expect(name), "{name}");
+        if name.starts_with("the plate") {
+            continue; // placing a copy rounds its points differently
+        }
+        let exported = b.triangulate(h, 0.02).expect(name);
+        let points =
+            |of: &[V3]| -> BTreeSet<[u64; 3]> { of.iter().map(|p| p.map(f64::to_bits)).collect() };
+        assert!(
+            points(&mesh.positions).is_subset(&points(&exported.positions)),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_shape_that_does_not_mesh_is_an_error() {
     let mut b = OcctBackend::new();
