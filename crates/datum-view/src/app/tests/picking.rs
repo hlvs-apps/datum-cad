@@ -198,6 +198,20 @@ fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
     assert!((d - p.offset).abs() < 1e-9 && p.normal[2].abs() < 1e-9);
     assert!(!rig.says("misses the model"));
 
+    // The outermost face itself would cut nothing, so the cut starts inside.
+    let scene = rig.scene();
+    rig.view.click_face(&scene, 0, "");
+    rig.settle();
+    assert_eq!(scene.faces[0].bbox.max[0], 0.0);
+    rig.click("Cut along the selected face");
+    assert_eq!(
+        plane(&rig),
+        Some(SectionPlane {
+            normal: [-1.0, 0.0, 0.0],
+            offset: -60.0
+        })
+    );
+
     rig.h.state_mut().section.offset = 1e4;
     rig.settle();
     rig.must_say("The plane misses the model");

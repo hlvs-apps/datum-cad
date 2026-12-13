@@ -1232,6 +1232,7 @@ dependencies = [
  "ewebsock",
  "js-sys",
  "serde_json",
+ "tungstenite",
  "web-sys",
 ]
 
