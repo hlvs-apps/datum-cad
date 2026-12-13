@@ -1705,6 +1705,19 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// [`display_mesh`](Self::display_mesh) of many shapes, each with its deflection: the same
+    /// meshes in the same order, however many are made at once. The default makes one after
+    /// the other.
+    fn display_meshes(
+        &mut self,
+        shapes: &[(Handle, f64)],
+    ) -> Vec<GeometryResult<display::DisplayMesh>> {
+        shapes
+            .iter()
+            .map(|&(h, deflection)| self.display_mesh(h, deflection))
+            .collect()
+    }
+
     /// The smallest exact distance between two sub-shapes (faces and edges by the ordinals
     /// of [`display_mesh`](Self::display_mesh)). The default errors.
     fn closest_points(

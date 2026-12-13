@@ -13567,8 +13567,9 @@ static double export_mesh_deviation(const TopoDS_Shape& shape) {
 // surfaces by default), so the control is switched on for every surface kind; a face still
 // over the bound has every face interior meshed finer (then the boundary edges too) and the
 // whole shape meshed again, a fixed number of times — deterministic. Returns the measured
-// deviation; a bound it cannot reach is an error, never a coarser mesh.
-double mesh_for_export(const TopoDS_Shape& shape, double deflection) {
+// deviation; a bound it cannot reach is an error, never a coarser mesh. `parallel` spreads the
+// faces over OCCT's threads: the same mesh (tests/viewer.rs), for a shape nobody else meshes.
+double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parallel) {
   if (!std::isfinite(deflection) || deflection <= 0.0) {
     throw std::runtime_error("mesh: linear deflection must be positive and finite");
   }
@@ -13578,7 +13579,7 @@ double mesh_for_export(const TopoDS_Shape& shape, double deflection) {
   params.DeflectionInterior = deflection;
   params.AngleInterior = 0.5;
   params.Relative = Standard_False;
-  params.InParallel = Standard_False;
+  params.InParallel = parallel;
   params.ControlSurfaceDeflection = Standard_True;
   params.EnableControlSurfaceDeflectionAllSurfaces = Standard_True;
   double deviation = 0.0;

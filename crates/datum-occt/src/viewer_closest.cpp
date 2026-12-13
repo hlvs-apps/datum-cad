@@ -489,11 +489,31 @@ std::pair<gp_XYZ, gp_XYZ> polish(const Carrier& a, double* x, const Carrier& b, 
   return {p, q};
 }
 
+// Whether a mesh of the face or edge `s` only comes near it.
+bool is_round(const TopoDS_Shape& s) {
+  if (s.ShapeType() == TopAbs_FACE &&
+      BRepAdaptor_Surface(TopoDS::Face(s), Standard_False).GetType() != GeomAbs_Plane) {
+    return true;
+  }
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(s, TopAbs_EDGE, edges);
+  for (int i = 1; i <= edges.Extent(); ++i) {
+    const TopoDS_Edge& e = TopoDS::Edge(edges(i));
+    if (!BRep_Tool::Degenerated(e) && BRepAdaptor_Curve(e).GetType() != GeomAbs_Line) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // One side of the search by mesh: the cells of the atoms in reach, and their borders.
 struct Side {
   std::vector<TopoDS_Shape> atoms;
   std::vector<Cell> cells;
-  double deviation = 0.0;  // of the mesh from the exact shape
+  // How far the mesh may lie from the exact shape. Twice what it was asked for, because the
+  // mesher checks its chords at samples only. A flat face counts too: its round borders are
+  // chords. 0 where every cell is exact.
+  double deviation = 0.0;
   // Per atom, made when a place on it is polished: the atom itself, then its borders.
   struct Parts {
     Carrier self;
@@ -507,16 +527,18 @@ struct Side {
     TopoDS_Compound faces;
     builder.MakeCompound(faces);
     TopTools_IndexedMapOfShape borders;
+    bool round = false;
     for (std::size_t i = 0; i < all.shapes.size(); ++i) {
       if (in_reach[i] && all.kinds[i] == 2) {
         builder.Add(faces, all.shapes[i]);
+        round = round || is_round(all.shapes[i]);
         atoms.push_back(all.shapes[i]);
         TopExp::MapShapes(all.shapes[i], borders);
       }
     }
     if (!atoms.empty()) {
       const TopoDS_Shape copy = private_operand(faces, "the mesh to measure on");
-      deviation = mesh_for_export(copy, deflection);
+      mesh_for_export(copy, deflection);
       int k = 0;
       for (TopExp_Explorer ex(copy, TopAbs_FACE); ex.More(); ex.Next(), ++k) {
         add_face(TopoDS::Face(ex.Current()), k);
@@ -532,9 +554,11 @@ struct Side {
           cells.push_back({{p, p, p}, {}, k});
         } else {
           add_edge(TopoDS::Edge(all.shapes[i]), k, deflection);
+          round = round || is_round(all.shapes[i]);
         }
       }
     }
+    deviation = round ? 2.0 * deflection : 0.0;
   }
 
   void add_face(const TopoDS_Face& face, int atom) {
@@ -561,7 +585,6 @@ struct Side {
     if (!samples.IsDone() || samples.NbPoints() < 2) {
       throw std::runtime_error("an edge could not be sampled");
     }
-    deviation = std::max(deviation, deflection);
     for (int i = 1; i < samples.NbPoints(); ++i) {
       const gp_XYZ p = samples.Value(i).XYZ(), q = samples.Value(i + 1).XYZ();
       const gp_XY s(samples.Parameter(i), 0.0), t(samples.Parameter(i + 1), 0.0);
