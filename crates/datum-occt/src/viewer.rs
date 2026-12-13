@@ -1,14 +1,17 @@
 //! What the viewer asks of the kernel, for [`OcctBackend`](crate::OcctBackend): a mesh tagged
-//! with face ordinals plus exact face and edge facts ([`display_mesh`]), exact distances
+//! with face ordinals plus exact face and edge facts ([`display_meshes`]), exact distances
 //! between sub-shapes ([`closest_points`]) and pictures with a colour per face
 //! ([`render_ids`]). The C++ side is `viewer.h`, with a bridge of its own so that it stays
 //! apart from the modelling operations in `shim.cpp`.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use datum_core::geom::display::{
     ClosestPoints, DisplayEdge, DisplayFace, DisplayMesh, EdgeCurve, FaceSurface, IdColored,
     RenderView, SubShape,
 };
-use datum_core::geom::{GeometryError, GeometryResult};
+use datum_core::geom::{GeometryError, GeometryResult, Handle};
 
 #[cxx::bridge(namespace = "datum_occt")]
 mod bridge {
@@ -235,6 +238,63 @@ pub(crate) fn display_mesh(
         faces: raw.faces.iter().map(face).collect(),
         edges,
     })
+}
+
+/// The context, read by several meshing threads at once.
+struct Shared<'a>(&'a OcctCtx);
+
+// SAFETY: the threads call only `bridge::display_mesh` through it, which reads the arena and
+// its shapes and meshes a private copy, as `MeshCtx` does for the collision meshes. The batch
+// borrows the context for its whole run, so nothing changes it meanwhile.
+unsafe impl Sync for Shared<'_> {}
+
+impl Shared<'_> {
+    /// Through a method, so a closure captures the whole `Shared`.
+    fn get(&self) -> &OcctCtx {
+        self.0
+    }
+}
+
+/// `GeometryBackend::display_meshes`.
+pub(crate) fn display_meshes(
+    ctx: &OcctCtx,
+    shapes: &[(Handle, f64)],
+) -> Vec<GeometryResult<DisplayMesh>> {
+    let handles: Vec<usize> = shapes.iter().map(|(h, _)| h.0).collect();
+    let faces = ctx.face_counts(&handles).unwrap_or_default();
+    // The big ones first, so no thread starts on one when the others are done.
+    let mut order: Vec<usize> = (0..shapes.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(faces.get(i).copied().unwrap_or(0)));
+    let ctx = Shared(ctx);
+    let slots: Vec<Mutex<Option<GeometryResult<DisplayMesh>>>> =
+        shapes.iter().map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let (h, deflection) = shapes[i];
+            let mesh = display_mesh(ctx.get(), h.0, deflection);
+            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(mesh);
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 1..threads.min(shapes.len()) {
+            // A thread that cannot be started leaves its share to the others.
+            let _ = std::thread::Builder::new()
+                .name("datum-display-mesh".into())
+                .stack_size(crate::MESH_WORKER_STACK_BYTES)
+                .spawn_scoped(scope, work);
+        }
+        work();
+    });
+    slots
+        .into_iter()
+        .map(|s| {
+            s.into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(|| Err(GeometryError::new("display_mesh: not meshed")))
+        })
+        .collect()
 }
 
 /// `GeometryBackend::closest_points`.

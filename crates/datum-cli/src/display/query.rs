@@ -6,7 +6,7 @@ use std::path::Path;
 
 use datum_core::geom::display::{ClosestPoints, SubShape};
 use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, PointClass};
-use datum_core::inspect::{CurveKind, Survey};
+use datum_core::inspect::CurveKind;
 use datum_view_proto::{
     Answer, BBox, Curve, Face, Found, Measurement, NodeRole, PickContext, PickScope, PickedNode,
     Query, QueryError, Scene, SectionCurve, SectionOutline, SectionPlane, Surface, Target,
@@ -15,6 +15,7 @@ use datum_view_proto::{
 use super::build::{Body, Built};
 use super::protocol::{SavedBody, BODIES_FILE, SCENE_FILE};
 use super::tree::joined;
+use crate::inspect::MAX_COORDINATE_MM;
 
 /// Two directions closer than this (rad) are parallel. Placements are products of rotation
 /// matrices, so exact parallels arrive a few 1e-16 apart, imported ones some 1e-9.
@@ -122,7 +123,7 @@ impl Exact {
     /// on an edge lies on two). Of equally near faces the smaller comes first, because it is
     /// the more specific answer. Never empty.
     pub(crate) fn lookup(&mut self, point: [f64; 3]) -> GeometryResult<Vec<Found>> {
-        finite(&point)?;
+        near_enough(&point)?;
         let mut order: Vec<(f64, u32)> = (self.scene.faces.iter().zip(0u32..))
             .map(|(f, i)| (gap(&f.bbox, &at(point)) - BOX_SLACK, i))
             .collect();
@@ -200,7 +201,7 @@ impl Exact {
     /// A single target's own size.
     fn size(&mut self, target: Target) -> GeometryResult<Measurement> {
         match target {
-            Target::Point { at } => finite(&at).map(|()| Measurement::default()),
+            Target::Point { at } => near_enough(&at).map(|()| Measurement::default()),
             Target::Face { face } => {
                 let f = self.scene_face(face)?.clone();
                 Ok(Measurement {
@@ -232,41 +233,48 @@ impl Exact {
                     // A bore is one face: its diameter is what the user clicked it for.
                     return self.size(Target::Face { face });
                 }
+                let below = |f: &&Face| self.scene.is_below(f.node, node);
+                // The faces are measured already, one by one and exactly.
+                let area: f64 = self.scene.faces.iter().filter(below).map(|f| f.area).sum();
                 let bbox = self.scene.nodes[node as usize].bbox;
-                let Some((solids, whole)) = self.solids_below(node)? else {
-                    let area = (self.scene.faces.iter())
-                        .filter(|f| self.scene.is_below(f.node, node))
-                        .map(|f| f.area)
-                        .sum();
-                    return Ok(Measurement {
-                        area: bbox.is_some().then_some(area),
-                        bbox,
-                        ..Measurement::default()
-                    });
+                let volume = match self.solids_below(node)? {
+                    Some(solids) => self.volume(&solids)?,
+                    None => None,
                 };
-                let mut total = Measurement::default();
-                let mut closed = whole;
-                for s in solids {
-                    let Survey {
-                        volume,
-                        area,
-                        bbox_min: min,
-                        bbox_max: max,
-                        open,
-                        ..
-                    } = self.backend.survey(s)?;
-                    closed &= open.is_empty();
-                    *total.volume.get_or_insert(0.0) += volume;
-                    *total.area.get_or_insert(0.0) += area;
-                    let b = BBox { min, max };
-                    total.bbox = Some(total.bbox.map_or(b, |a| joined(a, b)));
-                }
-                if !closed {
-                    total.volume = None;
-                }
-                Ok(total)
+                Ok(Measurement {
+                    area: bbox.is_some().then_some(area),
+                    volume,
+                    bbox,
+                    ..Measurement::default()
+                })
             }
         }
+    }
+
+    /// The volume of `solids` together; `None` when one of them is open and bounds none.
+    fn volume(&mut self, solids: &[Solid]) -> GeometryResult<Option<f64>> {
+        // Two faces at every edge: closed. The others are looked at shell by shell, as `datum
+        // inspect` does. That takes many times as long, so the small ones go first: one open
+        // solid answers for all.
+        let closed = |s: &&Solid| {
+            (self.scene.edges.iter())
+                .filter(|e| e.count > 0 && e.faces.iter().any(|f| s.faces.contains(f)))
+                .all(|e| e.faces.len() == 2)
+        };
+        let (closed, mut doubtful): (Vec<&Solid>, Vec<&Solid>) = solids.iter().partition(closed);
+        doubtful.sort_by_key(|s| s.faces.len());
+        let mut total = 0.0;
+        for s in doubtful {
+            let survey = self.backend.survey(s.handle)?;
+            if !survey.open.is_empty() {
+                return Ok(None);
+            }
+            total += survey.volume;
+        }
+        for s in closed {
+            total += self.backend.volume(s.handle)?;
+        }
+        Ok(Some(total))
     }
 
     /// How far a cylinder face runs along its axis. Only where every border is a circle about
@@ -350,7 +358,7 @@ impl Exact {
     fn pieces(&mut self, target: Target) -> GeometryResult<Vec<Piece>> {
         Ok(match target {
             Target::Point { at: p } => {
-                finite(&p)?;
+                near_enough(&p)?;
                 vec![Piece {
                     shape: SubShape::Point(p),
                     bbox: Some(at(p)),
@@ -468,10 +476,17 @@ impl Exact {
 
     // -- sections ------------------------------------------------------------
 
+    /// Whether the plane passes through the design at all.
+    pub(crate) fn is_cut_by(&self, plane: SectionPlane) -> bool {
+        (self.scene.nodes.iter())
+            .filter(|n| n.parent.is_none())
+            .filter_map(|n| n.bbox)
+            .any(|b| meets(&b, plane.normal, plane.offset))
+    }
+
     pub(crate) fn section(&mut self, plane: SectionPlane) -> GeometryResult<SectionOutline> {
-        finite(&plane.normal)?;
         let length = norm(plane.normal);
-        if length < 1e-12 || !plane.offset.is_finite() {
+        if !length.is_finite() || length < 1e-12 || !plane.offset.is_finite() {
             return Err(GeometryError::new("the section plane has no direction"));
         }
         let normal = plane.normal.map(|v| v / length);
@@ -592,35 +607,37 @@ impl Exact {
             .unwrap_or(self.bodies[i].node)
     }
 
-    /// The solids that are entirely `node`'s, and whether they are all of it. `None` when a
-    /// face of it belongs to a solid it shares with others: it is a step, not a body.
-    fn solids_below(&mut self, node: u32) -> GeometryResult<Option<(Vec<Handle>, bool)>> {
+    /// The solids `node` is made of. `None` when a face of it belongs to a solid it shares
+    /// with others: it is a step, not a body.
+    fn solids_below(&mut self, node: u32) -> GeometryResult<Option<Vec<Solid>>> {
         let mut out = Vec::new();
         for i in 0..self.bodies.len() {
-            if self.scene.is_below(self.bodies[i].node, node) {
-                out.push(self.bodies[i].handle);
-                continue;
-            }
-            if !self.scene.is_below(node, self.bodies[i].node) {
+            let (below, above) = (
+                self.scene.is_below(self.bodies[i].node, node),
+                self.scene.is_below(node, self.bodies[i].node),
+            );
+            if !below && !above {
                 continue;
             }
             for solid in self.solids_of(i)? {
                 let mine = solid
                     .faces
                     .clone()
-                    .filter(|f| {
-                        self.scene
-                            .is_below(self.scene.faces[*f as usize].node, node)
-                    })
+                    .filter(|f| below || self.is_face_below(*f, node))
                     .count();
                 if mine == solid.faces.len() {
-                    out.push(solid.handle);
+                    out.push(solid);
                 } else if mine > 0 {
                     return Ok(None);
                 }
             }
         }
-        Ok((!out.is_empty()).then_some((out, true)))
+        Ok((!out.is_empty()).then_some(out))
+    }
+
+    fn is_face_below(&self, face: u32, node: u32) -> bool {
+        self.scene
+            .is_below(self.scene.faces[face as usize].node, node)
     }
 
     /// The one face of a node that has exactly one.
@@ -698,11 +715,14 @@ pub(crate) fn picked_path(scene: &Scene, node: u32) -> Vec<PickedNode> {
         .collect()
 }
 
-fn finite(p: &[f64; 3]) -> GeometryResult<()> {
-    if p.iter().all(|v| v.is_finite()) {
+/// Refuses a point no kernel search should start from: far out it does not end.
+fn near_enough(p: &[f64; 3]) -> GeometryResult<()> {
+    if p.iter().all(|v| v.abs() <= MAX_COORDINATE_MM) {
         Ok(())
     } else {
-        Err(GeometryError::new("the coordinates must be finite numbers"))
+        Err(GeometryError::new(format!(
+            "the point is more than {MAX_COORDINATE_MM:e} mm (10 km) from the origin"
+        )))
     }
 }
 

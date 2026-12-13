@@ -701,8 +701,7 @@ struct OcctCtx {
                            rust::Slice<const double> rgb, rust::Str top_name, rust::Str path);
   std::size_t write_stl(std::size_t h, rust::Str path, double deflection);
 
-  // TRIANGULATE solid `h` into an in-memory triangle mesh for in-process 3D preview
-  // ("Lane A" of the `datum configure` GUI) — the SAME deflection-based meshing as
+  // TRIANGULATE solid `h` into an in-memory triangle mesh — the SAME deflection-based meshing as
   // `write_stl`, but the triangles are returned as DATA instead of written to an STL
   // file. Meshes the shape with BRepMesh_IncrementalMesh(`deflection`) (smaller is
   // finer), then walks every face's Poly_Triangulation IN KERNEL INDEX ORDER (TopExp

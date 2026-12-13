@@ -63,6 +63,10 @@ cargo run -p datum-cli -- assembly examples/bolted_assembly
 cargo run -p datum-cli -- check examples/bad_module.datum
 cargo run -p datum-cli -- check examples/bad_fit.datum
 
+# Try a part's arguments in the browser (Save writes tuned.gen.datum, Ctrl+C ends it):
+mkdir -p /tmp/hinge && cp examples/cabinet_hinge_mount.datum /tmp/hinge/
+cargo run -p datum-cli -- configure /tmp/hinge/cabinet_hinge_mount.datum -o /tmp/hinge/tuned.gen.datum
+
 # Run all tests:
 cargo test
 ```
@@ -72,6 +76,27 @@ cargo test
 > entry file (`examples/gear_pair/main.datum`) — both load the whole module, so
 > sibling files see each other with no `import`. Single-file examples
 > (`examples/bushing.datum`) are self-contained modules passed as the file.
+
+### The viewer
+
+`datum` contains a 3D viewer that runs in the browser, for working on a design together with an
+AI agent. You click a part, a bore or a single face, write "make this 2 mm bigger", and the agent
+gets your words together with the source line that made what you clicked. It edits the source,
+builds again, and the page shows the result. You can also hide parts, cut the model open and
+measure exactly. The viewer never changes source itself.
+
+The agent starts it. Register it once, then ask the agent to show you a design:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release -p datum-cli
+claude mcp add datum -- "$PWD/target/release/datum" mcp     # Claude Code, in this project
+codex mcp add datum -- "$PWD/target/release/datum" mcp      # Codex
+```
+
+The tools, how your messages reach the agent and what to do when something is wrong:
+[AGENTS.md → Viewer](AGENTS.md#viewer). Without an agent, `datum configure` opens the same
+viewer with a panel to try the arguments of one part.
 
 ### The CLI (`datum`)
 
@@ -87,6 +112,8 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts and springs — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
 | `datum inspect <PATH>`           | Measure a `.step` / `.stp` / `.stl` file or a design's built deliverables: per-body volume, box, topology; `--section` curves, `--ray` crossings, `--thread` fits (pitch, diameters, matching ISO 68-1 profile) and screw / hole pairs (flank gap, axial play, engagement). See `AGENTS.md`. |
 | `datum lookup <PATH> --at x,y,z`  | What lies at a point: the part, the construction step that made the surface, its source line and call chain, the exact surface (`--json` for data). |
+| `datum configure <PATH> -o <out.gen.datum>` | Try the arguments of a part function in the browser and save them as a wrapper function. `--headless` writes the wrapper from `--set name=value` alone, `--render <dir>` writes pictures of the part and its dimensioned plans. |
+| `datum mcp`                      | The viewer for an AI agent: an MCP server its client starts. See [AGENTS.md → Viewer](AGENTS.md#viewer). |
 | `datum export <PATH> -o <dir>`   | Write one `<part>.step` + `<part>.stl` per fabricated part into a directory, plus SVG and DXF for each laser-cut plate, plus one `<deliverable>.3mf` per deliverable holding all its 3-D printed parts (in print orientation, one build item per copy) for the slicer to arrange. With `--target fusion [--fn <part>] [--set name=value]… [--part <name>] [--strict] [--no-references]` it is instead a **parametric** export to Autodesk Fusion: a TypeScript script (`<design>.fusion.ts`, plus `<design>.fusion.params.ts`) that rebuilds the design with its parameters as Fusion user parameters, assemblies as components placed by joints (`--no-references` leaves playing fields and other environment geometry out). Joint proofs, spring proofs and obligations run before anything is written. `datum fusion-push <design>.fusion.ts [--project <name>]` then runs it in cloud Fusion over the Fusion MCP server and saves it into a project. See [`docs/targets/FUSION.md`](docs/targets/FUSION.md). |
 | `datum names list\|register\|rename\|retire\|rebind\|csv\|backfill <PATH> …` | Part names (`part.name = "…";`) and the project's name registry `datum-names.toml`: list the named parts, register new names, rename / retire / rebind one, write the part list as CSV for Excel (`csv`) or record a known registry date (`backfill`). The naming convention lives in `datum.toml`. See [`LANGUAGE.md` §7.5](LANGUAGE.md#75-part-names-the-project-file-and-the-name-registry). |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
@@ -210,10 +237,13 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     pipeline.rs process.rs   end-to-end driver + process annotations
   (src/ unit tests)          541 unit tests across the modules above
   tests/integration.rs       55 end-to-end integration tests
-crates/datum-cli/     binary `datum`: CLI driver
+crates/datum-cli/     binary `datum`: CLI driver, viewer server and MCP server (src/serve/, src/mcp/)
   tests/cli_build.rs         49 CLI pipeline tests
+crates/datum-view/    the viewer: an egui + wgpu app, compiled to wasm and embedded in `datum`
+crates/datum-view-proto/  what the viewer and its server say to each other
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   tests/                     82 discharge, export, optimize, assembly tests
+crates/datum-param/   parametric export to other CAD programs (Autodesk Fusion)
 crates/datum-fem/     Gmsh meshing and print-aware structural analysis with FieldCraft
 crates/datum-cudss/   optional NVIDIA cuDSS acceleration for structural solves
 examples/             37 example programs (33 single-file + 4 directory modules; 39 .datum files)
@@ -230,6 +260,13 @@ for shaded renders (`draw --color`, robot-plan sheets). OCCT's
 renderer is GLX, so with no `DISPLAY` datum starts a private Xvfb by itself (no `xvfb-run`
 needed; without Xvfb those renders are `E0471`). `datum-core` builds with zero OCCT — the
 geometry kernel stays behind a trait.
+
+The browser viewer is compiled along with `datum` and needs Rust's wasm target, which makes the
+first build take longer:
+
+```sh
+rustup target add wasm32-unknown-unknown
+```
 
 - **Ubuntu 26.04** (OCCT 7.9.2 from apt — found automatically under `/usr`):
   `sudo apt install 'libocct-*-dev' libgmsh-dev xvfb`
@@ -265,6 +302,7 @@ contains prototype reproduction instructions for datum revision `a7f6105`.
 cargo build --workspace
 cargo test --workspace     # headless is fine: datum starts its own Xvfb for the renders
 cargo clippy --all-targets -- -D warnings
+cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
 ```
 
 [`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile) is an

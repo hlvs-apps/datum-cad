@@ -22,6 +22,9 @@ use crate::EXIT_INDETERMINATE;
 /// enough for a small part and small enough for a vision model to take whole.
 const PICTURE: (u32, u32) = (1600, 1200);
 
+/// How many colours are explained on the terminal when no legend file is asked for.
+const LISTED: usize = 40;
+
 pub(crate) fn run(command: DisplayCommand) -> ExitCode {
     let done = match command {
         DisplayCommand::Build(a) => display_build(&a),
@@ -261,6 +264,12 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
     };
     let mut out = own_stdout()?;
     let mut exact = build_here(&a.file)?;
+    if section.is_some_and(|s| !exact.is_cut_by(s)) {
+        return Err(Failed {
+            code: 1,
+            why: format!("[E0484] `--section {}` misses the design", a.sections[0]),
+        });
+    }
     let spec = RenderSpec {
         width: PICTURE.0,
         height: PICTURE.1,
@@ -292,8 +301,20 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
         }
         // Without its legend the picture says nothing.
         None => {
-            for e in &legend.entries {
+            for e in legend.entries.iter().take(LISTED) {
                 text.push_str(&format!("  {:<8} {}\n", e.color, e.path.join(" > ")));
+            }
+            let more = legend.entries.len().saturating_sub(LISTED);
+            if more > 0 {
+                text.push_str(&format!(
+                    "  and {more} smaller ones; `--legend` lists all\n"
+                ));
+            }
+            if !legend.not_visible.is_empty() {
+                let hidden = legend.not_visible.len();
+                text.push_str(&format!(
+                    "  not visible: {hidden} parts; `--legend` lists them\n"
+                ));
             }
         }
     }
