@@ -18,9 +18,6 @@
 //! The session writes nothing to stdout: for `datum mcp` that is the protocol's channel. The
 //! log goes to a file ([`log_to_file`]).
 
-// The agent's side (`mcp/`) uses the rest of the handle as it lands on this branch.
-#![allow(dead_code)]
-
 mod build;
 mod child;
 mod handle;
@@ -42,16 +39,13 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
-#[allow(unused_imports)] // `mcp/` again.
 pub use handle::{
-    Answered, CameraRequest, LayoutRequest, LayoutResult, Open, Panel, Push, Rendered,
-    SessionError, SessionHandle, SessionStatus, Shown,
+    Answered, CameraRequest, LayoutRequest, Open, Panel, SessionError, SessionHandle,
 };
 
 #[cfg_attr(not(feature = "occt"), allow(unused_imports))]
 pub use host::host_configure;
 /// What a name in a layout means, for every other place that takes such names.
-#[allow(unused_imports)] // `mcp/` again.
 pub(crate) use layout::select;
 pub use log::log_to_file;
 
@@ -67,6 +61,8 @@ pub struct SessionConfig {
     /// collide. Any address is allowed (to watch over a VPN); who can reach it is up to the user.
     pub bind: SocketAddr,
     pub build_timeout: Duration,
+    /// Whether an agent belongs to the session. Without one, messages are refused.
+    pub agent: bool,
     /// How far the shown mesh may lie off the exact surface, mm; `None`: the build's default.
     pub deflection: Option<f64>,
 }
@@ -78,6 +74,7 @@ impl SessionConfig {
             datum_exe: std::env::current_exe()?,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             build_timeout: DEFAULT_BUILD_TIMEOUT,
+            agent: true,
             deflection: None,
         })
     }
@@ -90,7 +87,7 @@ pub async fn start(cfg: SessionConfig) -> std::io::Result<SessionHandle> {
     let address = listener.local_addr()?;
     let (cmds, queue) = tokio::sync::mpsc::unbounded_channel();
     let session = session::Session::new(cfg, cmds.clone())?;
-    let handle = SessionHandle::new(address, cmds);
+    let handle = SessionHandle::new(address, cmds, session.unread());
     let http = http::HttpServer::start(listener, handle.clone());
     tokio::spawn(session.run(queue, http));
     tracing::info!(url = handle.url(), "serving");

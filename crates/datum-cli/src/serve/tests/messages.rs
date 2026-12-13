@@ -147,6 +147,38 @@ async fn push_and_inbox_never_both_deliver() {
     assert_eq!(soon(session.next_push()).await.unwrap().record.id, 4);
 }
 
+/// Who looks for messages that lie around sees them come and go, and is not told of one that
+/// a waiting `inbox` call takes at once.
+#[tokio::test]
+async fn unread_messages_can_be_watched() {
+    let bench = Bench::new().await;
+    let mut unread = bench.session.unread();
+    let lies = |count, newest| Unread { count, newest };
+    bench.send("a", 0).await;
+    bench.send("b", 0).await;
+    assert_eq!(*unread.borrow_and_update(), lies(2, 2));
+    bench.session.inbox(NOW).await.unwrap();
+    soon(unread.wait_for(|u| *u == lies(0, 0))).await.unwrap();
+
+    let call = waiting_inbox(&bench).await;
+    unread.mark_unchanged();
+    bench.send("c", 0).await;
+    soon(call).await.unwrap().unwrap();
+    assert!(!unread.has_changed().unwrap());
+    soon(bench.session.shutdown()).await;
+    assert!(soon(unread.changed()).await.is_err());
+}
+
+/// `datum configure`: nobody would ever read a message, so none is taken.
+#[tokio::test]
+async fn without_an_agent_messages_are_refused() {
+    let bench = Bench::with(|cfg| cfg.agent = false).await;
+    let sent = bench.session.send_message(message("a", 0)).await;
+    assert!(matches!(sent, Err(SessionError::Refused(_))));
+    let status = bench.session.status().await.unwrap();
+    assert_eq!((status.link, status.queued), (AgentLink::Absent, 0));
+}
+
 /// Without a channel to push into, nothing is taken from the inbox.
 #[tokio::test]
 async fn nothing_is_pushed_while_pushing_is_off() {

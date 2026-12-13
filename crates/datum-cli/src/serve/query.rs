@@ -97,10 +97,16 @@ async fn serve(
         };
         tracing::info!(generation = setup.generation, ok = result.is_ok(),
             error = ?result.as_ref().err(), "query");
-        let _ = question.reply.send(result.map(|answer| Answered {
-            generation: setup.generation,
-            stale: question.stale,
-            answer,
+        let _ = question.reply.send(result.map(|mut answer| {
+            // The child does not know which build it answers for.
+            if let Answer::Lookup(found) = &mut answer {
+                found.pick.generation = setup.generation;
+            }
+            Answered {
+                generation: setup.generation,
+                stale: question.stale,
+                answer,
+            }
         }));
     };
     if let Some(mut line) = line {

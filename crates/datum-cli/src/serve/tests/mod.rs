@@ -21,6 +21,7 @@ use datum_view_proto::{
     SourceRef, Target, ViewState, ViewerMessage,
 };
 
+use super::handle::{Shown, Unread};
 use super::*;
 use crate::display::protocol::Summary;
 

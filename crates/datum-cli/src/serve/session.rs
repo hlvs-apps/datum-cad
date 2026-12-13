@@ -21,13 +21,13 @@ use datum_view_proto::{
     AgentLink, BuildState, BuildStatus, Layout, MessageRecord, Query, QueryError, Scene, ServerMsg,
     Trigger, ViewerMessage, PROTO_VERSION,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::build::{self, Outcome};
 use super::child::Spawner;
 use super::handle::{
-    Answered, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus, Shown,
+    Answered, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus, Shown, Unread,
 };
 use super::http::HttpServer;
 use super::layout;
@@ -231,6 +231,7 @@ pub(super) struct Session {
     inbox: Vec<Reply<Claim>>,
     pushers: Vec<Reply<Claim>>,
     link: AgentLink,
+    unread: watch::Sender<Unread>,
 
     tabs: BTreeMap<u64, Arc<Outbox>>,
     next_tab: u64,
@@ -241,6 +242,12 @@ pub(super) struct Session {
 impl Session {
     pub fn new(cfg: SessionConfig, cmds: mpsc::UnboundedSender<Cmd>) -> io::Result<Self> {
         Ok(Session {
+            link: if cfg.agent {
+                AgentLink::NotListening
+            } else {
+                AgentLink::Absent
+            },
+            unread: watch::Sender::default(),
             cfg,
             cmds,
             spawner: Spawner::start()?,
@@ -262,11 +269,14 @@ impl Session {
             push: false,
             inbox: Vec::new(),
             pushers: Vec::new(),
-            link: AgentLink::NotListening,
             tabs: BTreeMap::new(),
             next_tab: 0,
             saving: Arc::default(),
         })
+    }
+
+    pub fn unread(&self) -> watch::Receiver<Unread> {
+        self.unread.subscribe()
     }
 
     pub async fn run(mut self, mut queue: mpsc::UnboundedReceiver<Cmd>, http: HttpServer) {
@@ -370,7 +380,6 @@ impl Session {
             }
             Cmd::Status { reply } => {
                 let _ = reply.send(SessionStatus {
-                    design: self.design.clone(),
                     build: self.status.clone(),
                     link: self.link,
                     viewers: self.tabs.len(),
@@ -408,6 +417,9 @@ impl Session {
             // `run` handles it; here only to have every case.
             Cmd::Shutdown { reply } => drop(reply),
         }
+        let unread = self.messages.unread();
+        self.unread
+            .send_if_modified(|old| std::mem::replace(old, unread) != unread);
     }
 
     // -----------------------------------------------------------------------
@@ -749,6 +761,11 @@ impl Session {
         message: ViewerMessage,
         reply: Reply<Result<MessageRecord, SessionError>>,
     ) {
+        if !self.cfg.agent {
+            let why = "no agent belongs to this viewer, so nobody would read it";
+            let _ = reply.send(Err(SessionError::Refused(why.into())));
+            return;
+        }
         let record = match self.messages.accept(message, self.status.shown) {
             Ok(Accepted::New(record)) => {
                 tracing::info!(message = record.id, generation = ?self.status.shown,
@@ -800,7 +817,9 @@ impl Session {
 
     fn refresh_link(&mut self) {
         self.inbox.retain(|waiter| !waiter.is_closed());
-        let link = if self.push {
+        let link = if !self.cfg.agent {
+            AgentLink::Absent
+        } else if self.push {
             AgentLink::Push
         } else if self.inbox.is_empty() {
             AgentLink::NotListening

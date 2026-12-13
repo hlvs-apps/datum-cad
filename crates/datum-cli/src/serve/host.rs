@@ -33,6 +33,7 @@ async fn host(design: &Path, panel: Panel, bind: SocketAddr) -> Result<(), Strin
     let mut end = std::pin::pin!(asked_to_end()?);
     let cfg = SessionConfig {
         bind,
+        agent: false,
         ..SessionConfig::new().map_err(|e| format!("cannot find this program's own file: {e}"))?
     };
     let session = start(cfg)

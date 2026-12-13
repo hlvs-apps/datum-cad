@@ -1,7 +1,7 @@
 //! Exact questions: one query child per generation, replaced when it dies.
 
 use super::*;
-use datum_view_proto::{Answer, QueryError};
+use datum_view_proto::{Answer, Found, QueryError};
 
 /// The id of the child that answered (`answer` in the fake).
 async fn ask(bench: &Bench, generation: Option<u64>) -> Result<i32, QueryError> {
@@ -28,6 +28,31 @@ async fn one_child_answers_all_questions_of_a_generation() {
     assert_eq!(ask(&bench, Some(1)).await, Err(stale));
     assert_ne!(ask(&bench, Some(2)).await, Ok(first));
     assert!(!alive(first));
+}
+
+/// The child answers for build 0; a tab must hear which build it really is about.
+#[tokio::test]
+async fn a_looked_up_pick_names_the_build_on_screen() {
+    let bench = Bench::new().await;
+    bench.show().await;
+    bench.show().await;
+    let pick = message("a", 0).picks.remove(0);
+    let reply = crate::display::protocol::Reply {
+        request: 1,
+        result: Ok(Answer::Lookup(Found {
+            face: 0,
+            distance: 0.0,
+            pick,
+        })),
+    };
+    bench.put("reply.json", &serde_json::to_vec(&reply).unwrap());
+    bench.query("read -r line; cat \"$here/reply.json\"; echo; meet gate");
+    let _gate = bench.pause_point("gate");
+    let query = Query::Lookup { point: [0.0; 3] };
+    match soon(bench.session.query(None, query)).await.unwrap().answer {
+        Answer::Lookup(found) => assert_eq!(found.pick.generation, 2),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]

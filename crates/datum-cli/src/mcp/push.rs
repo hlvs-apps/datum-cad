@@ -22,7 +22,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use datum_view_proto::{AgentLink, MessageState};
 use rmcp::model::{ClientCapabilities, CustomNotification, ServerNotification};
 use rmcp::service::{Peer, RoleServer};
 use serde_json::{json, Value};
@@ -35,9 +34,8 @@ use crate::serve::SessionHandle;
 pub const CAPABILITY: &str = "claude/channel";
 const NOTIFICATION: &str = "notifications/claude/channel";
 
-/// How often to look for a message nobody picks up. The session has no signal for "a message
-/// was queued" while pushing is off.
-const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// How long a message may lie before the agent is told: it may be between two calls of `inbox`.
+const GRACE: Duration = Duration::from_millis(500);
 
 /// Whether pushes are known to arrive in this session.
 pub struct Push {
@@ -129,33 +127,30 @@ pub async fn run(handle: SessionHandle, peer: Peer<RoleServer>, push: Arc<Push>)
 /// the session or the connection is over.
 async fn notices(handle: &SessionHandle, peer: &Peer<RoleServer>, push: &Push) -> bool {
     let mut proven = push.proven.subscribe();
-    let mut tick = tokio::time::interval(LOOK_EVERY);
-    // The newest message seen waiting, and the newest one a notice went out for.
-    let (mut seen, mut told) = (0, 0);
+    let mut unread = handle.unread();
+    // The newest message a notice went out for.
+    let mut told = 0;
     loop {
-        tokio::select! {
+        let lies_around = async {
+            let newest = unread.wait_for(|u| u.newest > told).await.ok()?.newest;
+            let changes = unread.wait_for(|u| u.newest != newest);
+            let same = tokio::time::timeout(GRACE, changes).await.is_err();
+            Some(same.then_some(newest))
+        };
+        let newest = tokio::select! {
             on = proven.wait_for(|on| *on) => return on.is_ok(),
-            _ = tick.tick() => {}
-        }
-        let Ok(status) = handle.status().await else {
-            return false;
+            newest = lies_around => match newest {
+                // The session has ended.
+                None => return false,
+                // Somebody took it, or another one came: look again.
+                Some(None) => continue,
+                Some(Some(newest)) => newest,
+            },
         };
-        if status.queued == 0 || status.link == AgentLink::Polling {
+        let count = unread.borrow().count;
+        if count == 0 {
             continue;
         }
-        let Ok(messages) = handle.messages().await else {
-            return false;
-        };
-        let waiting = messages.iter().filter(|m| m.state == MessageState::Queued);
-        let Some(newest) = waiting.clone().map(|m| m.id).max() else {
-            continue;
-        };
-        // One more look before speaking up: the agent may be between two calls of `inbox`.
-        if newest <= told || newest != seen {
-            seen = newest;
-            continue;
-        }
-        let count = waiting.count();
         let text = format!(
             "The user wrote {} in the datum viewer. Call inbox with push_code = \"{}\" to read \
              {}. From then on messages arrive here in full.",

@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 
 use datum_view_proto::{MessageRecord, MessageState, ViewerMessage, MAX_MESSAGE_TEXT};
 
+use super::handle::Unread;
+
 #[derive(Default)]
 pub(super) struct Messages {
     /// Message `id` is at `id - 1`.
@@ -122,6 +124,18 @@ impl Messages {
 
     pub fn all(&self) -> Vec<MessageRecord> {
         self.all.iter().map(|e| e.record.clone()).collect()
+    }
+
+    /// The messages nobody has taken yet.
+    pub fn unread(&self) -> Unread {
+        let mut unread = Unread::default();
+        for e in &self.all {
+            if e.record.state == MessageState::Queued && !e.claimed {
+                unread.count += 1;
+                unread.newest = e.record.id;
+            }
+        }
+        unread
     }
 
     /// How many no agent has.

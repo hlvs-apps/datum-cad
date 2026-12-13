@@ -240,7 +240,7 @@ async fn ctrl_c_ends_the_viewer() {
         ServerMsg::Agent { link } => Some(link),
         _ => None,
     };
-    assert_eq!(tab.until(link).await, AgentLink::NotListening);
+    assert_eq!(tab.until(link).await, AgentLink::Absent);
     viewer.signal(libc::SIGINT);
     assert_eq!(tab.until(link).await, AgentLink::Ended);
     assert!(viewer.child.wait().unwrap().success());

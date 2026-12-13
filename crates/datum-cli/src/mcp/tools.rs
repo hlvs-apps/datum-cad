@@ -501,10 +501,7 @@ impl Tools {
             )
         }];
         lines.push(indented(&text::found(&found.pick), "  "));
-        // The query process does not know which build it answers for.
-        let mut pick = found.pick.clone();
-        pick.generation = generation;
-        let mut data = text::pick_json(&pick, Some(generation));
+        let mut data = text::pick_json(&found.pick, Some(generation));
         data["distance_mm"] = json!(found.distance);
         data["face_id"] = json!(face_id(found.face, generation));
         if let Some(scene) = session

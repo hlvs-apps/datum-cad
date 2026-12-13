@@ -12,7 +12,7 @@ use datum_view_proto::{
     AgentLink, Answer, BuildStatus, Camera, ColorBy, Layout, MessageRecord, NamedView, Params,
     Query, QueryError, Scene, SectionPlane, ViewerMessage,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::display::protocol::{Legend, RenderSpec};
 
@@ -103,14 +103,23 @@ pub struct Rendered {
 
 #[derive(Clone, Debug)]
 pub struct SessionStatus {
-    pub design: Option<PathBuf>,
     pub build: BuildStatus,
+    #[cfg_attr(not(test), allow(dead_code))] // The tabs show it; here only the tests look.
     pub link: AgentLink,
     /// Open browser tabs.
     pub viewers: usize,
     /// Messages no agent has yet.
     pub queued: usize,
+    #[cfg_attr(not(test), allow(dead_code))] // Likewise.
     pub params: Option<Params>,
+}
+
+/// The messages nobody has taken: no `inbox` call was waiting and nothing is pushed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unread {
+    pub count: usize,
+    /// The id of the newest one, 0 without any.
+    pub newest: u64,
 }
 
 /// Why a session refused something. `Display` is the sentence for the user or the agent.
@@ -182,11 +191,20 @@ impl Drop for Waiting {
 pub struct SessionHandle {
     address: SocketAddr,
     cmds: mpsc::UnboundedSender<Cmd>,
+    unread: watch::Receiver<Unread>,
 }
 
 impl SessionHandle {
-    pub(super) fn new(address: SocketAddr, cmds: mpsc::UnboundedSender<Cmd>) -> Self {
-        SessionHandle { address, cmds }
+    pub(super) fn new(
+        address: SocketAddr,
+        cmds: mpsc::UnboundedSender<Cmd>,
+        unread: watch::Receiver<Unread>,
+    ) -> Self {
+        SessionHandle {
+            address,
+            cmds,
+            unread,
+        }
     }
 
     /// The address really bound (the port is never 0).
@@ -280,6 +298,12 @@ impl SessionHandle {
         let claim = (&mut waiting.claim).await.ok()?;
         let record = claim.records.first()?.clone();
         Some(Push { record, claim })
+    }
+
+    /// Watch for messages that lie around, to tell the agent some other way. Takes none of
+    /// them. The channel closes with the session.
+    pub fn unread(&self) -> watch::Receiver<Unread> {
+        self.unread.clone()
     }
 
     /// Whether messages are pushed to the agent. Only then does [`Self::next_push`] give any,
