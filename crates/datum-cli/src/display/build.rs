@@ -138,7 +138,14 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
             Span::new(0, 0),
         )]));
     };
-    let mut warnings = places.diagnostics(&compiled.diagnostics);
+    // Notes ("2 obligations deferred") are about checks this build does not run.
+    let mut warnings = places.diagnostics(
+        &compiled
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.severity == Severity::Warning)
+            .collect::<Vec<_>>(),
+    );
     let names = Names::of(&compiled.program);
     let mut scene = Assembling {
         scene: Scene {
