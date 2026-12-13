@@ -1094,3 +1094,63 @@ fn pipelines(
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datum_view_proto::{BBox, Edge, Face, Surface};
+
+    /// What decides whether a line fades: the facets of a gear tooth (6 mm long, 0.3 mm wide)
+    /// and a small bore must fade early, the edge of a plate never before the plate is tiny.
+    #[test]
+    fn the_room_around_an_edge_is_its_own_size_or_its_narrower_face() {
+        let face = |area| Face {
+            node: 0,
+            exact: true,
+            surface: Surface::Plane {
+                origin: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+            },
+            area,
+            centroid: [0.0; 3],
+            bbox: BBox {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+        };
+        let edge = |curve, length, faces: &[u32]| Edge {
+            curve,
+            length,
+            points: 0,
+            count: 2,
+            faces: faces.into(),
+            smooth: false,
+        };
+        let line = || Curve::Line {
+            direction: [0.0, 0.0, 1.0],
+        };
+        let circle = Curve::Circle {
+            center: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            radius: 1.0,
+            full: true,
+        };
+        let pi = std::f64::consts::PI;
+        let scene = Scene {
+            // A facet, its neighbour, a plate, the wall of a bore 10 deep.
+            faces: [1.8, 1.8, 5000.0, 20.0 * pi].map(face).into(),
+            edges: vec![
+                edge(line(), 6.0, &[0, 1]),
+                edge(circle, 2.0 * pi, &[2, 3]),
+                edge(line(), 100.0, &[2]),
+            ],
+            ..Scene::default()
+        };
+        let rooms = room_around_edges(&scene);
+        let wanted = [0.3, 2.0, 50.0];
+        assert!(
+            rooms.iter().zip(wanted).all(|(r, w)| (r - w).abs() < 1e-5),
+            "{rooms:?}"
+        );
+    }
+}
