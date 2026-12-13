@@ -1,19 +1,1096 @@
 //! The viewer's window: everything around the 3D view, and the connection to the server.
+//!
+//! ```text
+//! link ── ServerMsg / Scene ──► ViewerApp ── Look ──► viewport
+//!   ▲                              │  ▲                  │
+//!   └──────── ClientMsg ───────────┘  └── ViewportOutput ┘
+//! ```
+//!
+//! The panels (`tree`, `inspector`, `params`, `messages`, `overlay`, `status`) only draw
+//! and report [`Action`]s; [`ViewerApp::act`] is the one place that carries them out, after
+//! the whole window is drawn.
+
+mod geo;
+mod icons;
+mod inspector;
+mod link;
+mod measure;
+mod messages;
+mod overlay;
+mod params;
+mod problems;
+mod section;
+mod selection;
+mod status;
+mod theme;
+mod tree;
+mod view;
+mod words;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use datum_view_proto::{
+    AgentLink, BBox, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Face, Layout,
+    MessageRecord, NamedView, Params, Scene, SectionPlane, ServerMsg, Target, ViewState,
+    ViewerMessage,
+};
+use egui::{Key, Panel, Rect, Ui};
+
+use self::link::{Link, LinkEvent, LinkState};
+use self::measure::Measure;
+use self::messages::Draft;
+use self::overlay::{Toasts, Tone};
+use self::params::ParamsPanel;
+use self::section::{Along, Section};
+use self::selection::{Pick, Selection};
+use self::tree::Tree;
+use self::view::View3d;
+use crate::palette;
+use crate::viewport::{Look, Marked, Snap, Viewport, ViewportOutput};
+
+/// Narrower than this, the side panels start closed.
+const NARROW: f32 = 900.0;
 
 /// The app, the same in the browser and natively.
 pub struct ViewerApp {
-    server: String,
+    link: Link,
+    view: Box<dyn View3d>,
+
+    // What the server says.
+    title: String,
+    scene: Option<Arc<Scene>>,
+    build: Option<BuildStatus>,
+    /// When the running build was first heard of.
+    build_since: f64,
+    messages: Vec<MessageRecord>,
+    agent: Option<AgentLink>,
+    params: Option<Params>,
+    /// A view for a build that did not arrive yet.
+    layout: Option<Layout>,
+    /// The last view of the agent that was applied.
+    arranged: Option<Arranged>,
+    /// The next layout may be the one known from before the connection was lost.
+    reconnected: bool,
+    /// Another design comes next: look at it afresh.
+    reframe: bool,
+
+    // What the user does.
+    look: Look,
+    /// Per node: visible, counting what is above it.
+    shown: Vec<bool>,
+    colors: Vec<[u8; 3]>,
+    selection: Selection,
+    measure: Measure,
+    section: Section,
+    draft: Draft,
+    /// Sent and not yet seen in the server's list; sent again after a reconnect, which the
+    /// `client_id` makes harmless.
+    outbox: Vec<ViewerMessage>,
+    /// Makes `client_id`s unique among all tabs and page loads.
+    instance: String,
+    sent: u64,
+    params_panel: ParamsPanel,
+
+    // The window.
+    tree: Tree,
+    toasts: Toasts,
+    left: Side,
+    right: Side,
+    narrow: Option<bool>,
+    tab: Tab,
+    problems: bool,
+    now: f64,
+    view_rect: Rect,
+    /// Over which node the pointer is, in words.
+    readout: String,
+    /// Whether the last frame had a text field or a menu that keys belong to.
+    keys_taken: bool,
+}
+
+#[derive(Default)]
+struct Side {
+    open: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Parts,
+    Params,
+}
+
+/// What the agent wanted to be seen, in names that hold across builds.
+#[derive(PartialEq)]
+struct Arranged {
+    hidden: BTreeSet<String>,
+    highlight: BTreeSet<String>,
+    color_by: ColorBy,
+    section: Option<SectionPlane>,
+    camera: Option<CameraSpec>,
+    generation: u64,
+}
+
+/// Something the user asked for.
+#[derive(Debug)]
+enum Action {
+    /// Select a node by its name in the tree.
+    Pick {
+        node: u32,
+        add: bool,
+    },
+    /// The breadcrumb: the last pick becomes this node above it.
+    UpTo(u32),
+    Unpick(usize),
+    Hide(u32, bool),
+    ToggleHide(u32),
+    Only(u32),
+    ShowAll,
+    Zoom(u32),
+    Fit,
+    Look(NamedView),
+    Perspective(bool),
+    Colors(ColorBy),
+    Measure(bool),
+    ClearMeasures,
+    Unmeasure(usize),
+    Section(bool),
+    CutAcross(Along),
+    CutFace,
+    Unmark,
+    Copy(String),
+    Send,
+    Reload,
+    SetParams(BTreeMap<String, String>),
+    ResetParams,
+    SaveParams,
+    ShowProblems(bool),
 }
 
 impl ViewerApp {
     /// `server` is the WebSocket address (`ws://host:port/ws`).
-    pub fn new(_cc: &eframe::CreationContext<'_>, server: String) -> Self {
-        ViewerApp { server }
+    pub fn new(cc: &eframe::CreationContext<'_>, server: String) -> Self {
+        theme::install(&cc.egui_ctx);
+        Self::with(
+            Link::new(server, link::dial()),
+            Box::new(Viewport::new()),
+            instance(),
+        )
+    }
+
+    fn with(link: Link, view: Box<dyn View3d>, instance: String) -> Self {
+        ViewerApp {
+            link,
+            view,
+            title: String::new(),
+            scene: None,
+            build: None,
+            build_since: 0.0,
+            messages: Vec::new(),
+            agent: None,
+            params: None,
+            layout: None,
+            arranged: None,
+            reconnected: false,
+            reframe: false,
+            look: Look::default(),
+            shown: Vec::new(),
+            colors: Vec::new(),
+            selection: Selection::default(),
+            measure: Measure::default(),
+            section: Section::default(),
+            draft: Draft::default(),
+            outbox: Vec::new(),
+            instance,
+            sent: 0,
+            params_panel: ParamsPanel::default(),
+            tree: Tree::default(),
+            toasts: Toasts::default(),
+            left: Side::default(),
+            right: Side::default(),
+            narrow: None,
+            tab: Tab::Parts,
+            problems: false,
+            now: 0.0,
+            view_rect: Rect::NOTHING,
+            readout: String::new(),
+            keys_taken: false,
+        }
+    }
+
+    // ---- what the server says ------------------------------------------------------------
+
+    fn listen(&mut self, ctx: &egui::Context) {
+        self.now = ctx.input(|i| i.time);
+        for event in self.link.poll(ctx, self.now) {
+            match event {
+                LinkEvent::Online => self.resync(),
+                LinkEvent::Msg(m) => self.heard(m),
+                LinkEvent::Scene(s) => self.new_scene(s),
+                LinkEvent::Lost => self.measure.forget_asked(),
+                LinkEvent::Garbage(why) => self.toasts.add(
+                    self.now,
+                    Tone::Bad,
+                    format!("The server sent something this page could not read: {why}"),
+                ),
+            }
+        }
+    }
+
+    /// A new connection. The server now tells everything from the start; what it does not
+    /// mention is gone.
+    fn resync(&mut self) {
+        self.reconnected = true;
+        self.messages.clear();
+        self.agent = None;
+        self.params = None;
+        self.params_panel.reset();
+        for m in &self.outbox {
+            self.link.send(&ClientMsg::Send(m.clone()));
+        }
+    }
+
+    fn heard(&mut self, msg: ServerMsg) {
+        match msg {
+            ServerMsg::Hello { title, .. } => self.title = title,
+            ServerMsg::Build(b) => self.new_build(b),
+            ServerMsg::Layout(l) => self.new_layout(l),
+            ServerMsg::Messages { all } => {
+                // These come after the layout, so there was none to recognise.
+                self.reconnected = false;
+                self.messages = all;
+                self.confirm();
+            }
+            ServerMsg::Message(m) => {
+                match self.messages.iter_mut().find(|old| old.id == m.id) {
+                    Some(old) => *old = m,
+                    None => self.messages.push(m),
+                }
+                self.confirm();
+            }
+            ServerMsg::Agent { link } => self.agent = Some(link),
+            ServerMsg::Answer { request, result } => self.measure.answer(request, result),
+            ServerMsg::Params { params } => {
+                self.params_panel.received(params.as_ref());
+                if params.is_none() {
+                    self.tab = Tab::Parts;
+                }
+                self.params = params;
+            }
+            ServerMsg::ParamsSaved { path } => {
+                self.toasts
+                    .add(self.now, Tone::Good, format!("Saved to {path}"));
+            }
+            ServerMsg::Failed { what, why } => self.failed(&what, &why),
+        }
+    }
+
+    fn failed(&mut self, what: &str, why: &str) {
+        let what = match what {
+            "message" => {
+                // Frames are handled in order, so it is the oldest unconfirmed one. Its words
+                // go back where they can be corrected.
+                if !self.outbox.is_empty() {
+                    let back = self.outbox.remove(0);
+                    if self.draft.text.is_empty() {
+                        self.draft.text = back.text;
+                        self.draft.kept = back.picks;
+                        self.selection.picks.clear();
+                    }
+                }
+                "The message was not taken"
+            }
+            "save" => "The parameters were not saved",
+            "parameters" => "The parameters were not changed",
+            "reload" => "The design was not built again",
+            "frame" | "connection" => "The server did not understand this page",
+            other => other,
+        };
+        self.toasts
+            .add(self.now, Tone::Bad, format!("{what}: {why}"));
+    }
+
+    /// What the server lists has arrived there.
+    fn confirm(&mut self) {
+        let known = &self.messages;
+        self.outbox
+            .retain(|o| !known.iter().any(|m| m.message.client_id == o.client_id));
+    }
+
+    fn new_build(&mut self, b: BuildStatus) {
+        let running = matches!(b.state, BuildState::Running { .. });
+        let was_running = |old: &BuildStatus| matches!(old.state, BuildState::Running { .. });
+        if running && !self.build.as_ref().is_some_and(was_running) {
+            self.build_since = self.now;
+        }
+        // While a build runs, the model is as old as it was before.
+        if !running {
+            self.look.stale = b.stale();
+        }
+        if b.shown.is_none() {
+            self.drop_scene();
+        }
+        // Errors come forward by themselves; warnings wait to be looked at.
+        let bad = problems::trouble(&b).is_some_and(|t| !t.mild);
+        if !running {
+            self.problems = bad;
+        }
+        self.build = Some(b);
+    }
+
+    fn drop_scene(&mut self) {
+        if self.scene.is_some() {
+            self.draft.keep(&self.selection);
+            self.selection.picks.clear();
+            self.measure.clear();
+            self.scene = None;
+            self.look.hidden.clear();
+            self.look.highlight.clear();
+            self.arranged = None;
+            self.reframe = true;
+            self.view.set_scene(Arc::new(Scene::default()));
+        }
+    }
+
+    fn new_scene(&mut self, scene: Scene) {
+        // The same build again, after the connection came back: nothing changed.
+        if self.scene.as_deref() == Some(&scene) {
+            return;
+        }
+        if self.scene.as_ref().is_some_and(|s| s.title != scene.title) {
+            self.drop_scene();
+        }
+        let old = self.scene.take();
+        self.draft.keep(&self.selection);
+        let cleared = !self.selection.picks.is_empty();
+        let measured = !self.measure.entries.is_empty();
+        self.selection.picks.clear();
+        self.measure.clear();
+        self.look.hovered = None;
+        self.readout.clear();
+        if let Some(old) = &old {
+            self.look.hidden = tree::carried(&self.look.hidden, old, &scene);
+            self.look.highlight = tree::carried(&self.look.highlight, old, &scene);
+            let what = match (cleared, measured, self.draft.kept.is_empty()) {
+                (true, _, false) => " Your message still refers to what you picked before.",
+                (true, _, true) => " The selection was cleared.",
+                (false, true, _) => " The measurements were cleared.",
+                _ => "",
+            };
+            let text = format!("Build {} is here.{what}", scene.generation);
+            self.toasts.add(self.now, Tone::Info, text);
+        }
+        self.tree.set_scene(old.as_deref(), &scene);
+        self.colors = palette::node_colors(&scene, self.look.color_by);
+        if !scene.title.is_empty() {
+            self.title = scene.title.clone();
+        }
+        let scene = Arc::new(scene);
+        self.view.set_scene(scene.clone());
+        self.scene = Some(scene);
+        self.visibility();
+        if std::mem::take(&mut self.reframe) {
+            self.view.look_from(NamedView::Iso, &[], &self.look);
+        }
+        if let Some(l) = self.layout.take() {
+            self.new_layout(l);
+        }
+    }
+
+    /// Hidden nodes changed: hide what is below them, and look where the model now ends.
+    fn visibility(&mut self) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        self.shown = Vec::with_capacity(scene.nodes.len());
+        for (i, n) in scene.nodes.iter().enumerate() {
+            let above = n.parent.is_none_or(|p| self.shown[p as usize]);
+            self.shown
+                .push(above && !self.look.hidden.contains(&(i as u32)));
+        }
+        self.section.measure(scene, &self.shown);
+    }
+
+    /// The agent arranged the view.
+    fn new_layout(&mut self, l: Layout) {
+        let Some(scene) = self.scene.clone().filter(|s| s.generation >= l.generation) else {
+            self.layout = Some(l);
+            return;
+        };
+        // Node numbers of an older build mean nothing in this one.
+        let current = l.generation == scene.generation;
+        if current && self.known_layout(&scene, &l) {
+            return;
+        }
+        if current {
+            let known = |v: &[u32]| -> BTreeSet<u32> {
+                v.iter()
+                    .copied()
+                    .filter(|n| (*n as usize) < scene.nodes.len())
+                    .collect()
+            };
+            self.look.hidden = known(&l.hidden);
+            self.look.highlight = known(&l.highlight);
+        }
+        self.look.color_by = l.color_by;
+        self.colors = palette::node_colors(&scene, l.color_by);
+        self.visibility();
+        self.section.set(l.section, &scene, &self.shown);
+        self.look.section = self.section.plane();
+        match l.camera {
+            Some(CameraSpec::Exact { camera }) => self.view.set_camera(camera),
+            Some(CameraSpec::Named { name, fit }) => {
+                let fit = if current { fit } else { vec![] };
+                self.view.look_from(name, &fit, &self.look);
+            }
+            None => {}
+        }
+        self.toasts
+            .add(self.now, Tone::Info, "The agent set the view.");
+    }
+
+    /// The server sends the agent's layout again with every build and every connection. What
+    /// the user changed since then must survive that, so only a new one counts.
+    fn known_layout(&mut self, scene: &Scene, l: &Layout) -> bool {
+        let keys = tree::keys(scene);
+        let named = |v: &[u32]| {
+            v.iter()
+                .filter_map(|n| keys.get(*n as usize).cloned())
+                .collect()
+        };
+        let new = Arranged {
+            hidden: named(&l.hidden),
+            highlight: named(&l.highlight),
+            color_by: l.color_by,
+            section: l.section,
+            camera: l.camera.clone(),
+            generation: l.generation,
+        };
+        let reconnected = std::mem::take(&mut self.reconnected);
+        let known = self.arranged.as_ref().is_some_and(|old| {
+            let again = reconnected || new.generation > old.generation;
+            let turned = new.camera.is_some() && new.camera != old.camera;
+            again
+                && !turned
+                && old.hidden == new.hidden
+                && old.highlight == new.highlight
+                && old.color_by == new.color_by
+                && old.section == new.section
+        });
+        let camera = match (&new.camera, self.arranged.take()) {
+            (None, Some(old)) => old.camera,
+            _ => new.camera.clone(),
+        };
+        self.arranged = Some(Arranged { camera, ..new });
+        known
+    }
+
+    // ---- the window ----------------------------------------------------------------------
+
+    fn window(&mut self, ui: &mut Ui) {
+        if self.link.state == LinkState::Outdated {
+            self.outdated(ui);
+            return;
+        }
+        let mut out = Vec::new();
+        self.keyboard(ui, &mut out);
+        self.sides(ui);
+        let t = theme::tokens(ui);
+
+        Panel::top("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(t.panel)
+                    .inner_margin(egui::Margin::symmetric(8, 5)),
+            )
+            .show(ui, |ui| self.status_bar(ui, &mut out));
+        self.banner(ui);
+        Panel::bottom("messages")
+            .frame(
+                egui::Frame::new()
+                    .fill(t.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(ui, |ui| self.message_bar(ui, &mut out));
+
+        let most = ui.available_width() * if self.narrow == Some(true) { 0.6 } else { 0.4 };
+        let side = egui::Frame::new()
+            .fill(t.panel)
+            .inner_margin(egui::Margin::symmetric(10, 8));
+        let mut hovered = None;
+        let (mut left, mut right) = (self.left.open, self.right.open);
+        Panel::left("parts")
+            .frame(side)
+            .default_size(272.0)
+            .size_range(200.0..=most.max(220.0))
+            .show_collapsible(ui, &mut left, |ui| {
+                ui.take_available_space();
+                hovered = self.left_panel(ui, &mut out);
+            });
+        Panel::right("details")
+            .frame(side)
+            .default_size(308.0)
+            .size_range(220.0..=most.max(240.0))
+            .show_collapsible(ui, &mut right, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match &self.scene {
+                        Some(s) => inspector::show(ui, s, &self.selection, &mut out),
+                        None => {
+                            ui.weak("Details of what you click appear here.");
+                        }
+                    });
+            });
+        (self.left.open, self.right.open) = (left, right);
+
+        let trouble = self
+            .build
+            .as_ref()
+            .filter(|_| self.problems)
+            .and_then(problems::trouble);
+        let middle = ui.available_rect_before_wrap();
+        let list = egui::Frame::new()
+            .fill(t.panel)
+            .inner_margin(egui::Margin::symmetric(12, 8));
+        if let (Some(p), None) = (&trouble, &self.scene) {
+            // Without a model the list is all there is.
+            egui::CentralPanel::default()
+                .frame(list)
+                .show(ui, |ui| problems::show(ui, p, &mut out));
+        } else {
+            if let Some(p) = &trouble {
+                let height = ui.available_height();
+                Panel::bottom("problems")
+                    .resizable(true)
+                    .frame(list)
+                    .default_size(height * 0.42)
+                    .size_range(90.0..=(height * 0.9).max(91.0))
+                    .show(ui, |ui| {
+                        ui.set_min_height(ui.available_height());
+                        problems::show(ui, p, &mut out);
+                    });
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.well))
+                .show(ui, |ui| self.center(ui, hovered, &mut out));
+        }
+        self.toasts.show(ui, middle, self.now);
+
+        for a in out {
+            self.act(ui.ctx(), a);
+        }
+        for (request, query) in self.measure_queries() {
+            let generation = self.scene.as_ref().map_or(0, |s| s.generation);
+            self.link.send(&ClientMsg::Query {
+                request,
+                generation,
+                query,
+            });
+        }
+        self.keys_taken = ui.ctx().text_edit_focused() || ui.ctx().any_popup_open();
+    }
+
+    fn measure_queries(&mut self) -> Vec<(u64, datum_view_proto::Query)> {
+        if self.link.online() {
+            self.measure.queries()
+        } else {
+            vec![]
+        }
+    }
+
+    /// Close the side panels when the window gets narrow, open them when it gets wide.
+    fn sides(&mut self, ui: &Ui) {
+        let narrow = ui.available_width() < NARROW;
+        if self.narrow != Some(narrow) {
+            self.narrow = Some(narrow);
+            self.left.open = !narrow;
+            self.right.open = !narrow;
+        }
+    }
+
+    fn toggle_left(&mut self) {
+        self.left.open = !self.left.open;
+        if self.left.open && self.narrow == Some(true) {
+            self.right.open = false;
+        }
+    }
+
+    fn toggle_right(&mut self) {
+        self.right.open = !self.right.open;
+        if self.right.open && self.narrow == Some(true) {
+            self.left.open = false;
+        }
+    }
+
+    fn show_params(&mut self) {
+        self.tab = Tab::Params;
+        if !self.left.open {
+            self.toggle_left();
+        }
+    }
+
+    /// The tree or the parameters; returns the node the pointer is on.
+    fn left_panel(&mut self, ui: &mut Ui, out: &mut Vec<Action>) -> Option<u32> {
+        if let Some(p) = &self.params {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Parts, "Parts");
+                let held = self.params_panel.pinned(p);
+                let name = match held {
+                    0 => "Parameters".to_owned(),
+                    n => format!("Parameters ({n} set)"),
+                };
+                ui.selectable_value(&mut self.tab, Tab::Params, name);
+            });
+            ui.add_space(2.0);
+            if self.tab == Tab::Params {
+                let building = matches!(
+                    self.build.as_ref().map(|b| &b.state),
+                    Some(BuildState::Running {
+                        trigger: datum_view_proto::Trigger::Params
+                    })
+                );
+                let around = params::Around {
+                    online: self.link.online() && self.agent != Some(AgentLink::Ended),
+                    building,
+                    now: self.now,
+                };
+                params::show(ui, &mut self.params_panel, p, &around, out);
+                return None;
+            }
+        }
+        let Some(scene) = &self.scene else {
+            ui.weak("Parts and the steps that make them appear here.");
+            return None;
+        };
+        let selected: Vec<Marked> = self.selection.picks.iter().map(|p| p.marked()).collect();
+        let seen = tree::Seen {
+            scene,
+            colors: &self.colors,
+            hidden: &self.look.hidden,
+            shown: &self.shown,
+            selected: &selected,
+            highlight: &self.look.highlight,
+        };
+        tree::show(ui, &mut self.tree, &seen, out)
+    }
+
+    fn message_bar(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+        let around = messages::Around {
+            messages: &self.messages,
+            outbox: &self.outbox,
+            selection: &self.selection,
+            link: self.agent,
+            online: self.link.online(),
+            generation: self.scene.as_ref().map(|s| s.generation),
+        };
+        messages::show(ui, &mut self.draft, &around, out);
+    }
+
+    fn center(&mut self, ui: &mut Ui, in_tree: Option<u32>, out: &mut Vec<Action>) {
+        let rect = ui.max_rect();
+        self.view_rect = rect;
+        let before = self.look.hovered;
+        if let Some(n) = in_tree {
+            self.look.hovered = Some(Marked::Node(n));
+        }
+        self.look.section = self.section.plane();
+        if self.measure.on {
+            self.look.selected = self.measure.marked();
+            self.look.dimensions = match &self.scene {
+                Some(s) => self.measure.dimensions(s),
+                None => vec![],
+            };
+        } else {
+            self.look.selected = self.selection.picks.iter().map(|p| p.marked()).collect();
+            self.look.dimensions.clear();
+        }
+        if self.scene.as_ref().is_some_and(|s| !s.faces.is_empty()) {
+            // Under the view, so that the pointer is the view's alone.
+            self.name_view(ui, rect);
+            let output = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    self.view.ui(ui, &self.look)
+                })
+                .inner;
+            self.pointer(ui, in_tree, &output, out);
+            if self.look.hovered != before {
+                ui.ctx().request_repaint();
+            }
+            self.floating(ui, rect, out);
+        }
+        self.notice(ui, rect);
+    }
+
+    /// The view is a picture; say at least what it shows.
+    fn name_view(&self, ui: &Ui, rect: Rect) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let r = ui.interact(rect, egui::Id::unique("3D view name"), egui::Sense::hover());
+        r.widget_info(|| {
+            let parts = scene
+                .nodes
+                .iter()
+                .filter(|n| n.role == datum_view_proto::NodeRole::Part)
+                .count();
+            egui::WidgetInfo::labeled(
+                egui::Role::Image,
+                true,
+                format!(
+                    "3D view of {}, build {}, {}",
+                    self.title,
+                    scene.generation,
+                    words::some(parts, "part")
+                ),
+            )
+        });
+    }
+
+    fn pointer(
+        &mut self,
+        ui: &Ui,
+        in_tree: Option<u32>,
+        output: &ViewportOutput,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        let name = |n: u32| scene.nodes.get(n as usize).map(|n| n.name.as_str());
+        if in_tree.is_none() {
+            let alt = ui.input(|i| i.modifiers.alt);
+            self.look.hovered = output.hover.map(|h| match (self.measure.on, h.snap) {
+                (true, Snap::Corner(p)) => Marked::Point(p),
+                (true, Snap::Edge(e)) => Marked::Edge(e),
+                (true, Snap::Face(f)) => Marked::Face(f),
+                (false, _) if alt => Marked::Face(h.face),
+                (false, _) => Marked::Node(h.node),
+            });
+        }
+        self.readout = match output.hover {
+            Some(h) => overlay::hover_text(
+                name(h.node).unwrap_or("?"),
+                scene.part_of(h.node).and_then(name),
+                h.point,
+            ),
+            None => String::new(),
+        };
+        let Some(click) = output.click else {
+            return;
+        };
+        if self.measure.on {
+            if let Some(h) = &click.hit {
+                self.measure.pick(&scene, measure::target_of(h));
+            }
+            return;
+        }
+        self.selection.click(&scene, &click);
+        if click.hit.is_some() {
+            self.new_subject(click.shift);
+        }
+        if let Some(p) = self.selection.picks.last() {
+            self.tree.show_node(&scene, p.node);
+        }
+        if let (true, Some(h)) = (click.double, &click.hit) {
+            out.push(Action::Zoom(h.node));
+        }
+    }
+
+    fn floating(&mut self, ui: &Ui, rect: Rect, out: &mut Vec<Action>) {
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        let mut tools = overlay::Tools {
+            measure: &self.measure,
+            section: &mut self.section,
+            color_by: self.look.color_by,
+            camera: self.view.camera(),
+            face: cut_face(&scene, &self.selection),
+        };
+        overlay::toolbar(ui, rect, &mut tools, out);
+        overlay::measuring(ui, rect, &self.measure, self.link.online(), out);
+        let names: Vec<&str> = self
+            .look
+            .highlight
+            .iter()
+            .filter_map(|n| scene.nodes.get(*n as usize))
+            .map(|n| n.name.as_str())
+            .collect();
+        overlay::marks(ui, rect, &names, out);
+        if !self.readout.is_empty() && !self.measure.on {
+            overlay::readout(ui, rect, &self.readout);
+        }
+    }
+
+    fn keyboard(&mut self, ui: &Ui, out: &mut Vec<Action>) {
+        if self.keys_taken || ui.ctx().text_edit_focused() {
+            return;
+        }
+        // By the character, not the key: on many keyboards "/" is Shift and 7.
+        let slash = ui.input_mut(|i| {
+            let n = i.events.len();
+            i.events
+                .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
+            i.events.len() != n
+        });
+        if slash {
+            self.draft.focus = true;
+            return;
+        }
+        let pressed = |k| ui.input(|i| i.modifiers.is_none() && i.key_pressed(k));
+        if pressed(Key::Escape) {
+            if self.measure.on {
+                out.push(Action::Measure(false));
+            } else if let Some(s) = &self.scene {
+                self.selection.up(s);
+            }
+        }
+        if self.scene.is_none() {
+            return;
+        }
+        if pressed(Key::M) {
+            out.push(Action::Measure(!self.measure.on));
+        }
+        if pressed(Key::S) {
+            out.push(Action::Section(!self.section.on));
+        }
+        if pressed(Key::F) {
+            out.push(Action::Fit);
+        }
+        let digits = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+        ];
+        for (key, (view, _)) in digits.into_iter().zip(overlay::VIEWS) {
+            if pressed(key) {
+                out.push(Action::Look(view));
+            }
+        }
+    }
+
+    // ---- carrying it out -----------------------------------------------------------------
+
+    fn act(&mut self, ctx: &egui::Context, action: Action) {
+        ctx.request_repaint();
+        let Some(scene) = self.scene.clone() else {
+            self.act_on_session(ctx, action);
+            return;
+        };
+        match action {
+            Action::Pick { node, .. } if self.measure.on => {
+                self.measure.pick(&scene, Target::Node { node });
+            }
+            Action::Pick { node, add } => {
+                if let Some(p) = Pick::node(&scene, node, None) {
+                    self.selection.put(p, add);
+                    self.new_subject(add);
+                }
+            }
+            Action::UpTo(node) => {
+                self.selection.up_to(&scene, node);
+                self.tree.show_node(&scene, node);
+            }
+            Action::Unpick(i) => {
+                if i < self.selection.picks.len() {
+                    self.selection.picks.remove(i);
+                }
+            }
+            Action::Hide(node, hide) => self.hide(node, hide),
+            Action::ToggleHide(node) => self.hide(node, !self.look.hidden.contains(&node)),
+            Action::Only(node) => self.only(&scene, node),
+            Action::ShowAll => {
+                self.look.hidden.clear();
+                self.visibility();
+            }
+            Action::Zoom(node) => {
+                let b = scene.nodes.get(node as usize).and_then(|n| n.bbox);
+                self.frame(b, &[node]);
+            }
+            Action::Fit => {
+                let shown = |f: &&Face| self.shown.get(f.node as usize).is_some_and(|s| *s);
+                let b = scene
+                    .faces
+                    .iter()
+                    .filter(shown)
+                    .fold(None, |b, f| measure::union(b, Some(f.bbox)));
+                self.frame(b, &[]);
+            }
+            Action::Look(view) => self.view.look_from(view, &[], &self.look),
+            Action::Perspective(on) => {
+                if let Some(c) = self.view.camera() {
+                    self.view.set_camera(datum_view_proto::Camera {
+                        perspective: on,
+                        ..c
+                    });
+                }
+            }
+            Action::Colors(by) => {
+                self.look.color_by = by;
+                self.colors = palette::node_colors(&scene, by);
+            }
+            Action::Measure(true) => {
+                self.measure.on = true;
+                self.look.hovered = None;
+            }
+            Action::Measure(false) => self.measure.leave(),
+            Action::ClearMeasures => self.measure.clear(),
+            Action::Unmeasure(i) => self.measure.remove(i),
+            Action::Section(true) => {
+                self.section.on = true;
+                if self.section.plane().is_none() {
+                    self.section
+                        .across_axis(self.section.along, &scene, &self.shown);
+                }
+                self.section.measure(&scene, &self.shown);
+            }
+            Action::Section(false) => self.section.on = false,
+            Action::CutAcross(along) => self.section.across_axis(along, &scene, &self.shown),
+            Action::CutFace => {
+                if let Some(f) = cut_face(&scene, &self.selection) {
+                    self.section.along_face(f, &scene, &self.shown);
+                }
+            }
+            Action::Unmark => self.look.highlight.clear(),
+            other => self.act_on_session(ctx, other),
+        }
+    }
+
+    /// What needs no model.
+    fn act_on_session(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Copy(text) => {
+                ctx.copy_text(text);
+                self.toasts.add(self.now, Tone::Good, "Copied.");
+            }
+            Action::Send => self.send_message(),
+            Action::Reload => {
+                self.link.send(&ClientMsg::Reload);
+            }
+            Action::SetParams(pins) => {
+                self.link.send(&ClientMsg::SetParams { pins });
+            }
+            Action::ResetParams => {
+                self.link.send(&ClientMsg::ResetParams);
+            }
+            Action::SaveParams => {
+                self.link.send(&ClientMsg::SaveParams);
+            }
+            Action::ShowProblems(on) => self.problems = on,
+            _ => {}
+        }
+    }
+
+    /// Something was selected afresh: what an older build had to do with the message is over.
+    fn new_subject(&mut self, add: bool) {
+        if !add {
+            self.draft.kept.clear();
+        }
+    }
+
+    fn hide(&mut self, node: u32, hide: bool) {
+        if hide {
+            self.look.hidden.insert(node);
+        } else {
+            self.look.hidden.remove(&node);
+        }
+        self.visibility();
+    }
+
+    /// Hide everything that is not `node`, above it or below it.
+    fn only(&mut self, scene: &Scene, node: u32) {
+        let path: BTreeSet<u32> = scene.path(node).into_iter().collect();
+        self.look.hidden = scene
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| {
+                let beside = n.parent.is_none_or(|p| path.contains(&p) && p != node);
+                beside && !path.contains(&(*i as u32))
+            })
+            .map(|(i, _)| i as u32)
+            .collect();
+        self.visibility();
+    }
+
+    /// Show `what` without turning the camera.
+    fn frame(&mut self, what: Option<BBox>, nodes: &[u32]) {
+        let aspect = f64::from(self.view_rect.width() / self.view_rect.height().max(1.0));
+        match (self.view.camera(), what) {
+            (Some(c), Some(b)) => self.view.set_camera(view::framed(&c, &b, aspect)),
+            (None, _) => self.view.look_from(NamedView::Iso, nodes, &self.look),
+            (Some(_), None) => {}
+        }
+    }
+
+    fn view_state(&self) -> ViewState {
+        let name = |n: &u32| {
+            let s = self.scene.as_ref()?;
+            Some(s.nodes.get(*n as usize)?.name.clone())
+        };
+        ViewState {
+            camera: self.view.camera(),
+            hidden: self.look.hidden.iter().filter_map(name).collect(),
+            section: self.section.plane(),
+            color_by: self.look.color_by,
+        }
+    }
+
+    fn send_message(&mut self) {
+        let text = self.draft.text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.sent += 1;
+        let msg = ViewerMessage {
+            client_id: format!("{}-{}", self.instance, self.sent),
+            text,
+            picks: self.draft.picks(&self.selection),
+            view: self.view_state(),
+        };
+        if self.link.send(&ClientMsg::Send(msg.clone())) {
+            self.outbox.push(msg);
+            self.draft.text.clear();
+            self.draft.kept.clear();
+            self.draft.focus = true;
+        }
     }
 }
 
+/// The face a section can follow: that of the last pick, if a plane fits it.
+fn cut_face<'a>(scene: &'a Scene, selection: &Selection) -> Option<&'a Face> {
+    let face = scene.faces.get(selection.picks.last()?.face? as usize)?;
+    section::cut_for(&face.surface).map(|_| face)
+}
+
+/// Different for every page load, or the server would take a new message for a repeat.
+#[cfg(target_arch = "wasm32")]
+fn instance() -> String {
+    format!(
+        "{:x}{:x}",
+        js_sys::Date::now() as u64,
+        (js_sys::Math::random() * 1e15) as u64
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn instance() -> String {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{:x}{:x}", t.as_nanos(), std::process::id())
+}
+
 impl eframe::App for ViewerApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        ui.label(format!("datum viewer: {}", self.server));
+    // Also runs while the window is hidden, so messages do not pile up.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.listen(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.window(ui);
     }
 }
