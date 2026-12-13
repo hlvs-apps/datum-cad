@@ -37,9 +37,12 @@ flate2 = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The build script hashes the verdict-computing compiler sources (DATUM_GATE_SOURCE_HASH).
+# The build script hashes the verdict-computing compiler sources (DATUM_GATE_SOURCE_HASH)
+# and builds the browser viewer (build_viewer.rs).
 [build-dependencies]
 sha2 = "0.10"
+# Exactly the version of `wasm-bindgen` in datum-view. Change both together.
+wasm-bindgen-cli-support = "=0.2.130"
 
 [features]
 # The `occt` feature pulls in the OpenCascade backend so `datum build -o` can

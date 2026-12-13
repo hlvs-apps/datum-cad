@@ -28,6 +28,12 @@ png = "0.18"
 # The version ewebsock uses natively.
 tungstenite = "0.24"
 
+# The browser entry (src/web.rs) and what the app asks of the page.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Location", "Window"] }
+log = "0.4"
+# Exactly the version of `wasm-bindgen-cli-support` in datum-cli, which writes the
+# JavaScript half of what this crate compiles in. Change both together.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "Window"] }
