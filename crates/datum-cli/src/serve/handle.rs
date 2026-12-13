@@ -1,0 +1,311 @@
+//! [`SessionHandle`]: what the agent's tools, `datum configure` and the browser connections
+//! hold of a session.
+
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use datum_view_proto::{
+    AgentLink, Answer, BuildStatus, Camera, ColorBy, Layout, MessageRecord, NamedView, Params,
+    Query, QueryError, Scene, SectionPlane,
+};
+use tokio::sync::{mpsc, oneshot};
+
+use super::session::{Claim, Cmd};
+
+/// What to show.
+#[derive(Clone, Debug)]
+pub struct Open {
+    /// A `.datum` file or a module folder.
+    pub design: PathBuf,
+    /// Show one part function with its parameters instead of what `fn main` emits.
+    pub panel: Option<Panel>,
+}
+
+/// The parameter panel.
+#[derive(Clone, Debug)]
+pub struct Panel {
+    /// `part` or `alias::part`; `None`: what `fn main` emits first.
+    pub function: Option<String>,
+    /// The wrapper file Save writes. Pins it already holds are taken over.
+    pub output: PathBuf,
+    /// First pins, name to value as typed (`62.5mm`); they win over the wrapper's.
+    pub pins: BTreeMap<String, String>,
+}
+
+/// How a `show` ended.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    /// The build that ended. Its generation is higher than `asked` when a Reload, a parameter
+    /// change or another `show` replaced the one asked for: the newer one has read the source
+    /// later, so it answers the question too.
+    pub status: BuildStatus,
+    pub asked: u64,
+    /// Names of the remembered layout that the new scene does not have.
+    pub unknown: Vec<String>,
+}
+
+/// The view the agent wants. Things are named, not numbered: `2101_kopf` (a part or a group),
+/// `bore_hole` (a construction step) or `kopf.datum:42` (what that line makes). The session
+/// remembers the request and resolves it again for every new scene.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayoutRequest {
+    /// `None` leaves the user's camera alone. Applied once, not again after every build.
+    pub camera: Option<CameraRequest>,
+    pub hide: Vec<String>,
+    pub highlight: Vec<String>,
+    pub color_by: ColorBy,
+    pub section: Option<SectionPlane>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CameraRequest {
+    /// Framed on `fit`; empty: on everything visible.
+    Named {
+        view: NamedView,
+        fit: Vec<String>,
+    },
+    Exact(Camera),
+}
+
+#[derive(Clone, Debug)]
+pub struct LayoutResult {
+    /// What the tabs got; `None` while there is no scene: it applies with the first one.
+    pub layout: Option<Layout>,
+    /// Names that match nothing in the scene.
+    pub unknown: Vec<String>,
+}
+
+/// An exact answer and which build it is about.
+#[derive(Clone, Debug)]
+pub struct Answered {
+    pub generation: u64,
+    /// The last build failed, so the answer is about older source.
+    pub stale: bool,
+    pub answer: Answer,
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionStatus {
+    pub design: Option<PathBuf>,
+    pub build: BuildStatus,
+    pub link: AgentLink,
+    /// Open browser tabs.
+    pub viewers: usize,
+    /// Messages no agent has yet.
+    pub queued: usize,
+    pub params: Option<Params>,
+}
+
+/// Why a session refused something. `Display` is the sentence for the user or the agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionError {
+    NoDesign,
+    /// `reply` to an id that was never given out.
+    NoSuchMessage(u64),
+    Refused(String),
+    Ended,
+}
+
+impl std::fmt::Display for SessionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SessionError::NoDesign => write!(f, "no design is open: call open first"),
+            SessionError::NoSuchMessage(id) => write!(f, "there is no message {id}"),
+            SessionError::Refused(why) => write!(f, "{why}"),
+            SessionError::Ended => write!(f, "the viewer session has ended"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+/// A message taken from the queue to be pushed. Call [`Push::delivered`] once it is written
+/// out; dropped without that, the message goes back into the queue, so a broken transport
+/// loses nothing. While this lives, `inbox` does not return the message.
+pub struct Push {
+    pub record: MessageRecord,
+    claim: Claim,
+}
+
+impl Push {
+    pub fn delivered(self) {
+        self.claim.confirm();
+    }
+}
+
+/// A call that waits for messages. Dropped early (the caller was cancelled), it tells the
+/// actor, so nobody is shown as listening who is gone.
+struct Waiting {
+    claim: oneshot::Receiver<Claim>,
+    cmds: mpsc::UnboundedSender<Cmd>,
+}
+
+impl Waiting {
+    fn start(
+        handle: &SessionHandle,
+        cmd: impl FnOnce(oneshot::Sender<Claim>) -> Cmd,
+    ) -> Result<Self, SessionError> {
+        let (tx, claim) = oneshot::channel();
+        let cmds = handle.cmds.clone();
+        cmds.send(cmd(tx)).map_err(|_| SessionError::Ended)?;
+        Ok(Waiting { claim, cmds })
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.claim.close();
+        let _ = self.cmds.send(Cmd::WaiterGone);
+    }
+}
+
+/// A running session. Clones are the same session. Every call is a command to the actor;
+/// dropping a call's future never loses a message or leaves a build unwatched.
+#[derive(Clone)]
+pub struct SessionHandle {
+    address: SocketAddr,
+    cmds: mpsc::UnboundedSender<Cmd>,
+}
+
+impl SessionHandle {
+    pub(super) fn new(address: SocketAddr, cmds: mpsc::UnboundedSender<Cmd>) -> Self {
+        SessionHandle { address, cmds }
+    }
+
+    /// The address really bound (the port is never 0).
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// What to open in a browser on this machine.
+    pub fn url(&self) -> String {
+        let ip = match self.address.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
+        format!("http://{}/", SocketAddr::new(ip, self.address.port()))
+    }
+
+    /// Choose the design. Builds nothing: call [`Self::show`] next. Opening ANOTHER design
+    /// drops the scene and the layout of the one before; the messages stay. With a panel, the
+    /// part function and the pins are checked here, so a wrong name is an error at once.
+    pub async fn open(&self, open: Open) -> Result<(), SessionError> {
+        self.ask(|reply| Cmd::Open { open, reply }).await?
+    }
+
+    /// Build the design as it is on disk now and wait for the end. Whatever was building is
+    /// killed. A failed build is not an `Err`: its state says what happened.
+    pub async fn show(&self) -> Result<Shown, SessionError> {
+        self.ask(|reply| Cmd::Show { reply }).await?
+    }
+
+    /// The Reload button: like `show`, without waiting. Returns the new generation.
+    pub async fn reload(&self) -> Result<u64, SessionError> {
+        self.ask(|reply| Cmd::Reload { reply }).await?
+    }
+
+    /// Set up the users' view. Replaces the whole earlier layout.
+    pub async fn set_layout(&self, request: LayoutRequest) -> Result<LayoutResult, SessionError> {
+        self.ask(|reply| Cmd::SetLayout { request, reply }).await
+    }
+
+    /// The messages no agent has seen, now delivered. With none there, waits up to `wait` for
+    /// one; an empty list is the normal end of a wait.
+    pub async fn inbox(&self, wait: Duration) -> Result<Vec<MessageRecord>, SessionError> {
+        let mut waiting = Waiting::start(self, |reply| Cmd::Inbox {
+            wait: !wait.is_zero(),
+            reply,
+        })?;
+        let claim = match tokio::time::timeout(wait, &mut waiting.claim).await {
+            Ok(claim) => claim.ok(),
+            // Handed over in the moment the time ran out: still ours.
+            Err(_) => {
+                waiting.claim.close();
+                match waiting.claim.try_recv() {
+                    Ok(claim) => Some(claim),
+                    Err(_) => return Ok(Vec::new()),
+                }
+            }
+        };
+        Ok(claim.ok_or(SessionError::Ended)?.confirm())
+    }
+
+    /// For the side that pushes: wait for the next message, take it out of the queue. Gives
+    /// nothing while pushing is off ([`Self::set_agent_push`]); `None` when the session ended.
+    pub async fn next_push(&self) -> Option<Push> {
+        let mut waiting = Waiting::start(self, |reply| Cmd::NextPush { reply }).ok()?;
+        let claim = (&mut waiting.claim).await.ok()?;
+        let record = claim.records.first()?.clone();
+        Some(Push { record, claim })
+    }
+
+    /// Whether messages are pushed to the agent. Only then does [`Self::next_push`] give any,
+    /// and only then do the tabs say so. Off at the start.
+    pub async fn set_agent_push(&self, on: bool) -> Result<(), SessionError> {
+        self.ask(|reply| Cmd::SetAgentPush { on, reply }).await
+    }
+
+    /// Answer message `id`; several answers are kept in order.
+    pub async fn reply(&self, id: u64, text: String) -> Result<MessageRecord, SessionError> {
+        self.ask(|reply| Cmd::Reply { id, text, reply }).await?
+    }
+
+    /// Ask the kernel about the scene on screen. `generation`: the build the ids in `query`
+    /// come from; an older one is refused as [`QueryError::StaleRef`]. `None` for questions
+    /// without ids (a point, a section).
+    pub async fn query(
+        &self,
+        generation: Option<u64>,
+        query: Query,
+    ) -> Result<Answered, QueryError> {
+        self.ask(|reply| Cmd::Query {
+            generation,
+            query,
+            reply,
+        })
+        .await
+        .unwrap_or_else(|e| Err(QueryError::Kernel { why: e.to_string() }))
+    }
+
+    /// The scene on screen: the last good build of the open design.
+    pub async fn scene(&self) -> Option<Arc<Scene>> {
+        self.ask(|reply| Cmd::Scene { reply }).await.ok().flatten()
+    }
+
+    pub async fn status(&self) -> Result<SessionStatus, SessionError> {
+        self.ask(|reply| Cmd::Status { reply }).await
+    }
+
+    /// Every message of the session, oldest first. Delivers nothing.
+    pub async fn messages(&self) -> Result<Vec<MessageRecord>, SessionError> {
+        self.ask(|reply| Cmd::Messages { reply }).await
+    }
+
+    /// Parameter panel: these pins replace all earlier ones; rebuilds. A pin with a bad value
+    /// or name refuses the whole set, shows the reason in its row and builds nothing.
+    pub async fn set_params(&self, pins: BTreeMap<String, String>) -> Result<u64, SessionError> {
+        self.ask(|reply| Cmd::SetParams { pins, reply }).await?
+    }
+
+    /// Write the wrapper file for the current pins, exactly as `datum configure --headless`
+    /// with the same `--set`s. Returns its path.
+    pub async fn save_params(&self) -> Result<PathBuf, SessionError> {
+        self.ask(|reply| Cmd::SaveParams { reply }).await?
+    }
+
+    /// End the session: tell the tabs, kill the children, remove the temporary files. Returns
+    /// when all that is done.
+    pub async fn shutdown(&self) {
+        let _ = self.ask(|reply| Cmd::Shutdown { reply }).await;
+    }
+
+    async fn ask<T>(&self, cmd: impl FnOnce(oneshot::Sender<T>) -> Cmd) -> Result<T, SessionError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmds.send(cmd(tx)).map_err(|_| SessionError::Ended)?;
+        rx.await.map_err(|_| SessionError::Ended)
+    }
+}

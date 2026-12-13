@@ -61,6 +61,7 @@ mod names;
 mod param_export;
 mod part_export;
 mod phases;
+mod serve;
 mod simulate;
 mod spring_report;
 mod threemf;
