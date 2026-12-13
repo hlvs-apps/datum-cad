@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime};
 
 use datum_view_proto::{
-    Answer, BuildState, BuildStatus, Curve, Diagnostic, MessageRecord, MessageState, NodeRole,
-    Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
+    Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, MessageRecord,
+    MessageState, NodeRole, Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
 };
 use rmcp::service::{Peer, RoleServer};
 use serde_json::{json, Value};
@@ -18,6 +18,7 @@ use super::args::*;
 use super::names::{self, face_id, node_id, Resolved};
 use super::push::{self, Push};
 use super::text::{self, indented, num, vec3};
+use crate::display::protocol::{Legend, RenderSpec};
 use crate::serve::{
     self, Answered, CameraRequest, LayoutRequest, Open, Panel, SessionConfig, SessionError,
     SessionHandle,
@@ -34,6 +35,8 @@ pub struct Reply {
     pub data: Value,
     /// What was asked for did not happen; `text` says why and what to do.
     pub failed: bool,
+    /// A PNG.
+    pub picture: Option<Vec<u8>>,
 }
 
 impl Reply {
@@ -42,6 +45,7 @@ impl Reply {
             text,
             data,
             failed: false,
+            picture: None,
         }
     }
 }
@@ -305,6 +309,7 @@ impl Tools {
             text,
             data,
             failed: !ok,
+            picture: None,
         })
     }
 
@@ -497,8 +502,9 @@ impl Tools {
                 data["step_id"] = json!(id);
             }
         }
-        self.answer(&session, &answered, lines.join("\n"), data)
-            .await
+        Ok(self
+            .answer(&session, generation, answered.stale, lines.join("\n"), data)
+            .await)
     }
 
     pub async fn measure(&self, args: MeasureArgs) -> Result<Reply, Refused> {
@@ -527,8 +533,10 @@ impl Tools {
         if let Some(fields) = data.as_object_mut() {
             fields.retain(|_, v| !v.is_null());
         }
-        self.answer(&session, &answered, text, json!({"measured": data}))
-            .await
+        let data = json!({"measured": data});
+        Ok(self
+            .answer(&session, answered.generation, answered.stale, text, data)
+            .await)
     }
 
     pub async fn section(&self, args: SectionArgs) -> Result<Reply, Refused> {
@@ -540,26 +548,79 @@ impl Tools {
         };
         let scene = current_scene(&session).await?;
         let (text, data) = section_text(&scene, &plane, &outline.curves);
-        self.answer(&session, &answered, text, data).await
+        Ok(self
+            .answer(&session, answered.generation, answered.stale, text, data)
+            .await)
     }
 
-    /// An exact answer with the build it is about.
+    pub async fn render(&self, args: RenderArgs) -> Result<Reply, Refused> {
+        let section = args.section.as_ref().map(PlaneArg::plane).transpose()?;
+        let session = self.session().await?;
+        let scene = current_scene(&session).await?;
+        let mut hidden = Vec::new();
+        if !args.parts.is_empty() {
+            let (others, unknown) = names::others(&scene, &args.parts);
+            if !unknown.is_empty() {
+                return Err(format!(
+                    "nothing was drawn, because of names that do not exist:\n{}",
+                    unknown_text(&scene, &unknown)
+                ));
+            }
+            hidden = others;
+        }
+        // Four views share the larger one; a vision model takes both sizes whole.
+        let (width, height, cameras) = match args.view {
+            None => (1600, 1200, Vec::new()),
+            Some(view) => {
+                let name = view.into();
+                let fit = Vec::new();
+                (1200, 900, vec![CameraSpec::Named { name, fit }])
+            }
+        };
+        let spec = RenderSpec {
+            width,
+            height,
+            cameras,
+            color_by: match args.color_by {
+                RenderColor::Part => ColorBy::Part,
+                RenderColor::Feature => ColorBy::Feature,
+            },
+            section,
+            hidden,
+        };
+        let drawn = match session.handle.render(spec).await {
+            Ok(drawn) => drawn,
+            Err(e) => return Err(unanswered(&session, e).await),
+        };
+        if drawn.generation != scene.generation {
+            return Err(
+                "the scene was rebuilt while the picture was drawn. Call render again".to_string(),
+            );
+        }
+        let (text, data) = legend_text(&drawn.legend, drawn.generation);
+        let mut reply = self
+            .answer(&session, drawn.generation, drawn.stale, text, data)
+            .await;
+        reply.picture = Some(drawn.png);
+        Ok(reply)
+    }
+
+    /// An exact answer with the build it is about. `failed`: a later build did not succeed.
     async fn answer(
         &self,
         session: &Session,
-        answered: &Answered,
+        generation: u64,
+        failed: bool,
         mut text: String,
         mut data: Value,
-    ) -> Result<Reply, Refused> {
-        let stale = self
-            .staleness(session, answered.generation, answered.stale)
-            .await;
-        data["build"] = json!(answered.generation);
+    ) -> Reply {
+        let stale = self.staleness(session, generation, failed).await;
+        data["build"] = json!(generation);
         data["stale"] = json!(stale.is_some());
         if let Some(note) = stale {
             text = format!("{note}\n{text}");
         }
-        Ok(Reply::ok(text, data))
+        Reply::ok(text, data)
     }
 }
 
@@ -589,11 +650,17 @@ async fn ask(
 ) -> Result<Answered, Refused> {
     match session.handle.query(generation, query).await {
         Ok(answered) => Ok(answered),
-        Err(QueryError::NoScene) => Err(no_scene(session).await),
-        Err(QueryError::StaleRef { built, current }) => Err(stale_id(built, current)),
-        Err(QueryError::Kernel { why }) => Err(format!(
-            "the geometry kernel could not answer: {why}. Try another point or target close by"
-        )),
+        Err(e) => Err(unanswered(session, e).await),
+    }
+}
+
+async fn unanswered(session: &Session, e: QueryError) -> Refused {
+    match e {
+        QueryError::NoScene => no_scene(session).await,
+        QueryError::StaleRef { built, current } => stale_id(built, current),
+        QueryError::Kernel { why } => {
+            format!("the geometry kernel could not answer: {why}. Try it with another target")
+        }
     }
 }
 
@@ -761,6 +828,7 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
         text: format!("{text}\n{still}"),
         data: json!({"build": n, "state": state, "on_screen": status.shown}),
         failed: true,
+        picture: None,
     };
     match &status.state {
         BuildState::Done {
@@ -973,7 +1041,8 @@ async fn apply_layout(
                     .to_string(),
             );
         };
-        (hide, unknown) = names::others(scene, &args.only);
+        let (parts, missing) = names::others(scene, &args.only);
+        (hide, unknown) = (names::names_of(scene, &parts), missing);
         if unknown.len() == args.only.len() {
             return Err(format!(
                 "nothing was changed, since none of the names in `only` exist:\n{}",
@@ -1106,6 +1175,83 @@ fn message_json(record: &MessageRecord, now: Option<u64>) -> Value {
         "view": m.view,
         "stale": stale,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Pictures
+// ---------------------------------------------------------------------------
+
+/// What every colour of a picture stands for.
+fn legend_text(legend: &Legend, generation: u64) -> (String, Value) {
+    const LISTED: usize = 40;
+    let all: u64 = legend.entries.iter().map(|e| e.pixels).sum();
+    let views: Vec<&str> = legend.views.iter().map(|v| v.name.as_str()).collect();
+    let what = match legend.color_by {
+        ColorBy::Feature => "construction step",
+        _ => "part",
+    };
+    let mut lines = vec![format!(
+        "Views: {}. One flat colour per {what}, thin black lines between faces, {} background. \
+         Biggest first:",
+        views.join(", "),
+        legend.background
+    )];
+    for e in legend.entries.iter().take(LISTED) {
+        let mut line = format!("  {} ({})  {}", e.color, e.hex, e.name);
+        if let Some(part) = e.part.as_ref().filter(|p| **p != e.name) {
+            line.push_str(&format!(" in {part}"));
+        }
+        line.push_str(&format!("  {}", node_id(e.node, generation)));
+        if let Some(s) = &e.source {
+            line.push_str(&format!("  {}", text::place(s)));
+        }
+        if let Some(c) = text::chain(&e.chain) {
+            line.push_str(&format!(", made by {c}"));
+        }
+        line.push_str(&format!("  {} %", num(share(e.pixels, all))));
+        if !e.same_color_as.is_empty() {
+            line.push_str(&format!("  SAME COLOUR AS {}", e.same_color_as.join(", ")));
+        }
+        lines.push(line);
+    }
+    if legend.entries.len() > LISTED {
+        lines.push(format!("  … and {} more", legend.entries.len() - LISTED));
+    }
+    if legend.ambiguous {
+        lines.push(
+            "There are more things than colours. Name a few `parts` to tell them apart."
+                .to_string(),
+        );
+    }
+    if !legend.not_visible.is_empty() {
+        lines.push(format!("Not to be seen: {}", legend.not_visible.join(", ")));
+    }
+    let entries: Vec<Value> = legend
+        .entries
+        .iter()
+        .take(LISTED)
+        .map(|e| {
+            json!({
+                "color": e.color,
+                "hex": e.hex,
+                "name": e.name,
+                "part": e.part,
+                "id": node_id(e.node, generation),
+                "source": e.source.as_ref().map(text::place),
+                "percent": share(e.pixels, all),
+                "same_color_as": e.same_color_as,
+            })
+        })
+        .collect();
+    (
+        lines.join("\n"),
+        json!({"views": legend.views, "legend": entries, "not_visible": legend.not_visible}),
+    )
+}
+
+/// Percent with one decimal.
+fn share(pixels: u64, all: u64) -> f64 {
+    (pixels as f64 * 1000.0 / all.max(1) as f64).round() / 10.0
 }
 
 // ---------------------------------------------------------------------------

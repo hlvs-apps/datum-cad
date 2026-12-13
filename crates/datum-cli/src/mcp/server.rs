@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use base64::Engine;
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -40,7 +41,7 @@ The viewer does not notice edits by itself.
 5. reply(message_id, text): say in a sentence or two what you changed. Answer every message.
 
 Ask instead of guessing: measure, lookup and section give exact numbers from the geometry, and \
-are always better than judging a picture. Use layout to point the user at what you mean (hide, \
+are always better than judging a picture (render draws one, with a legend). Use layout to point the user at what you mean (hide, \
 highlight, camera, cut plane).
 
 Names: a part (2101_kopf), a construction step (bore_hole), a source line (kopf.datum:42), or an \
@@ -155,6 +156,16 @@ fn tool_list() -> Vec<Tool> {
              inside. To show the user the cut, use layout.",
             true,
         ),
+        tool::<RenderArgs>(
+            "render",
+            "Get a picture with a legend",
+            "A picture for you, not for the user: every part (or construction step) in one flat, \
+             named colour without light or shadow, and a legend that says what each colour is, \
+             with source lines and ids for measure. Use it for an overview of an unknown design \
+             or to see how parts lie to each other. Sizes and gaps are not to be read off it: \
+             use measure, lookup and section.",
+            true,
+        ),
     ]
 }
 
@@ -179,6 +190,7 @@ impl Server {
             "lookup" => t.lookup(parse(name, args)?).await,
             "measure" => t.measure(parse(name, args)?).await,
             "section" => t.section(parse(name, args)?).await,
+            "render" => t.render(parse(name, args)?).await,
             _ => {
                 let known: Vec<_> = tool_list().into_iter().map(|t| t.name).collect();
                 Err(format!(
@@ -204,24 +216,33 @@ fn parse<T: DeserializeOwned>(tool: &str, args: Map<String, Value>) -> Result<T,
 }
 
 /// The answer as the client gets it. Claude Code and Codex hand the model the structured part
-/// INSTEAD of the text when there is one, so the text is in both.
+/// INSTEAD of everything else when there is one. So the text is in both, and a picture comes
+/// with its data as a second text.
 fn result(reply: Result<Reply, String>) -> CallToolResult {
-    let (text, data, failed) = match reply {
-        Ok(r) => (r.text, r.data, r.failed),
-        Err(why) => (why, Value::Object(Map::new()), true),
+    let (text, data, failed, picture) = match reply {
+        Ok(r) => (r.text, r.data, r.failed, r.picture),
+        Err(why) => (why, Value::Null, true, None),
     };
-    let content = vec![ContentBlock::text(text.clone())];
+    let mut content = vec![ContentBlock::text(text.clone())];
+    let mut structured = None;
+    match (picture, data) {
+        (Some(png), data) => {
+            let png = base64::engine::general_purpose::STANDARD.encode(png);
+            content.push(ContentBlock::image(png, "image/png"));
+            content.push(ContentBlock::text(data.to_string()));
+        }
+        (None, Value::Object(mut data)) => {
+            data.insert("summary".to_string(), Value::String(text));
+            structured = Some(Value::Object(data));
+        }
+        (None, _) => {}
+    }
     let mut result = if failed {
         CallToolResult::error(content)
     } else {
         CallToolResult::success(content)
     };
-    if let Value::Object(mut data) = data {
-        if !data.is_empty() {
-            data.insert("summary".to_string(), Value::String(text));
-            result.structured_content = Some(Value::Object(data));
-        }
-    }
+    result.structured_content = structured;
     result
 }
 

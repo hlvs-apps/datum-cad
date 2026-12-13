@@ -1150,6 +1150,7 @@ name = "datum-cli"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "clap",
  "console",
  "datum-core",

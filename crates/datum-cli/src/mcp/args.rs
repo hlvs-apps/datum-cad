@@ -256,6 +256,33 @@ pub struct SectionArgs {
     pub plane: PlaneArg,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderArgs {
+    /// One view; left out: top, iso, front and right together in one picture.
+    #[serde(default)]
+    pub view: Option<View>,
+    /// What has a colour of its own; `part` when left out.
+    #[serde(default)]
+    pub color_by: RenderColor,
+    /// Draw only these parts; empty: all, also those the user has hidden.
+    #[serde(default)]
+    pub parts: Vec<String>,
+    /// Cut the model open with this plane first.
+    #[serde(default)]
+    pub section: Option<PlaneArg>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderColor {
+    /// Every part.
+    #[default]
+    Part,
+    /// Every construction step (each bore, each block of a part).
+    Feature,
+}
+
 /// One of: a part name (`2101_kopf`), a construction step's name (`bore_hole`), a source
 /// line (`kopf.datum:42`), an id from an earlier answer (`face:12@3`, `edge:4@3`,
 /// `node:7@3`), or a point ([x, y, z]).

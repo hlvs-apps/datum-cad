@@ -35,6 +35,8 @@ flate2 = "1"
 # The viewer server. Only src/serve/ and src/mcp/ are async; the compiler is not.
 tokio = { version = "1.44", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+# A picture in an MCP answer is text (src/mcp/server.rs).
+base64 = "0.22"
 # The closest existing name for one that does not exist (src/mcp/names.rs).
 strsim = "0.11"
 # The agent side of the viewer (`datum mcp`): the MCP protocol over stdio.

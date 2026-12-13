@@ -207,9 +207,9 @@ pub fn hint(scene: &Scene, word: &str) -> String {
     format!("The parts are: {}{more}", parts.join(", "))
 }
 
-/// Every part that is in none of `only`: what to hide so that just those are left. A group
+/// The parts that are in none of `only`, and the names in `only` that do not exist. A group
 /// keeps the parts in it, and a part stays whole when one of its steps is named.
-pub fn others(scene: &Scene, only: &[String]) -> (Vec<String>, Vec<String>) {
+pub fn others(scene: &Scene, only: &[String]) -> (Vec<u32>, Vec<String>) {
     let mut kept: Vec<u32> = Vec::new();
     let mut unknown = Vec::new();
     for word in only {
@@ -219,23 +219,33 @@ pub fn others(scene: &Scene, only: &[String]) -> (Vec<String>, Vec<String>) {
         }
         kept.extend(found);
     }
-    let mut stay: Vec<&str> = Vec::new();
-    let mut go: Vec<&str> = Vec::new();
-    for (i, n) in (0u32..).zip(&scene.nodes) {
-        if n.role != NodeRole::Part {
-            continue;
-        }
-        let keep = kept
-            .iter()
-            .any(|k| scene.is_below(i, *k) || scene.is_below(*k, i));
-        let list = if keep { &mut stay } else { &mut go };
-        if !list.contains(&n.name.as_str()) {
-            list.push(&n.name);
+    let gone = (0u32..)
+        .zip(&scene.nodes)
+        .filter(|(_, n)| n.role == NodeRole::Part)
+        .map(|(i, _)| i)
+        .filter(|i| {
+            !kept
+                .iter()
+                .any(|k| scene.is_below(*i, *k) || scene.is_below(*k, *i))
+        })
+        .collect();
+    (gone, unknown)
+}
+
+/// The names that stand for `parts`. A name stands for every copy of a part, so one that some
+/// other part has too is left out.
+pub fn names_of(scene: &Scene, parts: &[u32]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for part in parts {
+        let name = &scene.nodes[*part as usize].name;
+        let shared = (0u32..)
+            .zip(&scene.nodes)
+            .any(|(i, n)| n.role == NodeRole::Part && n.name == *name && !parts.contains(&i));
+        if !shared && !names.contains(name) {
+            names.push(name.clone());
         }
     }
-    // Names stand for every copy, so a name that stays cannot also go.
-    go.retain(|n| !stay.contains(n));
-    (go.into_iter().map(String::from).collect(), unknown)
+    names
 }
 
 #[cfg(test)]
@@ -306,7 +316,7 @@ mod tests {
     fn showing_only_some_hides_the_rest() {
         let scene = sample::scene();
         let (hide, unknown) = others(&scene, &["plate.datum:42".into(), "nope".into()]);
-        assert_eq!(hide, ["lid"]);
+        assert_eq!(names_of(&scene, &hide), ["lid"]);
         assert_eq!(unknown, ["nope"]);
         // The group holds everything.
         assert!(others(&scene, &["tower".into()]).0.is_empty());

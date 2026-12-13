@@ -422,6 +422,7 @@ async fn without_a_design_every_tool_says_to_open_one() {
         ("lookup", json!({"point": [0, 0, 0]})),
         ("measure", json!({"a": "plate"})),
         ("section", json!({"plane": "z=1"})),
+        ("render", json!({})),
     ] {
         let why = agent.refused(tool, args).await;
         assert!(why.contains("Call open("), "{tool}: {why}");
@@ -480,6 +481,60 @@ async fn a_layout_reaches_the_tab() {
     assert_eq!(layout.hidden, [5]);
     assert_eq!(layout.highlight, [3, 4]);
     assert_eq!(layout.section.unwrap().normal, [0.0, 1.0, 0.0]);
+    agent.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_comes_with_what_its_colours_mean() {
+    let agent = Agent::new().await;
+    agent.open().await;
+    let view = json!({"name": "front", "x": 0, "y": 0, "width": 1200, "height": 900});
+    let entry = json!({
+        "color": "red", "hex": "#e02020", "name": "plate", "part": "plate", "node": 1,
+        "path": ["tower", "plate"], "source": null, "chain": [], "pixels": 750,
+        "same_color_as": []
+    });
+    let mut second = entry.clone();
+    second["name"] = json!("lid");
+    second["color"] = json!("blue");
+    second["pixels"] = json!(250);
+    let legend = json!({
+        "color_by": "part", "background": "white", "views": [view], "ambiguous": false,
+        "entries": [entry, second], "not_visible": ["nut"]
+    });
+    agent.put("legend.json", legend.to_string());
+    agent.put(
+        "render.sh",
+        r#"printf PNG > "$png"; cp "$here/legend.json" "$legend""#,
+    );
+    let result = agent
+        .call(
+            "render",
+            json!({"view": "front", "parts": ["plate"], "section": "z=4"}),
+        )
+        .await;
+    let said = text(&result);
+    assert_ne!(result.is_error, Some(true), "{said}");
+    assert!(
+        said.contains("red (#e02020)  plate  node:1@1  75 %"),
+        "{said}"
+    );
+    assert!(said.contains("Not to be seen: nut"), "{said}");
+    // Clients that find structured content drop the picture.
+    assert!(result.structured_content.is_none());
+    let image = result.content[1].as_image().unwrap();
+    assert_eq!(
+        (image.data.as_str(), image.mime_type.as_str()),
+        ("UE5H", "image/png")
+    );
+
+    let spec = std::fs::read(agent.dir.path().join("spec.json")).unwrap();
+    let spec: Value = serde_json::from_slice(&spec).unwrap();
+    // Node 5 is the lid.
+    assert_eq!(spec["hidden"], json!([5]));
+    assert_eq!(spec["section"]["offset"], 4.0);
+    let why = agent.refused("render", json!({"parts": ["palte"]})).await;
+    assert!(why.contains("Closest: plate"), "{why}");
     agent.close().await;
 }
 
