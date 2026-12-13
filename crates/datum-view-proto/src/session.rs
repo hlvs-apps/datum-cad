@@ -1,0 +1,469 @@
+//! Everything but geometry: builds, messages to the agent, layouts, exact queries, the
+//! parameter panel.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{BBox, ChainStep, Curve, Face, NodeRole, SourceRef, Surface};
+
+// ---------------------------------------------------------------------------
+// Viewer to server
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    /// The first frame of every connection. The server answers with its own
+    /// [`ServerMsg::Hello`] and then the whole current state.
+    Hello { proto: u8 },
+    /// The Reload button: build the opened design again.
+    Reload,
+    /// The user pressed Send.
+    Send(ViewerMessage),
+    /// An exact query; answered by [`ServerMsg::Answer`] with the same `request`.
+    Query {
+        request: u64,
+        generation: u64,
+        query: Query,
+    },
+    /// Parameter panel: these pins replace all earlier ones; the server rebuilds.
+    SetParams { pins: BTreeMap<String, String> },
+    /// Parameter panel: drop every pin and rebuild.
+    ResetParams,
+    /// Parameter panel: write the wrapper file for the current pins.
+    SaveParams,
+}
+
+/// A message to the agent. It is SELF-CONTAINED: `picks` hold what the user saw when they
+/// clicked, not ids the server would look up later, so a rebuild in between cannot change
+/// what "this" means.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewerMessage {
+    /// Made by the viewer, unique per message; the server drops a repeat.
+    pub client_id: String,
+    pub text: String,
+    /// What was selected, first pick first. "Move this so it aligns with that" has two.
+    pub picks: Vec<PickContext>,
+    pub view: ViewState,
+}
+
+/// One selected thing, captured at the moment of the click.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PickContext {
+    /// The build the user clicked on.
+    pub generation: u64,
+    pub scope: PickScope,
+    /// The breadcrumb, root first; the last entry is what is selected.
+    pub path: Vec<PickedNode>,
+    /// The face under the cursor (for [`PickScope::Face`] the selection itself).
+    pub face: Option<Face>,
+    /// Where the click hit, mm.
+    pub point: Option<[f64; 3]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickScope {
+    /// A part or a group.
+    Part,
+    /// A construction step (the default click).
+    Feature,
+    /// A single face (Alt+click).
+    Face,
+}
+
+/// A breadcrumb entry: a [`crate::Node`] without its place in the scene's lists.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PickedNode {
+    pub role: NodeRole,
+    pub name: String,
+    pub kind: String,
+    pub source: Option<SourceRef>,
+    pub chain: Vec<ChainStep>,
+    pub copy: Option<u32>,
+    pub bbox: Option<BBox>,
+}
+
+// ---------------------------------------------------------------------------
+// The view
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Camera {
+    pub eye: [f64; 3],
+    pub target: [f64; 3],
+    pub up: [f64; 3],
+    /// The height of the picture at the target, mm.
+    pub height: f64,
+    pub perspective: bool,
+}
+
+/// The cut-view plane `normal · p = offset`; material on the positive side is hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SectionPlane {
+    pub normal: [f64; 3],
+    pub offset: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorBy {
+    /// A colour per part.
+    #[default]
+    Part,
+    /// A colour per construction step.
+    Feature,
+    /// One neutral colour.
+    Plain,
+}
+
+/// What the user's 3D view shows right now.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewState {
+    pub camera: Option<Camera>,
+    /// Names of the hidden parts.
+    pub hidden: Vec<String>,
+    pub section: Option<SectionPlane>,
+    pub color_by: ColorBy,
+}
+
+/// The view the AGENT set up, resolved against one generation. A viewer applies it when it
+/// arrives; the user can change everything afterwards.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Layout {
+    pub generation: u64,
+    pub camera: Option<CameraSpec>,
+    /// Node indices to hide, with everything below them.
+    pub hidden: Vec<u32>,
+    /// Node indices to mark.
+    pub highlight: Vec<u32>,
+    pub color_by: ColorBy,
+    pub section: Option<SectionPlane>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "view", rename_all = "snake_case")]
+pub enum CameraSpec {
+    /// A standard view, framed on `fit` (node indices; empty: everything visible).
+    Named {
+        name: NamedView,
+        fit: Vec<u32>,
+    },
+    Exact {
+        camera: Camera,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NamedView {
+    /// Seen from front-right-above, as `datum draw` does.
+    Iso,
+    /// From -Y.
+    Front,
+    Back,
+    Left,
+    /// From +X.
+    Right,
+    Top,
+    Bottom,
+}
+
+// ---------------------------------------------------------------------------
+// Server to viewer
+// ---------------------------------------------------------------------------
+
+/// The scene itself is not here: it comes as a binary frame ([`crate::codec`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Hello {
+        proto: u8,
+        datum: String,
+        title: String,
+    },
+    Build(BuildStatus),
+    Layout(Layout),
+    /// Every message of the session, oldest first (on connect).
+    Messages {
+        all: Vec<MessageRecord>,
+    },
+    /// One message, new or changed.
+    Message(MessageRecord),
+    Agent {
+        link: AgentLink,
+    },
+    Answer {
+        request: u64,
+        result: Result<Answer, QueryError>,
+    },
+    /// The parameter panel; absent when the design was opened without one.
+    Params {
+        params: Option<Params>,
+    },
+    /// The wrapper was written.
+    ParamsSaved {
+        path: String,
+    },
+    /// Something the user asked for failed (a message refused, a wrapper not written).
+    Failed {
+        what: String,
+        why: String,
+    },
+}
+
+/// The latest build and whether the shown scene is still the source's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildStatus {
+    /// The build this is about.
+    pub generation: u64,
+    pub state: BuildState,
+    /// The generation of the scene on screen; `None` before the first good build.
+    pub shown: Option<u64>,
+}
+
+impl BuildStatus {
+    /// The scene on screen is older than the last attempt.
+    pub fn stale(&self) -> bool {
+        !matches!(self.state, BuildState::Running { .. } | BuildState::Idle)
+            && self.shown.is_some_and(|s| s != self.generation)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum BuildState {
+    /// Nothing was built yet.
+    Idle,
+    Running {
+        trigger: Trigger,
+    },
+    Done {
+        seconds: f64,
+        triangles: u64,
+        /// Faces whose origin is exact, and all faces: how far clicks can be trusted.
+        faces_exact: u64,
+        faces: u64,
+        /// The design builds but emits nothing.
+        empty: bool,
+        warnings: Vec<Diagnostic>,
+    },
+    /// The source has errors.
+    Rejected {
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// The build process died; `status` names the signal or exit code.
+    Crashed {
+        status: String,
+        stderr_tail: String,
+    },
+    TimedOut {
+        seconds: f64,
+    },
+    /// The opened file or folder is gone.
+    SourceMissing {
+        path: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    /// The agent called `show`.
+    Agent,
+    Reload,
+    Params,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    /// `E0402`, `W0491`.
+    pub code: Option<String>,
+    pub error: bool,
+    pub message: String,
+    pub source: Option<SourceRef>,
+    /// The diagnostic as `datum check` prints it, without colour codes.
+    pub rendered: String,
+}
+
+/// A viewer message on its way to the agent and back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MessageRecord {
+    /// Given by the server, counting up; what the agent replies to.
+    pub id: u64,
+    pub message: ViewerMessage,
+    pub state: MessageState,
+    pub replies: Vec<String>,
+    /// Set when the scene changed between the pick and Send: the generation then current.
+    pub sent_at_generation: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageState {
+    /// No agent has it yet.
+    Queued,
+    Delivered,
+    Answered,
+}
+
+/// How messages reach the agent right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentLink {
+    /// Pushed into the session.
+    Push,
+    /// The agent is waiting in `inbox`.
+    Polling,
+    /// Queued until the agent looks.
+    NotListening,
+    /// The session is over; the viewer is read-only.
+    Ended,
+}
+
+// ---------------------------------------------------------------------------
+// Exact queries (answered by the kernel, never from the mesh)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "query", rename_all = "snake_case")]
+pub enum Query {
+    /// From `a` to `b`; with `b` absent, `a`'s own size.
+    Measure { a: Target, b: Option<Target> },
+    /// What is at (or nearest to) a point.
+    Lookup { point: [f64; 3] },
+    /// The outline a plane cuts.
+    Section { plane: SectionPlane },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "target", rename_all = "snake_case")]
+pub enum Target {
+    Face {
+        face: u32,
+    },
+    Edge {
+        edge: u32,
+    },
+    /// Everything below a node.
+    Node {
+        node: u32,
+    },
+    Point {
+        at: [f64; 3],
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum Answer {
+    Measure(Measurement),
+    Lookup(Found),
+    Section(SectionOutline),
+}
+
+/// What is known exactly about a measurement; a field is absent where it has no meaning.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Measurement {
+    /// Smallest distance, mm.
+    pub distance: Option<f64>,
+    /// Where it is taken.
+    pub points: Option<[[f64; 3]; 2]>,
+    /// `points[1] - points[0]`.
+    pub delta: Option<[f64; 3]>,
+    /// Between the two planes, axes or lines, 0 to 90 degrees.
+    pub angle_deg: Option<f64>,
+    /// Between two parallel axes, or an axis and a plane parallel to it, mm.
+    pub axis_distance: Option<f64>,
+    /// Between two parallel planes, mm.
+    pub plane_distance: Option<f64>,
+    /// Single targets, or the circle an edge / cylinder lies on.
+    pub diameter: Option<f64>,
+    pub length: Option<f64>,
+    pub area: Option<f64>,
+    pub volume: Option<f64>,
+    pub bbox: Option<BBox>,
+}
+
+/// What a point lies on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Found {
+    pub face: u32,
+    /// From the asked point to the face, mm; 0 on it.
+    pub distance: f64,
+    pub pick: PickContext,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SectionOutline {
+    pub curves: Vec<SectionCurve>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SectionCurve {
+    /// The part that is cut.
+    pub part: u32,
+    pub curve: Curve,
+    /// Along the curve: both ends of a line, samples otherwise.
+    pub points: Vec<[f64; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "error", rename_all = "snake_case")]
+pub enum QueryError {
+    /// No build succeeded yet.
+    NoScene,
+    /// The ids are from another build.
+    StaleRef { built: u64, current: u64 },
+    /// The kernel could not measure it, or the query process died.
+    Kernel { why: String },
+}
+
+// ---------------------------------------------------------------------------
+// The parameter panel (`datum configure`)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Params {
+    /// The part function being tuned.
+    pub function: String,
+    pub rows: Vec<ParamRow>,
+    /// The wrapper file [`ClientMsg::SaveParams`] writes.
+    pub output: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParamRow {
+    pub name: String,
+    /// The author's `///` text.
+    pub doc: Option<String>,
+    /// `Length`, `Angle`, `Count`.
+    pub dimension: String,
+    /// The unit the value is shown and typed in (`mm`); empty for a count.
+    pub unit: String,
+    /// The value in the current build, in `unit`.
+    pub value: Option<f64>,
+    /// The user's pin as typed (`62.5mm`); `None`: the default or formula decides.
+    pub pin: Option<String>,
+    /// The default is a formula over other parameters.
+    pub formula: Option<String>,
+    /// A slider's ends, in `unit`.
+    pub range: Option<[f64; 2]>,
+    /// Why the pin was refused.
+    pub error: Option<String>,
+}
+
+impl Surface {
+    /// The surface in a few words for people (`cylinder Ø6.00`).
+    pub fn short(&self) -> String {
+        match self {
+            Surface::Plane { .. } => "plane".into(),
+            Surface::Cylinder { radius, .. } => format!("cylinder Ø{:.2}", 2.0 * radius),
+            Surface::Cone { half_angle_deg, .. } => format!("cone {half_angle_deg:.1}°"),
+            Surface::Sphere { radius, .. } => format!("sphere Ø{:.2}", 2.0 * radius),
+            Surface::Torus { minor_radius, .. } => format!("torus r{minor_radius:.2}"),
+            Surface::Other { name } => name.clone(),
+        }
+    }
+}

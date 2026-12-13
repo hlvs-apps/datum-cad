@@ -49,6 +49,7 @@ pub mod types;
 pub mod units;
 
 // IR.
+pub mod build_chain;
 pub mod ir;
 
 // Construction-history READERS: pure, backend-independent functions over a

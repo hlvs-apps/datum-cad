@@ -49,6 +49,7 @@ use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod display;
 mod fusion_push;
 mod fusion_sync;
 mod gate_cache;
