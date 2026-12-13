@@ -101,14 +101,31 @@ mod bridge {
 
         fn display_mesh(ctx: &OcctCtx, h: usize, deflection: f64) -> Result<MeshRaw>;
         fn closest_points(ctx: &OcctCtx, a: &SubShapeRaw, b: &SubShapeRaw) -> Result<ClosestRaw>;
+        type PictureMeshes;
+        fn new_picture_meshes() -> UniquePtr<PictureMeshes>;
+        fn picture_deflection(
+            ctx: &OcctCtx,
+            handles: &[usize],
+            view: &RenderViewRaw,
+            w: usize,
+            hgt: usize,
+        ) -> Result<f64>;
+        fn picture_mesh(
+            ctx: &OcctCtx,
+            meshes: &PictureMeshes,
+            h: usize,
+            deflection: f64,
+        ) -> Result<()>;
         /// `colors`: RGB bytes, `color_counts[i]` of them for shape `i`, in order.
         #[allow(clippy::too_many_arguments)]
         fn render_ids(
             ctx: &OcctCtx,
+            meshes: &PictureMeshes,
             handles: &[usize],
             colors: &[u8],
             color_counts: &[u32],
             view: &RenderViewRaw,
+            deflection: f64,
             w: usize,
             hgt: usize,
             display: &str,
@@ -116,6 +133,7 @@ mod bridge {
     }
 }
 
+pub(crate) use bridge::{new_picture_meshes, PictureMeshes};
 use bridge::{OcctCtx, SubKindRaw, SubShapeRaw};
 
 /// OCCT's `GeomAbs_SurfaceType` / `GeomAbs_CurveType` from the first kind without a variant
@@ -240,45 +258,46 @@ pub(crate) fn display_mesh(
     })
 }
 
-/// The context, read by several meshing threads at once.
-struct Shared<'a>(&'a OcctCtx);
+/// What several meshing threads read at once.
+struct Shared<'a, T>(&'a T);
 
-// SAFETY: the threads call only `bridge::display_mesh` through it, which reads the arena and
-// its shapes and meshes a private copy, as `MeshCtx` does for the collision meshes. The batch
-// borrows the context for its whole run, so nothing changes it meanwhile.
-unsafe impl Sync for Shared<'_> {}
+// SAFETY: the threads call only `bridge::display_mesh` and `bridge::picture_mesh` through it.
+// Both read the arena and its shapes and mesh a private copy, as `MeshCtx` does for the
+// collision meshes; `PictureMeshes` is locked inside. The batch borrows both for its whole
+// run, so nothing else changes them meanwhile.
+unsafe impl<T> Sync for Shared<'_, T> {}
 
-impl Shared<'_> {
+impl<T> Shared<'_, T> {
     /// Through a method, so a closure captures the whole `Shared`.
-    fn get(&self) -> &OcctCtx {
+    fn get(&self) -> &T {
         self.0
     }
 }
 
-/// `GeometryBackend::display_meshes`.
-pub(crate) fn display_meshes(
+/// `mesh` for each of `handles` (by its place) on as many threads as there are cores; the
+/// results in order.
+fn side_by_side<T: Send>(
     ctx: &OcctCtx,
-    shapes: &[(Handle, f64)],
-) -> Vec<GeometryResult<DisplayMesh>> {
-    let handles: Vec<usize> = shapes.iter().map(|(h, _)| h.0).collect();
-    let faces = ctx.face_counts(&handles).unwrap_or_default();
+    handles: &[usize],
+    mesh: impl Fn(&OcctCtx, usize) -> GeometryResult<T> + Sync,
+) -> Vec<GeometryResult<T>> {
+    let faces = ctx.face_counts(handles).unwrap_or_default();
     // The big ones first, so no thread starts on one when the others are done.
-    let mut order: Vec<usize> = (0..shapes.len()).collect();
+    let mut order: Vec<usize> = (0..handles.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(faces.get(i).copied().unwrap_or(0)));
     let ctx = Shared(ctx);
-    let slots: Vec<Mutex<Option<GeometryResult<DisplayMesh>>>> =
-        shapes.iter().map(|_| Mutex::new(None)).collect();
+    let slots: Vec<Mutex<Option<GeometryResult<T>>>> =
+        handles.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     let work = || {
         while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let (h, deflection) = shapes[i];
-            let mesh = display_mesh(ctx.get(), h.0, deflection);
-            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(mesh);
+            let made = mesh(ctx.get(), i);
+            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
         }
     };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     std::thread::scope(|scope| {
-        for _ in 1..threads.min(shapes.len()) {
+        for _ in 1..threads.min(handles.len()) {
             // A thread that cannot be started leaves its share to the others.
             let _ = std::thread::Builder::new()
                 .name("datum-display-mesh".into())
@@ -292,9 +311,20 @@ pub(crate) fn display_meshes(
         .map(|s| {
             s.into_inner()
                 .unwrap_or_else(|e| e.into_inner())
-                .unwrap_or_else(|| Err(GeometryError::new("display_mesh: not meshed")))
+                .unwrap_or_else(|| Err(GeometryError::new("a shape was not meshed")))
         })
         .collect()
+}
+
+/// `GeometryBackend::display_meshes`.
+pub(crate) fn display_meshes(
+    ctx: &OcctCtx,
+    shapes: &[(Handle, f64)],
+) -> Vec<GeometryResult<DisplayMesh>> {
+    let handles: Vec<usize> = shapes.iter().map(|(h, _)| h.0).collect();
+    side_by_side(ctx, &handles, |ctx, i| {
+        display_mesh(ctx, handles[i], shapes[i].1)
+    })
 }
 
 /// `GeometryBackend::closest_points`.
@@ -328,6 +358,7 @@ pub(crate) fn closest_points(
 /// `GeometryBackend::render_ids`.
 pub(crate) fn render_ids(
     ctx: &OcctCtx,
+    meshes: &PictureMeshes,
     items: &[IdColored],
     view: &RenderView,
     w: u32,
@@ -358,8 +389,17 @@ pub(crate) fn render_ids(
     };
     let display = crate::display::for_render().map_err(GeometryError::new)?;
     let (w, hgt) = (w as usize, hgt as usize);
-    let rgb =
-        bridge::render_ids(ctx, &handles, &colors, &counts, &raw, w, hgt, &display).map_err(err)?;
+    let deflection = bridge::picture_deflection(ctx, &handles, &raw, w, hgt).map_err(err)?;
+    let kept = Shared(meshes);
+    side_by_side(ctx, &handles, |ctx, i| {
+        bridge::picture_mesh(ctx, kept.get(), handles[i], deflection).map_err(err)
+    })
+    .into_iter()
+    .collect::<GeometryResult<()>>()?;
+    let rgb = bridge::render_ids(
+        ctx, meshes, &handles, &colors, &counts, &raw, deflection, w, hgt, &display,
+    )
+    .map_err(err)?;
     if rgb.len() != w * hgt * 3 {
         return Err(GeometryError::new(format!(
             "render_ids: expected {} RGB bytes for {w}x{hgt}, got {}",

@@ -7,7 +7,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "src/shim.h"
@@ -32,11 +36,24 @@ struct RenderViewRaw;
 
 MeshRaw display_mesh(const OcctCtx& ctx, std::size_t h, double deflection);
 ClosestRaw closest_points(const OcctCtx& ctx, const SubShapeRaw& a, const SubShapeRaw& b);
-rust::Vec<std::uint8_t> render_ids(const OcctCtx& ctx, rust::Slice<const std::size_t> handles,
+
+// The meshes pictures are drawn from, kept while the same shapes are drawn again from other
+// sides: a big machine takes many seconds to mesh and a moment to draw. A handle never names
+// another shape, and nothing changes an arena shape, so a kept mesh stays right.
+struct PictureMeshes;
+// `picture_deflection` says how finely a view needs its shapes, `picture_mesh` makes one
+// shape's mesh unless it is kept (several threads may), `render_ids` draws the meshes.
+std::unique_ptr<PictureMeshes> new_picture_meshes();
+double picture_deflection(const OcctCtx& ctx, rust::Slice<const std::size_t> handles,
+                          const RenderViewRaw& view, std::size_t w, std::size_t hgt);
+void picture_mesh(const OcctCtx& ctx, const PictureMeshes& meshes, std::size_t h,
+                  double deflection);
+rust::Vec<std::uint8_t> render_ids(const OcctCtx& ctx, const PictureMeshes& meshes,
+                                   rust::Slice<const std::size_t> handles,
                                    rust::Slice<const std::uint8_t> colors,
                                    rust::Slice<const std::uint32_t> color_counts,
-                                   const RenderViewRaw& view, std::size_t w, std::size_t hgt,
-                                   rust::Str display);
+                                   const RenderViewRaw& view, double deflection, std::size_t w,
+                                   std::size_t hgt, rust::Str display);
 
 // A shape's triangles and edge polylines by ordinal (`TopExp::MapShapes` order, from 0).
 struct Tessellation {
@@ -56,6 +73,16 @@ struct Tessellation {
 // Mesh `shape` to `deflection` mm. A private copy is meshed, so what an export writes later
 // never depends on what was displayed before. A face that does not mesh throws.
 void tessellate(const TopoDS_Shape& shape, double deflection, Tessellation& out);
+
+struct PictureMeshes {
+  struct Kept {
+    std::shared_ptr<const Tessellation> mesh;
+    std::uint64_t used = 0;  // the picture it was last drawn in
+  };
+  mutable std::mutex lock;
+  mutable std::map<std::pair<std::size_t, double>, Kept> kept;  // by handle and deflection
+  mutable std::uint64_t pictures = 0;
+};
 
 // ---- defined in shim.cpp ---------------------------------------------------------------
 
