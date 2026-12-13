@@ -35,8 +35,13 @@ pub struct Bvh {
 #[derive(Clone, Copy)]
 struct Item {
     bounds: Aabb,
-    center: [f32; 3],
     index: u32,
+}
+
+impl Item {
+    fn center(&self, axis: usize) -> f32 {
+        0.5 * (self.bounds.min[axis] + self.bounds.max[axis])
+    }
 }
 
 fn half_area(b: &Aabb) -> f32 {
@@ -60,7 +65,6 @@ impl Bvh {
                     min: b.min.map(|x| x - x.abs() * 1e-6 - 1e-6),
                     max: b.max.map(|x| x + x.abs() * 1e-6 + 1e-6),
                 },
-                center: std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k])),
                 index: i as u32,
             })
             .collect();
@@ -80,7 +84,7 @@ impl Bvh {
             let mut centers = Aabb::EMPTY;
             for it in slice.iter() {
                 bounds.merge(&it.bounds);
-                centers.grow(it.center);
+                centers.grow(std::array::from_fn(|k| it.center(k)));
             }
             nodes[at].min = bounds.min;
             nodes[at].max = bounds.max;
@@ -204,59 +208,56 @@ impl Bvh {
 }
 
 /// Sort `items` into two halves and return where the second starts; `None` when splitting
-/// does not pay.
+/// does not pay. Only the axis along which the items spread the most is tried: looking at
+/// all three takes three times as long and makes no measurable difference to a pick.
 fn split(items: &mut [Item], centers: &Aabb) -> Option<usize> {
-    let mut best: Option<(f32, usize, usize)> = None;
-    for axis in 0..3 {
-        let lo = centers.min[axis];
-        let width = centers.max[axis] - lo;
-        // Also false for a box that is not finite.
-        if !(width > 0.0 && width.is_finite()) {
-            continue;
-        }
-        let scale = BINS as f32 / width;
-        let mut bins = [(Aabb::EMPTY, 0usize); BINS];
-        for it in items.iter() {
-            let b = &mut bins[(((it.center[axis] - lo) * scale) as usize).min(BINS - 1)];
-            b.0.merge(&it.bounds);
-            b.1 += 1;
-        }
-        // Cost of everything right of each boundary, then sweep from the left.
-        let mut right = [(0.0_f32, 0usize); BINS];
-        let mut acc = (Aabb::EMPTY, 0usize);
-        for k in (1..BINS).rev() {
-            acc.0.merge(&bins[k].0);
-            acc.1 += bins[k].1;
-            right[k] = (half_area(&acc.0) * acc.1 as f32, acc.1);
-        }
-        let mut acc = (Aabb::EMPTY, 0usize);
-        for k in 1..BINS {
-            acc.0.merge(&bins[k - 1].0);
-            acc.1 += bins[k - 1].1;
-            if acc.1 == 0 || right[k].1 == 0 {
-                continue;
-            }
-            let cost = half_area(&acc.0) * acc.1 as f32 + right[k].0;
-            if best.is_none_or(|b| cost < b.0) {
-                best = Some((cost, axis, k));
-            }
-        }
-    }
-    let Some((_, axis, k)) = best else {
+    let spread = |k: usize| centers.max[k] - centers.min[k];
+    let axis = (1..3).fold(0, |a, k| if spread(k) > spread(a) { k } else { a });
+    let lo = centers.min[axis];
+    // Also false for a box that is not finite.
+    if !(spread(axis) > 0.0 && spread(axis).is_finite()) {
         // All centers in one place: halve the list, so leaves stay small.
         return (items.len() > 4 * LEAF).then_some(items.len() / 2);
-    };
-    let lo = centers.min[axis];
-    let scale = BINS as f32 / (centers.max[axis] - lo);
+    }
+    let scale = BINS as f32 / spread(axis);
+    let bin = |it: &Item| (((it.center(axis) - lo) * scale) as usize).min(BINS - 1);
+
+    let mut bins = [(Aabb::EMPTY, 0usize); BINS];
+    for it in items.iter() {
+        let b = &mut bins[bin(it)];
+        b.0.merge(&it.bounds);
+        b.1 += 1;
+    }
+    // Cost of everything right of each boundary, then sweep from the left.
+    let mut right = [0.0_f32; BINS];
+    let mut acc = (Aabb::EMPTY, 0usize);
+    for k in (1..BINS).rev() {
+        acc.0.merge(&bins[k].0);
+        acc.1 += bins[k].1;
+        right[k] = half_area(&acc.0) * acc.1 as f32;
+    }
+    let mut acc = (Aabb::EMPTY, 0usize);
+    let mut best: Option<(f32, usize)> = None;
+    for k in 1..BINS {
+        acc.0.merge(&bins[k - 1].0);
+        acc.1 += bins[k - 1].1;
+        if acc.1 == 0 || acc.1 == items.len() {
+            continue;
+        }
+        let cost = half_area(&acc.0) * acc.1 as f32 + right[k];
+        if best.is_none_or(|b| cost < b.0) {
+            best = Some((cost, k));
+        }
+    }
+    let (_, boundary) = best?;
     let mut mid = 0;
     for i in 0..items.len() {
-        let bin = (((items[i].center[axis] - lo) * scale) as usize).min(BINS - 1);
-        if bin < k {
+        if bin(&items[i]) < boundary {
             items.swap(i, mid);
             mid += 1;
         }
     }
-    (mid > 0 && mid < items.len()).then_some(mid)
+    Some(mid)
 }
 
 /// Where the ray enters the box grown by `pad`; `None` if it misses it.

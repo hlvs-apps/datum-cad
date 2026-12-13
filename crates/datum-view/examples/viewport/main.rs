@@ -3,6 +3,7 @@
 //! ```sh
 //! cargo run -p datum-view --example viewport                # a window
 //! cargo run -p datum-view --example viewport -- --shots DIR # PNGs, without a window
+//! cargo run -p datum-view --example viewport --release -- --measure 1000000 # timings
 //! ```
 
 mod demo;
@@ -20,7 +21,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match &args[..] {
         [] => window(),
         [flag, dir] if flag == "--shots" => shots(Path::new(dir)),
-        _ => Err("usage: viewport [--shots DIR]".into()),
+        [flag, n] if flag == "--measure" => measure(n.parse()?),
+        _ => Err("usage: viewport [--shots DIR | --measure TRIANGLES]".into()),
     }
 }
 
@@ -122,6 +124,18 @@ fn shots(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let path = dir.join(format!("{name}_{theme}.png"));
             h.settle(&mut view, &look).save(&path)?;
             println!("{}", path.display());
+            if name == "iso" {
+                // The same from close by, in perspective, on a screen with fine pixels.
+                let mut c = view.camera().ok_or("the view was framed")?;
+                c.perspective = true;
+                c.height *= 0.55;
+                view.set_camera(c);
+                h.pixels_per_point = 2.0;
+                let path = dir.join(format!("perspective_{theme}.png"));
+                h.settle(&mut view, &look).save(&path)?;
+                h.pixels_per_point = 1.0;
+                println!("{}", path.display());
+            }
         }
     }
     let info = headless::Headless::new([64, 64], 1.0, true)?
@@ -129,6 +143,79 @@ fn shots(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .adapter
         .get_info();
     println!("drawn by {} ({:?})", info.name, info.backend);
+    Ok(())
+}
+
+/// What a frame costs with a big scene: the time of the whole frame in milliseconds,
+/// reading the picture back not included.
+fn measure(triangles: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let scene = Arc::new(demo::field(triangles));
+    println!(
+        "{} triangles, {} faces, {} edges, {} nodes",
+        scene.mesh.triangles.len(),
+        scene.faces.len(),
+        scene.edges.len(),
+        scene.nodes.len()
+    );
+    let mut h = headless::Headless::new([1600, 1000], 1.0, true)?;
+    println!("drawn by {}", h.state.adapter.get_info().name);
+    let start = std::time::Instant::now();
+    let mut view = Viewport::new();
+    view.set_scene(scene.clone());
+    let built = start.elapsed();
+    view.attach_gpu(h.state.clone());
+    println!(
+        "scene prepared in {} ms, uploaded in {} ms",
+        built.as_millis(),
+        (start.elapsed() - built).as_millis()
+    );
+
+    let mut look = Look::default();
+    h.settle(&mut view, &look);
+    let mut report = |what: &str, step: &mut dyn FnMut(usize, &mut Look) -> Vec<egui::Event>| {
+        let mut ms: Vec<f64> = (0..200)
+            .map(|i| {
+                let events = step(i, &mut look);
+                let (out, spent) = h.time(&mut view, &look, events);
+                if what.starts_with("hover") {
+                    look.hovered = out.hover.map(|h| Marked::Node(h.node));
+                }
+                spent.as_secs_f64() * 1e3
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        println!("{what:<28} median {:6.2}  99 % {:6.2}", ms[100], ms[198]);
+    };
+    let spot = |i: usize| {
+        // Somewhere else in the picture every time.
+        let t = i as f32;
+        egui::pos2(200.0 + (t * 37.7) % 1200.0, 150.0 + (t * 61.3) % 700.0)
+    };
+    report("at rest", &mut |_, _| vec![]);
+    report("pointer moved, only picked", &mut |i, _| {
+        vec![egui::Event::PointerMoved(spot(i))]
+    });
+    report("hover, always elsewhere", &mut |i, _| {
+        vec![egui::Event::PointerMoved(spot(i))]
+    });
+    report("zoom", &mut |i, look| {
+        look.hovered = None;
+        vec![egui::Event::Zoom(if i % 40 < 20 {
+            1.05
+        } else {
+            1.0 / 1.05
+        })]
+    });
+    report("cut plane dragged", &mut |i, look| {
+        look.section = Some(SectionPlane {
+            normal: [0.0, -1.0, 0.0],
+            offset: -400.0 - i as f64,
+        });
+        vec![]
+    });
+    report("hover over the cut", &mut |i, _| {
+        vec![egui::Event::PointerMoved(spot(i))]
+    });
     Ok(())
 }
 

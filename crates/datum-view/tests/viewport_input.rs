@@ -80,11 +80,15 @@ impl Window {
         self.frame(vec![Event::PointerMoved(from)]);
         self.frame(vec![press(from, button, true)]);
         let mut moved = false;
-        for i in 1..=10 {
-            let p = from + by * (i as f32 / 10.0);
+        // Slowly at first: egui calls it a drag only after some points.
+        for part in [0.02, 0.04, 0.3, 0.6, 1.0] {
+            let p = from + by * part;
             let out = self.frame(vec![Event::PointerMoved(p)]);
             moved |= out.camera_moved;
-            assert!(out.hover.is_none(), "nothing is hovered during a drag");
+            assert!(
+                out.hover.is_none() || part < 0.1,
+                "nothing is hovered during a drag"
+            );
         }
         let mut out = self.frame(vec![press(from + by, button, false)]);
         out.camera_moved |= moved;
@@ -287,6 +291,55 @@ fn the_view_cube_turns_the_model_and_is_not_clicked_through() {
     }
     let height = w.camera().height;
     assert!(height > 40.0 && height < 120.0, "framed: {height}");
+}
+
+#[test]
+fn dragging_the_view_cube_turns_the_model_too() {
+    let mut w = Window::with_cube();
+    let before = back(&w.camera());
+    let cube = pos2(SIZE[0] - 69.0, 69.0);
+    let out = w.drag(PointerButton::Primary, cube, vec2(-40.0, 30.0));
+    assert!(out.camera_moved && out.click.is_none());
+    assert_ne!(before, back(&w.camera()));
+}
+
+#[test]
+fn two_fingers_on_a_touch_screen_move_and_zoom_but_do_not_turn() {
+    let mut w = Window::with_cube();
+    let before = w.camera();
+    let touch = |finger: u64, phase, pos: Pos2| Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(finger),
+        phase,
+        pos,
+        force: None,
+    };
+    // As a browser sends it: the first finger is the pointer as well.
+    let (a, b) = (pos2(350.0, 300.0), pos2(450.0, 300.0));
+    w.frame(vec![
+        touch(0, egui::TouchPhase::Start, a),
+        Event::PointerMoved(a),
+        press(a, PointerButton::Primary, true),
+    ]);
+    w.frame(vec![touch(1, egui::TouchPhase::Start, b)]);
+    let mut moved = false;
+    for i in 1..=20 {
+        // Apart to twice the distance, and down.
+        let d = 2.5 * i as f32;
+        let (a, b) = (a + vec2(-d, d), b + vec2(d, d));
+        let out = w.frame(vec![
+            touch(0, egui::TouchPhase::Move, a),
+            Event::PointerMoved(a),
+            touch(1, egui::TouchPhase::Move, b),
+        ]);
+        moved |= out.camera_moved;
+    }
+    let after = w.camera();
+    assert!(moved);
+    assert_eq!(back(&before), back(&after));
+    let factor = before.height / after.height;
+    assert!((1.7..2.2).contains(&factor), "{factor}");
+    assert!(after.target[2] > before.target[2] + 1.0, "{after:?}");
 }
 
 #[test]

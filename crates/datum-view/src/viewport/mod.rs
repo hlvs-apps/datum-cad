@@ -97,7 +97,9 @@ pub struct Dimension {
 }
 
 /// What the pointer met: always on the visible side of the cut plane and never on a hidden
-/// part.
+/// part. On a filled cap it is the part that was cut: `point` lies on the cut plane and
+/// `face` is the face of that part whose cut line is nearest, so next to a bore it is the
+/// bore.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     pub face: u32,
@@ -128,6 +130,7 @@ pub struct Click {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ViewportOutput {
+    /// `None` also while the camera moves.
     pub hover: Option<Hit>,
     pub click: Option<Click>,
     /// The user moved the camera this frame.
