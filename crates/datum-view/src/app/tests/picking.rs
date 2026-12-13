@@ -202,10 +202,11 @@ fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
     assert!((d - p.offset).abs() < 1e-9 && p.normal[2].abs() < 1e-9);
     assert!(!rig.says("misses the model"));
 
-    // The eye is in front, at -Y: what is nearer to it goes away.
+    // The eye is in front, at -Y: what is nearer to it goes away. And the bore is what it is
+    // about, not the middle of everything.
     rig.click("Cut across Y");
     let p = plane(&rig).unwrap();
-    assert_eq!((p.normal, p.offset < 0.0), ([0.0, -1.0, 0.0], true));
+    assert_eq!((p.normal, p.offset), ([0.0, -1.0, 0.0], -40.0));
 
     // The outermost face itself would cut nothing, so the cut starts inside.
     let scene = rig.scene();
@@ -226,6 +227,21 @@ fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
     rig.must_say("The plane misses the model");
     rig.key(egui::Key::S);
     assert_eq!(plane(&rig), None);
+}
+
+#[test]
+fn a_section_does_not_start_in_the_gap_between_two_parts() {
+    let mut b = demo::Build::default();
+    for (name, x) in [("left", 0.0), ("right", 50.0), ("far", 90.0)] {
+        let n = b.node(None, NodeRole::Part, name, "box");
+        b.cuboid(n, [x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);
+    }
+    let mut scene = b.scene;
+    scene.generation = 12;
+    let mut rig = Rig::new(FakeServer::with(scene));
+    // The middle is at 50, where `right` only begins.
+    rig.key(egui::Key::S);
+    assert_eq!(rig.view.get().look.section.unwrap().offset, 55.0);
 }
 
 #[test]

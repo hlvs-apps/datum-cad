@@ -992,10 +992,15 @@ impl ViewerApp {
             Action::Look(view) => self.view.look_from(view, &[], &self.look),
             Action::Perspective(on) => {
                 if let Some(c) = self.view.camera() {
+                    let whole = self.view.shows_all(&self.look);
                     self.view.set_camera(datum_view_proto::Camera {
                         perspective: on,
                         ..c
                     });
+                    // What is near gets larger, and may grow out of the picture.
+                    if whole && !self.view.shows_all(&self.look) {
+                        self.view.fit(&[], &self.look);
+                    }
                 }
             }
             Action::Colors(by) => {
@@ -1012,17 +1017,12 @@ impl ViewerApp {
             Action::Section(true) => {
                 self.section.on = true;
                 if self.section.plane().is_none() {
-                    self.section
-                        .across_axis(self.section.along, &scene, &self.shown);
-                    self.open_cut();
+                    self.cut_across(self.section.along, &scene);
                 }
                 self.section.measure(&scene, &self.shown);
             }
             Action::Section(false) => self.section.on = false,
-            Action::CutAcross(along) => {
-                self.section.across_axis(along, &scene, &self.shown);
-                self.open_cut();
-            }
+            Action::CutAcross(along) => self.cut_across(along, &scene),
             Action::CutFace => {
                 if let Some(f) = cut_face(&scene, &self.selection) {
                     self.section.along_face(f, &scene, &self.shown);
@@ -1057,6 +1057,13 @@ impl ViewerApp {
             Action::ShowProblems(on) => self.problems = on,
             _ => {}
         }
+    }
+
+    fn cut_across(&mut self, along: Along, scene: &Scene) {
+        let selected = self.selection.picks.last().map(|p| p.node as usize);
+        let about = selected.and_then(|n| scene.nodes.get(n)?.bbox.as_ref());
+        self.section.across_axis(along, about, scene, &self.shown);
+        self.open_cut();
     }
 
     /// The user just chose a cut: let them see into it.

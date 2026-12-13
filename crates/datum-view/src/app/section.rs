@@ -1,6 +1,6 @@
 //! The cut view: which plane, where, and whether it cuts anything.
 
-use datum_view_proto::{Face, Scene, SectionPlane, Surface};
+use datum_view_proto::{BBox, Face, NodeRole, Scene, SectionPlane, Surface};
 
 use super::geo::{across, dot, wide, V};
 use super::view::corners;
@@ -50,19 +50,40 @@ impl Section {
         })
     }
 
-    /// Cut across an axis, through the middle.
-    pub fn across_axis(&mut self, along: Along, scene: &Scene, shown: &[bool]) {
+    /// Cut across an axis: through the middle of `about`, which the user selected, or of
+    /// everything.
+    pub fn across_axis(
+        &mut self,
+        along: Along,
+        about: Option<&BBox>,
+        scene: &Scene,
+        shown: &[bool],
+    ) {
         self.along = along;
-        self.turn(
-            match along {
-                Along::X | Along::Free => [1.0, 0.0, 0.0],
-                Along::Y => [0.0, 1.0, 0.0],
-                Along::Z => [0.0, 0.0, 1.0],
-            },
-            f64::NAN,
-            scene,
-            shown,
-        );
+        let axis = match along {
+            Along::X | Along::Free => 0,
+            Along::Y => 1,
+            Along::Z => 2,
+        };
+        let mut normal = [0.0; 3];
+        normal[axis] = 1.0;
+        let middle = |b: &BBox| (b.min[axis] + b.max[axis]) / 2.0;
+        self.turn(normal, about.map_or(f64::NAN, middle), scene, shown);
+        if about.is_some() {
+            return;
+        }
+        // Between parts that lie side by side the plane would cut nothing, only make half of
+        // them vanish. Then it goes through the part next to it.
+        let parts = scene.nodes.iter().zip(shown).filter_map(|(n, shown)| {
+            let part = *shown && n.role == NodeRole::Part;
+            n.bbox.as_ref().filter(|_| part)
+        });
+        let cuts = |b: &BBox| b.min[axis] < self.offset && self.offset < b.max[axis];
+        if !parts.clone().any(cuts) {
+            let away = |x: &f64| (x - self.offset).abs();
+            let next = parts.map(middle).min_by(|a, b| away(a).total_cmp(&away(b)));
+            self.offset = next.unwrap_or(self.offset);
+        }
     }
 
     /// Cut along a flat face, or through the axis of a round one.

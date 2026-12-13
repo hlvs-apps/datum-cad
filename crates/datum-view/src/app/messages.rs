@@ -104,6 +104,9 @@ fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
             egui::ScrollArea::vertical()
                 .id_salt("conversation")
                 .max_height(most)
+                // The panel around this is as high as its content was. Left to itself the list
+                // takes what it finds, and so never grows.
+                .min_scrolled_height(most)
                 .auto_shrink([false, true])
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
