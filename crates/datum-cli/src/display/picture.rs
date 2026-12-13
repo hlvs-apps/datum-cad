@@ -74,6 +74,7 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
             "a picture is 1 to 8192 pixels wide and high",
         ));
     }
+    let started = datum_core::profile::Stamp::now();
     let drawn = Drawn::new(exact, &spec.hidden, spec.section)?;
     let tiles = tiles(spec);
     // Which face each pixel of the whole picture shows; numbers past the faces are the cut
@@ -89,6 +90,8 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
             }
         }
     }
+
+    datum_core::ride_assembly::note("display: draw every view", started);
 
     let owner = owners(&exact.scene, &drawn, spec.color_by);
     let mut counts: BTreeMap<u32, u64> = BTreeMap::new();

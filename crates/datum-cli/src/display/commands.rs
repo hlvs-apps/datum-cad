@@ -119,6 +119,7 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
 
 fn save(mut built: Built, dir: &Path) -> Result<(), Failed> {
     use datum_core::geom::GeometryBackend;
+    let started = datum_core::profile::Stamp::now();
     let mut saved = Vec::with_capacity(built.bodies.len());
     for (i, b) in built.bodies.iter().enumerate() {
         let file = format!("body-{i}.shape");
@@ -137,7 +138,9 @@ fn save(mut built: Built, dir: &Path) -> Result<(), Failed> {
         .map_err(|e| usage(format!("internal: {e}")))?;
     write(&dir.join(BODIES_FILE), &json(&saved)?)?;
     write(&dir.join(SCENE_FILE), &scene)?;
-    write(&dir.join(SUMMARY_FILE), &json(&built.summary)?)
+    write(&dir.join(SUMMARY_FILE), &json(&built.summary)?)?;
+    datum_core::ride_assembly::note("display: write the shapes and the scene", started);
+    Ok(())
 }
 
 fn display_query(dir: &Path) -> Result<ExitCode, Failed> {
