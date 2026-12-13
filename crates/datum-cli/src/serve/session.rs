@@ -1,0 +1,967 @@
+//! The session actor: the only place that reads or changes the state of a session.
+//!
+//! ```text
+//!  IDLE ──show / Reload / pins──► BUILDING(gen N) ──ended──► IDLE (scene := N, or kept, stale)
+//!                                   │
+//!                                   └─show / Reload / pins─► kill the child ─► BUILDING(gen N+1)
+//! ```
+//!
+//! The newer build waits until the older child is reaped, so there are never two. An end that
+//! was already on its way when a newer build started carries an older generation and is
+//! dropped.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use datum_view_proto::{
+    AgentLink, BuildState, BuildStatus, Layout, MessageRecord, Query, QueryError, Scene, ServerMsg,
+    Trigger, ViewerMessage, PROTO_VERSION,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+use super::build::{self, Outcome};
+use super::child::Spawner;
+use super::handle::{
+    Answered, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus, Shown, Unread,
+};
+use super::http::HttpServer;
+use super::layout;
+use super::messages::{Accepted, Messages};
+use super::outbox::Outbox;
+use super::panel::{PanelState, Reading};
+use super::query::{Desk, Question, Setup};
+use super::render;
+use super::workdir::{GenDir, Workdir};
+use super::SessionConfig;
+use crate::display::protocol::RenderSpec;
+
+type Reply<T> = oneshot::Sender<T>;
+
+/// How long the end of a session waits for tabs to take their last frames.
+const GOODBYE: Duration = Duration::from_secs(2);
+
+/// Everything that can happen to a session.
+pub(super) enum Cmd {
+    Open {
+        design: PathBuf,
+        panel: Option<Box<PanelState>>,
+        reply: Reply<Result<(), SessionError>>,
+    },
+    Show {
+        reply: Reply<Result<Shown, SessionError>>,
+    },
+    Reload {
+        reply: Reply<Result<u64, SessionError>>,
+    },
+    SetLayout {
+        request: LayoutRequest,
+        reply: Reply<LayoutResult>,
+    },
+    /// Claim every queued message; with none there and `wait`, the next one.
+    Inbox {
+        wait: bool,
+        reply: Reply<Claim>,
+    },
+    NextPush {
+        reply: Reply<Claim>,
+    },
+    /// An `Inbox` or `NextPush` caller is gone.
+    WaiterGone,
+    /// The claimed messages arrived.
+    Delivered {
+        ids: Vec<u64>,
+    },
+    /// The claimed messages did not arrive: queue them again.
+    Unclaim {
+        ids: Vec<u64>,
+    },
+    SetAgentPush {
+        on: bool,
+        reply: Reply<()>,
+    },
+    Reply {
+        id: u64,
+        text: String,
+        reply: Reply<Result<MessageRecord, SessionError>>,
+    },
+    Query {
+        generation: Option<u64>,
+        query: Query,
+        reply: Reply<Result<Answered, QueryError>>,
+    },
+    Render {
+        spec: RenderSpec,
+        reply: Reply<Result<Rendered, QueryError>>,
+    },
+    Scene {
+        reply: Reply<Option<Arc<Scene>>>,
+    },
+    Status {
+        reply: Reply<SessionStatus>,
+    },
+    Messages {
+        reply: Reply<Vec<MessageRecord>>,
+    },
+    SetParams {
+        pins: BTreeMap<String, String>,
+        reply: Reply<Result<u64, SessionError>>,
+    },
+    SaveParams {
+        reply: Reply<Result<PathBuf, SessionError>>,
+    },
+    /// A tab connected.
+    Attach {
+        reply: Reply<Tab>,
+    },
+    Detach {
+        id: u64,
+    },
+    /// A tab sent a message.
+    Send {
+        message: ViewerMessage,
+        reply: Reply<Result<MessageRecord, SessionError>>,
+    },
+    /// From the build task.
+    Ended(Box<Ended>),
+    Saved {
+        path: PathBuf,
+    },
+    Shutdown {
+        reply: Reply<()>,
+    },
+}
+
+/// A build's result.
+pub(super) struct Ended {
+    pub generation: u64,
+    pub outcome: Outcome,
+    /// The parameters the build was made with.
+    pub reading: Option<Reading>,
+}
+
+/// A connected tab; dropping it disconnects.
+pub(super) struct Tab {
+    pub outbox: Arc<Outbox>,
+    id: u64,
+    cmds: mpsc::UnboundedSender<Cmd>,
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        let _ = self.cmds.send(Cmd::Detach { id: self.id });
+    }
+}
+
+/// Messages on their way to the agent. They count as delivered only once [`Claim::confirm`]
+/// is called; dropped before that, they go back into the queue. So a caller that vanishes
+/// between asking and receiving loses nothing, and nobody else can get them meanwhile.
+pub(super) struct Claim {
+    pub records: Vec<MessageRecord>,
+    cmds: mpsc::UnboundedSender<Cmd>,
+    open: bool,
+}
+
+impl Claim {
+    pub fn confirm(mut self) -> Vec<MessageRecord> {
+        self.open = false;
+        let records = std::mem::take(&mut self.records);
+        let _ = self.cmds.send(Cmd::Delivered {
+            ids: records.iter().map(|r| r.id).collect(),
+        });
+        records
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if self.open {
+            let _ = self.cmds.send(Cmd::Unclaim {
+                ids: self.records.iter().map(|r| r.id).collect(),
+            });
+        }
+    }
+}
+
+/// The scene on screen.
+struct Shows {
+    generation: u64,
+    scene: Arc<Scene>,
+    frame: Bytes,
+    dir: Arc<GenDir>,
+    desk: Option<Desk>,
+}
+
+struct Running {
+    cancel: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+struct Wanted {
+    request: LayoutRequest,
+    /// The tabs did not get its camera yet.
+    camera_due: bool,
+}
+
+pub(super) struct Session {
+    cfg: SessionConfig,
+    cmds: mpsc::UnboundedSender<Cmd>,
+    spawner: Spawner,
+    workdir: Workdir,
+
+    design: Option<PathBuf>,
+    panel: Option<Box<PanelState>>,
+    status: BuildStatus,
+    shows: Option<Shows>,
+    running: Option<Running>,
+    /// `show` calls waiting for the running build, with the generation each asked for.
+    waiting: Vec<(u64, Reply<Result<Shown, SessionError>>)>,
+    /// Pictures being drawn.
+    drawing: Vec<Running>,
+    /// Tasks that still have to reap a child.
+    reaping: Vec<JoinHandle<()>>,
+    layout: Option<Wanted>,
+
+    messages: Messages,
+    push: bool,
+    inbox: Vec<Reply<Claim>>,
+    pushers: Vec<Reply<Claim>>,
+    link: AgentLink,
+    unread: watch::Sender<Unread>,
+
+    tabs: BTreeMap<u64, Arc<Outbox>>,
+    next_tab: u64,
+    /// One save at a time.
+    saving: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Session {
+    pub fn new(cfg: SessionConfig, cmds: mpsc::UnboundedSender<Cmd>) -> io::Result<Self> {
+        Ok(Session {
+            link: if cfg.agent {
+                AgentLink::NotListening
+            } else {
+                AgentLink::Absent
+            },
+            unread: watch::Sender::default(),
+            cfg,
+            cmds,
+            spawner: Spawner::start()?,
+            workdir: Workdir::create()?,
+            design: None,
+            panel: None,
+            status: BuildStatus {
+                generation: 0,
+                state: BuildState::Idle,
+                shown: None,
+            },
+            shows: None,
+            running: None,
+            waiting: Vec::new(),
+            drawing: Vec::new(),
+            reaping: Vec::new(),
+            layout: None,
+            messages: Messages::default(),
+            push: false,
+            inbox: Vec::new(),
+            pushers: Vec::new(),
+            tabs: BTreeMap::new(),
+            next_tab: 0,
+            saving: Arc::default(),
+        })
+    }
+
+    pub fn unread(&self) -> watch::Receiver<Unread> {
+        self.unread.subscribe()
+    }
+
+    pub async fn run(mut self, mut queue: mpsc::UnboundedReceiver<Cmd>, http: HttpServer) {
+        while let Some(cmd) = queue.recv().await {
+            if let Cmd::Shutdown { reply } = cmd {
+                // Whoever asks from here on is told that the session has ended.
+                queue.close();
+                self.end(http).await;
+                let _ = reply.send(());
+                return;
+            }
+            self.handle(cmd);
+        }
+    }
+
+    /// One command. Never waits: what takes time runs in a task and comes back as a command.
+    pub fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Open {
+                design,
+                panel,
+                reply,
+            } => {
+                self.open(design, panel);
+                let _ = reply.send(Ok(()));
+            }
+            Cmd::Show { reply } => match self.build(Trigger::Agent) {
+                Ok(asked) => {
+                    self.waiting.push((asked, reply));
+                    if self.running.is_none() {
+                        self.answer_shows(Vec::new());
+                    }
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(e));
+                }
+            },
+            Cmd::Reload { reply } => {
+                let _ = reply.send(self.build(Trigger::Reload));
+            }
+            Cmd::SetLayout { request, reply } => {
+                self.layout = Some(Wanted {
+                    request,
+                    camera_due: true,
+                });
+                let (layout, unknown) = self.send_layout();
+                let _ = reply.send(LayoutResult { layout, unknown });
+            }
+            Cmd::Inbox { wait, reply } => {
+                self.inbox.push(reply);
+                self.deliver();
+                if !wait {
+                    // Not served, so nothing is there.
+                    if let Some(reply) = self.inbox.pop() {
+                        let _ = reply.send(self.claim(0));
+                    }
+                }
+                self.refresh_link();
+            }
+            Cmd::NextPush { reply } => {
+                self.pushers.push(reply);
+                self.deliver();
+            }
+            Cmd::WaiterGone => self.refresh_link(),
+            Cmd::Delivered { ids } => {
+                for record in self.messages.settle(&ids) {
+                    tracing::info!(message = record.id, "delivered");
+                    self.tell(&ServerMsg::Message(record));
+                }
+            }
+            Cmd::Unclaim { ids } => {
+                if !ids.is_empty() {
+                    tracing::info!(messages = ?ids, "not delivered, queued again");
+                }
+                self.messages.unclaim(&ids);
+                self.deliver();
+                self.refresh_link();
+            }
+            Cmd::SetAgentPush { on, reply } => {
+                self.push = on;
+                self.deliver();
+                self.refresh_link();
+                let _ = reply.send(());
+            }
+            Cmd::Reply { id, text, reply } => {
+                let record = self.messages.reply(id, text);
+                if let Some(record) = &record {
+                    tracing::info!(message = id, "answered");
+                    self.tell(&ServerMsg::Message(record.clone()));
+                }
+                let _ = reply.send(record.ok_or(SessionError::NoSuchMessage(id)));
+            }
+            Cmd::Query {
+                generation,
+                query,
+                reply,
+            } => self.query(generation, query, reply),
+            Cmd::Render { spec, reply } => self.render(spec, reply),
+            Cmd::Scene { reply } => {
+                let _ = reply.send(self.shows.as_ref().map(|s| s.scene.clone()));
+            }
+            Cmd::Status { reply } => {
+                let _ = reply.send(SessionStatus {
+                    build: self.status.clone(),
+                    link: self.link,
+                    viewers: self.tabs.len(),
+                    queued: self.messages.queued(),
+                    params: self.panel.as_ref().map(|p| p.wire()),
+                });
+            }
+            Cmd::Messages { reply } => {
+                let _ = reply.send(self.messages.all());
+            }
+            Cmd::SetParams { pins, reply } => {
+                let result = match &mut self.panel {
+                    None => Err(SessionError::Refused(NO_PANEL.into())),
+                    Some(panel) => {
+                        let checked = panel.set(pins).map_err(SessionError::Refused);
+                        self.send_params();
+                        checked.and_then(|()| self.build(Trigger::Params))
+                    }
+                };
+                let _ = reply.send(result);
+            }
+            Cmd::SaveParams { reply } => self.save(reply),
+            Cmd::Saved { path } => self.tell(&ServerMsg::ParamsSaved {
+                path: path.display().to_string(),
+            }),
+            Cmd::Attach { reply } => {
+                let _ = reply.send(self.attach());
+            }
+            Cmd::Detach { id } => {
+                self.tabs.remove(&id);
+                tracing::info!(tab = id, tabs = self.tabs.len(), "disconnected");
+            }
+            Cmd::Send { message, reply } => self.take_in(message, reply),
+            Cmd::Ended(ended) => self.ended(*ended),
+            // `run` handles it; here only to have every case.
+            Cmd::Shutdown { reply } => drop(reply),
+        }
+        let unread = self.messages.unread();
+        self.unread
+            .send_if_modified(|old| std::mem::replace(old, unread) != unread);
+    }
+
+    // -----------------------------------------------------------------------
+    // Builds
+    // -----------------------------------------------------------------------
+
+    fn open(&mut self, design: PathBuf, panel: Option<Box<PanelState>>) {
+        let function = |p: &Option<Box<PanelState>>| p.as_ref().map(|p| p.function.clone());
+        let same =
+            self.design.as_ref() == Some(&design) && function(&self.panel) == function(&panel);
+        tracing::info!(design = %design.display(), function = ?function(&panel), same, "open");
+        self.design = Some(design);
+        self.panel = panel;
+        if !same {
+            self.stop_build();
+            for (_, reply) in self.waiting.drain(..) {
+                let _ = reply.send(Err(SessionError::Refused(
+                    "another design was opened meanwhile".into(),
+                )));
+            }
+            self.drop_scene(QueryError::NoScene);
+            self.layout = None;
+            self.status.state = BuildState::Idle;
+        }
+        let hello = self.hello();
+        let status = self.status.clone();
+        for tab in self.tabs.values() {
+            tab.put(|w| {
+                w.hello = Some(hello.clone());
+                w.build = Some(status.clone());
+                if !same {
+                    w.scene = None;
+                    w.layout = None;
+                }
+            });
+        }
+        self.send_params();
+    }
+
+    /// Start building the design as it is now; whatever was building is replaced.
+    fn build(&mut self, trigger: Trigger) -> Result<u64, SessionError> {
+        let design = self.design.clone().ok_or(SessionError::NoDesign)?;
+        let replaced = self.stop_build();
+        self.status.generation += 1;
+        let generation = self.status.generation;
+        tracing::info!(generation, ?trigger, replaced, "build started");
+        if !design.exists() {
+            let path = design.display().to_string();
+            self.finish(BuildState::SourceMissing { path });
+            return Ok(generation);
+        }
+        let dir = match self.workdir.generation(generation) {
+            Ok(dir) => dir,
+            Err(e) => {
+                let folder = self.workdir.path().display();
+                let status = format!("it has no folder to write to in `{folder}`: {e}");
+                self.finish(BuildState::Crashed {
+                    status,
+                    stderr_tail: String::new(),
+                });
+                return Ok(generation);
+            }
+        };
+
+        let mut job = build::Job {
+            exe: self.cfg.datum_exe.clone(),
+            design: design.clone(),
+            deflection: self.cfg.deflection,
+            function: None,
+            timeout: self.cfg.build_timeout,
+            generation,
+            dir,
+        };
+        let panel = self.panel.as_ref().map(|p| p.job(&design));
+        let spawner = self.spawner.clone();
+        let cmds = self.cmds.clone();
+        let before = std::mem::take(&mut self.reaping);
+        let (cancel, mut cancelled) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            for task in before {
+                let _ = task.await;
+            }
+            let mut reading = None;
+            if let Some(panel) = panel {
+                let read = tokio::select! {
+                    biased;
+                    _ = &mut cancelled => return,
+                    read = panel.read() => read,
+                };
+                let pins = match read {
+                    Some((r, pins)) => {
+                        reading = Some(r);
+                        pins
+                    }
+                    None => panel.pins(),
+                };
+                job.function = Some((panel.function, pins));
+            }
+            if let Some(outcome) = build::run(&spawner, job, &mut cancelled).await {
+                let _ = cmds.send(Cmd::Ended(Box::new(Ended {
+                    generation,
+                    outcome,
+                    reading,
+                })));
+            }
+        });
+        self.running = Some(Running { cancel, task });
+        self.status.state = BuildState::Running { trigger };
+        self.send_status();
+        Ok(generation)
+    }
+
+    /// Kill the running build, if any.
+    fn stop_build(&mut self) -> bool {
+        let Some(running) = self.running.take() else {
+            return false;
+        };
+        let _ = running.cancel.send(());
+        self.reaping.push(running.task);
+        true
+    }
+
+    fn ended(&mut self, ended: Ended) {
+        if self.running.is_none() || ended.generation != self.status.generation {
+            tracing::info!(
+                generation = ended.generation,
+                "result dropped, a newer build runs"
+            );
+            return;
+        }
+        self.running = None;
+        let state = match ended.outcome {
+            Outcome::Done(built) => {
+                self.drop_scene(QueryError::StaleRef {
+                    built: self.status.shown.unwrap_or_default(),
+                    current: ended.generation,
+                });
+                self.shows = Some(Shows {
+                    generation: ended.generation,
+                    scene: built.scene,
+                    frame: built.frame,
+                    dir: built.dir,
+                    desk: None,
+                });
+                self.status.shown = Some(ended.generation);
+                if let (Some(panel), Some(reading)) = (&mut self.panel, ended.reading) {
+                    for name in panel.built(reading) {
+                        let why =
+                            format!("the part has no such parameter now; `{name}` is unpinned");
+                        self.tell(&ServerMsg::Failed {
+                            what: "parameter".into(),
+                            why,
+                        });
+                    }
+                    self.send_params();
+                }
+                BuildState::Done {
+                    seconds: built.seconds,
+                    triangles: built.summary.triangles,
+                    faces_exact: built.summary.faces_exact,
+                    faces: built.summary.faces,
+                    empty: built.summary.empty,
+                    warnings: built.summary.warnings,
+                }
+            }
+            Outcome::Rejected(diagnostics) => BuildState::Rejected { diagnostics },
+            Outcome::Crashed {
+                status,
+                stderr_tail,
+            } => BuildState::Crashed {
+                status,
+                stderr_tail,
+            },
+            Outcome::TimedOut => BuildState::TimedOut {
+                seconds: self.cfg.build_timeout.as_secs_f64(),
+            },
+        };
+        self.finish(state);
+    }
+
+    /// The build of the current generation ended like this.
+    fn finish(&mut self, state: BuildState) {
+        let generation = self.status.generation;
+        match &state {
+            BuildState::Done {
+                seconds,
+                triangles,
+                faces_exact,
+                faces,
+                empty,
+                warnings,
+            } => {
+                tracing::info!(
+                    generation,
+                    seconds,
+                    triangles,
+                    faces,
+                    faces_exact,
+                    empty,
+                    faces_by_op = faces.saturating_sub(*faces_exact),
+                    warnings = warnings.len(),
+                    "build done"
+                );
+            }
+            BuildState::Rejected { diagnostics } => {
+                let codes: Vec<_> = diagnostics
+                    .iter()
+                    .filter_map(|d| d.code.as_deref())
+                    .collect();
+                tracing::info!(generation, ?codes, "build rejected");
+            }
+            failed => tracing::warn!(generation, outcome = ?failed, "build failed"),
+        }
+        let good = matches!(state, BuildState::Done { .. });
+        self.status.state = state;
+        let mut unknown = Vec::new();
+        if good {
+            if let Some(shows) = &self.shows {
+                for tab in self.tabs.values() {
+                    tab.put(|w| w.scene = Some(shows.frame.clone()));
+                }
+            }
+            unknown = self.send_layout().1;
+        }
+        self.send_status();
+        self.answer_shows(unknown);
+    }
+
+    fn answer_shows(&mut self, unknown: Vec<String>) {
+        for (asked, reply) in self.waiting.drain(..) {
+            let _ = reply.send(Ok(Shown {
+                status: self.status.clone(),
+                asked,
+                unknown: unknown.clone(),
+            }));
+        }
+    }
+
+    /// Forget the scene; questions still open about it are answered `why`.
+    fn drop_scene(&mut self, why: QueryError) {
+        self.status.shown = None;
+        if let Some(desk) = self.shows.take().and_then(|s| s.desk) {
+            self.reaping.push(desk.retire(why));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Questions and layouts
+    // -----------------------------------------------------------------------
+
+    fn query(
+        &mut self,
+        generation: Option<u64>,
+        query: Query,
+        reply: Reply<Result<Answered, QueryError>>,
+    ) {
+        let Some(shows) = &mut self.shows else {
+            let _ = reply.send(Err(QueryError::NoScene));
+            return;
+        };
+        if let Some(built) = generation.filter(|g| *g != shows.generation) {
+            let _ = reply.send(Err(QueryError::StaleRef {
+                built,
+                current: shows.generation,
+            }));
+            return;
+        }
+        let desk = shows.desk.get_or_insert_with(|| {
+            Desk::open(
+                self.spawner.clone(),
+                Setup {
+                    exe: self.cfg.datum_exe.clone(),
+                    generation: shows.generation,
+                    dir: shows.dir.clone(),
+                    timeout: self.cfg.build_timeout,
+                },
+            )
+        });
+        desk.ask(Question {
+            query,
+            stale: self.status.stale(),
+            reply,
+        });
+    }
+
+    /// Several may be drawn at once. One goes on when the scene is replaced: it holds that
+    /// build's files, and its result says which build it shows.
+    fn render(&mut self, spec: RenderSpec, reply: Reply<Result<Rendered, QueryError>>) {
+        let Some(shows) = &self.shows else {
+            let _ = reply.send(Err(QueryError::NoScene));
+            return;
+        };
+        self.drawing.retain(|running| !running.task.is_finished());
+        let job = render::Job {
+            exe: self.cfg.datum_exe.clone(),
+            generation: shows.generation,
+            stale: self.status.stale(),
+            dir: shows.dir.clone(),
+            timeout: self.cfg.build_timeout,
+            spec,
+        };
+        let (cancel, cancelled) = oneshot::channel();
+        let task = tokio::spawn(render::run(self.spawner.clone(), job, cancelled, reply));
+        self.drawing.push(Running { cancel, task });
+    }
+
+    /// The remembered layout for the scene on screen, sent to the tabs. Its camera goes out
+    /// only once: after a rebuild the user keeps the view they turned to.
+    fn send_layout(&mut self) -> (Option<Layout>, Vec<String>) {
+        let (Some(wanted), Some(shows)) = (&mut self.layout, &self.shows) else {
+            return (None, Vec::new());
+        };
+        let (layout, unknown) = layout::resolve(&wanted.request, &shows.scene);
+        tracing::info!(generation = layout.generation, ?unknown, "layout");
+        let mut sent = layout.clone();
+        if !std::mem::take(&mut wanted.camera_due) {
+            sent.camera = None;
+        }
+        for tab in self.tabs.values() {
+            tab.put(|w| {
+                // One that still waits has a camera nobody saw.
+                let unseen = w.layout.take().and_then(|l| l.camera);
+                let mut sent = sent.clone();
+                if sent.camera.is_none() && unseen.is_some() {
+                    sent.camera = layout.camera.clone();
+                }
+                w.layout = Some(sent);
+            });
+        }
+        (Some(layout), unknown)
+    }
+
+    // -----------------------------------------------------------------------
+    // Messages
+    // -----------------------------------------------------------------------
+
+    fn take_in(
+        &mut self,
+        message: ViewerMessage,
+        reply: Reply<Result<MessageRecord, SessionError>>,
+    ) {
+        if !self.cfg.agent {
+            let why = "no agent belongs to this viewer, so nobody would read it";
+            let _ = reply.send(Err(SessionError::Refused(why.into())));
+            return;
+        }
+        let record = match self.messages.accept(message, self.status.shown) {
+            Ok(Accepted::New(record)) => {
+                tracing::info!(message = record.id, generation = ?self.status.shown,
+                    older_picks = record.sent_at_generation.is_some(), "queued");
+                self.tell(&ServerMsg::Message(record.clone()));
+                self.deliver();
+                self.refresh_link();
+                Ok(record)
+            }
+            Ok(Accepted::Repeat(record)) => {
+                tracing::info!(message = record.id, "sent again, ignored");
+                Ok(record)
+            }
+            Err(why) => Err(SessionError::Refused(why)),
+        };
+        let _ = reply.send(record);
+    }
+
+    /// Hand waiting messages to whoever waits. The inbox goes first: an agent that sits in an
+    /// `inbox` call sees a pushed message only after the call returns.
+    fn deliver(&mut self) {
+        self.inbox.retain(|waiter| !waiter.is_closed());
+        self.pushers.retain(|waiter| !waiter.is_closed());
+        if !self.inbox.is_empty() {
+            let claim = self.claim(usize::MAX);
+            if !claim.records.is_empty() {
+                // A waiter gone in this moment drops the claim, which queues it again.
+                let _ = self.inbox.remove(0).send(claim);
+            }
+        }
+        while self.push && !self.pushers.is_empty() {
+            let claim = self.claim(1);
+            if claim.records.is_empty() {
+                break;
+            }
+            let _ = self.pushers.remove(0).send(claim);
+        }
+    }
+
+    fn claim(&mut self, most: usize) -> Claim {
+        let records = self.messages.claim(most);
+        Claim {
+            // Nothing to give back from an empty one.
+            open: !records.is_empty(),
+            records,
+            cmds: self.cmds.clone(),
+        }
+    }
+
+    fn refresh_link(&mut self) {
+        self.inbox.retain(|waiter| !waiter.is_closed());
+        let link = if !self.cfg.agent {
+            AgentLink::Absent
+        } else if self.push {
+            AgentLink::Push
+        } else if self.inbox.is_empty() {
+            AgentLink::NotListening
+        } else {
+            AgentLink::Polling
+        };
+        if link != self.link {
+            self.link = link;
+            tracing::info!(?link, "agent");
+            for tab in self.tabs.values() {
+                tab.put(|w| w.link = Some(link));
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Parameters
+    // -----------------------------------------------------------------------
+
+    fn save(&mut self, reply: Reply<Result<PathBuf, SessionError>>) {
+        let refuse = |why: String| Err(SessionError::Refused(why));
+        let (Some(panel), Some(design)) = (&self.panel, &self.design) else {
+            let _ = reply.send(refuse(NO_PANEL.into()));
+            return;
+        };
+        if let Some(why) = panel.unsaveable() {
+            let _ = reply.send(refuse(why));
+            return;
+        }
+        let job = panel.job(design);
+        let cmds = self.cmds.clone();
+        let saving = self.saving.clone();
+        tokio::spawn(async move {
+            let _one_at_a_time = saving.lock().await;
+            let saved = job.save().await;
+            match &saved {
+                Ok(path) => {
+                    tracing::info!(path = %path.display(), "wrapper saved");
+                    let _ = cmds.send(Cmd::Saved { path: path.clone() });
+                }
+                Err(why) => tracing::warn!(why, "wrapper not saved"),
+            }
+            let _ = reply.send(saved.map_err(SessionError::Refused));
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Tabs
+    // -----------------------------------------------------------------------
+
+    /// A new tab gets the whole current state, in the order the outbox sends it.
+    fn attach(&mut self) -> Tab {
+        self.next_tab += 1;
+        let id = self.next_tab;
+        let outbox = Arc::new(Outbox::default());
+        let layout = match (&self.layout, &self.shows) {
+            (Some(wanted), Some(shows)) => Some(layout::resolve(&wanted.request, &shows.scene).0),
+            _ => None,
+        };
+        outbox.put(|w| {
+            w.hello = Some(self.hello());
+            w.build = Some(self.status.clone());
+            w.scene = self.shows.as_ref().map(|s| s.frame.clone());
+            w.layout = layout;
+            w.events.push_back(ServerMsg::Messages {
+                all: self.messages.all(),
+            });
+            w.params = Some(self.panel.as_ref().map(|p| p.wire()));
+            w.link = Some(self.link);
+        });
+        self.tabs.insert(id, outbox.clone());
+        tracing::info!(tab = id, tabs = self.tabs.len(), "connected");
+        Tab {
+            outbox,
+            id,
+            cmds: self.cmds.clone(),
+        }
+    }
+
+    fn hello(&self) -> ServerMsg {
+        let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        hello(self.design.as_ref().and_then(name).unwrap_or_default())
+    }
+
+    fn tell(&self, msg: &ServerMsg) {
+        for tab in self.tabs.values() {
+            tab.event(msg.clone());
+        }
+    }
+
+    fn send_status(&self) {
+        for tab in self.tabs.values() {
+            tab.put(|w| w.build = Some(self.status.clone()));
+        }
+    }
+
+    fn send_params(&self) {
+        for tab in self.tabs.values() {
+            tab.put(|w| w.params = Some(self.panel.as_ref().map(|p| p.wire())));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // The end
+    // -----------------------------------------------------------------------
+
+    async fn end(mut self, http: HttpServer) {
+        tracing::info!("session ends");
+        self.stop_build();
+        self.drop_scene(QueryError::Kernel {
+            why: SessionError::Ended.to_string(),
+        });
+        for drawing in self.drawing.drain(..) {
+            let _ = drawing.cancel.send(());
+            self.reaping.push(drawing.task);
+        }
+        for (_, reply) in self.waiting.drain(..) {
+            let _ = reply.send(Err(SessionError::Ended));
+        }
+        for tab in self.tabs.values() {
+            tab.put(|w| {
+                w.link = Some(AgentLink::Ended);
+                w.closed = true;
+            });
+        }
+        http.stop(GOODBYE).await;
+        // After the last child is reaped nothing writes into the folder any more.
+        for task in self.reaping.drain(..) {
+            let _ = task.await;
+        }
+        // A save under way finishes: half a wrapper helps nobody.
+        let _ = self.saving.lock().await;
+    }
+}
+
+const NO_PANEL: &str = "the design was opened without a parameter panel";
+
+/// The server's greeting; also what a tab of another protocol version gets, and only that.
+pub(super) fn hello(title: String) -> ServerMsg {
+    ServerMsg::Hello {
+        proto: PROTO_VERSION,
+        datum: env!("CARGO_PKG_VERSION").into(),
+        title,
+    }
+}

@@ -318,6 +318,8 @@ pub enum AgentLink {
     Polling,
     /// Queued until the agent looks.
     NotListening,
+    /// No agent belongs to this session (`datum configure`).
+    Absent,
     /// The session is over; the viewer is read-only.
     Ended,
 }

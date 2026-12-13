@@ -1,0 +1,316 @@
+//! The browser's side: the page at `/` and one WebSocket per tab at `/ws`.
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::io::Write;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::http::{header, HeaderMap, HeaderName, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use datum_view_proto::{AgentLink, ClientMsg, ServerMsg, MAX_CLIENT_FRAME, PROTO_VERSION};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use super::handle::{SessionError, SessionHandle};
+use super::outbox::{Frame, Outbox};
+use super::session::hello;
+use crate::web_assets;
+
+/// Frames above this end the connection: they are not even read. Between
+/// [`MAX_CLIENT_FRAME`] and this one, the tab is told and stays connected.
+const HARD_LIMIT: usize = 4 * MAX_CLIENT_FRAME;
+
+/// How long a tab that is being hung up on may take to read why.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+
+pub(super) struct HttpServer {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+    /// Ends when the last tab task has.
+    tabs: mpsc::Receiver<Infallible>,
+}
+
+impl HttpServer {
+    pub fn start(listener: TcpListener, session: SessionHandle) -> Self {
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (alive, tabs) = mpsc::channel(1);
+        let app = Router::new()
+            .route("/ws", get(upgrade))
+            .fallback(asset)
+            .with_state((session, alive));
+        let server = axum::serve(listener, app).with_graceful_shutdown(async {
+            let _ = stopped.await;
+        });
+        let task = tokio::spawn(async move {
+            if let Err(e) = server.await {
+                tracing::error!(error = %e, "the web server failed");
+            }
+        });
+        HttpServer { stop, task, tabs }
+    }
+
+    /// Take no more connections and let the open ones finish, for `patience` at most.
+    pub async fn stop(mut self, patience: Duration) {
+        let _ = self.stop.send(());
+        let finished = tokio::time::timeout(patience, async {
+            let _ = (&mut self.task).await;
+            self.tabs.recv().await;
+        });
+        if finished.await.is_err() {
+            tracing::warn!("a tab did not take its last messages");
+            self.task.abort();
+        }
+    }
+}
+
+type Shared = (SessionHandle, mpsc::Sender<Infallible>);
+
+/// A file of the page. The browser may keep it but asks every time whether it is still the one:
+/// an old viewer would speak the old protocol to a newer server.
+async fn asset(uri: Uri, asked: HeaderMap) -> Response {
+    let Some((mime, bytes)) = web_assets::asset(uri.path().trim_start_matches('/')) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let etag = format!("\"{}\"", web_assets::asset_etag());
+    let known = listed(&asked, header::IF_NONE_MATCH)
+        .any(|tag| tag == "*" || tag.trim_start_matches("W/") == etag);
+    let same = [
+        (header::CACHE_CONTROL, "no-cache".to_string()),
+        (header::ETAG, etag),
+        (header::VARY, "Accept-Encoding".to_string()),
+    ];
+    if known {
+        return (StatusCode::NOT_MODIFIED, same).into_response();
+    }
+    let head = (same, [(header::CONTENT_TYPE, mime)]);
+    if mime == "application/wasm" && listed(&asked, header::ACCEPT_ENCODING).any(takes_gzip) {
+        if let Ok(Some(small)) = tokio::task::spawn_blocking(move || gzipped(bytes)).await {
+            return (head, [(header::CONTENT_ENCODING, "gzip")], small).into_response();
+        }
+    }
+    (head, bytes).into_response()
+}
+
+/// The entries of a comma-separated request header.
+fn listed(headers: &HeaderMap, name: HeaderName) -> impl Iterator<Item = &str> {
+    let values = headers.get_all(name).into_iter();
+    values
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+}
+
+/// `gzip` or `gzip;q=0.8`, but not `gzip;q=0`, which forbids it.
+fn takes_gzip(entry: &str) -> bool {
+    let (coding, rest) = entry.split_once(';').unwrap_or((entry, ""));
+    let weight = rest.trim().strip_prefix("q=").map(str::parse::<f32>);
+    coding.trim() == "gzip" && weight != Some(Ok(0.0))
+}
+
+/// The viewer's module, the only big file, compressed once per process. The fastest level: for
+/// 8.1 MB it takes 46 ms and leaves 3.3 MB, the default one 636 ms and 2.7 MB (release build,
+/// 2026-12-13), and on this machine nobody gains from waiting.
+fn gzipped(module: &'static [u8]) -> Option<Bytes> {
+    static SMALL: OnceLock<Option<Bytes>> = OnceLock::new();
+    let compress = || {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        out.write_all(module).ok()?;
+        out.finish().ok().map(Bytes::from)
+    };
+    SMALL.get_or_init(compress).clone()
+}
+
+async fn upgrade(
+    ws: WebSocketUpgrade,
+    State((session, alive)): State<Shared>,
+) -> impl IntoResponse {
+    ws.max_message_size(HARD_LIMIT)
+        .max_frame_size(HARD_LIMIT)
+        .on_upgrade(move |socket| async move {
+            tab(socket, session).await;
+            drop(alive);
+        })
+}
+
+/// One connection, until the tab or the session is gone.
+async fn tab(socket: WebSocket, session: SessionHandle) {
+    let (mut sink, mut stream) = socket.split();
+    if let Err(farewell) = greet(&mut stream).await {
+        for msg in farewell {
+            let _ = send(&mut sink, Frame::Text(Box::new(msg))).await;
+        }
+        let _ = sink.close().await;
+        return;
+    }
+    let Ok(tab) = session.attach().await else {
+        let link = AgentLink::Ended;
+        let _ = send(&mut sink, Frame::Text(Box::new(ServerMsg::Agent { link }))).await;
+        let _ = sink.close().await;
+        return;
+    };
+    let outbox = &*tab.outbox;
+    let write = async {
+        while let Some(frame) = outbox.next().await {
+            if send(&mut sink, frame).await.is_err() {
+                return;
+            }
+        }
+        let _ = sink.close().await;
+    };
+    let mut write = std::pin::pin!(write);
+    let hang_up = tokio::select! {
+        () = &mut write => return,
+        hang_up = read(&session, &tab.outbox, &mut stream) => hang_up,
+    };
+    if hang_up {
+        outbox.put(|w| w.closed = true);
+        let _ = tokio::time::timeout(LAST_WORDS, write).await;
+    }
+}
+
+/// The first frame must be a `Hello` of our protocol. `Err`: what to say before hanging up.
+async fn greet(stream: &mut SplitStream<WebSocket>) -> Result<(), Vec<ServerMsg>> {
+    let first = loop {
+        match stream.next().await {
+            Some(Ok(Message::Text(text))) => break serde_json::from_str(&text),
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            _ => return Err(Vec::new()),
+        }
+    };
+    match first {
+        Ok(ClientMsg::Hello { proto }) if proto == PROTO_VERSION => Ok(()),
+        // Another version may spell everything but `Hello` differently, so it gets only that
+        // and shows "reload the page".
+        Ok(ClientMsg::Hello { proto }) => {
+            tracing::warn!(theirs = proto, ours = PROTO_VERSION, "protocol mismatch");
+            Err(vec![hello(String::new())])
+        }
+        _ => Err(vec![
+            hello(String::new()),
+            ServerMsg::Failed {
+                what: "connection".into(),
+                why: "the first frame must be a hello".into(),
+            },
+        ]),
+    }
+}
+
+/// Take the tab's frames until it is gone (`false`) or must be hung up on (`true`).
+async fn read(
+    session: &SessionHandle,
+    outbox: &std::sync::Arc<Outbox>,
+    stream: &mut SplitStream<WebSocket>,
+) -> bool {
+    loop {
+        let text = match stream.next().await {
+            None | Some(Ok(Message::Close(_))) => return false,
+            Some(Ok(Message::Text(text))) => text,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+            Some(Ok(Message::Binary(_))) => {
+                outbox.failed("frame", "binary frames are not understood".into());
+                continue;
+            }
+            Some(Err(e)) => {
+                // Too big to read, or the connection broke; then nobody reads this.
+                outbox.failed("frame", e.to_string());
+                return true;
+            }
+        };
+        if text.len() > MAX_CLIENT_FRAME {
+            outbox.failed(
+                "frame",
+                format!(
+                    "it has {} bytes, at most {MAX_CLIENT_FRAME} are allowed",
+                    text.len()
+                ),
+            );
+            continue;
+        }
+        match serde_json::from_str::<ClientMsg>(&text) {
+            Ok(msg) => react(session, outbox, msg).await,
+            Err(e) => outbox.failed("frame", format!("it is not understood: {e}")),
+        }
+    }
+}
+
+async fn react(session: &SessionHandle, outbox: &std::sync::Arc<Outbox>, msg: ClientMsg) {
+    let failed = |what: &str, e: SessionError| outbox.failed(what, e.to_string());
+    match msg {
+        // Only the first one counts.
+        ClientMsg::Hello { .. } => {}
+        ClientMsg::Reload => {
+            if let Err(e) = session.reload().await {
+                failed("reload", e);
+            }
+        }
+        ClientMsg::Send(message) => match session.send_message(message).await {
+            // Once more to the sender: for a repeat this is the only sign that it arrived.
+            Ok(record) => outbox.event(ServerMsg::Message(record)),
+            Err(e) => failed("message", e),
+        },
+        // Takes as long as the kernel does, so the tab's next frames must not wait for it.
+        ClientMsg::Query {
+            request,
+            generation,
+            query,
+        } => {
+            let answer = session.query(Some(generation), query);
+            later(outbox, answer, move |outbox, answered| {
+                outbox.event(ServerMsg::Answer {
+                    request,
+                    result: answered.map(|a| a.answer),
+                });
+            });
+        }
+        // The refused rows carry their reasons; there is no need to say it twice.
+        ClientMsg::SetParams { pins } => {
+            if let Err(e) = session.set_params(pins).await {
+                tracing::info!(why = %e, "parameters refused");
+            }
+        }
+        ClientMsg::ResetParams => {
+            if let Err(e) = session.set_params(Default::default()).await {
+                failed("parameters", e);
+            }
+        }
+        // All tabs hear of a saved wrapper, only this one of a failure.
+        ClientMsg::SaveParams => later(outbox, session.save_params(), |outbox, saved| {
+            if let Err(e) = saved {
+                outbox.failed("save", e.to_string());
+            }
+        }),
+    }
+}
+
+/// Run `work` beside the connection and put what comes out into the tab's outbox.
+fn later<T: Send + 'static>(
+    outbox: &std::sync::Arc<Outbox>,
+    work: impl Future<Output = T> + Send + 'static,
+    then: impl FnOnce(&Outbox, T) + Send + 'static,
+) {
+    let outbox = outbox.clone();
+    tokio::spawn(async move { then(&outbox, work.await) });
+}
+
+async fn send(sink: &mut SplitSink<WebSocket, Message>, frame: Frame) -> Result<(), ()> {
+    let message = match frame {
+        Frame::Scene(bytes) => Message::Binary(bytes),
+        Frame::Text(msg) => match serde_json::to_string(&msg) {
+            Ok(text) => Message::Text(text.into()),
+            Err(e) => {
+                tracing::error!(error = %e, "a message could not be written as JSON");
+                return Ok(());
+            }
+        },
+    };
+    sink.send(message).await.map_err(|_| ())
+}

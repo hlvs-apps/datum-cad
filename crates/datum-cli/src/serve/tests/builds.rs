@@ -1,0 +1,323 @@
+//! The build slot: one child, the newest build wins, every way to fail has its own state.
+
+use super::*;
+use crate::serve::build::{Built, Outcome};
+use crate::serve::session::{Cmd, Ended, Session};
+use crate::serve::workdir::Workdir;
+use datum_view_proto::{Diagnostic, Trigger};
+
+#[tokio::test]
+async fn a_good_build_becomes_the_scene_of_its_generation() {
+    let bench = Bench::with(|cfg| cfg.deflection = Some(0.25)).await;
+    let summary = Summary {
+        triangles: 12,
+        faces: 6,
+        faces_exact: 5,
+        ..Summary::default()
+    };
+    bench.scene("first", &summary);
+    let shown = bench.show().await;
+    assert_eq!((shown.asked, shown.status.shown), (1, Some(1)));
+    assert!(matches!(
+        shown.status.state,
+        BuildState::Done {
+            triangles: 12,
+            faces: 6,
+            faces_exact: 5,
+            empty: false,
+            ..
+        }
+    ));
+    bench.scene("second", &summary);
+    bench.show().await;
+    let scene = bench.session.scene().await.unwrap();
+    assert_eq!((scene.generation, scene.title.as_str()), (2, "second"));
+    assert!(bench.read("calls").contains(" --deflection 0.25"));
+}
+
+/// Both orders of a `show` and a Reload: the later one wins, the earlier child is dead before
+/// the later one starts, and the `show` hears of the build that was really made.
+#[tokio::test]
+async fn a_newer_build_replaces_the_running_one() {
+    for show_first in [true, false] {
+        let bench = Bench::new().await;
+        let gate = bench.pause_point("gate");
+        bench.scene("old", &Summary::default());
+        bench.build("meet gate; good");
+        let early_show = show_first.then(|| {
+            let session = bench.session.clone();
+            tokio::spawn(async move { session.show().await })
+        });
+        if !show_first {
+            bench.session.reload().await.unwrap();
+        }
+        let _held = gate.reached().await;
+        let old = bench.build_pid();
+
+        bench.scene("new", &Summary::default());
+        // The new child checks that it is alone.
+        bench.build(&format!("kill -0 {old} 2>/dev/null && exit 2; good"));
+        let shown = match early_show {
+            Some(show) => {
+                bench.session.reload().await.unwrap();
+                soon(show).await.unwrap().unwrap()
+            }
+            None => bench.show().await,
+        };
+        assert_eq!(shown.status.shown, Some(2), "{:?}", shown.status);
+        assert_eq!(shown.asked, if show_first { 1 } else { 2 });
+        assert!(!alive(old));
+        assert_eq!(bench.session.scene().await.unwrap().title, "new");
+    }
+}
+
+/// The other race: the old build had finished, its result was on its way when the newer one
+/// was asked for.
+#[tokio::test]
+async fn a_result_that_comes_after_a_newer_request_is_dropped() {
+    let bench = Bench::new().await;
+    let (cmds, _queue) = tokio::sync::mpsc::unbounded_channel();
+    let mut cfg = SessionConfig::new().unwrap();
+    cfg.datum_exe = fake_datum();
+    let mut session = Session::new(cfg, cmds).unwrap();
+    let files = Workdir::create_in(bench.dir.path()).unwrap();
+    let ask = |session: &mut Session, cmd: &dyn Fn(_) -> Cmd| {
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        session.handle(cmd(reply));
+        answer.try_recv().unwrap()
+    };
+    let (opened, _) = tokio::sync::oneshot::channel();
+    session.handle(Cmd::Open {
+        design: bench.path("design.datum"),
+        panel: None,
+        reply: opened,
+    });
+    for _ in 0..2 {
+        let (reply, _) = tokio::sync::oneshot::channel();
+        session.handle(Cmd::Reload { reply });
+    }
+    let result = |generation| {
+        Cmd::Ended(Box::new(Ended {
+            generation,
+            outcome: Outcome::Done(Box::new(Built {
+                scene: std::sync::Arc::new(scene("late")),
+                frame: Default::default(),
+                summary: Summary::default(),
+                seconds: 0.0,
+                dir: std::sync::Arc::new(files.generation(generation).unwrap()),
+            })),
+            reading: None,
+        }))
+    };
+    session.handle(result(1));
+    let status = ask(&mut session, &|reply| Cmd::Status { reply }).build;
+    assert_eq!((status.generation, status.shown), (2, None));
+    assert_eq!(
+        status.state,
+        BuildState::Running {
+            trigger: Trigger::Reload
+        }
+    );
+    session.handle(result(2));
+    let status = ask(&mut session, &|reply| Cmd::Status { reply }).build;
+    assert_eq!(status.shown, Some(2));
+}
+
+#[tokio::test]
+async fn a_build_over_the_limit_is_killed() {
+    let bench = Bench::with(|cfg| cfg.build_timeout = Duration::from_millis(250)).await;
+    let _gate = bench.pause_point("gate");
+    bench.build("meet gate");
+    assert_eq!(bench.state().await, BuildState::TimedOut { seconds: 0.25 });
+    // On a busy machine it is killed before it has written its id.
+    let pid = std::fs::read_to_string(bench.path("build.pid")).unwrap_or_default();
+    assert!(pid.trim().parse().is_ok_and(|pid| !alive(pid)) || pid.is_empty());
+}
+
+/// Every failure keeps the last good scene, marked as older, and the next build works.
+#[tokio::test]
+async fn a_failed_build_keeps_the_last_scene() {
+    let bench = Bench::new().await;
+    bench.show().await;
+    let crashed = |status: &str, stderr: &str| BuildState::Crashed {
+        status: status.into(),
+        stderr_tail: stderr.into(),
+    };
+    let diagnostics = vec![Diagnostic {
+        code: Some("E0402".into()),
+        error: true,
+        message: "too thin".into(),
+        source: None,
+        rendered: "[E0402] too thin".into(),
+    }];
+    bench.put("bad.json", &serde_json::to_vec(&diagnostics).unwrap());
+    let cases = [
+        (
+            "cp \"$here/bad.json\" \"$out/diagnostics.json\"; exit 1",
+            BuildState::Rejected { diagnostics },
+        ),
+        (
+            "echo one >&2; echo two >&2; kill -ABRT $$",
+            crashed("signal 6 (SIGABRT)", "one\ntwo"),
+        ),
+        (
+            "echo no such file >&2; exit 2",
+            crashed("exit code 2", "no such file"),
+        ),
+    ];
+    for (script, state) in cases {
+        bench.build(script);
+        let status = soon(bench.session.show()).await.unwrap().status;
+        assert_eq!(status.state, state);
+        assert_eq!(status.shown, Some(1));
+        assert!(status.stale());
+    }
+    for (script, said) in [
+        ("exit 1", "exit code 1 without diagnostics"),
+        ("exit 0", "unreadable: scene.bin"),
+        (
+            "good; echo broken > \"$out/scene.bin\"",
+            "unreadable: scene.bin",
+        ),
+        ("good; rm \"$out/summary.json\"", "unreadable: summary.json"),
+    ] {
+        bench.build(script);
+        match bench.state().await {
+            BuildState::Crashed { status, .. } => assert!(status.contains(said), "{status}"),
+            other => panic!("{script}: {other:?}"),
+        }
+    }
+    assert_eq!(bench.session.scene().await.unwrap().generation, 1);
+    bench.build("good");
+    assert!(!bench.show().await.status.stale());
+}
+
+#[tokio::test]
+async fn a_missing_binary_is_a_failed_build() {
+    let bench = Bench::with(|cfg| cfg.datum_exe = "/nowhere/datum".into()).await;
+    match bench.state().await {
+        BuildState::Crashed { status, .. } => {
+            assert!(
+                status.contains("`/nowhere/datum` could not be started"),
+                "{status}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_design_that_is_gone_is_said_so() {
+    let bench = Bench::new().await;
+    let design = bench.path("design.datum");
+    let unopened = start(SessionConfig::new().unwrap()).await.unwrap();
+    assert_eq!(unopened.show().await.unwrap_err(), SessionError::NoDesign);
+
+    bench.show().await;
+    std::fs::remove_file(&design).unwrap();
+    let status = soon(bench.session.show()).await.unwrap().status;
+    let path = design.display().to_string();
+    assert_eq!(status.state, BuildState::SourceMissing { path });
+    assert!(status.stale());
+    assert!(bench.session.open(bench.plain()).await.is_err());
+}
+
+#[tokio::test]
+async fn a_design_that_emits_nothing_is_a_scene_too() {
+    let bench = Bench::new().await;
+    bench.show().await;
+    let empty = Summary {
+        empty: true,
+        ..Summary::default()
+    };
+    bench.scene("empty", &empty);
+    let status = bench.show().await.status;
+    assert!(matches!(status.state, BuildState::Done { empty: true, .. }));
+    assert_eq!(status.shown, Some(2));
+}
+
+#[tokio::test]
+async fn another_design_drops_the_scene_and_the_same_one_does_not() {
+    let bench = Bench::new().await;
+    bench.show().await;
+    bench.session.open(bench.plain()).await.unwrap();
+    assert!(bench.session.scene().await.is_some());
+
+    let gate = bench.pause_point("gate");
+    bench.build("meet gate; good");
+    let session = bench.session.clone();
+    let show = tokio::spawn(async move { session.show().await });
+    let _held = gate.reached().await;
+    let design = bench.path("other.datum");
+    std::fs::write(&design, DESIGN).unwrap();
+    let other = Open {
+        design,
+        panel: None,
+    };
+    bench.session.open(other).await.unwrap();
+    // The build it waited for will never end.
+    assert!(matches!(
+        soon(show).await.unwrap(),
+        Err(SessionError::Refused(_))
+    ));
+    assert!(bench.session.scene().await.is_none());
+    let status = bench.session.status().await.unwrap().build;
+    assert_eq!((status.state, status.shown), (BuildState::Idle, None));
+}
+
+/// The end of a session leaves no process and no file behind.
+#[tokio::test]
+async fn shutdown_leaves_nothing_behind() {
+    let bench = Bench::new().await;
+    bench.show().await;
+    bench.session.query(Some(1), measure()).await.unwrap();
+    let query: i32 = bench.read("query.pids").trim().parse().unwrap();
+    let gate = bench.pause_point("gate");
+    bench.build("echo \"$out\" > \"$here/out\"; meet gate");
+    let session = bench.session.clone();
+    let show = tokio::spawn(async move { session.show().await });
+    let _held = gate.reached().await;
+    let build = bench.build_pid();
+    let out = bench.read("out");
+    let workdir = Path::new(out.trim()).ancestors().nth(2).unwrap();
+    assert!(workdir.exists() && alive(query) && alive(build));
+
+    soon(bench.session.shutdown()).await;
+    assert!(!alive(query) && !alive(build));
+    assert!(!workdir.exists());
+    assert_eq!(soon(show).await.unwrap().unwrap_err(), SessionError::Ended);
+    assert_eq!(bench.session.reload().await, Err(SessionError::Ended));
+}
+
+/// A killed server removes nothing itself: the next session does, and only then.
+#[test]
+fn the_files_of_a_killed_session_are_swept() {
+    let parent = tempfile::tempdir().unwrap();
+    let living = Workdir::create_in(parent.path()).unwrap();
+    let dead = parent.path().join("datum-viewer-dead");
+    std::fs::create_dir(&dead).unwrap();
+    std::fs::write(dead.join("lock"), "").unwrap();
+    let stranger = parent.path().join("datum-viewer-without-lock");
+    std::fs::create_dir(&stranger).unwrap();
+
+    let _next = Workdir::create_in(parent.path()).unwrap();
+    assert!(!dead.exists());
+    assert!(living.path().exists() && stranger.exists());
+}
+
+/// What a SIGKILL of the server does to its children: the thread that started them ends.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_child_dies_with_the_thread_that_started_it() {
+    let spawner = crate::serve::child::Spawner::start().unwrap();
+    let mut command = std::process::Command::new("cat");
+    command.stdin(std::process::Stdio::piped());
+    command.stdout(std::process::Stdio::piped());
+    let mut child = spawner.spawn(command).await.unwrap();
+    // Its stdin stays open, so only a signal can end it.
+    let _pipes = child.take_pipes().unwrap();
+    assert!(child.ended().is_none());
+    drop(spawner);
+    let status = soon(child.wait()).await.unwrap();
+    assert_eq!(crate::serve::child::describe(status), "signal 9 (SIGKILL)");
+}
