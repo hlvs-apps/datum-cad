@@ -7,23 +7,44 @@ use std::sync::{Arc, OnceLock};
 use datum_view::viewport::{Look, Viewport, ViewportOutput};
 use egui_wgpu::wgpu;
 
+/// The first device that opens, with the limits egui asks for: a graphics card before a
+/// software driver, Vulkan before GL.
 async fn open_device() -> Result<egui_wgpu::WgpuSetupExisting, String> {
-    let config = egui_wgpu::WgpuConfiguration::default();
-    let instance = config.wgpu_setup.new_instance().await;
-    let state = egui_wgpu::RenderState::create(&config, &instance, None, Default::default())
-        .await
-        .map_err(|e| {
-            format!(
-                "no graphics device to draw with: {e}. Without a GPU, install Mesa's software \
-                 driver (package mesa-vulkan-drivers, which has lavapipe)."
-            )
-        })?;
-    Ok(egui_wgpu::WgpuSetupExisting {
-        instance: state.instance,
-        adapter: state.adapter,
-        device: state.device,
-        queue: state.queue,
-    })
+    let setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    let backends = setup.instance_descriptor.backends;
+    let limits = setup.device_descriptor.clone();
+    let instance = egui_wgpu::WgpuSetup::from(setup).new_instance().await;
+    let mut adapters = instance.enumerate_adapters(backends).await;
+    adapters.sort_by_key(|a| {
+        let info = a.get_info();
+        (
+            info.device_type == wgpu::DeviceType::Cpu,
+            info.backend == wgpu::Backend::Gl,
+        )
+    });
+    let mut refused = Vec::new();
+    for adapter in adapters {
+        match adapter.request_device(&limits(&adapter)).await {
+            Ok((device, queue)) => {
+                return Ok(egui_wgpu::WgpuSetupExisting {
+                    instance,
+                    adapter,
+                    device,
+                    queue,
+                })
+            }
+            Err(e) => refused.push(format!("{}: {e}", adapter.get_info().name)),
+        }
+    }
+    Err(format!(
+        "no graphics device to draw with ({}). Without a GPU, install Mesa's software driver \
+         (package mesa-vulkan-drivers, which has lavapipe).",
+        if refused.is_empty() {
+            "none found".into()
+        } else {
+            refused.join("; ")
+        }
+    ))
 }
 
 pub struct Headless {
@@ -58,8 +79,7 @@ impl Picture {
 }
 
 impl Headless {
-    /// Draws with the device egui itself would pick; Mesa's software driver when there is
-    /// no other. `WGPU_BACKEND=gl` gives one with the limits of WebGL2.
+    /// `WGPU_BACKEND=gl` draws with the limits of WebGL2.
     pub fn new(size: [u32; 2], pixels_per_point: f32, dark: bool) -> Result<Headless, String> {
         // One device for all: drivers have been seen to hang when several threads open and
         // close their own.

@@ -239,6 +239,16 @@ fn a_plane_on_a_face_leaves_no_film_of_the_part_above() {
         let (a, b) = (s.color(&p, at), s.color(&bare, at));
         assert!(differ(a, b) < 4.0, "{at:?}: {a:?} {b:?}");
     }
+    // With nothing below them either, only the background is left where they stood.
+    let mut look = cut([0.0, 0.0, 1.0], 0.0);
+    look.hidden.insert(s.node("ground"));
+    let p = s.shoot(&look);
+    let [_, y] = s.pixel([17.0, 0.0, 0.0]);
+    let background = p.at(4, y).map(f64::from);
+    for at in [[17.0, 0.0, 0.0], [-27.0, 0.0, 0.0], [5.0, 0.0, 0.0]] {
+        let c = s.color(&p, at);
+        assert!(differ(c, background) < 4.0, "{at:?}: {c:?}");
+    }
 }
 
 #[test]

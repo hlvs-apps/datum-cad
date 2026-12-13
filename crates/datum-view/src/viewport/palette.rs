@@ -30,8 +30,9 @@ pub fn palette_color(index: usize) -> [u8; 3] {
 /// - [`ColorBy::Part`]: a colour per part, counted in node order. Parts with the same name
 ///   are the same design placed several times and share one. Steps inside a part have the
 ///   part's colour.
-/// - [`ColorBy::Feature`]: a colour per construction step. Steps from the same place in the
-///   source (the copies of a bore in a pattern) share one.
+/// - [`ColorBy::Feature`]: a colour per construction step that made a face. Steps from the
+///   same place in the source (the copies of a bore in a pattern) share one. A step none of
+///   whose own faces are left has nothing to colour and gets [`PLAIN`].
 pub fn node_colors(scene: &Scene, color_by: ColorBy) -> Vec<[u8; 3]> {
     let nodes = &scene.nodes;
     match color_by {
@@ -56,9 +57,19 @@ pub fn node_colors(scene: &Scene, color_by: ColorBy) -> Vec<[u8; 3]> {
         ColorBy::Feature => {
             type Key<'a> = (&'a str, &'a str, Option<(&'a str, u32, u32)>);
             let mut seen: BTreeMap<Key<'_>, [u8; 3]> = BTreeMap::new();
+            let mut colored = vec![false; nodes.len()];
+            for f in &scene.faces {
+                if let Some(c) = colored.get_mut(f.node as usize) {
+                    *c = true;
+                }
+            }
             nodes
                 .iter()
-                .map(|n| {
+                .zip(colored)
+                .map(|(n, colored)| {
+                    if !colored {
+                        return PLAIN;
+                    }
                     let at = n.source.as_ref().map(|s| (&*s.file, s.line, s.column));
                     let next = palette_color(seen.len());
                     *seen.entry((&n.name, &n.kind, at)).or_insert(next)
@@ -93,7 +104,7 @@ fn oklch(l: f64, c: f64, hue_deg: f64) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datum_view_proto::{Node, SourceRef};
+    use datum_view_proto::{BBox, Face, Node, SourceRef, Surface};
 
     /// Distance in OKLab; about 0.02 is just noticeable side by side.
     fn apart(a: [u8; 3], b: [u8; 3]) -> f64 {
@@ -154,7 +165,19 @@ mod tests {
 
     #[test]
     fn placed_copies_share_a_colour_and_different_parts_do_not() {
+        let face = |node| Face {
+            node,
+            exact: true,
+            surface: Surface::Other { name: "".into() },
+            area: 1.0,
+            centroid: [0.0; 3],
+            bbox: BBox {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+        };
         let scene = Scene {
+            faces: vec![face(1), face(2), face(3), face(4), face(5)],
             nodes: vec![
                 node(None, NodeRole::Group, "machine", 1),
                 node(Some(0), NodeRole::Part, "leg", 2),
@@ -173,5 +196,7 @@ mod tests {
         let step = node_colors(&scene, ColorBy::Feature);
         assert_eq!(step[2], step[5], "copies of one bore");
         assert_ne!(step[1], step[2]);
+        assert_eq!(step[0], PLAIN, "made no face of its own");
+        assert_eq!(step[1], palette_color(0), "so it takes no colour away");
     }
 }
