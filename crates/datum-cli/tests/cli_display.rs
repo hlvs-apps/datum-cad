@@ -332,6 +332,43 @@ fn an_assembly_is_shown_assembled_with_its_screws() {
 }
 
 #[test]
+fn every_emit_is_a_root_and_a_builtin_is_one_step() {
+    let s = show_source(
+        "\
+fn stud() -> Solid {
+    let thread = printed_thread(6mm, 1mm, 10mm);
+    return fuse(cylinder(13mm, 5mm, datum_z()), move(thread, 0mm, 0mm, 5mm));
+}
+fn main() {
+    process fdm;
+    let base = box(20mm, 20mm, 5mm);
+    emit base;
+    emit stud();
+    emit union(base, move(stud(), 0mm, 0mm, 50mm));
+}
+",
+    );
+    s.check();
+    let roots: Vec<&str> = (s.scene.nodes.iter())
+        .filter(|n| n.parent.is_none())
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(roots, ["base", "stud", "union"]);
+    // Parts are hidden by name, so the second `base` has its own.
+    assert!(s.names().contains(&"base-2"), "{:?}", s.names());
+    // `printed_thread` builds a sweep, cylinders and booleans; the source has one call.
+    let thread = s
+        .names()
+        .iter()
+        .position(|n| *n == "thread")
+        .expect("the thread") as u32;
+    assert_eq!(s.scene.nodes[thread as usize].kind, "printed_thread");
+    assert!(s.scene.nodes.iter().all(|n| n.parent != Some(thread)));
+    let flanks = s.scene.faces.iter().filter(|f| f.node == thread).count();
+    assert!(flanks > 10, "its faces are its own: {flanks}");
+}
+
+#[test]
 fn files_are_named_from_the_opened_folder() {
     let s = show(&example("gearbox"), &[]);
     s.check();
