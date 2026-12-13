@@ -64,88 +64,77 @@ pub struct Tools<'a> {
 
 pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
     let wide = view.width() > 640.0;
-    let at = view.center_top() + egui::vec2(0.0, 8.0);
-    let bar = card(
-        ui,
-        view,
-        "toolbar",
-        "View tools",
-        Align2::CENTER_TOP,
-        at,
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let tool = |ui: &mut Ui, icon, label, tip, on| {
-                    if wide {
-                        icons::text_button(ui, icon, label, tip, on)
-                    } else {
-                        icons::button(ui, icon, label, tip, on)
-                    }
-                };
-                let tip = "Measure between two things (M)";
-                if tool(ui, Icon::Ruler, "Measure", tip, tools.measure.on).clicked() {
-                    out.push(Action::Measure(!tools.measure.on));
+    // The view cube has the right corner; where the middle is too near to it, go left.
+    let (pivot, at) = if view.width() > 760.0 {
+        (Align2::CENTER_TOP, view.center_top() + egui::vec2(0.0, 8.0))
+    } else {
+        (Align2::LEFT_TOP, view.left_top() + egui::vec2(8.0, 8.0))
+    };
+    let bar = card(ui, view, "toolbar", "View tools", pivot, at, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let tool = |ui: &mut Ui, icon, label, tip, on| {
+                if wide {
+                    icons::text_button(ui, icon, label, tip, on)
+                } else {
+                    icons::button(ui, icon, label, tip, on)
                 }
-                let tip = "Cut the model open (S)";
-                if tool(ui, Icon::Cut, "Section", tip, tools.section.on).clicked() {
-                    out.push(Action::Section(!tools.section.on));
+            };
+            let tip = "Measure between two things (M)";
+            if tool(ui, Icon::Ruler, "Measure", tip, tools.measure.on).clicked() {
+                out.push(Action::Measure(!tools.measure.on));
+            }
+            let tip = "Cut the model open (S)";
+            if tool(ui, Icon::Cut, "Section", tip, tools.section.on).clicked() {
+                out.push(Action::Section(!tools.section.on));
+            }
+            ui.separator();
+            if tool(ui, Icon::Fit, "Fit", "Show everything (F)", false).clicked() {
+                out.push(Action::Fit);
+            }
+            let quiet = &mut ui.visuals_mut().widgets.inactive;
+            quiet.weak_bg_fill = egui::Color32::TRANSPARENT;
+            ui.menu_button("View ▾", |ui| {
+                for (i, (view, name)) in VIEWS.iter().enumerate() {
+                    let b = egui::Button::new(*name).shortcut_text((i + 1).to_string());
+                    if ui.add(b).accessible_name(*name).clicked() {
+                        out.push(Action::Look(*view));
+                        ui.close();
+                    }
                 }
                 ui.separator();
-                if tool(ui, Icon::Fit, "Fit", "Show everything (F)", false).clicked() {
-                    out.push(Action::Fit);
+                let mut on = tools.camera.is_some_and(|c| c.perspective);
+                let r = ui.add_enabled(
+                    tools.camera.is_some(),
+                    egui::Checkbox::new(&mut on, "Perspective"),
+                );
+                if r.changed() {
+                    out.push(Action::Perspective(on));
                 }
-                let quiet = &mut ui.visuals_mut().widgets.inactive;
-                quiet.weak_bg_fill = egui::Color32::TRANSPARENT;
-                ui.menu_button("View ▾", |ui| {
-                    for (i, (view, name)) in VIEWS.iter().enumerate() {
-                        let b = egui::Button::new(*name).shortcut_text((i + 1).to_string());
-                        if ui.add(b).accessible_name(*name).clicked() {
-                            out.push(Action::Look(*view));
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    let mut on = tools.camera.is_some_and(|c| c.perspective);
-                    let r = ui.add_enabled(
-                        tools.camera.is_some(),
-                        egui::Checkbox::new(&mut on, "Perspective"),
-                    );
-                    if r.changed() {
-                        out.push(Action::Perspective(on));
-                    }
-                });
-                ui.menu_button("Colours ▾", |ui| {
-                    for (by, name) in [
-                        (ColorBy::Part, "One per part"),
-                        (ColorBy::Feature, "One per step"),
-                        (ColorBy::Plain, "All the same"),
-                    ] {
-                        if ui.radio(tools.color_by == by, name).clicked() {
-                            out.push(Action::Colors(by));
-                            ui.close();
-                        }
-                    }
-                });
             });
-        },
-    );
+            ui.menu_button("Colours ▾", |ui| {
+                for (by, name) in [
+                    (ColorBy::Part, "One per part"),
+                    (ColorBy::Feature, "One per step"),
+                    (ColorBy::Plain, "All the same"),
+                ] {
+                    if ui.radio(tools.color_by == by, name).clicked() {
+                        out.push(Action::Colors(by));
+                        ui.close();
+                    }
+                }
+            });
+        });
+    });
     if tools.section.on {
-        let at = egui::pos2(view.center().x, bar.response.rect.max.y + 6.0);
-        card(
-            ui,
-            view,
-            "section",
-            "Section",
-            Align2::CENTER_TOP,
-            at,
-            |ui| {
-                section(ui, tools, out);
-            },
-        );
+        let at = egui::pos2(at.x, bar.response.rect.max.y + 6.0);
+        card(ui, view, "section", "Section", pivot, at, |ui| {
+            section(ui, tools, (view.width() - 450.0).clamp(60.0, 180.0), out);
+        });
     }
 }
 
-fn section(ui: &mut Ui, tools: &mut Tools, out: &mut Vec<Action>) {
+fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
     let t = tokens(ui);
     let s = &mut *tools.section;
     ui.horizontal(|ui| {
@@ -171,7 +160,7 @@ fn section(ui: &mut Ui, tools: &mut Tools, out: &mut Vec<Action>) {
         }
         ui.separator();
         let (lo, hi) = s.reach.unwrap_or((-1.0, 1.0));
-        ui.spacing_mut().slider_width = 180.0;
+        ui.spacing_mut().slider_width = slider;
         ui.add(
             egui::Slider::new(&mut s.offset, lo..=hi)
                 .show_value(false)

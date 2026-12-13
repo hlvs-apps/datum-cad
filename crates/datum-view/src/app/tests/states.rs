@@ -237,3 +237,20 @@ fn the_view_menus_turn_the_camera_and_the_colours() {
     // The swatches follow, or they would lie.
     assert_ne!(rig.app().colors, before);
 }
+
+#[test]
+fn the_tools_fit_into_a_narrow_view() {
+    let mut rig = Rig::sized(
+        FakeServer::with(demo::scene(12)),
+        [760.0, 600.0],
+        egui::Theme::Dark,
+    );
+    rig.click("Show the details");
+    rig.key(egui::Key::S);
+    let view = rig.app().view_rect;
+    assert!(view.width() < 500.0);
+    for tool in ["Measure", "Colours ▾", "Cut across X", "Close the section"] {
+        let rect = rig.h.get_by_label(tool).rect();
+        assert!(view.contains_rect(rect), "{tool} at {rect} in {view}");
+    }
+}
