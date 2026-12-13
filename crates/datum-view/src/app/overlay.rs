@@ -53,6 +53,15 @@ fn card<R>(
         })
 }
 
+/// How far down from the upper edge the tools reach.
+pub fn covered(section: &Section) -> f32 {
+    if section.on {
+        90.0
+    } else {
+        48.0
+    }
+}
+
 pub struct Tools<'a> {
     pub measure: &'a Measure,
     pub section: &'a mut Section,
@@ -413,6 +422,11 @@ impl Toasts {
         }
     }
 
+    /// Take away the notes that begin like this: a newer one says what matters now.
+    pub fn forget(&mut self, start: &str) {
+        self.0.retain(|t| !t.text.starts_with(start));
+    }
+
     pub fn show(&mut self, ui: &Ui, view: Rect, now: f64) {
         self.0.retain(|t| t.until.is_none_or(|u| u > now));
         if let Some(next) = self.0.iter().filter_map(|t| t.until).reduce(f64::min) {
@@ -424,7 +438,8 @@ impl Toasts {
         }
         let theme = ui.ctx().theme();
         let mut closed = None;
-        let at = view.center_bottom() + egui::vec2(0.0, -14.0);
+        // Above the line that names what the pointer is on.
+        let at = view.center_bottom() + egui::vec2(0.0, -36.0);
         let area = egui::Area::new(egui::Id::unique("toasts"))
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_BOTTOM)

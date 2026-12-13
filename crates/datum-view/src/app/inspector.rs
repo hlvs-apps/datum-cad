@@ -8,10 +8,23 @@ use super::selection::{Pick, Selection};
 use super::theme::tokens;
 use super::{words, Action};
 
-/// `alone`: there is no agent to write to.
-pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, alone: bool, out: &mut Vec<Action>) {
+#[derive(Clone, Copy)]
+pub struct Around {
+    /// There is no agent to write to.
+    pub alone: bool,
+    /// Clicks measure and select nothing.
+    pub measuring: bool,
+}
+
+pub fn show(
+    ui: &mut Ui,
+    scene: &Scene,
+    selection: &Selection,
+    around: Around,
+    out: &mut Vec<Action>,
+) {
     let Some(pick) = selection.picks.last() else {
-        nothing(ui, alone);
+        nothing(ui, around);
         return;
     };
     let Some(node) = scene.nodes.get(pick.node as usize) else {
@@ -124,14 +137,32 @@ pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, alone: bool, out:
     }
 }
 
-fn nothing(ui: &mut Ui, alone: bool) {
+fn nothing(ui: &mut Ui, around: Around) {
     let t = tokens(ui);
+    let (title, text) = if around.measuring {
+        (
+            "Measuring",
+            "The numbers are in the card over the model. They are for you alone; to tell the \
+             agent about something, stop measuring and click it.",
+        )
+    } else {
+        (
+            "Nothing selected",
+            "Click anything in the 3D view to see which line of the source made it.",
+        )
+    };
     ui.add_space(6.0);
-    ui.label(RichText::new("Nothing selected").heading().color(t.strong));
+    ui.label(RichText::new(title).heading().color(t.strong));
     ui.add_space(2.0);
-    ui.label("Click anything in the 3D view to see which line of the source made it.");
+    ui.label(text);
     ui.add_space(10.0);
-    let keys = [
+    let measuring = [
+        ("Click", "a corner, an edge or a face"),
+        ("Click again", "the distance to that"),
+        ("Tree", "a whole part or step"),
+        ("Esc or M", "stop measuring"),
+    ];
+    let selecting = [
         ("Click", "the step under the pointer"),
         ("Alt + click", "just that face"),
         ("Shift + click", "one more, for “align this with that”"),
@@ -149,9 +180,14 @@ fn nothing(ui: &mut Ui, alone: bool) {
         .spacing([12.0, 5.0])
         .show(ui, |ui| {
             let talk = |key: &str| key == "/" || key.starts_with("Shift");
-            for (key, what) in keys.into_iter().filter(|k| !(alone && talk(k.0))) {
-                ui.label(RichText::new(key).color(t.strong));
-                ui.add(egui::Label::new(RichText::new(what).color(t.weak)).wrap());
+            let keys = if around.measuring {
+                &measuring[..]
+            } else {
+                &selecting[..]
+            };
+            for (key, what) in keys.iter().filter(|k| !(around.alone && talk(k.0))) {
+                ui.label(RichText::new(*key).color(t.strong));
+                ui.add(egui::Label::new(RichText::new(*what).color(t.weak)).wrap());
                 ui.end_row();
             }
         });

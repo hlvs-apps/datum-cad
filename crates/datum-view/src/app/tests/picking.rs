@@ -87,13 +87,12 @@ fn an_approximate_face_is_called_so() {
 #[test]
 fn a_double_click_zooms_without_turning() {
     let mut rig = Rig::ready();
-    let before = rig.view.get().camera.unwrap();
     rig.hit("bore_hole", 2, "double");
-    let after = rig.view.get().camera.unwrap();
-    assert!(after.height < before.height / 4.0);
-    assert_eq!(after.target, [75.0, 40.0, 66.0]);
     rig.key(egui::Key::F);
-    assert!(rig.view.get().camera.unwrap().height > 80.0);
+    let bore = rig.node("bore_hole", 2);
+    let view = rig.view.get();
+    assert_eq!(view.fits, [vec![bore], vec![]]);
+    assert!(view.views.is_empty());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Measuring: what was picked, the estimate from the mesh at once, the exact answer later.
 
 use datum_view_proto::{
-    Answer, BBox, Curve, Measurement, NodeRole, Query, QueryError, Scene, Surface, Target,
+    Answer, Curve, Measurement, NodeRole, Query, QueryError, Scene, Surface, Target,
 };
 
 use super::geo::*;
@@ -549,15 +549,4 @@ fn closest(a: &Pieces, b: &Pieces) -> Option<[V; 2]> {
         }
     }
     best.map(|b| b.1)
-}
-
-/// The box around both, for zooming.
-pub fn union(a: Option<BBox>, b: Option<BBox>) -> Option<BBox> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(BBox {
-            min: std::array::from_fn(|i| a.min[i].min(b.min[i])),
-            max: std::array::from_fn(|i| a.max[i].max(b.max[i])),
-        }),
-        (a, b) => a.or(b),
-    }
 }

@@ -435,7 +435,7 @@ fn row(
         note(n.kind.clone(), dim(t.weak));
     }
     if seen.highlight.contains(&node) {
-        note("● marked by the agent".into(), t.warn);
+        note("● marked".into(), t.warn);
     }
 
     let toggle = r.clicked()

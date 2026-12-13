@@ -284,6 +284,7 @@ pub struct Seen {
     pub look: Look,
     pub camera: Option<Camera>,
     pub views: Vec<(NamedView, Vec<u32>)>,
+    pub fits: Vec<Vec<u32>>,
     /// Real pointer clicks that reached the view.
     pub clicks: u32,
 }
@@ -365,6 +366,10 @@ impl View3d for FakeView {
 
     fn look_from(&mut self, view: NamedView, nodes: &[u32], _look: &Look) {
         self.0.get().views.push((view, nodes.to_vec()));
+    }
+
+    fn fit(&mut self, nodes: &[u32], _look: &Look) {
+        self.0.get().fits.push(nodes.to_vec());
     }
 }
 

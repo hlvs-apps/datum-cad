@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    AgentLink, BBox, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Face, Layout,
+    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Face, Layout,
     MessageRecord, NamedView, Params, Scene, SectionPlane, ServerMsg, Target, ViewState,
     ViewerMessage,
 };
@@ -403,6 +403,7 @@ impl ViewerApp {
                 (false, true, _) => " The measurements were cleared.",
                 _ => "",
             };
+            self.toasts.forget("Build ");
             let text = format!("Build {} is here.{what}", scene.generation);
             self.toasts.add(self.now, Tone::Info, text);
         }
@@ -567,7 +568,13 @@ impl ViewerApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| match &self.scene {
-                        Some(s) => inspector::show(ui, s, &self.selection, self.alone, &mut out),
+                        Some(s) => {
+                            let around = inspector::Around {
+                                alone: self.alone,
+                                measuring: self.measure.on,
+                            };
+                            inspector::show(ui, s, &self.selection, around, &mut out);
+                        }
                         None => {
                             ui.weak("Details of what you click appear here.");
                         }
@@ -734,6 +741,7 @@ impl ViewerApp {
             self.look.hovered = Some(Marked::Node(n));
         }
         self.look.section = self.section.plane();
+        self.look.covered = overlay::covered(&self.section);
         if self.measure.on {
             self.look.selected = self.measure.marked();
             self.look.dimensions = match &self.scene {
@@ -952,19 +960,8 @@ impl ViewerApp {
                 self.look.hidden.clear();
                 self.visibility();
             }
-            Action::Zoom(node) => {
-                let b = scene.nodes.get(node as usize).and_then(|n| n.bbox);
-                self.frame(b, &[node]);
-            }
-            Action::Fit => {
-                let shown = |f: &&Face| self.shown.get(f.node as usize).is_some_and(|s| *s);
-                let b = scene
-                    .faces
-                    .iter()
-                    .filter(shown)
-                    .fold(None, |b, f| measure::union(b, Some(f.bbox)));
-                self.frame(b, &[]);
-            }
+            Action::Zoom(node) => self.view.fit(&[node], &self.look),
+            Action::Fit => self.view.fit(&[], &self.look),
             Action::Look(view) => self.view.look_from(view, &[], &self.look),
             Action::Perspective(on) => {
                 if let Some(c) = self.view.camera() {
@@ -1072,16 +1069,6 @@ impl ViewerApp {
             .map(|(i, _)| i as u32)
             .collect();
         self.visibility();
-    }
-
-    /// Show `what` without turning the camera.
-    fn frame(&mut self, what: Option<BBox>, nodes: &[u32]) {
-        let aspect = f64::from(self.view_rect.width() / self.view_rect.height().max(1.0));
-        match (self.view.camera(), what) {
-            (Some(c), Some(b)) => self.view.set_camera(view::framed(&c, &b, aspect)),
-            (None, _) => self.view.look_from(NamedView::Iso, nodes, &self.look),
-            (Some(_), None) => {}
-        }
     }
 
     fn view_state(&self) -> ViewState {
