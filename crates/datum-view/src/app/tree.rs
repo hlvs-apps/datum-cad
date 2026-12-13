@@ -190,14 +190,29 @@ pub struct Seen<'a> {
 /// Draw the tree; returns the node under the pointer.
 pub fn show(ui: &mut Ui, tree: &mut Tree, seen: &Seen, out: &mut Vec<Action>) -> Option<u32> {
     filter_box(ui, tree);
-    if !seen.hidden.is_empty() {
-        ui.horizontal(|ui| {
-            ui.weak(format!("{} hidden", seen.hidden.len()));
-            if ui.small_button("Show all").clicked() {
-                out.push(Action::ShowAll);
-            }
+    // Under the rows, and its room is always kept: above them it pushed every row down at the
+    // first click on an eye, and the second click met the eye of another part.
+    let foot = egui::Layout::bottom_up(egui::Align::Min);
+    ui.with_layout(foot, |ui| {
+        ui.allocate_ui(vec2(ui.available_width(), ROW), |ui| {
+            ui.horizontal_centered(|ui| {
+                if !seen.hidden.is_empty() {
+                    ui.weak(format!("{} hidden", seen.hidden.len()));
+                    if ui.small_button("Show all").clicked() {
+                        out.push(Action::ShowAll);
+                    }
+                }
+            });
         });
-    }
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            list(ui, tree, seen, out)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn list(ui: &mut Ui, tree: &mut Tree, seen: &Seen, out: &mut Vec<Action>) -> Option<u32> {
     tree.layout(seen.scene);
     if tree.rows.is_empty() {
         ui.add_space(8.0);
@@ -285,6 +300,11 @@ fn row(
     let n = &seen.scene.nodes[node as usize];
     let t = tokens(ui);
     let selected = seen.selected.contains(&Marked::Node(node));
+    // A single selected face has no row of its own; show at least which step it is from.
+    let has_face = seen.selected.iter().any(|m| match m {
+        Marked::Face(f) => seen.scene.faces.get(*f as usize).map(|f| f.node) == Some(node),
+        _ => false,
+    });
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
     let r = ui.interact(rect, row_id(node), Sense::click());
     let role = words::role(n.role);
@@ -304,6 +324,12 @@ fn row(
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
+    } else if has_face {
+        p.rect_filled(
+            rect,
+            4.0,
+            ui.visuals().selection.bg_fill.gamma_multiply(0.4),
+        );
     } else if hovered {
         p.rect_filled(rect, 4.0, t.text.gamma_multiply(0.08));
     }

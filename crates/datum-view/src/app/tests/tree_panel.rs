@@ -32,6 +32,24 @@ fn hiding_a_part_hides_it_in_the_view_and_survives_a_rebuild() {
     assert!(rig.view.get().look.hidden.is_empty());
 }
 
+/// With the mouse at rest: hide, look, show again. The rows must not move meanwhile, or the
+/// second click meets the eye of another part.
+#[test]
+fn two_clicks_on_an_eye_hide_the_part_and_show_it_again() {
+    let mut rig = Rig::ready();
+    let leg = rig.node("2102_leg", 1);
+    let eyes = rig.h.query_all_by_label("Hide 2102_leg");
+    let eye = eyes.last().unwrap().rect().center();
+    rig.point_at(eye);
+    rig.mouse_click(eye);
+    let hidden: Vec<u32> = rig.view.get().look.hidden.iter().copied().collect();
+    assert_eq!(hidden, [leg]);
+    rig.must_say("1 hidden");
+    rig.mouse_click(eye);
+    assert!(rig.view.get().look.hidden.is_empty());
+    assert!(rig.selected().is_empty());
+}
+
 #[test]
 fn only_this_hides_what_is_beside_it_and_nothing_above_or_below() {
     let mut rig = Rig::ready();
