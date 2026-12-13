@@ -6,7 +6,7 @@
 use egui_wgpu::wgpu;
 use wasm_bindgen::prelude::{wasm_bindgen, Closure};
 use wasm_bindgen::JsCast as _;
-use web_sys::{Document, HtmlCanvasElement, HtmlElement};
+use web_sys::{Document, HtmlCanvasElement, HtmlDocument, HtmlElement, HtmlTextAreaElement};
 
 use crate::app::ViewerApp;
 
@@ -111,6 +111,45 @@ impl eframe::App for Page {
             }
         }
     }
+
+    /// Browsers offer the clipboard only to pages from this computer or over https. Opened
+    /// from another one (over a VPN, say), the page has to go the old way.
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if web_sys::window().is_some_and(|w| w.is_secure_context()) {
+            return;
+        }
+        output.platform_output.commands.retain(|command| {
+            let egui::OutputCommand::CopyText(text) = command else {
+                return true;
+            };
+            if copy_by_selecting(text).is_none() {
+                self.app.not_copied(text);
+            }
+            false
+        });
+    }
+}
+
+/// Select `text` in a field made for it and run the browser's own copy command.
+fn copy_by_selecting(text: &str) -> Option<()> {
+    let document = document()?;
+    let field: HtmlTextAreaElement = document.create_element("textarea").ok()?.dyn_into().ok()?;
+    field.set_value(text);
+    // In sight for the browser, or it does not copy, but not for the user.
+    let style = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+    field.set_attribute("style", style).ok()?;
+    let body = document.body()?;
+    // The keyboard goes to whatever has the focus, and must go there again afterwards.
+    let focused = document.active_element();
+    body.append_child(&field).ok()?;
+    field.select();
+    let page: Option<HtmlDocument> = document.dyn_into().ok();
+    let copied = page.and_then(|d| d.exec_command("copy").ok());
+    field.remove();
+    if let Some(element) = focused.and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
+        let _ = element.focus();
+    }
+    (copied == Some(true)).then_some(())
 }
 
 /// The graphics device is gone: the driver was reset, or the computer woke up. Nothing would

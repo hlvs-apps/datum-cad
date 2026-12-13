@@ -238,6 +238,14 @@ impl ViewerApp {
         }
     }
 
+    /// The browser refused the clipboard after all.
+    #[cfg(target_arch = "wasm32")]
+    pub fn not_copied(&mut self, text: &str) {
+        self.toasts.forget("Copied.");
+        let text = format!("The browser did not allow copying this: {text}");
+        self.toasts.add(self.now, Tone::Bad, text);
+    }
+
     // ---- what the server says ------------------------------------------------------------
 
     fn listen(&mut self, ctx: &egui::Context) {

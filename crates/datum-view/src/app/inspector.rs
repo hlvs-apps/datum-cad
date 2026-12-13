@@ -172,7 +172,19 @@ fn breadcrumb(ui: &mut Ui, scene: &Scene, pick: &Pick, out: &mut Vec<Action>) {
         ui.spacing_mut().item_spacing = egui::vec2(3.0, 0.0);
         ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
         ui.spacing_mut().interact_size.y = 20.0;
-        for n in path {
+        // A part made of twenty cuts has twenty levels. The near ones matter, and the tree has
+        // them all.
+        let left_out = if path.len() > 6 { path.len() - 5 } else { 0 };
+        for (i, n) in path.iter().copied().enumerate() {
+            if i == 1 && left_out > 0 {
+                let name = |n: &u32| scene.nodes[*n as usize].name.as_str();
+                let names: Vec<_> = path[1..=left_out].iter().map(name).collect();
+                ui.label(RichText::new("… ›").color(t.weak))
+                    .on_hover_text(names.join(" › "));
+            }
+            if (1..=left_out).contains(&i) {
+                continue;
+            }
             let name = &scene.nodes[n as usize].name;
             let label = format!("Go up to {name}");
             let b = egui::Button::new(RichText::new(name).color(t.accent)).frame(false);
