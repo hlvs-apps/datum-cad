@@ -10,6 +10,9 @@ use super::selection::Selection;
 use super::theme::tokens;
 use super::{words, Action};
 
+/// The height of a pick's chip.
+const CHIP: f32 = 28.0;
+
 /// What the user is writing.
 #[derive(Default)]
 pub struct Draft {
@@ -71,17 +74,18 @@ fn blocked(draft: &Draft, around: &Around) -> Option<String> {
 
 pub fn show(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
     conversation(ui, draft, around);
-    let any_pick = !draft.kept.is_empty() || !around.selection.picks.is_empty();
-    if any_pick {
-        let normal = ui.spacing().interact_size.y;
-        // As high as a chip, so that the word stands level with them.
-        ui.spacing_mut().interact_size.y = 28.0;
-        ui.horizontal_wrapped(|ui| {
-            ui.weak("About");
+    // Always there, and as high as a chip: if this row came and went, the 3D view would
+    // change its size at every click and the model would jump under the pointer.
+    let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, CHIP);
+    ui.horizontal_wrapped(|ui| {
+        ui.weak("About");
+        if draft.kept.is_empty() && around.selection.picks.is_empty() {
+            ui.weak("the design as a whole. Click something, and the message is about that.");
+        } else {
             attached(ui, draft, around, out);
-        });
-        ui.spacing_mut().interact_size.y = normal;
-    }
+        }
+    });
+    ui.spacing_mut().interact_size.y = normal;
     write(ui, draft, around, out);
 }
 
@@ -155,7 +159,7 @@ fn record(ui: &mut Ui, m: &MessageRecord, link: Option<AgentLink>) {
 fn message(ui: &mut Ui, m: &ViewerMessage, state: &str, answered: bool) {
     let t = tokens(ui);
     // As high as a chip, so that text and chips stand level.
-    let high = if m.picks.is_empty() { 20.0 } else { 28.0 };
+    let high = if m.picks.is_empty() { 20.0 } else { CHIP };
     let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, high);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("You").small().color(t.weak));
@@ -195,6 +199,7 @@ fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> boo
         .inner_margin(egui::Margin::symmetric(6, 1));
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().interact_size.y = 20.0;
         ui.horizontal(|ui| {
             if let Some(n) = number {
                 ui.label(RichText::new(n.to_string()).small().color(t.accent));
@@ -216,7 +221,6 @@ fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> boo
                 );
             }
             if number.is_some() {
-                ui.spacing_mut().interact_size.y = 18.0;
                 let label = format!("Remove {name} from the message");
                 gone = icons::button(ui, Icon::Close, &label, "", false).clicked();
             }
@@ -265,10 +269,8 @@ fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>)
         let width = (ui.available_width() - 84.0).max(80.0);
         let hint = if ended {
             "The agent session has ended"
-        } else if around.selection.picks.is_empty() && draft.kept.is_empty() {
-            "Tell the agent what to change. Click something first, and it knows what “this” is"
         } else {
-            "Say what should happen with it"
+            "Tell the agent what to change"
         };
         let rows = draft.text.lines().count().clamp(1, 6);
         let edit = egui::TextEdit::multiline(&mut draft.text)

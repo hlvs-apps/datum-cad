@@ -102,7 +102,7 @@ fn a_rebuild_clears_the_selection_and_says_so() {
     rig.settle();
     assert!(rig.selected().is_empty());
     rig.must_say("Build 13 is here. The selection was cleared.");
-    assert!(!rig.says("About"));
+    rig.must_say("the design as a whole");
 }
 
 #[test]
@@ -329,4 +329,20 @@ fn the_face_can_be_had_without_the_alt_key() {
     rig.click("Go up to 2101_kopf");
     rig.click("Select only this face");
     assert_eq!(rig.selected(), ["face of bore_hole"]);
+}
+
+#[test]
+fn selecting_does_not_move_the_model_under_the_pointer() {
+    for size in [[1280.0, 800.0], [1000.0, 600.0]] {
+        let server = FakeServer::with(demo::scene(12));
+        let mut rig = Rig::sized(server, size, egui::Theme::Dark);
+        let before = rig.app().view_rect;
+        rig.hit("bore_hole", 2, "");
+        assert_eq!(rig.app().view_rect, before);
+        rig.hit("2102_leg", 1, "shift");
+        assert_eq!(rig.app().view_rect, before);
+        rig.key(egui::Key::M);
+        rig.hit("plate", 0, "");
+        assert_eq!(rig.app().view_rect, before);
+    }
 }

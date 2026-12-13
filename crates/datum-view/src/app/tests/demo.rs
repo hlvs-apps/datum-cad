@@ -72,8 +72,12 @@ impl Build {
                 m.positions.push(p.map(|x| x as f32));
                 m.normals.push(n.map(|x| x as f32));
             }
-            m.triangles.push([first, first + 1, first + 2]);
-            m.triangles.push([first, first + 2, first + 3]);
+            // Counter-clockwise seen from outside, whichever way the corners were given.
+            use super::super::geo::{cross, dot, sub};
+            let turned = dot(cross(sub(q[1], q[0]), sub(q[2], q[0])), *n) < 0.0;
+            let [a, b] = if turned { [3, 1] } else { [1, 3] };
+            m.triangles.push([first, first + a, first + 2]);
+            m.triangles.push([first, first + 2, first + b]);
             m.triangle_face.extend([face, face]);
         }
         let bbox = BBox { min, max };
