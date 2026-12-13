@@ -587,6 +587,31 @@ fn a_cut_shows_the_inside() {
     assert!(near(cut[&[7, 8, 9]], 24000), "{cut:?}");
 }
 
+/// Meshes are kept from one picture to the next, and never show in it.
+#[test]
+fn a_picture_does_not_depend_on_the_ones_before() {
+    let far = RenderView {
+        direction: [1.0, 1.0, -1.0],
+        ..FRONT
+    };
+    let near = RenderView {
+        frame: Some(([20.0, 11.0, 6.0], 2.0)),
+        ..far
+    };
+    let draw = |views: &[RenderView]| {
+        let mut b = OcctBackend::new();
+        let item = IdColored {
+            shape: plate_with_bore(&mut b),
+            colors: vec![[1, 2, 3]],
+        };
+        let mut draw = |v| b.render_ids(std::slice::from_ref(&item), v, 160, 120);
+        let mut pictures = views.iter().map(|v| draw(v).expect("rendered"));
+        pictures.next_back().expect("a picture")
+    };
+    assert!(draw(&[near, far]) == draw(&[far]));
+    assert!(draw(&[far, far, near]) == draw(&[near]));
+}
+
 #[test]
 fn a_shaded_picture_has_light_and_lines() {
     let mut b = OcctBackend::new();

@@ -332,6 +332,73 @@ fn an_assembly_is_shown_assembled_with_its_screws() {
 }
 
 #[test]
+fn every_emit_is_a_root_and_a_builtin_is_one_step() {
+    let s = show_source(
+        "\
+fn stud() -> Solid {
+    let thread = printed_thread(6mm, 1mm, 10mm);
+    return fuse(cylinder(13mm, 5mm, datum_z()), move(thread, 0mm, 0mm, 5mm));
+}
+fn main() {
+    process fdm;
+    let base = box(20mm, 20mm, 5mm);
+    emit base;
+    emit stud();
+    emit union(base, move(stud(), 0mm, 0mm, 50mm));
+}
+",
+    );
+    s.check();
+    let roots: Vec<&str> = (s.scene.nodes.iter())
+        .filter(|n| n.parent.is_none())
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(roots, ["base", "stud", "union"]);
+    // Parts are hidden by name, so the second `base` has its own.
+    assert!(s.names().contains(&"base-2"), "{:?}", s.names());
+    // `printed_thread` builds a sweep, cylinders and booleans; the source has one call.
+    let thread = s
+        .names()
+        .iter()
+        .position(|n| *n == "thread")
+        .expect("the thread") as u32;
+    assert_eq!(s.scene.nodes[thread as usize].kind, "printed_thread");
+    assert!(s.scene.nodes.iter().all(|n| n.parent != Some(thread)));
+    let flanks = s.scene.faces.iter().filter(|f| f.node == thread).count();
+    assert!(flanks > 10, "its faces are its own: {flanks}");
+}
+
+#[test]
+fn what_cannot_be_placed_or_drawn_is_said_and_the_rest_is_shown() {
+    // Holes of 6 mm under washers of 5 mm: the bolts have nothing to sit on.
+    let source = std::fs::read_to_string(example("glued_assembly.datum")).expect("the example");
+    let loose = source
+        .replace("cap_screw(M2, 6))", "cap_screw(M2, 6), plain_washer(M2))")
+        .replace("2.4mm, 4.0mm", "6mm, 4.0mm");
+    let s = show_source(&loose);
+    s.check();
+    let parts = s.scene.nodes.iter().filter(|n| n.role == NodeRole::Part);
+    assert!(parts.clone().count() >= 2 && parts.clone().all(|n| !n.name.starts_with("ISO")));
+    let why = (s.summary.warnings.iter())
+        .find(|w| w.code.as_deref() == Some("E0504"))
+        .expect("why the bolts are missing");
+    assert!(!why.error && why.message.contains("washer"), "{why:?}");
+    assert!(why
+        .message
+        .ends_with("shown without its bolts, nuts and springs"));
+
+    // A fillet almost as big as the part is thick builds, but has faces no mesh can follow.
+    let bad = "fillet(box(20mm, 20mm, 5mm), 4mm)";
+    let s = show_source(&format!(
+        "fn main() {{ process fdm; emit box(9mm, 9mm, 9mm); emit {bad}; }}\n"
+    ));
+    assert_eq!(s.summary.faces, 6);
+    let why = s.summary.warnings.last().expect("why it is missing");
+    assert!(why.message.contains("`fillet` cannot be shown"), "{why:?}");
+    assert_eq!(why.source.as_ref().map(|s| s.excerpt.as_str()), Some(bad));
+}
+
+#[test]
 fn files_are_named_from_the_opened_folder() {
     let s = show(&example("gearbox"), &[]);
     s.check();

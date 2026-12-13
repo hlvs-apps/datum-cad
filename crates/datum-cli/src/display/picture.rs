@@ -74,6 +74,7 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
             "a picture is 1 to 8192 pixels wide and high",
         ));
     }
+    let started = datum_core::profile::Stamp::now();
     let drawn = Drawn::new(exact, &spec.hidden, spec.section)?;
     let tiles = tiles(spec);
     // Which face each pixel of the whole picture shows; numbers past the faces are the cut
@@ -89,6 +90,8 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
             }
         }
     }
+
+    datum_core::ride_assembly::note("display: draw every view", started);
 
     let owner = owners(&exact.scene, &drawn, spec.color_by);
     let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
@@ -284,6 +287,11 @@ fn legend(
             .map(|i| scene.nodes[*i as usize].name.clone())
             .collect()
     };
+    // From the part down: a big machine repeats these names by the hundred.
+    let short = |node: u32| {
+        let above = scene.part_of(node).map_or(0, |p| scene.path(p).len() - 1);
+        path(node)[above..].join(" > ")
+    };
     let plain = spec.color_by == ColorBy::Plain;
     let entries: Vec<LegendEntry> = (ranked.iter().filter(|_| !plain))
         .map(|(node, _)| {
@@ -303,7 +311,7 @@ fn legend(
                 pixels: pixels.get(node).copied().unwrap_or(0),
                 same_color_as: (ranked.iter())
                     .filter(|(other, _)| other != node && color_of[other] == color)
-                    .map(|(other, _)| path(*other).join(" > "))
+                    .map(|(other, _)| short(*other))
                     .collect(),
             }
         })
