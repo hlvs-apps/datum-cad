@@ -24,6 +24,7 @@
 mod build;
 mod child;
 mod handle;
+mod host;
 mod http;
 mod layout;
 mod log;
@@ -46,7 +47,8 @@ pub use handle::{
     SessionHandle, SessionStatus, Shown,
 };
 
-#[allow(unused_imports)]
+#[cfg_attr(not(feature = "occt"), allow(unused_imports))]
+pub use host::host_configure;
 pub use log::log_to_file;
 
 /// How long a display build (or one exact query) may take before it is killed.

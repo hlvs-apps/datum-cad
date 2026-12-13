@@ -621,8 +621,8 @@ enum Command {
     /// folder call it directly. The generated file is compile-checked; a function
     /// the wrapper cannot resolve in its folder is the usage error E0476.
     ///
-    /// (The interactive 3D/2D configure GUI launches from this command in an
-    /// OCCT-enabled build; this headless form drives the same wrapper generation.)
+    /// Without `--headless` it serves the viewer with a parameter panel: change a value,
+    /// see the part rebuilt, save the wrapper. It opens in the browser and runs until Ctrl+C.
     Configure {
         /// The .datum source file containing the part function.
         file: PathBuf,
@@ -641,7 +641,7 @@ enum Command {
         #[arg(long = "set")]
         set: Vec<String>,
 
-        /// Skip the window: generate the wrapper headlessly from defaults + `--set`.
+        /// No viewer: write the wrapper from the defaults + `--set`.
         #[arg(long)]
         headless: bool,
 
@@ -649,6 +649,11 @@ enum Command {
         /// exit — for inspecting the output without a display.
         #[arg(long)]
         render: Option<PathBuf>,
+
+        /// The address the viewer is served at; port 0 takes a free one. Anyone who can
+        /// reach it can use the viewer, e.g. `--bind 0.0.0.0:8080` to watch over a VPN.
+        #[arg(long, default_value = "127.0.0.1:0", value_name = "ADDRESS:PORT")]
+        bind: std::net::SocketAddr,
     },
 
     /// Part names and the project's name REGISTRY (LANGUAGE.md §7.5): list the design's
@@ -847,6 +852,7 @@ fn main() -> ExitCode {
             set,
             headless,
             render,
+            bind,
         } => run_configure(
             &file,
             fn_name.as_deref(),
@@ -854,6 +860,7 @@ fn main() -> ExitCode {
             &set,
             headless,
             render.as_deref(),
+            bind,
         ),
         Command::Lex { file } => run_lex(&file),
     }
@@ -1088,6 +1095,7 @@ fn run_configure(
     sets: &[String],
     headless: bool,
     render: Option<&Path>,
+    bind: std::net::SocketAddr,
 ) -> ExitCode {
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -1116,23 +1124,19 @@ fn run_configure(
         return run_configure_render(&target.program, &target.symbol, &pinned, dir);
     }
 
-    // Default: open the interactive window. `--headless` generates the wrapper below.
+    // Default: the viewer with a parameter panel. It starts from the pins of an existing
+    // wrapper at `-o`, the only record of an earlier session, overlaid with any `--set`.
     if !headless {
-        // C7 — Wrapper round-trip: an existing `-o` is the SOLE record of the user's
-        // pin set (the wrapper is pinned-only). Re-seed the GUI from it so a returning
-        // user's tuned values (and pin choices) survive, overlaid with any `--set`.
-        let existing = match configure::existing_pins(output, &target.model) {
-            Ok(pins) => pins,
-            Err(fail) => return fail.print(),
+        if let Err(fail) = configure::existing_pins(output, &target.model) {
+            return fail.print();
+        }
+        let typed = sets.iter().filter_map(|spec| spec.split_once('='));
+        let panel = serve::Panel {
+            function: Some(target.model.callee),
+            output: output.to_path_buf(),
+            pins: typed.map(|(n, v)| (n.into(), v.into())).collect(),
         };
-        let seed = match existing {
-            Some(mut pins) => {
-                pins.extend(set_pins);
-                Some(pins)
-            }
-            None => (!set_pins.is_empty()).then_some(set_pins),
-        };
-        return launch_configure_gui(target.program, target.symbol, target.model, output, seed);
+        return open_configure_viewer(file, panel, bind);
     }
 
     match configure::write_wrapper(file, output, &target, &set_pins) {
@@ -1147,36 +1151,22 @@ fn run_configure(
     }
 }
 
-/// Open the interactive configure window for an already-validated part (OCCT build).
+/// Serve the viewer for an already-validated part until Ctrl+C.
 #[cfg(feature = "occt")]
-fn launch_configure_gui(
-    program: datum_core::ast::Program,
-    fn_name: String,
-    model: datum_core::configure::ArgModel,
-    output: &Path,
-    seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
-) -> ExitCode {
-    match datum_gui::launch(program, fn_name, model, output.to_path_buf(), seed) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: configure GUI failed: {e}");
-            ExitCode::FAILURE
-        }
-    }
+fn open_configure_viewer(file: &Path, panel: serve::Panel, bind: std::net::SocketAddr) -> ExitCode {
+    serve::host_configure(file, panel, bind)
 }
 
-/// Without the OCCT backend there is no geometry to preview, so the window cannot run.
+/// Without the OCCT backend there is no geometry to show.
 #[cfg(not(feature = "occt"))]
-fn launch_configure_gui(
-    _program: datum_core::ast::Program,
-    _fn_name: String,
-    _model: datum_core::configure::ArgModel,
-    _output: &Path,
-    _seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
+fn open_configure_viewer(
+    _file: &Path,
+    _panel: serve::Panel,
+    _bind: std::net::SocketAddr,
 ) -> ExitCode {
     eprintln!(
-        "error: the configure GUI needs the `occt` build; re-run with `--headless` to \
-         generate the wrapper without a window"
+        "error: the viewer needs the `occt` build; re-run with `--headless` to \
+         generate the wrapper without it"
     );
     ExitCode::from(2)
 }
