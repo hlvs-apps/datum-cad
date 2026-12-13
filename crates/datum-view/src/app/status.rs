@@ -6,7 +6,6 @@ use egui::{Color32, RichText, Ui};
 
 use super::icons::{self, Icon};
 use super::link::LinkState;
-use super::problems::trouble;
 use super::theme::tokens;
 use super::{overlay, words, Action, ViewerApp};
 
@@ -75,9 +74,9 @@ impl ViewerApp {
         let (on, tip) = if !self.link.online() {
             (false, "Not connected")
         } else if self.agent == Some(AgentLink::Ended) {
-            (false, "The agent session has ended")
+            (false, "The session has ended")
         } else if !opened {
-            (false, "The agent has not opened a design yet")
+            (false, "There is no design yet")
         } else {
             (true, "Build again from the source as it is now")
         };
@@ -127,6 +126,7 @@ impl ViewerApp {
                 ui.add(egui::Spinner::new().size(13.0).color(t.accent));
                 let time = words::seconds((self.now - self.build_since).floor());
                 let why = match trigger {
+                    Trigger::Agent if self.alone => "datum configure started this build",
                     Trigger::Agent => "The agent asked for this build",
                     Trigger::Reload => "You asked for this build",
                     Trigger::Params => "Built because a parameter changed",
@@ -187,14 +187,16 @@ impl ViewerApp {
     }
 
     fn agent_chip(&self, ui: &mut Ui, words_fit: bool) {
-        let Some(link) = self.agent.filter(|_| self.link.online()) else {
+        let Some(link) = self.agent.filter(|_| self.link.online() && !self.alone) else {
             return;
         };
         let t = tokens(ui);
-        let (text, tip) = words::agent_link(link);
+        let Some((text, tip)) = words::agent_link(link) else {
+            return;
+        };
         let color = match link {
             AgentLink::Push | AgentLink::Polling => t.ok,
-            AgentLink::NotListening => t.warn,
+            AgentLink::NotListening | AgentLink::Absent => t.warn,
             AgentLink::Ended => t.error,
         };
         // Right to left: the words first, then the dot before them.
@@ -206,7 +208,7 @@ impl ViewerApp {
         ui.add_space(6.0);
     }
 
-    /// How far a click can be trusted.
+    /// Where a click cannot be trusted fully; silent when all of them can.
     fn coverage(&self, ui: &mut Ui) {
         let Some(BuildState::Done {
             faces_exact, faces, ..
@@ -214,16 +216,20 @@ impl ViewerApp {
         else {
             return;
         };
-        if *faces == 0 {
+        let vague = faces.saturating_sub(*faces_exact);
+        if vague == 0 {
             return;
         }
-        // Rounded down: 100 % only when it is all of them.
-        let percent = faces_exact * 100 / faces;
-        ui.weak(format!("{percent} % traced"))
+        let share = match vague * 100 / faces {
+            0 => "Under 1 %".to_owned(),
+            p => format!("{p} %"),
+        };
+        ui.weak(format!("{share} of faces: origin approximate"))
             .on_hover_text(format!(
-                "{} of {} faces know exactly which step made them. A click on one of the others \
-             names the nearest operation and is tagged “approximate”.",
-                words::count(*faces_exact),
+                "For {} of {} faces datum knows only the operation they came out of, not the \
+                 exact step inside it. A click on such a face selects that operation, and the \
+                 details say “approximate”. Clicks on all other faces are exact.",
+                words::count(vague),
                 words::count(*faces)
             ));
         ui.add_space(6.0);
@@ -250,12 +256,14 @@ impl ViewerApp {
     /// The strip under the bar; `None` when all is well.
     pub(super) fn banner_text(&self) -> Option<(bool, String)> {
         if self.agent == Some(AgentLink::Ended) {
-            return Some((
-                false,
+            let text = if self.alone {
+                "datum configure has ended. You can still look at the model; to change and save \
+                 parameters, start it again."
+            } else {
                 "The agent session has ended. You can still look at the model, but messages \
                  reach nobody."
-                    .into(),
-            ));
+            };
+            return Some((false, text.into()));
         }
         if !self.link.ever_online || self.link.online() {
             return None;
@@ -268,11 +276,20 @@ impl ViewerApp {
             _ => "Trying again now.".into(),
         };
         let why = if self.link.tries > 5 {
-            " The agent session that opened this page has probably ended."
+            format!(" {} has probably ended.", self.opener())
         } else {
-            ""
+            String::new()
         };
         Some((true, format!("Connection lost.{why} {next}")))
+    }
+
+    /// What has to run for this page to work.
+    fn opener(&self) -> &'static str {
+        if self.alone {
+            "The datum configure that opened this page"
+        } else {
+            "The agent session that opened this page"
+        }
     }
 
     pub(super) fn banner(&mut self, ui: &mut Ui) {
@@ -323,8 +340,12 @@ impl ViewerApp {
                 view,
                 false,
                 "No design yet",
-                "The agent opens one with its open tool. The model appears here as soon as it is \
-                 built.",
+                if self.alone {
+                    "The model appears here as soon as it is built."
+                } else {
+                    "The agent opens one with its open tool. The model appears here as soon as \
+                     it is built."
+                },
                 none,
             );
         } else if matches!(state, Some(BuildState::Running { .. })) {
@@ -352,7 +373,7 @@ impl ViewerApp {
             );
         } else if matches!(state, Some(BuildState::Done { .. })) {
             overlay::notice(ui, view, true, "Receiving the model", "", none);
-        } else if self.build.as_ref().and_then(trouble).is_some() && !self.problems {
+        } else if self.trouble().is_some() && !self.problems {
             overlay::notice(ui, view, false, "There is no model to show", "", |ui| {
                 if ui.button("Show what went wrong").clicked() {
                     self.problems = true;
@@ -366,8 +387,8 @@ impl ViewerApp {
             LinkState::Waiting { until } => {
                 let s = (until - self.now).ceil().max(0.0);
                 let text = format!(
-                    "Nothing answers at this address. Is the agent session that opened this page \
-                     still running? Trying again in {s:.0} s."
+                    "Nothing answers at this address. Is the agent session or the datum \
+                     configure that opened this page still running? Trying again in {s:.0} s."
                 );
                 overlay::notice(ui, view, false, "datum does not answer", &text, |ui| {
                     if !self.link.why.is_empty() {
@@ -383,8 +404,8 @@ impl ViewerApp {
                 view,
                 true,
                 "Connecting to datum",
-                "This takes longer than usual. Is the agent session that opened this page still \
-                 running?",
+                "This takes longer than usual. Is the agent session or the datum configure that \
+                 opened this page still running?",
                 |_| {},
             ),
             _ => overlay::notice(ui, view, true, "Connecting to datum", "", |_| {}),

@@ -75,4 +75,10 @@ fn shots() {
     rig.server.get().hang_up();
     rig.settle();
     shoot(&mut rig, "narrow_lost");
+
+    let mut server = FakeServer::with(demo::scene(12));
+    server.params = Some(parameters::params());
+    server.agent = AgentLink::Absent;
+    let mut rig = Rig::new(server);
+    shoot(&mut rig, "configure");
 }

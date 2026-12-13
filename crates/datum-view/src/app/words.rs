@@ -200,8 +200,9 @@ pub fn reference(name: &str, source: Option<&SourceRef>, steps: &[ChainStep]) ->
     out
 }
 
-pub fn agent_link(link: AgentLink) -> (&'static str, &'static str) {
-    match link {
+/// `None` where there is nothing to say.
+pub fn agent_link(link: AgentLink) -> Option<(&'static str, &'static str)> {
+    Some(match link {
         AgentLink::Push => (
             "Agent gets messages at once",
             "What you send is pushed straight into the agent's session.",
@@ -219,7 +220,8 @@ pub fn agent_link(link: AgentLink) -> (&'static str, &'static str) {
             "Agent session ended",
             "Nobody reads messages any more. You can still look at the model.",
         ),
-    }
+        AgentLink::Absent => return None,
+    })
 }
 
 pub fn message_state(state: MessageState, link: Option<AgentLink>) -> &'static str {

@@ -17,7 +17,8 @@ pub struct Trouble<'a> {
     pub mild: bool,
 }
 
-pub fn trouble(build: &BuildStatus) -> Option<Trouble<'_>> {
+/// `alone`: there is no agent that could help.
+pub fn trouble(build: &BuildStatus, alone: bool) -> Option<Trouble<'_>> {
     let still = match build.shown {
         Some(n) => format!("You still see build {n}, drawn grey."),
         None => String::new(),
@@ -62,14 +63,22 @@ pub fn trouble(build: &BuildStatus) -> Option<Trouble<'_>> {
         },
         BuildState::TimedOut { seconds } => t(
             format!("The build was stopped after {}", words::seconds(*seconds)),
-            "It took longer than allowed. If the design simply is that big, the agent can start \
-             datum with a longer --build-timeout.",
+            if alone {
+                "It took longer than allowed."
+            } else {
+                "It took longer than allowed. If the design simply is that big, the agent can \
+                 start datum with a longer --build-timeout."
+            },
         ),
         BuildState::SourceMissing { path } => t(
             "The source file is gone".into(),
             &format!(
-                "There is nothing at {path} any more. Bring it back and press Reload, or let the \
-                 agent open another design."
+                "There is nothing at {path} any more. Bring it back and press Reload{}.",
+                if alone {
+                    ""
+                } else {
+                    ", or let the agent open another design"
+                }
             ),
         ),
     })

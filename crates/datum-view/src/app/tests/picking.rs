@@ -75,9 +75,11 @@ fn shift_adds_and_takes_back_and_the_background_clears() {
 fn an_approximate_face_is_called_so() {
     let mut rig = Rig::ready();
     rig.hit("bore_hole", 0, "alt");
-    assert!(!rig.says("approximate"));
+    // The bar counts such faces, so the tag itself is looked for.
+    let tag = |rig: &Rig| rig.h.query_by_label("approximate").is_some();
+    assert!(!tag(&rig));
     rig.hit("M6x20_ISO4762", 0, "alt");
-    rig.must_say("approximate");
+    assert!(tag(&rig));
     rig.must_say("does not record which of its inputs");
     rig.must_say("No line of the source makes this directly");
 }

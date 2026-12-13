@@ -71,6 +71,9 @@ pub struct ViewerApp {
     build_since: f64,
     messages: Vec<MessageRecord>,
     agent: Option<AgentLink>,
+    /// No agent belongs to this session: the window is for tuning parameters. Outlives a lost
+    /// connection and the session's end, which do not bring an agent.
+    alone: bool,
     params: Option<Params>,
     /// A view for a build that did not arrive yet.
     layout: Option<Layout>,
@@ -105,6 +108,8 @@ pub struct ViewerApp {
     right: Side,
     narrow: Option<bool>,
     tab: Tab,
+    /// Show the parameters as soon as there are any.
+    open_params: bool,
     problems: bool,
     now: f64,
     view_rect: Rect,
@@ -197,6 +202,7 @@ impl ViewerApp {
             build_since: 0.0,
             messages: Vec::new(),
             agent: None,
+            alone: false,
             params: None,
             layout: None,
             arranged: None,
@@ -219,6 +225,7 @@ impl ViewerApp {
             right: Side::default(),
             narrow: None,
             tab: Tab::Parts,
+            open_params: false,
             problems: false,
             now: 0.0,
             view_rect: Rect::NOTHING,
@@ -278,7 +285,16 @@ impl ViewerApp {
                 }
                 self.confirm();
             }
-            ServerMsg::Agent { link } => self.agent = Some(link),
+            ServerMsg::Agent { link } => {
+                let before = self.alone;
+                self.alone = match link {
+                    AgentLink::Absent => true,
+                    AgentLink::Ended => before,
+                    _ => false,
+                };
+                self.open_params |= self.alone && !before;
+                self.agent = Some(link);
+            }
             ServerMsg::Answer { request, result } => self.measure.answer(request, result),
             ServerMsg::Params { params } => {
                 self.params_panel.received(params.as_ref());
@@ -341,7 +357,7 @@ impl ViewerApp {
             self.drop_scene();
         }
         // Errors come forward by themselves; warnings wait to be looked at.
-        let bad = problems::trouble(&b).is_some_and(|t| !t.mild);
+        let bad = problems::trouble(&b, self.alone).is_some_and(|t| !t.mild);
         if !running {
             self.problems = bad;
         }
@@ -505,6 +521,10 @@ impl ViewerApp {
         let mut out = Vec::new();
         self.keyboard(ui, &mut out);
         self.sides(ui);
+        if self.open_params && self.params.is_some() {
+            self.open_params = false;
+            self.show_params();
+        }
         let t = theme::tokens(ui);
 
         Panel::top("status")
@@ -515,13 +535,15 @@ impl ViewerApp {
             )
             .show(ui, |ui| self.status_bar(ui, &mut out));
         self.banner(ui);
-        Panel::bottom("messages")
-            .frame(
-                egui::Frame::new()
-                    .fill(t.panel)
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
-            )
-            .show(ui, |ui| self.message_bar(ui, &mut out));
+        if !self.alone {
+            Panel::bottom("messages")
+                .frame(
+                    egui::Frame::new()
+                        .fill(t.panel)
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
+                )
+                .show(ui, |ui| self.message_bar(ui, &mut out));
+        }
 
         let most = ui.available_width() * if self.narrow == Some(true) { 0.6 } else { 0.4 };
         let side = egui::Frame::new()
@@ -545,7 +567,7 @@ impl ViewerApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| match &self.scene {
-                        Some(s) => inspector::show(ui, s, &self.selection, &mut out),
+                        Some(s) => inspector::show(ui, s, &self.selection, self.alone, &mut out),
                         None => {
                             ui.weak("Details of what you click appear here.");
                         }
@@ -557,7 +579,7 @@ impl ViewerApp {
             .build
             .as_ref()
             .filter(|_| self.problems)
-            .and_then(problems::trouble);
+            .and_then(|b| problems::trouble(b, self.alone));
         let middle = ui.available_rect_before_wrap();
         let list = egui::Frame::new()
             .fill(t.panel)
@@ -601,6 +623,10 @@ impl ViewerApp {
             self.wrote = self.now;
         }
         self.keys_taken = ui.ctx().text_edit_focused() || ui.ctx().any_popup_open();
+    }
+
+    fn trouble(&self) -> Option<problems::Trouble<'_>> {
+        problems::trouble(self.build.as_ref()?, self.alone)
     }
 
     fn measure_queries(&mut self) -> Vec<(u64, datum_view_proto::Query)> {
@@ -850,7 +876,7 @@ impl ViewerApp {
                 .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
             i.events.len() != n
         });
-        if slash {
+        if slash && !self.alone {
             self.draft.focus = true;
             return;
         }

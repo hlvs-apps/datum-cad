@@ -254,3 +254,21 @@ fn the_tools_fit_into_a_narrow_view() {
         assert!(view.contains_rect(rect), "{tool} at {rect} in {view}");
     }
 }
+
+#[test]
+fn the_bar_speaks_of_origins_only_when_some_are_approximate() {
+    let with = |exact: u64, all: u64| {
+        let mut server = FakeServer::with(demo::scene(12));
+        if let BuildState::Done {
+            faces_exact, faces, ..
+        } = &mut server.build.state
+        {
+            (*faces_exact, *faces) = (exact, all);
+        }
+        Rig::new(server)
+    };
+    assert!(!with(23, 23).says("of faces"));
+    with(95, 100).must_say("5 % of faces: origin approximate");
+    // One in many is still one.
+    with(4999, 5000).must_say("Under 1 % of faces: origin approximate");
+}

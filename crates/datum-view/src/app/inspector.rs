@@ -8,9 +8,10 @@ use super::selection::{Pick, Selection};
 use super::theme::tokens;
 use super::{words, Action};
 
-pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, out: &mut Vec<Action>) {
+/// `alone`: there is no agent to write to.
+pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, alone: bool, out: &mut Vec<Action>) {
     let Some(pick) = selection.picks.last() else {
-        nothing(ui);
+        nothing(ui, alone);
         return;
     };
     let Some(node) = scene.nodes.get(pick.node as usize) else {
@@ -123,7 +124,7 @@ pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, out: &mut Vec<Act
     }
 }
 
-fn nothing(ui: &mut Ui) {
+fn nothing(ui: &mut Ui, alone: bool) {
     let t = tokens(ui);
     ui.add_space(6.0);
     ui.label(RichText::new("Nothing selected").heading().color(t.strong));
@@ -147,7 +148,8 @@ fn nothing(ui: &mut Ui) {
         .num_columns(2)
         .spacing([12.0, 5.0])
         .show(ui, |ui| {
-            for (key, what) in keys {
+            let talk = |key: &str| key == "/" || key.starts_with("Shift");
+            for (key, what) in keys.into_iter().filter(|k| !(alone && talk(k.0))) {
                 ui.label(RichText::new(key).color(t.strong));
                 ui.add(egui::Label::new(RichText::new(what).color(t.weak)).wrap());
                 ui.end_row();

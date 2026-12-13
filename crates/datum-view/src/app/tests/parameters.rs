@@ -234,3 +234,63 @@ fn a_typed_value_may_lie_beyond_the_slider() {
     // Showing it is not changing it.
     assert_eq!(rig.server.get().pins().len(), 1);
 }
+
+/// `datum configure`: a session without an agent.
+fn alone(size: [f32; 2]) -> Rig {
+    let mut server = FakeServer::with(demo::scene(12));
+    server.params = Some(params());
+    server.agent = AgentLink::Absent;
+    Rig::sized(server, size, egui::Theme::Dark)
+}
+
+#[test]
+fn without_an_agent_the_parameters_are_open_and_nothing_speaks_of_one() {
+    for size in [[1280.0, 800.0], [760.0, 600.0]] {
+        let mut rig = alone(size);
+        rig.must_say("How wide the head plate is, outside.");
+        assert!(rig.h.query_by_label("Message to the agent").is_none());
+        assert!(rig.h.query_by_label("Send").is_none());
+        assert!(!rig.says("Agent") && !rig.says("agent"), "{size:?}");
+        // There is no box to write into, so the key must not swallow the next ones.
+        rig.h.event(egui::Event::Text("/".into()));
+        rig.settle();
+        rig.key(egui::Key::M);
+        assert!(rig.app().measure.on);
+    }
+}
+
+#[test]
+fn without_an_agent_the_tools_work_and_the_tab_stays_where_it_was_put() {
+    let mut rig = alone([1280.0, 800.0]);
+    set(&mut rig, "bore_d", 6.4);
+    assert_eq!(rig.server.get().pins().len(), 1);
+    rig.hit("bore_hole", 2, "");
+    assert_eq!(rig.selected(), ["bore_hole"]);
+    rig.key(egui::Key::S);
+    assert!(rig.view.get().look.section.is_some());
+
+    rig.click("Parts");
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.settle();
+    rig.server.get().hang_up();
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(rig.server.get().dials, 2);
+    rig.must_say("2101_kopf");
+    assert!(!rig.says("How wide the head plate is"));
+}
+
+#[test]
+fn the_end_of_datum_configure_is_not_the_end_of_an_agent() {
+    let mut rig = alone([1280.0, 800.0]);
+    rig.server.get().say(ServerMsg::Agent {
+        link: AgentLink::Ended,
+    });
+    rig.server.get().down = true;
+    rig.server.get().hang_up();
+    rig.settle();
+    rig.must_say("datum configure has ended.");
+    assert!(!rig.says("agent"));
+    assert!(rig.h.query_by_label("Message to the agent").is_none());
+}
