@@ -1,0 +1,86 @@
+//! Where a session's children write: one private temporary folder, a folder per generation
+//! in it.
+
+use std::fs::{File, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+
+const PREFIX: &str = "datum-viewer-";
+const LOCK: &str = "lock";
+
+/// The session's folder. Removed when dropped. A killed server cannot do that, so the next
+/// session does: the folder of a living one is locked, and the lock dies with its process.
+pub(super) struct Workdir {
+    dir: TempDir,
+    _lock: File,
+}
+
+impl Workdir {
+    pub fn create() -> io::Result<Self> {
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    pub fn create_in(parent: &Path) -> io::Result<Self> {
+        sweep(parent);
+        let dir = tempfile::Builder::new().prefix(PREFIX).tempdir_in(parent)?;
+        // Locked before it gets its name, so a sweep never finds it unlocked.
+        let unnamed = dir.path().join("lock.new");
+        let lock = File::create(&unnamed)?;
+        lock.lock()?;
+        std::fs::rename(&unnamed, dir.path().join(LOCK))?;
+        Ok(Workdir { dir, _lock: lock })
+    }
+
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// An empty folder for build `generation`, removed with the last user of its scene.
+    pub fn generation(&self, generation: u64) -> io::Result<GenDir> {
+        tempfile::Builder::new()
+            .prefix(&format!("gen-{generation}-"))
+            .tempdir_in(self.dir.path())
+            .map(GenDir)
+    }
+}
+
+fn sweep(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(PREFIX) {
+            continue;
+        }
+        let Ok(lock) = File::open(entry.path().join(LOCK)) else {
+            continue;
+        };
+        match lock.try_lock() {
+            Ok(()) => {
+                let removed = std::fs::remove_dir_all(entry.path());
+                tracing::info!(folder = %entry.path().display(), ok = removed.is_ok(),
+                    "removed the files of a killed session");
+            }
+            Err(TryLockError::WouldBlock | TryLockError::Error(_)) => {}
+        }
+    }
+}
+
+/// One build's files: what the build child writes into `out`, and the children's stderr.
+pub(super) struct GenDir(TempDir);
+
+impl GenDir {
+    pub fn out(&self) -> PathBuf {
+        self.0.path().join("out")
+    }
+
+    pub fn build_log(&self) -> PathBuf {
+        self.0.path().join("build.log")
+    }
+
+    pub fn query_log(&self) -> PathBuf {
+        self.0.path().join("query.log")
+    }
+}

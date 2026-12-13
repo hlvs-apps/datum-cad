@@ -15,14 +15,27 @@
 //! The geometry kernel never runs in this process: builds and exact queries are children
 //! (`crate::display::protocol`), so a crash or a hang in it is one failed build.
 //!
-//! Nothing here writes to stdout: for `datum mcp` that is the protocol's channel. The log
-//! goes to a file.
+//! The session writes nothing to stdout: for `datum mcp` that is the protocol's channel. The
+//! log goes to a file ([`log_to_file`]).
 
 // The agent's side (`mcp/`) uses the rest of the handle as it lands on this branch.
 #![allow(dead_code)]
 
+mod build;
+mod child;
 mod handle;
+mod host;
+mod http;
+mod layout;
+mod log;
+mod messages;
+mod outbox;
+mod panel;
+mod query;
 mod session;
+#[cfg(all(test, unix))]
+mod tests;
+mod workdir;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -33,6 +46,10 @@ pub use handle::{
     Answered, CameraRequest, LayoutRequest, LayoutResult, Open, Panel, Push, SessionError,
     SessionHandle, SessionStatus, Shown,
 };
+
+#[cfg_attr(not(feature = "occt"), allow(unused_imports))]
+pub use host::host_configure;
+pub use log::log_to_file;
 
 /// How long a display build (or one exact query) may take before it is killed.
 pub const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -67,5 +84,11 @@ impl SessionConfig {
 pub async fn start(cfg: SessionConfig) -> std::io::Result<SessionHandle> {
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
     let address = listener.local_addr()?;
-    Ok(SessionHandle::new(address, session::spawn(cfg)))
+    let (cmds, queue) = tokio::sync::mpsc::unbounded_channel();
+    let session = session::Session::new(cfg, cmds.clone())?;
+    let handle = SessionHandle::new(address, cmds);
+    let http = http::HttpServer::start(listener, handle.clone());
+    tokio::spawn(session.run(queue, http));
+    tracing::info!(url = handle.url(), "serving");
+    Ok(handle)
 }

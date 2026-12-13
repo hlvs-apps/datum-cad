@@ -2,6 +2,7 @@
 //! hold of a session.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,11 +10,12 @@ use std::time::Duration;
 
 use datum_view_proto::{
     AgentLink, Answer, BuildStatus, Camera, ColorBy, Layout, MessageRecord, NamedView, Params,
-    Query, QueryError, Scene, SectionPlane,
+    Query, QueryError, Scene, SectionPlane, ViewerMessage,
 };
 use tokio::sync::{mpsc, oneshot};
 
-use super::session::{Claim, Cmd};
+use super::panel::PanelState;
+use super::session::{Claim, Cmd, Tab};
 
 /// What to show.
 #[derive(Clone, Debug)]
@@ -194,7 +196,28 @@ impl SessionHandle {
     /// drops the scene and the layout of the one before; the messages stay. With a panel, the
     /// part function and the pins are checked here, so a wrong name is an error at once.
     pub async fn open(&self, open: Open) -> Result<(), SessionError> {
-        self.ask(|reply| Cmd::Open { open, reply }).await?
+        let design = std::path::absolute(&open.design)
+            .map_err(|e| SessionError::Refused(format!("`{}`: {e}", open.design.display())))?;
+        if !design.exists() {
+            return Err(SessionError::Refused(format!(
+                "`{}` does not exist",
+                design.display()
+            )));
+        }
+        let panel = match open.panel {
+            None => None,
+            Some(panel) => Some(Box::new(
+                PanelState::open(&design, panel)
+                    .await
+                    .map_err(SessionError::Refused)?,
+            )),
+        };
+        self.ask(|reply| Cmd::Open {
+            design,
+            panel,
+            reply,
+        })
+        .await?
     }
 
     /// Build the design as it is on disk now and wait for the end. Whatever was building is
@@ -220,6 +243,10 @@ impl SessionHandle {
             wait: !wait.is_zero(),
             reply,
         })?;
+        if wait.is_zero() {
+            let claim = (&mut waiting.claim).await;
+            return Ok(claim.map_err(|_| SessionError::Ended)?.confirm());
+        }
         let claim = match tokio::time::timeout(wait, &mut waiting.claim).await {
             Ok(claim) => claim.ok(),
             // Handed over in the moment the time ran out: still ours.
@@ -246,29 +273,34 @@ impl SessionHandle {
     /// Whether messages are pushed to the agent. Only then does [`Self::next_push`] give any,
     /// and only then do the tabs say so. Off at the start.
     pub async fn set_agent_push(&self, on: bool) -> Result<(), SessionError> {
-        self.ask(|reply| Cmd::SetAgentPush { on, reply }).await
+        self.ask(move |reply| Cmd::SetAgentPush { on, reply }).await
     }
 
     /// Answer message `id`; several answers are kept in order.
     pub async fn reply(&self, id: u64, text: String) -> Result<MessageRecord, SessionError> {
-        self.ask(|reply| Cmd::Reply { id, text, reply }).await?
+        self.ask(move |reply| Cmd::Reply { id, text, reply })
+            .await?
     }
 
     /// Ask the kernel about the scene on screen. `generation`: the build the ids in `query`
     /// come from; an older one is refused as [`QueryError::StaleRef`]. `None` for questions
     /// without ids (a point, a section).
-    pub async fn query(
+    /// The question is asked at the call, not at the first poll, so questions stay in order.
+    pub fn query(
         &self,
         generation: Option<u64>,
         query: Query,
-    ) -> Result<Answered, QueryError> {
-        self.ask(|reply| Cmd::Query {
+    ) -> impl Future<Output = Result<Answered, QueryError>> + Send + 'static {
+        let answer = self.ask(move |reply| Cmd::Query {
             generation,
             query,
             reply,
-        })
-        .await
-        .unwrap_or_else(|e| Err(QueryError::Kernel { why: e.to_string() }))
+        });
+        async {
+            answer
+                .await
+                .unwrap_or_else(|e| Err(QueryError::Kernel { why: e.to_string() }))
+        }
     }
 
     /// The scene on screen: the last good build of the open design.
@@ -293,8 +325,12 @@ impl SessionHandle {
 
     /// Write the wrapper file for the current pins, exactly as `datum configure --headless`
     /// with the same `--set`s. Returns its path.
-    pub async fn save_params(&self) -> Result<PathBuf, SessionError> {
-        self.ask(|reply| Cmd::SaveParams { reply }).await?
+    /// Asked at the call: it saves the pins of that moment.
+    pub fn save_params(
+        &self,
+    ) -> impl Future<Output = Result<PathBuf, SessionError>> + Send + 'static {
+        let saved = self.ask(|reply| Cmd::SaveParams { reply });
+        async { saved.await? }
     }
 
     /// End the session: tell the tabs, kill the children, remove the temporary files. Returns
@@ -303,9 +339,29 @@ impl SessionHandle {
         let _ = self.ask(|reply| Cmd::Shutdown { reply }).await;
     }
 
-    async fn ask<T>(&self, cmd: impl FnOnce(oneshot::Sender<T>) -> Cmd) -> Result<T, SessionError> {
+    /// A browser tab connected.
+    pub(super) async fn attach(&self) -> Result<Tab, SessionError> {
+        self.ask(|reply| Cmd::Attach { reply }).await
+    }
+
+    /// The user pressed Send. A message sent before is returned as it is now.
+    pub(super) async fn send_message(
+        &self,
+        message: ViewerMessage,
+    ) -> Result<MessageRecord, SessionError> {
+        self.ask(|reply| Cmd::Send { message, reply }).await?
+    }
+
+    /// Send a command now; the future is its answer.
+    fn ask<T: Send + 'static>(
+        &self,
+        cmd: impl FnOnce(oneshot::Sender<T>) -> Cmd + Send + 'static,
+    ) -> impl Future<Output = Result<T, SessionError>> + Send + 'static {
         let (tx, rx) = oneshot::channel();
-        self.cmds.send(cmd(tx)).map_err(|_| SessionError::Ended)?;
-        rx.await.map_err(|_| SessionError::Ended)
+        let sent = self.cmds.send(cmd(tx));
+        async move {
+            sent.map_err(|_| SessionError::Ended)?;
+            rx.await.map_err(|_| SessionError::Ended)
+        }
     }
 }

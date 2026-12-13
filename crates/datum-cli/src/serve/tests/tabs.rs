@@ -1,0 +1,405 @@
+//! Browser tabs over a real socket.
+
+use super::*;
+use datum_view_proto::{
+    decode_scene, AgentLink, CameraSpec, ClientMsg, ColorBy, MessageState, NamedView, ServerMsg,
+    MAX_CLIENT_FRAME, PROTO_VERSION,
+};
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+
+struct Browser(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+
+#[derive(Debug)]
+enum Got {
+    Msg(ServerMsg),
+    Scene(Scene),
+}
+
+impl Browser {
+    async fn connect(bench: &Bench) -> Self {
+        let mut tab = Self::silent(bench).await;
+        tab.say(&ClientMsg::Hello {
+            proto: PROTO_VERSION,
+        })
+        .await;
+        tab
+    }
+
+    async fn silent(bench: &Bench) -> Self {
+        let url = format!("ws://{}/ws", bench.session.address());
+        let config = WebSocketConfig::default()
+            .max_frame_size(None)
+            .max_message_size(None);
+        let connect = tokio_tungstenite::connect_async_with_config(url, Some(config), false);
+        Browser(soon(connect).await.unwrap().0)
+    }
+
+    async fn say(&mut self, msg: &ClientMsg) {
+        self.raw(serde_json::to_string(msg).unwrap()).await;
+    }
+
+    async fn raw(&mut self, text: String) {
+        self.0.send(Message::text(text)).await.unwrap();
+    }
+
+    /// The next frame; `None` when the server hung up.
+    async fn next(&mut self) -> Option<Got> {
+        loop {
+            return match soon(self.0.next()).await {
+                Some(Ok(Message::Text(text))) => {
+                    Some(Got::Msg(serde_json::from_str(&text).unwrap()))
+                }
+                Some(Ok(Message::Binary(bytes))) => Some(Got::Scene(decode_scene(&bytes).unwrap())),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(_)) | Some(Err(_)) | None => None,
+            };
+        }
+    }
+
+    /// Skip to the first message `wanted` takes.
+    async fn until<T>(&mut self, mut wanted: impl FnMut(ServerMsg) -> Option<T>) -> T {
+        loop {
+            if let Got::Msg(msg) = self.next().await.expect("the server hung up") {
+                if let Some(found) = wanted(msg) {
+                    return found;
+                }
+            }
+        }
+    }
+
+    async fn until_scene(&mut self) -> Scene {
+        loop {
+            if let Got::Scene(scene) = self.next().await.expect("the server hung up") {
+                return scene;
+            }
+        }
+    }
+
+    /// Everything a new tab gets, up to the agent link that ends it.
+    async fn greeting(&mut self) -> Vec<Got> {
+        let mut all = Vec::new();
+        loop {
+            let got = self.next().await.expect("the server hung up");
+            let last = matches!(got, Got::Msg(ServerMsg::Agent { .. }));
+            all.push(got);
+            if last {
+                return all;
+            }
+        }
+    }
+}
+
+fn failed(msg: ServerMsg) -> Option<(String, String)> {
+    match msg {
+        ServerMsg::Failed { what, why } => Some((what, why)),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_new_tab_and_a_reconnected_one_get_the_whole_state() {
+    let bench = Bench::new().await;
+    let mut tab = Browser::connect(&bench).await;
+    match tab.greeting().await.as_slice() {
+        [Got::Msg(ServerMsg::Hello { proto, title, .. }), Got::Msg(ServerMsg::Build(build)), Got::Msg(ServerMsg::Messages { all }), Got::Msg(ServerMsg::Params { params: None }), Got::Msg(ServerMsg::Agent {
+            link: AgentLink::NotListening,
+        })] => {
+            assert_eq!((*proto, title.as_str()), (PROTO_VERSION, "design.datum"));
+            assert_eq!((&build.state, all.len()), (&BuildState::Idle, 0));
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(tab);
+
+    // What it missed.
+    bench.show().await;
+    bench.send("a", 1).await;
+    bench.session.reply(1, "done".into()).await.unwrap();
+    let hide = LayoutRequest {
+        hide: vec!["plate".into()],
+        ..LayoutRequest::default()
+    };
+    bench.session.set_layout(hide).await.unwrap();
+    let mut tab = Browser::connect(&bench).await;
+    match tab.greeting().await.as_slice() {
+        [Got::Msg(ServerMsg::Hello { .. }), Got::Msg(ServerMsg::Build(build)), Got::Scene(scene), Got::Msg(ServerMsg::Layout(layout)), Got::Msg(ServerMsg::Messages { all }), Got::Msg(ServerMsg::Params { .. }), Got::Msg(ServerMsg::Agent { .. })] =>
+        {
+            assert_eq!(
+                (build.shown, scene.generation, layout.generation),
+                (Some(1), 1, 1)
+            );
+            assert_eq!(layout.hidden, [0]);
+            assert_eq!(all[0].replies, ["done"]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn two_tabs_send_at_once() {
+    let bench = Bench::new().await;
+    let mut tabs = [
+        Browser::connect(&bench).await,
+        Browser::connect(&bench).await,
+    ];
+    for tab in &mut tabs {
+        tab.greeting().await;
+    }
+    let [one, two] = &mut tabs;
+    let (a, b) = (
+        ClientMsg::Send(message("a", 0)),
+        ClientMsg::Send(message("b", 0)),
+    );
+    // The first tab double-clicks.
+    tokio::join!(
+        async {
+            one.say(&a).await;
+            one.say(&a).await
+        },
+        two.say(&b)
+    );
+
+    let mut got = Vec::new();
+    while got.len() < 2 {
+        got.extend(
+            soon(bench.session.inbox(Duration::from_secs(60)))
+                .await
+                .unwrap(),
+        );
+    }
+    let mut ids: Vec<_> = got
+        .iter()
+        .map(|r| (r.id, r.message.client_id.as_str()))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1, 2]);
+    let mut senders: Vec<_> = ids.iter().map(|(_, sender)| *sender).collect();
+    senders.sort_unstable();
+    assert_eq!(senders, ["a", "b"]);
+    // Both tabs see both arrive.
+    for tab in &mut tabs {
+        let mut delivered = std::collections::BTreeSet::new();
+        while delivered.len() < 2 {
+            delivered.insert(
+                tab.until(|msg| match msg {
+                    ServerMsg::Message(r) if r.state == MessageState::Delivered => Some(r.id),
+                    _ => None,
+                })
+                .await,
+            );
+        }
+    }
+    // Over the socket too, the repeat made no third message.
+    assert_eq!(bench.session.messages().await.unwrap().len(), 2);
+}
+
+/// One tab stops reading in the middle of a scene bigger than any socket buffer. The session
+/// and the other tab go on; once it reads again, it gets the newest scene and not all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_tab_holds_nobody_up_and_skips_to_the_newest_scene() {
+    let bench = Bench::new().await;
+    let mut big = scene("big");
+    big.mesh.positions = vec![[1.0; 3]; 2_000_000];
+    big.mesh.normals = vec![[0.0, 0.0, 1.0]; 2_000_000];
+    bench.put("scene.bin", &encode_scene(&big).unwrap());
+    bench.show().await;
+
+    let mut slow = Browser::connect(&bench).await;
+    // It has begun to receive the scene: its status came just before.
+    slow.until(|msg| matches!(msg, ServerMsg::Build(_)).then_some(()))
+        .await;
+    let mut quick = Browser::connect(&bench).await;
+    assert_eq!(quick.until_scene().await.generation, 1);
+    for generation in 2..=4 {
+        bench.scene("small", &Summary::default());
+        assert_eq!(bench.show().await.status.shown, Some(generation));
+        assert_eq!(quick.until_scene().await.generation, generation);
+    }
+    // At most the one it was in the middle of, then the newest.
+    let mut seen = vec![slow.until_scene().await.generation];
+    if seen != [4] {
+        seen.push(slow.until_scene().await.generation);
+    }
+    assert_eq!(seen.last(), Some(&4), "{seen:?}");
+}
+
+/// The same without a socket: what replaces what, and what never gets lost.
+#[tokio::test]
+async fn a_waiting_tab_keeps_every_message_but_only_the_newest_scene() {
+    use crate::serve::outbox::{Frame, Outbox};
+    let outbox = Outbox::default();
+    for generation in 1..=3u8 {
+        outbox.put(|w| w.scene = Some(vec![generation].into()));
+        outbox.failed("x", generation.to_string());
+    }
+    outbox.put(|w| w.closed = true);
+    assert_eq!(outbox.next().await, Some(Frame::Scene(vec![3].into())));
+    for generation in 1..=3 {
+        match outbox.next().await {
+            Some(Frame::Text(msg)) => {
+                assert_eq!(failed(*msg).unwrap().1, generation.to_string());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(outbox.next().await, None);
+}
+
+#[tokio::test]
+async fn a_tab_is_told_about_frames_that_cannot_be_taken() {
+    let bench = Bench::new().await;
+    let mut tab = Browser::connect(&bench).await;
+    for (frame, said) in [
+        ("{".to_string(), "not understood"),
+        ("x".repeat(MAX_CLIENT_FRAME + 1), "at most"),
+    ] {
+        tab.raw(frame).await;
+        let (_, why) = tab.until(failed).await;
+        assert!(why.contains(said), "{why}");
+    }
+    let empty = ViewerMessage {
+        text: String::new(),
+        ..message("a", 0)
+    };
+    tab.say(&ClientMsg::Send(empty)).await;
+    assert_eq!(tab.until(failed).await.0, "message");
+    tab.say(&ClientMsg::SaveParams).await;
+    assert_eq!(tab.until(failed).await.0, "save");
+
+    // Still connected after all that.
+    tab.say(&ClientMsg::Reload).await;
+    tab.until(|msg| match msg {
+        ServerMsg::Build(b) if b.shown == Some(1) => Some(()),
+        _ => None,
+    })
+    .await;
+    tab.say(&ClientMsg::Query {
+        request: 7,
+        generation: 1,
+        query: measure(),
+    })
+    .await;
+    tab.until(|msg| match msg {
+        ServerMsg::Answer { request, result } => {
+            assert!(request == 7 && result.is_ok());
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn another_protocol_version_gets_only_the_hello() {
+    let bench = Bench::new().await;
+    let mut tab = Browser::silent(&bench).await;
+    tab.say(&ClientMsg::Hello {
+        proto: PROTO_VERSION + 1,
+    })
+    .await;
+    match tab.next().await {
+        Some(Got::Msg(ServerMsg::Hello { proto, .. })) => assert_eq!(proto, PROTO_VERSION),
+        other => panic!("{other:?}"),
+    }
+    assert!(tab.next().await.is_none());
+}
+
+#[tokio::test]
+async fn the_end_of_the_session_is_the_last_thing_a_tab_hears() {
+    let bench = Bench::new().await;
+    let mut tab = Browser::connect(&bench).await;
+    tab.greeting().await;
+    soon(bench.session.shutdown()).await;
+    match tab.next().await {
+        Some(Got::Msg(ServerMsg::Agent { link })) => assert_eq!(link, AgentLink::Ended),
+        other => panic!("{other:?}"),
+    }
+    assert!(tab.next().await.is_none());
+}
+
+#[tokio::test]
+async fn a_layout_is_resolved_again_for_every_scene() {
+    let bench = Bench::new().await;
+    let camera = CameraRequest::Named {
+        view: NamedView::Top,
+        fit: vec!["bore".into()],
+    };
+    let request = LayoutRequest {
+        camera: Some(camera),
+        hide: vec!["lid".into()],
+        highlight: vec!["design.datum:7".into()],
+        color_by: ColorBy::Feature,
+        section: None,
+    };
+    let result = bench.session.set_layout(request).await.unwrap();
+    assert!(result.layout.is_none());
+    let mut tab = Browser::connect(&bench).await;
+
+    let two = |order: [(&str, u32); 2]| {
+        let mut scene = scene("two");
+        for (name, line) in order {
+            scene.nodes.push(node(None, NodeRole::Part, name, line));
+        }
+        scene
+            .nodes
+            .push(node(Some(0), NodeRole::Feature, "bore", 7));
+        scene
+    };
+    let layout = |msg| match msg {
+        ServerMsg::Layout(layout) => Some(layout),
+        _ => None,
+    };
+    bench.put(
+        "scene.bin",
+        &encode_scene(&two([("lid", 5), ("box", 6)])).unwrap(),
+    );
+    assert!(bench.show().await.unknown.is_empty());
+    let first = tab.until(layout).await;
+    assert_eq!(
+        (first.generation, &first.hidden, &first.highlight),
+        (1, &vec![1], &vec![3])
+    );
+    let named = CameraSpec::Named {
+        name: NamedView::Top,
+        fit: vec![3],
+    };
+    assert_eq!(first.camera, Some(named.clone()));
+
+    // The nodes moved. The camera is the user's by now; only a new tab gets the agent's.
+    bench.put(
+        "scene.bin",
+        &encode_scene(&two([("box", 5), ("lid", 6)])).unwrap(),
+    );
+    bench.show().await;
+    let second = tab.until(layout).await;
+    assert_eq!(
+        (second.generation, &second.hidden, second.camera),
+        (2, &vec![2], None)
+    );
+    let mut late = Browser::connect(&bench).await;
+    assert_eq!(late.until(layout).await.camera, Some(named));
+
+    bench.scene("without", &Summary::default());
+    assert_eq!(
+        bench.show().await.unknown,
+        ["bore", "lid", "design.datum:7"]
+    );
+}
+
+#[tokio::test]
+async fn the_page_is_served_and_nothing_else() {
+    let bench = Bench::new().await;
+    let url = bench.session.url();
+    let (page, missing) = tokio::task::spawn_blocking(move || {
+        let page = ureq::get(&url).call().unwrap().status();
+        (page, ureq::get(format!("{url}nothing.js")).call())
+    })
+    .await
+    .unwrap();
+    assert_eq!(page, 200);
+    assert!(matches!(missing, Err(ureq::Error::StatusCode(404))));
+}
