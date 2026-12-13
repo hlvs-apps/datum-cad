@@ -43,6 +43,19 @@
 
 ## Architecture
 
+- **[P3] Language-level `color:` attribute on parts (viewer, STEP, 3MF, Fusion)**  
+  **Priority:** P3  
+  **What:** Let the author write `color: <name|rgb>` on a part and carry it through IR, the web
+  viewer, STEP/3MF colors and `datum fusion-push`.  
+  **Why:** The viewer's automatic ID palette + legend gives agents distinct colors, but those
+  colors don't survive export; a chosen color would match across viewer, STEP and Fusion.  
+  **Pros:** stable, author-chosen colors everywhere. **Cons:** language surface (parser, typeck,
+  IR, three exporters) for a cosmetic gain.  
+  **Context:** Deferred by the owner in the web-viewer CEO review 2026-12-12 (decision D3). The
+  lookup command and automatic color-by-part/feature render with a legend JSON shipped instead.
+  Start at LANGUAGE.md §7.5 (part names) and `assembly_export` product colors.  
+  **Effort:** human M / CC+gstack S. **Depends on:** the web viewer (color-by modes).
+
 - **[P3] `PocketToFit` / `InsertionBevel` should lower to existing IR, not their own `ShapeKind` variants**  
   **Priority:** P3  
   The Pillar-5 design (`docs/design/pillar5-import-and-insertion-bevel.md` §4.3) specified
