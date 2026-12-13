@@ -99,6 +99,16 @@ pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, out: &mut Vec<Act
             }
             row("Area", format!("{} mm²", words::num(f.area)));
         });
+        if !of_face {
+            let tip = "Talk about this one face instead of the whole (Alt+click)";
+            if ui
+                .small_button("Select only this face")
+                .on_hover_text(tip)
+                .clicked()
+            {
+                out.push(Action::OnlyFace);
+            }
+        }
     }
     if let Some(p) = pick.point {
         facts(ui, "point", |row| row("Clicked at", words::point(p)));

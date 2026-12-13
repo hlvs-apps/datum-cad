@@ -137,6 +137,16 @@ impl Selection {
         }
     }
 
+    /// From the step to the one face of it that was clicked.
+    pub fn only_face(&mut self, scene: &Scene) {
+        if let Some(last) = self.picks.last_mut() {
+            let met = last.met();
+            if let Some(f) = met.and_then(|(f, _)| scene.faces.get(f as usize)) {
+                *last = Pick::new(scene, f.node, met, PickScope::Face);
+            }
+        }
+    }
+
     /// The breadcrumb: the latest pick becomes `node`, one of those above it.
     pub fn up_to(&mut self, scene: &Scene, node: u32) {
         if let Some(last) = self.picks.last_mut() {

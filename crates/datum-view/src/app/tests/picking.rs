@@ -307,3 +307,12 @@ fn the_pointer_reaches_the_view_but_not_through_the_tools() {
     assert_eq!(rig.view.get().clicks, 1);
     assert!(rig.app().measure.on);
 }
+
+#[test]
+fn the_face_can_be_had_without_the_alt_key() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    rig.click("Go up to 2101_kopf");
+    rig.click("Select only this face");
+    assert_eq!(rig.selected(), ["face of bore_hole"]);
+}

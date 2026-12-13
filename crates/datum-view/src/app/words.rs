@@ -119,7 +119,7 @@ pub fn surface_name(s: &Surface) -> String {
 pub fn surface_facts(s: &Surface) -> Vec<(&'static str, String)> {
     match s {
         Surface::Plane { origin, normal } => {
-            let mut facts = vec![("Faces", direction(*normal))];
+            let mut facts = vec![("Points to", direction(*normal))];
             if let Some(i) = (0..3).find(|i| normal[*i].abs() > 1.0 - 1e-9) {
                 facts.push((["At X", "At Y", "At Z"][i], mm(origin[i])));
             }

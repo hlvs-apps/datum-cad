@@ -339,7 +339,7 @@ fn row(
         x += 18.0;
     }
 
-    // The eye: always where something is hidden, else on the row one points at.
+    // The eye: quiet until something is hidden or one points at it.
     let can_hide = n.role != NodeRole::Feature || seen.hidden.contains(&node);
     let eye = cell(rect.max.x - 26.0, 24.0);
     let mut text_end = rect.max.x - 4.0;
@@ -349,11 +349,15 @@ fn row(
         let er = ui.interact(eye, row_id(node).with("eye"), Sense::CLICK);
         let label = format!("{} {}", if hidden { "Show" } else { "Hide" }, n.name);
         er.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-        if hidden || hovered || er.hovered() || r.has_focus() {
-            let c = if er.hovered() { t.strong } else { t.weak };
-            let icon = if hidden { Icon::EyeOff } else { Icon::Eye };
-            icons::paint(ui.painter(), eye.shrink(5.0), icon, c);
-        }
+        let icon = if hidden { Icon::EyeOff } else { Icon::Eye };
+        let c = if er.hovered() {
+            t.strong
+        } else if hidden || hovered || r.has_focus() {
+            t.weak
+        } else {
+            t.weak.gamma_multiply(0.45)
+        };
+        icons::paint(ui.painter(), eye.shrink(5.0), icon, c);
         if er.on_hover_text(label).clicked() {
             out.push(Action::Hide(node, !hidden));
         }

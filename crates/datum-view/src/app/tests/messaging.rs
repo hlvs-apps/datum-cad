@@ -196,3 +196,26 @@ fn every_state_of_a_message_is_said_in_words() {
     rig.must_say("Yes, 20 mm reach 8 mm into the nut.");
     assert_eq!(rig.app().messages.len(), 2);
 }
+
+#[test]
+fn picking_in_the_middle_of_a_sentence_does_not_lose_the_cursor() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    let text = |rig: &Rig| rig.h.get_by_label("Message to the agent").is_focused();
+    assert!(!text(&rig));
+    rig.type_message("Move this so it aligns with ");
+    // A real press in the view takes the cursor away before the click is known.
+    let middle = rig.app().view_rect.center();
+    rig.h.hover_at(middle);
+    rig.h.drag_at(middle);
+    rig.h.drop_at(middle);
+    rig.h.step();
+    rig.hit("2102_leg", 1, "shift");
+    assert!(text(&rig));
+    rig.h.get_by_label("Message to the agent").type_text("that");
+    rig.settle();
+    rig.key(egui::Key::Enter);
+    let server = rig.server.get();
+    assert_eq!(server.sent()[0].text, "Move this so it aligns with that");
+    assert_eq!(server.sent()[0].picks.len(), 2);
+}

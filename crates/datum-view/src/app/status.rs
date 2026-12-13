@@ -119,6 +119,10 @@ impl ViewerApp {
             BuildState::Idle => {
                 ui.weak("No design yet");
             }
+            // Whether it still runs, nobody here knows.
+            BuildState::Running { .. } if !self.link.online() => {
+                ui.weak("Not connected");
+            }
             BuildState::Running { trigger } => {
                 ui.add(egui::Spinner::new().size(13.0).color(t.accent));
                 let time = words::seconds((self.now - self.build_since).floor());
@@ -311,7 +315,7 @@ impl ViewerApp {
         } else {
             self.title.clone()
         };
-        if self.build.is_none() {
+        if self.build.is_none() || !self.link.online() {
             self.no_server(ui, view);
         } else if matches!(state, Some(BuildState::Idle)) {
             overlay::notice(

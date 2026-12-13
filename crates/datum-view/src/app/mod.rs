@@ -55,6 +55,9 @@ use crate::viewport::{Look, Marked, Snap, Viewport, ViewportOutput};
 /// Narrower than this, the side panels start closed.
 const NARROW: f32 = 900.0;
 
+/// A press and release longer than this, in seconds, is not a click any more.
+const CLICK: f64 = 0.8;
+
 /// The app, the same in the browser and natively.
 pub struct ViewerApp {
     link: Link,
@@ -109,6 +112,8 @@ pub struct ViewerApp {
     readout: String,
     /// Whether the last frame had a text field or a menu that keys belong to.
     keys_taken: bool,
+    /// When the message box last had the cursor.
+    wrote: f64,
 }
 
 #[derive(Default)]
@@ -143,6 +148,8 @@ enum Action {
     },
     /// The breadcrumb: the last pick becomes this node above it.
     UpTo(u32),
+    /// The last pick becomes the face that was clicked.
+    OnlyFace,
     Unpick(usize),
     Hide(u32, bool),
     ToggleHide(u32),
@@ -217,6 +224,7 @@ impl ViewerApp {
             view_rect: Rect::NOTHING,
             readout: String::new(),
             keys_taken: false,
+            wrote: f64::NEG_INFINITY,
         }
     }
 
@@ -589,6 +597,9 @@ impl ViewerApp {
                 query,
             });
         }
+        if ui.memory(|m| m.has_focus(messages::box_id())) {
+            self.wrote = self.now;
+        }
         self.keys_taken = ui.ctx().text_edit_focused() || ui.ctx().any_popup_open();
     }
 
@@ -787,6 +798,10 @@ impl ViewerApp {
             return;
         }
         self.selection.click(&scene, &click);
+        // "Move this", click, "so it aligns with that", click: the sentence goes on.
+        if self.now - self.wrote < CLICK {
+            self.draft.focus = true;
+        }
         if click.hit.is_some() {
             self.new_subject(click.shift);
         }
@@ -897,6 +912,7 @@ impl ViewerApp {
                 self.selection.up_to(&scene, node);
                 self.tree.show_node(&scene, node);
             }
+            Action::OnlyFace => self.selection.only_face(&scene),
             Action::Unpick(i) => {
                 if i < self.selection.picks.len() {
                     self.selection.picks.remove(i);

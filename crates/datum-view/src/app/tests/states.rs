@@ -190,6 +190,12 @@ fn when_the_agent_is_gone_one_can_look_but_not_talk() {
         let node = rig.h.get_by_label(name);
         assert!(node.accesskit_node().is_disabled(), "{name}");
     }
+    // The server closes the line right after; that is not a lost connection.
+    rig.server.get().down = true;
+    rig.server.get().hang_up();
+    rig.settle();
+    rig.must_say("The agent session has ended");
+    assert!(!rig.says("Connection lost"));
 }
 
 #[test]
