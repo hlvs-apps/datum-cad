@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "rust/cxx.h"
@@ -28,12 +29,60 @@ namespace datum_occt {
 struct ImportResult;
 struct MateResult;
 
+// Where the faces of one arena shape come from, recorded by the operation that built it
+// while its OCCT builder is alive (the builder holds the history, and dies with the call).
+// Operands are arena handles: an operand is always older than its result, so it is live as
+// long as the result is. A face is named by its position in the shape's face map
+// (TopExp::MapShapes(FACE)). Recording reads what the operation computed; it never changes a
+// shape.
+struct FaceHist {
+  enum Kind : std::uint8_t {
+    Unknown = 0,  // no history (an import, a read-back shape, a failed recording)
+    New = 1,      // every face was made by the operation
+    Same = 2,     // the faces of `of`, in its order (a move, a mirror)
+    Shared = 3,   // every face IS a face of an operand (a compound, a piece of one); which
+                  // one is looked up when asked, so grouping shapes stays free
+    Table = 4,    // per face, the operand face it was taken over from, or made here
+  };
+  struct Sources {
+    std::vector<std::size_t> operands;
+    // Table: per face 0 (made here) or 1 + the position of its source among the faces of
+    // all operands, one operand after the other; `starts[i]` is operand i's first position.
+    std::vector<std::uint32_t> starts;
+    std::vector<std::uint32_t> faces;
+  };
+  Kind kind = Unknown;
+  std::size_t of = 0;
+  std::unique_ptr<Sources> sources;
+
+  static FaceHist made() {
+    FaceHist h;
+    h.kind = New;
+    return h;
+  }
+  static FaceHist same(std::size_t operand) {
+    FaceHist h;
+    h.kind = Same;
+    h.of = operand;
+    return h;
+  }
+  static FaceHist shared(std::vector<std::size_t> operands) {
+    FaceHist h;
+    h.kind = Shared;
+    h.sources = std::make_unique<Sources>();
+    h.sources->operands = std::move(operands);
+    return h;
+  }
+};
+
 // Shapes MOVED out of one context's arena (`OcctCtx::arena_export`) into another's
 // (`OcctCtx::arena_import`): how a parallel lowering's worker hands the shapes it built
 // to the context that lowers the design. The bundle owns its shapes exclusively — the
 // exporting arena no longer holds them — so it may cross threads.
 struct ShapeBundle {
   std::vector<TopoDS_Shape> shapes;
+  // `OcctCtx::hists` of those shapes, an operand named by its position in `shapes`.
+  std::vector<FaceHist> hists;
 };
 
 // What `common_volume`'s booleans learn about their operands that depends on the operand alone
@@ -64,11 +113,21 @@ struct OcctCtx {
   std::vector<TopoDS_Shape> shapes;
   // Per-slot generation: the `epoch` current when the slot was filled.
   std::vector<std::uint32_t> gens;
+  // Per-slot face history, released with the slot.
+  std::vector<FaceHist> hists;
   // Advances once per (non-empty) `arena_truncate`; new slots are stamped with it.
   std::uint32_t epoch = 0;
 
-  // Append `s` to the arena and return its (generation-tagged) handle.
-  std::size_t push(const TopoDS_Shape& s);
+  // Append `s` to the arena and return its (generation-tagged) handle. Without `hist` the
+  // shape's faces have no known history.
+  std::size_t push(const TopoDS_Shape& s, FaceHist hist = FaceHist());
+  // The face history of `h`: the kind (`FaceHist::Kind`), its operands and, for a `Shared`
+  // (looked up here) or `Table` one, two numbers per face: the operand's position and the
+  // face's position in that operand, or 0xFFFFFFFF twice for a face made by the operation.
+  std::uint8_t face_history(std::size_t h, rust::Vec<std::size_t>& operands,
+                            rust::Vec<std::uint32_t>& faces) const;
+  // The number of faces of `h` (the size of its face map).
+  std::size_t face_total(std::size_t h) const;
 
   // Arena mark / truncate (P3 — bounded memory in long sampling loops). A MARK is the
   // pair (`arena_len()`, `arena_epoch()`). `arena_truncate(len, epoch)` releases every
