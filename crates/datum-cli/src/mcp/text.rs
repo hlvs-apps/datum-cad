@@ -21,8 +21,9 @@ pub fn num(x: f64) -> String {
 }
 
 pub fn vec3(v: [f64; 3]) -> String {
-    // Kernel noise around zero is not worth reading in a position.
-    let v = v.map(|x| if x.abs() < 1e-7 { 0.0 } else { x });
+    // Kernel noise around zero is not worth reading in a position. Its boxes are 1e-7 wider
+    // than what is in them.
+    let v = v.map(|x| if x.abs() < 1e-6 { 0.0 } else { x });
     format!("({}, {}, {})", num(v[0]), num(v[1]), num(v[2]))
 }
 
@@ -544,6 +545,7 @@ mod tests {
         // Not "0": a gap of 4 nm is a gap.
         assert_eq!(num(0.000004), "4.0e-6");
         assert_eq!(vec3([1e-16, -2.5, 1000.0]), "(0, -2.5, 1000)");
+        assert_eq!(vec3([-1.0000000000000001e-7, 14.0, 0.0]), "(0, 14, 0)");
     }
 
     #[test]

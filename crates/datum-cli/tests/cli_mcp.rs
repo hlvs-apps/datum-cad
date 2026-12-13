@@ -458,7 +458,7 @@ async fn a_name_that_does_not_exist_comes_back_with_the_closest() {
         .refused("layout", json!({"highlight": ["plate.datum:999:3"]}))
         .await;
     assert!(
-        why.contains("`plate.datum:999`") && !why.contains("marked"),
+        why.contains("`plate.datum:999`") && why.contains("nothing marked"),
         "{why}"
     );
     let why = agent.refused("layout", json!({"only": ["lidd"]})).await;

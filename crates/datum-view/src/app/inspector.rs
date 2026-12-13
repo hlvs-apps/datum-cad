@@ -40,7 +40,7 @@ pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, alone: bool, out:
         of_face || node.role == datum_view_proto::NodeRole::Feature,
     ) {
         if !f.exact {
-            approximate(ui);
+            approximate(ui, node);
         }
     }
     ui.horizontal_wrapped(|ui| {
@@ -219,23 +219,22 @@ fn what_it_is(scene: &Scene, pick: &Pick, node: &Node) -> String {
     text
 }
 
-fn approximate(ui: &mut Ui) {
+fn approximate(ui: &mut Ui, node: &Node) {
     let t = tokens(ui);
+    let why = if node.kind == "import_geometry" {
+        "This shape was read from a file. Nothing inside it has a line of its own; the line \
+         named here is the one that reads the file."
+    } else {
+        "The operation that made this face does not record which of its inputs it came from. So \
+         this names the operation itself, and the exact line may be one of those inside it."
+    };
     egui::Frame::new()
         .stroke(egui::Stroke::new(1.0, t.warn))
         .corner_radius(6)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.label(RichText::new("approximate").color(t.warn));
-            ui.label(
-                RichText::new(
-                    "The operation that made this face does not record which of its inputs it \
-                     came from. So this names the operation itself, and the exact line may be \
-                     one of those inside it.",
-                )
-                .small()
-                .color(t.weak),
-            );
+            ui.label(RichText::new(why).small().color(t.weak));
         });
 }
 

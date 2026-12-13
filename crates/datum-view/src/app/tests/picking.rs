@@ -82,6 +82,16 @@ fn an_approximate_face_is_called_so() {
     assert!(tag(&rig));
     rig.must_say("does not record which of its inputs");
     rig.must_say("No line of the source makes this directly");
+
+    // A file has no inputs.
+    let mut read = demo::scene(13);
+    let screw = demo::node(&read, "M6x20_ISO4762", 0);
+    read.nodes[screw as usize].kind = "import_geometry".into();
+    rig.server.get().rebuilt(read);
+    rig.settle();
+    rig.hit("M6x20_ISO4762", 0, "alt");
+    assert!(tag(&rig));
+    rig.must_say("This shape was read from a file");
 }
 
 #[test]
