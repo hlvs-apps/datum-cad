@@ -1100,17 +1100,22 @@ async fn apply_layout(
         }
     }
 
+    // Only what had an effect: an agent believes "marked: …" more than the line above it.
+    let done = |names: &[String]| -> Option<String> {
+        let found: Vec<&str> = names
+            .iter()
+            .filter(|n| !unknown.contains(n))
+            .map(String::as_str)
+            .collect();
+        (!found.is_empty()).then(|| found.join(", "))
+    };
     let mut said = Vec::new();
     if args.only.is_empty() {
-        if !hide.is_empty() {
-            said.push(format!("hidden: {}", hide.join(", ")));
-        }
+        said.extend(done(&hide).map(|names| format!("hidden: {names}")));
     } else {
-        said.push(format!("only {} visible", args.only.join(", ")));
+        said.extend(done(&args.only).map(|names| format!("only {names} visible")));
     }
-    if !args.highlight.is_empty() {
-        said.push(format!("marked: {}", args.highlight.join(", ")));
-    }
+    said.extend(done(&lines(&args.highlight)).map(|names| format!("marked: {names}")));
     if args.camera.is_some() || args.view.is_some() || !args.frame.is_empty() {
         said.push("camera moved".to_string());
     }

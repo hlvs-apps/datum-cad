@@ -437,6 +437,7 @@ fn row(
     if seen.highlight.contains(&node) {
         note("● marked".into(), t.warn);
     }
+    let cut_off = after - 6.0 > text_end;
 
     let toggle = r.clicked()
         && open.is_some()
@@ -452,6 +453,11 @@ fn row(
     if r.has_focus() {
         keys_on_row(ui, tree, rows, i, out);
     }
+    let r = if cut_off {
+        r.on_hover_text(format!("{}\n{}", n.name, n.kind))
+    } else {
+        r
+    };
     r.context_menu(|ui| menu(ui, seen, node, out));
     hovered
 }

@@ -139,7 +139,7 @@ fn a_design_without_parts_says_how_to_emit_one() {
     };
     let rig = Rig::new(server);
     rig.must_say("This design makes nothing");
-    rig.must_say("emit bracket();");
+    rig.must_say("emit\u{a0}bracket();");
 }
 
 #[test]

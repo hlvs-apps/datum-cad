@@ -176,13 +176,15 @@ fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
                 .clamping(egui::SliderClamping::Never),
         )
         .accessible_name("Where the section is");
-        ui.add(
-            egui::DragValue::new(&mut s.offset)
-                .speed(((hi - lo) / 400.0).max(0.001))
-                .max_decimals(2)
-                .suffix(" mm"),
-        )
-        .accessible_name("Section position");
+        // As wide for `0.00` as for `-173.72`: the card is centred and would dance while one
+        // drags the slider.
+        let size = egui::vec2(84.0, ui.spacing().interact_size.y);
+        let number = egui::DragValue::new(&mut s.offset)
+            .speed(((hi - lo) / 400.0).max(0.001))
+            .fixed_decimals(2)
+            .suffix(" mm");
+        ui.add_sized(size, number)
+            .accessible_name("Section position");
         if icons::button(ui, Icon::Flip, "Keep the other side", "", false).clicked() {
             s.flipped = !s.flipped;
         }
@@ -240,16 +242,18 @@ pub fn measuring(ui: &Ui, view: Rect, m: &Measure, online: bool, out: &mut Vec<A
                     }
                 });
             });
-            egui::ScrollArea::vertical()
-                .max_height((view.height() - 160.0).max(80.0))
-                .auto_shrink([false, true])
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for (i, e) in m.entries.iter().enumerate() {
-                        ui.separator();
-                        ui.push_id(i, |ui| entry(ui, e, i, online, out));
-                    }
-                });
+            if !m.entries.is_empty() {
+                egui::ScrollArea::vertical()
+                    .max_height((view.height() - 160.0).max(80.0))
+                    .auto_shrink([false, true])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for (i, e) in m.entries.iter().enumerate() {
+                            ui.separator();
+                            ui.push_id(i, |ui| entry(ui, e, i, online, out));
+                        }
+                    });
+            }
             let hint = if m.open {
                 "Click a second thing for the distance to it."
             } else if m.entries.is_empty() {

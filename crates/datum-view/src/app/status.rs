@@ -367,8 +367,8 @@ impl ViewerApp {
                 view,
                 false,
                 "This design makes nothing",
-                "It builds without errors, but emits no part. Add a line like  emit bracket();  \
-                 to main, then press Reload.",
+                "It builds without errors, but emits no part. Add a line like \
+                 emit\u{a0}bracket(); to main, then press Reload.",
                 none,
             );
         } else if matches!(state, Some(BuildState::Done { .. })) {

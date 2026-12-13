@@ -368,7 +368,9 @@ impl ViewerApp {
         if self.scene.is_some() {
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
-            self.measure.clear();
+            // A cut or a measurement of the old design says nothing about the next one.
+            self.measure.leave();
+            self.section = Section::default();
             self.scene = None;
             self.look.hidden.clear();
             self.look.highlight.clear();
@@ -567,16 +569,18 @@ impl ViewerApp {
             .show_collapsible(ui, &mut right, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match &self.scene {
-                        Some(s) => {
-                            let around = inspector::Around {
-                                alone: self.alone,
-                                measuring: self.measure.on,
-                            };
-                            inspector::show(ui, s, &self.selection, around, &mut out);
-                        }
-                        None => {
-                            ui.weak("Details of what you click appear here.");
+                    .show(ui, |ui| {
+                        match self.scene.as_ref().filter(|s| !s.faces.is_empty()) {
+                            Some(s) => {
+                                let around = inspector::Around {
+                                    alone: self.alone,
+                                    measuring: self.measure.on,
+                                };
+                                inspector::show(ui, s, &self.selection, around, &mut out);
+                            }
+                            None => {
+                                ui.weak("Details of what you click appear here.");
+                            }
                         }
                     });
             });

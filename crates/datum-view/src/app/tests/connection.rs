@@ -115,6 +115,8 @@ fn another_design_in_the_same_session_keeps_the_conversation() {
     server.messages = messaging::conversation();
     let mut rig = Rig::new(server);
     rig.hit("plate", 0, "");
+    rig.key(egui::Key::S);
+    rig.key(egui::Key::M);
     rig.server.get().open("gear.datum");
     rig.settle();
     rig.must_say("gear.datum");
@@ -128,6 +130,7 @@ fn another_design_in_the_same_session_keeps_the_conversation() {
     rig.server.get().rebuilt(gear);
     rig.settle();
     rig.must_say("part_2, part");
+    assert!(rig.view.get().look.section.is_none() && !rig.app().measure.on);
     // The old viewpoint says nothing about another design.
     let views = rig.view.get().views.clone();
     assert_eq!(views, [(NamedView::Iso, vec![])]);
