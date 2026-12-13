@@ -77,6 +77,8 @@ pub struct ExportPlan {
     pub nuts: usize,
     /// How many are springs at their operating poses.
     pub springs: usize,
+    /// The site of each of those springs, in item order.
+    pub spring_sites: Vec<crate::spring::SpringSiteId>,
 }
 
 impl ExportPlan {
@@ -506,6 +508,37 @@ pub fn plan_spring_assembly(
     plan_assembly_with_warnings(design, &graph, &solved, Some(root), backend).map(Some)
 }
 
+/// One emitted deliverable with every body at its solved place: what the viewer shows.
+#[derive(Clone, Debug)]
+pub struct DeliverablePlan {
+    /// Its connector graph; member `i` is item `i` of the plan.
+    pub graph: AssemblyGraph,
+    pub solved: SolveResult,
+    pub plan: ExportPlan,
+    /// The lowering's non-fatal warnings.
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Plan deliverable `root` for the viewer: the bodies [`plan_assembly_export`] writes, for
+/// any emitted shape. A member no connector reaches stays where it was built, as `datum
+/// draw` shows it, instead of being refused.
+pub fn plan_deliverable(
+    design: &Design,
+    root: ShapeId,
+    backend: &mut impl GeometryBackend,
+) -> Result<DeliverablePlan, Vec<Diagnostic>> {
+    let graph = crate::assembly::build_graph_for(design, root);
+    let solved = crate::assembly::solve(design, &graph);
+    let (plan, warnings) =
+        plan_assembly_with_warnings(design, &graph, &solved, Some(root), backend)?;
+    Ok(DeliverablePlan {
+        graph,
+        solved,
+        plan,
+        warnings,
+    })
+}
+
 fn plan_assembly_with_warnings(
     design: &Design,
     graph: &AssemblyGraph,
@@ -567,6 +600,7 @@ fn plan_assembly_with_warnings(
         backend,
     )?;
     let n_springs = springs.len();
+    let spring_sites = springs.iter().map(|s| s.pose.site()).collect();
     for spring in springs {
         let local = lower_spring_body(design, &spring.pose, backend)?;
         let handle = place(backend, local, &spring.pose.frame())
@@ -587,6 +621,7 @@ fn plan_assembly_with_warnings(
             fasteners: n_fasteners,
             nuts: n_nuts,
             springs: n_springs,
+            spring_sites,
         },
         warnings,
     ))
