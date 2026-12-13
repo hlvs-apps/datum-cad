@@ -1,0 +1,1201 @@
+//! What each tool does. Every answer is a short text the agent can act on without a picture,
+//! and the same facts as data.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, SystemTime};
+
+use datum_view_proto::{
+    Answer, BuildState, BuildStatus, Curve, Diagnostic, MessageRecord, MessageState, NodeRole,
+    Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
+};
+use rmcp::service::{Peer, RoleServer};
+use serde_json::{json, Value};
+use tokio::sync::{watch, Mutex};
+
+use super::args::*;
+use super::names::{self, face_id, node_id, Resolved};
+use super::push::{self, Push};
+use super::text::{self, indented, num, vec3};
+use crate::serve::{
+    self, Answered, CameraRequest, LayoutRequest, Open, Panel, SessionConfig, SessionError,
+    SessionHandle,
+};
+
+/// `inbox` without `wait_seconds`. Below the 60 s after which some clients give up on a call.
+const INBOX_WAIT: f64 = 50.0;
+/// Below the 30 min of silence after which Claude Code gives up on a call.
+const INBOX_MAX_WAIT: f64 = 1500.0;
+
+/// What a tool hands back.
+pub struct Reply {
+    pub text: String,
+    pub data: Value,
+    /// What was asked for did not happen; `text` says why and what to do.
+    pub failed: bool,
+}
+
+impl Reply {
+    fn ok(text: String, data: Value) -> Self {
+        Reply {
+            text,
+            data,
+            failed: false,
+        }
+    }
+}
+
+/// A refused call: the sentence for the agent.
+type Refused = String;
+
+pub struct Tools {
+    bind: SocketAddr,
+    build_timeout: Duration,
+    session: Mutex<Option<Session>>,
+    push: Arc<Push>,
+    /// Counts the calls of `inbox`: a newer one ends an older one that still waits.
+    inbox_calls: watch::Sender<u64>,
+    /// The build this side asked for last, and when its source was read.
+    read_at: StdMutex<Option<(u64, SystemTime)>>,
+}
+
+#[derive(Clone)]
+struct Session {
+    handle: SessionHandle,
+    design: PathBuf,
+}
+
+impl Tools {
+    pub fn new(bind: SocketAddr, build_timeout: Duration) -> Self {
+        Tools {
+            bind,
+            build_timeout,
+            session: Mutex::new(None),
+            push: Arc::new(Push::new()),
+            inbox_calls: watch::Sender::new(0),
+            read_at: StdMutex::new(None),
+        }
+    }
+
+    pub fn push(&self) -> &Push {
+        &self.push
+    }
+
+    pub async fn shutdown(&self) {
+        if let Some(session) = self.session.lock().await.take() {
+            session.handle.shutdown().await;
+        }
+    }
+
+    async fn session(&self) -> Result<Session, Refused> {
+        self.session.lock().await.clone().ok_or_else(|| {
+            "no design is open yet. Call open(design = \"/path/to/design.datum\") first".to_string()
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // open, show
+    // -----------------------------------------------------------------------
+
+    pub async fn open(&self, peer: &Peer<RoleServer>, args: OpenArgs) -> Result<Reply, Refused> {
+        let design = find_design(&args.design)?;
+        // A layout that makes no sense is refused before anything is built.
+        if let Some(layout) = &args.layout {
+            check_layout(layout)?;
+        }
+        let panel = args.function.as_ref().map(|function| Panel {
+            function: Some(function.clone()),
+            output: wrapper_path(&design, function),
+            pins: Default::default(),
+        });
+        let wrapper = panel.as_ref().map(|p| p.output.clone());
+        let handle = self.start(peer, &design).await?;
+        handle
+            .open(Open {
+                design: design.clone(),
+                panel,
+            })
+            .await
+            .map_err(|e| refused(&e, "The design was not opened"))?;
+        let mut reply = self.build(&handle, &design).await?;
+        let mut notes = Vec::new();
+        if let Some(layout) = &args.layout {
+            let (said, data, ok) = apply_layout(&handle, layout).await?;
+            notes.push(said);
+            reply.data["layout"] = data;
+            reply.failed |= !ok;
+        }
+        if let Some(path) = wrapper {
+            notes.push(format!(
+                "The user can try the part's parameters in the panel; Save writes {}. The values \
+                 are in that file afterwards, use them in the source.",
+                path.display()
+            ));
+            reply.data["wrapper"] = json!(path);
+        }
+        let url = handle.url();
+        let status = handle.status().await.map_err(|e| ended(&e))?;
+        let mut link = format!("Give the user this link: {url}");
+        if self.bind.ip().is_unspecified() {
+            link.push_str(&format!(
+                " (from another machine: this machine's address, port {})",
+                handle.address().port()
+            ));
+        }
+        notes.push(link);
+        let (how, mode) = self.arrival();
+        notes.push(how);
+        reply.text = format!("{}\n\n{}", reply.text, notes.join("\n"));
+        reply.data["url"] = json!(url);
+        reply.data["messages_arrive"] = json!(mode);
+        reply.data["viewers"] = json!(status.viewers);
+        Ok(reply)
+    }
+
+    /// The running session, or a new one. The port is opened only now: most agent sessions
+    /// never look at a design.
+    async fn start(
+        &self,
+        peer: &Peer<RoleServer>,
+        design: &Path,
+    ) -> Result<SessionHandle, Refused> {
+        let mut slot = self.session.lock().await;
+        if let Some(session) = slot.as_mut() {
+            session.design = design.to_path_buf();
+            return Ok(session.handle.clone());
+        }
+        let mut cfg = SessionConfig::new().map_err(|e| {
+            format!(
+                "cannot find the datum binary that builds for the viewer: {e}. Restart this server"
+            )
+        })?;
+        cfg.bind = self.bind;
+        cfg.build_timeout = self.build_timeout;
+        let handle = serve::start(cfg).await.map_err(|e| {
+            format!(
+                "the viewer cannot listen on {}: {e}. Probably another datum viewer uses that \
+                 port. Ask the user to start this server with another --bind address, or without \
+                 --bind, which takes a free port",
+                self.bind
+            )
+        })?;
+        tokio::spawn(push::run(handle.clone(), peer.clone(), self.push.clone()));
+        *slot = Some(Session {
+            handle: handle.clone(),
+            design: design.to_path_buf(),
+        });
+        Ok(handle)
+    }
+
+    /// How the user's messages reach this agent.
+    fn arrival(&self) -> (String, &'static str) {
+        if self.push.proven() {
+            (
+                "Messages of the user arrive by themselves as <channel> events with a \
+                 message_id. Do not wait in inbox; when you have nothing left to do, end your turn."
+                    .to_string(),
+                "push",
+            )
+        } else {
+            (
+                "Messages of the user wait in inbox: call it whenever you would otherwise end \
+                 your turn, and again when it comes back empty. Should a <channel> event of this \
+                 server say that a message is waiting, do what it says: messages then arrive by \
+                 themselves."
+                    .to_string(),
+                "inbox",
+            )
+        }
+    }
+
+    pub async fn show(&self) -> Result<Reply, Refused> {
+        let Session { handle, design } = self.session().await?;
+        let mut reply = self.build(&handle, &design).await?;
+        let status = handle.status().await.map_err(|e| ended(&e))?;
+        let mut notes = Vec::new();
+        if status.viewers == 0 {
+            notes.push(format!(
+                "Nobody has the viewer open. The link is {}",
+                handle.url()
+            ));
+        }
+        if status.queued > 0 && !self.push.proven() {
+            notes.push(format!(
+                "{} from the user waiting: call inbox.",
+                count(status.queued, "message is", "messages are")
+            ));
+        }
+        if !notes.is_empty() {
+            reply.text = format!("{}\n\n{}", reply.text, notes.join("\n"));
+        }
+        reply.data["url"] = json!(handle.url());
+        reply.data["viewers"] = json!(status.viewers);
+        reply.data["messages_waiting"] = json!(status.queued);
+        Ok(reply)
+    }
+
+    /// Build and wait, and say how it went.
+    async fn build(&self, handle: &SessionHandle, design: &Path) -> Result<Reply, Refused> {
+        let started = SystemTime::now();
+        let shown = handle
+            .show()
+            .await
+            .map_err(|e| refused(&e, "Nothing was built"))?;
+        if shown.status.generation == shown.asked {
+            if let Ok(mut read_at) = self.read_at.lock() {
+                *read_at = Some((shown.asked, started));
+            }
+        }
+        let scene = handle.scene().await;
+        let mut reply = build_reply(&shown.status, scene.as_deref(), design);
+        if !shown.unknown.is_empty() {
+            if let Some(scene) = &scene {
+                reply
+                    .text
+                    .push_str("\nThe layout names things this build does not have:\n");
+                reply
+                    .text
+                    .push_str(&indented(&unknown_text(scene, &shown.unknown), "  "));
+            }
+            reply.data["unknown_in_layout"] = json!(shown.unknown);
+        }
+        Ok(reply)
+    }
+
+    /// The sentence for an answer that is older than the source; `None` when it is not.
+    async fn staleness(&self, session: &Session, generation: u64, failed: bool) -> Option<String> {
+        if failed {
+            return Some(format!(
+                "STALE: the last build failed, so this is about build {generation}, which is older \
+                 than the source. Fix the errors and call show."
+            ));
+        }
+        let read = self.read_at.lock().ok().and_then(|r| *r);
+        let (built, at) = read.filter(|(g, _)| *g == generation)?;
+        let scene = session.handle.scene().await?;
+        let design = session.design.clone();
+        let edited = tokio::task::spawn_blocking(move || edited_since(&scene, &design, at))
+            .await
+            .ok()??;
+        Some(format!(
+            "STALE: {edited} was changed after build {built}, so this is about the older source. \
+             Call show first if your change matters here."
+        ))
+    }
+
+    // -----------------------------------------------------------------------
+    // layout
+    // -----------------------------------------------------------------------
+
+    pub async fn layout(&self, args: LayoutArgs) -> Result<Reply, Refused> {
+        check_layout(&args)?;
+        let Session { handle, .. } = self.session().await?;
+        let (text, data, ok) = apply_layout(&handle, &args).await?;
+        Ok(Reply {
+            text,
+            data,
+            failed: !ok,
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // inbox, reply
+    // -----------------------------------------------------------------------
+
+    pub async fn inbox(&self, args: InboxArgs) -> Result<Reply, Refused> {
+        let wait = args.wait_seconds.unwrap_or(INBOX_WAIT);
+        if !wait.is_finite() || wait < 0.0 {
+            return Err("wait_seconds must be 0 or more".to_string());
+        }
+        let wait = wait.min(INBOX_MAX_WAIT);
+        let session = self.session().await?;
+        let handle = &session.handle;
+
+        // A caller that gave up without telling would swallow the next message, so only the
+        // newest call waits.
+        let mut mine = 0;
+        self.inbox_calls.send_modify(|n| {
+            *n += 1;
+            mine = *n;
+        });
+        let mut calls = self.inbox_calls.subscribe();
+
+        let mut notes = Vec::new();
+        let proves = match args.push_code.as_deref() {
+            None => false,
+            Some(_) if self.push.proven() => true,
+            Some(code) => {
+                let right = self.push.matches(code);
+                if !right {
+                    notes.push(
+                        "That push_code is not the one this server sent, so messages still wait \
+                         in inbox."
+                            .to_string(),
+                    );
+                }
+                right
+            }
+        };
+        // What waits is handed over here, before the pusher may take it.
+        let wait = if proves || self.push.proven() {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(wait)
+        };
+        let records = tokio::select! {
+            got = handle.inbox(wait) => got.map_err(|e| ended(&e))?,
+            _ = calls.wait_for(|n| *n != mine) => {
+                return Ok(Reply::ok(
+                    "Another inbox call took over; this one got no message.".to_string(),
+                    json!({"messages": []}),
+                ));
+            }
+        };
+        if proves {
+            self.push.prove();
+        }
+        let status = handle.status().await.map_err(|e| ended(&e))?;
+        let scene = handle.scene().await;
+        let now = scene.as_ref().map(|s| s.generation);
+
+        let mut said = Vec::new();
+        if records.is_empty() {
+            said.push(if wait.is_zero() {
+                "No new message.".to_string()
+            } else {
+                format!("No message in {} s.", num(wait.as_secs_f64()))
+            });
+            if status.viewers == 0 {
+                said.push(format!(
+                    "Nobody has the viewer open. The link is {}",
+                    handle.url()
+                ));
+            }
+            if !self.push.proven() {
+                said.push(
+                    "Call inbox again to go on waiting, or carry on with your work: messages \
+                     stay here until you read them."
+                        .to_string(),
+                );
+            }
+        } else {
+            if records.len() > 1 {
+                said.push(format!(
+                    "{} messages from the user, oldest first.",
+                    records.len()
+                ));
+            }
+            for record in &records {
+                said.push(message_text(record, now));
+            }
+            let built = now.unwrap_or(0);
+            if let Some(note) = self.staleness(&session, built, status.build.stale()).await {
+                said.push(note);
+            }
+        }
+        if self.push.proven() {
+            notes.push(self.arrival().0);
+        }
+        said.append(&mut notes);
+        Ok(Reply::ok(
+            said.join("\n\n"),
+            json!({
+                "messages": records.iter().map(|r| message_json(r, now)).collect::<Vec<_>>(),
+                "messages_arrive": self.arrival().1,
+                "viewers": status.viewers,
+            }),
+        ))
+    }
+
+    pub async fn reply(&self, args: ReplyArgs) -> Result<Reply, Refused> {
+        let Session { handle, .. } = self.session().await?;
+        let text = args.text.trim();
+        if text.is_empty() {
+            return Err("the text is empty: say what you changed, or what you want to know".into());
+        }
+        match handle.reply(args.message_id, text.to_string()).await {
+            Ok(record) => {
+                let status = handle.status().await.map_err(|e| ended(&e))?;
+                let seen = if status.viewers == 0 {
+                    "The viewer is not open right now; the user sees it when it is."
+                } else {
+                    "The user sees it under the message."
+                };
+                Ok(Reply::ok(
+                    format!("Sent as an answer to message {}. {seen}", record.id),
+                    json!({"message_id": record.id, "answers": record.replies.len()}),
+                ))
+            }
+            Err(SessionError::NoSuchMessage(id)) => {
+                let all = handle.messages().await.map_err(|e| ended(&e))?;
+                let open: Vec<String> = all
+                    .iter()
+                    .filter(|m| m.state == MessageState::Delivered)
+                    .map(|m| m.id.to_string())
+                    .collect();
+                Err(if open.is_empty() {
+                    format!("there is no message {id}, and no message waits for an answer")
+                } else {
+                    format!(
+                        "there is no message {id}. Still without an answer: {}",
+                        open.join(", ")
+                    )
+                })
+            }
+            Err(e) => Err(refused(&e, "The answer was not sent")),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // lookup, measure, section
+    // -----------------------------------------------------------------------
+
+    pub async fn lookup(&self, args: LookupArgs) -> Result<Reply, Refused> {
+        let point = args.point.point()?;
+        let session = self.session().await?;
+        let answered = ask(&session, None, Query::Lookup { point }).await?;
+        let Answer::Lookup(found) = &answered.answer else {
+            return Err(wrong_answer());
+        };
+        let generation = answered.generation;
+        let mut lines = vec![if found.distance < 1e-6 {
+            format!("{} lies on:", vec3(point))
+        } else {
+            format!(
+                "{} is {} mm away from the nearest face, which belongs to:",
+                vec3(point),
+                num(found.distance)
+            )
+        }];
+        lines.push(indented(&text::pick(&found.pick, Some(generation)), "  "));
+        let mut data = text::pick_json(&found.pick, Some(generation));
+        data["distance_mm"] = json!(found.distance);
+        data["face_id"] = json!(face_id(found.face, generation));
+        if let Some(scene) = session
+            .handle
+            .scene()
+            .await
+            .filter(|s| s.generation == generation)
+        {
+            let (said, around) = text::face_and_edges(&scene, found.face);
+            lines.push(format!("For measure, {said}"));
+            data["edges"] = around["edges"].clone();
+            data["edge_count"] = around["edge_count"].clone();
+            if let Some(face) = scene.faces.get(found.face as usize) {
+                let id = node_id(face.node, generation);
+                lines.push(format!("the whole step: {id}"));
+                data["step_id"] = json!(id);
+            }
+        }
+        self.answer(&session, &answered, lines.join("\n"), data)
+            .await
+    }
+
+    pub async fn measure(&self, args: MeasureArgs) -> Result<Reply, Refused> {
+        let session = self.session().await?;
+        let scene = current_scene(&session).await?;
+        let a = resolve_in(&scene, &args.a)?;
+        let b = match &args.b {
+            Some(b) => Some(resolve_in(&scene, b)?),
+            None => None,
+        };
+        let query = Query::Measure {
+            a: a.target,
+            b: b.map(|b| b.target),
+        };
+        let answered = ask(&session, Some(scene.generation), query).await?;
+        let Answer::Measure(m) = &answered.answer else {
+            return Err(wrong_answer());
+        };
+        let mut head = format!("a: {}", target_text(&scene, &a.target));
+        if let Some(b) = &b {
+            head.push_str(&format!("\nb: {}", target_text(&scene, &b.target)));
+        }
+        let text = format!("{head}\n{}", text::measurement(m));
+        // Absent means "has no meaning here", so it is left out instead of sent as null.
+        let mut data = serde_json::to_value(m).unwrap_or(Value::Null);
+        if let Some(fields) = data.as_object_mut() {
+            fields.retain(|_, v| !v.is_null());
+        }
+        self.answer(&session, &answered, text, json!({"measured": data}))
+            .await
+    }
+
+    pub async fn section(&self, args: SectionArgs) -> Result<Reply, Refused> {
+        let plane = args.plane.plane()?;
+        let session = self.session().await?;
+        let answered = ask(&session, None, Query::Section { plane }).await?;
+        let Answer::Section(outline) = &answered.answer else {
+            return Err(wrong_answer());
+        };
+        let scene = current_scene(&session).await?;
+        let (text, data) = section_text(&scene, &plane, &outline.curves);
+        self.answer(&session, &answered, text, data).await
+    }
+
+    /// An exact answer with the build it is about.
+    async fn answer(
+        &self,
+        session: &Session,
+        answered: &Answered,
+        mut text: String,
+        mut data: Value,
+    ) -> Result<Reply, Refused> {
+        let stale = self
+            .staleness(session, answered.generation, answered.stale)
+            .await;
+        data["build"] = json!(answered.generation);
+        data["stale"] = json!(stale.is_some());
+        if let Some(note) = stale {
+            text = format!("{note}\n{text}");
+        }
+        Ok(Reply::ok(text, data))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Refusals
+// ---------------------------------------------------------------------------
+
+fn ended(e: &SessionError) -> Refused {
+    format!("{e}. Call open again to start a new one")
+}
+
+fn refused(e: &SessionError, what: &str) -> Refused {
+    match e {
+        SessionError::Ended => ended(e),
+        _ => format!("{what}: {e}"),
+    }
+}
+
+fn wrong_answer() -> Refused {
+    "internal: the query process answered another question. Call show and try again".to_string()
+}
+
+async fn ask(
+    session: &Session,
+    generation: Option<u64>,
+    query: Query,
+) -> Result<Answered, Refused> {
+    match session.handle.query(generation, query).await {
+        Ok(answered) => Ok(answered),
+        Err(QueryError::NoScene) => Err(no_scene(session).await),
+        Err(QueryError::StaleRef { built, current }) => Err(stale_id(built, current)),
+        Err(QueryError::Kernel { why }) => Err(format!(
+            "the geometry kernel could not answer: {why}. Try another point or target close by"
+        )),
+    }
+}
+
+fn stale_id(built: u64, current: u64) -> Refused {
+    format!(
+        "that id is from build {built}, the scene is now build {current}, and ids change with \
+         every build. Get a new one with lookup, or use a name or a source line"
+    )
+}
+
+async fn no_scene(session: &Session) -> Refused {
+    let Ok(status) = session.handle.status().await else {
+        return "the viewer session has ended. Call open again".to_string();
+    };
+    let last = build_reply(&status.build, None, &session.design).text;
+    format!("there is no geometry yet, because no build has succeeded.\n{last}")
+}
+
+async fn current_scene(session: &Session) -> Result<Arc<Scene>, Refused> {
+    match session.handle.scene().await {
+        Some(scene) => Ok(scene),
+        None => Err(no_scene(session).await),
+    }
+}
+
+/// Resolve a target and check that an id is of this build and exists.
+fn resolve_in(scene: &Scene, arg: &TargetArg) -> Result<Resolved, Refused> {
+    let found = names::resolve(scene, arg)?;
+    if let Some(built) = found.generation.filter(|g| *g != scene.generation) {
+        return Err(stale_id(built, scene.generation));
+    }
+    let (what, index, count) = match found.target {
+        Target::Face { face } => ("face", face, scene.faces.len()),
+        Target::Edge { edge } => ("edge", edge, scene.edges.len()),
+        Target::Node { node } => ("node", node, scene.nodes.len()),
+        Target::Point { .. } => return Ok(found),
+    };
+    if index as usize >= count {
+        return Err(format!(
+            "there is no {what} {index} in build {}, which has {count}. Take ids from an answer",
+            scene.generation
+        ));
+    }
+    Ok(found)
+}
+
+fn target_text(scene: &Scene, target: &Target) -> String {
+    match *target {
+        Target::Face { face } => format!(
+            "{}  {}",
+            face_id(face, scene.generation),
+            text::face(&scene.faces[face as usize])
+        ),
+        Target::Edge { edge } => format!(
+            "{}  {}",
+            names::edge_id(edge, scene.generation),
+            text::edge(&scene.edges[edge as usize])
+        ),
+        Target::Node { node } => text::node_line(scene, node),
+        Target::Point { at } => format!("the point {}", vec3(at)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Builds
+// ---------------------------------------------------------------------------
+
+fn find_design(given: &str) -> Result<PathBuf, Refused> {
+    let path = Path::new(given.trim());
+    let absolute =
+        std::path::absolute(path).map_err(|e| format!("`{given}` is not a path: {e}"))?;
+    if absolute.exists() {
+        return Ok(absolute);
+    }
+    Err(format!(
+        "there is no {}. Give the .datum file or the module folder, best as an absolute path",
+        absolute.display()
+    ))
+}
+
+/// Where the parameter panel saves: next to the design, named after the part.
+fn wrapper_path(design: &Path, function: &str) -> PathBuf {
+    let part = function.rsplit("::").next().unwrap_or(function);
+    let folder = if design.is_dir() {
+        design
+    } else {
+        design.parent().unwrap_or(Path::new("."))
+    };
+    folder.join(format!("{part}.gen.datum"))
+}
+
+/// A source file of the scene that was written after `at`.
+fn edited_since(scene: &Scene, design: &Path, at: SystemTime) -> Option<String> {
+    let folder = if design.is_dir() {
+        design
+    } else {
+        design.parent()?
+    };
+    let mut files: Vec<PathBuf> = vec![design.to_path_buf()];
+    for source in scene.nodes.iter().filter_map(|n| n.source.as_ref()) {
+        let file = folder.join(&source.file);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    files
+        .into_iter()
+        .filter(|f| f.is_file())
+        .find(|f| {
+            std::fs::metadata(f)
+                .and_then(|m| m.modified())
+                .is_ok_and(|changed| changed > at)
+        })
+        .map(|f| f.strip_prefix(folder).unwrap_or(&f).display().to_string())
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn diagnostics_text(all: &[Diagnostic]) -> String {
+    const LISTED: usize = 20;
+    let mut said: Vec<&str> = all
+        .iter()
+        .take(LISTED)
+        .map(|d| {
+            if d.rendered.trim().is_empty() {
+                d.message.as_str()
+            } else {
+                d.rendered.trim_end()
+            }
+        })
+        .collect();
+    let more = format!(
+        "… and {} more: run `datum check`",
+        all.len().saturating_sub(LISTED)
+    );
+    if all.len() > LISTED {
+        said.push(&more);
+    }
+    said.join("\n")
+}
+
+fn diagnostics_json(all: &[Diagnostic]) -> Vec<Value> {
+    all.iter()
+        .map(|d| {
+            json!({
+                "code": d.code,
+                "error": d.error,
+                "message": d.message,
+                "source": d.source.as_ref().map(text::source_json),
+            })
+        })
+        .collect()
+}
+
+/// How a build ended, as the agent needs it. `scene`: what is on screen.
+fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Reply {
+    let n = status.generation;
+    let still = match status.shown {
+        Some(shown) => format!("The viewer still shows build {shown}, marked as out of date."),
+        None => "The viewer has nothing to show yet.".to_string(),
+    };
+    let failed = |state: &str, text: String| Reply {
+        text: format!("{text}\n{still}"),
+        data: json!({"build": n, "state": state, "on_screen": status.shown}),
+        failed: true,
+    };
+    match &status.state {
+        BuildState::Done {
+            seconds,
+            triangles,
+            faces_exact,
+            faces,
+            empty,
+            warnings,
+        } => {
+            let title = scene.map_or_else(|| design.display().to_string(), |s| s.title.clone());
+            let mut data = json!({
+                "build": n,
+                "state": "ok",
+                "seconds": seconds,
+                "triangles": triangles,
+                "faces": faces,
+                "faces_exact": faces_exact,
+                "empty": empty,
+                "warnings": diagnostics_json(warnings),
+            });
+            let mut lines = Vec::new();
+            if *empty {
+                lines.push(format!(
+                    "OK, but EMPTY: build {n} of {title} made nothing, because `fn main` emits no \
+                     part. Add `emit your_part();` to it and call show."
+                ));
+            } else {
+                lines.push(format!(
+                    "OK: build {n} of {title} in {} s.",
+                    num((seconds * 10.0).round() / 10.0)
+                ));
+                if let Some(scene) = scene {
+                    let (said, parts) = parts_text(scene);
+                    lines.push(said);
+                    data["parts"] = parts;
+                }
+                lines.push(coverage(*faces_exact, *faces));
+            }
+            if !warnings.is_empty() {
+                lines.push(format!(
+                    "{}:\n{}",
+                    count(warnings.len(), "warning", "warnings"),
+                    diagnostics_text(warnings)
+                ));
+            }
+            Reply::ok(lines.join("\n"), data)
+        }
+        BuildState::Rejected { diagnostics } => {
+            let errors = diagnostics.iter().filter(|d| d.error).count();
+            let mut reply = failed(
+                "rejected",
+                format!(
+                    "REJECTED: build {n} has {}.\n{}\nFix the source and call show again.",
+                    count(errors, "error", "errors"),
+                    diagnostics_text(diagnostics)
+                ),
+            );
+            reply.data["diagnostics"] = json!(diagnostics_json(diagnostics));
+            reply
+        }
+        BuildState::Crashed {
+            status,
+            stderr_tail,
+        } => {
+            let mut reply = failed(
+                "crashed",
+                format!(
+                    "CRASHED: the process of build {n} died ({status}). This is a fault in the \
+                     geometry kernel, not an error in your syntax. Its last words:\n{}\nRun `datum \
+                     build {}` to see whether it dies there too; undo or simplify the last \
+                     change if it does.",
+                    indented(stderr_tail.trim_end(), "  "),
+                    design.display()
+                ),
+            );
+            reply.data["exit"] = json!(status);
+            reply.data["stderr_tail"] = json!(stderr_tail);
+            reply
+        }
+        BuildState::TimedOut { seconds } => failed(
+            "timed_out",
+            format!(
+                "TIMED OUT: build {n} took longer than {} s and was stopped. Show a single part \
+                 with open(design, function), make the design simpler, or ask the user to start \
+                 this server with a larger --build-timeout.",
+                num(*seconds)
+            ),
+        ),
+        BuildState::SourceMissing { path } => failed(
+            "source_missing",
+            format!("SOURCE MISSING: {path} is gone. Put it back, or open another design."),
+        ),
+        BuildState::Running { .. } => failed("running", format!("Build {n} is still running.")),
+        BuildState::Idle => failed("idle", "Nothing was built yet: call show.".to_string()),
+    }
+}
+
+/// How far a click can be trusted to name the step that made the face.
+fn coverage(exact: u64, all: u64) -> String {
+    if exact >= all {
+        return format!("Every face ({all}) knows the source line that made it.");
+    }
+    format!(
+        "{exact} of {all} faces ({}%) know the source line that made them; for the rest a click \
+         names only the operation they came through.",
+        (exact * 100) / all.max(1)
+    )
+}
+
+/// The parts, one line per name.
+fn parts_text(scene: &Scene) -> (String, Value) {
+    struct Row<'a> {
+        node: &'a datum_view_proto::Node,
+        id: u32,
+        copies: usize,
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    for (id, node) in (0u32..).zip(&scene.nodes) {
+        if node.role != NodeRole::Part {
+            continue;
+        }
+        match rows.iter_mut().find(|r| r.node.name == node.name) {
+            Some(row) => row.copies += 1,
+            None => rows.push(Row {
+                node,
+                id,
+                copies: 1,
+            }),
+        }
+    }
+    const LISTED: usize = 60;
+    let total: usize = rows.iter().map(|r| r.copies).sum();
+    let mut lines = vec![format!("{}:", count(total, "part", "parts"))];
+    for r in rows.iter().take(LISTED) {
+        let mut line = format!("  {}", r.node.name);
+        if r.copies > 1 {
+            line.push_str(&format!(" ({} times, the first)", r.copies));
+        }
+        if let Some(b) = &r.node.bbox {
+            line.push_str(&format!("  {}", text::bbox(b)));
+        }
+        if let Some(s) = &r.node.source {
+            line.push_str(&format!("  {}", text::place(s)));
+        }
+        lines.push(line);
+    }
+    if rows.len() > LISTED {
+        lines.push(format!("  … and {} more names", rows.len() - LISTED));
+    }
+    let data = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "name": r.node.name,
+                "id": node_id(r.id, scene.generation),
+                "copies": r.copies,
+                "bbox": r.node.bbox,
+                "source": r.node.source.as_ref().map(text::place),
+            })
+        })
+        .collect::<Vec<_>>();
+    (lines.join("\n"), json!(data))
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
+fn check_layout(args: &LayoutArgs) -> Result<(), Refused> {
+    if !args.hide.is_empty() && !args.only.is_empty() {
+        return Err("give `hide` or `only`, not both".to_string());
+    }
+    if let Some(camera) = &args.camera {
+        if args.view.is_some() || !args.frame.is_empty() {
+            return Err("give `camera`, or `view` and `frame`, not both".to_string());
+        }
+        camera.camera()?;
+    }
+    if let Some(section) = &args.section {
+        section.plane()?;
+    }
+    Ok(())
+}
+
+/// Hand the layout to the session. The text, the data, and whether every name was found.
+async fn apply_layout(
+    handle: &SessionHandle,
+    args: &LayoutArgs,
+) -> Result<(String, Value, bool), Refused> {
+    let scene = handle.scene().await;
+    let mut unknown = Vec::new();
+    let mut hide = args.hide.clone();
+    if !args.only.is_empty() {
+        let Some(scene) = &scene else {
+            return Err(
+                "`only` needs a scene to know what the other parts are, and no build has \
+                 succeeded yet. Call layout again after a good show"
+                    .to_string(),
+            );
+        };
+        (hide, unknown) = names::others(scene, &args.only);
+        if unknown.len() == args.only.len() {
+            return Err(format!(
+                "nothing was changed, since none of the names in `only` exist:\n{}",
+                unknown_text(scene, &unknown)
+            ));
+        }
+    }
+    let camera = match (&args.camera, args.view, args.frame.is_empty()) {
+        (Some(c), ..) => Some(CameraRequest::Exact(c.camera()?)),
+        (None, None, true) => None,
+        (None, view, _) => Some(CameraRequest::Named {
+            view: view.unwrap_or(View::Iso).into(),
+            fit: args.frame.clone(),
+        }),
+    };
+    let section = args.section.as_ref().map(PlaneArg::plane).transpose()?;
+    let request = LayoutRequest {
+        camera,
+        hide: hide.clone(),
+        highlight: args.highlight.clone(),
+        color_by: args.color_by.map(Into::into).unwrap_or_default(),
+        section,
+    };
+    let result = handle
+        .set_layout(request)
+        .await
+        .map_err(|e| refused(&e, "The layout was not applied"))?;
+    for name in result.unknown {
+        if !unknown.contains(&name) {
+            unknown.push(name);
+        }
+    }
+
+    let mut said = Vec::new();
+    if args.only.is_empty() {
+        if !hide.is_empty() {
+            said.push(format!("hidden: {}", hide.join(", ")));
+        }
+    } else {
+        said.push(format!("only {} visible", args.only.join(", ")));
+    }
+    if !args.highlight.is_empty() {
+        said.push(format!("marked: {}", args.highlight.join(", ")));
+    }
+    if args.camera.is_some() || args.view.is_some() || !args.frame.is_empty() {
+        said.push("camera moved".to_string());
+    }
+    if let Some(p) = &section {
+        said.push(format!("cut open at {}", text::plane(p)));
+    }
+    let said = if said.is_empty() {
+        "everything visible, nothing marked".to_string()
+    } else {
+        said.join("; ")
+    };
+    let when = if result.layout.is_some() {
+        "The user's view is set up"
+    } else {
+        "Kept for the first good build"
+    };
+    let mut text = format!("{when}: {said}.");
+    if !unknown.is_empty() {
+        let list = match &scene {
+            Some(scene) => unknown_text(scene, &unknown),
+            None => unknown.join("\n"),
+        };
+        text = format!("NOT FOUND, so these had no effect:\n{list}\nThe rest is done. {text}");
+    }
+    Ok((
+        text,
+        json!({"applied": result.layout.is_some(), "hidden": hide, "unknown": unknown}),
+        unknown.is_empty(),
+    ))
+}
+
+fn unknown_text(scene: &Scene, unknown: &[String]) -> String {
+    unknown
+        .iter()
+        .map(|name| format!("`{name}`: {}", names::hint(scene, name)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+/// A message as the agent reads it, pushed or pulled. `now`: the build on screen.
+pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
+    let m = &record.message;
+    let mut lines = vec![format!(
+        "MESSAGE {} from the user: \"{}\"",
+        record.id,
+        m.text.trim()
+    )];
+    match m.picks.len() {
+        0 => lines.push("Nothing is selected.".to_string()),
+        1 => {
+            lines.push("Selected (\"this\"):".to_string());
+            lines.push(indented(&text::pick(&m.picks[0], now), "  "));
+        }
+        n => {
+            for (i, p) in m.picks.iter().enumerate() {
+                lines.push(format!(
+                    "Selected {} of {n}, in the order of the clicks:",
+                    i + 1
+                ));
+                lines.push(indented(&text::pick(p, now), "  "));
+            }
+        }
+    }
+    lines.push(format!("The user's view: {}", text::view(&m.view)));
+    lines.push(format!(
+        "Change the source, call show, then reply(message_id = {}, text = what you did).",
+        record.id
+    ));
+    lines.join("\n")
+}
+
+fn message_json(record: &MessageRecord, now: Option<u64>) -> Value {
+    let m = &record.message;
+    let stale = m
+        .picks
+        .iter()
+        .any(|p| now.is_some_and(|now| now != p.generation));
+    json!({
+        "message_id": record.id,
+        "text": m.text,
+        "picks": m.picks.iter().map(|p| text::pick_json(p, now)).collect::<Vec<_>>(),
+        "view": m.view,
+        "stale": stale,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Sections
+// ---------------------------------------------------------------------------
+
+fn section_text(scene: &Scene, plane: &SectionPlane, curves: &[SectionCurve]) -> (String, Value) {
+    let where_ = text::plane(plane);
+    if curves.is_empty() {
+        let mut said = format!("The plane {where_} cuts nothing.");
+        if let Some([lo, hi]) = extent(scene, plane.normal) {
+            said.push_str(&format!(
+                " Along its normal the model reaches from {} to {} mm.",
+                num(lo),
+                num(hi)
+            ));
+        }
+        return (said, json!({"parts": []}));
+    }
+    // Enough to rebuild the outline of a part; a thread or a gear has hundreds.
+    const LISTED: usize = 24;
+    let mut parts: Vec<(u32, Vec<&SectionCurve>)> = Vec::new();
+    for c in curves {
+        match parts.iter_mut().find(|(p, _)| *p == c.part) {
+            Some((_, list)) => list.push(c),
+            None => parts.push((c.part, vec![c])),
+        }
+    }
+    let mut lines = vec![format!(
+        "The plane {where_} cuts {}:",
+        count(parts.len(), "part", "parts")
+    )];
+    let mut data = Vec::new();
+    for (part, list) in &parts {
+        let name = scene
+            .nodes
+            .get(*part as usize)
+            .map_or("?", |n| n.name.as_str());
+        lines.push(format!(
+            "{name} ({}), {}",
+            node_id(*part, scene.generation),
+            count(list.len(), "curve", "curves")
+        ));
+        for c in list.iter().take(LISTED) {
+            lines.push(format!("  {}", curve_text(c)));
+        }
+        if list.len() > LISTED {
+            lines.push(format!("  … and {} more", list.len() - LISTED));
+        }
+        data.push(json!({
+            "part": name,
+            "id": node_id(*part, scene.generation),
+            "curve_count": list.len(),
+            "curves": list.iter().take(LISTED).map(|c| curve_json(c)).collect::<Vec<_>>(),
+        }));
+    }
+    (lines.join("\n"), json!({"parts": data}))
+}
+
+fn curve_text(c: &SectionCurve) -> String {
+    let ends = match (c.points.first(), c.points.last()) {
+        (Some(a), Some(b)) => format!("from {} to {}", vec3(*a), vec3(*b)),
+        _ => "without points".to_string(),
+    };
+    match &c.curve {
+        Curve::Line { .. } => format!("line {ends}"),
+        Curve::Circle {
+            center,
+            radius,
+            full: true,
+            ..
+        } => format!("circle Ø{} mm, centre {}", num(2.0 * radius), vec3(*center)),
+        Curve::Circle { center, radius, .. } => format!(
+            "arc Ø{} mm, centre {}, {ends}",
+            num(2.0 * radius),
+            vec3(*center)
+        ),
+        Curve::Other { name } => format!("{name} {ends}"),
+    }
+}
+
+fn curve_json(c: &SectionCurve) -> Value {
+    json!({
+        "curve": c.curve,
+        "from": c.points.first(),
+        "to": c.points.last(),
+    })
+}
+
+/// How far the model reaches along `normal`.
+fn extent(scene: &Scene, normal: [f64; 3]) -> Option<[f64; 2]> {
+    let mut range: Option<[f64; 2]> = None;
+    for b in scene.nodes.iter().filter_map(|n| n.bbox.as_ref()) {
+        let side = |near: bool| -> f64 {
+            (0..3)
+                .map(|i| {
+                    let (lo, hi) = (normal[i] * b.min[i], normal[i] * b.max[i]);
+                    if near {
+                        lo.min(hi)
+                    } else {
+                        lo.max(hi)
+                    }
+                })
+                .sum()
+        };
+        let (lo, hi) = (side(true), side(false));
+        range = Some(match range {
+            Some([a, b]) => [a.min(lo), b.max(hi)],
+            None => [lo, hi],
+        });
+    }
+    range
+}

@@ -33,8 +33,12 @@ ureq = "3"
 flate2 = "1"
 
 # The viewer server. Only src/serve/ and src/mcp/ are async; the compiler is not.
-tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.44", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+# The closest existing name for one that does not exist (src/mcp/names.rs).
+strsim = "0.11"
+# The agent side of the viewer (`datum mcp`): the MCP protocol over stdio.
+rmcp = { version = "3.13", default-features = false, features = ["server", "transport-io"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 # Its log goes to a file: stdout belongs to the MCP protocol.
 tracing = "0.1"

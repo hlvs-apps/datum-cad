@@ -55,6 +55,7 @@ mod fusion_sync;
 mod gate_cache;
 mod inspect;
 mod laser;
+mod mcp;
 mod memory;
 mod motion;
 mod names;
@@ -657,6 +658,24 @@ enum Command {
         action: names::NamesAction,
     },
 
+    /// Show designs to the user in a browser and bring their messages to an AI agent: an MCP
+    /// server on stdin / stdout, started by the agent's client (AGENTS.md "Viewer").
+    ///
+    /// Register it once, e.g. `claude mcp add datum -- /path/to/datum mcp`. The agent then
+    /// opens a design, gives the user the link, reads what they say about the parts they
+    /// click, edits the source and shows the result.
+    Mcp {
+        /// Where the viewer is served. Port 0 takes a free one. `0.0.0.0:8123` lets other
+        /// machines watch; there is no password, so who can reach it is up to you.
+        #[arg(long, value_name = "ADDR:PORT", default_value = "127.0.0.1:0")]
+        bind: std::net::SocketAddr,
+
+        /// Stop a build for the viewer after this many seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = serve::DEFAULT_BUILD_TIMEOUT.as_secs(),
+              value_parser = clap::value_parser!(u64).range(1..))]
+        build_timeout: u64,
+    },
+
     /// Print the token stream for a source file (front-end debugging).
     Lex {
         /// The .datum source file to tokenize.
@@ -854,6 +873,10 @@ fn main() -> ExitCode {
             headless,
             render.as_deref(),
         ),
+        Command::Mcp {
+            bind,
+            build_timeout,
+        } => mcp::run(bind, std::time::Duration::from_secs(build_timeout)),
         Command::Lex { file } => run_lex(&file),
     }
 }
