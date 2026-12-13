@@ -398,15 +398,12 @@ gp_XYZ vec(const std::array<double, 3>& v) { return gp_XYZ(v[0], v[1], v[2]); }
 
 }  // namespace
 
-rust::Vec<std::uint8_t> render_ids(const OcctCtx& ctx, rust::Slice<const std::size_t> handles,
-                                   rust::Slice<const std::uint8_t> colors,
-                                   rust::Slice<const std::uint32_t> color_counts,
-                                   const RenderViewRaw& view, std::size_t w, std::size_t hgt,
-                                   rust::Str display) {
-  const std::lock_guard<std::mutex> lock(render_mutex());
+std::unique_ptr<PictureMeshes> new_picture_meshes() { return std::make_unique<PictureMeshes>(); }
+
+double picture_deflection(const OcctCtx& ctx, rust::Slice<const std::size_t> handles,
+                          const RenderViewRaw& view, std::size_t w, std::size_t hgt) {
   try {
-    const gp_XYZ look = vec(view.direction), up = vec(view.up);
-    require_view(look, up, w, hgt);
+    require_view(vec(view.direction), vec(view.up), w, hgt);
     if (handles.empty()) {
       throw std::runtime_error("nothing to draw");
     }
@@ -416,39 +413,75 @@ rust::Vec<std::uint8_t> render_ids(const OcctCtx& ctx, rust::Slice<const std::si
         throw std::runtime_error("the frame's height must be positive and finite");
       }
     }
-    gp_XYZ cut_normal;
-    double cut_offset = 0.0;
     if (view.clipped) {
-      cut_normal = vec(view.normal);
-      require_finite(cut_normal, "the cut plane's normal");
-      const double len = cut_normal.Modulus();
-      if (!(len > 1e-9) || !std::isfinite(view.offset)) {
+      require_finite(vec(view.normal), "the cut plane's normal");
+      if (!(vec(view.normal).Modulus() > 1e-9) || !std::isfinite(view.offset)) {
         throw std::runtime_error("the cut plane is degenerate");
       }
-      cut_normal.Divide(len);
-      cut_offset = view.offset / len;
     }
+    Bnd_Box box;
+    for (std::size_t h : handles) {
+      BRepBndLib::Add(ctx.at(h), box, /*useTriangulation=*/Standard_False);
+    }
+    if (box.IsVoid()) {
+      throw std::runtime_error("the shapes have no extent");
+    }
+    // Half a pixel, so a circle looks round at any zoom. In steps of four from a view of
+    // everything, so that the views around a machine share its meshes.
+    double height = 0.3 * std::sqrt(box.SquareExtent());
+    while (view.framed && height > view.height) {
+      height /= 4.0;
+    }
+    return std::max(0.005, 0.5 * height / static_cast<double>(hgt));
+  } catch (...) {
+    throw std::runtime_error(std::string("render_ids: ") + kernel_error("render_ids"));
+  }
+}
 
-    // Mesh to half a pixel, so a circle looks round at any zoom.
-    double extent = view.height;
-    if (!view.framed) {
-      Bnd_Box box;
-      for (std::size_t h : handles) {
-        BRepBndLib::Add(ctx.at(h), box, /*useTriangulation=*/Standard_False);
+void picture_mesh(const OcctCtx& ctx, const PictureMeshes& meshes, std::size_t h,
+                  double deflection) {
+  try {
+    const std::pair<std::size_t, double> key(h, deflection);
+    {
+      const std::lock_guard<std::mutex> hold(meshes.lock);
+      if (meshes.kept.count(key) != 0) {
+        return;
       }
-      if (box.IsVoid()) {
-        throw std::runtime_error("the shapes have no extent");
-      }
-      extent = std::sqrt(box.SquareExtent());
     }
-    const double deflection = std::max(0.005, 0.5 * extent / static_cast<double>(hgt));
+    auto mesh = std::make_shared<Tessellation>();
+    tessellate(ctx.at(h), deflection, *mesh);
+    const std::lock_guard<std::mutex> hold(meshes.lock);
+    meshes.kept[key] = {std::move(mesh), meshes.pictures};
+  } catch (...) {
+    throw std::runtime_error(std::string("render_ids: ") + kernel_error("render_ids"));
+  }
+}
+
+rust::Vec<std::uint8_t> render_ids(const OcctCtx& ctx, const PictureMeshes& meshes,
+                                   rust::Slice<const std::size_t> handles,
+                                   rust::Slice<const std::uint8_t> colors,
+                                   rust::Slice<const std::uint32_t> color_counts,
+                                   const RenderViewRaw& view, double deflection, std::size_t w,
+                                   std::size_t hgt, rust::Str display) {
+  const std::lock_guard<std::mutex> lock(render_mutex());
+  const std::lock_guard<std::mutex> hold(meshes.lock);
+  try {
+    const gp_XYZ look = vec(view.direction), up = vec(view.up);
+    const double cut_length = view.clipped ? vec(view.normal).Modulus() : 1.0;
+    const gp_XYZ cut_normal = vec(view.normal) / cut_length;
+    const double cut_offset = view.offset / cut_length;
+    const std::uint64_t picture = ++meshes.pictures;
 
     Offscreen scene(std::string(display), w, hgt, view.flat);
     std::set<Rgb> drawn{BACKGROUND};
     std::size_t next_color = 0;
     for (std::size_t i = 0; i < handles.size(); ++i) {
-      Tessellation t;
-      tessellate(ctx.at(handles[i]), deflection, t);
+      const auto found = meshes.kept.find({handles[i], deflection});
+      if (found == meshes.kept.end()) {
+        throw std::runtime_error("a shape was not meshed");
+      }
+      found->second.used = picture;
+      const Tessellation& t = *found->second.mesh;
       std::vector<Rgb> own;
       for (std::uint32_t k = 0; k < color_counts[i]; ++k, next_color += 3) {
         own.push_back({colors[next_color], colors[next_color + 1], colors[next_color + 2]});
@@ -502,6 +535,11 @@ rust::Vec<std::uint8_t> render_ids(const OcctCtx& ctx, rust::Slice<const std::si
         }
         body->Display();
       }
+    }
+
+    // Room for the two ways of colouring each side of a machine, and no more.
+    for (auto it = meshes.kept.begin(); it != meshes.kept.end();) {
+      it = it->second.used + 8 <= picture ? meshes.kept.erase(it) : std::next(it);
     }
 
     scene.look_from(look.Reversed(), up);

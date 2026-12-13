@@ -59,7 +59,8 @@ pub struct Node {
     pub name: String,
     /// The builder, in source spelling (`cut`, `cylinder`, `bore_hole`).
     pub kind: String,
-    /// The builder call. `None` for purchased parts and generated bodies.
+    /// The builder call: for a purchased part the call that names it (`cap_screw(M8, 40)`),
+    /// for a spring the call that mounts it. `None` where no source text stands for it.
     pub source: Option<SourceRef>,
     /// The calls and loop passes that led to it, outermost first.
     pub chain: Vec<ChainStep>,

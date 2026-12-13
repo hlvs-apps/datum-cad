@@ -517,11 +517,16 @@ pub struct DeliverablePlan {
     pub plan: ExportPlan,
     /// The lowering's non-fatal warnings.
     pub warnings: Vec<Diagnostic>,
+    /// Why `plan` holds the members alone, as they lower, and no hardware or springs: what
+    /// failed after every body was built. Empty for a whole plan.
+    pub unplaced: Vec<Diagnostic>,
 }
 
 /// Plan deliverable `root` for the viewer: the bodies [`plan_assembly_export`] writes, for
 /// any emitted shape. A member no connector reaches stays where it was built, as `datum
-/// draw` shows it, instead of being refused.
+/// draw` shows it, instead of being refused, and a bolt or spring that cannot be placed
+/// leaves the parts to look at ([`DeliverablePlan::unplaced`]). A body that does not build is
+/// an error.
 pub fn plan_deliverable(
     design: &Design,
     root: ShapeId,
@@ -529,13 +534,32 @@ pub fn plan_deliverable(
 ) -> Result<DeliverablePlan, Vec<Diagnostic>> {
     let graph = crate::assembly::build_graph_for(design, root);
     let solved = crate::assembly::solve(design, &graph);
-    let (plan, warnings) =
-        plan_assembly_with_warnings(design, &graph, &solved, Some(root), backend)?;
+    let Lowered {
+        placements,
+        warnings,
+        ..
+    } = crate::geom::lower_shape_to_with_warnings(design, backend, root)?;
+    let (plan, unplaced) = match plan_placed(design, &graph, &solved, placements.clone(), backend) {
+        Ok(plan) => (plan, Vec::new()),
+        Err(why) => {
+            let items = member_items(design, &graph, &placements)?;
+            let alone = ExportPlan {
+                members: items.len(),
+                items,
+                fasteners: 0,
+                nuts: 0,
+                springs: 0,
+                spring_sites: Vec::new(),
+            };
+            (alone, why)
+        }
+    };
     Ok(DeliverablePlan {
         graph,
         solved,
         plan,
         warnings,
+        unplaced,
     })
 }
 
@@ -547,29 +571,30 @@ fn plan_assembly_with_warnings(
     backend: &mut impl GeometryBackend,
 ) -> Result<(ExportPlan, Vec<Diagnostic>), Vec<Diagnostic>> {
     let Lowered {
-        mut placements,
+        placements,
         warnings,
         ..
     } = match root {
         Some(root) => crate::geom::lower_shape_to_with_warnings(design, backend, root)?,
         None => lower_with_placements_with_warnings(design, backend)?,
     };
-    let names = member_display_names(design, graph);
-    let relaxed = (!design.printed_leaves.is_empty()).then(|| placements.clone());
-    crate::spring_pose::printed::apply_working_members(
-        design,
-        graph,
-        solved,
-        &mut placements,
-        true,
-        backend,
-    )
-    .map_err(|d| vec![d])?;
+    Ok((
+        plan_placed(design, graph, solved, placements, backend)?,
+        warnings,
+    ))
+}
+
+/// The members at their placed handles, in member order.
+fn member_items(
+    design: &Design,
+    graph: &AssemblyGraph,
+    placements: &crate::geom::Placements,
+) -> Result<Vec<AssemblyStepItem>, Vec<Diagnostic>> {
     // A named part's product is its name, its instance the member's (LANGUAGE.md §7.5).
     let step_names = crate::assembly::member_step_names(design, graph);
     let mut items: Vec<AssemblyStepItem> = Vec::new();
     for (i, part) in graph.parts.iter().enumerate() {
-        let Some(handle) = placement_of(&placements, part.shape) else {
+        let Some(handle) = placement_of(placements, part.shape) else {
             return Err(vec![Diagnostic::error(
                 format!("cannot write the assembled STEP: part #{i} did not build to a solid"),
                 design
@@ -586,6 +611,29 @@ fn plan_assembly_with_warnings(
             rgb: MEMBER_PALETTE[i % MEMBER_PALETTE.len()],
         });
     }
+    Ok(items)
+}
+
+/// The plan of the lowered members: each at its working shape, the hardware and the springs.
+fn plan_placed(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    mut placements: crate::geom::Placements,
+    backend: &mut impl GeometryBackend,
+) -> Result<ExportPlan, Vec<Diagnostic>> {
+    let names = member_display_names(design, graph);
+    let relaxed = (!design.printed_leaves.is_empty()).then(|| placements.clone());
+    crate::spring_pose::printed::apply_working_members(
+        design,
+        graph,
+        solved,
+        &mut placements,
+        true,
+        backend,
+    )
+    .map_err(|d| vec![d])?;
+    let mut items = member_items(design, graph, &placements)?;
     let members = items.len();
     let (fasteners, nuts) = place_hardware(design, graph, solved, &placements, names, backend)?;
     let (n_fasteners, n_nuts) = (fasteners.len(), nuts.len());
@@ -614,17 +662,14 @@ fn plan_assembly_with_warnings(
             rgb: FASTENER_RGB,
         });
     }
-    Ok((
-        ExportPlan {
-            items,
-            members,
-            fasteners: n_fasteners,
-            nuts: n_nuts,
-            springs: n_springs,
-            spring_sites,
-        },
-        warnings,
-    ))
+    Ok(ExportPlan {
+        items,
+        members,
+        fasteners: n_fasteners,
+        nuts: n_nuts,
+        springs: n_springs,
+        spring_sites,
+    })
 }
 
 /// The SOLVED pose of the envelope of fastener `part` on the bolted `e`: the transform from

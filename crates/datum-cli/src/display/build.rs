@@ -17,10 +17,11 @@ use datum_core::diag::SourceMap;
 use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface};
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{
-    face_origins, lower_shape_to_with_warnings, lower_standard_part, placement_of, GeometryBackend,
-    GeometryResult, Handle,
+    face_origins, lower_standard_part, GeometryBackend, GeometryResult, Handle,
 };
 use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
+use datum_core::profile::Stamp;
+use datum_core::ride_assembly::note;
 use datum_core::{Severity, Span};
 use datum_occt::OcctBackend;
 use datum_view_proto::{BBox, Curve, Diagnostic, Edge, Face, NodeRole, Scene, Surface};
@@ -78,6 +79,7 @@ fn deflection(diagonal: f64) -> f64 {
 
 /// Build `design` for display.
 pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
+    let started = Stamp::now();
     let name = design.display().to_string();
     let compiled = match &args.function {
         None => {
@@ -102,6 +104,7 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
             Err(why) => return Outcome::Usage(why),
         },
     };
+    note("display: compile", started);
     let mut places = Places::new(&compiled.source, design);
     let is_error = |d: &&datum_core::Diagnostic| d.severity == Severity::Error;
     let title = design
@@ -158,6 +161,7 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
         backend: OcctBackend::new(),
         own_boxes: BTreeMap::new(),
         deflection: args.deflection,
+        missing: Vec::new(),
     };
     let mut part_names = std::collections::BTreeSet::new();
     for emit in &compiled.emits {
@@ -180,8 +184,14 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
         bodies,
         backend,
         own_boxes,
+        mut missing,
         ..
     } = scene;
+    if bodies.is_empty() && !missing.is_empty() {
+        return Outcome::Rejected(places.diagnostics(&missing));
+    }
+    (missing.iter_mut()).for_each(|d| d.severity = Severity::Warning);
+    warnings.extend(places.diagnostics(&missing));
     add_boxes(&mut scene.nodes, &own_boxes);
     let summary = Summary {
         triangles: scene.mesh.triangles.len() as u64,
@@ -303,6 +313,8 @@ struct Assembling {
     /// The box of each node's own faces.
     own_boxes: BTreeMap<u32, BBox>,
     deflection: Option<f64>,
+    /// Bodies that were built but could not be meshed.
+    missing: Diagnostics,
 }
 
 type Diagnostics = Vec<datum_core::Diagnostic>;
@@ -317,23 +329,32 @@ impl Assembling {
         let Some(root) = emit.shape else {
             return self.add_purchased(tree);
         };
-        let planned = match plan_deliverable(tree.design(), root, &mut self.backend) {
-            Ok(p) => p,
-            // A design `datum draw` can show is shown, without what could not be placed.
-            Err(why) => return self.add_unplaced(tree, emit, root, why),
-        };
+        let started = Stamp::now();
         let DeliverablePlan {
             graph,
             solved,
             plan,
             mut warnings,
-        } = planned;
+            unplaced,
+        } = plan_deliverable(tree.design(), root, &mut self.backend)?;
+        note("display: build and place every body", started);
         warnings.extend(layout_warnings(tree.design(), &graph, &solved));
+        let shown = if graph.parts.len() > 1 {
+            "the assembly is shown without its bolts, nuts and springs"
+        } else {
+            "the part is shown as built, before its springs act on it"
+        };
+        warnings.extend(unplaced.into_iter().map(|d| datum_core::Diagnostic {
+            severity: Severity::Warning,
+            message: format!("{}; {shown}", d.message),
+            ..d
+        }));
         let display = member_display_names(tree.design(), &graph);
         let top = self.add_members(tree, emit, root, &display, plan.items.len() > plan.members);
+        let mut new = Vec::with_capacity(plan.items.len());
         for (part, item) in graph.parts.iter().zip(&plan.items) {
             if let Some(&node) = top.members.get(&part.shape) {
-                self.add_body(tree, node, Some(part.shape), item.handle)?;
+                new.push(NewBody::of(node, Some(part.shape), item.handle));
             }
         }
         let named = hardware(tree.design(), &graph, display);
@@ -343,7 +364,7 @@ impl Assembling {
             let (kind, span) = (part.designation.clone(), part.span);
             let source = tree.places.at(span);
             let node = tree.add_part(top.group, NodeRole::Part, &fastener.name, kind, source);
-            self.add_body(tree, node, None, item.handle)?;
+            new.push(NewBody::of(node, None, item.handle));
         }
         for (nut, item) in named.nuts.iter().zip(&mut items) {
             let (node, made_from) = match nut.site.nut.nut {
@@ -361,7 +382,7 @@ impl Assembling {
                     (node, None)
                 }
             };
-            self.add_body(tree, node, made_from, item.handle)?;
+            new.push(NewBody::of(node, made_from, item.handle));
         }
         for (site, item) in plan.spring_sites.iter().zip(&mut items) {
             let span = tree.design().spring_sites[site.0].span;
@@ -372,39 +393,9 @@ impl Assembling {
                 None => item.name.clone(),
             };
             let node = tree.add_part(top.group, NodeRole::Part, &name, "spring".into(), source);
-            self.add_body(tree, node, None, item.handle)?;
+            new.push(NewBody::of(node, None, item.handle));
         }
-        Ok(warnings)
-    }
-
-    /// The deliverable as it lowers, where its full plan failed for `why`.
-    fn add_unplaced(
-        &mut self,
-        tree: &mut Tree,
-        emit: &Emit,
-        root: ShapeId,
-        why: Diagnostics,
-    ) -> Result<Diagnostics, Diagnostics> {
-        // A plain part was lowered and nothing else: its error is the answer.
-        let Ok(lowered) = lower_shape_to_with_warnings(tree.design(), &mut self.backend, root)
-        else {
-            return Err(why);
-        };
-        let graph = datum_core::assembly::build_graph_for(tree.design(), root);
-        let display = member_display_names(tree.design(), &graph);
-        let top = self.add_members(tree, emit, root, &display, false);
-        for part in &graph.parts {
-            let placed = placement_of(&lowered.placements, part.shape);
-            if let (Some(&node), Some(handle)) = (top.members.get(&part.shape), placed) {
-                self.add_body(tree, node, Some(part.shape), handle)?;
-            }
-        }
-        let mut warnings = lowered.warnings;
-        warnings.extend(why.into_iter().map(|d| datum_core::Diagnostic {
-            severity: Severity::Warning,
-            message: format!("the assembly is shown without its hardware: {}", d.message),
-            ..d
-        }));
+        self.add_bodies(tree, new)?;
         Ok(warnings)
     }
 
@@ -419,7 +410,7 @@ impl Assembling {
         let (kind, span) = (part.designation.clone(), part.span);
         let source = tree.places.at(span);
         let node = tree.add_part(None, NodeRole::Part, &name, kind, source);
-        self.add_body(tree, node, None, handle)?;
+        self.add_bodies(tree, vec![NewBody::of(node, None, handle)])?;
         Ok(Vec::new())
     }
 
@@ -512,20 +503,54 @@ impl Assembling {
         (parts.len() > depth).then(|| parts[..depth].join("/"))
     }
 
-    /// Mesh `handle` and add it as the body of `node`. `made_from`: the shape it was lowered
-    /// from; `None` for a purchased part or a spring, which is one thing whole.
+    /// Mesh `new` and add them to the scene, in order. All at once, because meshing is most
+    /// of the wait for a big machine and the kernel does several bodies side by side.
+    /// One that cannot be meshed goes to [`Assembling::missing`], so a bad part does not hide
+    /// a machine.
+    fn add_bodies(&mut self, tree: &mut Tree, new: Vec<NewBody>) -> Result<(), Diagnostics> {
+        let span = |b: &NewBody| {
+            b.made_from
+                .and_then(|s| tree.design().shapes.get(s.0))
+                .map_or(Span::new(0, 0), |s| s.span)
+        };
+        let spans: Vec<Span> = new.iter().map(span).collect();
+        let mut jobs = Vec::with_capacity(new.len());
+        for (b, span) in new.iter().zip(&spans) {
+            let tolerance =
+                (self.tolerance(b.handle)).map_err(|e| vec![e.into_diagnostic(*span)])?;
+            jobs.push((b.handle, tolerance));
+        }
+        let started = Stamp::now();
+        let meshes = self.backend.display_meshes(&jobs);
+        note("display: mesh every body", started);
+        for ((body, mesh), span) in new.into_iter().zip(meshes).zip(spans) {
+            match mesh {
+                Ok(mesh) => self.add_body(tree, body, mesh, span)?,
+                Err(e) => {
+                    let name = &tree.nodes[body.node as usize].name;
+                    self.missing.push(datum_core::Diagnostic::error(
+                        format!("`{name}` cannot be shown: {}", e.message),
+                        span,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn add_body(
         &mut self,
         tree: &mut Tree,
-        node: u32,
-        made_from: Option<ShapeId>,
-        handle: Handle,
+        body: NewBody,
+        mesh: DisplayMesh,
+        span: Span,
     ) -> Result<(), Diagnostics> {
-        let span = made_from
-            .and_then(|s| tree.design().shapes.get(s.0))
-            .map_or(Span::new(0, 0), |s| s.span);
+        let NewBody {
+            node,
+            made_from,
+            handle,
+        } = body;
         let fail = |e: datum_core::geom::GeometryError| vec![e.into_diagnostic(span)];
-        let mesh = self.mesh(handle).map_err(fail)?;
         let origins = match made_from {
             Some(shape) => {
                 let found =
@@ -574,19 +599,13 @@ impl Assembling {
         Ok(())
     }
 
-    fn mesh(&mut self, handle: Handle) -> GeometryResult<DisplayMesh> {
-        let tolerance = match self.deflection {
-            Some(d) => d,
-            None => {
-                let b = self.backend.measure_bbox(handle)?;
-                let diagonal = (0..3)
-                    .map(|i| (b.max[i] - b.min[i]).powi(2))
-                    .sum::<f64>()
-                    .sqrt();
-                deflection(diagonal)
-            }
-        };
-        self.backend.display_mesh(handle, tolerance)
+    fn tolerance(&mut self, handle: Handle) -> GeometryResult<f64> {
+        if let Some(d) = self.deflection {
+            return Ok(d);
+        }
+        let b = self.backend.measure_bbox(handle)?;
+        let size: [f64; 3] = std::array::from_fn(|i| b.max[i] - b.min[i]);
+        Ok(deflection(super::query::norm(size)))
     }
 
     fn add_mesh(&mut self, mesh: &DisplayMesh, first_face: u32) -> Result<(), String> {
@@ -609,6 +628,25 @@ impl Assembling {
             self.scene.edges.push(edge(e, points, first_face));
         }
         Ok(())
+    }
+}
+
+/// A body on its way into the scene.
+struct NewBody {
+    node: u32,
+    /// The shape it was lowered from; `None` for a purchased part or a spring, which is one
+    /// thing whole.
+    made_from: Option<ShapeId>,
+    handle: Handle,
+}
+
+impl NewBody {
+    fn of(node: u32, made_from: Option<ShapeId>, handle: Handle) -> Self {
+        NewBody {
+            node,
+            made_from,
+            handle,
+        }
     }
 }
 
