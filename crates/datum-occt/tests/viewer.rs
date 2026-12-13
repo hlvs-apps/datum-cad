@@ -646,18 +646,42 @@ fn a_picture_that_cannot_be_drawn_is_an_error() {
     }
 }
 
-/// A point in a bore, on its axis too, where every point of the wall is equally close.
+/// A point in a bore, on its axis too, where every point of the wall is equally close: to the
+/// whole plate, and to each face alone, as a lookup asks it. Of the flat sides the rim is
+/// closest, which their meshes only follow in chords.
 #[test]
-fn a_point_in_a_bore_is_measured_to_its_wall() {
+fn a_point_in_a_bore_is_measured_to_every_face() {
+    let dir = tempfile::tempdir().expect("tempdir");
     let mut b = OcctBackend::new();
     let plate = plate_with_bore(&mut b);
+    let path = dir.path().join("plate.shape");
+    b.save_shape(plate, &path).expect("saved");
+    let plate = b.load_shape(&path).expect("loaded");
+    let m = b.display_mesh(plate, 0.1).expect("mesh");
     for off in [0.0, 0.001, 0.1, 1.0, 3.0] {
-        let p = [20.0 + off, 15.0, 2.5];
-        let c = b
-            .closest_points(SubShape::Point(p), SubShape::Whole(plate))
-            .expect("measured");
-        assert!((c.distance - (4.0 - off)).abs() < 1e-9, "{off}: {c:?}");
-        assert!((len(sub(c.b, [20.0, 15.0, 2.5])) - 4.0).abs() < 1e-9);
+        // Off the axis along both sides, towards no edge of the mesh in particular.
+        let p = [20.0 - 0.6 * off, 15.0 + 0.8 * off, 2.5];
+        let wall = 4.0 - off;
+        let mut measure = |of: SubShape| {
+            let c = b.closest_points(of, SubShape::Point(p)).expect("measured");
+            let back = b.closest_points(SubShape::Point(p), of).expect("measured");
+            assert!((c.distance - back.distance).abs() < 1e-9);
+            assert!((len(sub(c.a, p)) - c.distance).abs() < 1e-9);
+            c.distance
+        };
+        let d = measure(SubShape::Whole(plate));
+        assert!((d - wall).abs() < 1e-9, "{off}: {d}");
+        for (k, f) in m.faces.iter().enumerate() {
+            let want = match f.surface {
+                FaceSurface::Cylinder { .. } => wall,
+                FaceSurface::Plane { normal, .. } if normal[2] > 0.5 => wall.hypot(3.5),
+                FaceSurface::Plane { normal, .. } if normal[2] < -0.5 => wall.hypot(2.5),
+                FaceSurface::Plane { origin, normal } => dot(sub(origin, p), normal).abs(),
+                _ => panic!("{f:?}"),
+            };
+            let d = measure(SubShape::Face(plate, k as u32));
+            assert!((d - want).abs() < 1e-9, "{off}, face {k}: {d}, not {want}");
+        }
     }
 }
 
