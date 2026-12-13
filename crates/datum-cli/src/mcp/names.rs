@@ -8,6 +8,7 @@ use datum_view_proto::{NodeRole, Scene, Target};
 
 use super::args::{parse_point, TargetArg};
 use super::text;
+use crate::serve;
 
 /// What a word stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,78 +112,27 @@ fn parse_id(word: &str) -> Option<Result<Resolved, String>> {
     }))
 }
 
-/// The nodes `word` names. A part or group goes before a construction step of the same name,
-/// and of nodes inside each other only the outermost counts: naming a thing means all of it.
+/// The nodes `word` names, by the same rule as in a layout.
 pub fn find(scene: &Scene, word: &str) -> Vec<u32> {
-    let mut found = match split_line(word) {
-        Some((file, line)) => at_line(scene, file, line),
-        None => named(scene, word),
-    };
-    if found
-        .iter()
-        .any(|n| scene.nodes[*n as usize].role != NodeRole::Feature)
-    {
-        found.retain(|n| scene.nodes[*n as usize].role != NodeRole::Feature);
-    }
-    let all = found.clone();
-    found.retain(|n| {
-        let path = scene.path(*n);
-        !all.iter().any(|other| other != n && path.contains(other))
-    });
-    found
+    serve::select(without_column(word), scene)
 }
 
-fn named(scene: &Scene, word: &str) -> Vec<u32> {
-    let matching = |same: &dyn Fn(&str) -> bool| -> Vec<u32> {
-        (0u32..)
-            .zip(&scene.nodes)
-            .filter(|(_, n)| same(&n.name))
-            .map(|(i, _)| i)
-            .collect()
-    };
-    let exact = matching(&|name| name == word);
-    if !exact.is_empty() {
-        return exact;
+/// `plate.datum:42:7` as `plate.datum:42`: a step is named by its line, and diagnostics print
+/// the column too.
+pub fn without_column(word: &str) -> &str {
+    match word.rsplit_once(':') {
+        Some((line, column)) if column.parse::<u32>().is_ok() && split_line(line).is_some() => line,
+        _ => word,
     }
-    matching(&|name| name.eq_ignore_ascii_case(word))
 }
 
-/// `plate.datum:42` (a column after it is ignored).
+/// `plate.datum:42`.
 fn split_line(word: &str) -> Option<(&str, u32)> {
-    let (rest, last) = word.rsplit_once(':')?;
-    let last: u32 = last.parse().ok()?;
-    match rest
-        .rsplit_once(':')
-        .and_then(|(f, l)| Some((f, l.parse().ok()?)))
-    {
-        Some((file, line)) => Some((file, line)),
-        None => Some((rest, last)),
-    }
-}
-
-/// What a source line makes: the steps that start on it, else those whose call spans it.
-fn at_line(scene: &Scene, file: &str, line: u32) -> Vec<u32> {
-    let on = |within: bool| -> Vec<u32> {
-        (0u32..)
-            .zip(&scene.nodes)
-            .filter(|(_, n)| {
-                n.source.as_ref().is_some_and(|s| {
-                    same_file(&s.file, file)
-                        && if within {
-                            (s.line..=s.end_line).contains(&line)
-                        } else {
-                            s.line == line
-                        }
-                })
-            })
-            .map(|(i, _)| i)
-            .collect()
-    };
-    let starting = on(false);
-    if !starting.is_empty() {
-        return starting;
-    }
-    on(true)
+    let (file, line) = word.rsplit_once(':')?;
+    Some((
+        file.ends_with(".datum").then_some(file)?,
+        line.parse().ok()?,
+    ))
 }
 
 /// The scene names files from the design's folder; the agent may say more or less of the path.
@@ -200,7 +150,7 @@ fn same_file(a: &str, b: &str) -> bool {
 /// The existing names closest to one that does not exist.
 pub fn closest(scene: &Scene, word: &str) -> Vec<String> {
     const SHOWN: usize = 4;
-    if let Some((file, line)) = split_line(word) {
+    if let Some((file, line)) = split_line(without_column(word)) {
         let mut lines: BTreeMap<u32, String> = BTreeMap::new();
         for s in scene.nodes.iter().filter_map(|n| n.source.as_ref()) {
             if same_file(&s.file, file) {
@@ -291,14 +241,17 @@ pub fn others(scene: &Scene, only: &[String]) -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::sample::{self, word};
+    use crate::mcp::sample;
+
+    fn word(w: &str) -> TargetArg {
+        TargetArg::Named(w.to_string())
+    }
 
     #[test]
     fn a_part_wins_over_a_step_of_the_same_name() {
         let scene = sample::scene();
         // Node 1 is the part `plate`, node 2 the step `plate` in it.
         assert_eq!(find(&scene, "plate"), [1]);
-        assert_eq!(find(&scene, "PLATE"), [1]);
     }
 
     #[test]
@@ -308,6 +261,8 @@ mod tests {
             assert_eq!(find(&scene, file), [3, 4], "{file}");
         }
         assert!(find(&scene, "late.datum:42").is_empty());
+        // The call that led there names it too.
+        assert_eq!(find(&scene, "plate.datum:88"), [3, 4]);
     }
 
     #[test]
@@ -341,6 +296,7 @@ mod tests {
     fn a_wrong_name_comes_back_with_the_closest() {
         let scene = sample::scene();
         assert_eq!(closest(&scene, "bore_hoel"), ["bore_hole"]);
+        assert_eq!(closest(&scene, "LID"), ["lid"]);
         assert_eq!(closest(&scene, "plate.datum:43")[0], "plate.datum:42");
         // Nothing alike: the parts there are.
         assert!(hint(&scene, "xyz").contains("plate, lid"));

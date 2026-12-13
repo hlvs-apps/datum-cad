@@ -49,9 +49,16 @@ impl Reply {
 /// A refused call: the sentence for the agent.
 type Refused = String;
 
+/// How the server was started.
+pub struct Setup {
+    pub bind: SocketAddr,
+    pub build_timeout: Duration,
+    /// Builds and measures instead of this binary.
+    pub datum_exe: Option<PathBuf>,
+}
+
 pub struct Tools {
-    bind: SocketAddr,
-    build_timeout: Duration,
+    setup: Setup,
     session: Mutex<Option<Session>>,
     push: Arc<Push>,
     /// Counts the calls of `inbox`: a newer one ends an older one that still waits.
@@ -67,10 +74,9 @@ struct Session {
 }
 
 impl Tools {
-    pub fn new(bind: SocketAddr, build_timeout: Duration) -> Self {
+    pub fn new(setup: Setup) -> Self {
         Tools {
-            bind,
-            build_timeout,
+            setup,
             session: Mutex::new(None),
             push: Arc::new(Push::new()),
             inbox_calls: watch::Sender::new(0),
@@ -137,7 +143,7 @@ impl Tools {
         let url = handle.url();
         let status = handle.status().await.map_err(|e| ended(&e))?;
         let mut link = format!("Give the user this link: {url}");
-        if self.bind.ip().is_unspecified() {
+        if self.setup.bind.ip().is_unspecified() {
             link.push_str(&format!(
                 " (from another machine: this machine's address, port {})",
                 handle.address().port()
@@ -170,14 +176,17 @@ impl Tools {
                 "cannot find the datum binary that builds for the viewer: {e}. Restart this server"
             )
         })?;
-        cfg.bind = self.bind;
-        cfg.build_timeout = self.build_timeout;
+        cfg.bind = self.setup.bind;
+        cfg.build_timeout = self.setup.build_timeout;
+        if let Some(exe) = &self.setup.datum_exe {
+            cfg.datum_exe = exe.clone();
+        }
         let handle = serve::start(cfg).await.map_err(|e| {
             format!(
                 "the viewer cannot listen on {}: {e}. Probably another datum viewer uses that \
                  port. Ask the user to start this server with another --bind address, or without \
                  --bind, which takes a free port",
-                self.bind
+                self.setup.bind
             )
         })?;
         tokio::spawn(push::run(handle.clone(), peer.clone(), self.push.clone()));
@@ -817,17 +826,22 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
             status,
             stderr_tail,
         } => {
-            let mut reply = failed(
-                "crashed",
-                format!(
-                    "CRASHED: the process of build {n} died ({status}). This is a fault in the \
-                     geometry kernel, not an error in your syntax. Its last words:\n{}\nRun `datum \
-                     build {}` to see whether it dies there too; undo or simplify the last \
-                     change if it does.",
-                    indented(stderr_tail.trim_end(), "  "),
-                    design.display()
-                ),
+            let mut said = format!(
+                "CRASHED: the process of build {n} failed ({status}). This is a bug in datum or \
+                 its geometry kernel, not an error the compiler found in your source."
             );
+            if !stderr_tail.trim().is_empty() {
+                said.push_str(&format!(
+                    " Its last words:\n{}",
+                    indented(stderr_tail.trim_end(), "  ")
+                ));
+            }
+            said.push_str(&format!(
+                "\nRun `datum build {}` to see whether it fails there too; if it does, undo or \
+                 simplify the last change.",
+                design.display()
+            ));
+            let mut reply = failed("crashed", said);
             reply.data["exit"] = json!(status);
             reply.data["stderr_tail"] = json!(stderr_tail);
             reply
@@ -944,7 +958,13 @@ async fn apply_layout(
 ) -> Result<(String, Value, bool), Refused> {
     let scene = handle.scene().await;
     let mut unknown = Vec::new();
-    let mut hide = args.hide.clone();
+    let lines = |names: &[String]| -> Vec<String> {
+        names
+            .iter()
+            .map(|n| names::without_column(n).to_string())
+            .collect()
+    };
+    let mut hide = lines(&args.hide);
     if !args.only.is_empty() {
         let Some(scene) = &scene else {
             return Err(
@@ -966,14 +986,14 @@ async fn apply_layout(
         (None, None, true) => None,
         (None, view, _) => Some(CameraRequest::Named {
             view: view.unwrap_or(View::Iso).into(),
-            fit: args.frame.clone(),
+            fit: lines(&args.frame),
         }),
     };
     let section = args.section.as_ref().map(PlaneArg::plane).transpose()?;
     let request = LayoutRequest {
         camera,
         hide: hide.clone(),
-        highlight: args.highlight.clone(),
+        highlight: lines(&args.highlight),
         color_by: args.color_by.map(Into::into).unwrap_or_default(),
         section,
     };

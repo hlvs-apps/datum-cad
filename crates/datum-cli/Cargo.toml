@@ -70,3 +70,5 @@ console = "0.16"
 sha2 = "0.10"
 # The browser's end of the viewer socket, in the server's tests.
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+# The agent's end of `datum mcp`, in its tests.
+rmcp = { version = "3.13", default-features = false, features = ["client", "transport-async-rw"] }

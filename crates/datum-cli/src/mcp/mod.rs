@@ -20,22 +20,23 @@ mod server;
 mod text;
 mod tools;
 
-use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use rmcp::service::ServerInitializeError;
 use rmcp::ServiceExt;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use server::Server;
+pub use tools::Setup;
 use tools::Tools;
+
+use crate::serve;
 
 type Input = Box<dyn AsyncRead + Send + Unpin>;
 type Output = Box<dyn AsyncWrite + Send + Unpin>;
 
-pub fn run(bind: SocketAddr, build_timeout: Duration) -> ExitCode {
+pub fn run(setup: Setup) -> ExitCode {
     let fail = |why: String| {
         eprintln!("error: {why}");
         ExitCode::from(2)
@@ -52,7 +53,11 @@ pub fn run(bind: SocketAddr, build_timeout: Duration) -> ExitCode {
             Ok(pair) => pair,
             Err(e) => return fail(format!("cannot take over stdin and stdout: {e}")),
         };
-        let tools = Arc::new(Tools::new(bind, build_timeout));
+        match serve::log_to_file("mcp") {
+            Ok(path) => eprintln!("datum mcp: the log is {}", path.display()),
+            Err(e) => eprintln!("datum mcp: no log file: {e}"),
+        }
+        let tools = Arc::new(Tools::new(setup));
         let server = Server {
             tools: tools.clone(),
         };

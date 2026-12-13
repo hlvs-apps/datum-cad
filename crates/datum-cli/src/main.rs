@@ -714,6 +714,10 @@ enum Command {
         #[arg(long, value_name = "SECONDS", default_value_t = serve::DEFAULT_BUILD_TIMEOUT.as_secs(),
               value_parser = clap::value_parser!(u64).range(1..))]
         build_timeout: u64,
+
+        /// Build and measure with this program instead of this binary (the tests' stand-in).
+        #[arg(long, hide = true)]
+        datum_exe: Option<PathBuf>,
     },
 
     /// Print the token stream for a source file (front-end debugging).
@@ -933,7 +937,12 @@ fn main() -> ExitCode {
         Command::Mcp {
             bind,
             build_timeout,
-        } => mcp::run(bind, std::time::Duration::from_secs(build_timeout)),
+            datum_exe,
+        } => mcp::run(mcp::Setup {
+            bind,
+            build_timeout: std::time::Duration::from_secs(build_timeout),
+            datum_exe,
+        }),
         Command::Lex { file } => run_lex(&file),
     }
 }

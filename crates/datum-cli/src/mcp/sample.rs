@@ -1,16 +1,10 @@
-//! A small scene for the tests: a plate with two bores from a helper in a loop, and a lid.
+//! A small scene for the tests, here and in `tests/cli_mcp.rs`: a plate with two bores from a
+//! helper in a loop, and a lid.
 
 use datum_view_proto::{
-    BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, MessageRecord, MessageState, Node,
-    NodeRole, PickContext, PickScope, PickedNode, Scene, SourceRef, Surface, ViewState,
-    ViewerMessage,
+    BBox, ChainStep, Curve, Edge, Face, Mesh, Node, NodeRole, PickContext, PickScope, PickedNode,
+    Scene, SourceRef, Surface,
 };
-
-use super::args::TargetArg;
-
-pub fn word(w: &str) -> TargetArg {
-    TargetArg::Named(w.to_string())
-}
 
 fn at(line: u32, column: u32, excerpt: &str) -> SourceRef {
     SourceRef {
@@ -116,7 +110,10 @@ pub fn scene() -> Scene {
             faces: vec![1],
             smooth: false,
         }],
-        ..Scene::default()
+        mesh: Mesh {
+            edge_points: vec![[23.0, 0.0, 8.0], [17.0, 0.0, 8.0]],
+            ..Mesh::default()
+        },
     }
 }
 
@@ -144,32 +141,5 @@ pub fn pick() -> PickContext {
             .collect(),
         face: Some(scene.faces[1].clone()),
         point: Some([23.0, 0.0, 5.0]),
-    }
-}
-
-#[allow(dead_code)]
-pub fn message(id: u64, text: &str) -> MessageRecord {
-    MessageRecord {
-        id,
-        message: ViewerMessage {
-            client_id: format!("c{id}"),
-            text: text.into(),
-            picks: vec![pick()],
-            view: ViewState {
-                camera: Some(Camera {
-                    eye: [100.0, -100.0, 80.0],
-                    target: [0.0, 0.0, 4.0],
-                    up: [0.0, 0.0, 1.0],
-                    height: 90.0,
-                    perspective: false,
-                }),
-                hidden: vec!["lid".into()],
-                section: None,
-                color_by: ColorBy::Part,
-            },
-        },
-        state: MessageState::Queued,
-        replies: Vec::new(),
-        sent_at_generation: None,
     }
 }
