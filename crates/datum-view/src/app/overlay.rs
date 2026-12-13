@@ -422,7 +422,12 @@ impl Toasts {
     }
 
     pub fn show(&mut self, ui: &Ui, view: Rect, now: f64) {
+        let before = self.0.len();
         self.0.retain(|t| t.until.is_none_or(|u| u > now));
+        if self.0.len() != before {
+            // The notes are centred by the width they had in the last frame.
+            ui.ctx().request_repaint();
+        }
         if let Some(next) = self.0.iter().filter_map(|t| t.until).reduce(f64::min) {
             ui.ctx()
                 .request_repaint_after_secs((next - now).max(0.05) as f32);

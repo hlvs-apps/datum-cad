@@ -285,6 +285,8 @@ pub struct Seen {
     pub camera: Option<Camera>,
     pub views: Vec<(NamedView, Vec<u32>)>,
     pub fits: Vec<Vec<u32>>,
+    /// The build from which on the model is too large for the picture.
+    pub outgrown: Option<u64>,
     /// Real pointer clicks that reached the view.
     pub clicks: u32,
 }
@@ -370,6 +372,12 @@ impl View3d for FakeView {
 
     fn fit(&mut self, nodes: &[u32], _look: &Look) {
         self.0.get().fits.push(nodes.to_vec());
+    }
+
+    fn shows_all(&self, _look: &Look) -> bool {
+        let v = self.0.get();
+        let now = v.scene.as_ref().map_or(0, |s| s.generation);
+        v.outgrown.is_none_or(|from| now < from)
     }
 }
 

@@ -235,6 +235,41 @@ fn a_typed_value_may_lie_beyond_the_slider() {
     assert_eq!(rig.server.get().pins().len(), 1);
 }
 
+/// What is no number goes to the server, which says in the row what is wrong with it.
+#[test]
+fn a_typed_text_that_is_no_number_is_not_dropped_silently() {
+    let mut rig = rig();
+    let role = egui::accesskit::Role::SpinButton;
+    let field = rig.h.get_by_role_and_label(role, "width");
+    let at = field.rect().center();
+    rig.point_at(at);
+    rig.mouse_click(at);
+    rig.h
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    rig.settle();
+    rig.h.event(egui::Event::Text("12 bananas".into()));
+    rig.key(egui::Key::Enter);
+    let sent = rig.server.get().pins().pop().unwrap();
+    assert_eq!(sent.get("width").map(|s| s.as_str()), Some("12 bananas"));
+}
+
+/// Only for parameters: after an edit of the agent the camera stays where the user put it.
+#[test]
+fn a_part_tuned_out_of_the_picture_is_fitted_again() {
+    for (trigger, fits) in [(Trigger::Params, 1), (Trigger::Agent, 0)] {
+        let mut rig = rig();
+        rig.view.get().outgrown = Some(13);
+        rig.server.get().status(BuildStatus {
+            generation: 13,
+            state: BuildState::Running { trigger },
+            shown: Some(12),
+        });
+        rig.server.get().rebuilt(demo::scene(13));
+        rig.settle();
+        assert_eq!(rig.view.get().fits.len(), fits, "{trigger:?}");
+    }
+}
+
 /// `datum configure`: a session without an agent.
 fn alone(size: [f32; 2]) -> Rig {
     let mut server = FakeServer::with(demo::scene(12));

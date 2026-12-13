@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use datum_view_proto::{
     AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Face, Layout,
-    MessageRecord, NamedView, Params, Scene, SectionPlane, ServerMsg, Target, ViewState,
+    MessageRecord, NamedView, Params, Scene, SectionPlane, ServerMsg, Target, Trigger, ViewState,
     ViewerMessage,
 };
 use egui::{Key, Panel, Rect, Ui};
@@ -69,6 +69,8 @@ pub struct ViewerApp {
     build: Option<BuildStatus>,
     /// When the running build was first heard of.
     build_since: f64,
+    /// The last build was for changed parameters.
+    tuned: bool,
     messages: Vec<MessageRecord>,
     agent: Option<AgentLink>,
     /// No agent belongs to this session: the window is for tuning parameters. Outlives a lost
@@ -200,6 +202,7 @@ impl ViewerApp {
             scene: None,
             build: None,
             build_since: 0.0,
+            tuned: false,
             messages: Vec::new(),
             agent: None,
             alone: false,
@@ -349,6 +352,9 @@ impl ViewerApp {
         if running && !self.build.as_ref().is_some_and(was_running) {
             self.build_since = self.now;
         }
+        if let BuildState::Running { trigger } = b.state {
+            self.tuned = trigger == Trigger::Params;
+        }
         // While a build runs, the model is as old as it was before.
         if !running {
             self.look.stale = b.stale();
@@ -415,9 +421,14 @@ impl ViewerApp {
             self.title = scene.title.clone();
         }
         let scene = Arc::new(scene);
+        let whole = self.view.shows_all(&self.look);
         self.view.set_scene(scene.clone());
         self.scene = Some(scene);
         self.visibility();
+        // The camera is the user's. But who makes a part longer wants to see its end.
+        if self.tuned && whole && !self.view.shows_all(&self.look) {
+            self.view.fit(&[], &self.look);
+        }
         if std::mem::take(&mut self.reframe) {
             self.view.look_from(NamedView::Iso, &[], &self.look);
         }

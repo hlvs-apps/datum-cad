@@ -14,6 +14,7 @@ pub trait View3d {
     fn set_camera(&mut self, camera: Camera);
     fn look_from(&mut self, view: NamedView, nodes: &[u32], look: &Look);
     fn fit(&mut self, nodes: &[u32], look: &Look);
+    fn shows_all(&self, look: &Look) -> bool;
 }
 
 impl View3d for Viewport {
@@ -34,6 +35,9 @@ impl View3d for Viewport {
     }
     fn fit(&mut self, nodes: &[u32], look: &Look) {
         Viewport::fit(self, nodes, look);
+    }
+    fn shows_all(&self, look: &Look) -> bool {
+        Viewport::shows_all(self, look)
     }
 }
 

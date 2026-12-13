@@ -430,6 +430,12 @@ impl Viewport {
         }
     }
 
+    /// Whether everything that is not in `look.hidden` is in the picture.
+    pub fn shows_all(&self, look: &Look) -> bool {
+        self.size
+            .is_some_and(|size| self.goal().holds(&self.corners_shown(&[], look), size))
+    }
+
     /// The widget got another size or place in the window. The height often changes a little
     /// without anybody asking for it, when the message grows by a line or a notice appears:
     /// then the model stays where it is, above all under the pointer. But what was all in

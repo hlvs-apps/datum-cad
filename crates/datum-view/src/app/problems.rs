@@ -41,13 +41,17 @@ pub fn trouble(build: &BuildStatus, alone: bool) -> Option<Trouble<'_>> {
             mild: true,
         },
         BuildState::Rejected { diagnostics } => {
-            let errors = diagnostics.iter().filter(|d| d.error).count();
+            let errors = diagnostics.iter().filter(|d| d.error);
+            // A `require` that does not hold has no code. The source is right then; it is the
+            // parameters one is just trying out that break it.
+            let title = if alone && errors.clone().all(|d| d.code.is_none()) {
+                "These values do not work together".into()
+            } else {
+                format!("The source has {}", words::some(errors.count(), "error"))
+            };
             Trouble {
                 list: diagnostics,
-                ..t(
-                    format!("The source has {}", words::some(errors, "error")),
-                    "Nothing was built.",
-                )
+                ..t(title, "Nothing was built.")
             }
         }
         BuildState::Crashed {
