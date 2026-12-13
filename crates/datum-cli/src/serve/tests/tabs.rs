@@ -6,6 +6,7 @@ use datum_view_proto::{
     MAX_CLIENT_FRAME, PROTO_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -449,16 +450,69 @@ fn names_and_lines_find_their_nodes() {
     }
 }
 
+/// One plain HTTP request: the head of the answer in lower case, and its body as sent.
+async fn get(bench: &Bench, path: &str, headers: &str) -> (String, Vec<u8>) {
+    let mut socket = tokio::net::TcpStream::connect(bench.session.address())
+        .await
+        .unwrap();
+    let ask = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}\r\n");
+    socket.write_all(ask.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    soon(socket.read_to_end(&mut answer)).await.unwrap();
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let body = answer.split_off(end + 4);
+    (String::from_utf8(answer).unwrap().to_lowercase(), body)
+}
+
 #[tokio::test]
 async fn the_page_is_served_and_nothing_else() {
     let bench = Bench::new().await;
-    let url = bench.session.url();
-    let (page, missing) = tokio::task::spawn_blocking(move || {
-        let page = ureq::get(&url).call().unwrap().status();
-        (page, ureq::get(format!("{url}nothing.js")).call())
-    })
-    .await
-    .unwrap();
-    assert_eq!(page, 200);
-    assert!(matches!(missing, Err(ureq::Error::StatusCode(404))));
+    let (head, body) = get(&bench, "/", "").await;
+    assert!(
+        head.starts_with("http/1.1 200") && head.contains("text/html"),
+        "{head}"
+    );
+    assert_eq!(body, crate::web_assets::asset("").unwrap().1);
+    let (head, _) = get(&bench, "/../Cargo.toml", "").await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+}
+
+/// After an update of datum the browser must not run the viewer it kept.
+#[tokio::test]
+async fn a_kept_file_is_used_only_while_it_is_the_same() {
+    let bench = Bench::new().await;
+    let (head, _) = get(&bench, "/datum_view.js", "").await;
+    assert!(head.contains("cache-control: no-cache"), "{head}");
+    let etag = head.lines().find_map(|l| l.strip_prefix("etag: ")).unwrap();
+    for known in [etag.to_string(), format!("\"old\", W/{etag}")] {
+        let known = format!("If-None-Match: {known}\r\n");
+        let (head, body) = get(&bench, "/datum_view.js", &known).await;
+        assert!(
+            head.starts_with("http/1.1 304") && body.is_empty(),
+            "{head}"
+        );
+    }
+    let (head, _) = get(&bench, "/datum_view.js", "If-None-Match: \"old\"\r\n").await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+}
+
+#[tokio::test]
+async fn the_module_is_compressed_for_browsers_that_take_it() {
+    let bench = Bench::new().await;
+    let module = crate::web_assets::asset("datum_view_bg.wasm").unwrap().1;
+    let path = "/datum_view_bg.wasm";
+    let gzip = "Accept-Encoding: deflate, gzip;q=0.8\r\n";
+    let (head, body) = get(&bench, path, gzip).await;
+    assert!(head.contains("content-encoding: gzip"), "{head}");
+    assert!(head.contains("application/wasm") && body.len() < module.len() / 2);
+    let mut plain = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&body[..]), &mut plain).unwrap();
+    assert!(plain == module);
+    for refuses in ["", "Accept-Encoding: gzip;q=0, br\r\n"] {
+        let (head, body) = get(&bench, path, refuses).await;
+        assert!(
+            !head.contains("content-encoding") && body == module,
+            "{head}"
+        );
+    }
 }

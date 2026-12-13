@@ -2,11 +2,14 @@
 
 use std::convert::Infallible;
 use std::future::Future;
+use std::io::Write;
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
-use axum::http::{header, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderName, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -20,6 +23,7 @@ use tokio::task::JoinHandle;
 use super::handle::{SessionError, SessionHandle};
 use super::outbox::{Frame, Outbox};
 use super::session::hello;
+use crate::web_assets;
 
 /// Frames above this end the connection: they are not even read. Between
 /// [`MAX_CLIENT_FRAME`] and this one, the tab is told and stays connected.
@@ -70,19 +74,59 @@ impl HttpServer {
 
 type Shared = (SessionHandle, mpsc::Sender<Infallible>);
 
-async fn asset(uri: Uri) -> Response {
-    match crate::web_assets::asset(uri.path().trim_start_matches('/')) {
-        // Never from the browser's cache: after an update it would speak the old protocol.
-        Some((mime, bytes)) => (
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::CACHE_CONTROL, "no-cache"),
-            ],
-            bytes,
-        )
-            .into_response(),
-        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+/// A file of the page. The browser may keep it but asks every time whether it is still the one:
+/// an old viewer would speak the old protocol to a newer server.
+async fn asset(uri: Uri, asked: HeaderMap) -> Response {
+    let Some((mime, bytes)) = web_assets::asset(uri.path().trim_start_matches('/')) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let etag = format!("\"{}\"", web_assets::asset_etag());
+    let known = listed(&asked, header::IF_NONE_MATCH)
+        .any(|tag| tag == "*" || tag.trim_start_matches("W/") == etag);
+    let same = [
+        (header::CACHE_CONTROL, "no-cache".to_string()),
+        (header::ETAG, etag),
+        (header::VARY, "Accept-Encoding".to_string()),
+    ];
+    if known {
+        return (StatusCode::NOT_MODIFIED, same).into_response();
     }
+    let head = (same, [(header::CONTENT_TYPE, mime)]);
+    if mime == "application/wasm" && listed(&asked, header::ACCEPT_ENCODING).any(takes_gzip) {
+        if let Ok(Some(small)) = tokio::task::spawn_blocking(move || gzipped(bytes)).await {
+            return (head, [(header::CONTENT_ENCODING, "gzip")], small).into_response();
+        }
+    }
+    (head, bytes).into_response()
+}
+
+/// The entries of a comma-separated request header.
+fn listed(headers: &HeaderMap, name: HeaderName) -> impl Iterator<Item = &str> {
+    let values = headers.get_all(name).into_iter();
+    values
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+}
+
+/// `gzip` or `gzip;q=0.8`, but not `gzip;q=0`, which forbids it.
+fn takes_gzip(entry: &str) -> bool {
+    let (coding, rest) = entry.split_once(';').unwrap_or((entry, ""));
+    let weight = rest.trim().strip_prefix("q=").map(str::parse::<f32>);
+    coding.trim() == "gzip" && weight != Some(Ok(0.0))
+}
+
+/// The viewer's module, the only big file, compressed once per process. The fastest level: for
+/// 8.1 MB it takes 46 ms and leaves 3.3 MB, the default one 636 ms and 2.7 MB (release build,
+/// 2026-12-13), and on this machine nobody gains from waiting.
+fn gzipped(module: &'static [u8]) -> Option<Bytes> {
+    static SMALL: OnceLock<Option<Bytes>> = OnceLock::new();
+    let compress = || {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        out.write_all(module).ok()?;
+        out.finish().ok().map(Bytes::from)
+    };
+    SMALL.get_or_init(compress).clone()
 }
 
 async fn upgrade(

@@ -4,8 +4,6 @@
 include!(concat!(env!("OUT_DIR"), "/viewer_assets.rs"));
 
 /// The file `path` (no leading slash; `""` is the page itself) as (MIME type, bytes).
-// Served by `serve/` as it lands on this branch.
-#[allow(dead_code)]
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     let path = if path.is_empty() { "index.html" } else { path };
     FILES
@@ -17,7 +15,6 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 /// Changes whenever any file of the page does: the value for an `ETag` header (which wants
 /// it in double quotes). One for all files, because they only work together: a browser that
 /// kept an old one must fetch them all again after a datum update.
-#[allow(dead_code)]
 pub fn asset_etag() -> &'static str {
     HASH
 }
