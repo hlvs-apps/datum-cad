@@ -751,6 +751,32 @@ async fn a_cancelled_or_replaced_wait_swallows_no_message() {
     agent.close().await;
 }
 
+/// The session ends with the client, also in the middle of a wait: nothing stays behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_leaves_during_a_call_ends_the_server_at_once() {
+    let mut agent = Agent::new().await;
+    let (mut tab, data) = agent.open().await;
+    let peer = agent.service.peer().clone();
+    let waiting = tokio::spawn(async move {
+        peer.call_tool(params("inbox", json!({"wait_seconds": 1000})))
+            .await
+    });
+    tab.link(AgentLink::Polling).await;
+    let left = std::time::Instant::now();
+    agent.service.cancel().await.unwrap();
+    assert!(soon(agent.server.wait()).await.unwrap().success());
+    // The protocol library alone waits 5 s for the call.
+    assert!(
+        left.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        left.elapsed()
+    );
+    assert!(soon(waiting).await.unwrap().is_err());
+    let address = data["url"].as_str().unwrap().replace("http://", "");
+    let address = address.trim_end_matches('/');
+    assert!(tokio::net::TcpStream::connect(address).await.is_err());
+}
+
 /// A build that prints, and a print in this process, must not reach the protocol.
 #[tokio::test(flavor = "multi_thread")]
 async fn stdout_carries_the_protocol_and_nothing_else() {

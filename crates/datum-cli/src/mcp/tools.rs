@@ -888,7 +888,7 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
             } else {
                 lines.push(format!(
                     "OK: build {n} of {title} in {} s.",
-                    num((seconds * 10.0).round() / 10.0)
+                    num((seconds * 10.0).round().max(1.0) / 10.0)
                 ));
                 if let Some(scene) = scene {
                     let (said, parts) = parts_text(scene);

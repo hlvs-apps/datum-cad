@@ -20,12 +20,15 @@ mod server;
 mod text;
 mod tools;
 
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use rmcp::service::ServerInitializeError;
 use rmcp::ServiceExt;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::oneshot;
 
 use server::Server;
 pub use tools::Setup;
@@ -61,6 +64,11 @@ pub fn run(setup: Setup) -> ExitCode {
         let server = Server {
             tools: tools.clone(),
         };
+        let (gone, client_gone) = oneshot::channel();
+        let input = UntilGone {
+            input,
+            gone: Some(gone),
+        };
         let service = tokio::select! {
             started = server.serve((input, output)) => match started {
                 Ok(service) => service,
@@ -70,8 +78,11 @@ pub fn run(setup: Setup) -> ExitCode {
             },
             _ = asked_to_stop() => return ExitCode::SUCCESS,
         };
+        // Not `waiting()` alone: that first waits for the calls under way, and an `inbox` call
+        // is nearly always under way.
         tokio::select! {
             _ = service.waiting() => {}
+            _ = client_gone => {}
             _ = asked_to_stop() => {}
         }
         tools.shutdown().await;
@@ -80,6 +91,30 @@ pub fn run(setup: Setup) -> ExitCode {
     // A read of stdin may still hang in a thread; nobody waits for it.
     runtime.shutdown_background();
     done
+}
+
+/// The client's end of stdin, which says when it is closed.
+struct UntilGone {
+    input: Input,
+    gone: Option<oneshot::Sender<()>>,
+}
+
+impl AsyncRead for UntilGone {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.input).poll_read(cx, buf);
+        let more = matches!(&read, Poll::Ready(Ok(()))) && buf.filled().len() > before;
+        if read.is_ready() && !more {
+            if let Some(gone) = self.gone.take() {
+                let _ = gone.send(());
+            }
+        }
+        read
+    }
 }
 
 async fn asked_to_stop() {
