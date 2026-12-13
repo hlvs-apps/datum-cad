@@ -369,6 +369,36 @@ fn main() {
 }
 
 #[test]
+fn what_cannot_be_placed_or_drawn_is_said_and_the_rest_is_shown() {
+    // Holes of 6 mm under washers of 5 mm: the bolts have nothing to sit on.
+    let source = std::fs::read_to_string(example("glued_assembly.datum")).expect("the example");
+    let loose = source
+        .replace("cap_screw(M2, 6))", "cap_screw(M2, 6), plain_washer(M2))")
+        .replace("2.4mm, 4.0mm", "6mm, 4.0mm");
+    let s = show_source(&loose);
+    s.check();
+    let parts = s.scene.nodes.iter().filter(|n| n.role == NodeRole::Part);
+    assert!(parts.clone().count() >= 2 && parts.clone().all(|n| !n.name.starts_with("ISO")));
+    let why = (s.summary.warnings.iter())
+        .find(|w| w.code.as_deref() == Some("E0504"))
+        .expect("why the bolts are missing");
+    assert!(!why.error && why.message.contains("washer"), "{why:?}");
+    assert!(why
+        .message
+        .ends_with("shown without its bolts, nuts and springs"));
+
+    // A fillet almost as big as the part is thick builds, but has faces no mesh can follow.
+    let bad = "fillet(box(20mm, 20mm, 5mm), 4mm)";
+    let s = show_source(&format!(
+        "fn main() {{ process fdm; emit box(9mm, 9mm, 9mm); emit {bad}; }}\n"
+    ));
+    assert_eq!(s.summary.faces, 6);
+    let why = s.summary.warnings.last().expect("why it is missing");
+    assert!(why.message.contains("`fillet` cannot be shown"), "{why:?}");
+    assert_eq!(why.source.as_ref().map(|s| s.excerpt.as_str()), Some(bad));
+}
+
+#[test]
 fn files_are_named_from_the_opened_folder() {
     let s = show(&example("gearbox"), &[]);
     s.check();
