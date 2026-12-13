@@ -250,10 +250,8 @@ fn main() {
     }
     // The offscreen shaded render (TKOpenGl, used by `render_shaded`) needs the system
     // GL stack. On macOS that is the OpenGL + Cocoa frameworks (OCCT's GL driver talks
-    // to the platform GL/windowing through them). Non-macOS GL linking (libGL / X11 /
-    // EGL) is future work — gate the frameworks on macOS so the link is correct here and
-    // the rest of the crate stays buildable on other platforms once their GL libs are
-    // wired.
+    // to the platform GL/windowing through them). Elsewhere `TKOpenGl`
+    // names the GL library it needs itself.
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-lib=framework=OpenGL");
         println!("cargo:rustc-link-lib=framework=Cocoa");

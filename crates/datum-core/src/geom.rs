@@ -236,15 +236,15 @@ pub struct SectionCut {
     pub faces: Vec<Vec<[[f64; 3]; 2]>>,
 }
 
-/// A triangulated surface mesh of a built solid, for in-process 3D preview.
-/// Positions are in mm; `tris` indexes into `positions` (3 indices per triangle).
+/// A triangulated surface mesh of a built solid, as data instead of an STL file: the
+/// export's 3MF file and the parametric export's turning check read it. (The viewer's mesh
+/// is [`display::DisplayMesh`].) Positions are in mm; `tris` indexes into `positions`
+/// (3 indices per triangle).
 ///
-/// This is "Lane A" of the `datum configure` GUI: the viewport renders the built
-/// solid directly from this mesh instead of round-tripping through an STL file on
-/// disk. It is a plain data type — `datum-core` stays OCCT-free — produced by
+/// It is a plain data type — `datum-core` stays OCCT-free — produced by
 /// [`GeometryBackend::triangulate`], which meshes the shape with the SAME
-/// deflection-based tessellation as [`GeometryBackend::write_stl`] (so the preview
-/// matches the export). The vertex/triangle ordering is deterministic for a given
+/// deflection-based tessellation as [`GeometryBackend::write_stl`] (so it matches
+/// the STL). The vertex/triangle ordering is deterministic for a given
 /// deflection (faces and per-face triangulation are walked in kernel index order).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TriMesh {
@@ -1672,12 +1672,10 @@ pub trait GeometryBackend {
         Ok(false)
     }
 
-    /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
-    /// the `datum configure` GUI) — the built solid as a triangle mesh the viewport
-    /// renders directly, WITHOUT round-tripping through an STL file on disk. The mesh
-    /// uses the SAME deflection-based tessellation as
+    /// Triangulate solid `h` into a [`TriMesh`], WITHOUT round-tripping through an STL file
+    /// on disk. The mesh uses the SAME deflection-based tessellation as
     /// [`write_stl`](GeometryBackend::write_stl) (`deflection` mm, smaller is finer), so
-    /// the preview matches the export. Vertex/triangle ordering is deterministic for a
+    /// it matches the STL. Vertex/triangle ordering is deterministic for a
     /// given deflection (faces and per-face triangulation are walked in kernel index
     /// order, never a hash map).
     ///

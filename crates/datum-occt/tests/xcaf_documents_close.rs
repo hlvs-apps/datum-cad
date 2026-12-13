@@ -11,7 +11,7 @@ use datum_occt::OcctBackend;
 
 use common::{nested_step, scratch};
 
-// Value: protects=a failed XCAF read or write leaves no document open (no process-lifetime leak of the document and its shapes in a long `datum` run, the GUI, or a test process); fails_when=an exception thrown after NewDocument skips app->Close (an assembly STEP with an invalid member handle, a product tree refused by the walk's bounds); why_new=nothing counted open documents; seam=none; no_claim=documents OCCT itself caches outside the application session.
+// Value: protects=a failed XCAF read or write leaves no document open (no process-lifetime leak of the document and its shapes in a long `datum` run or a test process); fails_when=an exception thrown after NewDocument skips app->Close (an assembly STEP with an invalid member handle, a product tree refused by the walk's bounds); why_new=nothing counted open documents; seam=none; no_claim=documents OCCT itself caches outside the application session.
 #[test]
 fn a_failed_xcaf_operation_closes_its_document() {
     let dir = scratch("close");

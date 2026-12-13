@@ -712,7 +712,7 @@ mod ffi {
             path: &str,
             deflection: f64,
         ) -> Result<usize>;
-        // TRIANGULATE solid `h` into an in-memory triangle mesh ("Lane A" of the GUI):
+        // TRIANGULATE solid `h` into an in-memory triangle mesh:
         // the SAME deflection-based meshing as write_stl, but the triangles come back as
         // DATA in two out-params instead of being written to an STL file. `out_positions`
         // is filled with flat [x,y,z, …] coords (mm), `out_indices` with flat
@@ -4450,9 +4450,8 @@ impl GeometryBackend for OcctBackend {
         })
     }
 
-    /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
-    /// the `datum configure` GUI). The shim meshes the shape with the SAME deflection-
-    /// based tessellation `write_stl` uses (so the preview matches the export) and fills
+    /// Triangulate solid `h` into a [`TriMesh`]. The shim meshes the shape with the SAME
+    /// deflection-based tessellation `write_stl` uses (so it matches the STL) and fills
     /// two flat out-buffers: `positions` interleaved `[x, y, z, …]` (mm) and `indices`
     /// interleaved `[i, j, k, …]` triangle vertex indices. We reassemble them into the
     /// `[f64; 3]` / `[u32; 3]` arrays of a `TriMesh`. The shim already applies each
@@ -5618,12 +5617,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----
+    // ---- triangulate — the in-process triangle-mesh getter ----
     //
-    // The `datum configure` GUI renders the built solid in a 3D viewport directly from a
-    // TriMesh, WITHOUT round-tripping through an STL file on disk. This is the proof that
-    // `triangulate` meshes a real solid through the same deflection-based tessellation
-    // `write_stl` uses and returns valid, in-range, correctly-placed triangles.
+    // This is the proof that `triangulate` meshes a real solid through the same
+    // deflection-based tessellation `write_stl` uses and returns valid, in-range,
+    // correctly-placed triangles.
     #[test]
     fn triangulate_returns_an_in_range_mesh_matching_the_cube_bbox() {
         // A 20 x 30 x 40 mm box: a closed solid with 6 planar faces, so a correct mesh
