@@ -1,0 +1,849 @@
+//! The viewer's child processes and their two command-line faces, `datum lookup` and `datum
+//! draw --color-by`: what a design looks like as a scene, what the exact queries answer about
+//! it, and what the pictures' colours mean. Requires the default `occt` feature.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use datum_view_proto::{
+    decode_scene, Answer, ChainStep, ColorBy, Curve, Diagnostic, Found, Measurement, NodeRole,
+    Query, QueryError, Scene, SectionPlane, Surface, Target,
+};
+
+// The files the child processes exchange with their parent, as the server compiles them.
+#[allow(dead_code)]
+#[path = "../src/display/protocol.rs"]
+mod protocol;
+use protocol::{Ask, Legend, RenderSpec, Reply, Summary};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        // Not the system's temp folder: a design there belongs to whatever project file
+        // (`datum.toml`) somebody left in it.
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("display_{name}_{}_{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        Dir(dir)
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.join(name);
+        std::fs::write(&path, text).expect("write a file");
+        path
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn datum(args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
+    c.args(args).env("DATUM_GEOM_CACHE", "off");
+    c
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn run(args: &[&str]) -> Output {
+    datum(args).output().expect("run datum")
+}
+
+/// `run`, with exit 0 and the stdout it printed.
+fn ok(args: &[&str]) -> String {
+    let out = run(args);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{args:?}: {}",
+        text(&out.stderr)
+    );
+    text(&out.stdout)
+}
+
+fn example(name: &str) -> String {
+    format!("{}/../../examples/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+struct Shown {
+    dir: Dir,
+    scene: Scene,
+    summary: Summary,
+}
+
+fn show(design: &str, more: &[&str]) -> Shown {
+    let dir = Dir::new("show");
+    let out = dir.0.to_string_lossy().into_owned();
+    let mut args = vec!["__display-build", design, "--out", &out];
+    args.extend(more);
+    assert_eq!(ok(&args), "", "the display build prints nothing");
+    let scene = decode_scene(&std::fs::read(dir.join("scene.bin")).expect("scene.bin"))
+        .expect("a scene frame");
+    let summary = std::fs::read(dir.join("summary.json")).expect("summary.json");
+    Shown {
+        scene,
+        summary: serde_json::from_slice(&summary).expect("a summary"),
+        dir,
+    }
+}
+
+/// `show` of a design given as text.
+fn show_source(source: &str) -> Shown {
+    let dir = Dir::new("source");
+    let path = dir.write("design.datum", source);
+    show(&path.to_string_lossy(), &[])
+}
+
+impl Shown {
+    /// Asks the query child; one answer per question, in order.
+    fn ask(&self, queries: &[Query]) -> Vec<Result<Answer, QueryError>> {
+        let mut child = datum(&["__display-query", &self.dir.0.to_string_lossy()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the query child");
+        let mut stdin = child.stdin.take().expect("its stdin");
+        for (i, query) in queries.iter().enumerate() {
+            let ask = Ask {
+                request: 100 + i as u64,
+                query: query.clone(),
+            };
+            let line = serde_json::to_string(&ask).expect("a question");
+            writeln!(stdin, "{line}").expect("ask");
+        }
+        drop(stdin);
+        let out = child.wait_with_output().expect("the query child ends");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let replies: Vec<Reply> = text(&out.stdout)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+            .collect();
+        let numbers: Vec<u64> = replies.iter().map(|r| r.request).collect();
+        assert_eq!(
+            numbers,
+            (100..100 + queries.len() as u64).collect::<Vec<_>>()
+        );
+        replies.into_iter().map(|r| r.result).collect()
+    }
+
+    fn measure(&self, a: Target, b: Option<Target>) -> Measurement {
+        match self.ask(&[Query::Measure { a, b }]).pop() {
+            Some(Ok(Answer::Measure(m))) => m,
+            other => panic!("not a measurement: {other:?}"),
+        }
+    }
+
+    fn lookup(&self, point: [f64; 3]) -> Found {
+        match self.ask(&[Query::Lookup { point }]).pop() {
+            Some(Ok(Answer::Lookup(found))) => found,
+            other => panic!("nothing found: {other:?}"),
+        }
+    }
+
+    fn node(&self, name: &str) -> u32 {
+        let found: Vec<u32> = (self.scene.nodes.iter().zip(0..))
+            .filter(|(n, _)| n.name == name)
+            .map(|(_, i)| i)
+            .collect();
+        assert_eq!(found.len(), 1, "one `{name}` in {:?}", self.names());
+        found[0]
+    }
+
+    fn names(&self) -> Vec<&str> {
+        self.scene.nodes.iter().map(|n| n.name.as_str()).collect()
+    }
+
+    /// The one face for which `wanted` holds.
+    fn face(&self, wanted: impl Fn(&datum_view_proto::Face) -> bool) -> u32 {
+        let found: Vec<u32> = (self.scene.faces.iter().zip(0..))
+            .filter(|(f, _)| wanted(f))
+            .map(|(_, i)| i)
+            .collect();
+        assert_eq!(found.len(), 1, "one such face");
+        found[0]
+    }
+
+    /// The scene holds together: parents first, one normal per vertex, every index in range.
+    fn check(&self) {
+        let s = &self.scene;
+        for (i, n) in s.nodes.iter().enumerate() {
+            assert!(n.parent.is_none_or(|p| (p as usize) < i), "{n:?}");
+        }
+        let mesh = &s.mesh;
+        assert_eq!(mesh.positions.len(), mesh.normals.len());
+        assert_eq!(mesh.triangles.len(), mesh.triangle_face.len());
+        let vertices = mesh.positions.len() as u32;
+        assert!(mesh.triangles.iter().flatten().all(|v| *v < vertices));
+        assert!(mesh
+            .triangle_face
+            .iter()
+            .all(|f| (*f as usize) < s.faces.len()));
+        for e in &s.edges {
+            assert!((e.points + e.count) as usize <= mesh.edge_points.len());
+            assert!(e.faces.iter().all(|f| (*f as usize) < s.faces.len()));
+        }
+        assert_eq!(self.summary.faces, s.faces.len() as u64);
+        assert_eq!(self.summary.triangles, mesh.triangles.len() as u64);
+    }
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+fn all_near(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| near(*x, y))
+}
+
+const PLATE: &str = "\
+fn main() { process fdm; emit plate(); }
+
+/// A plate with one bore, its own line for each step.
+fn plate() -> Solid {
+    let z = datum_z();
+    let body = box(40mm, 20mm, 5mm);
+    let bore = move(cylinder(6mm, 9mm, z), 10mm, 10mm, -2mm);
+    return cut(body, bore);
+}
+";
+
+#[test]
+fn a_click_in_the_bore_means_the_bore() {
+    let s = show_source(PLATE);
+    s.check();
+    let hit = s.lookup([13.0, 10.0, 2.0]);
+    assert!(near(hit.distance, 0.0), "{hit:?}");
+    let path: Vec<(&str, &str)> = (hit.pick.path.iter())
+        .map(|n| (n.name.as_str(), n.kind.as_str()))
+        .collect();
+    assert_eq!(path, [("plate", "cut"), ("bore", "cylinder")]);
+    let source = hit.pick.path[1].source.as_ref().expect("a source line");
+    assert_eq!((source.file.as_str(), source.line), ("design.datum", 7));
+    assert_eq!(
+        source.excerpt,
+        "move(cylinder(6mm, 9mm, z), 10mm, 10mm, -2mm)"
+    );
+    let face = hit.pick.face.expect("its face");
+    assert!(face.exact, "the kernel's history names the bore");
+    let Surface::Cylinder {
+        radius, internal, ..
+    } = face.surface
+    else {
+        panic!("a bore wall: {:?}", face.surface);
+    };
+    assert!(near(radius, 3.0) && internal);
+
+    // The top of the plate is the box, not the cut.
+    let top = s.lookup([30.0, 5.0, 5.0]);
+    assert_eq!(top.pick.path.last().map(|n| n.name.as_str()), Some("body"));
+}
+
+#[test]
+fn every_pass_of_a_loop_is_told_apart() {
+    let s = show_source(
+        "\
+fn bolt_hole(x: Length) -> Solid {
+    return move(cylinder(4mm, 9mm, datum_z()), x, 10mm, -2mm);
+}
+fn bar() -> Solid {
+    let holes = [bolt_hole(10mm * (i + 1)) for i in 0..3];
+    return cut(box(40mm, 20mm, 5mm), fuse(holes[0], holes[1], holes[2]));
+}
+fn main() { process fdm; emit bar(); }
+",
+    );
+    s.check();
+    // The second hole, at x = 20.
+    let hit = s.lookup([22.0, 10.0, 2.0]);
+    let hole = hit.pick.path.last().expect("a node");
+    assert_eq!(hole.name, "holes 2");
+    assert_eq!(hole.source.as_ref().map(|s| s.line), Some(2));
+    let steps: Vec<String> = (hole.chain.iter())
+        .map(|c| match c {
+            ChainStep::Call { function, at } => format!("{function}:{}", at.line),
+            ChainStep::Loop {
+                var, pass, value, ..
+            } => format!("{var}#{pass}={}", value.as_deref().unwrap_or("?")),
+        })
+        .collect();
+    assert_eq!(steps, ["bar:8", "i#1=1", "bolt_hole:5"]);
+}
+
+#[test]
+fn a_pattern_copy_has_its_own_node_and_volume() {
+    let s = show(&example("linear_pattern.datum"), &[]);
+    s.check();
+    // Five pegs of Ø6 x 4, 10 mm apart: the third stands at z 20 to 24.
+    let hit = s.lookup([3.0, 0.0, 22.0]);
+    let peg = hit.pick.path.last().expect("a node");
+    assert_eq!((peg.name.as_str(), peg.copy), ("peg", Some(2)));
+    let node = s.scene.faces[hit.face as usize].node;
+    let m = s.measure(Target::Node { node }, None);
+    let volume = std::f64::consts::PI * 9.0 * 4.0;
+    assert!(m.volume.is_some_and(|v| (v - volume).abs() < 1e-3), "{m:?}");
+    let pegs = s.scene.nodes.iter().filter(|n| n.name == "peg").count();
+    assert_eq!(pegs, 5);
+}
+
+#[test]
+fn an_assembly_is_shown_assembled_with_its_screws() {
+    let s = show(&example("bolted_assembly"), &[]);
+    s.check();
+    let nodes: Vec<(&str, NodeRole, &str)> = (s.scene.nodes.iter())
+        .map(|n| (n.name.as_str(), n.role, n.kind.as_str()))
+        .collect();
+    use NodeRole::{Feature, Group, Part};
+    assert_eq!(
+        nodes,
+        [
+            ("bolted_assembly", Group, "assembly"),
+            ("a", Part, "bore_hole"),
+            ("blank", Feature, "cylinder"),
+            ("b", Part, "bore_hole"),
+            ("blank", Feature, "cylinder"),
+            ("ISO 4762 M8x40", Part, "M8x40"),
+            ("ISO 4762 M8x40-2", Part, "M8x40"),
+        ]
+    );
+    // `b` lies on `a`, where the bolts put it; nothing in the source says 6 mm.
+    let b = s.scene.nodes[3].bbox.expect("b's box");
+    assert!(near(b.min[2], 6.0) && near(b.max[2], 12.0), "{b:?}");
+    // Both plates are the same call of the same function; the bindings tell them apart.
+    let m = s.measure(Target::Node { node: 1 }, Some(Target::Node { node: 3 }));
+    assert!(m.distance.is_some_and(|d| near(d, 0.0)), "{m:?}");
+    let screw = s.scene.nodes[5].source.as_ref().expect("the screw's line");
+    assert_eq!(screw.excerpt, "cap_screw(M8, 40)");
+}
+
+#[test]
+fn files_are_named_from_the_opened_folder() {
+    let s = show(&example("gearbox"), &[]);
+    s.check();
+    let g2 = &s.scene.nodes[s.node("g2") as usize];
+    let source = g2.source.as_ref().expect("a source line");
+    assert_eq!(source.file, "../drivetrain/gears.datum");
+    // The mating gear stands at the centre distance 2 mm x (17 + 31) / 2, plus its radius.
+    let b = g2.bbox.expect("its box");
+    assert!((0.5 * (b.min[0] + b.max[0]) - 48.0).abs() < 0.5, "{b:?}");
+}
+
+#[test]
+fn a_part_the_kernel_knows_nothing_about_is_marked_approximate() {
+    let s = show(&example("import_boolean.datum"), &[]);
+    s.check();
+    let cube = s.node("cube");
+    let faces = s.scene.faces.iter().filter(|f| f.node == cube);
+    assert_eq!(faces.clone().count(), 6);
+    assert!(faces.clone().all(|f| !f.exact));
+    assert!(s.summary.faces_exact < s.summary.faces);
+}
+
+#[test]
+fn a_rejected_source_leaves_its_diagnostics() {
+    let dir = Dir::new("rejected");
+    let path = dir.write(
+        "bad.datum",
+        "fn main() {\n    process fdm;\n    emit box(0mm, 1mm, 1mm);\n}\n",
+    );
+    let out = dir.join("out");
+    let r = run(&[
+        "__display-build",
+        &path.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+    ]);
+    assert_eq!(r.status.code(), Some(1), "{}", text(&r.stderr));
+    assert!(r.stdout.is_empty());
+    assert!(!out.join("scene.bin").exists());
+    let all: Vec<Diagnostic> =
+        serde_json::from_slice(&std::fs::read(out.join("diagnostics.json")).expect("the file"))
+            .expect("diagnostics");
+    let d = all.iter().find(|d| d.error).expect("an error");
+    assert_eq!(d.code.as_deref(), Some("E0422"));
+    let source = d.source.as_ref().expect("a place");
+    assert_eq!(
+        (source.file.as_str(), source.line, source.column),
+        ("bad.datum", 3, 10)
+    );
+    // What `datum check` prints, without its colours.
+    assert!(d.rendered.contains("E0422") && !d.rendered.contains('\u{1b}'));
+}
+
+#[test]
+fn a_design_without_an_emit_is_empty_and_not_broken() {
+    let s = show_source("fn main() { process fdm; }\n");
+    assert!(s.summary.empty);
+    assert!(s.scene.nodes.is_empty() && s.scene.faces.is_empty());
+    let why = &s.summary.warnings[0];
+    assert!(
+        !why.error && why.message.contains("emits no deliverable"),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn the_parameter_panel_builds_one_part_with_its_values() {
+    let dir = Dir::new("params");
+    let path = dir.write(
+        "bar.datum",
+        "\
+fn bar(length: Length = 20mm, width: Length = length / 2) -> Solid {
+    require(length > 1mm);
+    return box(length, width, 5mm);
+}
+fn main() { process fdm; emit bar(length: 99mm); }
+",
+    );
+    let path = path.to_string_lossy().into_owned();
+    // `fn main` says 99 mm; the panel builds the part itself, and `width` follows.
+    let s = show(&path, &["--fn", "bar", "--set", "length=30mm"]);
+    let b = s.scene.nodes[0].bbox.expect("a box");
+    assert!(near(b.max[0], 30.0) && near(b.max[1], 15.0), "{b:?}");
+
+    let out = dir.join("out").to_string_lossy().into_owned();
+    let build = |more: &[&str]| {
+        let mut args = vec!["__display-build", &path, "--out", &out, "--fn"];
+        args.extend(more);
+        let r = run(&args);
+        (r.status.code(), text(&r.stderr))
+    };
+    let (code, err) = build(&["bar", "--set", "length=3kg"]);
+    assert!(code == Some(2) && err.contains("E0477"), "{code:?} {err}");
+    let (code, err) = build(&["nobody"]);
+    assert!(code == Some(2) && err.contains("E0473"), "{code:?} {err}");
+    // A value the part itself forbids is the design's error.
+    let (code, err) = build(&["bar", "--set", "length=0.5mm"]);
+    assert_eq!(code, Some(1), "{err}");
+}
+
+#[test]
+fn two_processes_write_the_same_scene() {
+    for design in ["gearbox", "panel_mount_nut.datum", "circular_pattern.datum"] {
+        let bytes = || {
+            let s = show(&example(design), &[]);
+            std::fs::read(s.dir.join("scene.bin")).expect("scene.bin")
+        };
+        assert!(bytes() == bytes(), "{design}");
+    }
+}
+
+/// The numbers of a report line after `key`.
+fn numbers(report: &str, key: &str) -> Vec<f64> {
+    let line = (report.lines())
+        .find(|l| l.contains(key))
+        .unwrap_or_else(|| panic!("`{key}` in:\n{report}"));
+    let rest = &line[line.find(key).map_or(0, |i| i + key.len())..];
+    rest.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-')))
+        .filter_map(|t| t.replace("..", " ").trim_matches('.').parse().ok())
+        .collect()
+}
+
+#[test]
+fn queries_say_what_datum_inspect_says() {
+    let dir = Dir::new("inspect");
+    let path = dir.write("plate.datum", PLATE);
+    let path = path.to_string_lossy().into_owned();
+    let s = show(&path, &[]);
+    let report = ok(&["inspect", &path, "--section", "z=2", "--section", "x=10"]);
+
+    let m = s.measure(Target::Node { node: 0 }, None);
+    let written = |v: Option<f64>| format!("{:.4}", v.expect("a value"));
+    let first = report
+        .lines()
+        .find(|l| l.contains("volume"))
+        .expect("a body");
+    assert!(
+        first.contains(&format!("volume {} mm³", written(m.volume))),
+        "{first}"
+    );
+    assert!(
+        first.contains(&format!("area {} mm²", written(m.area))),
+        "{first}"
+    );
+    let b = m.bbox.expect("a box");
+    let size: Vec<String> = (0..3)
+        .map(|i| format!("{:.4}", b.max[i] - b.min[i]))
+        .collect();
+    assert!(
+        report.contains(&format!("({})", size.join(" × "))),
+        "{report}"
+    );
+
+    let section = |normal: [f64; 3], offset: f64| {
+        let plane = SectionPlane { normal, offset };
+        match s.ask(&[Query::Section { plane }]).pop() {
+            Some(Ok(Answer::Section(o))) => o.curves,
+            other => panic!("not a section: {other:?}"),
+        }
+    };
+    // z = 2: the plate's four sides and the bore, with inspect's centre and radius.
+    let curves = section([0.0, 0.0, 1.0], 2.0);
+    assert!(curves.iter().all(|c| c.part == 0));
+    let lines = curves
+        .iter()
+        .filter(|c| matches!(c.curve, Curve::Line { .. }));
+    assert_eq!(lines.count(), 4);
+    let circle = curves
+        .iter()
+        .find_map(|c| match c.curve {
+            Curve::Circle {
+                center,
+                radius,
+                full,
+                ..
+            } => Some((center, radius, full)),
+            _ => None,
+        })
+        .expect("the bore");
+    let arc = numbers(&report, "arc ");
+    assert!(
+        near(circle.0[0], arc[0]) && near(circle.0[1], arc[1]),
+        "{circle:?} {arc:?}"
+    );
+    assert!(near(circle.0[2], 2.0) && circle.2, "{circle:?}");
+    // The same plane the other way round cuts the same curves.
+    assert_eq!(section([0.0, 0.0, -1.0], -2.0).len(), curves.len());
+    // x = 10 through the bore's axis: two pieces of material, eight lines, as inspect says.
+    let through = section([1.0, 0.0, 0.0], 10.0);
+    assert!(
+        report.contains(&format!("{} curves", through.len())),
+        "{report}"
+    );
+
+    // A plane in no axis direction: through the bore's axis at 45 degrees.
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let tilted = section([h, -h, 0.0], 0.0);
+    assert!(!tilted.is_empty());
+    for p in tilted.iter().flat_map(|c| &c.points) {
+        assert!((p[0] - p[1]).abs() < 1e-6, "{p:?} lies in the plane");
+    }
+    assert!(section([0.0, 0.0, 1.0], 50.0).is_empty());
+}
+
+const TWO_BORES: &str = "\
+fn main() { process fdm; emit plate(); }
+fn plate() -> Solid {
+    let z = datum_z();
+    let body = box(40mm, 20mm, 5mm);
+    let left = move(cylinder(6mm, 9mm, z), 10mm, 10mm, -2mm);
+    let right = move(cylinder(4mm, 9mm, z), 30mm, 10mm, -2mm);
+    let across = move(rotate(cylinder(2mm, 30mm, z), 1, 0, 0, 90deg), 20mm, 25mm, 2.5mm);
+    return cut(cut(cut(body, left), right), across);
+}
+";
+
+#[test]
+fn a_measurement_fills_what_has_a_meaning() {
+    let s = show_source(TWO_BORES);
+    let plane_at = |axis: usize, sign: f64| {
+        s.face(|f| matches!(f.surface, Surface::Plane { normal, .. } if near(normal[axis], sign)))
+    };
+    let bore = |r: f64| {
+        s.face(|f| matches!(f.surface, Surface::Cylinder { radius, .. } if near(radius, r)))
+    };
+    let face = |face: u32| Target::Face { face };
+    let some = |v: Option<f64>, want: f64| v.is_some_and(|v| near(v, want));
+
+    let (top, bottom) = (plane_at(2, 1.0), plane_at(2, -1.0));
+    let m = s.measure(face(top), Some(face(bottom)));
+    assert!(
+        some(m.plane_distance, 5.0) && some(m.distance, 5.0),
+        "{m:?}"
+    );
+    assert!(some(m.angle_deg, 0.0) && m.axis_distance.is_none(), "{m:?}");
+
+    let (left, right) = (bore(3.0), bore(2.0));
+    let m = s.measure(face(left), Some(face(right)));
+    assert!(
+        some(m.axis_distance, 20.0) && some(m.distance, 15.0),
+        "{m:?}"
+    );
+    let [a, b] = m.points.expect("where");
+    assert!(near(a[0], 13.0) && near(b[0], 28.0), "{m:?}");
+    assert!(
+        all_near(m.delta.expect("the way"), [15.0, 0.0, b[2] - a[2]]),
+        "{m:?}"
+    );
+
+    // The cross bore runs along Y: square to the others, so no axis distance.
+    let m = s.measure(face(left), Some(face(bore(1.0))));
+    assert!(
+        some(m.angle_deg, 90.0) && m.axis_distance.is_none(),
+        "{m:?}"
+    );
+    // A bore along Z and a side of the plate are parallel.
+    let m = s.measure(face(left), Some(face(plane_at(0, -1.0))));
+    assert!(
+        some(m.axis_distance, 10.0) && some(m.angle_deg, 0.0),
+        "{m:?}"
+    );
+
+    // One click selects the bore's node; it knows its diameter and its depth.
+    let m = s.measure(
+        Target::Node {
+            node: s.node("left"),
+        },
+        None,
+    );
+    assert!(some(m.diameter, 6.0) && some(m.length, 5.0), "{m:?}");
+    assert!(m.volume.is_none(), "a hole has no volume: {m:?}");
+    // `body` is a step: what is left of it has an area, but is not a solid.
+    let m = s.measure(
+        Target::Node {
+            node: s.node("body"),
+        },
+        None,
+    );
+    assert!(
+        m.volume.is_none() && m.area.is_some_and(|a| a > 0.0),
+        "{m:?}"
+    );
+
+    // An edge: the rim of the left bore.
+    let rim = (s.scene.edges.iter().zip(0..))
+        .find(|(e, _)| matches!(e.curve, Curve::Circle { radius, .. } if near(radius, 3.0)))
+        .map(|(_, i)| i)
+        .expect("a rim");
+    let m = s.measure(Target::Edge { edge: rim }, None);
+    assert!(
+        some(m.diameter, 6.0) && some(m.length, 6.0 * std::f64::consts::PI),
+        "{m:?}"
+    );
+    let m = s.measure(
+        Target::Edge { edge: rim },
+        Some(Target::Point {
+            at: [10.0, 10.0, 99.0],
+        }),
+    );
+    assert!(
+        m.distance.is_some_and(|d| d > 90.0) && m.angle_deg.is_none(),
+        "{m:?}"
+    );
+}
+
+#[test]
+fn a_question_that_cannot_be_answered_is_answered_so() {
+    let s = show_source(PLATE);
+    let point = |v: f64| Target::Point { at: [v, 0.0, 0.0] };
+    let answers = s.ask(&[
+        Query::Measure {
+            a: Target::Face { face: 999 },
+            b: None,
+        },
+        Query::Measure {
+            a: Target::Node { node: 999 },
+            b: Some(point(0.0)),
+        },
+        Query::Section {
+            plane: SectionPlane {
+                normal: [0.0; 3],
+                offset: 1.0,
+            },
+        },
+        // The child is still there and well.
+        Query::Measure {
+            a: point(0.0),
+            b: Some(point(7.0)),
+        },
+    ]);
+    for a in &answers[..3] {
+        assert!(matches!(a, Err(QueryError::Kernel { .. })), "{a:?}");
+    }
+    let Ok(Answer::Measure(m)) = &answers[3] else {
+        panic!("{:?}", answers[3]);
+    };
+    assert!(m.distance.is_some_and(|d| near(d, 7.0)), "{m:?}");
+}
+
+#[test]
+fn lookup_prints_the_part_the_step_and_the_line() {
+    let dir = Dir::new("lookup");
+    let path = dir.write("plate.datum", PLATE);
+    let path = path.to_string_lossy().into_owned();
+    let said = ok(&["lookup", &path, "--at", "13,10,2"]);
+    for line in [
+        "part     plate",
+        "feature  bore (cylinder)",
+        "source   plate.datum:7:16  move(cylinder(6mm, 9mm, z), 10mm, 10mm, -2mm)",
+        "called   plate.datum:1:31  plate()",
+        "surface  cylinder Ø6.0000 (hole)",
+    ] {
+        assert!(said.contains(line), "`{line}` in:\n{said}");
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&ok(&["lookup", &path, "--at", "13,10,2", "--json"])).expect("JSON");
+    assert_eq!(json["found"][0]["pick"]["path"][1]["name"], "bore");
+    // A negative coordinate is a coordinate, not an option; the point is off the part.
+    let off = ok(&["lookup", &path, "--at", "-1,5,2"]);
+    assert!(
+        off.contains("distance 1.0000 mm, to (0.0000, 5.0000, 2.0000)"),
+        "{off}"
+    );
+    let inside = ok(&["lookup", &path, "--at", "20,10,2"]);
+    assert!(inside.contains("in the material of `plate`"), "{inside}");
+
+    for (args, code) in [
+        (["lookup", &path, "--at", "1,2"], 2),
+        (["lookup", "no-such.datum", "--at", "1,2,3"], 2),
+    ] {
+        assert_eq!(run(&args).status.code(), Some(code), "{args:?}");
+    }
+    let empty = dir.write("empty.datum", "fn main() { process fdm; }\n");
+    let r = run(&["lookup", &empty.to_string_lossy(), "--at", "0,0,0"]);
+    assert_eq!(r.status.code(), Some(1));
+    assert!(r.stdout.is_empty() && text(&r.stderr).contains("emits nothing"));
+}
+
+/// An RGB PNG as this compiler writes it: no interlace, filter 0 on every row.
+fn pixels(path: &Path) -> (usize, usize, Vec<[u8; 3]>) {
+    use std::io::Read;
+    let bytes = std::fs::read(path).expect("the picture");
+    let word = |i: usize| u32::from_be_bytes(bytes[i..i + 4].try_into().expect("4 bytes")) as usize;
+    assert_eq!(&bytes[1..4], b"PNG");
+    let (w, h) = (word(16), word(20));
+    let mut at = 8;
+    let mut data = Vec::new();
+    while at < bytes.len() {
+        let n = word(at);
+        if &bytes[at + 4..at + 8] == b"IDAT" {
+            data.extend_from_slice(&bytes[at + 8..at + 8 + n]);
+        }
+        at += n + 12;
+    }
+    let mut raw = Vec::new();
+    flate2::read::ZlibDecoder::new(data.as_slice())
+        .read_to_end(&mut raw)
+        .expect("a zlib stream");
+    let rows = raw.chunks(1 + 3 * w);
+    let out: Vec<[u8; 3]> = rows
+        .flat_map(|row| row[1..].chunks(3).map(|p| [p[0], p[1], p[2]]))
+        .collect();
+    assert_eq!(out.len(), w * h);
+    (w, h, out)
+}
+
+fn rgb(hex: &str) -> [u8; 3] {
+    let n = u32::from_str_radix(&hex[1..], 16).expect("a hex colour");
+    [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+}
+
+#[test]
+fn the_legend_says_what_every_colour_is() {
+    let dir = Dir::new("colours");
+    let (png, legend) = (dir.join("x.png"), dir.join("x.json"));
+    let said = ok(&[
+        "draw",
+        &example("bolted_assembly"),
+        "--color-by",
+        "part",
+        "-o",
+        &png.to_string_lossy(),
+        "--legend",
+        &legend.to_string_lossy(),
+    ]);
+    assert!(said.contains("OK: wrote"), "{said}");
+    let legend: Legend =
+        serde_json::from_slice(&std::fs::read(&legend).expect("the legend")).expect("a legend");
+    assert!(!legend.ambiguous);
+    let (w, _, picture) = pixels(&png);
+    for e in &legend.entries {
+        let seen = picture.iter().filter(|p| **p == rgb(&e.hex)).count() as u64;
+        assert_eq!(seen, e.pixels, "{} ({})", e.name, e.color);
+    }
+    // Besides the legend's colours there is only the background and the black lines.
+    let known: Vec<[u8; 3]> = (legend.entries.iter().map(|e| rgb(&e.hex)))
+        .chain([rgb(&legend.background), [0, 0, 0]])
+        .collect();
+    assert!(picture.iter().all(|p| known.contains(p)));
+    // In the front view the cover `b` lies above the base `a`.
+    let front = legend
+        .views
+        .iter()
+        .find(|v| v.name == "front")
+        .expect("a view");
+    let first_row = |name: &str| {
+        let e = legend.entries.iter().find(|e| e.name == name).expect(name);
+        (0..front.height as usize)
+            .find(|r| {
+                let start = (front.y as usize + r) * w + front.x as usize;
+                picture[start..start + front.width as usize].contains(&rgb(&e.hex))
+            })
+            .expect("it is in the view")
+    };
+    assert!(first_row("b") < first_row("a"));
+}
+
+#[test]
+fn colours_used_twice_are_said_to_be() {
+    let dir = Dir::new("many");
+    let path = dir.write(
+        "pegs.datum",
+        "\
+fn main() {
+    process fdm;
+    let pegs = [move(box(4mm, 4mm, 4mm), 8mm * i, 0mm, 0mm) for i in 0..20];
+    emit union(..pegs);
+}
+",
+    );
+    let s = show(&path.to_string_lossy(), &[]);
+    let spec = RenderSpec {
+        width: 400,
+        height: 300,
+        cameras: vec![datum_view_proto::CameraSpec::Named {
+            name: datum_view_proto::NamedView::Front,
+            fit: Vec::new(),
+        }],
+        color_by: ColorBy::Part,
+        section: None,
+        hidden: vec![s.node("pegs 7")],
+    };
+    let (png, legend) = (s.dir.join("p.png"), s.dir.join("p.json"));
+    let mut child = datum(&[
+        "__display-render",
+        &s.dir.0.to_string_lossy(),
+        "--out",
+        &png.to_string_lossy(),
+        "--legend",
+        &legend.to_string_lossy(),
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .spawn()
+    .expect("start the render child");
+    let stdin = child.stdin.take().expect("its stdin");
+    serde_json::to_writer(stdin, &spec).expect("ask");
+    let out = child.wait_with_output().expect("the render child ends");
+    assert!(out.status.success() && out.stdout.is_empty());
+    let legend: Legend =
+        serde_json::from_slice(&std::fs::read(&legend).expect("the legend")).expect("a legend");
+    assert_eq!(legend.entries.len(), 19);
+    assert_eq!(legend.not_visible, ["pegs 7"]);
+    assert!(legend.ambiguous);
+    for e in &legend.entries {
+        let same: Vec<&str> = (legend.entries.iter())
+            .filter(|o| o.hex == e.hex && o.name != e.name)
+            .map(|o| o.name.as_str())
+            .collect();
+        assert_eq!(e.same_color_as.len(), same.len(), "{e:?}");
+        assert!(same
+            .iter()
+            .all(|n| e.same_color_as.iter().any(|p| p.ends_with(n))));
+    }
+}

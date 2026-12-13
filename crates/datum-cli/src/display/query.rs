@@ -561,7 +561,7 @@ impl Exact {
         if handles.len() > 1 {
             let mut first = body.faces.start;
             for handle in handles {
-                let n = self.backend.survey(handle)?.faces as u32;
+                let n = self.backend.face_count(handle)? as u32;
                 solids.push(Solid {
                     handle,
                     faces: first..first + n,
