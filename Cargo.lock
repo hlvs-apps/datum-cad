@@ -1206,6 +1206,10 @@ dependencies = [
  "eframe 0.38.0",
  "egui 0.38.0",
  "egui-wgpu",
+ "log",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
