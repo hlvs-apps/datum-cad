@@ -199,7 +199,6 @@ impl Tab {
 }
 
 /// Open the part, tune it, measure the result, save, end with Ctrl+C.
-#[ignore = "ORCHESTRATOR: needs the kernel's display_mesh (viewer/kernel-display); then remove"]
 #[tokio::test]
 async fn a_part_is_tuned_in_the_viewer() {
     let viewer = Viewer::start();
@@ -255,7 +254,6 @@ async fn ctrl_c_ends_the_viewer() {
 
 /// Killed without a chance to clean up, the server still takes its children with it.
 #[cfg(target_os = "linux")]
-#[ignore = "ORCHESTRATOR: needs the kernel's display_mesh (viewer/kernel-display); then remove"]
 #[tokio::test]
 async fn a_killed_viewer_leaves_no_process() {
     let mut viewer = Viewer::start();
