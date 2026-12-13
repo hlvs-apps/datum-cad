@@ -1717,6 +1717,22 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Write shape `h` exactly (no mesh) to `path`, so another process can measure it.
+    /// [`load_shape`](Self::load_shape) gives the same faces and edges under the same
+    /// ordinals. The default errors.
+    fn save_shape(&mut self, _h: Handle, _path: &std::path::Path) -> GeometryResult<()> {
+        Err(GeometryError::new(
+            "this backend does not save shapes (save_shape unimplemented)",
+        ))
+    }
+
+    /// Read a shape [`save_shape`](Self::save_shape) wrote. The default errors.
+    fn load_shape(&mut self, _path: &std::path::Path) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not load shapes (load_shape unimplemented)",
+        ))
+    }
+
     /// Render shapes with a colour per face into a `w` x `hgt` RGB raster (row-major,
     /// top-down): pictures whose colours a legend names. The default errors.
     fn render_ids(

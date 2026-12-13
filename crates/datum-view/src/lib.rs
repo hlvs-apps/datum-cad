@@ -11,4 +11,5 @@
 //! draws no triangles. [`viewport::Look`] and [`viewport::ViewportOutput`] are all they
 //! share.
 
+pub mod app;
 pub mod viewport;

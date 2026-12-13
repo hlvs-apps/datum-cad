@@ -65,6 +65,7 @@ mod simulate;
 mod spring_report;
 mod threemf;
 mod verdict_cache;
+mod web_assets;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design
