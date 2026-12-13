@@ -536,6 +536,44 @@ fn queries_say_what_datum_inspect_says() {
     assert!(section([0.0, 0.0, 1.0], 50.0).is_empty());
 }
 
+#[test]
+fn every_kind_of_body_has_the_size_datum_inspect_gives_it() {
+    for design in [
+        "shell_box",
+        "sweep_pipe",
+        "loft_transition",
+        "fillet_box",
+        "import_demo",
+    ] {
+        let path = example(&format!("{design}.datum"));
+        let report = ok(&["inspect", &path]);
+        let m = show(&path, &[]).measure(Target::Node { node: 0 }, None);
+        let says = |key: &str, v: Option<f64>| {
+            let v = v.unwrap_or_else(|| panic!("{design} has a {key}"));
+            assert!(
+                (numbers(&report, key)[0] - v).abs() < 2e-4,
+                "{design}: {key} {v}\n{report}"
+            );
+        };
+        says("volume ", m.volume);
+        says("area ", m.area);
+        let b = m.bbox.expect("a box");
+        for (axis, key) in ["box x ", "  y ", "  z "].iter().enumerate() {
+            let line = report
+                .lines()
+                .find(|l| l.contains("box x"))
+                .expect("the box");
+            let at = line.find(key).expect("the axis") + key.len();
+            let (low, high) = line[at..].split_once("..").expect("a range");
+            let high = high.split_whitespace().next().expect("its end");
+            for (said, is) in [(low, b.min[axis]), (high, b.max[axis])] {
+                let said: f64 = said.parse().expect("a number");
+                assert!((said - is).abs() < 2e-4, "{design}: {key}{said} {is}");
+            }
+        }
+    }
+}
+
 const TWO_BORES: &str = "\
 fn main() { process fdm; emit plate(); }
 fn plate() -> Solid {
@@ -656,17 +694,21 @@ fn a_question_that_cannot_be_answered_is_answered_so() {
                 offset: 1.0,
             },
         },
+        // So far out that the kernel's search would not end.
+        Query::Lookup {
+            point: [1e300, 0.0, 0.0],
+        },
         // The child is still there and well.
         Query::Measure {
             a: point(0.0),
             b: Some(point(7.0)),
         },
     ]);
-    for a in &answers[..3] {
+    for a in &answers[..4] {
         assert!(matches!(a, Err(QueryError::Kernel { .. })), "{a:?}");
     }
-    let Ok(Answer::Measure(m)) = &answers[3] else {
-        panic!("{:?}", answers[3]);
+    let Ok(Answer::Measure(m)) = &answers[4] else {
+        panic!("{:?}", answers[4]);
     };
     assert!(m.distance.is_some_and(|d| near(d, 7.0)), "{m:?}");
 }
@@ -771,6 +813,19 @@ fn the_legend_says_what_every_colour_is() {
         .chain([rgb(&legend.background), [0, 0, 0]])
         .collect();
     assert!(picture.iter().all(|p| known.contains(p)));
+    // A plane beside the design shows nothing of it, and says so.
+    let r = run(&[
+        "draw",
+        &example("bolted_assembly"),
+        "--color-by",
+        "part",
+        "-o",
+        &png.to_string_lossy(),
+        "--section",
+        "x=500",
+    ]);
+    assert_eq!(r.status.code(), Some(1));
+    assert!(text(&r.stderr).contains("E0484"));
     // In the front view the cover `b` lies above the base `a`.
     let front = legend
         .views
