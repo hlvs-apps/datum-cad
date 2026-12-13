@@ -3765,9 +3765,9 @@ disambiguation.
   e.g. `--set f=20mm` for a `Force` reports ``error: [E0477] `f` is a Force — use N or kN (got `mm`)``. **`E0478`**: a
   **required** parameter (one with **no default** at all — not a derived default, which computes itself) has no
   value at generate time, so the wrapper would have nothing to write for it (the old silent-`0mm` hole).
-  **Fix:** pass `--set <name>=<value>` or set it in the GUI. For example, a part `fn tiny(w: Length) -> Solid`
+  **Fix:** pass `--set <name>=<value>` or set it in the parameter panel. For example, a part `fn tiny(w: Length) -> Solid`
   with no default for `w`, run headless with no `--set`, reports
-  `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the GUI`.
+  `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the parameter panel`.
   **`E0474`**: a STRUCT parameter or module `context` (LANGUAGE.md §3.7) is tunable only through
   its default CONSTRUCTOR call — `c: Cfg = cfg()` with `pub fn cfg(tb: Length = 3mm, …) -> Cfg` —
   flattened into one row per constructor parameter (`c.tb`); `E0474` names why this one cannot:
