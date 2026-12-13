@@ -95,24 +95,18 @@ fn hit(out: &mut String, f: &Found) {
         .rev()
     {
         match step {
-            ChainStep::Call { function, at } => line(
-                "called",
-                &format!("{}  {function}: {}", place(at), at.excerpt),
-            ),
+            ChainStep::Call { at, .. } => line("called", &format!("{}  {}", place(at), at.excerpt)),
             ChainStep::Loop {
                 var,
                 pass,
                 value,
                 at,
             } => {
-                let value = value
-                    .as_ref()
-                    .map(|v| format!(" = {v}"))
-                    .unwrap_or_default();
-                line(
-                    "loop",
-                    &format!("{}  {var}{value} (pass {pass})", place(at)),
-                );
+                let now = match value {
+                    Some(v) => format!("{var} = {v}"),
+                    None => format!("{var}, pass {} of it", pass + 1),
+                };
+                line("loop", &format!("{}  {now}", place(at)));
             }
         }
     }

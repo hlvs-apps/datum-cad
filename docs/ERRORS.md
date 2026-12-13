@@ -1444,6 +1444,8 @@ option (`` [E0792] Error: `part.stl` body 2 `part #2`: --ray 0,0,0:1,0,0: … ``
 stdout marks the place `not measured (E0792)` and goes on; the exit is `3`. **Not a source bug.**
 **Fix:** check the geometry file (repair or drop the degenerate facets), or measure the body
 with another option; select the bodies that can be measured with `--body`.
+`datum lookup` reports it the same way when the kernel cannot tell the distance from the point to a
+surface: nothing on stdout, exit `3`.
 
 #### W0770 — radial play below the running clearance (warning)
 A pivot's / slide's bore is larger than its pin / guide by less than twice the process

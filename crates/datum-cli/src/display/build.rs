@@ -67,11 +67,13 @@ pub(crate) struct Body {
     pub edges: Range<u32>,
 }
 
-/// The chord tolerance a body is drawn with: a 2000th of its diagonal, so a part looks
-/// equally round at any size, but never finer than the mesh `datum export` writes and never
-/// coarser than 0.2 mm, which a close look at a big part would show.
+/// The chord tolerance a body is drawn with: a 1000th of its diagonal, one pixel off when it
+/// fills a screen, so a part looks equally round at any size. Never finer than the mesh
+/// `datum export` writes. Never coarser than 0.05 mm, which keeps a small bore in a big plate
+/// round and costs nothing: on a machine of 231 bodies 0.5 mm saves only 2 % of the triangles
+/// 0.05 mm gives, because the faces themselves need most of them.
 fn deflection(diagonal: f64) -> f64 {
-    (diagonal / 2000.0).clamp(crate::MESH_DEFLECTION_MM, 0.2)
+    (diagonal / 1000.0).clamp(crate::MESH_DEFLECTION_MM, 0.05)
 }
 
 /// Build `design` for display.
