@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use datum_core::draw_png::font_glyph;
 use datum_core::geom::display::{IdColored, RenderView};
 use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult};
-use datum_view_proto::{BBox, CameraSpec, ColorBy, NamedView, NodeRole, Scene};
+use datum_view_proto::{BBox, CameraSpec, ColorBy, NamedView, NodeRole, Scene, SectionPlane};
 
 use super::protocol::{Legend, LegendEntry, LegendView, RenderSpec};
 use super::query::{cross, dot, norm, Exact, Solid};
@@ -45,6 +45,10 @@ pub(crate) fn colors() -> usize {
 
 const BACKGROUND: Rgb = [255, 255, 255];
 const LINE: Rgb = [0, 0, 0];
+/// Everything, when nothing is told apart by colour.
+const NEUTRAL: Rgb = [200, 200, 200];
+/// Lines between the faces of one thing keep this distance, pixels.
+const LINE_GAP: usize = 6;
 /// A pixel that shows no face.
 const NOTHING: u32 = u32::MAX;
 
@@ -70,7 +74,7 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
             "a picture is 1 to 8192 pixels wide and high",
         ));
     }
-    let drawn = Drawn::new(exact, &spec.hidden)?;
+    let drawn = Drawn::new(exact, &spec.hidden, spec.section)?;
     let tiles = tiles(spec);
     // Which face each pixel of the whole picture shows; numbers past the faces are the cut
     // surfaces of `drawn.items`.
@@ -105,25 +109,42 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
         }
     };
     let face_at = |x: usize, y: usize| shown[y * width as usize + x];
+    let owner_of = |face: u32| owner.get(face as usize).copied();
     let mut pixels: BTreeMap<u32, u64> = BTreeMap::new();
     for t in &tiles {
         let (right, bottom) = ((t.x + t.width) as usize, (t.y + t.height) as usize);
+        // Where the last line inside a part was drawn, per column and in this row.
+        let mut above = vec![0; t.width as usize];
         for y in t.y as usize..bottom {
+            let mut before = 0;
             for x in t.x as usize..right {
                 let face = face_at(x, y);
-                let border = (x + 1 < right && face_at(x + 1, y) != face)
-                    || (y + 1 < bottom && face_at(x, y + 1) != face);
-                if border {
+                let next = [
+                    (x + 1 < right).then(|| face_at(x + 1, y)),
+                    (y + 1 < bottom).then(|| face_at(x, y + 1)),
+                ];
+                let between = |i: usize| next[i].is_some_and(|n| n != face);
+                let outline = (next.into_iter().flatten()).any(|n| owner_of(n) != owner_of(face));
+                let column = &mut above[x - t.x as usize];
+                // A tooth flank of fifty facets would be black with a line at each.
+                let inner_x = between(0) && x >= before + LINE_GAP;
+                let inner_y = between(1) && y >= *column + LINE_GAP;
+                if inner_x {
+                    before = x;
+                }
+                if inner_y {
+                    *column = y;
+                }
+                if outline || inner_x || inner_y {
                     put(x, y, LINE);
-                } else if face != NOTHING {
-                    let node = owner[face as usize];
+                } else if let Some(node) = owner_of(face) {
                     *pixels.entry(node).or_default() += 1;
                     let plain = spec.color_by == ColorBy::Plain;
                     put(
                         x,
                         y,
                         if plain {
-                            [200, 200, 200]
+                            NEUTRAL
                         } else {
                             PALETTE[color_of[&node]].1
                         },
@@ -151,7 +172,11 @@ struct Drawn {
 }
 
 impl Drawn {
-    fn new(exact: &mut Exact, hidden: &[u32]) -> GeometryResult<Self> {
+    fn new(
+        exact: &mut Exact,
+        hidden: &[u32],
+        section: Option<SectionPlane>,
+    ) -> GeometryResult<Self> {
         let hidden: BTreeSet<u32> = hidden.iter().copied().collect();
         let mut items = Vec::new();
         for i in 0..exact.body_count() {
@@ -169,6 +194,10 @@ impl Drawn {
             .flat_map(|s| &scene.faces[s.faces.start as usize..s.faces.end as usize])
             .map(|f| f.bbox)
             .reduce(joined);
+        let bbox = match (bbox, section) {
+            (Some(b), Some(plane)) => Some(kept(b, plane)),
+            _ => bbox,
+        };
         Ok(Drawn { items, bbox })
     }
 
@@ -422,6 +451,29 @@ fn camera(
         clip: render.section.map(|s| (s.normal, s.offset)),
         flat: true,
     })
+}
+
+/// The box of what is left of `b` after the cut, so the rest fills the picture. All of `b`
+/// where the plane misses it.
+fn kept(b: BBox, plane: SectionPlane) -> BBox {
+    let corner = |i: usize| -> [f64; 3] {
+        std::array::from_fn(|k| if i >> k & 1 == 0 { b.min[k] } else { b.max[k] })
+    };
+    let side = |p: [f64; 3]| dot(plane.normal, p) - plane.offset;
+    let mut left: Vec<[f64; 3]> = (0..8).map(corner).filter(|p| side(*p) <= 0.0).collect();
+    for i in 0..8 {
+        for k in (0..3).filter(|k| i >> k & 1 == 0) {
+            let (p, q) = (corner(i), corner(i | 1 << k));
+            let (s, t) = (side(p), side(q));
+            if s * t < 0.0 {
+                left.push(std::array::from_fn(|n| p[n] + (q[n] - p[n]) * s / (s - t)));
+            }
+        }
+    }
+    (left.into_iter())
+        .map(|p| BBox { min: p, max: p })
+        .reduce(joined)
+        .unwrap_or(b)
 }
 
 /// The centre of `b` and the height of a picture that shows all of it with a margin.
