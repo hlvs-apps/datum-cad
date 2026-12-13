@@ -28,6 +28,8 @@
 //! - `datum inspect <PATH>` — measure a geometry file (STEP / STL) or a design's built
 //!   deliverables: bodies, `--section` curves, `--ray` crossings, `--thread` fits and
 //!   screw / hole pairs (see [`inspect`]).
+//! - `datum lookup <PATH> --at x,y,z` — what lies at a point: the part, the construction
+//!   step and source line that made the surface there (see [`display`]).
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
 //!
 //! Exit codes:
@@ -542,7 +544,39 @@ enum Command {
         /// internal features (slots, pockets, channels).
         #[arg(long = "section", value_name = "AXIS=OFFSET")]
         section: Vec<String>,
+
+        /// Instead of a drawing, a PICTURE (`.png`) where every `part` or every construction
+        /// step (`feature`) has ONE flat colour with a plain name, and a legend that says what
+        /// each colour is: part, source line, call chain. An assembly is shown as assembled,
+        /// several `emit`s together. With `--section`, the cut-away side is gone in every view.
+        #[arg(long = "color-by", value_enum, conflicts_with = "color")]
+        color_by: Option<display::ColorByArg>,
+
+        /// With `--color-by`: write the legend here as JSON (else it is printed, short).
+        #[arg(long, requires = "color_by")]
+        legend: Option<PathBuf>,
     },
+
+    /// Say what lies at a point: the part, the step that made the surface, its source line.
+    ///
+    /// Builds the design as `datum build` does (an assembly solved, as `datum assembly -o`
+    /// writes it) and finds the surface nearest to `--at`. Prints the distance, the part, the
+    /// construction step that made that surface, where its builder stands in the source, the
+    /// calls and loop passes that led there, and the exact surface (a bore's diameter and
+    /// axis). A point on an edge lies on two surfaces; both are printed. Exit 0 when
+    /// something was found, 1 when the design is rejected or emits nothing, 2 for a usage
+    /// error, 3 when the kernel could not measure it (`E0792`).
+    Lookup(display::LookupArgs),
+
+    /// The viewer's display build (internal; `src/display/protocol.rs`).
+    #[command(name = "__display-build", hide = true)]
+    DisplayBuild(display::DisplayBuildArgs),
+    /// The viewer's exact queries (internal).
+    #[command(name = "__display-query", hide = true)]
+    DisplayQuery { dir: PathBuf },
+    /// The viewer's pictures (internal).
+    #[command(name = "__display-render", hide = true)]
+    DisplayRender(display::DisplayRenderArgs),
 
     /// Measure what a geometry file or a design contains: bodies, sections, rays, threads.
     ///
@@ -835,7 +869,22 @@ fn main() -> ExitCode {
             output,
             color,
             section,
-        } => run_draw(&file, &output, color, &section),
+            color_by,
+            legend,
+        } => match color_by {
+            None => run_draw(&file, &output, color, &section),
+            Some(by) => display::run(display::DisplayCommand::Draw(display::ColorDrawArgs {
+                file,
+                output,
+                by,
+                legend,
+                sections: section,
+            })),
+        },
+        Command::Lookup(args) => display::run(display::DisplayCommand::Lookup(args)),
+        Command::DisplayBuild(args) => display::run(display::DisplayCommand::Build(args)),
+        Command::DisplayQuery { dir } => display::run(display::DisplayCommand::Query { dir }),
+        Command::DisplayRender(args) => display::run(display::DisplayCommand::Render(args)),
         Command::Inspect {
             path,
             section,
