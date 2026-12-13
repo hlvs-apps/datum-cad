@@ -13,6 +13,7 @@ use datum_core::configure::{
 };
 use datum_core::diag::{render_all_mapped, SourceMap};
 use datum_core::units::Quantity;
+use datum_core::Diagnostic;
 
 /// Why nothing was written.
 #[derive(Debug)]
@@ -105,6 +106,20 @@ pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<
     })
 }
 
+impl Target {
+    /// The part's source does not evaluate with these pins.
+    fn rejected(&self, errors: &[Diagnostic], what: &str) -> Fail {
+        Fail {
+            report: format!(
+                "{}error: `{}` rejected — {what}\n",
+                render_all_mapped(errors, &self.sources),
+                self.filename
+            ),
+            exit: 1,
+        }
+    }
+}
+
 /// What the wrapper pins before the user says anything: the FREE rows at their defaults. A
 /// DERIVED row stays out, so it follows its formula.
 pub(crate) fn default_pins(model: &ArgModel) -> BTreeMap<String, Quantity> {
@@ -167,10 +182,10 @@ pub(crate) fn write_wrapper(
 ) -> Result<Written, Fail> {
     let Target {
         program,
-        sources,
         filename,
         symbol,
         model,
+        ..
     } = target;
     let mut pinned = default_pins(model);
     pinned.extend(sets.iter().map(|(name, q)| (name.clone(), *q)));
@@ -193,20 +208,14 @@ pub(crate) fn write_wrapper(
     // SOURCE error (exit 1) with its real span — what `datum build` would say — not
     // a usage code. Validate the pinned + derived resolution BEFORE the E0476
     // wrapper compile-check. `evaluate_for_configure` is pure datum-core (no OCCT).
-    let errors: Vec<datum_core::Diagnostic> =
+    let errors: Vec<Diagnostic> =
         datum_core::eval::evaluate_for_configure(program, symbol, &pinned)
             .diagnostics
             .into_iter()
             .filter(|d| d.severity == datum_core::Severity::Error)
             .collect();
     if !errors.is_empty() {
-        return Err(Fail {
-            report: format!(
-                "{}error: `{filename}` rejected — a parameter default failed to evaluate\n",
-                render_all_mapped(&errors, sources)
-            ),
-            exit: 1,
-        });
+        return Err(target.rejected(&errors, "a parameter default failed to evaluate"));
     }
 
     let text = render_wrapper(model, &pinned);
@@ -262,6 +271,85 @@ pub(crate) fn write_wrapper(
         ),
         note,
     })
+}
+
+/// `--render`: the part with these pins as PNGs in `dir`, a shaded picture and the three
+/// plans with the tunable arguments on them. The files written.
+#[cfg(feature = "occt")]
+pub(crate) fn render(
+    target: &Target,
+    sets: &BTreeMap<String, Quantity>,
+    dir: &Path,
+) -> Result<Vec<PathBuf>, Fail> {
+    use datum_core::dimension::{driven_dimensions, project_dims};
+    use datum_core::draw::ViewDir;
+    use datum_core::geom::{lower_shape_to, GeometryBackend, GeometryError};
+    use datum_core::Severity;
+
+    let mut pinned = default_pins(&target.model);
+    pinned.extend(sets.iter().map(|(name, q)| (name.clone(), *q)));
+    let eval = datum_core::eval::evaluate_for_configure(&target.program, &target.symbol, &pinned);
+    let mut errors: Vec<Diagnostic> = eval.diagnostics;
+    errors.retain(|d| d.severity == Severity::Error);
+    // Values the part itself forbids would only draw a broken part.
+    errors.extend(
+        (eval.design.requirements.iter())
+            .filter(|r| !r.holds)
+            .map(|r| {
+                Diagnostic::error(
+                    format!("requirement does not hold: {}", r.description),
+                    r.span,
+                )
+            }),
+    );
+    if !errors.is_empty() {
+        return Err(target.rejected(&errors, "the part does not build with these values"));
+    }
+    let failed = |what: &str, e: &dyn std::fmt::Display| Fail {
+        report: format!("error: {what}: {e}\n"),
+        exit: 1,
+    };
+    let root = (eval.root).ok_or_else(|| failed("nothing to draw", &"the part is empty"))?;
+
+    let mut backend = datum_occt::OcctBackend::new();
+    let (part, _) = lower_shape_to(&eval.design, &mut backend, root)
+        .map_err(|e| target.rejected(&e, "the part does not build with these values"))?;
+    let no_picture = |e: GeometryError| match e.code {
+        Some(code) => failed(&format!("[{code}] no picture"), &e.message),
+        None => failed("no picture", &e.message),
+    };
+
+    let (w, h) = (1000, 760);
+    let ((dx, dy, dz), (ux, uy, uz)) = (ViewDir::Iso.dir(), ViewDir::Iso.up());
+    let rgb = (backend.render_shaded(part, dx, dy, dz, ux, uy, uz, w, h)).map_err(no_picture)?;
+    let mut pictures = vec![(
+        "view3d.png",
+        datum_core::draw_png::encode_rgb_png(w, h, &rgb),
+    )];
+    let dims = driven_dimensions(&eval.design, root);
+    for (name, view) in [
+        ("front.png", ViewDir::Front),
+        ("top.png", ViewDir::Top),
+        ("right.png", ViewDir::Right),
+    ] {
+        let ((dx, dy, dz), (ux, uy, uz)) = (view.dir(), view.up());
+        let edges = (backend.project_hlr(part, dx, dy, dz, ux, uy, uz)).map_err(no_picture)?;
+        let png = crate::plan_view::plan_png(view.label(), &edges, &project_dims(&dims, view));
+        pictures.push((name, png));
+    }
+
+    let io = |path: &Path, e: std::io::Error| Fail {
+        report: format!("error: cannot write `{}`: {e}\n", path.display()),
+        exit: 2,
+    };
+    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    (pictures.into_iter())
+        .map(|(name, png)| {
+            let path = dir.join(name);
+            std::fs::write(&path, png).map_err(|e| io(&path, e))?;
+            Ok(path)
+        })
+        .collect()
 }
 
 /// The folder a file lies in, `.` for a bare name.

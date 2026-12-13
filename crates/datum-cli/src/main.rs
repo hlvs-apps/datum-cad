@@ -64,6 +64,8 @@ mod names;
 mod param_export;
 mod part_export;
 mod phases;
+#[cfg(feature = "occt")]
+mod plan_view;
 mod serve;
 mod simulate;
 mod spring_report;
@@ -1168,9 +1170,7 @@ fn run_configure(
 
     // `--render <dir>`: write PNGs of the views and exit (no window, no wrapper).
     if let Some(dir) = render {
-        let mut pinned = configure::default_pins(&target.model);
-        pinned.extend(set_pins);
-        return run_configure_render(&target.program, &target.symbol, &pinned, dir);
+        return run_configure_render(&target, &set_pins, dir);
     }
 
     // Default: the viewer with a parameter panel. It starts from the pins of an existing
@@ -1220,41 +1220,29 @@ fn open_configure_viewer(
     ExitCode::from(2)
 }
 
-/// Headless render: write PNGs of the 3D view + feature plans to `dir` (OCCT build).
+/// Write PNGs of the part and its plans to `dir`.
 #[cfg(feature = "occt")]
 fn run_configure_render(
-    program: &datum_core::ast::Program,
-    fn_name: &str,
-    pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
+    target: &configure::Target,
+    sets: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
     dir: &Path,
 ) -> ExitCode {
-    match datum_gui::render_to_dir(program, fn_name, pinned, dir) {
-        Ok(paths) => {
-            for p in &paths {
+    match configure::render(target, sets, dir) {
+        Ok(written) => {
+            for p in &written {
                 println!("wrote {}", p.display());
             }
             ExitCode::SUCCESS
         }
-        Err(diags) => {
-            for d in &diags {
-                // Keep the localized `[Exxxx]` code, like every other configure path
-                // (E0473/E0475/E0476/…) — a bare message drops the diagnostic code.
-                match &d.code {
-                    Some(c) => eprintln!("error: [{c}] {}", d.message),
-                    None => eprintln!("error: {}", d.message),
-                }
-            }
-            ExitCode::FAILURE
-        }
+        Err(fail) => fail.print(),
     }
 }
 
 /// Without the OCCT backend there is no geometry to render.
 #[cfg(not(feature = "occt"))]
 fn run_configure_render(
-    _program: &datum_core::ast::Program,
-    _fn_name: &str,
-    _pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
+    _target: &configure::Target,
+    _sets: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
     _dir: &Path,
 ) -> ExitCode {
     eprintln!("error: `--render` needs the `occt` build");
