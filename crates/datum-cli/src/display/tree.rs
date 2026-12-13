@@ -173,7 +173,13 @@ impl<'a> Tree<'a> {
             if self.heads[node as usize] == Some(above) {
                 self.heads[node as usize] = Some(shape);
                 if self.is_move(above) {
-                    self.nodes[node as usize].kind = self.kind_and_source(shape).0;
+                    let kind = self.kind_and_source(shape).0;
+                    let node = &mut self.nodes[node as usize];
+                    // Nothing named it: it is called what it is.
+                    if node.name == node.kind && node.role == NodeRole::Feature {
+                        node.name = kind.clone();
+                    }
+                    node.kind = kind;
                 }
             }
             node
@@ -392,19 +398,21 @@ mod tests {
                 let bore = move(cylinder(6mm, 9mm, z), 10mm, 10mm, -2mm);
                 let slot = box(4mm, 10mm, 9mm);
                 let drilled = cut(body, bore);
-                return fillet(cut(drilled, move(slot, 20mm, 5mm, -2mm)), 0.5mm);
+                let slotted = cut(drilled, move(slot, 20mm, 5mm, -2mm));
+                return cut(slotted, rotate(move(box(9mm, 9mm, 9mm), 0mm, 0mm, 2mm), 1, 0, 0, 45deg));
             }",
         );
         assert_eq!(
             got,
             "\
-plate (fillet) :8
-  cut (cut) :8
+plate (cut) :9
+  slotted (cut) :8
     drilled (cut) :7
       body (box) :4
       bore (cylinder) :5
     move (move) :8
       slot (box) :6
+  box (box) :9
 "
         );
     }

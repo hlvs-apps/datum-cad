@@ -1,0 +1,274 @@
+//! The viewer end to end: the real `datum configure`, its real build and query children, and
+//! a browser's end of the socket.
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use datum_view_proto::{
+    decode_scene, AgentLink, Answer, BuildState, BuildStatus, ClientMsg, Query, Scene, ServerMsg,
+    Surface, Target, PROTO_VERSION,
+};
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::Message;
+
+const DESIGN: &str = "\
+fn main() { process fdm; emit plate(); }
+fn plate(w: Length = 20mm, bore: Length = w / 4) -> Solid {
+    return bore_hole(cylinder(w, 5mm, datum_z()), bore, datum_z());
+}
+";
+
+/// A running `datum configure` in a folder of its own.
+struct Viewer {
+    dir: tempfile::TempDir,
+    child: Child,
+    url: String,
+}
+
+impl Viewer {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["design", "tmp", "state"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+        }
+        // Its own project file, so one further up is not looked for.
+        std::fs::write(dir.path().join("design/datum.toml"), "").unwrap();
+        std::fs::write(dir.path().join("design/plate.datum"), DESIGN).unwrap();
+        let mut child = datum(dir.path())
+            .arg("configure")
+            .arg(dir.path().join("design/plate.datum"))
+            .arg("-o")
+            .arg(dir.path().join("design/tuned.gen.datum"))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        stdout.read_line(&mut line).unwrap();
+        let url = line.split_whitespace().last().unwrap().to_string();
+        assert!(url.starts_with("http://127.0.0.1:"), "{line}");
+        Viewer { dir, child, url }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn signal(&self, signal: i32) {
+        // SAFETY: a plain system call on this test's own child.
+        unsafe { libc::kill(self.child.id() as i32, signal) };
+    }
+
+    /// The viewer's child processes: each names the session's temporary folder.
+    #[cfg(target_os = "linux")]
+    fn children(&self) -> Vec<String> {
+        let tmp = self.path("tmp").display().to_string();
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|p| std::fs::read(p.path().join("cmdline")).ok())
+            .map(|line| String::from_utf8_lossy(&line).replace('\0', " "))
+            .filter(|line| line.contains(&tmp))
+            .collect()
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// `datum` with every folder it writes to below `dir`, and without a browser to open.
+fn datum(dir: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
+    c.env("TMPDIR", dir.join("tmp"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("PATH", "/nowhere");
+    c
+}
+
+enum Got {
+    Msg(Box<ServerMsg>),
+    Scene(Box<Scene>),
+}
+
+struct Tab(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+
+impl Tab {
+    async fn connect(url: &str) -> Self {
+        let url = format!("{}ws", url.replace("http", "ws"));
+        let mut tab = Tab(tokio_tungstenite::connect_async(url).await.unwrap().0);
+        tab.say(ClientMsg::Hello {
+            proto: PROTO_VERSION,
+        })
+        .await;
+        tab
+    }
+
+    async fn say(&mut self, msg: ClientMsg) {
+        let text = serde_json::to_string(&msg).unwrap();
+        self.0.send(Message::text(text)).await.unwrap();
+    }
+
+    /// The next frame.
+    async fn next(&mut self) -> Got {
+        let limit = Duration::from_secs(120);
+        loop {
+            let next = tokio::time::timeout(limit, self.0.next()).await;
+            let text = match next.expect("nothing came").expect("hung up").unwrap() {
+                Message::Binary(bytes) => {
+                    return Got::Scene(Box::new(decode_scene(&bytes).unwrap()))
+                }
+                Message::Text(text) => text,
+                _ => continue,
+            };
+            let msg: ServerMsg = serde_json::from_str(&text).unwrap();
+            return Got::Msg(Box::new(msg));
+        }
+    }
+
+    async fn until<T>(&mut self, mut wanted: impl FnMut(ServerMsg) -> Option<T>) -> T {
+        loop {
+            if let Got::Msg(msg) = self.next().await {
+                if let Some(found) = wanted(*msg) {
+                    return found;
+                }
+            }
+        }
+    }
+
+    /// The next scene. A failed build fails the test at once.
+    async fn scene(&mut self) -> Scene {
+        loop {
+            match self.next().await {
+                Got::Scene(scene) => return *scene,
+                Got::Msg(msg) => {
+                    if let ServerMsg::Build(BuildStatus { state, .. }) = *msg {
+                        use BuildState::{Done, Idle, Running};
+                        let good = matches!(state, Idle | Running { .. } | Done { .. });
+                        assert!(good, "{state:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The bore's diameter, from the scene and as the kernel measures it.
+    async fn bore(&mut self, scene: &Scene) -> (f64, f64) {
+        let (face, radius) = scene
+            .faces
+            .iter()
+            .enumerate()
+            .find_map(|(i, f)| match f.surface {
+                Surface::Cylinder {
+                    radius,
+                    internal: true,
+                    ..
+                } => Some((i as u32, radius)),
+                _ => None,
+            })
+            .expect("the bore");
+        self.say(ClientMsg::Query {
+            request: 1,
+            generation: scene.generation,
+            query: Query::Measure {
+                a: Target::Face { face },
+                b: None,
+            },
+        })
+        .await;
+        let answer = self
+            .until(|msg| match msg {
+                ServerMsg::Answer { result, .. } => Some(result),
+                _ => None,
+            })
+            .await;
+        match answer.unwrap() {
+            Answer::Measure(m) => (2.0 * radius, m.diameter.unwrap()),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Open the part, tune it, measure the result, save, end with Ctrl+C.
+#[ignore = "ORCHESTRATOR: needs the kernel's display_mesh (viewer/kernel-display); then remove"]
+#[tokio::test]
+async fn a_part_is_tuned_in_the_viewer() {
+    let viewer = Viewer::start();
+    let mut tab = Tab::connect(&viewer.url).await;
+    let scene = tab.scene().await;
+    assert_eq!(tab.bore(&scene).await, (5.0, 5.0));
+
+    let pins = [("w".to_string(), "30mm".to_string())].into();
+    tab.say(ClientMsg::SetParams { pins }).await;
+    let tuned = tab.scene().await;
+    assert!(tuned.generation > scene.generation);
+    assert_eq!(tab.bore(&tuned).await, (7.5, 7.5));
+
+    tab.say(ClientMsg::SaveParams).await;
+    tab.until(|msg| match msg {
+        ServerMsg::ParamsSaved { path } => Some(path),
+        ServerMsg::Failed { what, why } => panic!("{what}: {why}"),
+        _ => None,
+    })
+    .await;
+    let wrapper = viewer.path("design/tuned.gen.datum");
+    let saved = std::fs::read_to_string(&wrapper).unwrap();
+    std::fs::remove_file(&wrapper).unwrap();
+    let headless = datum(viewer.dir.path())
+        .args(["configure", "--headless", "--set", "w=30mm", "-o"])
+        .args([&wrapper, &viewer.path("design/plate.datum")])
+        .output()
+        .unwrap();
+    assert!(headless.status.success(), "{headless:?}");
+    assert_eq!(saved, std::fs::read_to_string(&wrapper).unwrap());
+}
+
+/// Ctrl+C in the terminal: a clean exit, the tab knows, no file is left but the log.
+#[tokio::test]
+async fn ctrl_c_ends_the_viewer() {
+    let mut viewer = Viewer::start();
+    let mut tab = Tab::connect(&viewer.url).await;
+    let link = |msg| match msg {
+        ServerMsg::Agent { link } => Some(link),
+        _ => None,
+    };
+    assert_eq!(tab.until(link).await, AgentLink::NotListening);
+    viewer.signal(libc::SIGINT);
+    assert_eq!(tab.until(link).await, AgentLink::Ended);
+    assert!(viewer.child.wait().unwrap().success());
+    let left = std::fs::read_dir(viewer.path("tmp")).unwrap().count();
+    assert_eq!(left, 0);
+    let log = std::fs::read_dir(viewer.path("state/datum")).unwrap();
+    let log = std::fs::read_to_string(log.flatten().next().unwrap().path()).unwrap();
+    assert!(log.contains("build started"), "{log}");
+    assert!(log.contains("session ends"), "{log}");
+}
+
+/// Killed without a chance to clean up, the server still takes its children with it.
+#[cfg(target_os = "linux")]
+#[ignore = "ORCHESTRATOR: needs the kernel's display_mesh (viewer/kernel-display); then remove"]
+#[tokio::test]
+async fn a_killed_viewer_leaves_no_process() {
+    let mut viewer = Viewer::start();
+    let mut tab = Tab::connect(&viewer.url).await;
+    let scene = tab.scene().await;
+    tab.bore(&scene).await;
+    assert_eq!(viewer.children().len(), 1, "the query child");
+    viewer.signal(libc::SIGKILL);
+    viewer.child.wait().unwrap();
+    let gone = tokio::time::timeout(Duration::from_secs(60), async {
+        while !viewer.children().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    });
+    gone.await.expect("a child outlived the server");
+}

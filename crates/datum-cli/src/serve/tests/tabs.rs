@@ -390,6 +390,65 @@ async fn a_layout_is_resolved_again_for_every_scene() {
     );
 }
 
+/// What a name means: parts before steps of the same name, a line by what it makes (through a
+/// helper too), and never both a thing and something inside it.
+#[test]
+fn names_and_lines_find_their_nodes() {
+    use datum_view_proto::ChainStep;
+    let at = |node: Node, file: &str, end_line: u32| {
+        let mut source = node.source.clone().unwrap();
+        source.file = file.into();
+        source.end_line = end_line;
+        Node {
+            source: Some(source),
+            ..node
+        }
+    };
+    let mut bolt = at(
+        node(Some(0), NodeRole::Feature, "bolt", 3),
+        "lib/bolts.datum",
+        3,
+    );
+    bolt.chain = vec![ChainStep::Call {
+        function: "bolt_row".into(),
+        at: SourceRef {
+            file: "arm/kopf.datum".into(),
+            line: 12,
+            ..SourceRef::default()
+        },
+    }];
+    let mut scene = scene("names");
+    scene.nodes = vec![
+        at(node(None, NodeRole::Part, "kopf", 10), "arm/kopf.datum", 20),
+        at(
+            node(Some(0), NodeRole::Feature, "leg", 11),
+            "arm/kopf.datum",
+            15,
+        ),
+        at(
+            node(Some(1), NodeRole::Feature, "bore", 11),
+            "arm/kopf.datum",
+            11,
+        ),
+        bolt,
+        at(node(None, NodeRole::Part, "leg", 30), "arm/kopf.datum", 30),
+    ];
+    for (name, found) in [
+        ("leg", &[4][..]),
+        ("bore", &[2]),
+        ("kopf.datum:11", &[1]),
+        ("arm/kopf.datum:12", &[3]),
+        ("bolts.datum:3", &[3]),
+        ("kopf.datum:14", &[1]),
+        ("kopf.datum:19", &[0]),
+        ("kopf.datum:25", &[]),
+        ("opf.datum:11", &[]),
+        ("nothing", &[]),
+    ] {
+        assert_eq!(select(name, &scene), found, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn the_page_is_served_and_nothing_else() {
     let bench = Bench::new().await;
