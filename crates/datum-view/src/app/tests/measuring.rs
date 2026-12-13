@@ -1,0 +1,169 @@
+//! Measuring: two picks, the estimate at once, the exact number when it comes.
+
+use super::*;
+
+/// The server answers the last query with something exact.
+pub fn answer(rig: &mut Rig) {
+    let (request, _, _) = rig.server.get().last_query().expect("a query was asked");
+    rig.server.get().say(ServerMsg::Answer {
+        request,
+        result: Ok(Answer::Measure(Measurement {
+            distance: Some(54.0),
+            points: Some([[18.0, 40.0, 66.0], [72.0, 40.0, 66.0]]),
+            delta: Some([54.0, 0.0, 0.0]),
+            angle_deg: Some(0.0),
+            axis_distance: Some(60.0),
+            ..Default::default()
+        })),
+    });
+    rig.settle();
+}
+
+fn query(rig: &Rig) -> (u64, u64, Query) {
+    rig.server.get().last_query().expect("a query was asked")
+}
+
+#[test]
+fn two_bores_give_their_axis_distance_first_as_an_estimate_then_exactly() {
+    let mut rig = Rig::ready();
+    rig.key(egui::Key::M);
+    rig.must_say("Click a corner, an edge, a face, or a name in the tree.");
+    rig.hit("bore_hole", 0, "");
+    rig.must_say("Click a second thing for the distance to it.");
+    let scene = rig.scene();
+    let face = |n| demo::face_of(&scene, demo::node(&scene, "bore_hole", n));
+    let a = Target::Face { face: face(0) };
+    assert_eq!(query(&rig).2, Query::Measure { a, b: None });
+
+    rig.hit("bore_hole", 2, "");
+    let b = Some(Target::Face { face: face(2) });
+    let (_, generation, q) = query(&rig);
+    assert_eq!((generation, q), (12, Query::Measure { a, b }));
+    rig.must_say("60.00 mm");
+    rig.must_say("estimate");
+    // Measuring is not selecting.
+    assert!(rig.selected().is_empty());
+    let dims = rig.view.get().look.dimensions.clone();
+    assert_eq!(dims.len(), 1);
+    assert_eq!(dims[0].text, "60.00 mm");
+    assert_eq!((dims[0].a[0], dims[0].b[0]), (15.0, 75.0));
+
+    answer(&mut rig);
+    rig.must_say("exact");
+    assert!(!rig.says("estimate"));
+    rig.must_say("54.00 mm");
+    rig.must_say("Δx");
+
+    rig.key(egui::Key::Escape);
+    assert!(!rig.app().measure.on);
+    assert!(rig.view.get().look.dimensions.is_empty());
+}
+
+#[test]
+fn a_late_answer_to_the_first_pick_does_not_pass_for_the_pair() {
+    let mut rig = Rig::ready();
+    rig.key(egui::Key::M);
+    rig.hit("bore_hole", 0, "");
+    let (first, _, _) = query(&rig);
+    rig.hit("bore_hole", 2, "");
+    rig.server.get().say(ServerMsg::Answer {
+        request: first,
+        result: Ok(Answer::Measure(Measurement {
+            diameter: Some(6.0),
+            ..Default::default()
+        })),
+    });
+    rig.settle();
+    rig.must_say("estimate");
+    rig.must_say("60.00 mm");
+}
+
+#[test]
+fn a_name_in_the_tree_is_a_target_too() {
+    let mut rig = Rig::ready();
+    rig.key(egui::Key::M);
+    rig.click("M6x20_ISO4762, part");
+    rig.must_say("10.00 × 10.00 × 6.00 mm");
+    let leg = rig.node("2102_leg", 0);
+    rig.hit("2102_leg", 0, "");
+    let screw = rig.node("M6x20_ISO4762", 0);
+    let Query::Measure { a, b: Some(_) } = query(&rig).2 else {
+        panic!("a pair was expected");
+    };
+    assert_eq!(a, Target::Node { node: screw });
+    // From the screw's foot at z = 72 to the top of the leg at z = 60.
+    rig.must_say("12.00 mm");
+    assert!(rig.selected().is_empty(), "{leg}");
+}
+
+#[test]
+fn a_failed_exact_measurement_keeps_the_estimate_and_says_why() {
+    let mut rig = Rig::ready();
+    rig.key(egui::Key::M);
+    rig.hit("bore_hole", 0, "");
+    rig.hit("plate", 0, "");
+    let (request, _, _) = query(&rig);
+    rig.server.get().say(ServerMsg::Answer {
+        request,
+        result: Err(QueryError::Kernel {
+            why: "the query process died".into(),
+        }),
+    });
+    rig.settle();
+    rig.must_say("No exact value: the query process died");
+    rig.must_say("estimate");
+}
+
+#[test]
+fn a_rebuild_clears_measurements_and_a_new_connection_asks_again() {
+    let mut rig = Rig::ready();
+    rig.key(egui::Key::M);
+    rig.hit("bore_hole", 0, "");
+    let asked = |rig: &Rig| {
+        let s = rig.server.get();
+        let q = |m: &&ClientMsg| matches!(m, ClientMsg::Query { .. });
+        s.heard.iter().filter(q).count()
+    };
+    assert_eq!(asked(&rig), 1);
+    rig.server.get().hang_up();
+    for _ in 0..8 {
+        rig.settle();
+    }
+    assert_eq!(asked(&rig), 2);
+
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.settle();
+    rig.must_say("The measurements were cleared.");
+    assert!(rig.app().measure.on && rig.app().measure.entries.is_empty());
+}
+
+#[test]
+fn estimates_agree_with_hand_computed_distances() {
+    use crate::app::measure::estimate;
+    let mut b = demo::Build::default();
+    let n = b.node(None, NodeRole::Part, "p", "box");
+    let m = b.node(None, NodeRole::Part, "q", "box");
+    b.cuboid(n, [0.0; 3], [10.0, 10.0, 10.0]);
+    b.cuboid(m, [13.0, 14.0, 2.0], [20.0, 20.0, 8.0]);
+    let s = b.scene;
+    let (a, c) = (Target::Node { node: n }, Target::Node { node: m });
+    // Between the two facing upright edges: 3 and 4 across.
+    let e = estimate(&s, a, Some(c)).unwrap();
+    assert!((e.distance.unwrap() - 5.0).abs() < 1e-6);
+    let d = e.delta.unwrap();
+    assert!((d[0] - 3.0).abs() < 1e-6 && (d[1] - 4.0).abs() < 1e-6);
+    // Faces 0 and 1 are the two ends across x.
+    let e = estimate(&s, Target::Face { face: 0 }, Some(Target::Face { face: 1 })).unwrap();
+    assert_eq!(e.plane_distance, Some(10.0));
+    assert_eq!(e.angle_deg, Some(0.0));
+    // A point above the middle of a face reaches the face, not a corner.
+    let e = estimate(
+        &s,
+        Target::Point {
+            at: [5.0, 5.0, 12.5],
+        },
+        Some(Target::Node { node: n }),
+    )
+    .unwrap();
+    assert!((e.distance.unwrap() - 2.5).abs() < 1e-6);
+}
