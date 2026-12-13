@@ -1,7 +1,7 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/shim.cpp`) together with the cxx bridge
-//! (`src/lib.rs`) and links against an installed OpenCascade.
+//! Compiles the C++ shim (`src/shim.cpp`, `src/viewer_*.cpp`) together with the cxx bridges
+//! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
 //!   1. `$DATUM_OCCT_PREFIX` (explicit override)
@@ -177,8 +177,9 @@ fn fem_source_hash(manifest: &str) -> String {
         .collect()
 }
 
-/// The files of this crate whose change reruns this build script anyway (it compiles
-/// `src/shim.cpp` with the `src/lib.rs` bridge and hashes `src/fem.rs` for the FEM cache):
+/// The files of this crate whose change reruns this build script anyway (it compiles the
+/// `*.cpp` with the bridges in `src/lib.rs` and `src/viewer.rs`, and hashes `src/fem.rs` for
+/// the FEM cache):
 /// the part of the geometry cache's source hash computed HERE
 /// (`DATUM_OCCT_SHIM_SOURCE_HASH`). A rerun of this script recompiles the whole C++ shim,
 /// so it must not rerun for the other sources that hash covers: `datum-core/src` is hashed
@@ -190,6 +191,11 @@ const SHIM_SOURCES: &[&str] = &[
     "src/lib.rs",
     "src/shim.cpp",
     "src/shim.h",
+    "src/viewer.h",
+    "src/viewer.rs",
+    "src/viewer_closest.cpp",
+    "src/viewer_mesh.cpp",
+    "src/viewer_render.cpp",
 ];
 
 /// SHA-256 (hex) over [`SHIM_SOURCES`], in that order, each as (name length, name, content
@@ -219,8 +225,11 @@ fn main() {
     let libdir = occt_libdir(&prefix);
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
 
-    cxx_build::bridge("src/lib.rs")
+    cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
+        .file("src/viewer_closest.cpp")
+        .file("src/viewer_mesh.cpp")
+        .file("src/viewer_render.cpp")
         .std("c++17")
         .include(&include)
         .include(&manifest) // so `include!("src/shim.h")` resolves
@@ -249,7 +258,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=OpenGL");
         println!("cargo:rustc-link-lib=framework=Cocoa");
     }
-    // Where the render is GLX (the shim's `DATUM_RENDER_XW`: Linux, FreeBSD), the shim calls
+    // Where the render is GLX (`DATUM_RENDER_XW` in `src/viewer.h`: Linux, FreeBSD), the shim calls
     // Xlib itself (`XSetAuthorization`, the private Xvfb's cookie — `src/display.rs`).
     if matches!(
         env::var("CARGO_CFG_TARGET_OS").as_deref(),
@@ -268,7 +277,6 @@ fn main() {
         "cargo:rustc-env=DATUM_OCCT_FEM_SOURCE_HASH={}",
         fem_source_hash(&manifest)
     );
-    println!("cargo:rerun-if-changed=src/fem.rs");
     println!(
         "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCE_HASH={}",
         shim_source_hash(&manifest)
@@ -278,9 +286,9 @@ fn main() {
         SHIM_SOURCES.join(",")
     );
 
-    println!("cargo:rerun-if-changed=src/shim.cpp");
-    println!("cargo:rerun-if-changed=src/shim.h");
-    println!("cargo:rerun-if-changed=src/lib.rs");
+    for source in SHIM_SOURCES {
+        println!("cargo:rerun-if-changed={source}");
+    }
     println!("cargo:rerun-if-env-changed=DATUM_OCCT_PREFIX");
     println!("cargo:rerun-if-env-changed=OPENCASCADE_ROOT");
     println!("cargo:rerun-if-env-changed=DATUM_OCCT_LIBDIR");
