@@ -203,6 +203,11 @@ fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
     assert!((d - p.offset).abs() < 1e-9 && p.normal[2].abs() < 1e-9);
     assert!(!rig.says("misses the model"));
 
+    // The eye is in front, at -Y: what is nearer to it goes away.
+    rig.click("Cut across Y");
+    let p = plane(&rig).unwrap();
+    assert_eq!((p.normal, p.offset < 0.0), ([0.0, -1.0, 0.0], true));
+
     // The outermost face itself would cut nothing, so the cut starts inside.
     let scene = rig.scene();
     rig.view.click_face(&scene, 0, "");
@@ -212,8 +217,8 @@ fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
     assert_eq!(
         plane(&rig),
         Some(SectionPlane {
-            normal: [-1.0, 0.0, 0.0],
-            offset: -60.0
+            normal: [1.0, 0.0, 0.0],
+            offset: 60.0
         })
     );
 

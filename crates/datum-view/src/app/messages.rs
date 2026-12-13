@@ -1,7 +1,8 @@
 //! The message bar: what is said to the agent and what comes back.
 
 use datum_view_proto::{
-    AgentLink, MessageRecord, MessageState, PickContext, PickScope, ViewerMessage, MAX_MESSAGE_TEXT,
+    AgentLink, MessageRecord, MessageState, PickContext, PickScope, PickedNode, ViewerMessage,
+    MAX_MESSAGE_TEXT,
 };
 use egui::{Key, RichText, Ui};
 
@@ -206,6 +207,10 @@ fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> boo
             }
             ui.label(RichText::new(&name).color(t.strong))
                 .on_hover_text(path_words(p));
+            // Six pegs of a pattern and four bores of a loop have one name and one line.
+            if let Some(which) = p.path.last().and_then(which) {
+                ui.label(RichText::new(which).small().color(t.accent));
+            }
             if let Some(at) = p.path.last().and_then(|n| n.source.as_ref()) {
                 ui.label(RichText::new(words::place(at)).monospace().color(t.weak));
             }
@@ -227,6 +232,14 @@ fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> boo
         });
     });
     gone
+}
+
+/// Which of the things with this name: `#6` of a pattern, `i = 2` of a loop.
+fn which(n: &PickedNode) -> Option<String> {
+    match n.copy {
+        Some(copy) => Some(format!("#{}", copy + 1)),
+        None => words::pass(&n.chain),
+    }
 }
 
 fn path_words(p: &PickContext) -> String {

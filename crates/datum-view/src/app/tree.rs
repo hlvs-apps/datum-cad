@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use datum_view_proto::{NodeRole, Scene};
+use datum_view_proto::{ColorBy, NodeRole, Scene};
 use egui::{vec2, Align2, Key, Rect, Sense, Ui};
 
 use super::icons::{self, Icon};
 use super::theme::tokens;
 use super::{words, Action};
-use crate::viewport::Marked;
+use crate::viewport::{palette, Marked};
 
 const ROW: f32 = 24.0;
 const STEP: f32 = 14.0;
@@ -179,6 +179,7 @@ impl Tree {
 pub struct Seen<'a> {
     pub scene: &'a Scene,
     pub colors: &'a [[u8; 3]],
+    pub color_by: ColorBy,
     /// Hidden itself.
     pub hidden: &'a BTreeSet<u32>,
     /// Visible, counting what is above.
@@ -358,8 +359,17 @@ fn row(
         icons::paint(p, arrow.shrink(5.0), icon, dim(t.weak));
     }
     x += 20.0;
-    if n.role == NodeRole::Part {
-        let c = seen.colors.get(node as usize).copied().unwrap_or([128; 3]);
+    let c = seen
+        .colors
+        .get(node as usize)
+        .copied()
+        .unwrap_or(palette::PLAIN);
+    // Next to everything that has a colour of its own in the view.
+    let own_color = match seen.color_by {
+        ColorBy::Feature => c != palette::PLAIN,
+        ColorBy::Part | ColorBy::Plain => n.role == NodeRole::Part,
+    };
+    if own_color {
         let swatch = Rect::from_center_size(cell(x, 12.0).center(), vec2(10.0, 10.0));
         p.rect_filled(swatch, 3.0, dim(egui::Color32::from_rgb(c[0], c[1], c[2])));
         x += 18.0;

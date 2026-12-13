@@ -174,7 +174,7 @@ fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
                 .suffix(" mm"),
         )
         .accessible_name("Section position");
-        if icons::button(ui, Icon::Flip, "Keep the other side", "", s.flipped).clicked() {
+        if icons::button(ui, Icon::Flip, "Keep the other side", "", false).clicked() {
             s.flipped = !s.flipped;
         }
         if icons::button(

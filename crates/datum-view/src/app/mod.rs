@@ -705,6 +705,7 @@ impl ViewerApp {
         let seen = tree::Seen {
             scene,
             colors: &self.colors,
+            color_by: self.look.color_by,
             hidden: &self.look.hidden,
             shown: &self.shown,
             selected: &selected,
@@ -989,14 +990,19 @@ impl ViewerApp {
                 if self.section.plane().is_none() {
                     self.section
                         .across_axis(self.section.along, &scene, &self.shown);
+                    self.open_cut();
                 }
                 self.section.measure(&scene, &self.shown);
             }
             Action::Section(false) => self.section.on = false,
-            Action::CutAcross(along) => self.section.across_axis(along, &scene, &self.shown),
+            Action::CutAcross(along) => {
+                self.section.across_axis(along, &scene, &self.shown);
+                self.open_cut();
+            }
             Action::CutFace => {
                 if let Some(f) = cut_face(&scene, &self.selection) {
                     self.section.along_face(f, &scene, &self.shown);
+                    self.open_cut();
                 }
             }
             Action::Unmark => self.look.highlight.clear(),
@@ -1026,6 +1032,13 @@ impl ViewerApp {
             }
             Action::ShowProblems(on) => self.problems = on,
             _ => {}
+        }
+    }
+
+    /// The user just chose a cut: let them see into it.
+    fn open_cut(&mut self) {
+        if let Some(c) = self.view.camera() {
+            self.section.open_towards(geo::sub(c.eye, c.target));
         }
     }
 
