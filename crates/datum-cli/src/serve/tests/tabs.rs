@@ -642,13 +642,21 @@ async fn a_layout_is_resolved_again_for_every_scene() {
         (2, &vec![2], None)
     );
     let mut late = Browser::connect(&bench).await;
-    assert_eq!(late.until(layout).await.camera, Some(named));
+    let late = late.until(layout).await;
+    assert_eq!(late.camera, Some(named));
+    // Other nodes, but the same view, and a tab has to know that.
+    assert_eq!(
+        (second.request, late.request),
+        (first.request, first.request)
+    );
 
     bench.scene("without", &Summary::default());
     assert_eq!(
         bench.show().await.unknown,
         ["bore", "lid", "design.datum:7"]
     );
+    let other = bench.session.set_layout(LayoutRequest::default()).await;
+    assert!(other.unwrap().layout.unwrap().request != first.request);
 }
 
 /// What a name means: parts before steps of the same name, a line by what it makes (through a
