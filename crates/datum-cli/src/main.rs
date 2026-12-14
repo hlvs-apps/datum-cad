@@ -1458,9 +1458,9 @@ fn run_build(
 }
 
 /// Decide WHICH emitted deliverable a single `-o` should export (BUG D2: `emit`
-/// controls export). Returns the chosen deliverable's geometry id:
-/// - exactly one `emit`  => export THAT emit's shape (`None` => a pure purchased
-///   part, whose envelope is exported);
+/// controls export):
+/// - exactly one `emit`  => export THAT deliverable (its shape, or the envelope of a pure
+///   purchased part);
 /// - multiple `emit`s + one `-o` => a usage error (exit 2): one output path cannot
 ///   name which of N deliverables to write, and silently picking one would ship the
 ///   WRONG artifact. The user must disambiguate (split the emits, or build per
@@ -1468,14 +1468,13 @@ fn run_build(
 /// - zero `emit`s => unreachable for an entry program (the entry check rejects a
 ///   `main` that emits nothing), but handled defensively as a usage error.
 ///
-/// `Ok(Some(id))` is the made-solid shape to lower; `Ok(None)` is a pure purchased
-/// part (the export falls back to its envelope). `Err(code)` is the exit code.
-fn select_export_target(
-    result: &CompileResult,
+/// `Err(code)` is the exit code.
+fn select_export_target<'r>(
+    result: &'r CompileResult,
     output: &Path,
-) -> Result<Option<datum_core::ir::ShapeId>, ExitCode> {
+) -> Result<&'r datum_core::eval::EmittedDeliverable, ExitCode> {
     match result.emits.as_slice() {
-        [one] => Ok(one.shape),
+        [one] => Ok(one),
         [] => {
             eprintln!("error: nothing to export: the program declared no `emit <deliverable>;`");
             Err(ExitCode::from(2))
@@ -3817,9 +3816,8 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
 /// (vector text), `.pdf` (vector bytes), or `.png` (raster bytes). All three serialize
 /// the SAME projected `Drawing` (via `render_svg` / `render_pdf` / `render_png`), so they
 /// can never disagree. Mirrors [`export`] (the lowering is IDENTICAL): a made-solid emit
-/// lowers its recorded shape; a pure purchased part (`emitted` is `None`) lowers its
-/// envelope via the design's last standard part. `title` names the deliverable in the
-/// title block. The per-view warnings from `project_drawing` are printed as `note:` lines
+/// lowers its recorded shape; a pure purchased part lowers its envelope. `title` names the
+/// deliverable in the title block. The per-view warnings from `project_drawing` are printed as `note:` lines
 /// (amendment D/F — a dropped view is never silent). An all-views-empty projection
 /// surfaces as the E0470 diagnostic. The extension is already validated by [`run_draw`]
 /// (exit 2 for anything but svg/pdf/png), so the dispatch never panics on a bad one.
@@ -3827,7 +3825,7 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
 #[cfg(feature = "occt")]
 fn draw(
     design: &datum_core::ir::Design,
-    emitted: Option<datum_core::ir::ShapeId>,
+    emitted: &datum_core::eval::EmittedDeliverable,
     output: &Path,
     title: &str,
     color: bool,
@@ -3840,7 +3838,7 @@ fn draw(
     use datum_occt::OcctBackend;
 
     let mut backend = OcctBackend::new();
-    let (handle, build_warnings) = match emitted {
+    let (handle, build_warnings) = match emitted.shape {
         Some(root) => {
             if let Some((plan, warnings)) = plan_spring_assembly(design, root, &mut backend)? {
                 let handle = plan
@@ -3853,7 +3851,7 @@ fn draw(
             }
         }
         None => {
-            let Some(part) = design.standard_parts.last() else {
+            let Some(part) = emitted.purchased(design) else {
                 return Err(vec![Diagnostic::error(
                     "nothing to draw: the emitted deliverable has no buildable geometry",
                     Span::new(0, 0),
@@ -3962,7 +3960,7 @@ fn draw(
 #[cfg(not(feature = "occt"))]
 fn draw(
     _design: &datum_core::ir::Design,
-    _emitted: Option<datum_core::ir::ShapeId>,
+    _emitted: &datum_core::eval::EmittedDeliverable,
     _output: &Path,
     _title: &str,
     _color: bool,
@@ -5452,15 +5450,14 @@ fn channel_report(design: &datum_core::ir::Design) -> datum_core::channel::Chann
 }
 
 /// Lower the EMITTED deliverable (`emitted`, BUG D2) and write it to `output`,
-/// choosing the format by extension. `emitted` is the `emit`-declared shape id;
-/// `None` is a pure purchased part, whose envelope is exported via the design's
-/// last standard part. Either way this exports the DECLARED deliverable, never the
-/// design's last unconsumed shape. Returns a human-readable success line, or
-/// diagnostics on failure.
+/// choosing the format by extension: its shape, or the envelope of a pure purchased part.
+/// Either way this exports the DECLARED deliverable, never the design's last unconsumed
+/// shape or last standard part. Returns a human-readable success line, or diagnostics on
+/// failure.
 #[cfg(feature = "occt")]
 fn export(
     design: &datum_core::ir::Design,
-    emitted: Option<datum_core::ir::ShapeId>,
+    emitted: &datum_core::eval::EmittedDeliverable,
     output: &Path,
     deflection: f64,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
@@ -5478,9 +5475,9 @@ fn export(
         .to_ascii_lowercase();
     let to_diag = |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
     // Export EXACTLY the emitted deliverable. A made-solid emit lowers its recorded
-    // shape; a pure purchased part (no made solid: `emitted` is `None`) exports its
+    // shape; a pure purchased part (no made solid) exports its
     // envelope. We never fall back to the design's last unconsumed shape.
-    let (handle, warnings) = match emitted {
+    let (handle, warnings) = match emitted.shape {
         Some(root) => {
             if let Some((plan, warnings)) = plan_spring_assembly(design, root, &mut backend)? {
                 if matches!(ext.as_str(), "step" | "stp") {
@@ -5505,7 +5502,7 @@ fn export(
             }
         }
         None => {
-            let Some(part) = design.standard_parts.last() else {
+            let Some(part) = emitted.purchased(design) else {
                 return Err(vec![datum_core::Diagnostic::error(
                     "nothing to export: the emitted deliverable has no buildable geometry",
                     datum_core::Span::new(0, 0),
@@ -5519,12 +5516,14 @@ fn export(
     };
 
     match ext.as_str() {
-        "svg" | "dxf" => laser::write_single(design, emitted, &mut backend, handle, output, &ext)
-            .map(|message| (message, warnings)),
+        "svg" | "dxf" => {
+            laser::write_single(design, emitted.shape, &mut backend, handle, output, &ext)
+                .map(|message| (message, warnings))
+        }
         "stl" => {
             // The STL is a print file: a SINGLE part is written in its print orientation
             // (W7 B7, like `datum export`); an assembly's STL is the assembled picture.
-            let up = emitted
+            let up = (emitted.shape)
                 .filter(|&root| datum_core::assembly::leaf_members(design, root) == [root])
                 .map(|root| design.manufacturing_resolver().part(root).print_up);
             let rotation = up.and_then(datum_core::process::print_rotation);
@@ -5560,7 +5559,9 @@ fn export(
                 .and_then(|s| s.to_str())
                 .unwrap_or("part")
                 .to_string();
-            match emitted.and_then(|root| datum_core::step_names::named_tree(design, root, &stem)) {
+            match (emitted.shape)
+                .and_then(|root| datum_core::step_names::named_tree(design, root, &stem))
+            {
                 Some(tree) => backend.write_step_named(handle, &tree, output),
                 None => backend.write_step(handle, output),
             }
@@ -5583,7 +5584,7 @@ fn export(
 #[cfg(not(feature = "occt"))]
 fn export(
     _design: &datum_core::ir::Design,
-    _emitted: Option<datum_core::ir::ShapeId>,
+    _emitted: &datum_core::eval::EmittedDeliverable,
     _output: &Path,
     _deflection: f64,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {

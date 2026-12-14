@@ -100,6 +100,7 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
                     .map(|e| Emit {
                         name: e.name.clone(),
                         shape: e.shape,
+                        standard_part: e.standard_part,
                     })
                     .collect(),
                 program: r.program,
@@ -253,6 +254,8 @@ struct Emit {
     name: String,
     /// `None`: a purchased part emitted on its own.
     shape: Option<ShapeId>,
+    /// Which one, in [`Design::standard_parts`].
+    standard_part: Option<usize>,
 }
 
 /// The parameter panel's build: one part function run with the pinned arguments, as `datum
@@ -313,6 +316,7 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
         Some(root) => out.emits.push(Emit {
             name: function.to_string(),
             shape: Some(root),
+            standard_part: None,
         }),
         None if out
             .diagnostics
@@ -396,7 +400,7 @@ impl Assembling {
         emit: &Emit,
     ) -> Result<Diagnostics, Diagnostics> {
         let Some(root) = emit.shape else {
-            return self.add_purchased(tree);
+            return self.add_purchased(tree, emit);
         };
         let started = Stamp::now();
         let DeliverablePlan {
@@ -469,8 +473,9 @@ impl Assembling {
     }
 
     /// A bolt or bearing emitted on its own.
-    fn add_purchased(&mut self, tree: &mut Tree) -> Result<Diagnostics, Diagnostics> {
-        let Some(part) = tree.design().standard_parts.last() else {
+    fn add_purchased(&mut self, tree: &mut Tree, emit: &Emit) -> Result<Diagnostics, Diagnostics> {
+        let parts = &tree.design().standard_parts;
+        let Some(part) = emit.standard_part.and_then(|i| parts.get(i)) else {
             return Ok(Vec::new());
         };
         let handle = lower_standard_part(part, &mut self.backend)

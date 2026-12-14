@@ -435,6 +435,31 @@ fn main() {
 }
 
 #[test]
+fn every_purchased_emit_is_shown_as_itself() {
+    let s = show_source(
+        "\
+fn bearing() -> StandardPart { return ball_bearing(608); }
+fn screw() -> StandardPart { return cap_screw(M8, 20); }
+fn main() {
+    process fdm;
+    emit bearing();
+    emit screw();
+    let unused = plain_washer(M8);
+}
+",
+    );
+    s.check();
+    let shown: Vec<(&str, u32, f64)> = (s.scene.nodes.iter())
+        .map(|n| {
+            let b = n.bbox.expect("its box");
+            let line = n.source.as_ref().expect("its line").line;
+            (n.kind.as_str(), line, (b.max[0] - b.min[0]).round())
+        })
+        .collect();
+    assert_eq!(shown, [("608", 1, 22.0), ("M8x20", 2, 13.0)]);
+}
+
+#[test]
 fn what_cannot_be_placed_or_drawn_is_said_and_the_rest_is_shown() {
     // Holes of 6 mm under washers of 5 mm: the bolts have nothing to sit on.
     let source = std::fs::read_to_string(example("glued_assembly.datum")).expect("the example");

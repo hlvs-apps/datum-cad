@@ -239,6 +239,7 @@ mod tests {
             process: process.map(str::to_string),
             part: None,
             shape: Some(shape),
+            standard_part: None,
             span: span(),
         }
     }
