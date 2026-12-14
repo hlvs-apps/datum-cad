@@ -24,6 +24,9 @@ pub enum Icon {
     Zoom,
     FullScreen,
     LeaveFullScreen,
+    ModelOnly,
+    Pin,
+    Message,
 }
 
 /// Paint `icon` into the middle of `rect`.
@@ -160,6 +163,49 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Zoom => {
             p.circle_stroke(at(0.42, 0.42), side * 0.3, s);
             line(&[(0.64, 0.64), (0.92, 0.92)]);
+        }
+        // A window with nothing but a body in it.
+        Icon::ModelOnly => {
+            p.rect_stroke(
+                Rect::from_min_max(at(0.04, 0.1), at(0.96, 0.9)),
+                side * 0.12,
+                s,
+                egui::StrokeKind::Middle,
+            );
+            let body = [
+                (0.5, 0.24),
+                (0.73, 0.37),
+                (0.73, 0.63),
+                (0.5, 0.76),
+                (0.27, 0.63),
+                (0.27, 0.37),
+            ];
+            let body = body.iter().map(|q| at(q.0, q.1)).collect();
+            p.add(Shape::convex_polygon(body, color, Stroke::NONE));
+        }
+        Icon::Pin => {
+            line(&[(0.32, 0.08), (0.68, 0.08)]);
+            line(&[
+                (0.38, 0.08),
+                (0.36, 0.42),
+                (0.2, 0.6),
+                (0.8, 0.6),
+                (0.64, 0.42),
+                (0.62, 0.08),
+            ]);
+            line(&[(0.5, 0.6), (0.5, 0.96)]);
+        }
+        Icon::Message => {
+            line(&[
+                (0.08, 0.14),
+                (0.92, 0.14),
+                (0.92, 0.7),
+                (0.5, 0.7),
+                (0.28, 0.92),
+                (0.28, 0.7),
+                (0.08, 0.7),
+                (0.08, 0.14),
+            ]);
         }
         // Two arrows, apart and towards each other. The four corners are `Fit`.
         Icon::FullScreen | Icon::LeaveFullScreen => {

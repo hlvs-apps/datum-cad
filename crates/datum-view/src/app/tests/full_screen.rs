@@ -7,21 +7,21 @@ use super::*;
 
 impl Rig {
     /// The browser is, or is not, in full screen, whoever did it.
-    fn full_screen(&mut self, on: bool) {
+    pub fn full_screen(&mut self, on: bool) {
         let viewports = &mut self.h.input_mut().viewports;
         viewports.entry(ViewportId::ROOT).or_default().fullscreen = Some(on);
         self.settle();
     }
 
     /// What the page says before every frame.
-    fn page_says(&mut self, esc: Esc, news: &[ScreenNews]) {
+    pub fn page_says(&mut self, esc: Esc, news: &[ScreenNews]) {
         let ctx = self.h.ctx.clone();
         self.h.state_mut().screen(&ctx, esc, news.to_vec());
         self.settle();
     }
 
     /// In one frame, so that what it makes the app ask for is in that one's output.
-    fn shift_f(&mut self) -> Vec<bool> {
+    pub fn shift_f(&mut self) -> Vec<bool> {
         let keys = |m| egui::Event::ModifiersChanged(m);
         let key = |pressed| egui::Event::Key {
             key: Key::F,

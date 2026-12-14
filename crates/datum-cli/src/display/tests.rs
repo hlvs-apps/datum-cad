@@ -137,7 +137,7 @@ fn view(scene: &Scene, from: [f64; 3], size: [f64; 2], perspective: bool) -> Vie
     let corners: Vec<_> = (scene.mesh.positions.iter())
         .map(|p| p.map(f64::from))
         .collect();
-    view.frame(&corners, size, 0.0);
+    view.frame(&corners, size, Default::default());
     ViewState {
         generation: scene.generation,
         camera: Some(view.to_camera()),

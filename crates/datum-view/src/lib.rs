@@ -1,7 +1,7 @@
 //! The datum viewer.
 //!
 //! ```text
-//! app/       window layout, tree, inspector, measuring, parameters, message bar, connection
+//! app/       window layout, tree, inspector, measuring, parameters, messages, connection
 //!   │ set_scene · Look            ▲ ViewportOutput (hover, click, arrow, camera moved)
 //!   ▼                             │
 //! viewport/  camera, picking (BVH), wgpu renderer (faces, edges, highlight, cut view)

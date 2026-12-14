@@ -16,6 +16,7 @@ mod inspector;
 mod link;
 mod measure;
 mod messages;
+mod model_only;
 mod overlay;
 mod panels;
 mod params;
@@ -26,6 +27,7 @@ mod section;
 mod selection;
 mod status;
 mod theme;
+mod toasts;
 mod tree;
 mod view;
 mod words;
@@ -46,12 +48,13 @@ use egui::{Key, Modifiers, Panel, Rect, Ui};
 use self::link::{Link, LinkEvent, LinkState};
 use self::measure::Measure;
 use self::messages::Draft;
-use self::overlay::{Toasts, Tone};
+use self::model_only::ModelOnly;
 use self::panels::{At, Side};
 use self::params::ParamsPanel;
 pub use self::screen::{Esc, ScreenNews};
 use self::section::{Along, Section};
 use self::selection::{Pick, Selection};
+use self::toasts::{Toasts, Tone};
 use self::tree::Tree;
 use self::view::View3d;
 use crate::scroll::Scrolling;
@@ -124,6 +127,11 @@ pub struct ViewerApp {
     toasts: Toasts,
     left: Side,
     right: Side,
+    only: ModelOnly,
+    /// Where cards may lie over the 3D view: all of it, or what is between the panels over it.
+    room: Rect,
+    /// Of every message, how many replies were in sight.
+    read: BTreeMap<u64, usize>,
     narrow: Option<bool>,
     tab: Tab,
     /// Show the parameters as soon as there are any.
@@ -197,6 +205,10 @@ enum Action {
     ResetParams,
     SaveParams,
     ShowProblems(bool),
+    ModelOnly(bool),
+    /// Open or close the line to write in, over the model.
+    Write(bool),
+    Show(At),
 }
 
 impl ViewerApp {
@@ -273,6 +285,9 @@ impl ViewerApp {
             toasts: Toasts::default(),
             left: Side::new(At::Left),
             right: Side::new(At::Right),
+            only: ModelOnly::default(),
+            room: Rect::NOTHING,
+            read: BTreeMap::new(),
             narrow: None,
             tab: Tab::Parts,
             open_params: false,
@@ -330,6 +345,7 @@ impl ViewerApp {
         self.title = title;
         let before = self.session.replace(session);
         if before.is_some_and(|old| old != session) {
+            self.read.clear();
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             self.draft.kept.iter_mut().for_each(of_earlier_session);
@@ -353,12 +369,17 @@ impl ViewerApp {
             ServerMsg::Messages { all } => {
                 // These come after the layout, so there was none to recognise.
                 self.reconnected = false;
+                for m in &all {
+                    self.replied(m, 0);
+                }
                 self.messages = all;
                 self.confirm();
             }
             ServerMsg::Message(m) => {
-                match self.messages.iter_mut().find(|old| old.id == m.id) {
-                    Some(old) => *old = m,
+                let old = self.messages.iter().position(|old| old.id == m.id);
+                self.replied(&m, old.map_or(0, |i| self.messages[i].replies.len()));
+                match old {
+                    Some(i) => self.messages[i] = m,
                     None => self.messages.push(m),
                 }
                 self.confirm();
@@ -400,6 +421,7 @@ impl ViewerApp {
                         self.draft.text = back.text;
                         self.draft.kept = back.picks;
                         self.selection.picks.clear();
+                        self.only.line = self.only.on;
                     }
                 }
                 "The message was not taken"
@@ -442,8 +464,9 @@ impl ViewerApp {
         }
         // Errors come forward by themselves; warnings wait to be looked at.
         let bad = problems::trouble(&b, self.alone).is_some_and(|t| !t.mild);
+        // Over the model they wait too, unless one is looking at them.
         if !running {
-            self.problems = bad;
+            self.problems = bad && (self.problems || !self.only.on);
         }
         self.build = Some(b);
     }
@@ -619,29 +642,11 @@ impl ViewerApp {
             self.open_params = false;
             self.show_params();
         }
-        let t = theme::tokens(ui);
-
-        Panel::top("status")
-            .frame(
-                egui::Frame::new()
-                    .fill(t.panel)
-                    .inner_margin(egui::Margin::symmetric(8, 3)),
-            )
-            .show(ui, |ui| self.status_bar(ui, &mut out));
-        self.banner(ui);
-        if !self.alone {
-            Panel::bottom("messages")
-                .frame(
-                    egui::Frame::new()
-                        .fill(t.panel)
-                        .inner_margin(egui::Margin::symmetric(8, 6)),
-                )
-                .show(ui, |ui| self.message_bar(ui, &mut out));
-        }
-
-        let most = ui.available_width() * if self.narrow == Some(true) { 0.6 } else { 0.4 };
-        let hovered = self.side(At::Left, ui, most, &mut out);
-        self.side(At::Right, ui, most, &mut out);
+        let hovered = if self.only.on {
+            self.over_the_model(ui, &mut out)
+        } else {
+            self.beside_the_model(ui, &mut out)
+        };
 
         let trouble = self
             .build
@@ -649,10 +654,15 @@ impl ViewerApp {
             .filter(|_| self.problems)
             .and_then(|b| problems::trouble(b, self.alone));
         let middle = ui.available_rect_before_wrap();
+        let t = theme::tokens(ui);
         let list = egui::Frame::new()
             .fill(t.panel)
             .inner_margin(egui::Margin::symmetric(12, 8));
-        if let (Some(p), None) = (&trouble, &self.scene) {
+        if self.only.on {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.well))
+                .show(ui, |ui| self.center(ui, hovered, &mut out));
+        } else if let (Some(p), None) = (&trouble, &self.scene) {
             // Without a model the list is all there is.
             egui::CentralPanel::default()
                 .frame(list)
@@ -674,7 +684,11 @@ impl ViewerApp {
                 .frame(egui::Frame::new().fill(t.well))
                 .show(ui, |ui| self.center(ui, hovered, &mut out));
         }
-        self.toasts.show(ui, middle, self.now);
+        let (only, room) = (self.only.on, self.room);
+        let room = if only { room } else { middle };
+        if let Some(done) = self.toasts.show(ui, room, self.now, only) {
+            self.note_done(done);
+        }
 
         for a in out {
             self.act(ui.ctx(), a);
@@ -692,6 +706,36 @@ impl ViewerApp {
             self.wrote = self.now;
         }
         self.keys_taken = ui.ctx().text_edit_focused() || ui.ctx().any_popup_open();
+    }
+
+    /// The bars and panels around the 3D view; returns the node the pointer is on in the tree.
+    fn beside_the_model(&mut self, ui: &mut Ui, out: &mut Vec<Action>) -> Option<u32> {
+        let t = theme::tokens(ui);
+        Panel::top("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(t.panel)
+                    .inner_margin(egui::Margin::symmetric(8, 3)),
+            )
+            .show(ui, |ui| self.status_bar(ui, out));
+        self.banner(ui);
+        if !self.alone {
+            Panel::bottom("messages")
+                .frame(
+                    egui::Frame::new()
+                        .fill(t.panel)
+                        .inner_margin(egui::Margin::symmetric(8, 6)),
+                )
+                .show(ui, |ui| {
+                    self.with_messages(|draft, around, _| messages::show(ui, draft, around, out));
+                });
+            self.read_all();
+        }
+        let most = panels::most(ui.available_width());
+        let hovered = self.side(At::Left, ui, most, out);
+        self.side(At::Right, ui, most, out);
+        self.look.covered = Default::default();
+        hovered
     }
 
     /// Say which builds the server must keep, when they are others than before.
@@ -723,6 +767,9 @@ impl ViewerApp {
 
     /// Close the side panels when the window gets narrow, open them when it gets wide.
     fn sides(&mut self, ui: &Ui) {
+        if self.only.on {
+            return;
+        }
         let narrow = ui.available_width() < NARROW;
         if self.narrow != Some(narrow) {
             self.narrow = Some(narrow);
@@ -745,10 +792,35 @@ impl ViewerApp {
         }
     }
 
+    /// By its key: there if it is not, away if it is.
+    fn toggle(&mut self, at: At) {
+        match at {
+            _ if self.only.on => {
+                let side = self.at(at);
+                side.slide(!side.is_out());
+            }
+            At::Left => self.toggle_left(),
+            At::Right => self.toggle_right(),
+        }
+    }
+
+    /// Whether the panel can be seen, beside the model or over it.
+    fn in_sight(&self, at: At) -> bool {
+        let side = match at {
+            At::Left => &self.left,
+            At::Right => &self.right,
+        };
+        if self.only.on {
+            side.is_out()
+        } else {
+            side.open
+        }
+    }
+
     fn show_params(&mut self) {
         self.tab = Tab::Params;
-        if !self.left.open {
-            self.toggle_left();
+        if !self.in_sight(At::Left) {
+            self.toggle(At::Left);
         }
     }
 
@@ -756,7 +828,7 @@ impl ViewerApp {
     fn side(&mut self, at: At, ui: &mut Ui, most: f32, out: &mut Vec<Action>) -> Option<u32> {
         // Out of `self` while what is in it is drawn.
         let mut side = std::mem::replace(self.at(at), Side::new(at));
-        let hovered = side.show(ui, most, |ui| match at {
+        let hovered = side.show(ui, most, self.only.on, |ui| match at {
             At::Left => {
                 ui.take_available_space();
                 self.left_panel(ui, out)
@@ -845,7 +917,8 @@ impl ViewerApp {
         tree::show(ui, &mut self.tree, &seen, out)
     }
 
-    fn message_bar(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+    /// Draw what the user writes and what was said.
+    fn with_messages(&mut self, show: impl FnOnce(&mut Draft, &messages::Around, &mut ModelOnly)) {
         let around = messages::Around {
             messages: &self.messages,
             outbox: &self.outbox,
@@ -854,19 +927,23 @@ impl ViewerApp {
             online: self.link.online(),
             generation: self.scene.as_ref().map(|s| s.generation),
         };
-        messages::show(ui, &mut self.draft, &around, out);
+        show(&mut self.draft, &around, &mut self.only);
     }
 
     fn center(&mut self, ui: &mut Ui, in_tree: Option<u32>, out: &mut Vec<Action>) {
         let rect = ui.max_rect();
         self.view_rect = rect;
+        if !self.only.on {
+            self.room = rect;
+        }
         let before = self.look.hovered;
         if let Some(n) = in_tree {
             self.look.hovered = Some(Marked::Node(n));
         }
         self.look.section = self.section.plane();
         self.look.arrow = self.section.arrow();
-        self.look.covered = overlay::covered(&self.section);
+        self.look.covered.top = overlay::covered(&self.section);
+        self.look.quiet = self.only.on && self.only.quiet;
         if self.measure.on {
             self.look.selected = self.measure.marked();
             self.look.dimensions = match &self.scene {
@@ -890,7 +967,10 @@ impl ViewerApp {
             if self.look.hovered != before {
                 ui.ctx().request_repaint();
             }
-            self.floating(ui, rect, out);
+            self.floating(ui, self.room, out);
+            if self.only.on {
+                self.floating_alone(ui, out);
+            }
         } else {
             self.section.pull(None);
         }
@@ -1007,16 +1087,18 @@ impl ViewerApp {
         let Some(scene) = self.scene.clone() else {
             return;
         };
+        let alone = self.on_model();
         let mut tools = overlay::Tools {
             measure: &self.measure,
             section: &mut self.section,
             color_by: self.look.color_by,
             camera: self.view.camera(),
             scrolling: self.scrolling,
+            alone,
         };
         overlay::toolbar(ui, rect, &mut tools, out);
         // The numbers are in the panel on the right; over the model they would hide it.
-        if self.measure.on && !self.right.open {
+        if self.measure.on && !self.in_sight(At::Right) {
             overlay::measuring(ui, rect, &self.measure, self.link.online(), out);
         }
         let names: Vec<&str> = self
@@ -1033,6 +1115,10 @@ impl ViewerApp {
     }
 
     fn keyboard(&mut self, ui: &Ui, out: &mut Vec<Action>) {
+        // egui has taken the cursor out of the line. Over the model the line goes with it.
+        if self.only.typing && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.write_to_agent(false);
+        }
         // While the arrow of the cut is held, Esc is the arrow's and no key may move the view.
         if self.keys_taken || ui.ctx().text_edit_focused() || self.section.held() {
             return;
@@ -1045,7 +1131,7 @@ impl ViewerApp {
             i.events.len() != n
         });
         if slash && !self.alone {
-            self.draft.focus = true;
+            self.write_to_agent(true);
             return;
         }
         let pressed_with = |keys, k| ui.input(|i| i.modifiers == keys && i.key_pressed(k));
@@ -1055,6 +1141,14 @@ impl ViewerApp {
         }
         if pressed_with(Modifiers::SHIFT, Key::F) {
             screen::toggle(ui.ctx());
+        }
+        if pressed(Key::O) {
+            out.push(Action::ModelOnly(!self.only.on));
+        }
+        for (key, at) in [(Key::P, At::Left), (Key::D, At::Right)] {
+            if pressed(key) {
+                self.toggle(at);
+            }
         }
         if self.scene.is_none() {
             return;
@@ -1092,8 +1186,17 @@ impl ViewerApp {
             } else {
                 self.measure.leave();
             }
-        } else if let Some(s) = &self.scene {
+        } else if let Some(s) = self
+            .scene
+            .as_ref()
+            .filter(|_| !self.selection.picks.is_empty())
+        {
             self.selection.up(s);
+        } else if self.only.on {
+            // What lies over the model, but for what is pinned there.
+            self.write_to_agent(false);
+            self.left.slide(self.left.pinned);
+            self.right.slide(self.right.pinned);
         }
     }
 
@@ -1201,6 +1304,13 @@ impl ViewerApp {
                 self.link.send(&ClientMsg::SaveParams);
             }
             Action::ShowProblems(on) => self.problems = on,
+            Action::ModelOnly(on) => self.model_only(on),
+            Action::Write(on) => self.write_to_agent(on),
+            Action::Show(at) => {
+                if !self.in_sight(at) {
+                    self.toggle(at);
+                }
+            }
             Action::Scrolling(how) => self.scroll_with(how),
             _ => {}
         }
@@ -1289,7 +1399,11 @@ impl ViewerApp {
             self.outbox.push(msg);
             self.draft.text.clear();
             self.draft.kept.clear();
-            self.draft.focus = true;
+            self.draft.focus = !self.only.on;
+            if self.only.on {
+                self.only.line = false;
+                self.toasts.add(self.now, Tone::Good, self.sent_note());
+            }
         }
     }
 }

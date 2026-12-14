@@ -8,6 +8,7 @@ mod fakes;
 mod full_screen;
 mod measuring;
 mod messaging;
+mod model_only;
 mod panels;
 mod parameters;
 mod picking;

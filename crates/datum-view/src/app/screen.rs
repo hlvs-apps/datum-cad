@@ -4,7 +4,7 @@
 use egui::{Event, Key, Modifiers, Ui, ViewportCommand};
 
 use super::icons::{self, Icon};
-use super::overlay::Tone;
+use super::toasts::Tone;
 use super::ViewerApp;
 
 /// What Esc does. Backspace always goes one step back.
@@ -79,13 +79,14 @@ pub fn button(ui: &mut Ui) {
 impl ViewerApp {
     /// How things stand with full screen, for every frame that a page draws.
     pub fn screen(&mut self, ctx: &egui::Context, esc: Esc, news: Vec<ScreenNews>) {
+        let mac = ctx.os().is_mac();
         if esc == Esc::EndsFullScreen && !std::mem::replace(&mut self.told_back, true) {
-            let text = "Esc ends full screen here. To go one step back, press Backspace.";
+            let key = if mac { "Backspace ⌫" } else { "Backspace" };
+            let text = format!("Esc ends full screen here. To go one step back, press {key}.");
             self.toasts.add(self.now, Tone::Info, text);
         }
         ctx.data_mut(|d| d.insert_temp(esc_id(), esc));
 
-        let mac = ctx.os().is_mac();
         for what in news {
             let text = match what {
                 ScreenNews::Refused if mac => {

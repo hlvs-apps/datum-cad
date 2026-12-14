@@ -84,12 +84,27 @@ fn blocked(draft: &Draft, around: &Around) -> Option<String> {
 
 pub fn show(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
     conversation(ui, draft, around);
-    write(ui, draft, around, out);
+    write(ui, draft, around, None, out);
+}
+
+/// For over the model: the line to write in, and the conversation only when it is asked for.
+pub fn line(
+    ui: &mut Ui,
+    draft: &mut Draft,
+    around: &Around,
+    talk: &mut bool,
+    out: &mut Vec<Action>,
+) {
+    let some = !around.messages.is_empty() || !around.outbox.is_empty();
+    if *talk && some {
+        list(ui, around, ui.ctx().content_rect().height() * 0.4);
+        ui.separator();
+    }
+    write(ui, draft, around, Some(talk), out);
 }
 
 fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
-    let count = around.messages.len() + around.outbox.len();
-    if count == 0 {
+    if around.messages.is_empty() && around.outbox.is_empty() {
         return;
     }
     let share = if draft.tall { 0.5 } else { 0.14 };
@@ -98,27 +113,7 @@ fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
         let size = egui::vec2(ui.available_width() - 34.0, 0.0);
         let down = egui::Layout::top_down(egui::Align::Min);
         ui.allocate_ui_with_layout(size, down, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("conversation")
-                .max_height(most)
-                // The panel around this is as high as its content was. Left to itself the list
-                // takes what it finds, and so never grows.
-                .min_scrolled_height(most)
-                .auto_shrink([false, true])
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for m in around.messages {
-                        record(ui, m, around.link);
-                    }
-                    for m in around.outbox {
-                        let state = if around.online {
-                            "sending"
-                        } else {
-                            "waiting for the connection"
-                        };
-                        message(ui, m, state, false);
-                    }
-                });
+            list(ui, around, most);
         });
         let (icon, label) = if draft.tall {
             (Icon::Down, "Show less of the conversation")
@@ -130,6 +125,31 @@ fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
         }
     });
     ui.separator();
+}
+
+/// What was said, not higher than `most`, with the end of it in sight.
+fn list(ui: &mut Ui, around: &Around, most: f32) {
+    egui::ScrollArea::vertical()
+        .id_salt("conversation")
+        .max_height(most)
+        // The panel around this is as high as its content was. Left to itself the list
+        // takes what it finds, and so never grows.
+        .min_scrolled_height(most)
+        .auto_shrink([false, true])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for m in around.messages {
+                record(ui, m, around.link);
+            }
+            for m in around.outbox {
+                let state = if around.online {
+                    "sending"
+                } else {
+                    "waiting for the connection"
+                };
+                message(ui, m, state, false);
+            }
+        });
 }
 
 fn record(ui: &mut Ui, m: &MessageRecord, link: Option<AgentLink>) {
@@ -267,7 +287,15 @@ fn attached(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Actio
     }
 }
 
-fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
+/// The line itself. With `talk` it lies over the model: it can be closed, and the conversation
+/// shown.
+fn write(
+    ui: &mut Ui,
+    draft: &mut Draft,
+    around: &Around,
+    talk: Option<&mut bool>,
+    out: &mut Vec<Action>,
+) {
     let t = tokens(ui);
     let id = box_id();
     let ended = around.link == Some(AgentLink::Ended);
@@ -294,6 +322,20 @@ fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>)
     // All in this line are as high as the button, so that they stand level.
     ui.spacing_mut().interact_size.y = 30.0;
     ui.horizontal(|ui| {
+        if let Some(talk) = talk {
+            if icons::button(ui, Icon::Close, "Close this line", "", false).clicked() {
+                out.push(Action::Write(false));
+            }
+            let (icon, label) = if *talk {
+                (Icon::Down, "Hide the conversation")
+            } else {
+                (Icon::Up, "Show the conversation")
+            };
+            let some = !around.messages.is_empty() || !around.outbox.is_empty();
+            if some && icons::button(ui, icon, label, "", false).clicked() {
+                *talk = !*talk;
+            }
+        }
         if chips > 0 && beside {
             attached(ui, draft, around, out);
             draft.crowded = (ui.available_width() < WORDS + SEND).then_some((chips, line));

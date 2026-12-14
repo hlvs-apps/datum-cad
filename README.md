@@ -93,11 +93,20 @@ measure exactly. The viewer never changes source itself.
 | move the cut (S opens one) | drag its arrow, with Shift finely | the same |
 | go one step back (deselect, stop measuring, put a dragged cut back) | Esc or Backspace | the same |
 | fill the screen | the button with the two arrows, or Shift + F | the same |
+| see the model only, without panels and bars | the button beside it, or O | the same |
+| show or hide the parts, the details | P, D | the same |
 
 Otherwise dragging with the left button alone does nothing. One finger on a touch screen turns the model.
 
 The page finds out by itself whether you scroll with a wheel or with two fingers. Where it is wrong
 (a Magic Mouse is a touchpad to macOS), say so under **View → Scrolling**.
+
+**Model only** gives the whole window to the model. The tools are small and faint until the pointer
+comes near; the parts and the details slide in over the model when the pointer rests at the left or
+right edge, and can be pinned; what you select is said on a small card; `/` opens a line to write to
+the agent, and its answers come as cards. An answer you did not read stays marked at the message
+button, and what else was said is behind the dot in the corner. It can be combined with full screen,
+in any order.
 
 **Full screen** takes away the bars of the browser and of the system, nothing else. Browsers end it
 on Esc. Where they let the page have the key, a short Esc goes one step back and holding it leaves

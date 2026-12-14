@@ -33,6 +33,14 @@ pub struct View {
     pub perspective: bool,
 }
 
+/// So many points along the edges of the picture are under something else.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Covered {
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+}
+
 /// `origin + t * dir` with `dir` a unit vector and `t >= t_min`.
 #[derive(Clone, Copy, Debug)]
 pub struct Ray {
@@ -293,16 +301,18 @@ impl View {
         })
     }
 
-    /// Whether nobody would call the two different pictures, seen from the same direction.
+    /// Whether the two show much the same, seen from the same direction.
     pub fn is_about(&self, other: &View) -> bool {
         let d = sub(self.target, other.target);
         let aside = dot(d, self.right).hypot(dot(d, self.up));
-        aside < 0.05 * other.height && (self.height / other.height - 1.0).abs() < 0.05
+        aside < 0.15 * other.height && (self.height / other.height - 1.0).abs() < 0.15
     }
 
-    /// Center `points` in the picture below its upper `covered` points and fill that with them.
-    pub fn frame(&mut self, points: &[Vec3], size: [f64; 2], covered: f64) {
-        let free = (size[1] - covered).max(0.5 * size[1]);
+    /// Center `points` in what of the picture is not `covered` and fill that with them.
+    pub fn frame(&mut self, points: &[Vec3], size: [f64; 2], covered: Covered) {
+        let [left, right] = [covered.left, covered.right].map(f64::from);
+        let free = (size[1] - f64::from(covered.top)).max(0.5 * size[1]);
+        let wide = (size[0] - left - right).max(0.3 * size[0]);
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         let axes = [self.right, self.up, self.back];
@@ -320,7 +330,7 @@ impl View {
         for k in 0..3 {
             self.target = along(self.target, axes[k], 0.5 * (lo[k] + hi[k]));
         }
-        let aspect = size[0].max(1.0) / free.max(1.0);
+        let aspect = wide.max(1.0) / free.max(1.0);
         let wanted = if self.perspective {
             // The distance at which each point is just inside the picture.
             let t = tan_half_fov();
@@ -339,6 +349,7 @@ impl View {
         let k = height / free.max(1.0);
         self.height = k * size[1].max(1.0);
         self.target = along(self.target, self.up, 0.5 * (size[1] - free) * k);
+        self.target = along(self.target, self.right, 0.5 * (right - left) * k);
     }
 
     /// Near and far distance from the eye that hold the sphere around `center`.
@@ -643,13 +654,18 @@ mod tests {
         .corners();
         for mut v in views() {
             for size in [SIZE, [300.0, 900.0]] {
-                let top = 90.0;
-                v.frame(&corners, size, top);
+                let (top, left, right) = (90.0, 100.0, 40.0);
+                let covered = Covered {
+                    left: left as f32,
+                    right: right as f32,
+                    top: top as f32,
+                };
+                v.frame(&corners, size, covered);
                 let mut used = 0.0_f64;
                 for c in corners {
                     let p = v.project(c, size).unwrap();
-                    let x = (p[0] / size[0] * 2.0 - 1.0).abs();
-                    // Nothing may be under the tools along the upper edge either.
+                    // Nothing may be under the tools or a panel either.
+                    let x = ((p[0] - left) / (size[0] - left - right) * 2.0 - 1.0).abs();
                     let y = ((p[1] - top) / (size[1] - top) * 2.0 - 1.0).abs();
                     assert!(x < 1.0 && y < 1.0, "{v:?} {p:?}");
                     used = used.max(x).max(y);

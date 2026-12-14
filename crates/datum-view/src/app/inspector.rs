@@ -1,6 +1,6 @@
 //! The panel on the right: everything known about what is selected.
 
-use datum_view_proto::{read_from_file, ChainStep, Node, PickScope, Scene, SourceRef};
+use datum_view_proto::{read_from_file, ChainStep, Node, PickScope, Scene, SourceRef, Surface};
 use egui::{RichText, Ui};
 
 use super::icons::{self, Icon};
@@ -42,10 +42,7 @@ pub fn show(
 
     let of_face = pick.scope == PickScope::Face;
     let face = pick.face.and_then(|f| scene.faces.get(f as usize));
-    let title = match (of_face, face) {
-        (true, Some(f)) => words::surface_name(&f.surface),
-        _ => node.name.clone(),
-    };
+    let title = title(scene, pick, node);
     ui.add(egui::Label::new(RichText::new(title).heading().color(t.strong)).wrap());
     ui.label(RichText::new(what_it_is(scene, pick, node)).color(t.weak));
     if let (Some(f), true) = (
@@ -104,7 +101,7 @@ pub fn show(
     if let Some(f) = face {
         let title = if of_face { "Face" } else { "Face you clicked" };
         section(ui, title);
-        facts(ui, title, |row| {
+        facts(ui, title, FACT, |row| {
             if !of_face {
                 row("Kind", words::surface_name(&f.surface));
             }
@@ -126,15 +123,64 @@ pub fn show(
         }
     }
     if let Some(p) = pick.point {
-        facts(ui, "point", |row| row("Clicked at", words::point(p)));
+        facts(ui, "point", FACT, |row| row("Clicked at", words::point(p)));
     }
     if let Some(b) = node.bbox {
         section(ui, "Outer box");
-        facts(ui, "box", |row| {
+        facts(ui, "box", FACT, |row| {
             row("Size", words::size(&b));
             row("From", words::point(b.min));
             row("To", words::point(b.max));
         });
+    }
+}
+
+/// The same in short, for a card over the model: what it is, where it is made, and the numbers
+/// one asks for first.
+pub fn brief(ui: &mut Ui, scene: &Scene, selection: &Selection) {
+    let Some(pick) = selection.picks.last() else {
+        return;
+    };
+    let Some(node) = scene.nodes.get(pick.node as usize) else {
+        return;
+    };
+    let t = tokens(ui);
+    let title = title(scene, pick, node);
+    ui.add(egui::Label::new(RichText::new(title).color(t.strong).size(15.0)).wrap());
+    let mut what = what_it_is(scene, pick, node);
+    if selection.picks.len() > 1 {
+        what += &format!(". The last of {}", selection.picks.len());
+    }
+    ui.add(egui::Label::new(RichText::new(what).small().color(t.weak)).wrap());
+    if let Some(at) = &node.source {
+        ui.label(RichText::new(words::place(at)).monospace().color(t.accent));
+    }
+    facts(ui, "brief", 56.0, |row| {
+        let face = pick.face.and_then(|f| scene.faces.get(f as usize));
+        let flat = face.is_some_and(|f| matches!(f.surface, Surface::Plane { .. }));
+        // Of a face how it lies, of a bore its diameter. A flat side of a part says little.
+        let most = match (pick.scope, flat) {
+            (PickScope::Face, _) => 2,
+            (_, false) => 1,
+            (_, true) => 0,
+        };
+        let all = face.map(|f| words::surface_facts(&f.surface));
+        for (label, value) in all.into_iter().flatten().take(most) {
+            row(label, value);
+        }
+        match (pick.scope, face, &node.bbox) {
+            (PickScope::Face, Some(f), _) => row("Area", format!("{} mm²", words::num(f.area))),
+            (_, _, Some(b)) => row("Size", words::size(b)),
+            _ => {}
+        }
+    });
+}
+
+fn title(scene: &Scene, pick: &Pick, node: &Node) -> String {
+    let face = pick.face.and_then(|f| scene.faces.get(f as usize));
+    match (pick.scope, face) {
+        (PickScope::Face, Some(f)) => words::surface_name(&f.surface),
+        _ => node.name.clone(),
     }
 }
 
@@ -170,7 +216,9 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
         ("F", true, "fit everything"),
         ("1 to 7", true, "standard views"),
         ("/", agent, "write to the agent"),
+        ("P, D", true, "the parts, the details"),
         ("Shift + F", true, "full screen"),
+        ("O", true, "the model only"),
     ];
     ui.spacing_mut().interact_size.y = 0.0;
     egui::Grid::new("keys")
@@ -281,14 +329,17 @@ fn section(ui: &mut Ui, title: &str) {
     ui.add_space(-2.0);
 }
 
+/// How wide the labels of the facts are, so that those of one section stand under the others'.
+const FACT: f32 = 76.0;
+
 /// Label and value rows that line up.
-fn facts(ui: &mut Ui, id: &str, add: impl FnOnce(&mut dyn FnMut(&str, String))) {
+fn facts(ui: &mut Ui, id: &str, label: f32, add: impl FnOnce(&mut dyn FnMut(&str, String))) {
     let t = tokens(ui);
     ui.spacing_mut().interact_size.y = 0.0;
     egui::Grid::new(("facts", id))
         .num_columns(2)
         .spacing([12.0, 3.0])
-        .min_col_width(76.0)
+        .min_col_width(label)
         .show(ui, |ui| {
             add(&mut |label, value| {
                 ui.label(RichText::new(label).color(t.weak));

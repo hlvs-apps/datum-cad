@@ -68,6 +68,14 @@ pub fn some(n: usize, what: &str) -> String {
     )
 }
 
+/// `1 reply`, `3 replies`.
+pub fn replies(n: usize) -> String {
+    match n {
+        1 => "1 reply".to_owned(),
+        n => format!("{} replies", count(n as u64)),
+    }
+}
+
 pub fn seconds(s: f64) -> String {
     if s < 10.0 {
         format!("{s:.1} s")

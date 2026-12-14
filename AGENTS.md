@@ -370,7 +370,7 @@ crates/datum-view/    the viewer itself, an egui + wgpu app (wasm in the browser
   src/viewport/              the 3D view: camera, picking (BVH), section caps and the arrow that moves the cut, dimensions, shaders
   src/scroll.rs              what scrolling does: tells two fingers on a touchpad from a mouse wheel, per gesture, and what browsers send for each
   src/buttons.rs             the releases of buttons that a browser does not report
-  src/app/                   everything around it: tree, inspector, messages, measuring, parameter panel, connection
+  src/app/                   everything around it: tree, inspector, messages, measuring, parameter panel, connection; model_only.rs + panels.rs: the same things over the model instead of beside it; screen.rs: full screen and the keys that go one step back
   src/web.rs                 the browser's entry, compiled only for wasm32
   tests/, examples/viewport/ the view drawn without a window; `cargo run -p datum-view --example viewport` opens one with a made-up scene
 crates/datum-view-proto/  what the server and the page say to each other: scene, picks, messages, queries (src/codec.rs: the binary scene frame)
