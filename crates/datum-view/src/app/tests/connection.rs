@@ -67,6 +67,44 @@ fn a_restarted_server_is_believed_in_everything() {
     assert!(rig.app().scene.is_none());
 }
 
+/// The agent was started anew at the same port, and its server has built as often as the one
+/// before: build 12 there is another build 12.
+#[test]
+fn the_builds_of_another_server_are_not_mixed_up_with_those_before() {
+    let mut rig = Rig::ready();
+    rig.server.get().mute = true;
+    rig.hit("plate", 0, "");
+    rig.type_message("thinner");
+    rig.click("Send");
+    rig.hit("bore_hole", 2, "");
+    rig.type_message("wider");
+    let before = rig.app().selection.picks[0].context.clone();
+    let mut other = FakeServer::with(demo::scene(12));
+    other.session = 2;
+    rig.server.get().restart(other);
+    wait(&mut rig, 3.0);
+    rig.must_say("earlier session");
+    rig.hit("2102_leg", 0, "shift");
+    rig.click("Send");
+
+    let server = rig.server.get();
+    let sent = server.sent();
+    assert_eq!(
+        (sent[0].text.as_str(), sent[1].text.as_str()),
+        ("thinner", "wider")
+    );
+    for pick in [&sent[0].picks[0], &sent[1].picks[0]] {
+        assert_eq!((pick.generation, &pick.view), (0, &None));
+    }
+    assert_eq!(sent[0].view.generation, 0);
+    // What the user saw is told all the same.
+    assert_eq!(
+        (&sent[1].picks[0].path, &sent[1].picks[0].face),
+        (&before.path, &before.face)
+    );
+    assert_eq!(sent[1].picks[1].generation, 12);
+}
+
 #[test]
 fn a_message_lost_on_the_way_is_sent_again_under_the_same_id() {
     let mut rig = Rig::ready();
@@ -173,6 +211,7 @@ fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
                 proto: PROTO_VERSION,
                 datum: "test".into(),
                 title: "kopf".into(),
+                session: generation,
             };
             let text = serde_json::to_string(&hello).unwrap();
             ws.send(tungstenite::Message::Text(text)).unwrap();

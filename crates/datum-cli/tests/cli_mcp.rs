@@ -1018,6 +1018,249 @@ async fn the_agent_gets_a_picture_of_every_click() {
     agent.close().await;
 }
 
+/// The same geometry in a build whose faces are counted from one further on.
+fn counted_anew(mut scene: Scene) -> Scene {
+    scene.faces.rotate_left(1);
+    let last = scene.faces.len() as u32 - 1;
+    let moved = |f: &mut u32| *f = f.checked_sub(1).unwrap_or(last);
+    scene.mesh.triangle_face.iter_mut().for_each(moved);
+    (scene.edges.iter_mut().flat_map(|e| &mut e.faces)).for_each(moved);
+    scene
+}
+
+/// The face on top of the wheel's disc and the one on top of the base plate.
+fn two_faces(scene: &Scene) -> [(u32, [f64; 3]); 2] {
+    [("disc", [8.0, 0.0, 85.0]), ("plate", [60.0, 0.0, 12.0])].map(|(name, p)| {
+        let on = |f: &datum_view_proto::Face| {
+            scene.nodes[f.node as usize].name == name
+                && (0..3).all(|k| (f.bbox.min[k] - 0.01..=f.bbox.max[k] + 0.01).contains(&p[k]))
+        };
+        let face = (0u32..).zip(&scene.faces).find(|(_, f)| on(f));
+        (face.unwrap().0, p)
+    })
+}
+
+/// The agent builds between two clicks. An id in a picture is good for that picture's build: a
+/// face clicked in the one before has another number there, and the old one is another face.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_in_a_picture_is_of_the_build_in_the_picture() {
+    let agent = Agent::new().await;
+    let scenes = [demo::machine(), counted_anew(demo::machine())];
+    let mut picks = Vec::new();
+    let mut tab = None;
+    for (i, scene) in scenes.iter().enumerate() {
+        agent.scene(scene);
+        let scene = Scene {
+            generation: i as u64 + 1,
+            ..scene.clone()
+        };
+        if i == 0 {
+            tab = Some(agent.open().await.0);
+        } else {
+            agent.ok("show", json!({})).await;
+        }
+        let view = seen_from(&scene, [1.0, -1.0, 1.0], [1000.0, 700.0], false);
+        let (face, at) = two_faces(&scene)[i];
+        picks.push(PickContext {
+            scope: PickScope::Face,
+            ..click_on(&scene, face, at, &view)
+        });
+    }
+    let here = two_faces(&scenes[1]).map(|(face, _)| face);
+    assert_eq!(picks[0].face_index, Some(here[0] + 1));
+    let view = picks[1].view.clone().unwrap();
+    // It must outlive the message: closed with a scene unread, the connection is reset.
+    let mut tab = tab.unwrap();
+    tab.send_from("a", "this to that", picks, view).await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let seen = pictures(&agent.call("user_view", json!({"message_id": 1})).await);
+    for needed in [
+        format!(
+            "FIRST PICK: the picked face of disc in wheel  face:{}@2",
+            here[0]
+        ),
+        format!(
+            "SECOND PICK: the picked face of plate in base_plate  face:{}@2",
+            here[1]
+        ),
+    ] {
+        assert!(
+            seen[1].said.contains(&needed),
+            "`{needed}` is missing in:\n{}",
+            seen[1].said
+        );
+    }
+    agent.close().await;
+}
+
+/// The agent builds twice while the user is still writing. Their tab says what the message is
+/// about, so every picture can be drawn. Without that the first build is gone, and then nothing
+/// is said of where its things are now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_is_being_written_about_has_its_picture() {
+    let agent = Agent::new().await;
+    agent.scene(&demo::machine());
+    let (mut tab, _) = agent.open().await;
+    let pick = |generation: u64, which: usize| {
+        let scene = Scene {
+            generation,
+            ..demo::machine()
+        };
+        let view = seen_from(&scene, [1.0, -1.0, 1.0], [1000.0, 700.0], false);
+        let (face, at) = two_faces(&scene)[which];
+        click_on(&scene, face, at, &view)
+    };
+    let picks = [pick(1, 0), pick(3, 1)];
+    let view = picks[1].view.clone().unwrap();
+    tab.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    for _ in 0..2 {
+        agent.ok("show", json!({})).await;
+    }
+    tab.send_from("a", "this to that", picks.to_vec(), view.clone())
+        .await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let seen = pictures(&agent.call("user_view", json!({"message_id": 1})).await);
+    assert!(
+        seen[0].said.contains("It shows build 1, the one they"),
+        "{}",
+        seen[0].said
+    );
+    for picture in &seen {
+        assert!(
+            picture.said.contains("FIRST PICK: disc in wheel"),
+            "{}",
+            picture.said
+        );
+    }
+
+    tab.say(&ClientMsg::RefersTo { builds: vec![3] }).await;
+    agent
+        .ok("reply", json!({"message_id": 1, "text": "Done."}))
+        .await;
+    tab.send_from("b", "this to that", picks.to_vec(), view)
+        .await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let result = agent.call("user_view", json!({"message_id": 2})).await;
+    let said: Vec<&str> = (result.content.iter())
+        .filter_map(|c| Some(c.as_text()?.text.as_str()))
+        .collect();
+    assert!(
+        said[1].starts_with("Picture 1 of 2: none. The user clicked on build 1"),
+        "{said:?}"
+    );
+    assert!(
+        said[2].contains(
+            "NOT IN THIS PICTURE: disc in wheel (red, first pick): it was clicked on build 1, and \
+             the geometry of that build is not kept any more, so it could not be looked for here."
+        ),
+        "{said:?}"
+    );
+
+    // Clicked before this server was there.
+    let mut older = pick(3, 0);
+    (older.generation, older.view) = (0, None);
+    tab.send_from("c", "and this", vec![older], ViewState::default())
+        .await;
+    let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    assert!(
+        said.contains("build: one of an earlier session, STALE"),
+        "{said}"
+    );
+    let why = agent.refused("user_view", json!({"message_id": 3})).await;
+    assert!(
+        why.contains("the geometry of a build of an earlier session, on which the user clicked"),
+        "{why}"
+    );
+    agent.close().await;
+}
+
+/// Thirty pictures would take gigabytes to draw and fill the agent's memory. It gets some, and
+/// hears how to get the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_about_many_things_comes_in_several_answers() {
+    let agent = Agent::new().await;
+    let (mut tab, _) = agent.open().await;
+    // Low, so that they are quick to draw.
+    let view = ViewState {
+        generation: 1,
+        ..seen_from(&sample::scene(), [0.0, 0.0, 1.0], [1000.0, 10.0], false)
+    };
+    let one = PickContext {
+        view: Some(view.clone()),
+        ..pick(1)
+    };
+    tab.send_from("a", "these", vec![one; 10], view).await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let result = agent.call("user_view", json!({"message_id": 1})).await;
+    let said = text(&result);
+    assert!(
+        said.contains("There are 10 pictures; these are 1 to 8. LEFT OUT: the rest, from user_view(message_id = 1, first = 9) on."),
+        "{said}"
+    );
+    let seen = pictures(&result);
+    assert_eq!(seen.len(), 8);
+    assert!(seen[7].said.starts_with("Picture 8 of 10:"));
+    let rest = json!({"message_id": 1, "first": 9});
+    let result = agent.call("user_view", rest).await;
+    assert!(!text(&result).contains("LEFT OUT"), "{}", text(&result));
+    let seen = pictures(&result);
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1]
+        .said
+        .starts_with("Picture 10 of 10: what the user saw when they clicked bore_hole"));
+    for first in [0, 11] {
+        let none = json!({"message_id": 1, "first": first});
+        let why = agent.refused("user_view", none).await;
+        assert!(
+            why.contains("message 1 has 10 pictures, counted from 1"),
+            "{why}"
+        );
+    }
+    agent.close().await;
+}
+
+/// Another design is open and its source has errors: what the user clicked before is not on
+/// screen, and neither is anything else.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_nothing_on_screen_no_build_is_said_to_be() {
+    let agent = Agent::new().await;
+    agent.scene(&demo::machine());
+    let (mut tab, _) = agent.open().await;
+    let view = seen_from(&demo::machine(), [1.0, -1.0, 1.0], [1000.0, 700.0], false);
+    let view = ViewState {
+        generation: 1,
+        ..view
+    };
+    let scene = Scene {
+        generation: 1,
+        ..demo::machine()
+    };
+    let (face, at) = two_faces(&scene)[0];
+    let pick = click_on(&scene, face, at, &view);
+    tab.send_from("a", "wider", vec![pick], view).await;
+
+    agent.put("other.datum", "fn main() {}\n");
+    agent.build("echo '[]' > \"$out/diagnostics.json\"; exit 1");
+    let other = agent.dir.path().join("other.datum");
+    agent.refused("open", json!({"design": other})).await;
+    let (said, data) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    assert!(
+        said.contains("build: 1, STALE: no scene is on screen now"),
+        "{said}"
+    );
+    assert_eq!(data["messages"][0]["stale"], true);
+    let seen = pictures(&agent.call("user_view", json!({"message_id": 1})).await);
+    assert!(
+        seen[0]
+            .said
+            .contains("It shows build 1, the one they clicked on; no scene is on screen now.")
+            && !seen[0].said.contains("node:"),
+        "{}",
+        seen[0].said
+    );
+    agent.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_source_is_an_error_with_the_diagnostics_and_the_old_scene_stays() {
     let agent = Agent::new().await;
@@ -1540,9 +1783,13 @@ async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
         })
         .expect("the bore of the base plate")
         .0;
+    let seen = ViewState {
+        generation: 1,
+        ..ViewState::default()
+    };
     let click = PickContext {
         scope: PickScope::Face,
-        ..click_on(&scene, face, on_bore, &ViewState::default())
+        ..click_on(&scene, face, on_bore, &seen)
     };
     tab.send("a", "this hole must be 10 mm", vec![click]).await;
     let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
@@ -1707,6 +1954,93 @@ async fn the_picture_has_everything_where_the_user_saw_it() {
             }
         }
     }
+    agent.close().await;
+}
+
+/// The agent puts another cut around the first step between two clicks. The steps that were there
+/// before are the same things, further down in the tree and on other lines.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn things_keep_their_colour_when_the_source_around_them_changes() {
+    let agent = Agent::with(false, false).await;
+    let plate = |slot: &str, slotted: &str, result: &str| {
+        format!(
+            "fn main() {{ process fdm; emit plate(); }}\n\
+             fn plate() -> Solid {{\n{slot}\
+                 let body = box(40mm, 30mm, 8mm);\n\
+                 let bore = move(cylinder(12mm, 12mm, datum_z()), 25mm, 12mm, -2mm);\n{slotted}\
+                 return cut({result}, bore);\n\
+             }}\n"
+        )
+    };
+    agent.put("plate.datum", plate("", "", "body"));
+    let (mut tab, _) = {
+        let (_, data) = agent.ok("open", json!({"design": agent.design()})).await;
+        (Tab::connect(data["url"].as_str().unwrap()).await, data)
+    };
+    let before = tab.scene().await;
+    let slot = "let slot = move(box(4mm, 40mm, 4mm), 5mm, -5mm, 6mm);\n";
+    let slotted = "let slotted = cut(body, slot);\n";
+    agent.put("plate.datum", plate(slot, slotted, "slotted"));
+    agent.ok("show", json!({})).await;
+    let after = tab.scene().await;
+
+    let on = |scene: &Scene, name: &str, at: [f64; 3]| {
+        let view = seen_from(scene, [0.5, -1.0, 1.1], [1000.0, 700.0], false);
+        let there = |f: &datum_view_proto::Face| {
+            scene.nodes[f.node as usize].name == name
+                && (0..3).all(|k| (f.bbox.min[k] - 1e-3..=f.bbox.max[k] + 1e-3).contains(&at[k]))
+        };
+        let face = (0u32..).zip(&scene.faces).find(|(_, f)| there(f));
+        click_on(scene, face.unwrap().0, at, &view)
+    };
+    // Its other end is cut off, so even the face is not quite the same.
+    let top = PickContext {
+        scope: PickScope::Face,
+        ..on(&before, "body", [35.0, 25.0, 8.0])
+    };
+    let a = 100f64.to_radians();
+    let wall = [25.0 + 6.0 * a.cos(), 12.0 + 6.0 * a.sin(), 6.0];
+    let picks = vec![
+        on(&before, "bore", wall),
+        top,
+        on(&after, "slot", [7.0, 10.0, 6.0]),
+    ];
+    let view = picks[2].view.clone().unwrap();
+    let two = vec![picks[0].clone(), on(&after, "body", [35.0, 25.0, 8.0])];
+    tab.send_from("a", "as deep as this", picks, view.clone())
+        .await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let result = agent.call("user_view", json!({"message_id": 1})).await;
+    let seen = pictures(&result);
+    let colour = |i: usize, what: &str| {
+        let line = seen[i].said.lines().find(|l| l.contains(what));
+        let line = line.unwrap_or_else(|| panic!("no {what} in:\n{}", seen[i].said));
+        line.split(" (").next().unwrap().trim().to_string()
+    };
+    for i in [1, 2] {
+        assert_eq!(colour(i, "FIRST PICK: bore in plate"), "red");
+        assert_eq!(colour(i, "SECOND PICK: the picked face of body"), "blue");
+        assert_eq!(colour(i, ")  body in plate"), colour(0, ")  body in plate"));
+    }
+    assert_eq!(colour(2, "THIRD PICK: slot"), "green");
+    let said = text(&result);
+    assert!(
+        said.contains(
+            "The same thing has the same colour in every picture, in builds 1 and 2 as far as it \
+             could be recognised; what made"
+        ),
+        "{said}"
+    );
+
+    // What is in one build only is named, as its colour promises nothing.
+    tab.send_from("b", "further from that", two, view).await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let said = text(&agent.call("user_view", json!({"message_id": 2})).await);
+    assert!(
+        said.contains("as far as it could be recognised (not found in the other: slot in plate of build 2); what made"),
+        "{said}"
+    );
     agent.close().await;
 }
 

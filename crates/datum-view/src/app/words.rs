@@ -72,6 +72,14 @@ pub fn seconds(s: f64) -> String {
     }
 }
 
+/// `build 12`, if it is one of this server's.
+pub fn build(generation: u64) -> String {
+    match generation {
+        0 => "an earlier session".to_owned(),
+        n => format!("build {n}"),
+    }
+}
+
 /// `kopf.datum:42`.
 pub fn place(at: &SourceRef) -> String {
     format!("{}:{}", at.file, at.line)

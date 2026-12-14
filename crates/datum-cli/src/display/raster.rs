@@ -13,6 +13,7 @@ use super::math::{cross, dot, norm, sub};
 use super::paint::NOTHING;
 
 /// The user's camera over a picture of `size` pixels.
+#[derive(Clone)]
 pub(super) struct View {
     right: [f64; 3],
     up: [f64; 3],
@@ -24,19 +25,17 @@ pub(super) struct View {
     /// Pixels per mm at the target.
     scale: f64,
     pub size: [usize; 2],
+    /// Everything is moved by so much of a pixel.
+    shift: [f64; 2],
 }
 
 impl View {
-    /// `None` for a camera that looks nowhere.
-    pub fn new(c: &Camera, size: [usize; 2]) -> Option<View> {
-        let unit = |v: [f64; 3]| {
-            let n = norm(v);
-            (n.is_finite() && n > 1e-12).then(|| v.map(|x| x / n))
-        };
-        let back = unit(sub(c.eye, c.target))?;
-        let right = unit(cross(c.up, back))?;
-        let sane = c.height.is_finite() && c.height > 0.0 && size[0] > 0 && size[1] > 0;
-        sane.then(|| View {
+    /// The camera is one that looks somewhere: `serve::numbers` takes no other.
+    pub fn new(c: &Camera, size: [usize; 2]) -> View {
+        let unit = |v: [f64; 3]| v.map(|x| x / norm(v));
+        let back = unit(sub(c.eye, c.target));
+        let right = unit(cross(c.up, back));
+        View {
             right,
             up: cross(back, right),
             back,
@@ -44,6 +43,22 @@ impl View {
             distance: c.perspective.then(|| norm(sub(c.eye, c.target))),
             scale: size[1] as f64 / c.height,
             size,
+            shift: [0.0; 2],
+        }
+    }
+
+    /// Four more places in every pixel to look at, all in another quarter of its width and of
+    /// its height: what is thinner than a pixel may lie between the middles of two.
+    pub fn finer(&self) -> impl Iterator<Item = View> + '_ {
+        const SHIFTS: [[f64; 2]; 4] = [
+            [-0.375, 0.125],
+            [-0.125, -0.375],
+            [0.125, 0.375],
+            [0.375, -0.125],
+        ];
+        SHIFTS.into_iter().map(|shift| View {
+            shift,
+            ..self.clone()
         })
     }
 
@@ -61,7 +76,8 @@ impl View {
             None => (self.scale, 1.0),
         };
         let [width, height] = self.size.map(|s| 0.5 * s as f64);
-        ([width + x * k, height - y * k], w)
+        let [right, down] = self.shift;
+        ([width + x * k + right, height - y * k + down], w)
     }
 
     /// The pixel that shows `p`, as if nothing were in front of it; `None` outside the picture.

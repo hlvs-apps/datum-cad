@@ -353,11 +353,15 @@ fn source_above(path: &[PickedNode]) -> String {
 
 pub fn build_age(generation: u64, now: Option<u64>) -> String {
     match now {
+        _ if generation == 0 => "one of an earlier session, STALE: sizes and positions above may \
+                                 have changed; go by the source line and the names"
+            .to_string(),
         Some(now) if now != generation => format!(
             "{generation}, STALE: the scene is now build {now}, so sizes and positions above may \
              have changed; go by the source line and the names"
         ),
-        _ => format!("{generation} (the one on screen)"),
+        Some(_) => format!("{generation} (the one on screen)"),
+        None => format!("{generation}, STALE: no scene is on screen now"),
     }
 }
 
@@ -511,7 +515,7 @@ pub fn pick_json(p: &PickContext, now: Option<u64>) -> Value {
         "face": p.face.as_ref().map(face_json),
         "clicked_at": p.point,
         "build": p.generation,
-        "stale": now.is_some_and(|now| now != p.generation),
+        "stale": now != Some(p.generation),
     })
 }
 
@@ -599,6 +603,26 @@ mod tests {
             "{said}"
         );
         assert_eq!(pick_json(&sample::pick(), Some(7))["stale"], true);
+        // The page is older than this server.
+        let said = pick(
+            &PickContext {
+                generation: 0,
+                ..sample::pick()
+            },
+            Some(5),
+        );
+        assert!(
+            said.contains("build: one of an earlier session, STALE"),
+            "{said}"
+        );
+        // Another design was opened and has not been built yet.
+        let said = pick(&sample::pick(), None);
+        assert!(
+            said.contains("build: 5, STALE: no scene is on screen now"),
+            "{said}"
+        );
+        assert_eq!(pick_json(&sample::pick(), None)["stale"], true);
+        assert_eq!(pick_json(&sample::pick(), Some(5))["stale"], false);
     }
 
     /// Sending the agent to look for the line that drew a face of a bought part costs it a

@@ -5,6 +5,7 @@ mod demo;
 
 use std::sync::Arc;
 
+use datum_view::buttons::Buttons;
 use datum_view::scroll::Scrolling;
 use datum_view::viewport::{
     CutArrow, Look, Marked, Pull, PullStep, Reading, Snap, Viewport, ViewportOutput,
@@ -79,6 +80,12 @@ impl Window {
             .values()
             .any(|v| v.repaint_delay.is_zero());
         out
+    }
+
+    /// A frame in the browser, which says what is pressed.
+    fn page(&mut self, buttons: &mut Buttons, mut events: Vec<Event>) -> ViewportOutput {
+        buttons.complete(&self.ctx, &mut events);
+        self.frame(events)
     }
 
     fn settle(&mut self) -> ViewportOutput {
@@ -338,6 +345,165 @@ fn scrolling_with_a_button_held_changes_nothing() {
     for k in 0..3 {
         assert!((now.eye[k] - calm.eye[k]).abs() < 1e-6, "{now:?} {calm:?}");
     }
+}
+
+/// Everything that scrolls does what it should, and a click is one.
+fn works(w: &mut Window, buttons: &mut Buttons, after: &str) {
+    for (what, event) in [
+        ("the wheel", wheel(vec2(0.0, 1.0), Modifiers::NONE)),
+        ("two fingers", fingers(vec2(20.0, 9.0), Modifiers::NONE)),
+        ("a pinch", Event::Zoom(1.2)),
+    ] {
+        let before = w.camera();
+        w.page(buttons, vec![event]);
+        for _ in 0..10 {
+            w.page(buttons, vec![]);
+        }
+        assert_ne!(w.camera(), before, "{what} after {after}");
+    }
+    buttons.heard(0, true);
+    w.page(buttons, vec![press(MIDDLE, PointerButton::Primary, true)]);
+    buttons.heard(0, false);
+    let out = w.page(buttons, vec![press(MIDDLE, PointerButton::Primary, false)]);
+    assert!(out.click.is_some(), "a click after {after}");
+}
+
+/// Shift and a right drag in Firefox: its menu opens and takes the release. The first the page
+/// hears afterwards is the mouse moving with no button down.
+#[test]
+fn a_release_that_went_to_the_browsers_menu_is_made_up_for() {
+    for button in [PointerButton::Secondary, PointerButton::Middle] {
+        let mut w = Window::with_cube();
+        let mut buttons = Buttons::default();
+        w.page(&mut buttons, vec![Event::PointerMoved(MIDDLE)]);
+        buttons.heard(0, true);
+        w.page(&mut buttons, vec![press(MIDDLE, button, true)]);
+        let mut at = MIDDLE;
+        for _ in 0..3 {
+            at += vec2(15.0, 4.0);
+            let out = w.page(&mut buttons, vec![Event::PointerMoved(at)]);
+            assert!(out.click.is_none());
+        }
+        let held = w.camera();
+        assert_ne!(held, Window::with_cube().camera(), "held, it drags");
+
+        buttons.heard(0, false);
+        let out = w.page(&mut buttons, vec![Event::PointerMoved(MIDDLE)]);
+        assert_eq!((w.camera(), out.click), (held, None));
+        assert!(out.hover.is_some());
+        works(&mut w, &mut buttons, "a menu");
+    }
+}
+
+/// The menu is closed with Esc and the hand stays where it is: the wheel is the first to tell.
+#[test]
+fn the_wheel_works_at_once_where_the_pointer_was_left() {
+    for event in [wheel(vec2(0.0, 1.0), Modifiers::NONE), Event::Zoom(1.2)] {
+        let mut w = Window::with_cube();
+        let mut buttons = Buttons::default();
+        w.page(&mut buttons, vec![Event::PointerMoved(MIDDLE)]);
+        buttons.heard(0, true);
+        w.page(
+            &mut buttons,
+            vec![press(MIDDLE, PointerButton::Secondary, true)],
+        );
+        w.page(&mut buttons, vec![Event::PointerGone]);
+        let before = w.camera();
+        buttons.back(MIDDLE);
+        w.page(&mut buttons, vec![event]);
+        w.settle();
+        assert!(w.camera().height < before.height);
+        works(&mut w, &mut buttons, "Esc");
+    }
+}
+
+/// The system takes a touch over: neither a release nor a click. The press may come twice, once
+/// for the pointer and once for the touch.
+#[test]
+fn a_cancelled_touch_holds_nothing_and_clicks_nothing() {
+    let touch = |phase| Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(0),
+        phase,
+        pos: MIDDLE,
+        force: None,
+    };
+    let pressed = || press(MIDDLE, PointerButton::Primary, true);
+    for frames in [
+        vec![
+            vec![pressed()],
+            vec![pressed(), touch(egui::TouchPhase::Start)],
+            vec![],
+        ],
+        vec![
+            vec![pressed()],
+            vec![pressed(), touch(egui::TouchPhase::Start)],
+        ],
+    ] {
+        let mut w = Window::with_cube();
+        let mut buttons = Buttons::default();
+        buttons.heard(7, true);
+        let last = frames.len() - 1;
+        for (i, mut events) in frames.into_iter().enumerate() {
+            if i == last {
+                buttons.heard(7, false);
+                events.push(touch(egui::TouchPhase::Cancel));
+                events.push(wheel(vec2(0.0, 1.0), Modifiers::NONE));
+            }
+            let before = w.camera();
+            let out = w.page(&mut buttons, events);
+            assert_eq!(out.click, None);
+            if i == last {
+                w.settle();
+                assert!(w.camera().height < before.height, "the same frame's wheel");
+            }
+        }
+        works(&mut w, &mut buttons, "a cancelled touch");
+    }
+}
+
+#[test]
+fn a_button_that_is_held_stays_so_and_a_lost_one_leaves_no_pointer_behind() {
+    let mut w = Window::with_cube();
+    let mut buttons = Buttons::default();
+    w.page(&mut buttons, vec![Event::PointerMoved(MIDDLE)]);
+    buttons.heard(0, true);
+    w.page(
+        &mut buttons,
+        vec![press(MIDDLE, PointerButton::Secondary, true)],
+    );
+    // One more finger comes and goes.
+    buttons.heard(5, true);
+    w.page(&mut buttons, vec![]);
+    buttons.heard(5, false);
+    let before = w.camera();
+    w.page(
+        &mut buttons,
+        vec![Event::PointerMoved(MIDDLE + vec2(30.0, 8.0))],
+    );
+    assert_ne!(w.camera(), before, "it still turns");
+
+    // Out of the window, and another one comes to the front.
+    w.page(&mut buttons, vec![Event::PointerGone]);
+    buttons.lost();
+    w.page(&mut buttons, vec![Event::WindowFocused(false)]);
+    assert!(!w
+        .ctx
+        .input(|i| i.pointer.any_down() || i.pointer.has_pointer()));
+
+    // Two buttons: the browser tells of the first press and the last release only.
+    w.page(&mut buttons, vec![Event::PointerMoved(MIDDLE)]);
+    buttons.heard(0, true);
+    w.page(
+        &mut buttons,
+        vec![press(MIDDLE, PointerButton::Primary, true)],
+    );
+    buttons.heard(0, false);
+    w.page(
+        &mut buttons,
+        vec![press(MIDDLE, PointerButton::Secondary, false)],
+    );
+    works(&mut w, &mut buttons, "two buttons");
 }
 
 #[test]

@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 
 use super::handle::{SessionError, SessionHandle};
 use super::outbox::{Frame, Outbox};
-use super::session::hello;
+use super::session::{hello, Tab};
 use crate::web_assets;
 
 /// Frames above this end the connection: they are not even read. Between
@@ -169,7 +169,7 @@ async fn tab(socket: WebSocket, session: SessionHandle) {
     let mut write = std::pin::pin!(write);
     let hang_up = tokio::select! {
         () = &mut write => return,
-        hang_up = read(&session, &tab.outbox, &mut stream) => hang_up,
+        hang_up = read(&session, &tab, &mut stream) => hang_up,
     };
     if hang_up {
         outbox.put(|w| w.closed = true);
@@ -192,10 +192,10 @@ async fn greet(stream: &mut SplitStream<WebSocket>) -> Result<(), Vec<ServerMsg>
         // and shows "reload the page".
         Ok(ClientMsg::Hello { proto }) => {
             tracing::warn!(theirs = proto, ours = PROTO_VERSION, "protocol mismatch");
-            Err(vec![hello(String::new())])
+            Err(vec![hello(String::new(), 0)])
         }
         _ => Err(vec![
-            hello(String::new()),
+            hello(String::new(), 0),
             ServerMsg::Failed {
                 what: "connection".into(),
                 why: "the first frame must be a hello".into(),
@@ -205,11 +205,8 @@ async fn greet(stream: &mut SplitStream<WebSocket>) -> Result<(), Vec<ServerMsg>
 }
 
 /// Take the tab's frames until it is gone (`false`) or must be hung up on (`true`).
-async fn read(
-    session: &SessionHandle,
-    outbox: &std::sync::Arc<Outbox>,
-    stream: &mut SplitStream<WebSocket>,
-) -> bool {
+async fn read(session: &SessionHandle, tab: &Tab, stream: &mut SplitStream<WebSocket>) -> bool {
+    let outbox = &tab.outbox;
     loop {
         let text = match stream.next().await {
             None | Some(Ok(Message::Close(_))) => return false,
@@ -236,13 +233,14 @@ async fn read(
             continue;
         }
         match serde_json::from_str::<ClientMsg>(&text) {
-            Ok(msg) => react(session, outbox, msg).await,
+            Ok(msg) => react(session, tab, msg).await,
             Err(e) => outbox.failed("frame", format!("it is not understood: {e}")),
         }
     }
 }
 
-async fn react(session: &SessionHandle, outbox: &std::sync::Arc<Outbox>, msg: ClientMsg) {
+async fn react(session: &SessionHandle, tab: &Tab, msg: ClientMsg) {
+    let outbox = &tab.outbox;
     let failed = |what: &str, e: SessionError| outbox.failed(what, e.to_string());
     match msg {
         // Only the first one counts.
@@ -259,6 +257,7 @@ async fn react(session: &SessionHandle, outbox: &std::sync::Arc<Outbox>, msg: Cl
                 failed("message", e);
             }
         }
+        ClientMsg::RefersTo { builds } => tab.refers_to(builds),
         // Takes as long as the kernel does, so the tab's next frames must not wait for it.
         ClientMsg::Query {
             request,

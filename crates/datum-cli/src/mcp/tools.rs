@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use datum_view_proto::{
-    Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, MessageRecord,
+    Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, Mesh, MessageRecord,
     MessageState, NodeRole, Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
 };
 use rmcp::model::{ClientCapabilities, RequestId};
@@ -83,6 +83,8 @@ pub struct Tools {
     /// Counts the calls of `inbox`: a newer one ends an older one that still waits.
     inbox_calls: watch::Sender<u64>,
     calls: StdMutex<Calls>,
+    /// One `user_view` at a time: its scenes and pictures take hundreds of megabytes.
+    drawing: Arc<Mutex<()>>,
 }
 
 /// What became of the calls that can carry messages. Grows with the messages and with what the
@@ -110,6 +112,7 @@ impl Tools {
             push: Arc::new(Push::new()),
             inbox_calls: watch::Sender::new(0),
             calls: StdMutex::default(),
+            drawing: Arc::default(),
         }
     }
 
@@ -576,17 +579,31 @@ impl Tools {
         let Some(record) = all.iter().find(|r| r.id == args.message_id) else {
             return Err(no_such_message(args.message_id, &all));
         };
+        let which = user_view::which(record, args.first)?;
+        let drawn: Vec<u64> = record.message.builds().collect();
+        let drawn = &drawn[which.clone()];
+        // A call that was given up goes on drawing, so the turn is over when that is.
+        let my_turn = self.drawing.clone().lock_owned().await;
         let mut scenes = BTreeMap::new();
         for build in record.message.builds() {
             if let Entry::Vacant(free) = scenes.entry(build) {
-                if let Some(scene) = handle.scene_of(build).await {
+                if let Some(mut scene) = handle.scene_of(build).await {
+                    // Most of a scene are its triangles. To find a pick again takes none.
+                    let own = Arc::get_mut(&mut scene).filter(|_| !drawn.contains(&build));
+                    if let Some(scene) = own {
+                        scene.mesh = Mesh::default();
+                    }
                     free.insert(scene);
                 }
             }
         }
         let now = handle.scene().await.map(|s| s.generation);
         let record = record.clone();
-        tokio::task::spawn_blocking(move || user_view::reply(&record, &scenes, args.others, now))
+        let draw = move || {
+            let _until_drawn = my_turn;
+            user_view::reply(&record, &scenes, args.others, which, now)
+        };
+        tokio::task::spawn_blocking(draw)
             .await
             .map_err(|e| format!("the pictures could not be drawn: {e}"))?
     }
@@ -1327,10 +1344,7 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
 
 fn message_json(record: &MessageRecord, now: Option<u64>) -> Value {
     let m = &record.message;
-    let stale = m
-        .picks
-        .iter()
-        .any(|p| now.is_some_and(|now| now != p.generation));
+    let stale = m.picks.iter().any(|p| now != Some(p.generation));
     json!({
         "message_id": record.id,
         "text": m.text,

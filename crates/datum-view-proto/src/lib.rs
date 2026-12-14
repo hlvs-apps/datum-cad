@@ -22,10 +22,13 @@ pub use scene::*;
 pub use session::*;
 
 /// Raised by every incompatible change of any type in this crate.
-pub const PROTO_VERSION: u8 = 2;
+pub const PROTO_VERSION: u8 = 3;
 
 /// The largest text (bytes) a [`session::ViewerMessage`] may carry; the server rejects more.
 pub const MAX_MESSAGE_TEXT: usize = 8 * 1024;
+
+/// The most picks a [`session::ViewerMessage`] may have; the server rejects more.
+pub const MAX_PICKS: usize = 100;
 
 /// The largest JSON frame (bytes) the server accepts from a viewer.
 pub const MAX_CLIENT_FRAME: usize = 4 * 1024 * 1024;

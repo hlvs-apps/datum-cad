@@ -16,6 +16,7 @@ use crate::viewport::{Click, Hit, Look, Marked, Pull, PullStep, Snap, ViewportOu
 /// What a server knows, and everything it was told.
 pub struct FakeServer {
     pub proto: u8,
+    pub session: u64,
     pub build: BuildStatus,
     pub scene: Option<Scene>,
     pub layout: Option<Layout>,
@@ -51,6 +52,7 @@ impl FakeServer {
     pub fn idle() -> Self {
         FakeServer {
             proto: PROTO_VERSION,
+            session: 1,
             build: BuildStatus {
                 generation: 0,
                 state: BuildState::Idle,
@@ -128,6 +130,7 @@ impl FakeServer {
             proto: self.proto,
             datum: "0.27".into(),
             title: title.into(),
+            session: self.session,
         });
         self.say(ServerMsg::Build(self.build.clone()));
     }
@@ -160,6 +163,7 @@ impl FakeServer {
             proto: self.proto,
             datum: "0.27".into(),
             title: self.scene.as_ref().map_or("", |s| &s.title).into(),
+            session: self.session,
         });
         self.say(ServerMsg::Build(self.build.clone()));
         if let Some(s) = &self.scene {

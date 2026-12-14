@@ -33,7 +33,7 @@ use datum_view_proto::{
 use self::demo::{Builder, Outline, Place};
 use super::paint::NOTHING;
 use super::raster::{self, Draw};
-use super::user_view::{draw, Entry, NoPicture, Owner, Seen, Why};
+use super::user_view::{count, draw, Entry, NoPicture, Owner, Seen, Why};
 
 /// As in `viewport/mod.rs`, for `pick.rs`.
 #[derive(Clone, Copy, Debug)]
@@ -159,7 +159,7 @@ fn pictures(m: &ViewerMessage, scenes: &[&Arc<Scene>], others: bool) -> Vec<Seen
     let scenes: BTreeMap<u64, Arc<Scene>> = (scenes.iter())
         .map(|s| (s.generation, (*s).clone()))
         .collect();
-    (draw(m, &scenes, others).into_iter())
+    (draw(m, &scenes, others, 0..count(m)).pictures.into_iter())
         .map(|p| p.expect("a picture"))
         .collect()
 }
@@ -188,7 +188,12 @@ fn covered_plate(generation: u64) -> Arc<Scene> {
         b.node(Some(top), NodeRole::Part, "label", "box");
     }
     let part = b.node(Some(top), NodeRole::Part, "plate", "cut");
-    let body = b.node(Some(part), NodeRole::Feature, "body", "box");
+    let mut within = part;
+    if generation > 2 {
+        // And in the one after it the body has one more cut around it.
+        within = b.node(Some(part), NodeRole::Feature, "slotted", "cut");
+    }
+    let body = b.node(Some(within), NodeRole::Feature, "body", "box");
     let bore = b.node(Some(part), NodeRole::Feature, "bore", "bore_hole");
     let outline = Outline::polygon(&[[-15., -15.], [15., -15.], [15., 15.], [-15., 15.]]);
     let hole = Outline::circle([-7.0, 0.0], 4.0);
@@ -243,7 +248,7 @@ fn every_pixel_shows_what_a_click_there_would_hit() {
                 let viewer = Viewer::new(&scene, &state);
                 let model = raster::Model::new(&scene);
                 let pixels = size.map(|s| s as usize);
-                let eye = raster::View::new(&state.camera.unwrap(), pixels).unwrap();
+                let eye = raster::View::new(&state.camera.unwrap(), pixels);
                 let is_hidden = |n: u32| hidden.iter().any(|h| scene.is_below(n, *h));
                 let drawn: Vec<Draw> = (scene.faces.iter())
                     .map(|f| {
@@ -492,6 +497,66 @@ fn the_innermost_pick_has_the_colour() {
     assert_eq!((seen.legend[0].owner, seen.cut.len()), (Owner::Pick(0), 2));
 }
 
+/// Of the rows with pixels of this colour, the one with the fewest side by side.
+fn narrowest_row(seen: &Seen, hex: &str) -> usize {
+    let (width, height) = (seen.canvas.width as usize, seen.canvas.height as usize);
+    (0..height)
+        .map(|y| {
+            let (mut run, mut most) = (0, 0);
+            for x in 0..width {
+                let is = seen.canvas.hex_at(x, y) == hex;
+                run = if is { run + 1 } else { 0 };
+                most = most.max(run);
+            }
+            most
+        })
+        .filter(|n| *n > 0)
+        .min()
+        .unwrap_or(0)
+}
+
+/// A groove of 0.3 mm in a plate of 300: one or two pixels of a picture, and all of them next to
+/// a border. It is there in its colour all the same, and wide enough to be found.
+#[test]
+fn a_thin_pick_is_not_lost_among_the_borders() {
+    let mut b = Builder::default();
+    let part = b.node(None, NodeRole::Part, "plate", "cut");
+    let body = b.node(Some(part), NodeRole::Feature, "body", "box");
+    let groove = b.node(Some(part), NodeRole::Feature, "groove", "box");
+    b.block_in(body, [-150.0, -150.0, 0.0], [-0.15, 150.0, 10.0]);
+    b.block_in(body, [0.15, -150.0, 0.0], [150.0, 150.0, 10.0]);
+    b.block_in(groove, [-0.15, -150.0, 0.0], [0.15, 150.0, 8.0]);
+    let scene = Arc::new(b.finish(""));
+    let floor = (0u32..)
+        .zip(&scene.faces)
+        .find(|(_, f)| f.node == groove && f.bbox.min[2] > 7.0);
+    for (from, size) in [
+        ([0.0, 0.0, 1.0], [1012.0, 700.0]),
+        ([0.0, 0.0, 1.0], [2400.0, 1600.0]),
+        ([0.3, -1.0, 2.0], [1012.0, 700.0]),
+    ] {
+        let state = view(&scene, from, size, false);
+        let step = chosen(&scene, groove, PickScope::Feature, &state);
+        let face = PickContext {
+            scope: PickScope::Face,
+            face_index: Some(floor.unwrap().0),
+            ..step.clone()
+        };
+        let part = chosen(&scene, part, PickScope::Part, &state);
+        // Alone, and within something else that was picked.
+        for picks in [vec![step], vec![face, part]] {
+            let m = message(picks, state.clone());
+            let seen = pictures(&m, &[&scene], false).remove(0);
+            assert_eq!(seen.missing, []);
+            let first = &seen.legend[0];
+            assert_eq!((first.color, first.wider), ("red", true));
+            assert!(seen.legend[1..].iter().all(|e| !e.wider));
+            let across = narrowest_row(&seen, &first.hex);
+            assert!((3..=5).contains(&across), "{from:?} {size:?}: {across}");
+        }
+    }
+}
+
 /// A cut surface belongs to no step, so it has a colour of its own and is no hole.
 #[test]
 fn cut_material_has_its_own_colour() {
@@ -516,39 +581,45 @@ fn cut_material_has_its_own_colour() {
     }
 }
 
-/// A rebuild between two clicks: each picture is of its own build, and what has the same name in
-/// both has the same colour.
+/// A rebuild between two clicks: each picture is of its own build, and what is found again in the
+/// other has the same colour there.
 #[test]
 fn picks_of_two_builds_are_found_in_each_other() {
-    let (old, new) = (covered_plate(1), covered_plate(2));
-    assert_ne!(named(&old, "lid", 0), named(&new, "lid", 0));
-    let state = |scene: &Arc<Scene>| view(scene, [0.6, -0.5, -1.0], [600.0, 400.0], false);
-    let (before, after) = (state(&old), state(&new));
-    let bore = chosen(&old, named(&old, "bore", 0), PickScope::Feature, &before);
-    let lid = {
-        let viewer = Viewer::new(&new, &after);
-        let at = viewer
-            .view
-            .project([-4.0, -15.0, 13.0], after.size)
-            .unwrap();
-        viewer.click(at, PickScope::Face, &after)
-    };
-    let m = message(vec![bore, lid], after);
-    let seen = pictures(&m, &[&old, &new], false);
-    for (picture, build) in seen.iter().zip([1, 2]) {
-        assert_eq!(picture.scene.generation, build);
-        assert_eq!(entry(picture, "bore").color, "red");
-        let face = picture.legend.iter().find(|e| e.owner == Owner::Pick(1));
-        assert_eq!(face.unwrap().color, "blue");
-        assert_eq!(entry(picture, "body").color, "light yellow");
-    }
+    let old = covered_plate(1);
+    for new in [covered_plate(2), covered_plate(3)] {
+        let build = new.generation;
+        assert_ne!(named(&old, "lid", 0), named(&new, "lid", 0));
+        let state = |scene: &Arc<Scene>| view(scene, [0.6, -0.5, -1.0], [600.0, 400.0], false);
+        let (before, after) = (state(&old), state(&new));
+        let bore = chosen(&old, named(&old, "bore", 0), PickScope::Feature, &before);
+        let lid = {
+            let viewer = Viewer::new(&new, &after);
+            let at = viewer
+                .view
+                .project([-4.0, -15.0, 13.0], after.size)
+                .unwrap();
+            viewer.click(at, PickScope::Face, &after)
+        };
+        let m = message(vec![bore, lid], after);
+        let scenes = BTreeMap::from([(1, old.clone()), (build, new.clone())]);
+        let all = draw(&m, &scenes, false, 0..2);
+        assert_eq!((all.builds, all.not_in_all.len()), (vec![1, build], 0));
+        let seen: Vec<Seen> = all.pictures.into_iter().flatten().collect();
+        for (picture, build) in seen.iter().zip([1, build]) {
+            assert_eq!(picture.scene.generation, build);
+            assert_eq!(entry(picture, "bore").color, "red");
+            let face = picture.legend.iter().find(|e| e.owner == Owner::Pick(1));
+            assert_eq!(face.unwrap().color, "blue");
+            assert_eq!(entry(picture, "body").color, "light yellow");
+        }
 
-    // The older build is gone: its picture too, and what was clicked in it has no place.
-    let left = BTreeMap::from([(2, new.clone())]);
-    let mut drawn = draw(&m, &left, false);
-    assert_eq!(drawn[0].as_ref().err(), Some(&NoPicture::Gone(1)));
-    let second = drawn.remove(1).ok().unwrap();
-    assert_eq!(second.missing, [(0, Why::NotThere)]);
+        // The older build is gone: its picture too, and nobody can say where its pick is now.
+        let left = BTreeMap::from([(build, new.clone())]);
+        let mut drawn = draw(&m, &left, false, 0..2).pictures;
+        assert_eq!(drawn[0].as_ref().err(), Some(&NoPicture::Gone(1)));
+        let second = drawn.remove(1).ok().unwrap();
+        assert_eq!(second.missing, [(0, Why::Gone(1))]);
+    }
 }
 
 /// Nothing picked: the whole view once, in the colours `render` has.
@@ -566,22 +637,18 @@ fn a_message_about_nothing_shows_the_view_at_send() {
     );
 
     let nothing = message(vec![], ViewState::default());
-    let drawn = draw(&nothing, &BTreeMap::new(), false);
+    let drawn = draw(&nothing, &BTreeMap::new(), false, 0..1).pictures;
     assert_eq!(drawn[0].as_ref().err(), Some(&NoPicture::Empty));
 }
 
-/// Numbers that came over the wire and mean nothing are no reason to fall over.
+/// The 3D view may have had no room in the window, and a number that is not there finds nothing.
 #[test]
-fn nonsense_from_the_page_is_survived() {
+fn a_view_of_nothing_and_a_pick_of_nothing_are_survived() {
     let scene = covered_plate(1);
     let good = view(&scene, [1.0, -1.0, 1.0], [800.0, 600.0], true);
     let broken = [
         ViewState {
             size: [0.0, 5.0],
-            ..good.clone()
-        },
-        ViewState {
-            size: [f64::NAN, 5.0],
             ..good.clone()
         },
         ViewState {
@@ -591,7 +658,7 @@ fn nonsense_from_the_page_is_survived() {
     ];
     for state in broken {
         let m = message(vec![], state);
-        let drawn = draw(&m, &BTreeMap::from([(1, scene.clone())]), false);
+        let drawn = draw(&m, &BTreeMap::from([(1, scene.clone())]), false, 0..1).pictures;
         assert_eq!(drawn[0].as_ref().err(), Some(&NoPicture::Empty));
     }
     let mut pick = chosen(&scene, 9999, PickScope::Face, &good);
@@ -605,6 +672,6 @@ fn nonsense_from_the_page_is_survived() {
     c.eye = [8.0, -1.0, 5.0];
     pick.view = Some(inside.clone());
     let seen = pictures(&message(vec![pick], inside), &[&scene], true).remove(0);
-    assert_eq!(seen.missing, [(0, Why::NotThere)]);
+    assert_eq!(seen.missing, [(0, Why::NotThere(1))]);
     assert_eq!(seen.clicked, None);
 }

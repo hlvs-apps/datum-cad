@@ -264,9 +264,8 @@ impl Gestures {
         page: f32,
     ) -> Step {
         self.rest(events, now);
-        // Let go in this frame, it was still held for the events before.
-        let held = std::mem::replace(&mut self.down, down) || down;
-        let over = over && !held;
+        // As of the event at hand.
+        let mut held = std::mem::replace(&mut self.down, down);
         let mut step = Step {
             act: None,
             fresh: false,
@@ -275,16 +274,21 @@ impl Gestures {
         };
         for event in events {
             match event {
-                Event::PointerButton { pressed: true, .. }
-                | Event::Key {
+                Event::PointerButton { pressed: true, .. } => {
+                    held = true;
+                    self.stop();
+                }
+                Event::PointerButton { button, .. } => {
+                    held = down;
+                    if *button == PointerButton::Secondary {
+                        self.let_go = Some(now);
+                    }
+                }
+                Event::Key {
                     pressed: true,
                     repeat: false,
                     ..
                 } => self.stop(),
-                Event::PointerButton {
-                    button: PointerButton::Secondary,
-                    ..
-                } => self.let_go = Some(now),
                 Event::Zoom(factor) => {
                     if !self.live.is_some_and(|l| l.pinch) {
                         let pinch = Live {
@@ -295,7 +299,7 @@ impl Gestures {
                             coasting: false,
                             last: now,
                         };
-                        self.begin(pinch, over, &mut step);
+                        self.begin(pinch, over && !held, &mut step);
                     }
                     step.pinch *= factor;
                 }
@@ -331,7 +335,8 @@ impl Gestures {
                         }
                         // Safari and Firefox do not say that this is only momentum.
                         let after = self.let_go.is_some_and(|t| now - t < PAUSE);
-                        self.begin(new, over && !(after && new.touchpad), &mut step);
+                        let counts = over && !held && !(after && new.touchpad);
+                        self.begin(new, counts, &mut step);
                     }
                     if let Some(live) = &mut self.live {
                         live.coasting = new.coasting;

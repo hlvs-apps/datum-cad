@@ -10,7 +10,7 @@
 //! was already on its way when a newer build started carries an older generation and is
 //! dropped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -31,6 +31,7 @@ use super::handle::{
 use super::http::HttpServer;
 use super::layout;
 use super::messages::{Accepted, Messages};
+use super::numbers::{self, Counts};
 use super::outbox::Outbox;
 use super::panel::{PanelState, Reading};
 use super::query::{Desk, Question, Setup};
@@ -130,6 +131,11 @@ pub(super) enum Cmd {
     Detach {
         id: u64,
     },
+    /// A tab needs these builds, and no longer those it named before.
+    RefersTo {
+        tab: u64,
+        builds: BTreeSet<u64>,
+    },
     /// A tab sent a message.
     Send {
         message: ViewerMessage,
@@ -158,6 +164,13 @@ pub(super) struct Tab {
     pub outbox: Arc<Outbox>,
     id: u64,
     cmds: mpsc::UnboundedSender<Cmd>,
+}
+
+impl Tab {
+    pub fn refers_to(&self, builds: Vec<u64>) {
+        let (tab, builds) = (self.id, builds.into_iter().collect());
+        let _ = self.cmds.send(Cmd::RefersTo { tab, builds });
+    }
 }
 
 impl Drop for Tab {
@@ -216,6 +229,15 @@ struct Shows {
     desk: Option<Desk>,
 }
 
+impl Shows {
+    fn counts(&self) -> Counts {
+        Counts {
+            nodes: self.scene.nodes.len(),
+            faces: self.scene.faces.len(),
+        }
+    }
+}
+
 /// The geometry of a build.
 pub(super) enum Kept {
     /// It is on screen.
@@ -238,6 +260,8 @@ struct Wanted {
 }
 
 pub(super) struct Session {
+    /// Told to the tabs, so that one from before knows that another server answers.
+    id: u64,
     cfg: SessionConfig,
     cmds: mpsc::UnboundedSender<Cmd>,
     spawner: Spawner,
@@ -251,7 +275,7 @@ pub(super) struct Session {
     shows: Option<Shows>,
     /// The files of builds that are not on screen any more, but what the user saw of them may
     /// still be asked for ([`Session::forget`]).
-    kept: BTreeMap<u64, Arc<GenDir>>,
+    kept: BTreeMap<u64, (Arc<GenDir>, Counts)>,
     running: Option<Running>,
     /// `show` calls waiting for the running build, with the generation each asked for.
     waiting: Vec<(u64, Reply<Result<Shown, SessionError>>)>,
@@ -269,6 +293,8 @@ pub(super) struct Session {
     unread: watch::Sender<Unread>,
 
     tabs: BTreeMap<u64, Arc<Outbox>>,
+    /// The builds each tab said it needs.
+    referred: BTreeMap<u64, BTreeSet<u64>>,
     next_tab: u64,
     /// One save at a time.
     saving: Arc<tokio::sync::Mutex<()>>,
@@ -276,7 +302,9 @@ pub(super) struct Session {
 
 impl Session {
     pub fn new(cfg: SessionConfig, cmds: mpsc::UnboundedSender<Cmd>) -> Result<Self, StartError> {
+        let started = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         Ok(Session {
+            id: started.map_or(0, |t| t.as_micros() as u64),
             link: if cfg.agent {
                 AgentLink::NotListening
             } else {
@@ -308,6 +336,7 @@ impl Session {
             inbox: Vec::new(),
             pushers: Vec::new(),
             tabs: BTreeMap::new(),
+            referred: BTreeMap::new(),
             next_tab: 0,
             saving: Arc::default(),
         })
@@ -431,7 +460,7 @@ impl Session {
                 let shown = self.shows.as_ref().filter(|s| s.generation == generation);
                 let kept = match shown {
                     Some(shows) => Some(Kept::Scene(shows.scene.clone())),
-                    None => self.kept.get(&generation).cloned().map(Kept::Files),
+                    None => (self.kept.get(&generation)).map(|(dir, _)| Kept::Files(dir.clone())),
                 };
                 let _ = reply.send(kept);
             }
@@ -467,9 +496,18 @@ impl Session {
             Cmd::Attach { reply } => {
                 let _ = reply.send(self.attach());
             }
+            // Until the next build the files stay: a tab that only lost its connection comes
+            // back and names them again.
             Cmd::Detach { id } => {
                 self.tabs.remove(&id);
+                self.referred.remove(&id);
                 tracing::info!(tab = id, tabs = self.tabs.len(), "disconnected");
+            }
+            Cmd::RefersTo { tab, builds } => {
+                if self.tabs.contains_key(&tab) {
+                    self.referred.insert(tab, builds);
+                    self.forget();
+                }
             }
             Cmd::Send { message, reply } => self.take_in(message, reply),
             Cmd::Ended(ended) => self.ended(*ended),
@@ -744,20 +782,25 @@ impl Session {
         let Some(shows) = self.shows.take() else {
             return;
         };
-        self.kept.insert(shows.generation, shows.dir);
+        let counts = shows.counts();
+        self.kept.insert(shows.generation, (shows.dir, counts));
         self.forget();
         if let Some(desk) = shows.desk {
             self.reaping.push(desk.retire(why));
         }
     }
 
-    /// Delete the files of builds that nothing points to any more. The one that was on screen
-    /// last stays: what the user picked there may be in a message they are still writing.
+    /// Delete the files of builds that nothing points to any more: no message without an answer
+    /// and no tab. The one that was on screen last stays: a tab that is just getting it has not
+    /// named it yet.
     fn forget(&mut self) {
         let last = self.kept.keys().next_back().copied();
-        let messages = &self.messages;
-        self.kept
-            .retain(|generation, _| Some(*generation) == last || messages.need(*generation));
+        let (messages, referred) = (&self.messages, &self.referred);
+        self.kept.retain(|generation, _| {
+            Some(*generation) == last
+                || messages.need(*generation)
+                || referred.values().any(|builds| builds.contains(generation))
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -853,6 +896,14 @@ impl Session {
         if !self.cfg.agent {
             let why = "no agent belongs to this viewer, so nobody would read it";
             let _ = reply.send(Err(SessionError::Refused(why.into())));
+            return;
+        }
+        let counts = |generation| match &self.shows {
+            Some(shows) if shows.generation == generation => Some(shows.counts()),
+            _ => self.kept.get(&generation).map(|(_, counts)| *counts),
+        };
+        if let Err(why) = numbers::check(&message, self.status.generation, counts) {
+            let _ = reply.send(Err(SessionError::Refused(why)));
             return;
         }
         let record = match self.messages.accept(message, self.status.shown) {
@@ -988,7 +1039,8 @@ impl Session {
 
     fn hello(&self) -> ServerMsg {
         let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned());
-        hello(self.design.as_ref().and_then(name).unwrap_or_default())
+        let title = self.design.as_ref().and_then(name).unwrap_or_default();
+        hello(title, self.id)
     }
 
     fn tell(&self, msg: &ServerMsg) {
@@ -1045,10 +1097,11 @@ impl Session {
 const NO_PANEL: &str = "the design was opened without a parameter panel";
 
 /// The server's greeting; also what a tab of another protocol version gets, and only that.
-pub(super) fn hello(title: String) -> ServerMsg {
+pub(super) fn hello(title: String, session: u64) -> ServerMsg {
     ServerMsg::Hello {
         proto: PROTO_VERSION,
         datum: env!("CARGO_PKG_VERSION").into(),
         title,
+        session,
     }
 }

@@ -2,7 +2,7 @@
 
 use datum_view_proto::{
     AgentLink, MessageRecord, MessageState, PickContext, PickScope, PickedNode, ViewerMessage,
-    MAX_MESSAGE_TEXT,
+    MAX_MESSAGE_TEXT, MAX_PICKS,
 };
 use egui::{Key, RichText, Ui};
 
@@ -68,6 +68,8 @@ fn blocked(draft: &Draft, around: &Around) -> Option<String> {
         Some("Write something first".into())
     } else if over > 0 {
         Some(format!("{over} characters too long"))
+    } else if draft.kept.len() + around.selection.picks.len() > MAX_PICKS {
+        Some(format!("At most {MAX_PICKS} things can be selected"))
     } else {
         None
     }
@@ -145,7 +147,8 @@ fn record(ui: &mut Ui, m: &MessageRecord, link: Option<AgentLink>) {
     ) {
         ui.label(
             RichText::new(format!(
-                "Picked in build {then}; the model was already at build {now} when this was sent."
+                "Picked in {}; the model was already at build {now} when this was sent.",
+                words::build(then)
             ))
             .small()
             .color(t.warn),
@@ -219,7 +222,7 @@ fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> boo
             }
             if stale {
                 ui.label(
-                    RichText::new(format!("build {}", p.generation))
+                    RichText::new(words::build(p.generation))
                         .small()
                         .color(t.warn),
                 )

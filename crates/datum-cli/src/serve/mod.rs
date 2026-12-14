@@ -26,6 +26,7 @@ mod http;
 mod layout;
 mod log;
 mod messages;
+mod numbers;
 mod outbox;
 mod panel;
 mod query;

@@ -19,6 +19,7 @@ mod messages;
 mod overlay;
 mod params;
 mod problems;
+mod remember;
 mod section;
 mod selection;
 mod status;
@@ -35,7 +36,8 @@ use std::sync::Arc;
 
 use datum_view_proto::{
     AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MessageRecord,
-    NamedView, Params, Scene, SectionPlane, ServerMsg, Target, Trigger, ViewState, ViewerMessage,
+    NamedView, Params, PickContext, Scene, SectionPlane, ServerMsg, Target, Trigger, ViewState,
+    ViewerMessage,
 };
 use egui::{Key, Panel, Rect, Ui};
 
@@ -58,7 +60,7 @@ const NARROW: f32 = 900.0;
 /// A press and release longer than this, in seconds, is not a click any more.
 const CLICK: f64 = 0.8;
 
-/// Under this name the browser remembers what the user scrolls with.
+/// Under this name it is remembered what the user scrolls with.
 const SCROLLING: &str = "datum-scrolling";
 
 /// The app, the same in the browser and natively.
@@ -67,6 +69,7 @@ pub struct ViewerApp {
     view: Box<dyn View3d>,
 
     // What the server says.
+    session: Option<u64>,
     title: String,
     scene: Option<Arc<Scene>>,
     build: Option<BuildStatus>,
@@ -104,6 +107,8 @@ pub struct ViewerApp {
     /// Sent and not yet seen in the server's list; sent again after a reconnect, which the
     /// `client_id` makes harmless.
     outbox: Vec<ViewerMessage>,
+    /// What this connection was told by [`ClientMsg::RefersTo`].
+    referred: BTreeSet<u64>,
     /// Makes `client_id`s unique among all tabs and page loads.
     instance: String,
     sent: u64,
@@ -199,7 +204,7 @@ impl ViewerApp {
             view.attach_gpu(gpu.clone());
         }
         let mut app = Self::with(Link::new(server, link::dial()), Box::new(view), instance());
-        let chosen = cc.storage.and_then(|s| s.get_string(SCROLLING));
+        let chosen = remember::get(cc, SCROLLING);
         for (how, name, _) in overlay::SCROLLING {
             if chosen.as_deref() == Some(name) {
                 app.scroll_with(how);
@@ -217,6 +222,7 @@ impl ViewerApp {
         ViewerApp {
             link,
             view,
+            session: None,
             title: String::new(),
             scene: None,
             build: None,
@@ -240,6 +246,7 @@ impl ViewerApp {
             scrolling: Scrolling::Auto,
             draft: Draft::default(),
             outbox: Vec::new(),
+            referred: BTreeSet::new(),
             instance,
             sent: 0,
             params_panel: ParamsPanel::default(),
@@ -290,18 +297,36 @@ impl ViewerApp {
     /// mention is gone.
     fn resync(&mut self) {
         self.reconnected = true;
+        self.referred.clear();
         self.messages.clear();
         self.agent = None;
         self.params = None;
         self.params_panel.reset();
-        for m in &self.outbox {
-            self.link.send(&ClientMsg::Send(m.clone()));
+    }
+
+    /// The first message of a connection; a later one only has another title.
+    fn greeted(&mut self, title: String, session: u64) {
+        self.title = title;
+        let before = self.session.replace(session);
+        if before.is_some_and(|old| old != session) {
+            self.draft.keep(&self.selection);
+            self.selection.picks.clear();
+            self.draft.kept.iter_mut().for_each(of_earlier_session);
+            for m in &mut self.outbox {
+                m.picks.iter_mut().for_each(of_earlier_session);
+                m.view = ViewState::default();
+            }
+        }
+        if self.reconnected {
+            for m in &self.outbox {
+                self.link.send(&ClientMsg::Send(m.clone()));
+            }
         }
     }
 
     fn heard(&mut self, msg: ServerMsg) {
         match msg {
-            ServerMsg::Hello { title, .. } => self.title = title,
+            ServerMsg::Hello { title, session, .. } => self.greeted(title, session),
             ServerMsg::Build(b) => self.new_build(b),
             ServerMsg::Layout(l) => self.new_layout(l),
             ServerMsg::Messages { all } => {
@@ -679,10 +704,26 @@ impl ViewerApp {
                 query,
             });
         }
+        self.refer();
         if ui.memory(|m| m.has_focus(messages::box_id())) {
             self.wrote = self.now;
         }
         self.keys_taken = ui.ctx().text_edit_focused() || ui.ctx().any_popup_open();
+    }
+
+    /// Say which builds the server must keep, when they are others than before.
+    fn refer(&mut self) {
+        let shown = self.scene.iter().map(|s| s.generation);
+        let kept = self.draft.kept.iter().map(|p| p.generation);
+        let sent = self.outbox.iter().flat_map(ViewerMessage::builds);
+        // What is selected is of the build on screen.
+        let builds: BTreeSet<u64> = shown.chain(kept).chain(sent).filter(|b| *b > 0).collect();
+        let msg = ClientMsg::RefersTo {
+            builds: builds.iter().copied().collect(),
+        };
+        if builds != self.referred && self.link.send(&msg) {
+            self.referred = builds;
+        }
     }
 
     fn trouble(&self) -> Option<problems::Trouble<'_>> {
@@ -1210,6 +1251,15 @@ impl ViewerApp {
     }
 }
 
+/// The server whose build this was clicked on is gone. What the user saw stays true, the numbers
+/// would be taken for those of the new server's builds.
+fn of_earlier_session(p: &mut PickContext) {
+    p.generation = 0;
+    p.node = 0;
+    p.face_index = None;
+    p.view = None;
+}
+
 /// Different for every page load, or the server would take a new message for a repeat.
 #[cfg(target_arch = "wasm32")]
 fn instance() -> String {
@@ -1244,8 +1294,8 @@ impl eframe::App for ViewerApp {
         let chosen = overlay::SCROLLING
             .iter()
             .find(|(how, ..)| *how == self.scrolling);
-        if let (Some(storage), Some((_, name, _))) = (frame.storage_mut(), chosen) {
-            storage.set_string(SCROLLING, (*name).to_owned());
+        if let Some((_, name, _)) = chosen {
+            remember::set(frame, SCROLLING, name);
         }
     }
 }

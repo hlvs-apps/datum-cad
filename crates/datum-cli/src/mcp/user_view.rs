@@ -1,6 +1,7 @@
 //! `user_view`: the pictures of what the user saw, each with a text that says all of it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use datum_view_proto::{MessageRecord, NodeRole, PickContext, PickScope, Scene};
@@ -9,23 +10,44 @@ use serde_json::{json, Value};
 use super::names::{face_id, node_id};
 use super::text;
 use super::tools::{share, Picture, Reply};
-use crate::display::user_view::{draw, pick_color, Entry, NoPicture, Owner, Seen, Why};
+use crate::display::user_view::{
+    count, draw, pick_color, Drawn, Entry, NoPicture, Owner, Seen, Why,
+};
 
 /// So many colours are explained, as for `render`.
 const LISTED: usize = 40;
 
-/// The answer about message `record`. `scenes`: the builds it is about, as far as they are
-/// still there. `now`: the build on screen.
+/// So many pictures are in one answer.
+const MOST: usize = 8;
+
+/// The pictures one answer has, counted from 0, when the agent asks for them from `first` on.
+pub fn which(record: &MessageRecord, first: Option<usize>) -> Result<Range<usize>, String> {
+    let count = count(&record.message);
+    let first = first.unwrap_or(1);
+    if !(1..=count).contains(&first) {
+        return Err(format!(
+            "message {} has {count} pictures, counted from 1: there is no picture {first}",
+            record.id
+        ));
+    }
+    Ok(first - 1..count.min(first - 1 + MOST))
+}
+
+/// The answer about message `record`, with the pictures `which`. `scenes`: the builds it is
+/// about, as far as they are still there. `now`: the build on screen.
 pub fn reply(
     record: &MessageRecord,
     scenes: &BTreeMap<u64, Arc<Scene>>,
     others: bool,
+    which: Range<usize>,
     now: Option<u64>,
 ) -> Result<Reply, String> {
     let m = &record.message;
-    let drawn = draw(m, scenes, others);
-    let count = drawn.len();
-    if drawn.iter().all(Result::is_err) {
+    let count = count(m);
+    let all = draw(m, scenes, others, which.clone());
+    let alike = same_colours(&all, scenes);
+    let drawn = all.pictures;
+    if drawn.iter().all(Result::is_err) && drawn.len() == count {
         let why: Vec<NoPicture> = drawn.into_iter().filter_map(Result::err).collect();
         return Err(none_at_all(record, &why));
     }
@@ -36,10 +58,24 @@ pub fn reply(
             .to_string(),
         1 => " What the user saw when they clicked.".to_string(),
         n => format!(
-            " What the user saw at each of their {n} clicks, in that order. The same thing has \
-             the same colour in every picture; what made it is said at the first one that shows it."
+            " What the user saw at each of their {n} clicks, in that order. {alike}; what made \
+             it is said at the first one that shows it."
         ),
     });
+    if which.len() < count {
+        head.push_str(&format!(
+            " There are {count} pictures; these are {} to {}.",
+            which.start + 1,
+            which.end
+        ));
+        if which.end < count {
+            head.push_str(&format!(
+                " LEFT OUT: the rest, from user_view(message_id = {}, first = {}) on.",
+                record.id,
+                which.end + 1
+            ));
+        }
+    }
     if !m.picks.is_empty() {
         head.push_str(&if others {
             " Everything they saw is drawn.".to_string()
@@ -54,7 +90,7 @@ pub fn reply(
     let mut data = Vec::new();
     let mut pictures = Vec::new();
     let mut told = BTreeSet::new();
-    for (i, drawn) in drawn.into_iter().enumerate() {
+    for (i, drawn) in which.zip(drawn) {
         let (said, facts) = match &drawn {
             Ok(seen) => (
                 picture_text(&m.picks, i, count, seen, now, &mut told),
@@ -74,18 +110,83 @@ pub fn reply(
         };
         pictures.push(Picture { text: said, png });
     }
-    let data = json!({"message_id": record.id, "others": others, "pictures": data});
+    let data = json!({
+        "message_id": record.id,
+        "others": others,
+        "pictures_in_all": count,
+        "pictures": data,
+    });
     let mut reply = Reply::ok(head, data);
     reply.pictures = pictures;
     Ok(reply)
 }
 
+/// What can be said of a colour that is in several pictures.
+fn same_colours(drawn: &Drawn, scenes: &BTreeMap<u64, Arc<Scene>>) -> String {
+    let mut said = "The same thing has the same colour in every picture".to_string();
+    if drawn.builds.len() < 2 {
+        return said;
+    }
+    let builds = listed(drawn.builds.iter().map(u64::to_string).collect());
+    said.push_str(&format!(
+        ", in builds {builds} as far as it could be recognised"
+    ));
+    if !drawn.not_in_all.is_empty() {
+        const NAMED: usize = 10;
+        let mut names: Vec<String> = (drawn.not_in_all.iter())
+            .filter_map(|(build, node)| Some((build, node, scenes.get(build)?)))
+            .map(|(build, node, scene)| format!("{} of build {build}", in_part(scene, *node)))
+            .collect();
+        // The holes of one loop.
+        names.dedup();
+        if names.len() > NAMED {
+            let more = names.split_off(NAMED).len();
+            names.push(format!("{more} more"));
+        }
+        said.push_str(&format!(
+            " (not found in {}: {})",
+            if drawn.builds.len() == 2 {
+                "the other"
+            } else {
+                "all of them"
+            },
+            names.join(", ")
+        ));
+    }
+    said
+}
+
+/// `4, 5 and 8`.
+fn listed(mut words: Vec<String>) -> String {
+    match words.pop() {
+        Some(last) if !words.is_empty() => format!("{} and {last}", words.join(", ")),
+        last => last.unwrap_or_default(),
+    }
+}
+
+/// `bore in plate`.
+fn in_part(scene: &Scene, node: u32) -> String {
+    match scene.part_of(node).filter(|p| *p != node) {
+        Some(part) => format!("{} in {}", name(scene, node), name(scene, part)),
+        None => name(scene, node),
+    }
+}
+
+/// `build 4`, if it is one of this session's.
+fn called(build: u64) -> String {
+    match build {
+        0 => "a build of an earlier session".to_string(),
+        n => format!("build {n}"),
+    }
+}
+
 fn no_picture(why: &NoPicture) -> String {
     match why {
         NoPicture::Gone(build) => format!(
-            "none. The user clicked on build {build}, and its geometry is not kept any more: it \
-             is while a message about it waits for an answer, and as long as it is the last \
-             build before the one on screen."
+            "none. The user clicked on {}, and its geometry is not kept any more: it is while \
+             they write about it and until the message is answered, but not when their page was \
+             closed or lost its connection in between.",
+            called(*build)
         ),
         NoPicture::Empty => "none. The 3D view showed nothing at that moment.".to_string(),
     }
@@ -94,7 +195,7 @@ fn no_picture(why: &NoPicture) -> String {
 fn none_at_all(record: &MessageRecord, why: &[NoPicture]) -> String {
     let mut builds: Vec<String> = (why.iter())
         .filter_map(|w| match w {
-            NoPicture::Gone(build) => Some(build.to_string()),
+            NoPicture::Gone(build) => Some(called(*build)),
             NoPicture::Empty => None,
         })
         .collect();
@@ -111,11 +212,11 @@ fn none_at_all(record: &MessageRecord, why: &[NoPicture]) -> String {
     };
     format!(
         "there is no picture for message {}. {answered} design was rebuilt since, and the geometry \
-         of build {}, on which the user clicked, is not kept any more. What was selected is still \
+         of {}, on which the user clicked, is not kept any more. What was selected is still \
          in the message: go by its source line and names, or call render for the design as it is \
          now",
         record.id,
-        builds.join(" and ")
+        listed(builds)
     )
 }
 
@@ -193,13 +294,14 @@ fn picture_text(
         }
     }
     lines.push(format!("{title}."));
+    let then = match pick {
+        Some(_) => "the one they clicked on",
+        None => "the one they looked at",
+    };
     lines.push(match now {
-        Some(now) if now != build => {
-            format!(
-                "It shows build {build}, the one they clicked on; on screen is build {now} now."
-            )
-        }
-        _ => format!("It shows build {build}, the one on screen."),
+        Some(now) if now == build => format!("It shows build {build}, the one on screen."),
+        Some(now) => format!("It shows build {build}, {then}; on screen is build {now} now."),
+        None => format!("It shows build {build}, {then}; no scene is on screen now."),
     });
     let view = match pick {
         Some(p) => p.view.as_ref(),
@@ -230,7 +332,7 @@ fn picture_text(
     );
     let all: u64 = seen.legend.iter().map(|e| e.pixels).sum();
     for e in seen.legend.iter().take(LISTED) {
-        lines.push(format!("  {}", entry_text(picks, seen, e, all, now, told)));
+        lines.push(format!("  {}", entry_text(seen, e, all, now, told)));
     }
     if seen.legend.len() > LISTED {
         lines.push(format!("  … and {} more", seen.legend.len() - LISTED));
@@ -239,7 +341,6 @@ fn picture_text(
 }
 
 fn entry_text(
-    picks: &[PickContext],
     seen: &Seen,
     e: &Entry,
     all: u64,
@@ -252,9 +353,7 @@ fn entry_text(
     if e.owner == Owner::Cut {
         let own = |b: &&u32| {
             !seen.legend.iter().any(|e| {
-                matches!(e.owner, Owner::Pick(_))
-                    && scene.is_below(**b, e.node)
-                    && !is_face(picks, e)
+                matches!(e.owner, Owner::Pick(_)) && scene.is_below(**b, e.node) && e.face.is_none()
             })
         };
         let parts: Vec<String> = (seen.cut.iter().filter(own))
@@ -269,21 +368,14 @@ fn entry_text(
     }
     if let Owner::Pick(i) = e.owner {
         line.push_str(&format!("{}: ", nth(i).to_uppercase()));
-        if is_face(picks, e) {
+        if e.face.is_some() {
             line.push_str("the picked face of ");
         }
     }
-    line.push_str(&name(scene, e.node));
-    if let Some(part) = scene.part_of(e.node).filter(|p| *p != e.node) {
-        line.push_str(&format!(" in {}", name(scene, part)));
-    }
+    line.push_str(&in_part(scene, e.node));
     // Ids of an older build are refused everywhere.
     if now == Some(scene.generation) {
-        let face = match e.owner {
-            Owner::Pick(i) => picks.get(i).filter(|_| is_face(picks, e)),
-            _ => None,
-        };
-        let id = match face.and_then(|p| p.face_index) {
+        let id = match e.face {
             Some(face) => face_id(face, scene.generation),
             None => node_id(e.node, scene.generation),
         };
@@ -299,15 +391,14 @@ fn entry_text(
         }
     }
     line.push_str(&percent);
+    if e.wider {
+        line.push_str("  less than 3 pixels wide here, so it is drawn wider than it is");
+    }
     if !e.same_color_as.is_empty() {
         let same: Vec<String> = e.same_color_as.iter().map(|n| name(scene, *n)).collect();
         line.push_str(&format!("  SAME COLOUR AS {}", same.join(", ")));
     }
     line
-}
-
-fn is_face(picks: &[PickContext], e: &Entry) -> bool {
-    matches!(e.owner, Owner::Pick(i) if picks.get(i).is_some_and(|p| p.scope == PickScope::Face))
 }
 
 fn name(scene: &Scene, node: u32) -> String {
@@ -316,9 +407,14 @@ fn name(scene: &Scene, node: u32) -> String {
 
 fn reason(scene: &Scene, why: &Why) -> String {
     match why {
-        Why::NotThere => format!(
-            "it was clicked on another build and is not found in build {}",
+        Why::NotThere(build) => format!(
+            "it was clicked on build {build}, and nothing in build {} is surely the same",
             scene.generation
+        ),
+        Why::Gone(build) => format!(
+            "it was clicked on {}, and the geometry of that build is not kept any more, so it \
+             could not be looked for here",
+            called(*build)
         ),
         Why::Same(other) => format!(
             "it is the same thing as the {}, which has the colour ({})",

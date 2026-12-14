@@ -21,6 +21,10 @@ pub enum ClientMsg {
     Reload,
     /// The user pressed Send.
     Send(ViewerMessage),
+    /// The builds this tab still refers to: the one it shows, and those of the picks in a
+    /// message that is being written or on its way. The server keeps their geometry until the
+    /// next list or the end of the connection.
+    RefersTo { builds: Vec<u64> },
     /// An exact query; answered by [`ServerMsg::Answer`] with the same `request`.
     Query {
         request: u64,
@@ -62,7 +66,7 @@ impl ViewerMessage {
 /// One selected thing, captured at the moment of the click.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PickContext {
-    /// The build the user clicked on.
+    /// The build the user clicked on; 0 for one of an earlier server.
     pub generation: u64,
     pub scope: PickScope,
     /// The breadcrumb, root first; the last entry is what is selected.
@@ -206,6 +210,9 @@ pub enum ServerMsg {
         proto: u8,
         datum: String,
         title: String,
+        /// Another one for every server. Each counts its builds from 1, so to a page that
+        /// outlived one the numbers of its builds mean nothing any more.
+        session: u64,
     },
     Build(BuildStatus),
     Layout(Layout),
