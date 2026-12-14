@@ -405,7 +405,8 @@ fn shift_and_tab_take_only_the_length_from_the_pointer() {
     // The direction was for this one point.
     assert!(rig.app().measure.keep.is_none());
     // Without a first point Tab is the browser's.
-    assert!(!rig.h.state_mut().measure.keep_direction());
+    let scene = rig.app().scene.clone().unwrap();
+    assert!(!rig.h.state_mut().measure.keep_direction(&scene));
 }
 
 #[test]
@@ -679,6 +680,97 @@ fn a_point_is_lifted_off_the_plane() {
     rig.click_with(foot, Modifiers::COMMAND);
     rig.key(Key::Escape);
     assert!(rig.app().measure.lift.is_none() && rig.app().measure.on);
+}
+
+// ---- what the word "exact" needs ------------------------------------------------------------
+
+/// The distance between two places is always worked out exactly. But "exact" it is called only when
+/// the geometry gave both, and everything they were found with.
+#[test]
+fn a_place_chosen_by_eye_is_never_called_exact() {
+    let mut rig = Rig::measuring();
+    let (up, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+    let space = [60.0, -30.0, 0.0];
+    let trust = |rig: &Rig| rig.runs().last().unwrap().trust();
+    // Over a place in empty space as high as a corner.
+    rig.click(FRONT);
+    rig.click_with(space, up);
+    rig.click(BACK);
+    assert_eq!(rig.last()[1][2], 72.0);
+    assert_eq!(trust(&rig), Trust::ByEye);
+    rig.must_say("by eye");
+    // As far as a corner, in a direction that was pointed at.
+    rig.click(FRONT);
+    rig.point_at(space);
+    rig.tab();
+    rig.click(BACK);
+    assert_eq!(trust(&rig), Trust::ByEye);
+    // Anywhere on an edge, and on a face.
+    for p in [[45.0, 0.0, 72.0], [60.0, 70.0, 72.0]] {
+        rig.click(FRONT);
+        rig.click(p);
+        assert_eq!(trust(&rig), Trust::ByEye, "{p:?}");
+    }
+    let line = rig.runs().last().unwrap().line();
+    assert!(line.ends_with("(by eye)"), "{line}");
+
+    // All of an edge that runs across the line is as far along it: no matter where one points.
+    rig.click(FRONT);
+    rig.click_with([120.0, 33.0, 72.0], shift);
+    same(&rig.last(), &[FRONT, RIGHT]);
+    assert_eq!(trust(&rig), Trust::Exact);
+    // But not of one that runs along it.
+    rig.click(BACK);
+    rig.click_with([45.0, 80.0, 72.0], shift);
+    assert_eq!(trust(&rig), Trust::ByEye);
+
+    // The crossings of the grid are as good as the place the grid was put through.
+    rig.press("Snap to the grid");
+    rig.click(FRONT);
+    rig.click_with(space, up);
+    rig.click(BACK);
+    assert_eq!(trust(&rig), Trust::Exact);
+    for (through, wanted) in [(FRONT, Trust::Exact), ([60.0, 70.0, 72.0], Trust::ByEye)] {
+        rig.h.state_mut().measure.board.ask = Some(crate::app::measure::board::Ask::Point);
+        rig.settle();
+        rig.click(through);
+        rig.click(FRONT);
+        rig.click([-20.0, 10.0, 72.0]);
+        assert_eq!(trust(&rig), wanted, "{through:?}");
+    }
+}
+
+/// Where a line comes from a place that only the kernel knows, it has to be asked for that too.
+#[test]
+fn a_line_from_a_spline_waits_for_the_kernel() {
+    let mut rig = Rig::new(with_spline());
+    rig.key(Key::M);
+    let (middle, true_middle) = ([30.0, 0.0, 10.0], [30.1, 0.0, 10.04]);
+    // Straight up from the middle of the spline, as high as a corner.
+    rig.click([60.0, 40.0, 10.0]);
+    rig.click_with(middle, Modifiers::COMMAND);
+    rig.click([60.0, 0.0, 0.0]);
+    assert_eq!(rig.runs()[0].trust(), Trust::Estimate);
+    let on = rig.answer_point(true_middle);
+    assert_eq!(on.rule, PointRule::Middle);
+    same(&rig.last(), &[[60.0, 40.0, 10.0], [30.1, 0.0, 0.0]]);
+    assert_eq!(rig.runs()[0].trust(), Trust::Exact);
+
+    // Towards it, as far as a corner.
+    let start = [60.0, 0.0, 0.0];
+    rig.click(start);
+    rig.point_at(middle);
+    rig.tab();
+    rig.click([0.0, 0.0, 10.0]);
+    assert_eq!(rig.runs()[1].trust(), Trust::Estimate);
+    rig.answer_point(true_middle);
+    let dir = unit(sub(true_middle, start)).unwrap();
+    let far = dot(sub([0.0, 0.0, 10.0], start), dir);
+    same(
+        &rig.last(),
+        &[start, std::array::from_fn(|k| start[k] + far * dir[k])],
+    );
+    assert_eq!(rig.runs()[1].trust(), Trust::Exact);
 }
 
 // ---- for the agent -------------------------------------------------------------------------

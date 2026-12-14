@@ -1,6 +1,6 @@
 //! The construction plane the user chose: where points in empty space lie.
 
-use datum_view_proto::{NamedView, SectionPlane};
+use datum_view_proto::{FreePlane, NamedView, SectionPlane};
 
 use super::super::geo::*;
 use super::super::words;
@@ -33,6 +33,8 @@ pub struct Board {
     /// What "Automatic" is at the moment.
     auto: NamedView,
     origin: V,
+    /// The geometry gave the origin. Else the user chose it, or it is from the mesh.
+    given: bool,
     cut: Option<SectionPlane>,
     /// Shown also while nothing is measured.
     pub always: bool,
@@ -45,6 +47,7 @@ impl Default for Board {
             choice: Choice::Auto,
             auto: NamedView::Top,
             origin: [0.0; 3],
+            given: true,
             cut: None,
             always: false,
             ask: None,
@@ -90,9 +93,10 @@ impl Board {
     }
 
     /// The origin goes to this point; a plane on a face stays parallel to it.
-    pub fn through(&mut self, p: V) {
+    pub fn through(&mut self, p: V, given: bool) {
         self.ask = None;
         self.origin = p;
+        self.given = given;
         match &mut self.choice {
             Choice::Face(plane) => plane.origin = p,
             Choice::Cut => self.choice = Choice::Auto,
@@ -100,15 +104,17 @@ impl Board {
         }
     }
 
-    pub fn on_face(&mut self, normal: V, p: V) {
+    pub fn on_face(&mut self, normal: V, p: V, given: bool) {
         self.ask = None;
         self.origin = p;
+        self.given = given;
         self.choice = Choice::Face(Plane::facing(normal, p));
     }
 
     pub fn home(&mut self) {
         self.ask = None;
         self.origin = [0.0; 3];
+        self.given = true;
         if matches!(self.choice, Choice::Face(_) | Choice::Cut) {
             self.choice = Choice::Auto;
         }
@@ -152,6 +158,18 @@ impl Board {
             0.0 => name.into(),
             at => format!("{name} at {} {}", ["x", "y", "z"][axis], words::num(at)),
         }
+    }
+
+    /// Where a point in free space lies, and whether the geometry gave that.
+    pub fn free(&self) -> (FreePlane, bool) {
+        let plane = self.plane();
+        let free = FreePlane {
+            name: self.name(),
+            origin: plane.origin,
+            normal: plane.normal(),
+            height: 0.0,
+        };
+        (free, self.given || self.choice == Choice::Cut)
     }
 
     pub fn grid(&self) -> Grid {

@@ -433,8 +433,10 @@ fn trust(ui: &mut Ui, trust: &Trust, waiting: bool) {
             );
         }
         Trust::ByEye => {
-            ui.colored_label(t.weak, "by eye")
-                .on_hover_text("A point lies in empty space, just where you pointed");
+            ui.colored_label(t.weak, "by eye").on_hover_text(
+                "You chose a place yourself, on a face, an edge, a cut or in empty space. \
+                     Between the two places the number is exact",
+            );
         }
         Trust::Rough(_) => {
             ui.colored_label(t.warn, "estimate");
@@ -460,7 +462,7 @@ fn not_exact(ui: &mut Ui, known: &Trust, online: bool) {
 }
 
 fn points(ui: &mut Ui, r: &Run, i: usize, around: &Around, out: &mut Vec<Action>) {
-    let names: Vec<&str> = r.points.iter().map(|p| p.name.as_str()).collect();
+    let names: Vec<String> = r.points.iter().map(|p| p.name()).collect();
     heading(ui, &names.join(" → "), i, out);
     let known = r.trust();
     ui.horizontal(|ui| {

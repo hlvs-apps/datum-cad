@@ -14,19 +14,19 @@ mod points;
 mod things;
 
 use datum_view_proto::{
-    Answer, FreePlane, MeasureContext, MeasureKind, MeasuredEnd, Measurement, Query, QueryError,
-    Scene, SnapKind, Surface, Target,
+    Answer, MeasureContext, MeasureKind, MeasuredEnd, Measurement, Query, QueryError, Scene,
+    SnapKind, Surface, Target,
 };
 
 use self::board::{Ask, Board};
-use self::points::{Known, Point};
+use self::points::{Known, Point, Rail};
 pub use self::points::{Run, Trust};
 pub use self::things::{target_of, Things};
 use super::geo::*;
 use super::selection::Pick;
 use super::words;
 use crate::viewport::exact;
-use crate::viewport::snap::{Aim, Line, Snaps, Spot};
+use crate::viewport::snap::{Aim, Snaps, Spot};
 use crate::viewport::{Dimension, Marked, Pointing, Shape};
 
 #[cfg(test)]
@@ -111,9 +111,9 @@ pub struct Measure {
     pub snaps: Snaps,
     pub board: Board,
     /// The direction the user keeps (Tab).
-    pub keep: Option<V>,
-    /// Where on the construction plane the point goes up from.
-    pub lift: Option<V>,
+    pub keep: Option<Rail>,
+    /// From where on the construction plane the point goes up.
+    pub lift: Option<Rail>,
     /// Where a click would go right now.
     live: Option<Spot>,
     /// The snaps and the grid are in the card over the model, too.
@@ -223,13 +223,12 @@ impl Measure {
         let plane = self.board.plane();
         let asked = self.board.ask.is_some();
         let from = self.from().filter(|_| !asked);
-        let up = self.lift.map(|through| Line {
-            through,
-            dir: plane.normal(),
-        });
-        let kept = from
-            .zip(self.keep)
-            .map(|(through, dir)| Line { through, dir });
+        let up = self.lift.as_ref().and_then(|r| r.line(None));
+        let kept = from.and_then(|p| self.keep.as_ref()?.line(Some(p)));
+        // The line comes from a place that only the kernel knows exactly.
+        let rails = [&self.lift, &self.keep].into_iter().flatten();
+        let mut based = rails.filter_map(Rail::base).flat_map(Point::parts);
+        let based = based.all(|p| p.known == Known::Exactly);
         let open = self.open.as_ref().filter(|_| !asked);
         Some(Pointing {
             aim: Aim {
@@ -244,7 +243,7 @@ impl Measure {
             },
             shape: self.shape,
             points: open.map_or(vec![], Run::places),
-            sure: open.is_none_or(|r| !matches!(r.trust(), Trust::Estimate)),
+            sure: based && open.is_none_or(|r| !matches!(r.trust(), Trust::Estimate)),
             lifting: self.lift.is_some() && !asked,
         })
     }
@@ -259,7 +258,8 @@ impl Measure {
         let plane = self.board.plane();
         match self.board.ask {
             Some(Ask::Point) => {
-                self.board.through(spot.at);
+                let p = self.place(scene, spot, None);
+                self.board.through(p.at, p.is_given());
                 return;
             }
             Some(Ask::Face | Ask::FlatFace) => {
@@ -269,8 +269,9 @@ impl Measure {
             None => {}
         }
         if lift && self.lift.is_none() {
-            let [x, y, _] = plane.local(spot.at);
-            self.lift = Some(plane.point([x, y, 0.0]));
+            let rail = spot.line.and(self.keep.clone());
+            let base = self.place(scene, spot, rail);
+            self.lift = Some(Rail::Up(Box::new(base), plane));
             return;
         }
         // The same place twice measures nothing. And the second half of a double click on the
@@ -282,17 +283,8 @@ impl Measure {
         if (self.from().or(last)).is_some_and(|p| len(sub(p, spot.at)) < 1e-9) {
             return;
         }
-        let height = plane.local(spot.at)[2];
-        let free = FreePlane {
-            name: self.board.name(),
-            origin: plane.origin,
-            normal: plane.normal(),
-            height,
-        };
-        let tied = self.lift.is_none();
-        let point = Point::new(scene, spot, tied, free);
-        self.lift = None;
-        self.keep = None;
+        let rail = self.lift.take().or(self.keep.take());
+        let point = self.place(scene, spot, rail);
         self.selected = None;
         let shape = self.shape;
         let run = self.open.get_or_insert_with(|| Run {
@@ -310,6 +302,12 @@ impl Measure {
         if full {
             self.finish();
         }
+    }
+
+    /// The place that was pointed at. `rail`: the line it was kept on, unless that is an axis.
+    fn place(&self, scene: &Scene, spot: &Spot, rail: Option<Rail>) -> Point {
+        let rail = spot.line.map(|l| rail.unwrap_or(Rail::Axis(l.dir)));
+        Point::new(scene, spot, rail, self.from(), self.board.free())
     }
 
     /// The grid goes on the face that was clicked, and begins at its nearest corner, or else in
@@ -332,11 +330,10 @@ impl Measure {
             .filter_map(|(e, _)| exact::ends_of(scene, e))
             .flatten();
         let middles = around().filter_map(|(e, _)| Some(exact::circle_of(scene, e)?.center));
-        let origin = corners
-            .reduce(nearest)
-            .or_else(|| middles.reduce(nearest))
-            .unwrap_or(spot.at);
-        self.board.on_face(*normal, origin);
+        let origin = corners.reduce(nearest).or_else(|| middles.reduce(nearest));
+        let given = origin.is_some();
+        self.board
+            .on_face(*normal, origin.unwrap_or(spot.at), given);
     }
 
     /// What is open is done: kept when it is enough for a number, else dropped.
@@ -419,16 +416,20 @@ impl Measure {
     }
 
     /// Tab: keep the direction the line has now, or let it go again. Whether it was of use.
-    pub fn keep_direction(&mut self) -> bool {
+    pub fn keep_direction(&mut self, scene: &Scene) -> bool {
         if !self.on || self.things || self.lift.is_some() {
             return false;
         }
         let Some(from) = self.from() else {
             return false;
         };
-        self.keep = match self.keep {
-            Some(_) => None,
-            None => self.live.and_then(|s| unit(sub(s.at, from))),
+        let live = self.live.filter(|s| unit(sub(s.at, from)).is_some());
+        self.keep = match (&self.keep, live) {
+            (None, Some(s)) => Some(match s.line {
+                Some(axis) => Rail::Axis(axis.dir),
+                None => Rail::Towards(Box::new(self.place(scene, &s, None))),
+            }),
+            _ => None,
         };
         true
     }
@@ -637,7 +638,7 @@ fn end_of_point(scene: &Scene, p: &Point) -> MeasuredEnd {
     let node = face.and_then(|f| Some(scene.faces.get(f as usize)?.node));
     let on = node.and_then(|n| Pick::node(scene, n, Some((face?, p.at)), None));
     MeasuredEnd {
-        name: p.name.clone(),
+        name: p.name(),
         snap: Some(p.caught.snap),
         at: Some(p.at),
         on: on.map(|p| p.context),
@@ -685,7 +686,6 @@ impl Things {
 
 /// Whether a point still waits for its exact place.
 pub fn waits(run: &Run) -> bool {
-    run.points
-        .iter()
-        .any(|p| matches!(p.known, Known::Asked(_)))
+    let mut parts = run.points.iter().flat_map(Point::parts);
+    parts.any(|p| matches!(p.known, Known::Asked(_)))
 }

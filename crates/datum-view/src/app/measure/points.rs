@@ -4,7 +4,7 @@
 //! curve or surface has no formula the kernel is asked, and whatever was taken from that point
 //! (the foot of a perpendicular, a point level with it) follows when it answers.
 
-use datum_view_proto::{FreePlane, Measurement, PointOn, PointRule, Scene, SnapKind};
+use datum_view_proto::{Curve, FreePlane, Measurement, PointOn, PointRule, Scene, SnapKind};
 
 use super::super::geo::*;
 use super::super::words;
@@ -27,46 +27,144 @@ pub enum Known {
     Roughly(String),
 }
 
+/// The line a point is kept on, with the place that says which, if one had to be pointed at.
+#[derive(Clone, Debug)]
+pub enum Rail {
+    /// Along an axis of the grid, through the point before.
+    Axis(V),
+    /// Through the point before and this place.
+    Towards(Box<Point>),
+    /// Straight up from the grid, where this place is over it.
+    Up(Box<Point>, Plane),
+}
+
+impl Rail {
+    pub fn line(&self, before: Option<V>) -> Option<Line> {
+        Some(match self {
+            Rail::Axis(dir) => Line {
+                through: before?,
+                dir: *dir,
+            },
+            Rail::Towards(p) => Line {
+                through: before?,
+                dir: unit(sub(p.at, before?))?,
+            },
+            Rail::Up(p, plane) => {
+                let [x, y, _] = plane.local(p.at);
+                Line {
+                    through: plane.point([x, y, 0.0]),
+                    dir: plane.normal(),
+                }
+            }
+        })
+    }
+
+    pub fn base(&self) -> Option<&Point> {
+        match self {
+            Rail::Axis(_) => None,
+            Rail::Towards(p) | Rail::Up(p, _) => Some(p),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Point {
     pub at: V,
-    /// `corner of plate`.
-    pub name: String,
+    /// What was caught: `corner of plate`.
+    what: String,
     pub caught: Caught,
-    /// It is the point of this line level with what was caught.
-    line: Option<Line>,
-    /// That line goes through the point before.
-    tied: bool,
+    /// Then it is the point of this line level with what was caught.
+    rail: Option<Rail>,
+    /// How far along that line it is, where nothing was caught.
+    far: f64,
     pub known: Known,
+    /// The user chose the place, not the geometry.
+    by_eye: bool,
     /// For a point in free space.
     pub plane: Option<FreePlane>,
 }
 
 impl Point {
-    /// `tied`: the line it was kept on starts at the point before.
-    pub fn new(scene: &Scene, spot: &Spot, tied: bool, plane: FreePlane) -> Point {
-        let free = matches!(spot.caught.snap, SnapKind::Free | SnapKind::Grid);
-        Point {
+    /// `before`: the point before. `grid`: where points in free space lie, and whether the geometry
+    /// gave that.
+    pub fn new(
+        scene: &Scene,
+        spot: &Spot,
+        rail: Option<Rail>,
+        before: Option<V>,
+        grid: (FreePlane, bool),
+    ) -> Point {
+        let caught = spot.caught;
+        let by_eye = match caught.snap {
+            SnapKind::Free => true,
+            SnapKind::Grid => !grid.1,
+            SnapKind::Face | SnapKind::Edge | SnapKind::Cut => {
+                !spot.line.is_some_and(|l| is_level(scene, &caught, &l))
+            }
+            _ => false,
+        };
+        let free = matches!(caught.snap, SnapKind::Free | SnapKind::Grid);
+        let mut p = Point {
             at: spot.at,
-            name: match (free, spot.line.is_some()) {
-                (true, _) => "free space".into(),
-                (false, false) => name(scene, &spot.caught),
-                (false, true) => format!("level with {}", name(scene, &spot.caught)),
-            },
-            caught: spot.caught,
-            line: spot.line,
-            tied: tied && spot.line.is_some(),
-            known: match spot.caught.asks {
+            what: name(scene, &caught),
+            caught,
+            rail,
+            far: spot
+                .line
+                .map_or(0.0, |l| dot(sub(spot.at, l.through), l.dir)),
+            known: match caught.asks {
                 true => Known::Wanted,
                 false => Known::Exactly,
             },
-            plane: free.then_some(plane),
+            by_eye,
+            plane: free.then_some(grid.0),
+        };
+        p.place(before);
+        p
+    }
+
+    /// It is only as far along a line as what was caught, and not there.
+    pub fn is_level(&self) -> bool {
+        self.rail.is_some() && self.plane.is_none() && len(sub(self.at, self.caught.at)) > 1e-6
+    }
+
+    /// `corner of plate`, `level with corner of plate`, `free space`.
+    pub fn name(&self) -> String {
+        match self.is_level() {
+            true => format!("level with {}", self.what),
+            false => self.what.clone(),
         }
     }
 
-    /// Whether where it is depends on the point before.
-    fn follows(&self) -> bool {
-        let from = matches!(
+    /// Whether all of where it is comes from the geometry, exactly.
+    pub fn is_given(&self) -> bool {
+        let given = |p: &Point| !p.by_eye && p.known == Known::Exactly;
+        self.parts().all(given)
+    }
+
+    /// The point and the places its line comes from.
+    pub fn parts(&self) -> impl Iterator<Item = &Point> {
+        std::iter::successors(Some(self), |p| p.rail.as_ref()?.base())
+    }
+
+    fn base_mut(&mut self) -> Option<&mut Point> {
+        match self.rail.as_mut()? {
+            Rail::Axis(_) => None,
+            Rail::Towards(p) | Rail::Up(p, _) => Some(p),
+        }
+    }
+
+    /// The part that asked this.
+    fn asked(&mut self, asked: &Known) -> Option<&mut Point> {
+        match self.known == *asked {
+            true => Some(self),
+            false => self.base_mut()?.asked(asked),
+        }
+    }
+
+    /// Whether what to ask about it depends on the point before.
+    fn asks_from_before(&self) -> bool {
+        matches!(
             self.caught.find,
             Some(
                 Find::Tangent { .. }
@@ -75,19 +173,53 @@ impl Point {
                         ..
                     })
             )
-        );
-        from || self.tied
+        )
     }
 
-    /// The point before is now known better.
-    fn follow(&mut self, scene: &Scene, before: V) {
-        if !self.follows() {
-            return;
+    /// Whether where it is depends on the point before.
+    fn follows(&self) -> bool {
+        let tied = |p: &Point| matches!(p.rail, Some(Rail::Axis(_) | Rail::Towards(_)));
+        self.parts().any(|p| p.asks_from_before() || tied(p))
+    }
+
+    /// The questions that can be asked now. `sure`: the point before stays where it is. Whether
+    /// this one does.
+    fn ask(&mut self, sure: bool, number: &mut u64, out: &mut Vec<(u64, PointOn)>) -> bool {
+        let based = self.base_mut().is_none_or(|b| b.ask(sure, number, out));
+        let ready = sure || !self.asks_from_before();
+        if let (Known::Wanted, true, Some(Find::On(on))) = (&self.known, ready, self.caught.find) {
+            *number += 1;
+            self.known = Known::Asked(*number);
+            out.push((*number, on));
         }
-        if let Some(line) = self.line.as_mut().filter(|_| self.tied) {
-            line.through = before;
+        let known = matches!(self.known, Known::Exactly | Known::Roughly(_));
+        known && based && (sure || !self.follows())
+    }
+
+    /// What was asked and not answered is asked again.
+    fn forget_asked(&mut self) {
+        if matches!(self.known, Known::Asked(_)) {
+            self.known = Known::Wanted;
         }
-        let find = self.caught.find.map(|find| match find {
+        if let Some(base) = self.base_mut() {
+            base.forget_asked();
+        }
+    }
+
+    /// The point before, or the place its line comes from, is now known better.
+    fn follow(&mut self, scene: &Scene, before: Option<V>) {
+        if let Some(base) = self.base_mut() {
+            base.follow(scene, before);
+        }
+        if let (Some(before), Some(find)) = (before, self.caught.find) {
+            self.look_from(scene, before, find);
+        }
+        self.place(before);
+    }
+
+    /// Find the foot of a perpendicular, or where a line touches, from another place.
+    fn look_from(&mut self, scene: &Scene, before: V, find: Find) {
+        let now = match find {
             Find::On(mut on) => {
                 match &mut on.rule {
                     PointRule::Foot { from } | PointRule::FootOnPlane { from, .. } => {
@@ -101,11 +233,15 @@ impl Point {
                 circle,
                 from: before,
             },
-        });
-        let moved = find != self.caught.find;
-        self.caught.find = find;
-        match find.filter(|_| moved) {
-            Some(Find::On(on)) => match exact::solve(scene, &on) {
+        };
+        if now == find {
+            return;
+        }
+        self.caught.find = Some(now);
+        match now {
+            // What had to be asked before has to be asked again.
+            Find::On(_) if self.caught.asks => self.known = Known::Wanted,
+            Find::On(on) => match exact::solve(scene, &on) {
                 Solved::At(p) => self.found(p),
                 Solved::Ask => self.known = Known::Wanted,
                 Solved::Nowhere => {
@@ -113,7 +249,7 @@ impl Point {
                     self.known = Known::Roughly(why.into());
                 }
             },
-            Some(Find::Tangent { circle, from }) => {
+            Find::Tangent { circle, from } => {
                 let here = self.caught.at;
                 let far = |p: &V| len(sub(*p, here));
                 let near = circle
@@ -125,19 +261,40 @@ impl Point {
                     None => self.known = Known::Roughly("there is no tangent".into()),
                 }
             }
-            None => self.place(),
         }
     }
 
     fn found(&mut self, at: V) {
         self.caught.at = at;
         self.known = Known::Exactly;
-        self.place();
     }
 
-    fn place(&mut self) {
-        let at = self.caught.at;
-        self.at = self.line.map_or(at, |l| l.foot(at));
+    fn place(&mut self, before: Option<V>) {
+        let line = self.rail.as_ref().and_then(|r| r.line(before));
+        self.at = match (line, &self.plane) {
+            (None, _) => self.caught.at,
+            (Some(l), None) => l.foot(self.caught.at),
+            (Some(l), Some(_)) => add(l.through, scale(l.dir, self.far)),
+        };
+        if let Some(p) = &mut self.plane {
+            p.height = dot(sub(self.at, p.origin), p.normal);
+        }
+    }
+}
+
+/// Whether all of the face or edge that was caught is at one height along the line, so that it
+/// does not matter where on it the pointer was.
+fn is_level(scene: &Scene, c: &Caught, line: &Line) -> bool {
+    let along = |d: &V| dot(*d, line.dir).abs();
+    match (c.snap, c.edge.and_then(|e| scene.edges.get(e as usize))) {
+        // On a line no other face is caught.
+        (SnapKind::Face, _) => true,
+        (_, Some(e)) => match &e.curve {
+            Curve::Line { direction } => along(direction) < 1e-9,
+            Curve::Circle { axis, .. } => along(axis) > 1.0 - 1e-9,
+            Curve::Other { .. } => false,
+        },
+        _ => false,
     }
 }
 
@@ -172,7 +329,8 @@ fn name(scene: &Scene, c: &Caught) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Trust {
     Exact,
-    /// Between exact numbers, but a place was pointed at in empty space.
+    /// Between the two places exactly, but the user chose one of them, or the direction or the
+    /// plane it was found with, and not the geometry.
     ByEye,
     /// The exact answer is on its way.
     Estimate,
@@ -196,12 +354,13 @@ impl Run {
     pub fn trust(&self) -> Trust {
         let mut by_eye = false;
         let mut waits = false;
-        for p in &self.points {
+        for p in self.points.iter().flat_map(Point::parts) {
             match &p.known {
                 Known::Roughly(why) => return Trust::Rough(why.clone()),
                 Known::Wanted | Known::Asked(_) => waits = true,
-                Known::Exactly => by_eye |= p.caught.snap == SnapKind::Free,
+                Known::Exactly => {}
             }
+            by_eye |= p.by_eye;
         }
         match (waits, by_eye) {
             (true, _) => Trust::Estimate,
@@ -212,11 +371,10 @@ impl Run {
 
     /// Let every point follow from the one before it, as far as that is known.
     fn settle(&mut self, scene: &Scene) {
-        for i in 1..self.points.len() {
-            let (done, rest) = self.points.split_at_mut(i);
-            if let (Some(before), Some(p)) = (done.last(), rest.first_mut()) {
-                p.follow(scene, before.at);
-            }
+        let mut before = None;
+        for p in &mut self.points {
+            p.follow(scene, before);
+            before = Some(p.at);
         }
     }
 
@@ -225,13 +383,7 @@ impl Run {
         let mut out = Vec::new();
         let mut sure = true;
         for p in &mut self.points {
-            let ready = sure || !p.follows();
-            if let (Known::Wanted, true, Some(Find::On(on))) = (&p.known, ready, p.caught.find) {
-                *number += 1;
-                p.known = Known::Asked(*number);
-                out.push((*number, on));
-            }
-            sure = matches!(p.known, Known::Exactly | Known::Roughly(_));
+            sure = p.ask(sure, number, &mut out);
         }
         out
     }
@@ -239,7 +391,7 @@ impl Run {
     /// The kernel's answer, if it was this run that asked.
     pub fn answer(&mut self, scene: &Scene, request: u64, at: &Result<V, String>) -> bool {
         let asked = Known::Asked(request);
-        let Some(p) = self.points.iter_mut().find(|p| p.known == asked) else {
+        let Some(p) = self.points.iter_mut().find_map(|p| p.asked(&asked)) else {
             return false;
         };
         match at {
@@ -252,11 +404,7 @@ impl Run {
 
     /// The connection was lost: what was not answered is asked again.
     pub fn forget_asked(&mut self) {
-        for p in &mut self.points {
-            if matches!(p.known, Known::Asked(_)) {
-                p.known = Known::Wanted;
-            }
-        }
+        self.points.iter_mut().for_each(Point::forget_asked);
     }
 
     /// The number it is about, mm or degrees.
@@ -337,12 +485,12 @@ impl Run {
         }
         let ends = self.points.iter().map(|p| {
             let at = words::point(p.at);
-            format!("{} ({at})", p.name)
+            format!("{} ({at})", p.name())
         });
         out = format!("{out}, {}", ends.collect::<Vec<_>>().join(" to "));
         match self.trust() {
             Trust::Exact => {}
-            Trust::ByEye => out += ", pointed at by eye",
+            Trust::ByEye => out += " (by eye)",
             Trust::Estimate | Trust::Rough(_) => out += " (estimate)",
         }
         out

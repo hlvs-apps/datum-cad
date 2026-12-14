@@ -1047,7 +1047,10 @@ impl ViewerApp {
         if writing || !raw.events.iter().any(tab) {
             return;
         }
-        if self.measure.keep_direction() {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        if self.measure.keep_direction(scene) {
             raw.events
                 .retain(|e| !matches!(e, egui::Event::Key { key: Key::Tab, .. }));
         }
