@@ -114,7 +114,8 @@ pub fn show(
             row("Area", format!("{} mm²", words::num(f.area)));
         });
         if !of_face {
-            let tip = "Talk about this one face instead of the whole (Alt+click)";
+            let tip = "Talk about this one face instead of the whole (Alt + click)";
+            let tip = words::keys(ui, tip);
             if ui
                 .small_button("Select only this face")
                 .on_hover_text(tip)
@@ -173,6 +174,7 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
         .spacing([12.0, 5.0])
         .show(ui, |ui| {
             for (key, _, what) in keys.into_iter().filter(|k| k.1) {
+                let key = words::keys(ui, key);
                 ui.label(RichText::new(key).color(t.strong));
                 ui.add(egui::Label::new(RichText::new(what).color(t.weak)).wrap());
                 ui.end_row();

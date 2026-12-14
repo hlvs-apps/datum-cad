@@ -308,6 +308,20 @@ fn the_user_can_say_what_they_scroll_with() {
 }
 
 #[test]
+fn a_mac_has_other_keys() {
+    let mut rig = Rig::ready();
+    rig.must_say("Alt + click");
+    rig.h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    // None of our fonts has ⌥. In the browser eframe asks the browser to draw it.
+    rig.h
+        .ctx
+        .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+    rig.settle();
+    rig.must_say("⌥ + click");
+    assert!(!rig.says("Alt"));
+}
+
+#[test]
 fn the_tools_fit_into_a_narrow_view() {
     let mut rig = Rig::sized(
         FakeServer::with(demo::scene(12)),

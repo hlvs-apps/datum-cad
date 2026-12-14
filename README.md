@@ -85,6 +85,15 @@ gets your words together with the source line that made what you clicked. It edi
 builds again, and the page shows the result. You can also hide parts, cut the model open and
 measure exactly. The viewer never changes source itself.
 
+| To | Mouse | Touchpad |
+| --- | --- | --- |
+| turn the model | drag | press and drag, or Shift and two fingers |
+| move it | right or middle drag, or Shift and the wheel | two fingers |
+| zoom to the pointer | wheel | pinch |
+
+The page finds out by itself whether you scroll with a wheel or with two fingers. Where it is wrong
+(a Magic Mouse is a touchpad to macOS), say so under **View → Scrolling**.
+
 The agent starts it. Register it once, then ask the agent to show you a design:
 
 ```sh
