@@ -1604,14 +1604,17 @@ async fn an_answer_about_source_edited_since_says_so() {
     agent.put("query.sh", "answer");
     let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
     assert_eq!(data["stale"], false, "{said}");
-    // Newer than the build, however coarse the file system's clock is.
-    let edited = std::fs::File::options()
+    // Only touched: another time, the same source.
+    let touched = std::fs::File::options()
         .write(true)
         .open(agent.design())
         .unwrap();
-    edited
+    touched
         .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
         .unwrap();
+    let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
+    assert_eq!(data["stale"], false, "{said}");
+    agent.put("plate.datum", "fn mine() {}\n");
     let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
     assert!(
         said.starts_with("STALE: plate.datum was changed after build 1"),
@@ -1719,6 +1722,15 @@ async fn an_answer_is_old_after_a_backup_is_put_back_or_a_file_is_added() {
 
     agent.ok("show", json!({})).await;
     assert!(!agent.stale().await.0);
+    // A design of its own is loaded alone, and so is this one then, as before.
+    agent.put("own.datum", source("5mm"));
+    assert!(!agent.stale().await.0);
+    // Without its `fn main` it belongs to this one.
+    agent.put("own.datum", "fn own() {}\n");
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: own.datum was changed"), "{said}");
+    std::fs::remove_file(there("own.datum")).unwrap();
+    assert!(!agent.stale().await.0);
     agent.put("more.datum", "fn more() {}\n");
     let (_, said) = agent.stale().await;
     assert!(said.starts_with("STALE: more.datum was changed"), "{said}");
@@ -1743,6 +1755,19 @@ async fn an_answer_is_old_after_a_backup_is_put_back_or_a_file_is_added() {
     agent.ok("open", json!({"design": agent.design()})).await;
     agent.put("third.datum", source("6mm"));
     assert!(!agent.stale().await.0);
+    // Until this is the only one left: then the file without a `fn main` is a part of it.
+    for gone in ["other.datum", "third.datum"] {
+        std::fs::remove_file(there(gone)).unwrap();
+    }
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: more.datum was changed"), "{said}");
+
+    // And one that was read with it is not any more, once a second design is there.
+    agent.ok("show", json!({})).await;
+    assert!(!agent.stale().await.0);
+    agent.put("other.datum", source("5mm"));
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: other.datum was changed"), "{said}");
     agent.close().await;
 }
 
@@ -2445,9 +2470,13 @@ async fn an_imported_body_is_said_to_come_from_a_file() {
         seen.said
     );
 
-    // The file is a source like any other.
+    // The file is a source like any other: the same bytes again are no change, others are.
     let step = agent.dir.path().join("cube.step");
-    let text = std::fs::read(&step).unwrap();
+    let mut text = std::fs::read(&step).unwrap();
+    std::fs::write(&step, &text).unwrap();
+    let (_, data) = agent.ok("lookup", json!({"point": [10, 10, 20]})).await;
+    assert_eq!(data["stale"], false);
+    text.push(b'\n');
     std::fs::write(&step, text).unwrap();
     let (said, _) = agent.ok("lookup", json!({"point": [10, 10, 20]})).await;
     assert!(said.starts_with("STALE: cube.step was changed"), "{said}");

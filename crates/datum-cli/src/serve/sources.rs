@@ -5,7 +5,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use datum_core::module::resolve_entry;
 use serde::{Deserialize, Serialize};
+
+use crate::gate_cache::sha_hex;
 
 /// The files of one build, each as the build read it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -22,10 +25,13 @@ pub struct Source {
     pub path: PathBuf,
     /// `None`: it was not there, or not any more what the build had read.
     pub stamp: Option<Stamp>,
+    /// The SHA-256 of what the build has read, in hex; `None` when it read no file.
+    pub content: Option<String>,
 }
 
-/// Tells two versions of a file apart, also when the later one has the older time: a backup put
-/// back, or a copy that keeps its time.
+/// Says without reading a file that it is still the same one, also after a backup with an older
+/// time was put back, or a copy that keeps its time. One with another stamp can still have the same
+/// content: it was saved again, or lies on a drive that numbers its files anew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     pub size: u64,
@@ -40,6 +46,9 @@ pub struct Folder {
     pub path: PathBuf,
     /// The names of the files that were read there, or that are not the design's.
     pub known: Vec<String>,
+    /// The design, when it is a file that was read without the others here: then a new one belongs
+    /// to it only if the loader would take it now.
+    pub alone: Option<PathBuf>,
 }
 
 impl Sources {
@@ -55,12 +64,18 @@ impl Sources {
     /// folder of the design. Asks the disk.
     pub fn changed(&self) -> Option<PathBuf> {
         let changed = |file: &&Source| match Stamp::of(&file.path) {
-            Ok(now) => Some(now) != file.stamp,
+            Ok(now) if Some(now) == file.stamp => false,
+            Ok(now) => {
+                let other_size = file.stamp.is_some_and(|read| read.size != now.size);
+                other_size || file.content.is_none() || content(&file.path) != file.content
+            }
             Err(e) => e.kind() == io::ErrorKind::NotFound,
         };
         let new = |folder: &Folder| {
             let is_new = |path: &PathBuf| !folder.known.contains(&name(path));
-            datum_files(&folder.path).into_iter().find(is_new)
+            let found = datum_files(&folder.path).into_iter().find(is_new)?;
+            let joins = |design: &PathBuf| resolve_entry(design) != *design;
+            folder.alone.as_ref().is_none_or(joins).then_some(found)
         };
         (self.files.iter().find(changed))
             .map(|f| f.path.clone())
@@ -73,17 +88,21 @@ impl Source {
     pub fn now(path: &Path) -> Self {
         Source {
             path: path.to_path_buf(),
+            // The stamp first: what is written after it has another one.
             stamp: Stamp::of(path).ok(),
+            content: content(path),
         }
     }
 
-    /// A file that was read before, as `text`. An edit between that and now shows too.
+    /// A file that was read before, as `text`. An edit between that and now shows too, until it is
+    /// undone.
     #[cfg_attr(not(feature = "occt"), allow(dead_code))]
     pub fn read_as(path: &Path, text: &str) -> Self {
-        // The stamp first: what is written after it has another one.
         let mut source = Source::now(path);
-        if !std::fs::read(path).is_ok_and(|now| now == text.as_bytes()) {
+        let read = Some(sha_hex(text.as_bytes()));
+        if source.content != read {
             source.stamp = None;
+            source.content = read;
         }
         source
     }
@@ -106,6 +125,12 @@ impl Stamp {
             number,
         })
     }
+}
+
+fn content(path: &Path) -> Option<String> {
+    // A pipe would wait for somebody to write into it.
+    let text = path.is_file().then(|| std::fs::read(path))?;
+    Some(sha_hex(&text.ok()?))
 }
 
 /// The files the module loader takes from a folder, in its order.

@@ -16,7 +16,6 @@ use super::query::Exact;
 use super::{
     lookup, picture, ColorDrawArgs, DisplayBuildArgs, DisplayCommand, DisplayRenderArgs, LookupArgs,
 };
-use crate::serve::sources::datum_files;
 use crate::EXIT_INDETERMINATE;
 
 /// The size of a picture `datum draw --color-by` writes: four views of 800 x 600, large
@@ -109,11 +108,9 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
         sets: a.set.clone(),
         wrapper: a.wrapper.clone(),
     };
-    // Listed first: a file that comes while the others are read is a change too.
-    let beside = datum_files(a.design.parent().unwrap_or(Path::new("")));
     let compiled = compile(&a.design, &args);
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
-    let sources = compiled.sources(&a.design, &beside, a.wrapper.as_deref());
+    let sources = compiled.sources(&a.design, a.wrapper.as_deref());
     write(&a.out.join(SOURCES_FILE), &json(&sources)?)?;
     match construct(&a.design, &args, compiled) {
         Outcome::Rejected(diagnostics) => {
