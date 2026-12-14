@@ -514,12 +514,18 @@ pub(super) fn table_of<B: GeometryBackend + ?Sized>(
     // A node's table needs its inputs' tables first. An own stack, not recursion: a design may
     // be thousands of nodes deep, and this may run on a thread with a small stack.
     let mut open = vec![((node, h), None::<Vec<Found>>)];
+    // The nodes on the way down from the first one: each waits for the next. A node that only
+    // lies on the stack beside them waits for nobody, so whoever needs it asks for it again.
+    let mut waiting: BTreeSet<(ShapeId, Handle)> = BTreeSet::new();
     while let Some((at, traced)) = open.pop() {
         if !open.is_empty() && known(backend, at).is_some() {
             continue;
         }
         let found = match traced {
-            Some(found) => found,
+            Some(found) => {
+                waiting.remove(&at);
+                found
+            }
             None => {
                 let found = trace(design, backend, at.0, at.1)?;
                 let mut needed: BTreeSet<(Handle, ShapeId)> = BTreeSet::new();
@@ -529,14 +535,16 @@ pub(super) fn table_of<B: GeometryBackend + ?Sized>(
                     }
                 }
                 // Were the records ever inconsistent (a node waiting for itself), what cannot
-                // be worked out stays approximate.
+                // be worked out stays approximate. This ends: a node is traced once, because
+                // it waits until it has its table.
                 let needed: Vec<_> = needed
                     .into_iter()
                     .map(|(h, node)| (node, h))
-                    .filter(|d| *d != at && !open.iter().any(|(o, _)| o == d))
+                    .filter(|d| *d != at && !waiting.contains(d))
                     .filter(|d| known(backend, *d).is_none())
                     .collect();
                 if !needed.is_empty() {
+                    waiting.insert(at);
                     open.push((at, Some(found)));
                     open.extend(needed.into_iter().map(|d| (d, None)));
                     continue;

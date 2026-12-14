@@ -16,7 +16,7 @@ use datum_core::geom::origin::{FaceOrigin, OriginStep};
 use datum_core::geom::parallel::jobs_adopted;
 use datum_core::geom::{
     face_origins, lower_shape_to, lower_with_placements, member_transforms, BrepDesc, BrepFrame,
-    BrepSurface, GeometryBackend, Handle,
+    BrepSurface, GeometryBackend, Handle, GEOM_CACHE_MIN_BUILD,
 };
 use datum_core::ir::{Design, ShapeId, ShapeKind};
 use datum_core::pipeline::{compile, compile_path};
@@ -601,16 +601,21 @@ fn all_origins(design: &Design, b: &mut OcctBackend) -> Option<AllOrigins> {
     Some(AllOrigins { root, placed })
 }
 
-/// Every shape of `found` has the origins `expected` has for it, with the first difference in
-/// the message. (A compound read back from the cache does not place the pieces of its fuses.)
+/// `found` is `expected`, with the first face that differs in the message.
+fn assert_faces(design: &Design, found: &[FaceOrigin], expected: &[FaceOrigin], how: &str) {
+    assert_eq!(found.len(), expected.len(), "{how}");
+    for (i, (a, b)) in found.iter().zip(expected).enumerate() {
+        let (x, y) = (show(design, a), show(design, b));
+        assert_eq!(a, b, "{how}: face {i}: {x} instead of {y}");
+    }
+}
+
+/// Every shape of `found` has the origins `expected` has for it. (A compound read back from
+/// the cache does not place the pieces of its fuses.)
 fn assert_same(design: &Design, found: &AllOrigins, expected: &AllOrigins, how: &str) {
-    let parts = found.placed.iter().map(|(id, a)| (a, &expected.placed[id]));
-    for (a, b) in std::iter::once((&found.root, &expected.root)).chain(parts) {
-        assert_eq!(a.len(), b.len(), "{how}");
-        for (i, (a, b)) in a.iter().zip(b).enumerate() {
-            let (x, y) = (show(design, a), show(design, b));
-            assert_eq!(a, b, "{how}: face {i}: {x} instead of {y}");
-        }
+    assert_faces(design, &found.root, &expected.root, how);
+    for (id, faces) in &found.placed {
+        assert_faces(design, faces, &expected.placed[id], how);
     }
 }
 
@@ -631,6 +636,21 @@ fn backend(memo: bool, parallel: bool, cache: Option<&Path>) -> OcctBackend {
     // Every cacheable shape is stored, not only the dear ones.
     b.set_geom_cache_min_build(std::time::Duration::ZERO);
     b
+}
+
+/// Hands `check` a backend for every way to come by the shapes of one design other than
+/// building each: copies of what was built, worker threads, and a geometry cache that keeps
+/// what is dear (as every user's does), all of it, or has it already.
+fn on_every_way(mut check: impl FnMut(&str, &mut OcctBackend)) {
+    check("workers", &mut backend(true, true, None));
+    let dir = || tempfile::tempdir().expect("tempdir");
+    let (some, all) = (dir(), dir());
+    let mut b = backend(true, false, Some(some.path()));
+    b.set_geom_cache_min_build(GEOM_CACHE_MIN_BUILD);
+    check("cold cache", &mut b);
+    for how in ["cold cache of every shape", "warm cache"] {
+        check(how, &mut backend(true, false, Some(all.path())));
+    }
 }
 
 /// Many parts with shared, patterned and fused pieces: every reuse path has work.
@@ -949,16 +969,11 @@ fn the_examples_have_exact_origins_on_every_path() {
         let Some(expected) = all_origins(&design, &mut backend(false, false, None)) else {
             continue;
         };
-        let dir = tempfile::tempdir().expect("tempdir");
-        for (how, mut b) in [
-            ("workers", backend(true, true, None)),
-            ("cold cache", backend(true, false, Some(dir.path()))),
-            ("warm cache", backend(true, false, Some(dir.path()))),
-        ] {
-            let found = all_origins(&design, &mut b).expect("lowers");
+        on_every_way(|how, b| {
+            let found = all_origins(&design, b).expect("lowers");
             let how = format!("{} ({how})", path.display());
             assert_same(&design, &found, &expected, &how);
-        }
+        });
         designs += 1;
         let mut b = backend(false, false, None);
         let (h, placements) = lower_with_placements(&design, &mut b).expect("lowers");
@@ -982,6 +997,182 @@ fn the_examples_have_exact_origins_on_every_path() {
     eprintln!("{designs} designs, {faces} faces, {exact} exact, {held} held against the geometry");
     assert!(designs > 40, "{designs}");
     assert!(held * 10 > exact * 9, "{held} of {exact}");
+}
+
+/// What the faces of `root` are made by, as in the census table.
+fn counted(design: &Design, b: &mut OcctBackend, root: ShapeId) -> BTreeMap<String, usize> {
+    let h = lower(design, b, root);
+    let mut out = BTreeMap::new();
+    for o in origins(design, b, root, h) {
+        *out.entry(show(design, &o)).or_default() += 1;
+    }
+    out
+}
+
+// Value: protects=a part made of one shape and a moved, mirrored or nested copy of it names the
+// maker of every face, in the shape and in the copy; fails_when=a node is worked out while
+// another input it shares is still to be done, and goes without it; why_new=no fixture and no
+// example reads a shape twice in one part; seam=none; no_claim=none
+#[test]
+fn a_shape_and_its_copy_in_one_part_both_keep_their_makers() {
+    for (body, expected) in [
+        (
+            "let a = cut(box(20mm, 20mm, 10mm), cylinder(3mm, 40mm, datum_z()));
+             emit fuse(a, mirror(a, 1, 0, 0));",
+            &[
+                ("fuse > cut > box_", 5),
+                ("fuse > cut > cylinder", 1),
+                ("fuse > mirror > cut > box_", 5),
+                ("fuse > mirror > cut > cylinder", 1),
+            ][..],
+        ),
+        (
+            "let a = box(20mm, 20mm, 10mm); emit cut(a, move(a, 5mm, 5mm, 5mm));",
+            &[("cut > box_", 6), ("cut > move_ > box_", 3)],
+        ),
+        (
+            "let a = box(20mm, 20mm, 10mm); let b = move(a, 3mm, 3mm, 3mm);
+             emit fuse(b, fuse(a, b), a);",
+            &[("fuse > fuse > box_", 6), ("fuse > move_ > box_", 6)],
+        ),
+    ] {
+        let design = source(&format!("fn main() {{ process fdm; {body} }}"));
+        let root = emitted(&design);
+        let expected: BTreeMap<String, usize> = expected
+            .iter()
+            .map(|&(path, n)| (path.to_string(), n))
+            .collect();
+        assert_eq!(counted(&design, &mut plain(), root), expected, "{body}");
+        on_every_way(|how, b| {
+            assert_eq!(counted(&design, b, root), expected, "{body} ({how})");
+        });
+    }
+}
+
+/// Random numbers, the same ones in every run.
+struct Dice(u64);
+
+impl Dice {
+    /// One of `0..n`.
+    fn roll(&mut self, n: u64) -> u64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n
+    }
+
+    fn mm(&mut self, lo: u64, hi: u64) -> u64 {
+        lo + self.roll(hi - lo + 1)
+    }
+}
+
+/// A part whose steps read any step before them, so that most shapes are used several times:
+/// beside their own copies, below other copies, and nested in one another.
+fn shared_part(seed: u64) -> String {
+    /// Blanks in one part, so that a part does not double with every step.
+    const MOST: u64 = 9;
+    let mut d = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let (mut body, mut sizes) = (String::new(), Vec::new());
+    for i in 0..2 {
+        let (x, y, z) = (d.mm(10, 20), d.mm(10, 20), d.mm(4, 12));
+        let blank = match d.roll(3) {
+            0 => format!("cylinder({x}mm, {z}mm, datum_z())"),
+            1 => format!("fillet(box({x}mm, {y}mm, {z}mm), 1mm)"),
+            _ => format!("box({x}mm, {y}mm, {z}mm)"),
+        };
+        body += &format!("let s{i} = {blank};\n");
+        sizes.push(1);
+    }
+    for _ in 0..12 {
+        // The last step and any other one.
+        let (last, other) = (sizes.len() - 1, d.roll(sizes.len() as u64) as usize);
+        let (a, b) = (format!("s{last}"), format!("s{other}"));
+        let (size_a, size_b) = (sizes[last], sizes[other]);
+        let axis = ["1, 0, 0", "0, 1, 0", "0, 0, 1"][d.roll(3) as usize];
+        let (x, y, z) = (d.mm(1, 9), d.mm(1, 9), d.mm(1, 5));
+        let (size, step) = match d.roll(9) {
+            0 => (size_b, format!("move({b}, {x}mm, {y}mm, {z}mm)")),
+            1 => (2 * size_a, format!("fuse({a}, mirror({a}, {axis}))")),
+            2 => (
+                size_a + size_b,
+                format!("fuse({a}, move({b}, {x}mm, {y}mm, {z}mm))"),
+            ),
+            3 => (
+                size_b + 2 * size_a,
+                format!("fuse({b}, mirror({a}, {axis}), {a})"),
+            ),
+            4 => (
+                size_a + size_b,
+                format!("cut_opt({a}, move({b}, {x}mm, {y}mm, {z}mm))"),
+            ),
+            5 => (
+                size_a + 1,
+                format!("cut_opt({a}, move(cylinder(3mm, 60mm, datum_z()), {x}mm, {y}mm, -9mm))"),
+            ),
+            6 => (
+                size_a + size_b,
+                format!("fuse({a}, rotate({b}, {axis}, 90deg))"),
+            ),
+            7 => (
+                size_b + 3 * size_a,
+                format!("fuse({b}, linear_pattern({a}, 3, {y}mm, datum_z()))"),
+            ),
+            _ => (
+                2 * size_a,
+                format!("intersect({a}, move({a}, {x}mm, {y}mm, {z}mm))"),
+            ),
+        };
+        if size <= MOST {
+            body += &format!("let s{} = {step};\n", sizes.len());
+            sizes.push(size);
+        }
+    }
+    format!(
+        "fn main() {{ process fdm;\n{body}emit s{};\n}}",
+        sizes.len() - 1
+    )
+}
+
+// Value: protects=origins are the same on every path and TRUE, whatever shapes a part shares
+// between its steps; fails_when=the answer depends on which input is worked out first, on what
+// the cache holds, or names a step that does not have the surface; why_new=the fixtures and the
+// examples read a shape once; seam=none; no_claim=designs the kernel does not build (they are
+// left out, few)
+#[test]
+fn parts_that_share_shapes_have_true_origins_on_every_path() {
+    let _turn = workers_for_me();
+    let (mut built, mut exact, mut held) = (0, 0, 0);
+    let seeds = 1..=60;
+    for seed in seeds.clone() {
+        let src = shared_part(seed);
+        let design = source(&src);
+        let root = emitted(&design);
+        let mut b = plain();
+        let Ok((h, _)) = lower_shape_to(&design, &mut b, root) else {
+            continue;
+        };
+        built += 1;
+        let expected = origins(&design, &mut b, root, h);
+        assert!(expected.iter().all(|o| o.exact), "seed {seed}: {src}");
+        exact += expected.len();
+        let (checked, wrong) = held_against_the_geometry(&design, &mut b, root, h);
+        assert!(wrong.is_empty(), "seed {seed}: {wrong:?}\n{src}");
+        held += checked;
+        on_every_way(|how, b| {
+            let h = lower(&design, b, root);
+            let found = origins(&design, b, root, h);
+            let how = format!("seed {seed} ({how}): {src}");
+            assert_faces(&design, &found, &expected, &how);
+        });
+    }
+    eprintln!(
+        "{built} of {} parts, {exact} faces, {held} held",
+        seeds.count()
+    );
+    assert!(built > 50, "{built}");
+    // Some parts have no exact description to hold a face against.
+    assert!(held * 10 > exact * 8, "{held} of {exact}");
 }
 
 // Value: protects=origins go with their shapes when the arena releases them, so a shape in a
