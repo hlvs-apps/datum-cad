@@ -892,7 +892,8 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
                     lines.push(said);
                     data["parts"] = parts;
                 }
-                lines.push(coverage(*faces_exact, *faces));
+                let imported = scene.map_or(0, |s| s.vague_faces().0);
+                lines.push(coverage(*faces_exact, imported, *faces));
             }
             if !warnings.is_empty() {
                 lines.push(format!(
@@ -958,16 +959,29 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
     }
 }
 
-/// How far a click can be trusted to name the step that made the face.
-fn coverage(exact: u64, all: u64) -> String {
+/// How far a click can be trusted to name the step that made the face. `imported`: how many of
+/// the others belong to bodies read from a file.
+fn coverage(exact: u64, imported: u64, all: u64) -> String {
     if exact >= all {
         return format!("Every face ({all}) knows the source line that made it.");
     }
-    format!(
-        "{exact} of {all} faces ({}%) know the source line that made them; for the rest a click \
-         names only the operation they came through.",
+    let mut said = format!(
+        "{exact} of {all} faces ({}%) know the source line that made them.",
         (exact * 100) / all.max(1)
-    )
+    );
+    if imported > 0 {
+        said.push_str(&format!(
+            " {imported} are of bodies read from a file: datum did not build those, so no source \
+             line belongs to a single face."
+        ));
+    }
+    let rest = all.saturating_sub(exact).saturating_sub(imported);
+    if rest > 0 {
+        said.push_str(&format!(
+            " For {rest} a click names only the operation they came through."
+        ));
+    }
+    said
 }
 
 /// The parts, one line per name.

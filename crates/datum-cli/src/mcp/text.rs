@@ -2,8 +2,8 @@
 //! every answer must be enough to act on by itself.
 
 use datum_view_proto::{
-    BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, Measurement, NodeRole, PickContext,
-    PickScope, PickedNode, Scene, SectionPlane, SourceRef, Surface, ViewState,
+    read_from_file, BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, Measurement, NodeRole,
+    PickContext, PickScope, PickedNode, Scene, SectionPlane, SourceRef, Surface, ViewState,
 };
 use serde_json::{json, Value};
 
@@ -275,6 +275,13 @@ pub fn found(p: &PickContext) -> String {
     lines.join("\n")
 }
 
+const FROM_FILE: &str = "\
+    from a file: datum did not build this body, so no source line belongs to a single face; the \
+    line above is the one that reads the file";
+const APPROXIMATE: &str = "\
+    approximate: an operation without face history stands in between, so the step named here is \
+    that operation, not necessarily the one that drew this face";
+
 fn what(p: &PickContext, face_label: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let part = p.path.iter().rev().find(|n| n.role == NodeRole::Part);
@@ -313,11 +320,8 @@ fn what(p: &PickContext, face_label: &str) -> Vec<String> {
     if let Some(f) = &p.face {
         lines.push(format!("{face_label}: {}", face(f)));
         if !f.exact {
-            lines.push(
-                "approximate: an operation without face history stands in between, so the step \
-                 named here is that operation, not necessarily the one that drew this face"
-                    .to_string(),
-            );
+            let from_file = p.path.last().is_some_and(|n| read_from_file(&n.kind));
+            lines.push(if from_file { FROM_FILE } else { APPROXIMATE }.to_string());
         }
     }
     lines
@@ -572,6 +576,21 @@ mod tests {
             "{said}"
         );
         assert_eq!(pick_json(&sample::pick(), Some(7))["stale"], true);
+    }
+
+    /// Sending the agent to look for the line that drew a face of a bought part costs it a
+    /// search that cannot end.
+    #[test]
+    fn a_face_of_an_imported_body_is_not_called_approximate() {
+        let mut click = sample::pick();
+        click.face.as_mut().unwrap().exact = false;
+        assert!(pick(&click, Some(5)).contains("approximate: an operation"));
+        click.path.last_mut().unwrap().kind = "import_assembly".into();
+        let said = pick(&click, Some(5));
+        assert!(
+            said.contains("datum did not build this body") && !said.contains("approximate"),
+            "{said}"
+        );
     }
 
     #[test]

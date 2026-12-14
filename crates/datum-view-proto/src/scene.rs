@@ -36,6 +36,12 @@ pub struct SourceRef {
     pub excerpt: String,
 }
 
+/// Whether a node of this [`Node::kind`] is a body read from a file (a STEP or STL). datum did
+/// not build it, so no source line belongs to one of its faces, only to the whole body.
+pub fn read_from_file(kind: &str) -> bool {
+    matches!(kind, "import_geometry" | "import_assembly")
+}
+
 /// What a node stands for in the pick hierarchy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeRole {
@@ -211,6 +217,18 @@ impl Scene {
         }
         path.reverse();
         path
+    }
+
+    /// How many faces have no exact origin, as (of bodies read from a file, of bodies an
+    /// operation without face history made).
+    pub fn vague_faces(&self) -> (u64, u64) {
+        let vague = self.faces.iter().filter(|f| !f.exact);
+        let of_file = |f: &&Face| {
+            let node = self.nodes.get(f.node as usize);
+            node.is_some_and(|n| read_from_file(&n.kind))
+        };
+        let (read, rest): (Vec<&Face>, Vec<&Face>) = vague.partition(of_file);
+        (read.len() as u64, rest.len() as u64)
     }
 
     /// The part `node` belongs to (itself when it is one).

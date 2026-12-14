@@ -84,14 +84,22 @@ fn an_approximate_face_is_called_so() {
     rig.must_say("No line of the source makes this directly");
 
     // A file has no inputs.
-    let mut read = demo::scene(13);
-    let screw = demo::node(&read, "M6x20_ISO4762", 0);
-    read.nodes[screw as usize].kind = "import_geometry".into();
-    rig.server.get().rebuilt(read);
-    rig.settle();
-    rig.hit("M6x20_ISO4762", 0, "alt");
-    assert!(tag(&rig));
-    rig.must_say("This shape was read from a file");
+    for kind in ["import_geometry", "import_assembly"] {
+        let mut read = demo::scene(13);
+        let screw = demo::node(&read, "M6x20_ISO4762", 0);
+        read.nodes[screw as usize].kind = kind.into();
+        rig.server.get().rebuilt(read);
+        rig.settle();
+        rig.hit("M6x20_ISO4762", 0, "alt");
+        assert!(!tag(&rig));
+        rig.must_say("comes from a file, datum did not build it");
+        rig.must_say("no source line belongs to a single face");
+        assert!(!rig.says("does not record which of its inputs"));
+        // The bar speaks of the same faces.
+        rig.must_say("of faces: read from a file");
+        rig.server.get().rebuilt(demo::scene(14));
+        rig.settle();
+    }
 }
 
 #[test]

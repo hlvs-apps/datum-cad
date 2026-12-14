@@ -1,7 +1,7 @@
 //! `datum lookup <design> --at x,y,z`: what lies at a point, in words and as JSON.
 
 use datum_core::geom::GeometryResult;
-use datum_view_proto::{ChainStep, Face, Found, NodeRole, SourceRef, Surface};
+use datum_view_proto::{read_from_file, ChainStep, Face, Found, NodeRole, SourceRef, Surface};
 use serde::Serialize;
 
 use super::query::Exact;
@@ -66,9 +66,14 @@ fn hit(out: &mut String, f: &Found, with_step: bool) {
         line("surface", &surface(&face.surface));
         line("face", &facts(face));
         if !face.exact {
+            let from_file = f.pick.path.last().is_some_and(|n| read_from_file(&n.kind));
             line(
                 "origin",
-                "approximate: the kernel cannot tell which step inside this one made the face",
+                if from_file {
+                    "a file: datum did not build this body, no source line belongs to one face"
+                } else {
+                    "approximate: the kernel cannot tell which step inside this one made the face"
+                },
             );
         }
     }

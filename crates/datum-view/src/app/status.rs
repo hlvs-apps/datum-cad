@@ -220,18 +220,39 @@ impl ViewerApp {
         if vague == 0 {
             return;
         }
+        let read = self.scene.as_ref().map_or(0, |s| s.vague_faces().0);
+        let read = read.min(vague);
+        let made = vague - read;
         let share = match vague * 100 / faces {
             0 => "Under 1 %".to_owned(),
             p => format!("{p} %"),
         };
-        ui.weak(format!("{share} of faces: origin approximate"))
-            .on_hover_text(format!(
-                "For {} of {} faces datum knows only the operation they came out of, not the \
-                 exact step inside it. A click on such a face selects that operation, and the \
-                 details say “approximate”. Clicks on all other faces are exact.",
-                words::count(vague),
-                words::count(*faces)
+        let all = words::count(*faces);
+        let mut tip = Vec::new();
+        if read > 0 {
+            tip.push(format!(
+                "{} of {all} faces belong to bodies read from a file. datum did not build them, \
+                 so no source line belongs to a single face; a click names the line that reads \
+                 the file.",
+                words::count(read),
             ));
+        }
+        if made > 0 {
+            tip.push(format!(
+                "For {} of {all} faces datum knows only the operation they came out of, not the \
+                 exact step inside it. A click on such a face selects that operation, and the \
+                 details say “approximate”.",
+                words::count(made),
+            ));
+        }
+        tip.push("Clicks on all other faces are exact.".to_owned());
+        let what = if made == 0 {
+            "read from a file"
+        } else {
+            "origin approximate"
+        };
+        ui.weak(format!("{share} of faces: {what}"))
+            .on_hover_text(tip.join("\n\n"));
         ui.add_space(6.0);
     }
 
