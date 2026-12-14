@@ -31,6 +31,15 @@ pub fn deg(v: f64) -> String {
     format!("{}°", num(v))
 }
 
+/// Keys as they are printed on the keyboard of this computer: a Mac has ⌥ for Alt.
+pub fn keys(ui: &egui::Ui, text: &str) -> String {
+    if ui.ctx().os().is_mac() {
+        text.replace("Alt", "⌥")
+    } else {
+        text.to_owned()
+    }
+}
+
 /// Big numbers in groups of three: `1 204 553`.
 pub fn count(n: u64) -> String {
     let digits = n.to_string();

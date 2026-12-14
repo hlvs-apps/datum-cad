@@ -49,6 +49,7 @@ use self::section::{Along, Section};
 use self::selection::{Pick, Selection};
 use self::tree::Tree;
 use self::view::View3d;
+use crate::scroll::Scrolling;
 use crate::viewport::palette;
 use crate::viewport::{Look, Marked, Snap, Viewport, ViewportOutput};
 
@@ -57,6 +58,9 @@ const NARROW: f32 = 900.0;
 
 /// A press and release longer than this, in seconds, is not a click any more.
 const CLICK: f64 = 0.8;
+
+/// Under this name the browser remembers what the user scrolls with.
+const SCROLLING: &str = "datum-scrolling";
 
 /// The app, the same in the browser and natively.
 pub struct ViewerApp {
@@ -94,6 +98,7 @@ pub struct ViewerApp {
     selection: Selection,
     measure: Measure,
     section: Section,
+    scrolling: Scrolling,
     draft: Draft,
     /// Sent and not yet seen in the server's list; sent again after a reconnect, which the
     /// `client_id` makes harmless.
@@ -167,6 +172,7 @@ enum Action {
     Look(NamedView),
     Perspective(bool),
     Colors(ColorBy),
+    Scrolling(Scrolling),
     Measure(bool),
     ClearMeasures,
     Unmeasure(usize),
@@ -191,7 +197,19 @@ impl ViewerApp {
         if let Some(gpu) = &cc.wgpu_render_state {
             view.attach_gpu(gpu.clone());
         }
-        Self::with(Link::new(server, link::dial()), Box::new(view), instance())
+        let mut app = Self::with(Link::new(server, link::dial()), Box::new(view), instance());
+        let chosen = cc.storage.and_then(|s| s.get_string(SCROLLING));
+        for (how, name, _) in overlay::SCROLLING {
+            if chosen.as_deref() == Some(name) {
+                app.scroll_with(how);
+            }
+        }
+        app
+    }
+
+    fn scroll_with(&mut self, how: Scrolling) {
+        self.scrolling = how;
+        self.view.set_scrolling(how);
     }
 
     fn with(link: Link, view: Box<dyn View3d>, instance: String) -> Self {
@@ -217,6 +235,7 @@ impl ViewerApp {
             selection: Selection::default(),
             measure: Measure::default(),
             section: Section::default(),
+            scrolling: Scrolling::Auto,
             draft: Draft::default(),
             outbox: Vec::new(),
             instance,
@@ -599,7 +618,11 @@ impl ViewerApp {
                                 overlay::measurements(ui, &self.measure, online, &mut out);
                             }
                             Some(s) => {
-                                inspector::show(ui, s, &self.selection, self.alone, &mut out);
+                                let hints = inspector::Hints {
+                                    alone: self.alone,
+                                    scrolling: self.scrolling,
+                                };
+                                inspector::show(ui, s, &self.selection, &hints, &mut out);
                             }
                             None => {
                                 ui.weak("Details of what you click appear here.");
@@ -884,6 +907,7 @@ impl ViewerApp {
             section: &mut self.section,
             color_by: self.look.color_by,
             camera: self.view.camera(),
+            scrolling: self.scrolling,
             face: cut_face(&scene, &self.selection),
         };
         overlay::toolbar(ui, rect, &mut tools, out);
@@ -1058,6 +1082,7 @@ impl ViewerApp {
                 self.link.send(&ClientMsg::SaveParams);
             }
             Action::ShowProblems(on) => self.problems = on,
+            Action::Scrolling(how) => self.scroll_with(how),
             _ => {}
         }
     }
@@ -1172,7 +1197,18 @@ impl eframe::App for ViewerApp {
         self.listen(ctx);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let before = self.scrolling;
         self.window(ui);
+        if self.scrolling == before {
+            return;
+        }
+        // At once: a tab can be closed at any time.
+        let chosen = overlay::SCROLLING
+            .iter()
+            .find(|(how, ..)| *how == self.scrolling);
+        if let (Some(storage), Some((_, name, _))) = (frame.storage_mut(), chosen) {
+            storage.set_string(SCROLLING, (*name).to_owned());
+        }
     }
 }
