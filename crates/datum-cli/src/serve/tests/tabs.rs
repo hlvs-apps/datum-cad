@@ -143,6 +143,67 @@ async fn a_new_tab_and_a_reconnected_one_get_the_whole_state() {
     }
 }
 
+/// While the user writes, nobody but their tab knows which builds they clicked on. What it names
+/// is there however often the agent builds, until it names it no more or is gone.
+#[tokio::test]
+async fn a_build_is_kept_while_a_tab_refers_to_it() {
+    let bench = Bench::new().await;
+    let there = async || {
+        let mut there = Vec::new();
+        for generation in 1..=bench.session.status().await.unwrap().build.generation {
+            if bench.session.scene_of(generation).await.is_some() {
+                there.push(generation);
+            }
+        }
+        there
+    };
+    async fn says(tab: &mut Browser, builds: &[u64]) {
+        let builds = builds.to_vec();
+        tab.say(&ClientMsg::RefersTo { builds }).await;
+        // Frames are taken in order, and this one is refused.
+        tab.say(&ClientMsg::SaveParams).await;
+        tab.until(failed).await;
+    }
+    bench.show().await;
+    let mut tab = Browser::connect(&bench).await;
+    tab.greeting().await;
+    let mut other = Browser::connect(&bench).await;
+    other.greeting().await;
+    says(&mut tab, &[1]).await;
+    for _ in 2..=5 {
+        bench.show().await;
+    }
+    // The fourth was on screen last: a tab may be about to name it.
+    assert_eq!(there().await, [1, 4, 5]);
+    says(&mut other, &[4, 5]).await;
+    says(&mut tab, &[1, 5]).await;
+    for _ in 6..=8 {
+        bench.show().await;
+    }
+    assert_eq!(there().await, [1, 4, 5, 7, 8]);
+
+    says(&mut tab, &[5, 8]).await;
+    assert_eq!(there().await, [4, 5, 7, 8]);
+    drop(other);
+    soon(async {
+        while bench.session.status().await.unwrap().viewers != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    bench.show().await;
+    assert_eq!(there().await, [5, 8, 9]);
+
+    // The message has arrived: from here on it is what needs the build.
+    tab.say(&ClientMsg::Send(message("a", 5))).await;
+    says(&mut tab, &[9]).await;
+    bench.show().await;
+    assert_eq!(there().await, [5, 9, 10]);
+    bench.session.inbox(Duration::ZERO).await.unwrap().confirm();
+    bench.session.reply(1, "done".into()).await.unwrap();
+    assert_eq!(there().await, [9, 10]);
+}
+
 #[tokio::test]
 async fn two_tabs_send_at_once() {
     let bench = Bench::new().await;

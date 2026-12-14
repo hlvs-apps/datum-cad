@@ -112,6 +112,8 @@ pub(crate) struct Entry {
 pub(crate) enum Why {
     /// It was clicked on this other build, and the picture's has nothing that surely is the same.
     NotThere(u64),
+    /// It was clicked on this other build, which is not kept any more: nobody can look for it.
+    Gone(u64),
     /// Another pick is the same thing, or everything in it, and has the colour.
     Same(usize),
     HiddenByUser,
@@ -229,8 +231,10 @@ fn place(
     scenes: &BTreeMap<u64, Arc<Scene>>,
     things: &BTreeMap<u64, Vec<usize>>,
 ) -> Result<Place, Why> {
+    let Some(its_scene) = scenes.get(&p.generation) else {
+        return Err(Why::Gone(p.generation));
+    };
     let found = || {
-        let its_scene = scenes.get(&p.generation)?;
         let thing = things[&p.generation].get(p.node as usize)?;
         let here = things[&scene.generation].iter().position(|t| t == thing)?;
         let node = u32::try_from(here).ok()?;

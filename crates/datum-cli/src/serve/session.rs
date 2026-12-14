@@ -10,7 +10,7 @@
 //! was already on its way when a newer build started carries an older generation and is
 //! dropped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -130,6 +130,11 @@ pub(super) enum Cmd {
     Detach {
         id: u64,
     },
+    /// A tab needs these builds, and no longer those it named before.
+    RefersTo {
+        tab: u64,
+        builds: BTreeSet<u64>,
+    },
     /// A tab sent a message.
     Send {
         message: ViewerMessage,
@@ -158,6 +163,13 @@ pub(super) struct Tab {
     pub outbox: Arc<Outbox>,
     id: u64,
     cmds: mpsc::UnboundedSender<Cmd>,
+}
+
+impl Tab {
+    pub fn refers_to(&self, builds: Vec<u64>) {
+        let (tab, builds) = (self.id, builds.into_iter().collect());
+        let _ = self.cmds.send(Cmd::RefersTo { tab, builds });
+    }
 }
 
 impl Drop for Tab {
@@ -269,6 +281,8 @@ pub(super) struct Session {
     unread: watch::Sender<Unread>,
 
     tabs: BTreeMap<u64, Arc<Outbox>>,
+    /// The builds each tab said it needs.
+    referred: BTreeMap<u64, BTreeSet<u64>>,
     next_tab: u64,
     /// One save at a time.
     saving: Arc<tokio::sync::Mutex<()>>,
@@ -308,6 +322,7 @@ impl Session {
             inbox: Vec::new(),
             pushers: Vec::new(),
             tabs: BTreeMap::new(),
+            referred: BTreeMap::new(),
             next_tab: 0,
             saving: Arc::default(),
         })
@@ -467,9 +482,18 @@ impl Session {
             Cmd::Attach { reply } => {
                 let _ = reply.send(self.attach());
             }
+            // Until the next build the files stay: a tab that only lost its connection comes
+            // back and names them again.
             Cmd::Detach { id } => {
                 self.tabs.remove(&id);
+                self.referred.remove(&id);
                 tracing::info!(tab = id, tabs = self.tabs.len(), "disconnected");
+            }
+            Cmd::RefersTo { tab, builds } => {
+                if self.tabs.contains_key(&tab) {
+                    self.referred.insert(tab, builds);
+                    self.forget();
+                }
             }
             Cmd::Send { message, reply } => self.take_in(message, reply),
             Cmd::Ended(ended) => self.ended(*ended),
@@ -751,13 +775,17 @@ impl Session {
         }
     }
 
-    /// Delete the files of builds that nothing points to any more. The one that was on screen
-    /// last stays: what the user picked there may be in a message they are still writing.
+    /// Delete the files of builds that nothing points to any more: no message without an answer
+    /// and no tab. The one that was on screen last stays: a tab that is just getting it has not
+    /// named it yet.
     fn forget(&mut self) {
         let last = self.kept.keys().next_back().copied();
-        let messages = &self.messages;
-        self.kept
-            .retain(|generation, _| Some(*generation) == last || messages.need(*generation));
+        let (messages, referred) = (&self.messages, &self.referred);
+        self.kept.retain(|generation, _| {
+            Some(*generation) == last
+                || messages.need(*generation)
+                || referred.values().any(|builds| builds.contains(generation))
+        });
     }
 
     // -----------------------------------------------------------------------

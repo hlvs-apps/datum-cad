@@ -369,8 +369,8 @@ impl SessionHandle {
         self.ask(|reply| Cmd::Scene { reply }).await.ok().flatten()
     }
 
-    /// The scene of build `generation`. The one on screen, the one before it and those that a
-    /// message without an answer is about are there; `None` for any other.
+    /// The scene of build `generation`. The one on screen, the one before it and those that a tab
+    /// or a message without an answer refers to are there; `None` for any other.
     pub async fn scene_of(&self, generation: u64) -> Option<Arc<Scene>> {
         let kept = self.ask(move |reply| Cmd::SceneOf { generation, reply });
         match kept.await.ok().flatten()? {

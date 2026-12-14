@@ -608,12 +608,12 @@ fn picks_of_two_builds_are_found_in_each_other() {
             assert_eq!(entry(picture, "body").color, "light yellow");
         }
 
-        // The older build is gone: its picture too, and what was clicked in it has no place.
+        // The older build is gone: its picture too, and nobody can say where its pick is now.
         let left = BTreeMap::from([(build, new.clone())]);
         let mut drawn = draw(&m, &left, false).pictures;
         assert_eq!(drawn[0].as_ref().err(), Some(&NoPicture::Gone(1)));
         let second = drawn.remove(1).ok().unwrap();
-        assert_eq!(second.missing, [(0, Why::NotThere(1))]);
+        assert_eq!(second.missing, [(0, Why::Gone(1))]);
     }
 }
 

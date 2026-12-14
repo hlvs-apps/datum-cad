@@ -103,6 +103,8 @@ pub struct ViewerApp {
     /// Sent and not yet seen in the server's list; sent again after a reconnect, which the
     /// `client_id` makes harmless.
     outbox: Vec<ViewerMessage>,
+    /// What this connection was told by [`ClientMsg::RefersTo`].
+    referred: BTreeSet<u64>,
     /// Makes `client_id`s unique among all tabs and page loads.
     instance: String,
     sent: u64,
@@ -238,6 +240,7 @@ impl ViewerApp {
             scrolling: Scrolling::Auto,
             draft: Draft::default(),
             outbox: Vec::new(),
+            referred: BTreeSet::new(),
             instance,
             sent: 0,
             params_panel: ParamsPanel::default(),
@@ -288,6 +291,7 @@ impl ViewerApp {
     /// mention is gone.
     fn resync(&mut self) {
         self.reconnected = true;
+        self.referred.clear();
         self.messages.clear();
         self.agent = None;
         self.params = None;
@@ -676,10 +680,26 @@ impl ViewerApp {
                 query,
             });
         }
+        self.refer();
         if ui.memory(|m| m.has_focus(messages::box_id())) {
             self.wrote = self.now;
         }
         self.keys_taken = ui.ctx().text_edit_focused() || ui.ctx().any_popup_open();
+    }
+
+    /// Say which builds the server must keep, when they are others than before.
+    fn refer(&mut self) {
+        let shown = self.scene.iter().map(|s| s.generation);
+        let kept = self.draft.kept.iter().map(|p| p.generation);
+        let sent = self.outbox.iter().flat_map(ViewerMessage::builds);
+        // What is selected is of the build on screen.
+        let builds: BTreeSet<u64> = shown.chain(kept).chain(sent).filter(|b| *b > 0).collect();
+        let msg = ClientMsg::RefersTo {
+            builds: builds.iter().copied().collect(),
+        };
+        if builds != self.referred && self.link.send(&msg) {
+            self.referred = builds;
+        }
     }
 
     fn trouble(&self) -> Option<problems::Trouble<'_>> {

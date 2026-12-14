@@ -170,6 +170,58 @@ fn a_draft_and_its_pick_survive_a_rebuild_unchanged() {
     assert_eq!(server.sent()[0].picks, [before]);
 }
 
+/// The server deletes what nobody needs, and only this page knows what is being written about.
+#[test]
+fn the_server_is_told_which_builds_a_draft_is_about() {
+    let mut rig = Rig::ready();
+    let told = |rig: &Rig| {
+        let server = rig.server.get();
+        let all = server.heard.iter().filter_map(|m| match m {
+            ClientMsg::RefersTo { builds } => Some(builds.clone()),
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    let rebuild = |rig: &mut Rig, build| {
+        rig.server.get().rebuilt(demo::scene(build));
+        rig.settle();
+    };
+    assert_eq!(told(&rig), [[12]]);
+    // Picked, but nothing written: the next build clears it.
+    rig.hit("bore_hole", 2, "");
+    rebuild(&mut rig, 13);
+    rig.hit("bore_hole", 2, "");
+    rig.type_message("Align this");
+    rebuild(&mut rig, 14);
+    rebuild(&mut rig, 15);
+    rig.hit("2102_leg", 0, "shift");
+    assert_eq!(told(&rig)[1..], [vec![13], vec![13, 14], vec![13, 15]]);
+
+    // A new connection knows nothing, and a message on its way is still needed.
+    rig.server.get().mute = true;
+    rig.click("Send");
+    rebuild(&mut rig, 16);
+    rig.server.get().hang_up();
+    for _ in 0..60 {
+        rig.h.step();
+    }
+    rig.settle();
+    assert_eq!(rig.server.get().dials, 2);
+    assert_eq!(told(&rig)[4..], [vec![13, 15, 16], vec![13, 15, 16]]);
+    // It arrived: now the server needs them itself.
+    rig.server.get().mute = false;
+    let sent = rig.server.get().sent()[0].clone();
+    rig.server.get().say(ServerMsg::Message(MessageRecord {
+        id: 1,
+        message: sent,
+        state: MessageState::Queued,
+        replies: vec![],
+        sent_at_generation: None,
+    }));
+    rig.settle();
+    assert_eq!(told(&rig).last(), Some(&vec![16]));
+}
+
 #[test]
 fn a_new_click_replaces_an_old_pick_and_shift_adds_to_it() {
     let mut rig = Rig::ready();

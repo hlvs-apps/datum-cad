@@ -1093,6 +1093,71 @@ async fn an_id_in_a_picture_is_of_the_build_in_the_picture() {
     agent.close().await;
 }
 
+/// The agent builds twice while the user is still writing. Their tab says what the message is
+/// about, so every picture can be drawn. Without that the first build is gone, and then nothing
+/// is said of where its things are now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_is_being_written_about_has_its_picture() {
+    let agent = Agent::new().await;
+    agent.scene(&demo::machine());
+    let (mut tab, _) = agent.open().await;
+    let pick = |generation: u64, which: usize| {
+        let scene = Scene {
+            generation,
+            ..demo::machine()
+        };
+        let view = seen_from(&scene, [1.0, -1.0, 1.0], [1000.0, 700.0], false);
+        let (face, at) = two_faces(&scene)[which];
+        click_on(&scene, face, at, &view)
+    };
+    let picks = [pick(1, 0), pick(3, 1)];
+    let view = picks[1].view.clone().unwrap();
+    tab.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    for _ in 0..2 {
+        agent.ok("show", json!({})).await;
+    }
+    tab.send_from("a", "this to that", picks.to_vec(), view.clone())
+        .await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let seen = pictures(&agent.call("user_view", json!({"message_id": 1})).await);
+    assert!(
+        seen[0].said.contains("It shows build 1, the one they"),
+        "{}",
+        seen[0].said
+    );
+    for picture in &seen {
+        assert!(
+            picture.said.contains("FIRST PICK: disc in wheel"),
+            "{}",
+            picture.said
+        );
+    }
+
+    tab.say(&ClientMsg::RefersTo { builds: vec![3] }).await;
+    agent
+        .ok("reply", json!({"message_id": 1, "text": "Done."}))
+        .await;
+    tab.send_from("b", "this to that", picks.to_vec(), view)
+        .await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let result = agent.call("user_view", json!({"message_id": 2})).await;
+    let said: Vec<&str> = (result.content.iter())
+        .filter_map(|c| Some(c.as_text()?.text.as_str()))
+        .collect();
+    assert!(
+        said[1].starts_with("Picture 1 of 2: none. The user clicked on build 1"),
+        "{said:?}"
+    );
+    assert!(
+        said[2].contains(
+            "NOT IN THIS PICTURE: disc in wheel (red, first pick): it was clicked on build 1, and \
+             the geometry of that build is not kept any more, so it could not be looked for here."
+        ),
+        "{said:?}"
+    );
+    agent.close().await;
+}
+
 /// Another design is open and its source has errors: what the user clicked before is not on
 /// screen, and neither is anything else.
 #[tokio::test(flavor = "multi_thread")]

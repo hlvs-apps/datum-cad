@@ -94,11 +94,14 @@ fn same_colours(drawn: &Drawn, scenes: &BTreeMap<u64, Arc<Scene>>) -> String {
     ));
     if !drawn.not_in_all.is_empty() {
         const NAMED: usize = 10;
-        let mut names: Vec<String> = (drawn.not_in_all.iter().take(NAMED))
+        let mut names: Vec<String> = (drawn.not_in_all.iter())
             .filter_map(|(build, node)| Some((build, node, scenes.get(build)?)))
             .map(|(build, node, scene)| format!("{} of build {build}", in_part(scene, *node)))
             .collect();
-        if let Some(more) = drawn.not_in_all.len().checked_sub(NAMED).filter(|n| *n > 0) {
+        // The holes of one loop.
+        names.dedup();
+        if names.len() > NAMED {
+            let more = names.split_off(NAMED).len();
             names.push(format!("{more} more"));
         }
         said.push_str(&format!(
@@ -134,8 +137,8 @@ fn no_picture(why: &NoPicture) -> String {
     match why {
         NoPicture::Gone(build) => format!(
             "none. The user clicked on build {build}, and its geometry is not kept any more: it \
-             is while a message about it waits for an answer, and as long as it is the last \
-             build before the one on screen."
+             is while they write about it and until the message is answered, but not when their \
+             page was closed or lost its connection in between."
         ),
         NoPicture::Empty => "none. The 3D view showed nothing at that moment.".to_string(),
     }
@@ -165,7 +168,7 @@ fn none_at_all(record: &MessageRecord, why: &[NoPicture]) -> String {
          in the message: go by its source line and names, or call render for the design as it is \
          now",
         record.id,
-        builds.join(" and ")
+        listed(builds)
     )
 }
 
@@ -359,6 +362,10 @@ fn reason(scene: &Scene, why: &Why) -> String {
         Why::NotThere(build) => format!(
             "it was clicked on build {build}, and nothing in build {} is surely the same",
             scene.generation
+        ),
+        Why::Gone(build) => format!(
+            "it was clicked on build {build}, and the geometry of that build is not kept any \
+             more, so it could not be looked for here"
         ),
         Why::Same(other) => format!(
             "it is the same thing as the {}, which has the colour ({})",
