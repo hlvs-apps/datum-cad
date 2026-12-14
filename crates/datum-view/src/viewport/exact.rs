@@ -276,6 +276,12 @@ fn field(surface: &Surface, p: Vec3) -> Option<(f64, Vec3)> {
     }
 }
 
+/// The direction out of the surface at a point of it. `None` for a free-form surface, and on an
+/// axis.
+pub fn normal(surface: &Surface, p: Vec3) -> Option<Vec3> {
+    field(surface, p).map(|(_, up)| up)
+}
+
 /// Whether [`field`] knows this kind of surface.
 pub fn has_formula(surface: &Surface) -> bool {
     !matches!(surface, Surface::Other { .. })

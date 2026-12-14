@@ -317,13 +317,13 @@ pub fn nearest_on(a: Vec3, b: Vec3, ray: &Ray) -> Vec3 {
 /// Ray against triangle after Woop, Benthin and Wald ("Watertight Ray/Triangle
 /// Intersection"): a ray through a shared edge or corner always hits one of the triangles
 /// there, so no ray slips through a closed surface.
-struct Shear {
+pub struct Shear {
     axes: [usize; 3],
     s: [f64; 3],
 }
 
 impl Shear {
-    fn new(dir: Vec3) -> Shear {
+    pub fn new(dir: Vec3) -> Shear {
         let mut z = 0;
         for k in 1..3 {
             if dir[k].abs() > dir[z].abs() {
@@ -337,7 +337,7 @@ impl Shear {
         }
     }
 
-    fn hit(&self, origin: Vec3, corners: [Vec3; 3]) -> Option<f64> {
+    pub fn hit(&self, origin: Vec3, corners: [Vec3; 3]) -> Option<f64> {
         let [x, y, z] = self.axes;
         let [a, b, c] = corners.map(|p| {
             let p = sub(p, origin);

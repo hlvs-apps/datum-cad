@@ -15,6 +15,7 @@ use datum_view_proto::{
     Curve, PointOn, PointRule, Scene, SectionPlane, SnapKind, Surface as Shape, Target,
 };
 
+use super::border::{self, Place, DRAWN};
 use super::camera::Ray;
 use super::exact::{self, Circle, Solved};
 use super::math::*;
@@ -34,9 +35,6 @@ const TIE: f64 = 3.0;
 
 /// A finger covers more than it points at.
 const FINGER: f64 = 1.8;
-
-/// How far (mm) the drawn lines may lie beside the exact ones.
-const DRAWN: f64 = 0.06;
 
 /// So many pieces of edges, the nearest to the viewer, are tried against each other.
 const MOST_CROSSING: usize = 48;
@@ -383,20 +381,29 @@ impl Picker<'_> {
             });
         }
         let shape = &self.model.scene.faces.get(s.face as usize)?.surface;
-        let exact = match exact::has_formula(shape) {
-            true => exact::under(shape, ray.dir, at),
-            false => None,
+        let mut near = at;
+        let mut asks = false;
+        if exact::has_formula(shape) {
+            // Seen at a flat angle that may be a good way off, beyond the cut even.
+            let kept = |p: &Vec3| self.shown.cut.is_none_or(|c| c.height(*p) <= DRAWN);
+            near = exact::under(shape, ray.dir, at).filter(kept).unwrap_or(at);
+            match border::place(self.model, s.face, near) {
+                Place::Within => {}
+                // A hole is larger than it is drawn.
+                Place::Beside => near = border::nearest(self.model, s.face, at).unwrap_or(near),
+                Place::Unsure => asks = true,
+            }
+        }
+        let rule = PointOn {
+            on: Target::Face { face: s.face },
+            rule: PointRule::Nearest,
+            near,
         };
-        self.caught(
-            SnapKind::Face,
-            Some(s.face),
-            None,
-            PointOn {
-                on: Target::Face { face: s.face },
-                rule: PointRule::Nearest,
-                near: exact.unwrap_or(at),
-            },
-        )
+        let c = self.caught(SnapKind::Face, Some(s.face), None, rule)?;
+        Some(Caught {
+            asks: c.asks || asks,
+            ..c
+        })
     }
 
     /// For a bore: the middle of its end that is nearest to where the pointer is on the wall.
@@ -463,6 +470,27 @@ impl Picker<'_> {
             find: None,
             asks: false,
         })
+    }
+
+    /// A point of a face found by a rule. The surface goes on beyond the face, the face does not.
+    fn on_face(&self, snap: SnapKind, face: u32, rule: PointRule, near: Vec3) -> Option<Caught> {
+        let on = Target::Face { face };
+        let c = self.caught(snap, Some(face), None, PointOn { on, rule, near })?;
+        if !exact::has_formula(&self.model.scene.faces.get(face as usize)?.surface) {
+            // The kernel looks for the borders itself.
+            return Some(c);
+        }
+        // A walk that does not arrive: the plane only touches the surface.
+        if c.asks {
+            return None;
+        }
+        match border::place(self.model, face, c.at) {
+            Place::Within => Some(c),
+            Place::Beside => None,
+            // Of the outline of a cut the kernel does not say where it ends.
+            Place::Unsure if matches!(rule, PointRule::OnPlane { .. }) => None,
+            Place::Unsure => Some(Caught { asks: true, ..c }),
+        }
     }
 
     /// A point found by a rule; `None` when there is none after all.
@@ -832,13 +860,20 @@ impl Search<'_> {
                 }
             }
             if let Some(circle) = circle.filter(|_| self.snaps.has(SnapKind::Tangent)) {
-                self.tangents(&circle, from, round, Some(edge));
+                self.tangents(&circle, from, circle.tangents(from), round, Some(edge));
             }
         }
     }
 
-    fn tangents(&mut self, circle: &Circle, from: Vec3, face: Option<u32>, edge: Option<u32>) {
-        for at in circle.tangents(from) {
+    fn tangents(
+        &mut self,
+        circle: &Circle,
+        from: Vec3,
+        touch: Vec<Vec3>,
+        face: Option<u32>,
+        edge: Option<u32>,
+    ) {
+        for at in touch {
             let c = Caught {
                 at,
                 snap: SnapKind::Tangent,
@@ -970,16 +1005,15 @@ impl Search<'_> {
             let shape = &scene.faces[face as usize].surface;
             let circle = exact::cut_circle(shape, &plane);
             // Only where the outline really goes: the face may be a part of the round.
-            let drawn = |p: Vec3| {
-                mine.iter().any(|n| {
-                    let [_, q] = between_segments([p, p], [n.a, n.b]);
-                    length(sub(p, q)) <= 2.0 * DRAWN
-                })
-            };
+            let there = |p: &Vec3| border::place(picker.model, face, *p) == Place::Within;
             if let Some(c) = circle.filter(|_| self.snaps.has(SnapKind::Quad)) {
                 let size = c.radius / self.mm(c.center).max(1e-12);
                 let reach = (0.25 * std::f64::consts::FRAC_PI_2 * size).min(POINT_REACH);
-                for at in c.quadrants().into_iter().filter(|p| drawn(*p)) {
+                let quadrants = match size >= 12.0 {
+                    true => c.quadrants(),
+                    false => vec![],
+                };
+                for at in quadrants.into_iter().filter(there) {
                     let quad = Caught {
                         at,
                         snap: SnapKind::Quad,
@@ -988,34 +1022,27 @@ impl Search<'_> {
                         find: None,
                         asks: false,
                     };
-                    if size >= 12.0 {
-                        self.offer(Some(quad), reach);
-                    }
+                    self.offer(Some(quad), reach);
                 }
             }
             let Some(from) = self.from else {
                 continue;
             };
             if self.snaps.has(SnapKind::Perpendicular) {
-                let known = exact::has_formula(shape);
-                let feet: Vec<Vec3> = if known {
+                let feet: Vec<Vec3> = if exact::has_formula(shape) {
                     vec![mine[0].at]
                 } else {
                     (mine.iter().filter_map(|n| foot_between(n.a, n.b, from))).collect()
                 };
                 for p in feet {
-                    let rule = PointOn {
-                        on: Target::Face { face },
-                        rule: PointRule::FootOnPlane { from, plane },
-                        near: p,
-                    };
-                    let c = picker.caught(SnapKind::Perpendicular, Some(face), None, rule);
-                    let c = c.filter(|c| c.asks != known && length(sub(c.at, from)) > 1e-6);
-                    self.offer(c, POINT_REACH);
+                    let rule = PointRule::FootOnPlane { from, plane };
+                    let c = picker.on_face(SnapKind::Perpendicular, face, rule, p);
+                    self.offer(c.filter(|c| length(sub(c.at, from)) > 1e-6), POINT_REACH);
                 }
             }
             if let Some(c) = circle.filter(|_| self.snaps.has(SnapKind::Tangent)) {
-                self.tangents(&c, from, Some(face), None);
+                let touch = c.tangents(from).into_iter().filter(there).collect();
+                self.tangents(&c, from, touch, Some(face), None);
             }
         }
     }
@@ -1041,20 +1068,9 @@ impl Search<'_> {
             let d = sub(from, here);
             along(add(here, d), n, -dot(d, n))
         };
-        let rule = PointOn {
-            on: Target::Face { face: s.face },
-            rule: PointRule::Foot { from },
-            near,
-        };
-        let c = picker.caught(SnapKind::Perpendicular, Some(s.face), None, rule);
-        // The surface goes on beyond the face: the foot counts only where the face is seen.
-        let on_it = |c: &Caught| {
-            let at = picker.view.project(c.at, picker.size);
-            let there = at.and_then(|at| picker.surface(&picker.view.ray(at, picker.size)));
-            there.is_some_and(|there| there.face == s.face && !there.cut)
-        };
-        let c = c.filter(|c| length(sub(c.at, from)) > 1e-6 && on_it(c));
-        self.offer(c, POINT_REACH);
+        let rule = PointRule::Foot { from };
+        let c = picker.on_face(SnapKind::Perpendicular, s.face, rule, near);
+        self.offer(c.filter(|c| length(sub(c.at, from)) > 1e-6), POINT_REACH);
     }
 
     /// The nearest point in sight; of those equally near the one that ranks first.
@@ -1114,19 +1130,24 @@ impl Search<'_> {
             .filter(|f| front.is_none_or(|front| front.may_show(self, f.2)))
             .take(MOST_LOOKS)
             .find(|f| self.in_sight(f.2))?;
-        let plane = picker.shown.cut.map(|c| c.plane());
-        let (circle, face, edge, rule) = match on {
+        let (circle, face, edge, point) = match on {
             On::Edge(edge) => {
                 let circle = exact::circle_of(scene, edge);
                 let face = self.face_at(edge, circle.is_some());
-                let on = Target::Edge { edge };
-                (circle, face, Some(edge), (on, PointRule::Nearest))
+                let rule = PointOn {
+                    on: Target::Edge { edge },
+                    rule: PointRule::Nearest,
+                    near: at,
+                };
+                let point = picker.caught(SnapKind::Edge, face, Some(edge), rule);
+                (circle, face, Some(edge), point)
             }
             On::Cut(face) => {
-                let plane = plane?;
+                let plane = picker.shown.cut?.plane();
                 let circle = exact::cut_circle(&scene.faces[face as usize].surface, &plane);
-                let on = Target::Face { face };
-                (circle, Some(face), None, (on, PointRule::OnPlane { plane }))
+                let rule = PointRule::OnPlane { plane };
+                let point = picker.on_face(SnapKind::Edge, face, rule, at);
+                (circle, Some(face), None, point)
             }
         };
         if let Some(c) = circle.filter(|_| self.snaps.has(SnapKind::Center)) {
@@ -1139,13 +1160,7 @@ impl Search<'_> {
                 asks: false,
             });
         }
-        let rule = PointOn {
-            on: rule.0,
-            rule: rule.1,
-            near: at,
-        };
-        let on = || picker.caught(SnapKind::Edge, face, edge, rule);
-        self.snaps.has(SnapKind::Edge).then(on).flatten()
+        point.filter(|_| self.snaps.has(SnapKind::Edge))
     }
 }
 

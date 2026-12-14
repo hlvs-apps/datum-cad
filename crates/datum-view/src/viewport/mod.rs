@@ -34,6 +34,7 @@
 //! Mac. [`crate::scroll`] tells two fingers that are not pressed from a wheel.
 
 mod arrow;
+mod border;
 mod bvh;
 mod camera;
 pub mod exact;

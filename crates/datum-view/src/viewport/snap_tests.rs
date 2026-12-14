@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use datum_view_proto::{NamedView, NodeRole, Scene, SectionPlane, SnapKind};
+use datum_view_proto::{Curve, NamedView, NodeRole, Scene, SectionPlane, SnapKind, Surface};
 
 use super::camera::View;
 use super::demo::{Builder, Outline, Place, Seg};
@@ -447,6 +447,126 @@ fn a_round_outline_in_a_cut_has_a_middle_and_quadrants() {
     let b = b.cut([0.0, 0.0, 1.0], 2.0);
     let q = [0.0, 5.0, 2.0];
     b.must(q, [3.0, 3.0], SnapKind::Quad, q);
+}
+
+/// How far a point of the wall of the bore in [`plate`] is beyond the ends of that wall.
+fn beyond_wall(p: Vec3) -> f64 {
+    assert!((p[0].hypot(p[1]) - 3.0).abs() < RIGHT, "{p:?}");
+    (-p[2]).max(p[2] - 4.0)
+}
+
+/// The surface of a wall goes on beyond the wall, and behind a point of it out there one sees the
+/// wall on the other side.
+#[test]
+fn a_perpendicular_ends_on_the_face_and_not_beyond_it() {
+    let mut b = Bench::new(plate(Place::at(0.0, 0.0, 0.0)), [0.4, -0.2, 0.5]);
+    let mut b = {
+        b.view.target = [0.0, 0.0, 4.0];
+        b.view.height = 12.0;
+        b.only(&[SnapKind::Perpendicular])
+    };
+    let mut caught = 0;
+    for cut in [false, true] {
+        if cut {
+            b = b.cut([0.6, -0.8, 0.0], 0.0);
+        }
+        for from in [[1.0, 0.5, 4.6], [-1.0, -0.5, 6.0], [0.4, 1.0, 3.0]] {
+            b.aim.from = Some(from);
+            for i in 0..80 {
+                for k in 0..60 {
+                    let a = b.aimed([f64::from(i) * 10.0 + 3.0, f64::from(k) * 10.0 + 3.0]);
+                    let perp = |s: &Spot| s.caught.snap == SnapKind::Perpendicular;
+                    let spot = a.spot.filter(perp).filter(|s| {
+                        let face = s.caught.face.unwrap() as usize;
+                        let face = &b.model.scene.faces[face].surface;
+                        s.caught.edge.is_none() && !matches!(face, Surface::Plane { .. })
+                    });
+                    if let Some(s) = spot {
+                        caught += 1;
+                        assert!(beyond_wall(s.at) < RIGHT, "{from:?} cut {cut}: {:?}", s.at);
+                    }
+                }
+            }
+        }
+    }
+    assert!(caught > 3, "{caught}");
+}
+
+/// A round hole is drawn with straight pieces, so a little smaller than it is, and a disc too.
+#[test]
+fn a_round_border_is_where_it_is_and_not_where_it_is_drawn() {
+    let top = [0.0, 0.0, 1.0];
+    let mut s = Builder::default();
+    let disc = s.node(None, NodeRole::Part, "disc", "cylinder");
+    let hole = s.node(Some(disc), NodeRole::Feature, "hole", "cylinder");
+    s.extrude(
+        disc,
+        Place::at(0.0, 0.0, 0.0),
+        &Outline::circle([0.0, 0.0], 9.0),
+        &[(hole, Outline::circle([0.0, 0.0], 5.0))],
+        [0.0, 2.0],
+    );
+    let mut b = Bench::new(s.finish("disc"), top).only(&[SnapKind::Perpendicular]);
+    b.view.height = 6.0;
+    let points = b.model.scene.mesh.edge_points.clone();
+    let (mut holes, mut rims) = (0, 0);
+    for w in points.windows(2) {
+        let [p, q] = [wide(w[0]), wide(w[1])];
+        let middle = lerp(p, q, 0.5);
+        let (r, full) = (middle[0].hypot(middle[1]), p[0].hypot(p[1]));
+        if p[2] != 2.0 || q[2] != 2.0 || full - r < 1e-3 || full - r > 0.05 {
+            continue;
+        }
+        // Half way between the border as it is drawn and as it is.
+        let between = scale([middle[0], middle[1], 0.0], (r + full) / 2.0 / r);
+        let foot = add(between, [0.0, 0.0, 2.0]);
+        b.aim.from = Some(add(foot, [0.0, 0.0, 3.0]));
+        // Over the material beside it.
+        let inwards = if full < 7.0 { 1.0 } else { -1.0 };
+        let beside = along(foot, between, inwards * 0.06 / length(between));
+        b.view.target = foot;
+        let spot = b.at(beside, [0.0; 2]);
+        let on_face = |c: &Caught| c.snap == SnapKind::Perpendicular && c.edge.is_none();
+        let found = spot.is_some_and(|s| on_face(&s.caught));
+        // In the hole there is none, at the rim there is.
+        assert_eq!(found, full > 7.0, "{foot:?}: {spot:?}");
+        let many = if full < 7.0 { &mut holes } else { &mut rims };
+        *many += 1;
+        // What one points at by eye where the hole is drawn too small lies on its border.
+        if full < 7.0 {
+            let s = b.only_at(&[]).at(foot, [0.0; 2]).unwrap();
+            assert_eq!(s.caught.snap, SnapKind::Face);
+            assert!((s.at[0].hypot(s.at[1]) - 5.0).abs() < RIGHT, "{:?}", s.at);
+        }
+    }
+    assert!(holes > 10 && rims > 10, "{holes} {rims}");
+}
+
+/// The rounded corner of a plate is a quarter of a cylinder.
+#[test]
+fn a_line_touches_only_the_part_of_the_round_that_is_there() {
+    let (z, r) = (2.0, 2.0);
+    let b = Bench::new(plate(Place::at(0.0, 0.0, 0.0)), [0.0, 0.0, 1.0]);
+    let mut b = b.cut([0.0, 0.0, 1.0], z).only(&[SnapKind::Tangent]);
+    // From beyond the corner one of the two is on it, from the middle none.
+    for (from, there) in [
+        ([13.0, -2.0, z], 1),
+        ([0.0, 0.0, z], 0),
+        ([11.6, 7.6, z], 2),
+    ] {
+        b.aim.from = Some(from);
+        let (dx, dy) = (from[0] - 10.0, from[1] - 6.0);
+        let (toward, open) = (dy.atan2(dx), (r / dx.hypot(dy)).acos());
+        let touched = [open, -open].map(|a| {
+            let (s, c) = (toward + a).sin_cos();
+            let at = [10.0 + r * c, 6.0 + r * s, z];
+            let spot = b.at(at, [0.0; 2]);
+            let found = spot.is_some_and(|s| s.caught.snap == SnapKind::Tangent);
+            assert!(!found || (s >= 0.0 && c >= 0.0), "{from:?}: {spot:?}");
+            found
+        });
+        assert_eq!(touched.iter().filter(|t| **t).count(), there, "{from:?}");
+    }
 }
 
 /// Cut at a slant a cylinder shows an ellipse, which only the two surfaces together describe.

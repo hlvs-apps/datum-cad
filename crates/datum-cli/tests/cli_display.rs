@@ -17,13 +17,54 @@ use datum_view_proto::{
 mod protocol;
 use protocol::{Ask, Legend, RenderSpec, Reply, Summary};
 
-// The exact points the viewer works out in the browser, to hold against the kernel's.
+// The points the viewer finds in the browser, to hold against the kernel's.
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/border.rs"]
+mod border;
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/bvh.rs"]
+mod bvh;
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/camera.rs"]
+mod camera;
 #[allow(dead_code)]
 #[path = "../../datum-view/src/viewport/exact.rs"]
 mod exact;
 #[allow(dead_code)]
 #[path = "../../datum-view/src/viewport/math.rs"]
 mod math;
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/model.rs"]
+mod model;
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/pick.rs"]
+mod pick;
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/plane.rs"]
+mod plane;
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/section.rs"]
+mod section;
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/snap.rs"]
+mod snap;
+
+/// As in `viewport/mod.rs`, for `pick.rs`.
+#[allow(dead_code)]
+pub struct Hit {
+    pub face: u32,
+    pub node: u32,
+    pub point: [f64; 3],
+    pub snap: Snap,
+    pub cut: bool,
+}
+
+#[allow(dead_code)]
+pub enum Snap {
+    Corner([f64; 3]),
+    Edge(u32),
+    Face(u32),
+}
 
 struct Dir(PathBuf);
 
@@ -127,16 +168,20 @@ impl Shown {
             .spawn()
             .expect("start the query child");
         let mut stdin = child.stdin.take().expect("its stdin");
-        for (i, query) in queries.iter().enumerate() {
-            let ask = Ask {
-                request: 100 + i as u64,
-                query: query.clone(),
-            };
-            let line = serde_json::to_string(&ask).expect("a question");
-            writeln!(stdin, "{line}").expect("ask");
-        }
-        drop(stdin);
-        let out = child.wait_with_output().expect("the query child ends");
+        // At the same time: the answers to many questions fill the pipe.
+        let out = std::thread::scope(|s| {
+            s.spawn(move || {
+                for (query, i) in queries.iter().zip(100..) {
+                    let ask = Ask {
+                        request: i,
+                        query: query.clone(),
+                    };
+                    let line = serde_json::to_string(&ask).expect("a question");
+                    writeln!(stdin, "{line}").expect("ask");
+                }
+            });
+            child.wait_with_output().expect("the query child ends")
+        });
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         let replies: Vec<Reply> = text(&out.stdout)
             .lines()
@@ -1090,23 +1135,9 @@ fn the_viewers_points_are_the_kernels() {
     use exact::{solve, Solved};
     use math::{along, cross, dot, length, sub, unit, wide};
 
-    let turned = "fn main() {\n    process fdm;\n    \
-        let base = fillet(box(30.0mm, 20.0mm, 12.0mm), 2.0mm);\n    \
-        let hole = move(cone(8.0mm, 5.0mm, 30.0mm, datum_z()), 15.0mm, 10.0mm, -4.0mm);\n    \
-        let ball = move(sphere(9.0mm), 4.0mm, 10.0mm, 12.0mm);\n    \
-        let rod = rotate(cylinder(6.0mm, 40.0mm, datum_z()), 0, 1, 0, 90deg);\n    \
-        let part = cut(cut(cut(base, hole), ball), move(rod, -5.0mm, 6.0mm, 5.0mm));\n    \
-        emit move(rotate(part, 3, -5, 8, 25deg), 2000.0mm, -700.0mm, 350.0mm);\n}\n";
     let dir = Dir::new("bought");
-    let cube = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/vendor/widget.step");
-    std::fs::copy(cube, dir.0.join("bought.step")).expect("the bought part");
-    let bought = dir.write(
-        "design.datum",
-        "import_geometry bought \"bought.step\";\nfn main() {\n    process fdm;\n    \
-         let bore = cylinder(5.0mm, 60.0mm, datum_z());\n    \
-         emit rotate(cut(bought, bore), 1, 2, 3, 40deg);\n}\n",
-    );
-    for shown in [show_source(turned), show(&bought.to_string_lossy(), &[])] {
+    let bought = bought(&dir);
+    for shown in [show_source(TURNED), show(&bought.to_string_lossy(), &[])] {
         let scene = &shown.scene;
         let mut asked: Vec<PointOn> = Vec::new();
         let normal = unit([0.35, -0.8, 0.48]).expect("a direction");
@@ -1192,4 +1223,318 @@ fn the_viewers_points_are_the_kernels() {
             }
         }
     }
+}
+
+// ---- random views --------------------------------------------------------------------------
+
+/// Numbers that look random and are the same every time (splitmix64).
+struct Dice(u64);
+
+impl Dice {
+    /// From 0 to 1.
+    fn share(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        ((self.share() * n as f64) as usize).min(n - 1)
+    }
+
+    fn direction(&mut self) -> [f64; 3] {
+        loop {
+            let v = [0; 3].map(|_| 2.0 * self.share() - 1.0);
+            if math::length(v) <= 1.0 {
+                if let Some(u) = math::unit(v) {
+                    return u;
+                }
+            }
+        }
+    }
+}
+
+/// What the viewer caught somewhere, and the plane of the cut there.
+type Caught = (snap::Caught, Option<SectionPlane>);
+
+/// What is caught in `views` random views of a scene: from near and far, cut and whole, with and
+/// without a point to begin at.
+fn caught_at_random(scene: &Scene, views: usize) -> Vec<Caught> {
+    use datum_view_proto::{NamedView, SnapKind};
+    use math::{along, dot, lerp, plane_axes, wide};
+    const SIZE: [f64; 2] = [1200.0, 800.0];
+    let kinds = [
+        SnapKind::End,
+        SnapKind::Intersection,
+        SnapKind::Mid,
+        SnapKind::Quad,
+        SnapKind::Center,
+        SnapKind::Perpendicular,
+        SnapKind::Tangent,
+        SnapKind::Edge,
+    ];
+    let model = model::Model::new(std::sync::Arc::new(scene.clone()));
+    let mut dice = Dice(7);
+    let mut out = Vec::new();
+    let mut before = None;
+    for _ in 0..views {
+        // A face, not a triangle: else it is all threads and fillets.
+        let face = loop {
+            let f = dice.below(scene.faces.len()) as u32;
+            if !model.face_triangles(f).is_empty() {
+                break f;
+            }
+        };
+        let on_it = |dice: &mut Dice| {
+            let t = model.face_triangles(face);
+            let [a, b, c] = model.corners(t.start + dice.below(t.len()) as u32);
+            let (s, t) = (dice.share(), dice.share());
+            lerp(lerp(a, b, s), c, t)
+        };
+        let edges = model.edges_of(face);
+        let target = on_it(&mut dice);
+        let from = dice.direction();
+        let around = model.face_box[face as usize].diagonal().max(0.1);
+        let view = camera::View {
+            target,
+            height: 0.2 * around * (20.0_f64).powf(dice.share()),
+            perspective: dice.share() < 0.5,
+            ..Default::default()
+        }
+        .looking_from(from);
+        let axis = match &scene.faces[face as usize].surface {
+            Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. } => Some(*axis),
+            _ => None,
+        };
+        let cut = (dice.share() < 0.5).then(|| {
+            let k = dice.below(3);
+            let mut normal = match axis.filter(|_| dice.share() < 0.6) {
+                Some(axis) => axis,
+                None if dice.share() < 0.6 => {
+                    std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 })
+                }
+                None => dice.direction(),
+            };
+            if dot(normal, from) < 0.0 {
+                normal = normal.map(|x| 0.0 - x);
+            }
+            // Through what one looks at, or a little beside it.
+            let beside = 0.6 * around * (dice.share() - 0.5) * f64::from(dice.below(2) as u32);
+            SectionPlane {
+                normal,
+                offset: dot(normal, target) + 1e-3 + beside,
+            }
+        });
+        let shown = model::Shown::new(&model, &Default::default(), cut.as_ref());
+        let section = section::Section::new(&model, &shown);
+        let picker = pick::Picker {
+            model: &model,
+            shown: &shown,
+            section: section.as_ref(),
+            view: &view,
+            size: SIZE,
+        };
+        for _ in 0..8 {
+            // Near something that can be caught: the round border of the face or of its cut, any
+            // border, or just anywhere on it.
+            let edge = (!edges.is_empty()).then(|| edges[dice.below(edges.len())]);
+            let circle = match &cut {
+                Some(cut) if dice.share() < 0.7 => {
+                    exact::cut_circle(&scene.faces[face as usize].surface, cut)
+                }
+                _ => edge.and_then(|e| exact::circle_of(scene, e)),
+            };
+            let mut start = match dice.below(3) {
+                0 => before,
+                1 => Some(on_it(&mut dice)),
+                _ => Some(along(target, dice.direction(), around * dice.share())),
+            };
+            let near = match (circle, edge) {
+                (Some(c), _) if dice.share() < 0.6 => {
+                    let (u, v) = plane_axes(c.axis);
+                    let [rim, beside] = [c.radius, 2.5 * c.radius].map(|far| {
+                        let (s, w) = (std::f64::consts::TAU * dice.share()).sin_cos();
+                        along(along(c.center, u, far * w), v, far * s)
+                    });
+                    // From the plane of the circle, or there would be no tangents.
+                    start = Some(beside);
+                    let there = [vec![rim], c.quadrants(), c.tangents(beside)].concat();
+                    there[dice.below(there.len())]
+                }
+                (_, Some(e)) if dice.share() < 0.5 && scene.edges[e as usize].count > 1 => {
+                    let e = &scene.edges[e as usize];
+                    let at = e.points as usize + dice.below(e.count as usize - 1);
+                    let [a, b] = [at, at + 1].map(|i| wide(scene.mesh.edge_points[i]));
+                    lerp(a, b, dice.share())
+                }
+                _ => on_it(&mut dice),
+            };
+            let aim = snap::Aim {
+                snaps: match dice.share() < 0.4 {
+                    true => snap::Snaps::of(&kinds),
+                    false => snap::Snaps::of(&[kinds[dice.below(kinds.len())]]),
+                },
+                from: start,
+                line: None,
+                plane: plane::Plane::of_view(NamedView::Top, [0.0; 3]).expect("a plane"),
+            };
+            let mut look = |at: Option<[f64; 2]>| {
+                let found = at.map(|at| picker.spot(at, &aim, snap::Keys::default()));
+                let spot = found
+                    .and_then(|f| f.spot)
+                    .filter(|s| s.caught.face.is_some());
+                if let Some(s) = spot {
+                    before = Some(s.at);
+                    out.push((s.caught, cut));
+                }
+                found.and_then(|f| f.foot)
+            };
+            let foot = look(view.project(near, SIZE));
+            // The foot that is shown from afar is one, too.
+            look(foot.and_then(|f| view.project(f, SIZE)));
+        }
+    }
+    out
+}
+
+/// A filleted block with a cone, a ball and a rod cut out of it, far out and askew.
+const TURNED: &str = "fn main() {\n    process fdm;\n    \
+    let base = fillet(box(30.0mm, 20.0mm, 12.0mm), 2.0mm);\n    \
+    let hole = move(cone(8.0mm, 5.0mm, 30.0mm, datum_z()), 15.0mm, 10.0mm, -4.0mm);\n    \
+    let ball = move(sphere(9.0mm), 4.0mm, 10.0mm, 12.0mm);\n    \
+    let rod = rotate(cylinder(6.0mm, 40.0mm, datum_z()), 0, 1, 0, 90deg);\n    \
+    let part = cut(cut(cut(base, hole), ball), move(rod, -5.0mm, 6.0mm, 5.0mm));\n    \
+    emit move(rotate(part, 3, -5, 8, 25deg), 2000.0mm, -700.0mm, 350.0mm);\n}\n";
+
+/// A bought part with a bore through it.
+fn bought(dir: &Dir) -> PathBuf {
+    let cube = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/vendor/widget.step");
+    std::fs::copy(cube, dir.join("bought.step")).expect("the bought part");
+    dir.write(
+        "bought.datum",
+        "import_geometry bought \"bought.step\";\nfn main() {\n    process fdm;\n    \
+         let bore = cylinder(5.0mm, 60.0mm, datum_z());\n    \
+         emit rotate(cut(bought, bore), 1, 2, 3, 40deg);\n}\n",
+    )
+}
+
+/// Whatever the pointer catches, the kernel says that it is there: on the edge or the face, and
+/// not where only the surface goes on. For more views, and other designs:
+///
+/// ```sh
+/// DATUM_SNAP_VIEWS=5000 DATUM_SNAP_DESIGNS=a.datum:b.datum \
+///     cargo test --release -p datum-cli --test cli_display random_views -- --nocapture
+/// ```
+#[test]
+fn what_random_views_catch_is_where_the_kernel_says() {
+    use datum_view_proto::SnapKind;
+    use std::collections::BTreeMap;
+    let views = std::env::var("DATUM_SNAP_VIEWS").map_or(100, |n| n.parse().expect("a number"));
+    let dir = Dir::new("random");
+    let designs: Vec<String> = match std::env::var("DATUM_SNAP_DESIGNS") {
+        Ok(list) => list.split(':').map(str::to_owned).collect(),
+        Err(_) => vec![
+            example("gearbox/main.datum"),
+            example("bayonet_mount.datum"),
+            dir.write("turned.datum", TURNED)
+                .to_string_lossy()
+                .into_owned(),
+            bought(&dir).to_string_lossy().into_owned(),
+        ],
+    };
+    let mut wrong = Vec::new();
+    for design in &designs {
+        let shown = show(design, &[]);
+        let scene = &shown.scene;
+        let caught = caught_at_random(scene, views);
+        // First the points only the kernel knows.
+        let open: Vec<usize> = (0..caught.len()).filter(|i| caught[*i].0.asks).collect();
+        let questions: Vec<Query> = (open.iter())
+            .map(|i| match caught[*i].0.find {
+                Some(snap::Find::On(on)) => Query::Point(on),
+                other => panic!("{other:?} cannot be asked"),
+            })
+            .collect();
+        let mut at: Vec<Option<[f64; 3]>> = caught.iter().map(|c| Some(c.0.at)).collect();
+        for (i, answer) in open.iter().zip(shown.ask(&questions)) {
+            at[*i] = match answer {
+                Ok(Answer::Point { at }) => Some(at),
+                _ => None,
+            };
+        }
+        // Then how far each is from what it is said to be on.
+        let known: Vec<(usize, [f64; 3])> = (0..caught.len())
+            .filter_map(|i| Some((i, at[i]?)))
+            .collect();
+        let questions: Vec<Query> = (known.iter())
+            .map(|(i, at)| Query::Measure {
+                a: Target::Point { at: *at },
+                b: Some(match (caught[*i].0.edge, caught[*i].0.face) {
+                    (Some(edge), _) => Target::Edge { edge },
+                    (_, face) => Target::Face {
+                        face: face.expect("a face"),
+                    },
+                }),
+            })
+            .collect();
+        let mut counts: BTreeMap<SnapKind, [usize; 4]> = BTreeMap::new();
+        for ((c, _), at) in caught.iter().zip(&at) {
+            let n = counts.entry(c.snap).or_default();
+            n[0] += 1;
+            n[1] += usize::from(c.asks);
+            n[2] += usize::from(at.is_none());
+        }
+        for ((i, at), answer) in known.iter().zip(shown.ask(&questions)) {
+            let (c, cut) = &caught[*i];
+            let Ok(Answer::Measure(Measurement {
+                distance: Some(d), ..
+            })) = answer
+            else {
+                panic!("{c:?}: {answer:?}");
+            };
+            let off = match (c.snap, c.edge, c.face) {
+                // It lies on no face.
+                (SnapKind::Cut, ..) => 0.0,
+                // The middle of a circle is as far from it as it is wide.
+                (SnapKind::Center, Some(edge), _) => {
+                    let circle = exact::circle_of(scene, edge).expect("a circle");
+                    (d - circle.radius).abs()
+                }
+                (SnapKind::Center, None, Some(face)) => {
+                    let face = &scene.faces[face as usize].surface;
+                    let circle = cut.as_ref().and_then(|c| exact::cut_circle(face, c));
+                    let off = d - circle.expect("a circle").radius;
+                    match face {
+                        Surface::Cylinder { .. } => off.abs(),
+                        // Somewhere else the wall may be nearer.
+                        _ => off.max(0.0),
+                    }
+                }
+                _ => d,
+            };
+            // Nothing is caught that the cut took away, but for the middle of half a circle. The mesh
+            // is cut, so as far as that is off.
+            let cut = cut.filter(|_| c.snap != SnapKind::Center);
+            let gone = cut.map_or(0.0, |p| math::dot(p.normal, *at) - p.offset);
+            if off > 1e-4 || gone > 0.06 {
+                counts.entry(c.snap).or_default()[3] += 1;
+                wrong.push((
+                    off,
+                    format!("{design}: {off:.1e} mm off, {gone:.1e} gone: {c:?}"),
+                ));
+            }
+        }
+        let (faces, edges) = (scene.faces.len(), scene.edges.len());
+        println!("{design}: {faces} faces, {edges} edges");
+        for (kind, [all, asked, refused, wrong]) in counts {
+            println!("  {kind:?}: {all}, {asked} asked, {refused} refused, {wrong} wrong");
+        }
+    }
+    wrong.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, w) in wrong.iter().take(40) {
+        println!("{w}");
+    }
+    assert!(wrong.is_empty(), "{} points are not there", wrong.len());
 }

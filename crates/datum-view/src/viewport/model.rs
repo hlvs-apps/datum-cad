@@ -241,6 +241,16 @@ impl Model {
         }
     }
 
+    /// The point of the polyline of an edge nearest to `p`; `None` for a seam.
+    pub fn nearest_drawn(&self, edge: u32, p: Vec3) -> Option<Vec3> {
+        let e = self.scene.edges.get(edge as usize)?;
+        let points = self.scene.mesh.edge_points.get(e.points as usize..)?;
+        let pieces = points.get(..e.count as usize)?.windows(2);
+        pieces
+            .map(|w| between_segments([p, p], [wide(w[0]), wide(w[1])])[1])
+            .min_by(|a, b| length(sub(*a, p)).total_cmp(&length(sub(*b, p))))
+    }
+
     /// The normal of the surface at a point of a triangle: between those at its corners, which
     /// are exact.
     pub fn normal_at(&self, triangle: u32, p: Vec3) -> Vec3 {
