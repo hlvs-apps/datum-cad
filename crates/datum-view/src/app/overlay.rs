@@ -5,7 +5,7 @@ use egui::{Align2, Rect, RichText, Ui};
 
 use super::icons::{self, Icon};
 use super::measure::Measure;
-use super::section::{Along, Section};
+use super::section::{Along, Ask, Section};
 use super::theme::{tokens, tokens_of};
 use super::{words, Action};
 use crate::scroll::Scrolling;
@@ -84,8 +84,6 @@ pub struct Tools<'a> {
     pub color_by: ColorBy,
     pub camera: Option<Camera>,
     pub scrolling: Scrolling,
-    /// The face a section can be aligned to.
-    pub face: Option<&'a datum_view_proto::Face>,
 }
 
 pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
@@ -175,7 +173,7 @@ fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (along, name) in [(Along::X, "X"), (Along::Y, "Y"), (Along::Z, "Z")] {
-            let r = ui.selectable_label(s.along == along, name);
+            let r = ui.selectable_label(s.along == along && !s.follows, name);
             if r.accessible_name(format!("Cut across {name}"))
                 .on_hover_text(format!("Cut across the {name} axis"))
                 .clicked()
@@ -183,21 +181,21 @@ fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
                 out.push(Action::CutAcross(along));
             }
         }
-        let tip = "Cut along the selected flat face, or through the axis of the selected bore";
-        let face = egui::Button::selectable(s.along == Along::Free, "Face");
-        let r = ui
-            .add_enabled(tools.face.is_some(), face)
-            .accessible_name("Cut along the selected face")
+        let tip = "Cut into the part below the flat face you click, or through the axis of a bore";
+        let r = ui.selectable_label(s.along == Along::Face || s.follows, "Face");
+        if r.accessible_name("Cut along a face")
             .on_hover_text(tip)
-            .on_disabled_hover_text("Click a flat face or a bore first, then cut along it here");
-        if r.clicked() {
+            .clicked()
+        {
             out.push(Action::CutFace);
         }
         ui.separator();
-        let (lo, hi) = s.reach.unwrap_or((-1.0, 1.0));
+        let (lo, hi) = s.range();
+        let before = s.value();
+        let mut value = before;
         ui.spacing_mut().slider_width = slider;
         ui.add(
-            egui::Slider::new(&mut s.offset, lo..=hi)
+            egui::Slider::new(&mut value, lo..=hi)
                 .show_value(false)
                 .clamping(egui::SliderClamping::Never),
         )
@@ -205,12 +203,15 @@ fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
         // As wide for `0.00` as for `-173.72`: the card is centred and would dance while one
         // drags the slider.
         let size = egui::vec2(84.0, ui.spacing().interact_size.y);
-        let number = egui::DragValue::new(&mut s.offset)
+        let number = egui::DragValue::new(&mut value)
             .speed(((hi - lo) / 400.0).max(0.001))
             .fixed_decimals(2)
             .suffix(" mm");
         ui.add_sized(size, number)
             .accessible_name("Section position");
+        if value != before {
+            s.move_to(value);
+        }
         if icons::button(ui, Icon::Flip, "Keep the other side", "", false).clicked() {
             s.flipped = !s.flipped;
         }
@@ -226,6 +227,14 @@ fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
             out.push(Action::Section(false));
         }
     });
+    if let Some(ask) = s.ask {
+        let why = match ask {
+            Ask::Click => "",
+            Ask::Sphere => "A sphere has no flat side to cut along. ",
+            Ask::FreeForm => "This face is curved freely, no plane goes along it. ",
+        };
+        ui.colored_label(t.accent, format!("{why}Click a flat face or a bore."));
+    }
     if s.misses() {
         ui.colored_label(
             t.warn,

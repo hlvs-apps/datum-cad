@@ -52,7 +52,7 @@ impl Build {
             .extend(pts.iter().map(|p| p.map(|x| x as f32)));
     }
 
-    fn face(
+    pub fn face(
         &mut self,
         node: u32,
         surface: Surface,

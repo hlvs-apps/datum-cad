@@ -9,7 +9,7 @@ use crate::app::link::{Dial, Wire, WireEvent};
 use crate::app::view::View3d;
 use crate::scroll::Scrolling;
 use crate::viewport::palette;
-use crate::viewport::{Click, Hit, Look, Marked, Snap, ViewportOutput};
+use crate::viewport::{Click, Hit, Look, Marked, Pull, PullStep, Snap, ViewportOutput};
 
 // ---- the server ------------------------------------------------------------------------
 
@@ -290,6 +290,8 @@ pub struct Seen {
     scene: Option<Arc<Scene>>,
     /// What the pointer does in the next frame.
     next: Option<ViewportOutput>,
+    /// What they do with the arrow of the cut, until they let go.
+    pull: Option<Pull>,
     pub look: Look,
     pub camera: Option<Camera>,
     pub views: Vec<(NamedView, Vec<u32>)>,
@@ -338,6 +340,13 @@ impl View {
     }
 }
 
+impl View {
+    /// The user does this with the arrow of the cut.
+    pub fn pull(&self, pull: Pull) {
+        self.get().pull = Some(pull);
+    }
+}
+
 /// Draws the scene roughly, so a screenshot looks like something.
 pub struct FakeView(pub View);
 
@@ -366,7 +375,12 @@ impl View3d for FakeView {
         if let (Some(s), Some(c)) = (&v.scene, &v.camera) {
             picture(ui, rect, s, c, look);
         }
-        v.next.take().unwrap_or_default()
+        let pull = v.pull;
+        v.pull = pull.filter(|p| p.step == PullStep::Held);
+        ViewportOutput {
+            pull,
+            ..v.next.take().unwrap_or_default()
+        }
     }
 
     fn camera(&self) -> Option<Camera> {

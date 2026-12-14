@@ -34,9 +34,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Face, Layout,
-    MessageRecord, NamedView, Params, Scene, SectionPlane, ServerMsg, Target, Trigger, ViewState,
-    ViewerMessage,
+    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MessageRecord,
+    NamedView, Params, Scene, SectionPlane, ServerMsg, Target, Trigger, ViewState, ViewerMessage,
 };
 use egui::{Key, Panel, Rect, Ui};
 
@@ -51,7 +50,7 @@ use self::tree::Tree;
 use self::view::View3d;
 use crate::scroll::Scrolling;
 use crate::viewport::palette;
-use crate::viewport::{Look, Marked, Snap, Viewport, ViewportOutput};
+use crate::viewport::{Hit, Look, Marked, Snap, Viewport, ViewportOutput};
 
 /// Narrower than this, the side panels start closed.
 const NARROW: f32 = 900.0;
@@ -98,6 +97,8 @@ pub struct ViewerApp {
     selection: Selection,
     measure: Measure,
     section: Section,
+    /// When a click in the view last moved the cut.
+    recut: f64,
     scrolling: Scrolling,
     draft: Draft,
     /// Sent and not yet seen in the server's list; sent again after a reconnect, which the
@@ -235,6 +236,7 @@ impl ViewerApp {
             selection: Selection::default(),
             measure: Measure::default(),
             section: Section::default(),
+            recut: f64::NEG_INFINITY,
             scrolling: Scrolling::Auto,
             draft: Draft::default(),
             outbox: Vec::new(),
@@ -406,7 +408,7 @@ impl ViewerApp {
             self.selection.picks.clear();
             // A cut or a measurement of the old design says nothing about the next one.
             self.measure.leave();
-            self.section = Section::default();
+            self.section.forget();
             self.scene = None;
             self.look.hidden.clear();
             self.look.highlight.clear();
@@ -435,6 +437,7 @@ impl ViewerApp {
         if let Some(old) = &old {
             self.look.hidden = tree::carried(&self.look.hidden, old, &scene);
             self.look.highlight = tree::carried(&self.look.highlight, old, &scene);
+            self.section.rebuilt(old, &scene);
             let what = match (cleared, measured, self.draft.kept.is_empty()) {
                 (true, _, false) => " Your message still refers to what you picked before.",
                 (true, _, true) => " The selection was cleared.",
@@ -791,6 +794,7 @@ impl ViewerApp {
             self.look.hovered = Some(Marked::Node(n));
         }
         self.look.section = self.section.plane();
+        self.look.arrow = self.section.arrow();
         self.look.covered = overlay::covered(&self.section);
         if self.measure.on {
             self.look.selected = self.measure.marked();
@@ -810,11 +814,14 @@ impl ViewerApp {
                     self.view.ui(ui, &self.look)
                 })
                 .inner;
+            self.section.pull(output.pull);
             self.pointer(ui, in_tree, &output, out);
             if self.look.hovered != before {
                 ui.ctx().request_repaint();
             }
             self.floating(ui, rect, out);
+        } else {
+            self.section.pull(None);
         }
         self.notice(ui, rect);
     }
@@ -878,8 +885,16 @@ impl ViewerApp {
         };
         if self.measure.on {
             if let Some(h) = &click.hit {
-                self.measure.pick(&scene, measure::target_of(h));
+                // "Click a flat face or a bore", it says: then that is what the click is for.
+                if self.section.ask.is_none() || !self.recut(&scene, h) {
+                    self.measure.pick(&scene, measure::target_of(h));
+                }
             }
+            return;
+        }
+        if click.double && self.now - self.recut < CLICK {
+            // The first click took away what was under the pointer. It is still meant.
+            out.extend(self.selection.picks.last().map(|p| Action::Zoom(p.node)));
             return;
         }
         // The second thing may be clicked from another side: each pick keeps its own view.
@@ -889,8 +904,9 @@ impl ViewerApp {
         if self.now - self.wrote < CLICK {
             self.draft.focus = true;
         }
-        if click.hit.is_some() {
+        if let Some(h) = &click.hit {
             self.new_subject(click.shift);
+            self.recut(&scene, h);
         }
         if let Some(p) = self.selection.picks.last() {
             self.tree.show_node(&scene, p.node);
@@ -898,6 +914,22 @@ impl ViewerApp {
         if let (true, Some(h)) = (click.double, &click.hit) {
             out.push(Action::Zoom(h.node));
         }
+    }
+
+    /// With "Face" chosen a click on another face takes the cut there. Not one on a cut surface:
+    /// its part was only just opened there. Whether it did.
+    fn recut(&mut self, scene: &Scene, hit: &Hit) -> bool {
+        let s = &mut self.section;
+        if !s.on || !s.follows || hit.cut || s.is_along(hit.face) {
+            return false;
+        }
+        let camera = self.view.camera();
+        let point = Some(hit.point);
+        let moved = s.along_face(hit.face, point, camera.as_ref(), scene, &self.shown);
+        if moved {
+            self.recut = self.now;
+        }
+        moved
     }
 
     fn floating(&mut self, ui: &Ui, rect: Rect, out: &mut Vec<Action>) {
@@ -910,7 +942,6 @@ impl ViewerApp {
             color_by: self.look.color_by,
             camera: self.view.camera(),
             scrolling: self.scrolling,
-            face: cut_face(&scene, &self.selection),
         };
         overlay::toolbar(ui, rect, &mut tools, out);
         // The numbers are in the panel on the right; over the model they would hide it.
@@ -931,7 +962,8 @@ impl ViewerApp {
     }
 
     fn keyboard(&mut self, ui: &Ui, out: &mut Vec<Action>) {
-        if self.keys_taken || ui.ctx().text_edit_focused() {
+        // While the arrow of the cut is held, Esc is the arrow's and no key may move the view.
+        if self.keys_taken || ui.ctx().text_edit_focused() || self.section.held() {
             return;
         }
         // By the character, not the key: on many keyboards "/" is Shift and 7.
@@ -1045,19 +1077,19 @@ impl ViewerApp {
             Action::ClearMeasures => self.measure.clear(),
             Action::Unmeasure(i) => self.measure.remove(i),
             Action::Section(true) => {
-                self.section.on = true;
+                self.section.open();
                 if self.section.plane().is_none() {
                     self.cut_across(self.section.along, &scene);
                 }
                 self.section.measure(&scene, &self.shown);
             }
-            Action::Section(false) => self.section.on = false,
+            Action::Section(false) => self.section.close(),
             Action::CutAcross(along) => self.cut_across(along, &scene),
             Action::CutFace => {
-                if let Some(f) = cut_face(&scene, &self.selection) {
-                    self.section.along_face(f, &scene, &self.shown);
-                    self.open_cut();
-                }
+                let face = (self.selection.picks.last()).and_then(|p| Some((p.face?, p.point)));
+                let camera = self.view.camera();
+                self.section
+                    .choose_face(face, camera.as_ref(), &scene, &self.shown);
             }
             Action::Unmark => self.look.highlight.clear(),
             other => self.act_on_session(ctx, other),
@@ -1091,8 +1123,8 @@ impl ViewerApp {
     }
 
     fn cut_across(&mut self, along: Along, scene: &Scene) {
-        let selected = self.selection.picks.last().map(|p| p.node as usize);
-        let about = selected.and_then(|n| scene.nodes.get(n)?.bbox.as_ref());
+        let selected = self.selection.picks.last().map(|p| p.node);
+        let about = selected.and_then(|n| Some((n, scene.nodes.get(n as usize)?.bbox.as_ref()?)));
         self.section.across_axis(along, about, scene, &self.shown);
         self.open_cut();
     }
@@ -1176,12 +1208,6 @@ impl ViewerApp {
             self.draft.focus = true;
         }
     }
-}
-
-/// The face a section can follow: that of the last pick, if a plane fits it.
-fn cut_face<'a>(scene: &'a Scene, selection: &Selection) -> Option<&'a Face> {
-    let face = scene.faces.get(selection.picks.last()?.face? as usize)?;
-    section::cut_for(&face.surface).map(|_| face)
 }
 
 /// Different for every page load, or the server would take a new message for a repeat.

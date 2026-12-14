@@ -192,7 +192,7 @@ fn the_agents_layout_is_applied_once_its_build_is_here() {
 }
 
 #[test]
-fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
+fn a_section_starts_in_the_middle_of_what_is_selected_and_owns_up_to_missing() {
     let mut rig = Rig::ready();
     rig.key(egui::Key::S);
     let plane = |rig: &Rig| rig.view.get().look.section;
@@ -213,7 +213,7 @@ fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
     );
     // Through the axis of the bore, whichever way it is turned.
     rig.hit("bore_hole", 2, "");
-    rig.click("Cut along the selected face");
+    rig.click("Cut along a face");
     let p = plane(&rig).unwrap();
     let axis_point = [75.0, 40.0, 0.0];
     let d: f64 = (0..3).map(|i| p.normal[i] * axis_point[i]).sum();
@@ -226,21 +226,7 @@ fn a_section_starts_in_the_middle_follows_a_face_and_owns_up_to_missing() {
     let p = plane(&rig).unwrap();
     assert_eq!((p.normal, p.offset), ([0.0, -1.0, 0.0], -40.0));
 
-    // The outermost face itself would cut nothing, so the cut starts inside.
-    let scene = rig.scene();
-    rig.view.click_face(&scene, 0, "");
-    rig.settle();
-    assert_eq!(scene.faces[0].bbox.max[0], 0.0);
-    rig.click("Cut along the selected face");
-    assert_eq!(
-        plane(&rig),
-        Some(SectionPlane {
-            normal: [1.0, 0.0, 0.0],
-            offset: 60.0
-        })
-    );
-
-    rig.h.state_mut().section.offset = 1e4;
+    rig.h.state_mut().section.move_to(1e4);
     rig.settle();
     rig.must_say("The plane misses the model");
     rig.key(egui::Key::S);

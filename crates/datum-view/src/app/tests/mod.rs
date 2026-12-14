@@ -2,6 +2,7 @@
 //! takes every message once) and a 3D view that hits what the test says it hits.
 
 mod connection;
+mod cutting;
 mod demo;
 mod fakes;
 mod measuring;
