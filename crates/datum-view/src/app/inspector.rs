@@ -1,6 +1,6 @@
 //! The panel on the right: everything known about what is selected.
 
-use datum_view_proto::{ChainStep, Node, PickScope, Scene, SourceRef};
+use datum_view_proto::{read_from_file, ChainStep, Node, PickScope, Scene, SourceRef};
 use egui::{RichText, Ui};
 
 use super::icons::{self, Icon};
@@ -40,7 +40,7 @@ pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, alone: bool, out:
         of_face || node.role == datum_view_proto::NodeRole::Feature,
     ) {
         if !f.exact {
-            approximate(ui);
+            no_exact_line(ui, node);
         }
     }
     ui.horizontal_wrapped(|ui| {
@@ -219,23 +219,29 @@ fn what_it_is(scene: &Scene, pick: &Pick, node: &Node) -> String {
     text
 }
 
-fn approximate(ui: &mut Ui) {
+/// Why the line named here is not the one that drew this face.
+fn no_exact_line(ui: &mut Ui, node: &Node) {
     let t = tokens(ui);
+    let (what, why) = if read_from_file(&node.kind) {
+        (
+            "from a file",
+            "This body comes from a file, datum did not build it. So no source line belongs to a \
+             single face; the line named here is the one that reads the file.",
+        )
+    } else {
+        (
+            "approximate",
+            "The operation that made this face does not record which of its inputs it came from. \
+             So this names the operation itself, and the exact line may be one of those inside it.",
+        )
+    };
     egui::Frame::new()
         .stroke(egui::Stroke::new(1.0, t.warn))
         .corner_radius(6)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.label(RichText::new("approximate").color(t.warn));
-            ui.label(
-                RichText::new(
-                    "The operation that made this face does not record which of its inputs it \
-                     came from. So this names the operation itself, and the exact line may be \
-                     one of those inside it.",
-                )
-                .small()
-                .color(t.weak),
-            );
+            ui.label(RichText::new(what).color(t.warn));
+            ui.label(RichText::new(why).small().color(t.weak));
         });
 }
 

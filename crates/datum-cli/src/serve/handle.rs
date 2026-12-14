@@ -18,6 +18,7 @@ use crate::display::protocol::{Legend, RenderSpec};
 
 use super::panel::PanelState;
 use super::session::{Claim, Cmd, Tab};
+use super::sources::Sources;
 
 /// What to show.
 #[derive(Clone, Debug)]
@@ -46,14 +47,16 @@ pub struct Shown {
     /// change or another `show` replaced the one asked for: the newer one has read the source
     /// later, so it answers the question too.
     pub status: BuildStatus,
+    #[cfg_attr(not(test), allow(dead_code))] // The status says it all; here only tests look.
     pub asked: u64,
     /// Names of the remembered layout that the new scene does not have.
     pub unknown: Vec<String>,
 }
 
-/// The view the agent wants. Things are named, not numbered: `2101_kopf` (a part or a group),
-/// `bore_hole` (a construction step) or `kopf.datum:42` (what that line makes). The session
-/// remembers the request and resolves it again for every new scene.
+/// The view the agent wants. Things are named `2101_kopf` (a part or a group), `bore_hole` (a
+/// construction step), `kopf.datum:42` (what that line makes) or by an id of the scene on
+/// screen (`node:7@3`). The session remembers the request and resolves it again for every new
+/// scene; an id then means what stands in the same place of the tree.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutRequest {
     /// `None` leaves the user's camera alone. Applied once, not again after every build.
@@ -82,21 +85,19 @@ pub struct LayoutResult {
     pub unknown: Vec<String>,
 }
 
-/// An exact answer and which build it is about.
+/// An exact answer and which build it is about. Whether that is still the source's, only
+/// [`SessionHandle::status`] knows: it may change while the kernel works.
 #[derive(Clone, Debug)]
 pub struct Answered {
     pub generation: u64,
-    /// The last build failed, so the answer is about older source.
-    pub stale: bool,
     pub answer: Answer,
 }
 
 /// A picture of the scene on screen.
 #[derive(Clone, Debug)]
 pub struct Rendered {
-    pub generation: u64,
     /// As in [`Answered`].
-    pub stale: bool,
+    pub generation: u64,
     pub png: Vec<u8>,
     pub legend: Legend,
 }
@@ -104,6 +105,10 @@ pub struct Rendered {
 #[derive(Clone, Debug)]
 pub struct SessionStatus {
     pub build: BuildStatus,
+    /// What the scene on screen was made from.
+    pub shown_from: Option<Arc<Sources>>,
+    /// What the last finished build was made from; another one when that build failed.
+    pub finished_from: Option<Arc<Sources>>,
     #[cfg_attr(not(test), allow(dead_code))] // The tabs show it; here only the tests look.
     pub link: AgentLink,
     /// Open browser tabs.
@@ -128,6 +133,8 @@ pub enum SessionError {
     NoDesign,
     /// `reply` to an id that was never given out.
     NoSuchMessage(u64),
+    /// `reply` to a message the agent never got.
+    Unread(u64),
     Refused(String),
     Ended,
 }
@@ -137,6 +144,9 @@ impl std::fmt::Display for SessionError {
         match self {
             SessionError::NoDesign => write!(f, "no design is open: call open first"),
             SessionError::NoSuchMessage(id) => write!(f, "there is no message {id}"),
+            SessionError::Unread(id) => {
+                write!(f, "message {id} has not been read yet: call inbox first")
+            }
             SessionError::Refused(why) => write!(f, "{why}"),
             SessionError::Ended => write!(f, "the viewer session has ended"),
         }
@@ -224,8 +234,9 @@ impl SessionHandle {
 
     /// Choose the design. Builds nothing: call [`Self::show`] next. Opening ANOTHER design
     /// drops the scene and the layout of the one before; the messages stay. With a panel, the
-    /// part function and the pins are checked here, so a wrong name is an error at once.
-    pub async fn open(&self, open: Open) -> Result<(), SessionError> {
+    /// part function and the pins are checked here, so a wrong name is an error at once. Returns
+    /// what the panel could not take over from an earlier wrapper, if anything.
+    pub async fn open(&self, open: Open) -> Result<Option<String>, SessionError> {
         let design = std::path::absolute(&open.design)
             .map_err(|e| SessionError::Refused(format!("`{}`: {e}", open.design.display())))?;
         if !design.exists() {
@@ -242,12 +253,14 @@ impl SessionHandle {
                     .map_err(SessionError::Refused)?,
             )),
         };
+        let lost = panel.as_ref().and_then(|p| p.lost.clone());
         self.ask(|reply| Cmd::Open {
             design,
             panel,
             reply,
         })
-        .await?
+        .await??;
+        Ok(lost)
     }
 
     /// Build the design as it is on disk now and wait for the end. Whatever was building is
@@ -266,29 +279,32 @@ impl SessionHandle {
         self.ask(|reply| Cmd::SetLayout { request, reply }).await
     }
 
-    /// The messages no agent has seen, now delivered. With none there, waits up to `wait` for
-    /// one; an empty list is the normal end of a wait.
-    pub async fn inbox(&self, wait: Duration) -> Result<Vec<MessageRecord>, SessionError> {
+    /// The messages no agent has seen. With none there, waits up to `wait` for one; an empty
+    /// list is the normal end of a wait. They are only claimed: call [`Claim::confirm`] when
+    /// they go out, so that a call given up in between loses none.
+    pub async fn inbox(&self, wait: Duration) -> Result<Claim, SessionError> {
         let mut waiting = Waiting::start(self, |reply| Cmd::Inbox {
             wait: !wait.is_zero(),
             reply,
         })?;
         if wait.is_zero() {
-            let claim = (&mut waiting.claim).await;
-            return Ok(claim.map_err(|_| SessionError::Ended)?.confirm());
+            return (&mut waiting.claim).await.map_err(|_| SessionError::Ended);
         }
-        let claim = match tokio::time::timeout(wait, &mut waiting.claim).await {
-            Ok(claim) => claim.ok(),
-            // Handed over in the moment the time ran out: still ours.
+        match tokio::time::timeout(wait, &mut waiting.claim).await {
+            Ok(claim) => claim.map_err(|_| SessionError::Ended),
             Err(_) => {
                 waiting.claim.close();
-                match waiting.claim.try_recv() {
-                    Ok(claim) => Some(claim),
-                    Err(_) => return Ok(Vec::new()),
-                }
+                // Handed over in the moment the time ran out: still ours.
+                let late = waiting.claim.try_recv();
+                Ok(late.unwrap_or_else(|_| Claim::new(Vec::new(), self.cmds.clone())))
             }
-        };
-        Ok(claim.ok_or(SessionError::Ended)?.confirm())
+        }
+    }
+
+    /// These messages were delivered with an answer that nobody reads: the caller cancelled
+    /// before it had arrived. They are queued again, in their old place.
+    pub fn requeue(&self, ids: Vec<u64>) {
+        let _ = self.cmds.send(Cmd::Requeue { ids });
     }
 
     /// For the side that pushes: wait for the next message, take it out of the queue. Gives

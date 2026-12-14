@@ -16,7 +16,6 @@ use crate::display::protocol::RenderSpec;
 pub(super) struct Job {
     pub exe: PathBuf,
     pub generation: u64,
-    pub stale: bool,
     /// Kept until the child is done with it.
     pub dir: Arc<GenDir>,
     pub timeout: Duration,
@@ -93,7 +92,6 @@ async fn draw(
     let legend = std::fs::read(&legend).map_err(files)?;
     Ok(Rendered {
         generation: job.generation,
-        stale: job.stale,
         png: std::fs::read(&png).map_err(files)?,
         legend: serde_json::from_slice(&legend).map_err(|e| format!("the legend: {e}"))?,
     })

@@ -14,7 +14,7 @@ impl Bench {
             panel: Some(panel),
             ..self.plain()
         };
-        self.session.open(open).await
+        self.session.open(open).await.map(|_| ())
     }
 
     async fn params(&self) -> Params {
@@ -131,6 +131,71 @@ async fn save_writes_what_headless_writes_and_the_next_panel_takes_it_over() {
             .collect();
         assert_eq!(kept, pins(sets));
     }
+}
+
+/// The wrapper is generated, so a source that moved on must not make it an obstacle: what still
+/// fits comes back, the rest is named, and Save writes the file anew.
+#[tokio::test]
+async fn a_wrapper_from_before_an_edit_is_taken_over_as_far_as_it_fits() {
+    let bench = Bench::new().await;
+    bench
+        .open_panel(pins(&[("w", "30mm"), ("turn", "45deg"), ("h", "7.5mm")]))
+        .await
+        .unwrap();
+    soon(bench.session.save_params()).await.unwrap();
+    bench.put(
+        "design.datum",
+        DESIGN
+            .replace("w: Length", "width: Length")
+            .replace("= w / 2", "= width / 2")
+            .replace("box(w, w, h)", "box(width, width, h)")
+            .as_bytes(),
+    );
+    let panel = Panel {
+        function: Some("plate".into()),
+        output: bench.path("tuned.gen.datum"),
+        pins: BTreeMap::new(),
+    };
+    let open = Open {
+        panel: Some(panel.clone()),
+        ..bench.plain()
+    };
+    let lost = bench.session.open(open).await.unwrap().unwrap();
+    assert!(lost.contains("dropped: w = 30mm"), "{lost}");
+    let kept: Vec<_> = bench
+        .params()
+        .await
+        .rows
+        .into_iter()
+        .filter_map(|row| Some((row.name, row.pin?)))
+        .collect();
+    let pin = |name: &str, value: &str| (name.to_string(), value.to_string());
+    assert_eq!(kept, [pin("turn", "45deg"), pin("h", "7.5mm")]);
+    // Left out of the build too, where its call would be wrong.
+    bench.show().await;
+    assert!(
+        bench.last_call().contains("--wrapper"),
+        "{}",
+        bench.last_call()
+    );
+    soon(bench.session.save_params()).await.unwrap();
+    assert!(bench.read("tuned.gen.datum").contains("turn: 45deg"));
+    assert!(!bench.read("tuned.gen.datum").contains("w: 30mm"));
+
+    // Somebody wrote into it: no longer ours.
+    let more = format!("{}fn mine() {{}}\n", bench.read("tuned.gen.datum"));
+    bench.put("tuned.gen.datum", more.as_bytes());
+    let open = Open {
+        panel: Some(panel),
+        ..bench.plain()
+    };
+    match bench.session.open(open).await {
+        Err(SessionError::Refused(why)) => {
+            assert!(why.starts_with("[E0479]") && !why.contains("-o"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(bench.read("tuned.gen.datum"), more);
 }
 
 #[tokio::test]

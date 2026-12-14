@@ -9,12 +9,13 @@ use std::time::Instant;
 use base64::Engine;
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
-    ProtocolVersion, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
+    ContentBlock, Implementation, InitializeRequestParams, InitializeResult, ListToolsResult,
+    PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig, Tool,
+    ToolAnnotations,
 };
 use rmcp::schemars::JsonSchema;
-use rmcp::service::{Peer, RequestContext, RoleServer};
+use rmcp::service::{NotificationContext, Peer, RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -101,8 +102,9 @@ fn tool_list() -> Vec<Tool> {
              the user about a place, or to show what you changed. Each call replaces the whole \
              earlier layout: what you leave out goes back to normal, except the camera, which then \
              stays where the user has it. Kept over rebuilds. The user can change everything \
-             afterwards. Things are named by part, construction step or source line \
-             (plate.datum:42). Returns what was applied; a name that does not exist comes back \
+             afterwards. Things are named by part, construction step, source line \
+             (plate.datum:42) or current id (node:4@3; face:12@3 stands for the whole step that \
+             made the face). Returns what was applied; a name that does not exist comes back \
              with the closest ones.",
             false,
         ),
@@ -315,8 +317,7 @@ impl ServerHandler for Server {
             biased;
             _ = context.ct.cancelled() => {
                 task.abort();
-                tracing::info!(tool = %name, "cancelled by the client");
-                return Ok(CallToolResult::error(vec![ContentBlock::text("cancelled")]).into());
+                return Ok(cancelled(&name));
             }
             done = &mut task => done.unwrap_or_else(|e| {
                 tracing::error!(tool = %name, error = %e, "a tool call panicked");
@@ -326,6 +327,10 @@ impl ServerHandler for Server {
                 ))
             }),
         };
+        // Its messages go with it, unless it was cancelled since: then nobody reads it.
+        let Some(reply) = self.tools.hand_over(&context.id, reply) else {
+            return Ok(cancelled(&name));
+        };
         let seconds = started.elapsed().as_secs_f64();
         match &reply {
             Ok(r) => tracing::info!(tool = %name, args = %said, seconds, failed = r.failed),
@@ -333,6 +338,24 @@ impl ServerHandler for Server {
         }
         Ok(result(reply).into())
     }
+
+    /// Comes for every cancelled call, also for one that is answered already: the client ignores
+    /// an answer that was on its way.
+    async fn on_cancelled(
+        &self,
+        notification: CancelledNotificationParam,
+        _context: NotificationContext<RoleServer>,
+    ) {
+        if let Some(call) = &notification.request_id {
+            self.tools.call_cancelled(call).await;
+        }
+    }
+}
+
+/// The protocol library sends nothing for a cancelled call; this is only its end here.
+fn cancelled(tool: &str) -> CallToolResponse {
+    tracing::info!(%tool, "cancelled by the client");
+    CallToolResult::error(vec![ContentBlock::text("cancelled")]).into()
 }
 
 #[cfg(test)]

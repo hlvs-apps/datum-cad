@@ -221,13 +221,15 @@ pub struct BuildStatus {
     pub state: BuildState,
     /// The generation of the scene on screen; `None` before the first good build.
     pub shown: Option<u64>,
+    /// The last build that came to an end, well or not. While one runs this is an earlier one.
+    pub finished: Option<u64>,
 }
 
 impl BuildStatus {
-    /// The scene on screen is older than the last attempt.
+    /// The scene on screen is older than the last finished build, so that one failed. A build
+    /// that runs does not change this: only its end can.
     pub fn stale(&self) -> bool {
-        !matches!(self.state, BuildState::Running { .. } | BuildState::Idle)
-            && self.shown.is_some_and(|s| s != self.generation)
+        self.shown.is_some() && self.shown < self.finished
     }
 }
 

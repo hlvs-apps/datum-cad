@@ -3,26 +3,26 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use datum_view_proto::{
     Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, MessageRecord,
     MessageState, NodeRole, Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
 };
-use rmcp::model::ClientCapabilities;
+use rmcp::model::{ClientCapabilities, RequestId};
 use rmcp::service::{Peer, RoleServer};
 use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex};
 
 use super::args::*;
-use super::names::{self, face_id, node_id, Resolved};
+use super::names::{self, face_id, node_id, stale_id, Resolved};
 use super::push::{self, Push};
 use super::text::{self, indented, num, vec3};
 use crate::display::protocol::{Legend, RenderSpec};
 use crate::serve::{
-    self, Answered, CameraRequest, LayoutRequest, Open, Panel, SessionConfig, SessionError,
-    SessionHandle,
+    self, Answered, CameraRequest, Claim, Id, IdKind, LayoutRequest, Open, Panel, SessionConfig,
+    SessionError, SessionHandle, Sources, StartError,
 };
 
 /// `inbox` without `wait_seconds`. Below the 60 s after which some clients give up on a call.
@@ -38,6 +38,8 @@ pub struct Reply {
     pub failed: bool,
     /// A PNG.
     pub picture: Option<Vec<u8>>,
+    /// The messages it carries: delivered only when it goes out ([`Tools::hand_over`]).
+    messages: Option<Claim>,
 }
 
 impl Reply {
@@ -47,6 +49,7 @@ impl Reply {
             data,
             failed: false,
             picture: None,
+            messages: None,
         }
     }
 }
@@ -70,8 +73,17 @@ pub struct Tools {
     push: Arc<Push>,
     /// Counts the calls of `inbox`: a newer one ends an older one that still waits.
     inbox_calls: watch::Sender<u64>,
-    /// The build this side asked for last, and when its source was read.
-    read_at: StdMutex<Option<(u64, SystemTime)>>,
+    calls: StdMutex<Calls>,
+}
+
+/// What became of the calls that can carry messages. Grows with the messages and with what the
+/// user cancels, so by hand.
+#[derive(Default)]
+struct Calls {
+    /// The messages an answered call took with it.
+    answered: Vec<(RequestId, Vec<u64>)>,
+    /// Cancelled before they were answered.
+    cancelled: Vec<RequestId>,
 }
 
 #[derive(Clone)]
@@ -88,7 +100,7 @@ impl Tools {
             session: Mutex::new(None),
             push: Arc::new(Push::new()),
             inbox_calls: watch::Sender::new(0),
-            read_at: StdMutex::new(None),
+            calls: StdMutex::default(),
         }
     }
 
@@ -101,6 +113,51 @@ impl Tools {
     pub async fn shutdown(&self) {
         if let Some(session) = self.session.lock().await.take() {
             session.handle.shutdown().await;
+        }
+    }
+
+    /// The answer of `call` goes out now, and its messages count as delivered from here on.
+    /// `None` when the client has cancelled the call: it would ignore the answer, so they stay
+    /// in the queue.
+    ///
+    /// A cancellation and an answer can cross at any point, on the wire too. Whichever comes
+    /// second finds the other one here, so no message is lost between them.
+    pub fn hand_over(
+        &self,
+        call: &RequestId,
+        reply: Result<Reply, Refused>,
+    ) -> Option<Result<Reply, Refused>> {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = calls.cancelled.iter().position(|id| id == call) {
+            calls.cancelled.swap_remove(i);
+            return None;
+        }
+        Some(reply.map(|mut reply| {
+            if let Some(claim) = reply.messages.take() {
+                let ids: Vec<u64> = claim.confirm().iter().map(|r| r.id).collect();
+                if !ids.is_empty() {
+                    calls.answered.push((call.clone(), ids));
+                }
+            }
+            reply
+        }))
+    }
+
+    /// The client has cancelled `call`. If its answer is out already, the messages in it are
+    /// queued again.
+    pub async fn call_cancelled(&self, call: &RequestId) {
+        let ids = {
+            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            match calls.answered.iter().position(|(id, _)| id == call) {
+                Some(i) => calls.answered.swap_remove(i).1,
+                None => {
+                    calls.cancelled.push(call.clone());
+                    return;
+                }
+            }
+        };
+        if let Ok(session) = self.session().await {
+            session.handle.requeue(ids);
         }
     }
 
@@ -127,7 +184,7 @@ impl Tools {
         });
         let wrapper = panel.as_ref().map(|p| p.output.clone());
         let handle = self.start(peer, &design).await?;
-        handle
+        let lost = handle
             .open(Open {
                 design: design.clone(),
                 panel,
@@ -140,10 +197,27 @@ impl Tools {
         let mut reply = self.build(&handle, &design).await?;
         let mut notes = Vec::new();
         if let Some(layout) = &args.layout {
-            let (said, data, ok) = apply_layout(&handle, layout).await?;
-            notes.push(said);
-            reply.data["layout"] = data;
-            reply.failed |= !ok;
+            // The design is open and the user needs the link, whatever became of the layout.
+            match apply_layout(&handle, layout).await {
+                Ok((said, data, all_found)) => {
+                    notes.push(if all_found {
+                        said
+                    } else {
+                        format!("About the layout: {said}")
+                    });
+                    reply.data["layout"] = data;
+                }
+                Err(why) => {
+                    notes.push(format!("The layout was not applied: {why}."));
+                    reply.data["layout"] = json!({"applied": false, "why": why});
+                }
+            }
+        }
+        if let Some(lost) = lost {
+            notes.push(format!(
+                "The earlier wrapper does not fit any more: {lost}."
+            ));
+            reply.data["wrapper_lost"] = json!(lost);
         }
         if let Some(path) = wrapper {
             notes.push(format!(
@@ -194,12 +268,27 @@ impl Tools {
             cfg.datum_exe = exe.clone();
         }
         let handle = serve::start(cfg).await.map_err(|e| {
-            format!(
-                "the viewer cannot listen on {}: {e}. Probably another datum viewer uses that \
-                 port. Ask the user to start this server with another --bind address, or without \
-                 --bind, which takes a free port",
-                self.setup.bind
-            )
+            let what_to_do = match &e {
+                StartError::Listen { why, .. } => {
+                    let taken = why.kind() == std::io::ErrorKind::AddrInUse;
+                    let probably = if taken {
+                        "Probably another datum viewer uses that port. "
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{probably}Ask the user to start this server with another --bind address, \
+                         or without --bind, which takes a free port"
+                    )
+                }
+                StartError::Files(_) => "Make room there, or ask the user to start this server \
+                                         with TMPDIR set to a folder it can write to"
+                    .to_string(),
+                StartError::Other(_) => "Call open again; if that fails too, tell the user to \
+                                         restart this server"
+                    .to_string(),
+            };
+            format!("the viewer did not start: {e}. {what_to_do}")
         })?;
         tokio::spawn(push::run(handle.clone(), peer.clone(), self.push.clone()));
         *slot = Some(Session {
@@ -268,16 +357,10 @@ impl Tools {
 
     /// Build and wait, and say how it went.
     async fn build(&self, handle: &SessionHandle, design: &Path) -> Result<Reply, Refused> {
-        let started = SystemTime::now();
         let shown = handle
             .show()
             .await
             .map_err(|e| refused(&e, "Nothing was built"))?;
-        if shown.status.generation == shown.asked {
-            if let Ok(mut read_at) = self.read_at.lock() {
-                *read_at = Some((shown.asked, started));
-            }
-        }
         let scene = handle.scene().await;
         let mut reply = build_reply(&shown.status, scene.as_deref(), design);
         if !shown.unknown.is_empty() {
@@ -294,24 +377,32 @@ impl Tools {
         Ok(reply)
     }
 
-    /// The sentence for an answer that is older than the source; `None` when it is not.
-    async fn staleness(&self, session: &Session, generation: u64, failed: bool) -> Option<String> {
-        if failed {
+    /// The sentence for an answer about build `generation` when that is older than the source;
+    /// `None` when it is not. Asked after the answer, since all of this can change meanwhile.
+    async fn staleness(&self, session: &Session, generation: u64) -> Option<String> {
+        let status = session.handle.status().await.ok()?;
+        if status.build.shown != Some(generation) {
             return Some(format!(
-                "STALE: the last build failed, so this is about build {generation}, which is older \
-                 than the source. Fix the errors and call show."
+                "STALE: this is about build {generation}, which was replaced meanwhile. Ask again."
             ));
         }
-        let read = self.read_at.lock().ok().and_then(|r| *r);
-        let (built, at) = read.filter(|(g, _)| *g == generation)?;
-        let scene = session.handle.scene().await?;
-        let design = session.design.clone();
-        let edited = tokio::task::spawn_blocking(move || edited_since(&scene, &design, at))
-            .await
-            .ok()??;
+        if !status.build.stale() {
+            let edited = changed(status.shown_from, &session.design).await?;
+            return Some(format!(
+                "STALE: {edited} was changed after build {generation}, so this is about the older \
+                 source. Call show first if your change matters here."
+            ));
+        }
+        let next = if matches!(status.build.state, BuildState::Running { .. }) {
+            "Another build is running: call show to wait for the newest source.".to_string()
+        } else if let Some(edited) = changed(status.finished_from, &session.design).await {
+            format!("{edited} was changed since: call show.")
+        } else {
+            "Fix the errors and call show.".to_string()
+        };
         Some(format!(
-            "STALE: {edited} was changed after build {built}, so this is about the older source. \
-             Call show first if your change matters here."
+            "STALE: the last build failed, so this is about build {generation}, which is older \
+             than the source. {next}"
         ))
     }
 
@@ -328,6 +419,7 @@ impl Tools {
             data,
             failed: !ok,
             picture: None,
+            messages: None,
         })
     }
 
@@ -375,7 +467,7 @@ impl Tools {
         } else {
             Duration::from_secs_f64(wait)
         };
-        let records = tokio::select! {
+        let claim = tokio::select! {
             got = handle.inbox(wait) => got.map_err(|e| ended(&e))?,
             _ = calls.wait_for(|n| *n != mine) => {
                 return Ok(Reply::ok(
@@ -391,6 +483,7 @@ impl Tools {
         let scene = handle.scene().await;
         let now = scene.as_ref().map(|s| s.generation);
 
+        let records = &claim.records;
         let mut said = Vec::new();
         if records.is_empty() {
             said.push(if wait.is_zero() {
@@ -418,26 +511,27 @@ impl Tools {
                     records.len()
                 ));
             }
-            for record in &records {
+            for record in records {
                 said.push(message_text(record, now));
             }
-            let built = now.unwrap_or(0);
-            if let Some(note) = self.staleness(&session, built, status.build.stale()).await {
-                said.push(note);
+            if let Some(built) = now {
+                said.extend(self.staleness(&session, built).await);
             }
         }
         if self.push.proven() {
             notes.push(self.arrival().0);
         }
         said.append(&mut notes);
-        Ok(Reply::ok(
-            said.join("\n\n"),
-            json!({
-                "messages": records.iter().map(|r| message_json(r, now)).collect::<Vec<_>>(),
-                "messages_arrive": self.arrival().1,
-                "viewers": status.viewers,
-            }),
-        ))
+        let data = json!({
+            "messages": records.iter().map(|r| message_json(r, now)).collect::<Vec<_>>(),
+            "messages_arrive": self.arrival().1,
+            "viewers": status.viewers,
+        });
+        // Not delivered before the answer goes out: the call can still be cancelled.
+        Ok(Reply {
+            messages: Some(claim),
+            ..Reply::ok(said.join("\n\n"), data)
+        })
     }
 
     pub async fn reply(&self, args: ReplyArgs) -> Result<Reply, Refused> {
@@ -486,7 +580,8 @@ impl Tools {
     pub async fn lookup(&self, args: LookupArgs) -> Result<Reply, Refused> {
         let point = args.point.point()?;
         let session = self.session().await?;
-        let answered = ask(&session, None, Query::Lookup { point }).await?;
+        let scene = current_scene(&session).await?;
+        let answered = ask(&session, "lookup", &scene, Query::Lookup { point }).await?;
         let Answer::Lookup(found) = &answered.answer else {
             return Err(wrong_answer());
         };
@@ -504,24 +599,17 @@ impl Tools {
         let mut data = text::pick_json(&found.pick, Some(generation));
         data["distance_mm"] = json!(found.distance);
         data["face_id"] = json!(face_id(found.face, generation));
-        if let Some(scene) = session
-            .handle
-            .scene()
-            .await
-            .filter(|s| s.generation == generation)
-        {
-            let (said, around) = text::face_and_edges(&scene, found.face);
-            lines.push(format!("For measure, {said}"));
-            data["edges"] = around["edges"].clone();
-            data["edge_count"] = around["edge_count"].clone();
-            if let Some(face) = scene.faces.get(found.face as usize) {
-                let id = node_id(face.node, generation);
-                lines.push(format!("the whole step: {id}"));
-                data["step_id"] = json!(id);
-            }
+        let (said, around) = text::face_and_edges(&scene, found.face);
+        lines.push(format!("For measure, {said}"));
+        data["edges"] = around["edges"].clone();
+        data["edge_count"] = around["edge_count"].clone();
+        if let Some(face) = scene.faces.get(found.face as usize) {
+            let id = node_id(face.node, generation);
+            lines.push(format!("the whole step: {id}"));
+            data["step_id"] = json!(id);
         }
         Ok(self
-            .answer(&session, generation, answered.stale, lines.join("\n"), data)
+            .answer(&session, generation, lines.join("\n"), data)
             .await)
     }
 
@@ -537,7 +625,7 @@ impl Tools {
             a: a.target,
             b: b.map(|b| b.target),
         };
-        let answered = ask(&session, Some(scene.generation), query).await?;
+        let answered = ask(&session, "measure", &scene, query).await?;
         let Answer::Measure(m) = &answered.answer else {
             return Err(wrong_answer());
         };
@@ -552,24 +640,20 @@ impl Tools {
             fields.retain(|_, v| !v.is_null());
         }
         let data = json!({"measured": data});
-        Ok(self
-            .answer(&session, answered.generation, answered.stale, text, data)
-            .await)
+        Ok(self.answer(&session, answered.generation, text, data).await)
     }
 
     pub async fn section(&self, args: SectionArgs) -> Result<Reply, Refused> {
         // The outline is the same from both sides.
         let plane = args.plane.plane([1.0; 3])?;
         let session = self.session().await?;
-        let answered = ask(&session, None, Query::Section { plane }).await?;
+        let scene = current_scene(&session).await?;
+        let answered = ask(&session, "section", &scene, Query::Section { plane }).await?;
         let Answer::Section(outline) = &answered.answer else {
             return Err(wrong_answer());
         };
-        let scene = current_scene(&session).await?;
         let (text, data) = section_text(&scene, &plane, &outline.curves);
-        Ok(self
-            .answer(&session, answered.generation, answered.stale, text, data)
-            .await)
+        Ok(self.answer(&session, answered.generation, text, data).await)
     }
 
     pub async fn render(&self, args: RenderArgs) -> Result<Reply, Refused> {
@@ -612,31 +696,26 @@ impl Tools {
             Err(e) => return Err(unanswered(&session, e).await),
         };
         if drawn.generation != scene.generation {
-            return Err(
-                "the scene was rebuilt while the picture was drawn. Call render again".to_string(),
-            );
+            return Err(rebuilt("render"));
         }
         let (mut text, data) = legend_text(&drawn.legend, drawn.generation);
         if let Some(p) = &section {
             text = format!("Cut open at {}. {text}", text::cut(p));
         }
-        let mut reply = self
-            .answer(&session, drawn.generation, drawn.stale, text, data)
-            .await;
+        let mut reply = self.answer(&session, drawn.generation, text, data).await;
         reply.picture = Some(drawn.png);
         Ok(reply)
     }
 
-    /// An exact answer with the build it is about. `failed`: a later build did not succeed.
+    /// An exact answer with the build it is about.
     async fn answer(
         &self,
         session: &Session,
         generation: u64,
-        failed: bool,
         mut text: String,
         mut data: Value,
     ) -> Reply {
-        let stale = self.staleness(session, generation, failed).await;
+        let stale = self.staleness(session, generation).await;
         data["build"] = json!(generation);
         data["stale"] = json!(stale.is_some());
         if let Some(note) = stale {
@@ -665,15 +744,26 @@ fn wrong_answer() -> Refused {
     "internal: the query process answered another question. Call show and try again".to_string()
 }
 
+/// Ask the kernel about `scene`, and only about that: the answer is full of its numbers.
 async fn ask(
     session: &Session,
-    generation: Option<u64>,
+    tool: &str,
+    scene: &Scene,
     query: Query,
 ) -> Result<Answered, Refused> {
-    match session.handle.query(generation, query).await {
+    match session.handle.query(Some(scene.generation), query).await {
         Ok(answered) => Ok(answered),
+        Err(QueryError::StaleRef { .. }) => Err(rebuilt(tool)),
         Err(e) => Err(unanswered(session, e).await),
     }
+}
+
+/// The scene changed under a call.
+fn rebuilt(tool: &str) -> Refused {
+    format!(
+        "the design was rebuilt while this was worked out, so nothing was answered. Call {tool} \
+         again, with new ids if you gave any"
+    )
 }
 
 async fn unanswered(session: &Session, e: QueryError) -> Refused {
@@ -684,13 +774,6 @@ async fn unanswered(session: &Session, e: QueryError) -> Refused {
             format!("the geometry kernel could not answer: {why}. Try it with another target")
         }
     }
-}
-
-fn stale_id(built: u64, current: u64) -> Refused {
-    format!(
-        "that id is from build {built}, the scene is now build {current}, and ids change with \
-         every build. Get a new one with lookup, or use a name or a source line"
-    )
 }
 
 async fn no_scene(session: &Session) -> Refused {
@@ -714,19 +797,21 @@ fn resolve_in(scene: &Scene, arg: &TargetArg) -> Result<Resolved, Refused> {
     if let Some(built) = found.generation.filter(|g| *g != scene.generation) {
         return Err(stale_id(built, scene.generation));
     }
-    let (what, index, count) = match found.target {
-        Target::Face { face } => ("face", face, scene.faces.len()),
-        Target::Edge { edge } => ("edge", edge, scene.edges.len()),
-        Target::Node { node } => ("node", node, scene.nodes.len()),
+    let (kind, number) = match found.target {
+        Target::Face { face } => (IdKind::Face, face),
+        Target::Edge { edge } => (IdKind::Edge, edge),
+        Target::Node { node } => (IdKind::Node, node),
         Target::Point { .. } => return Ok(found),
     };
-    if index as usize >= count {
-        return Err(format!(
-            "there is no {what} {index} in build {}, which has {count}. Take ids from an answer",
-            scene.generation
-        ));
+    let id = Id {
+        kind,
+        number,
+        generation: found.generation,
+    };
+    match names::no_such_id(scene, id) {
+        Some(why) => Err(why),
+        None => Ok(found),
     }
-    Ok(found)
 }
 
 fn target_text(scene: &Scene, target: &Target) -> String {
@@ -763,44 +848,32 @@ fn find_design(given: &str) -> Result<PathBuf, Refused> {
     ))
 }
 
-/// Where the parameter panel saves: next to the design, named after the part.
+/// Where the parameter panel saves: next to the design, named after the part. `a::bracket` and
+/// `b::bracket` are two parts, so the alias is in the name, joined by a sign that no function
+/// name has.
 fn wrapper_path(design: &Path, function: &str) -> PathBuf {
-    let part = function.rsplit("::").next().unwrap_or(function);
-    let folder = if design.is_dir() {
+    let part = function.trim().replace("::", "-");
+    folder(design).join(format!("{part}.gen.datum"))
+}
+
+fn folder(design: &Path) -> &Path {
+    if design.is_dir() {
         design
     } else {
         design.parent().unwrap_or(Path::new("."))
-    };
-    folder.join(format!("{part}.gen.datum"))
+    }
 }
 
-/// A source file of the scene that was written after `at`.
-fn edited_since(scene: &Scene, design: &Path, at: SystemTime) -> Option<String> {
-    let folder = if design.is_dir() {
-        design
-    } else {
-        design.parent()?
-    };
-    let mut files: Vec<PathBuf> = vec![design.to_path_buf()];
-    if design.is_dir() {
-        let inside = std::fs::read_dir(design).ok()?.flatten().map(|e| e.path());
-        files.extend(inside.filter(|f| f.extension().is_some_and(|x| x == "datum")));
-    }
-    for source in scene.nodes.iter().filter_map(|n| n.source.as_ref()) {
-        let file = folder.join(&source.file);
-        if !files.contains(&file) {
-            files.push(file);
-        }
-    }
-    files
-        .into_iter()
-        .filter(|f| f.is_file())
-        .find(|f| {
-            std::fs::metadata(f)
-                .and_then(|m| m.modified())
-                .is_ok_and(|changed| changed > at)
-        })
-        .map(|f| f.strip_prefix(folder).unwrap_or(&f).display().to_string())
+/// The first of a build's files that was changed since, as the agent would name it.
+async fn changed(sources: Option<Arc<Sources>>, design: &Path) -> Option<String> {
+    let (sources, design) = (sources?, design.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        let file = sources.changed()?;
+        let shown = file.strip_prefix(folder(&design)).unwrap_or(file);
+        Some(shown.display().to_string())
+    })
+    .await
+    .ok()?
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -855,6 +928,7 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
         data: json!({"build": n, "state": state, "on_screen": status.shown}),
         failed: true,
         picture: None,
+        messages: None,
     };
     match &status.state {
         BuildState::Done {
@@ -892,7 +966,8 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
                     lines.push(said);
                     data["parts"] = parts;
                 }
-                lines.push(coverage(*faces_exact, *faces));
+                let imported = scene.map_or(0, |s| s.vague_faces().0);
+                lines.push(coverage(*faces_exact, imported, *faces));
             }
             if !warnings.is_empty() {
                 lines.push(format!(
@@ -958,16 +1033,29 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
     }
 }
 
-/// How far a click can be trusted to name the step that made the face.
-fn coverage(exact: u64, all: u64) -> String {
+/// How far a click can be trusted to name the step that made the face. `imported`: how many of
+/// the others belong to bodies read from a file.
+fn coverage(exact: u64, imported: u64, all: u64) -> String {
     if exact >= all {
         return format!("Every face ({all}) knows the source line that made it.");
     }
-    format!(
-        "{exact} of {all} faces ({}%) know the source line that made them; for the rest a click \
-         names only the operation they came through.",
+    let mut said = format!(
+        "{exact} of {all} faces ({}%) know the source line that made them.",
         (exact * 100) / all.max(1)
-    )
+    );
+    if imported > 0 {
+        said.push_str(&format!(
+            " {imported} are of bodies read from a file: datum did not build those, so no source \
+             line belongs to a single face."
+        ));
+    }
+    let rest = all.saturating_sub(exact).saturating_sub(imported);
+    if rest > 0 {
+        said.push_str(&format!(
+            " For {rest} a click names only the operation they came through."
+        ));
+    }
+    said
 }
 
 /// The parts, one line per name.
@@ -1061,7 +1149,7 @@ async fn apply_layout(
         let Some(scene) = &scene else {
             return Err(
                 "`only` needs a scene to know what the other parts are, and no build has \
-                 succeeded yet. Call layout again after a good show"
+                 succeeded yet. Call layout after a good show"
                     .to_string(),
             );
         };
@@ -1102,10 +1190,10 @@ async fn apply_layout(
 
     // Only what had an effect: an agent believes "marked: …" more than the line above it.
     let done = |names: &[String]| -> Option<String> {
-        let found: Vec<&str> = names
+        let found: Vec<String> = names
             .iter()
             .filter(|n| !unknown.contains(n))
-            .map(String::as_str)
+            .map(|n| scene.as_ref().map_or(n.clone(), |s| names::shown(s, n)))
             .collect();
         (!found.is_empty()).then(|| found.join(", "))
     };

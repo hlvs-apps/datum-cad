@@ -55,6 +55,11 @@ pub fn run(mut setup: Setup) -> ExitCode {
         Err(e) => return fail(format!("cannot start the server: {e}")),
     };
     let done = runtime.block_on(async {
+        // Before anything can need cleaning up.
+        let mut end = std::pin::pin!(match serve::asked_to_end() {
+            Ok(end) => end,
+            Err(e) => return fail(e),
+        });
         let (input, output) = match take_stdio() {
             Ok(pair) => pair,
             Err(e) => return fail(format!("cannot take over stdin and stdout: {e}")),
@@ -79,14 +84,14 @@ pub fn run(mut setup: Setup) -> ExitCode {
                 Err(ServerInitializeError::ConnectionClosed(_)) => return ExitCode::SUCCESS,
                 Err(e) => return fail(format!("the client's handshake failed: {e}")),
             },
-            _ = asked_to_stop() => return ExitCode::SUCCESS,
+            () = &mut end => return ExitCode::SUCCESS,
         };
         // Not `waiting()` alone: that first waits for the calls under way, and an `inbox` call
         // is nearly always under way.
         tokio::select! {
             _ = service.waiting() => {}
             _ = client_gone => {}
-            _ = asked_to_stop() => {}
+            () = &mut end => {}
         }
         tools.shutdown().await;
         ExitCode::SUCCESS
@@ -118,21 +123,6 @@ impl AsyncRead for UntilGone {
         }
         read
     }
-}
-
-async fn asked_to_stop() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = tokio::signal::ctrl_c() => {}
-            }
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// The client's pipes, out of reach for everything else: descriptor 1 becomes stderr and

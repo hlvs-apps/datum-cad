@@ -17,7 +17,7 @@ async fn waiting_inbox(
     bench: &Bench,
 ) -> tokio::task::JoinHandle<Result<Vec<MessageRecord>, SessionError>> {
     let session = bench.session.clone();
-    let call = tokio::spawn(async move { session.inbox(LONG).await });
+    let call = tokio::spawn(async move { session.inbox(LONG).await.map(Claim::confirm) });
     until(bench, AgentLink::Polling).await;
     call
 }
@@ -45,7 +45,7 @@ async fn picks_stay_what_the_user_saw_whenever_the_rebuild_lands() {
     let after = bench.send("after", 1).await;
     assert_eq!(after.sent_at_generation, Some(2));
 
-    let got = bench.session.inbox(NOW).await.unwrap();
+    let got = bench.session.inbox(NOW).await.unwrap().confirm();
     let sent = [message("before", 1), message("after", 1)];
     assert!(got.iter().map(|r| &r.message).eq(&sent));
     assert_eq!(got[0].sent_at_generation, None);
@@ -54,19 +54,20 @@ async fn picks_stay_what_the_user_saw_whenever_the_rebuild_lands() {
 #[tokio::test]
 async fn the_inbox_delivers_once_and_answers_are_kept() {
     let bench = Bench::new().await;
-    assert!(bench.session.inbox(NOW).await.unwrap().is_empty());
+    assert!(bench.session.inbox(NOW).await.unwrap().confirm().is_empty());
     assert!(bench
         .session
         .inbox(Duration::from_millis(1))
         .await
         .unwrap()
+        .confirm()
         .is_empty());
     bench.send("a", 0).await;
     bench.send("b", 0).await;
-    let got = bench.session.inbox(NOW).await.unwrap();
+    let got = bench.session.inbox(NOW).await.unwrap().confirm();
     assert_eq!(ids(&got), [1, 2]);
     assert!(got.iter().all(|r| r.state == MessageState::Delivered));
-    assert!(bench.session.inbox(NOW).await.unwrap().is_empty());
+    assert!(bench.session.inbox(NOW).await.unwrap().confirm().is_empty());
 
     bench.session.reply(2, "one".into()).await.unwrap();
     let record = bench.session.reply(2, "two".into()).await.unwrap();
@@ -97,7 +98,7 @@ async fn a_cancelled_inbox_call_loses_nothing() {
     call.abort();
     until(&bench, AgentLink::NotListening).await;
     bench.send("a", 0).await;
-    assert_eq!(ids(&bench.session.inbox(NOW).await.unwrap()), [1]);
+    assert_eq!(ids(&bench.session.inbox(NOW).await.unwrap().confirm()), [1]);
 
     // Cancelled after the message was handed over, before the caller ran again.
     {
@@ -108,7 +109,53 @@ async fn a_cancelled_inbox_call_loses_nothing() {
         let queue = bench.session.messages().await.unwrap();
         assert_eq!(queue[1].state, MessageState::Queued);
     }
-    assert_eq!(ids(&bench.session.inbox(NOW).await.unwrap()), [2]);
+    assert_eq!(ids(&bench.session.inbox(NOW).await.unwrap().confirm()), [2]);
+}
+
+/// Between getting the messages and handing the answer on, a call still works (it asks for the
+/// scene, it looks at files). Given up in that time, it gives them back, in their old order.
+#[tokio::test]
+async fn messages_of_an_answer_that_never_went_out_wait_again() {
+    let bench = Bench::new().await;
+    let session = &bench.session;
+    for id in ["a", "b"] {
+        bench.send(id, 0).await;
+    }
+    let claim = session.inbox(NOW).await.unwrap();
+    assert_eq!(ids(&claim.records), [1, 2]);
+    bench.send("c", 0).await;
+    let state = |all: Vec<MessageRecord>| all.iter().map(|r| r.state).collect::<Vec<_>>();
+    assert_eq!(
+        state(session.messages().await.unwrap()),
+        [MessageState::Queued; 3]
+    );
+    drop(claim);
+    let got = session.inbox(NOW).await.unwrap().confirm();
+    assert_eq!(ids(&got), [1, 2, 3]);
+
+    // The answer went out, but the client had cancelled the call and ignores it. What it has
+    // answered meanwhile it did get.
+    session.reply(2, "done".into()).await.unwrap();
+    session.requeue(ids(&got));
+    assert_eq!(ids(&session.inbox(NOW).await.unwrap().confirm()), [1, 3]);
+}
+
+/// `reply` sets the state to answered, so before, such a message left the queue unread.
+#[tokio::test]
+async fn a_message_nobody_has_read_cannot_be_answered() {
+    let bench = Bench::new().await;
+    let session = &bench.session;
+    bench.send("a", 0).await;
+    assert_eq!(
+        session.reply(1, "done".into()).await,
+        Err(SessionError::Unread(1))
+    );
+    let claim = session.inbox(NOW).await.unwrap();
+    assert_eq!(ids(&claim.records), [1]);
+    // A fast agent answers a pushed message before the push is known to be written.
+    session.reply(1, "done".into()).await.unwrap();
+    drop(claim);
+    assert!(session.inbox(NOW).await.unwrap().records.is_empty());
 }
 
 /// Pushed first, then polled; polled first, then pushed. Between taking a message and having
@@ -123,13 +170,13 @@ async fn push_and_inbox_never_both_deliver() {
     bench.send("a", 0).await;
     let push = soon(session.next_push()).await.unwrap();
     assert_eq!(push.record.id, 1);
-    assert!(session.inbox(NOW).await.unwrap().is_empty());
+    assert!(session.inbox(NOW).await.unwrap().confirm().is_empty());
     assert_eq!(
         session.messages().await.unwrap()[0].state,
         MessageState::Queued
     );
     push.delivered();
-    assert!(session.inbox(NOW).await.unwrap().is_empty());
+    assert!(session.inbox(NOW).await.unwrap().confirm().is_empty());
     assert_eq!(
         session.messages().await.unwrap()[0].state,
         MessageState::Delivered
@@ -138,11 +185,11 @@ async fn push_and_inbox_never_both_deliver() {
     // The transport broke.
     bench.send("b", 0).await;
     drop(soon(session.next_push()).await.unwrap());
-    assert_eq!(ids(&session.inbox(NOW).await.unwrap()), [2]);
+    assert_eq!(ids(&session.inbox(NOW).await.unwrap().confirm()), [2]);
 
     // Polled first: the push side gets the next one, not this one.
     bench.send("c", 0).await;
-    assert_eq!(ids(&session.inbox(NOW).await.unwrap()), [3]);
+    assert_eq!(ids(&session.inbox(NOW).await.unwrap().confirm()), [3]);
     bench.send("d", 0).await;
     assert_eq!(soon(session.next_push()).await.unwrap().record.id, 4);
 }
@@ -157,7 +204,7 @@ async fn unread_messages_can_be_watched() {
     bench.send("a", 0).await;
     bench.send("b", 0).await;
     assert_eq!(*unread.borrow_and_update(), lies(2, 2));
-    bench.session.inbox(NOW).await.unwrap();
+    bench.session.inbox(NOW).await.unwrap().confirm();
     soon(unread.wait_for(|u| *u == lies(0, 0))).await.unwrap();
 
     let call = waiting_inbox(&bench).await;
@@ -187,7 +234,7 @@ async fn nothing_is_pushed_while_pushing_is_off() {
     let pusher = tokio::spawn(async move { session.next_push().await.map(|p| p.record.id) });
     bench.send("a", 0).await;
     tokio::task::yield_now().await;
-    assert_eq!(ids(&bench.session.inbox(NOW).await.unwrap()), [1]);
+    assert_eq!(ids(&bench.session.inbox(NOW).await.unwrap().confirm()), [1]);
     bench.send("b", 0).await;
     bench.session.set_agent_push(true).await.unwrap();
     assert_eq!(soon(pusher).await.unwrap(), Some(2));
@@ -197,6 +244,7 @@ async fn nothing_is_pushed_while_pushing_is_off() {
 async fn a_repeat_is_ignored_and_a_bad_message_refused() {
     let bench = Bench::new().await;
     let first = bench.send("a", 0).await;
+    bench.session.inbox(NOW).await.unwrap().confirm();
     bench.session.reply(1, "done".into()).await.unwrap();
     let again = bench.send("a", 0).await;
     assert_eq!((again.id, again.state), (first.id, MessageState::Answered));

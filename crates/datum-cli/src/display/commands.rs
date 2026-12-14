@@ -7,10 +7,10 @@ use std::process::ExitCode;
 
 use datum_view_proto::{ColorBy, Diagnostic, QueryError, SectionPlane};
 
-use super::build::{build, BuildArgs, Built, Outcome};
+use super::build::{build, compile, construct, BuildArgs, Built, Outcome};
 use super::protocol::{
     Ask, Legend, RenderSpec, Reply, SavedBody, BODIES_FILE, DIAGNOSTICS_FILE, SCENE_FILE,
-    SUMMARY_FILE,
+    SOURCES_FILE, SUMMARY_FILE,
 };
 use super::query::Exact;
 use super::{
@@ -106,9 +106,12 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
         deflection: a.deflection,
         function: a.function.clone(),
         sets: a.set.clone(),
+        wrapper: a.wrapper.clone(),
     };
-    match build(&a.design, &args) {
-        Outcome::Usage(why) => Err(usage(why)),
+    let compiled = compile(&a.design, &args);
+    // Before the kernel runs: it may crash, and the viewer still has to know what was read.
+    write(&a.out.join(SOURCES_FILE), &json(&compiled.files())?)?;
+    match construct(&a.design, &args, compiled) {
         Outcome::Rejected(diagnostics) => {
             write(&a.out.join(DIAGNOSTICS_FILE), &json(&diagnostics)?)?;
             Ok(ExitCode::FAILURE)
@@ -213,7 +216,6 @@ fn build_here(design: &Path) -> Result<Exact, Failed> {
         why: format!("`{}` {why}", design.display()),
     };
     match build(design, &BuildArgs::default()) {
-        Outcome::Usage(why) => Err(usage(why)),
         Outcome::Rejected(all) => {
             print(&all);
             Err(rejected("rejected"))

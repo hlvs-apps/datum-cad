@@ -1,7 +1,7 @@
 //! The build slot: one child, the newest build wins, every way to fail has its own state.
 
 use super::*;
-use crate::serve::build::{Built, Outcome};
+use crate::serve::build::{Built, Finished, Outcome};
 use crate::serve::session::{Cmd, Ended, Session};
 use crate::serve::workdir::Workdir;
 use datum_view_proto::{Diagnostic, Trigger};
@@ -99,13 +99,19 @@ async fn a_result_that_comes_after_a_newer_request_is_dropped() {
     let result = |generation| {
         Cmd::Ended(Box::new(Ended {
             generation,
-            outcome: Outcome::Done(Box::new(Built {
-                scene: std::sync::Arc::new(scene("late")),
-                frame: Default::default(),
-                summary: Summary::default(),
-                seconds: 0.0,
-                dir: std::sync::Arc::new(files.generation(generation).unwrap()),
-            })),
+            finished: Finished {
+                outcome: Outcome::Done(Box::new(Built {
+                    scene: std::sync::Arc::new(scene("late")),
+                    frame: Default::default(),
+                    summary: Summary::default(),
+                    seconds: 0.0,
+                    dir: std::sync::Arc::new(files.generation(generation).unwrap()),
+                })),
+                sources: Sources {
+                    started: std::time::SystemTime::now(),
+                    files: Vec::new(),
+                },
+            },
             reading: None,
         }))
     };
@@ -190,6 +196,86 @@ async fn a_failed_build_keeps_the_last_scene() {
     assert_eq!(bench.session.scene().await.unwrap().generation, 1);
     bench.build("good");
     assert!(!bench.show().await.status.stale());
+}
+
+/// A failed build makes the scene old, and the next one does not make it new before it is done.
+/// Every build knows what it was made from, also one that failed or never said.
+#[tokio::test]
+async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
+    let bench = Bench::new().await;
+    let design = bench.path("design.datum");
+    let import = bench.path("import.datum");
+    std::fs::write(&import, "").unwrap();
+    let list = |files: &[&Path]| {
+        let files = serde_json::to_string(files).unwrap();
+        format!("echo '{files}' > \"$out/sources.json\"; ")
+    };
+    let fails = format!(
+        "{}echo '[]' > \"$out/diagnostics.json\"; exit 1",
+        list(&[&design])
+    );
+    bench.build(&format!("{}good", list(&[&design, &import])));
+    bench.show().await;
+    let status = || async { bench.session.status().await.unwrap() };
+    let shown_from = status().await.shown_from.unwrap();
+    assert_eq!(shown_from.files, [design.clone(), import]);
+    assert_eq!(status().await.finished_from.unwrap(), shown_from);
+
+    bench.build(&fails);
+    assert_eq!(
+        bench.state().await,
+        BuildState::Rejected {
+            diagnostics: vec![]
+        }
+    );
+    let after = status().await;
+    assert_eq!(after.shown_from.unwrap(), shown_from);
+    let tried = after.finished_from.unwrap();
+    assert_eq!(tried.files, [design]);
+    assert!(tried.started > shown_from.started);
+
+    let gate = bench.pause_point("gate");
+    bench.build("meet gate; kill -SEGV $$");
+    bench.session.reload().await.unwrap();
+    let held = gate.reached().await;
+    let running = status().await.build;
+    assert!(matches!(running.state, BuildState::Running { .. }));
+    assert_eq!((running.shown, running.finished), (Some(1), Some(2)));
+    assert!(running.stale());
+    held.release();
+    // Replaces the crash or comes after it: either way this one is good.
+    bench.build("good");
+    assert!(!bench.show().await.status.stale());
+}
+
+/// What a build child starts must not outlive it: not when the build is replaced, and not when
+/// the child itself ends first.
+#[tokio::test]
+async fn a_process_the_build_child_started_dies_with_it() {
+    let bench = Bench::new().await;
+    let gate = bench.pause_point("gate");
+    let start = "sleep 600 & echo \"$!\" > \"$here/grandchild\"; ";
+    let gone = || async {
+        let pid: i32 = bench.read("grandchild").trim().parse().unwrap();
+        soon(async {
+            while alive(pid) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    };
+    // Asked to end; and one that ignores that, so it must be killed.
+    for first in ["", "trap '' TERM; "] {
+        bench.build(&format!("{first}{start}good"));
+        bench.show().await;
+        gone().await;
+    }
+
+    bench.build(&format!("{start}meet gate"));
+    bench.session.reload().await.unwrap();
+    let _held = gate.reached().await;
+    soon(bench.session.shutdown()).await;
+    gone().await;
 }
 
 #[tokio::test]

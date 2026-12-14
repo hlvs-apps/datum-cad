@@ -38,14 +38,18 @@ async fn host(design: &Path, panel: Panel, bind: SocketAddr) -> Result<(), Strin
     };
     let session = start(cfg)
         .await
-        .map_err(|e| format!("cannot serve the viewer at {bind}: {e}"))?;
+        .map_err(|e| format!("the viewer cannot start: {e}"))?;
     let open = Open {
         design: design.to_path_buf(),
         panel: Some(panel),
     };
-    if let Err(e) = session.open(open).await {
-        session.shutdown().await;
-        return Err(e.to_string());
+    match session.open(open).await {
+        Ok(None) => {}
+        Ok(Some(lost)) => eprintln!("note: {lost}"),
+        Err(e) => {
+            session.shutdown().await;
+            return Err(e.to_string());
+        }
     }
     // The tabs show how it ends; a tab that comes late gets the result.
     let _ = session.reload().await;
@@ -83,9 +87,10 @@ async fn open_browser(url: &str) {
     eprintln!("note: no browser was opened (`{program}`: {why}); open the address yourself");
 }
 
-/// Ctrl+C, a closed terminal or a plain `kill`.
+/// Ctrl+C, a closed terminal or a plain `kill`. Listens from the call on, not from the first
+/// poll; without it each of them would end the process before it has cleaned up.
 #[cfg(unix)]
-fn asked_to_end() -> Result<impl std::future::Future<Output = ()>, String> {
+pub fn asked_to_end() -> Result<impl std::future::Future<Output = ()>, String> {
     use tokio::signal::unix::{signal, SignalKind};
     let listen = |kind| signal(kind).map_err(|e| format!("cannot listen for signals: {e}"));
     let mut interrupt = listen(SignalKind::interrupt())?;
@@ -101,7 +106,7 @@ fn asked_to_end() -> Result<impl std::future::Future<Output = ()>, String> {
 }
 
 #[cfg(not(unix))]
-fn asked_to_end() -> Result<impl std::future::Future<Output = ()>, String> {
+pub fn asked_to_end() -> Result<impl std::future::Future<Output = ()>, String> {
     Ok(async {
         let _ = tokio::signal::ctrl_c().await;
     })

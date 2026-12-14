@@ -339,6 +339,8 @@ impl ViewerApp {
             }
             "save" => "The parameters were not saved",
             "parameters" => "The parameters were not changed",
+            "parameter" => "A value was dropped",
+            "wrapper" => "The saved values",
             "reload" => "The design was not built again",
             "frame" | "connection" => "The server did not understand this page",
             other => other,
@@ -356,17 +358,18 @@ impl ViewerApp {
 
     fn new_build(&mut self, b: BuildStatus) {
         let running = matches!(b.state, BuildState::Running { .. });
-        let was_running = |old: &BuildStatus| matches!(old.state, BuildState::Running { .. });
-        if running && !self.build.as_ref().is_some_and(was_running) {
+        // A build that replaces a running one starts from zero; the same one, told again after
+        // the connection came back, does not.
+        let known = |old: &BuildStatus| {
+            old.generation == b.generation && matches!(old.state, BuildState::Running { .. })
+        };
+        if running && !self.build.as_ref().is_some_and(known) {
             self.build_since = self.now;
         }
         if let BuildState::Running { trigger } = b.state {
             self.tuned = trigger == Trigger::Params;
         }
-        // While a build runs, the model is as old as it was before.
-        if !running {
-            self.look.stale = b.stale();
-        }
+        self.look.stale = b.stale();
         if b.shown.is_none() {
             self.drop_scene();
         }
@@ -500,7 +503,7 @@ impl ViewerApp {
     /// The server sends the agent's layout again with every build and every connection. What
     /// the user changed since then must survive that, so only a new one counts.
     fn known_layout(&mut self, scene: &Scene, l: &Layout) -> bool {
-        let keys = tree::keys(scene);
+        let keys = scene.keys();
         let named = |v: &[u32]| {
             v.iter()
                 .filter_map(|n| keys.get(*n as usize).cloned())
@@ -992,10 +995,15 @@ impl ViewerApp {
             Action::Look(view) => self.view.look_from(view, &[], &self.look),
             Action::Perspective(on) => {
                 if let Some(c) = self.view.camera() {
+                    let whole = self.view.shows_all(&self.look);
                     self.view.set_camera(datum_view_proto::Camera {
                         perspective: on,
                         ..c
                     });
+                    // What is near gets larger, and may grow out of the picture.
+                    if whole && !self.view.shows_all(&self.look) {
+                        self.view.fit(&[], &self.look);
+                    }
                 }
             }
             Action::Colors(by) => {
@@ -1012,17 +1020,12 @@ impl ViewerApp {
             Action::Section(true) => {
                 self.section.on = true;
                 if self.section.plane().is_none() {
-                    self.section
-                        .across_axis(self.section.along, &scene, &self.shown);
-                    self.open_cut();
+                    self.cut_across(self.section.along, &scene);
                 }
                 self.section.measure(&scene, &self.shown);
             }
             Action::Section(false) => self.section.on = false,
-            Action::CutAcross(along) => {
-                self.section.across_axis(along, &scene, &self.shown);
-                self.open_cut();
-            }
+            Action::CutAcross(along) => self.cut_across(along, &scene),
             Action::CutFace => {
                 if let Some(f) = cut_face(&scene, &self.selection) {
                     self.section.along_face(f, &scene, &self.shown);
@@ -1057,6 +1060,13 @@ impl ViewerApp {
             Action::ShowProblems(on) => self.problems = on,
             _ => {}
         }
+    }
+
+    fn cut_across(&mut self, along: Along, scene: &Scene) {
+        let selected = self.selection.picks.last().map(|p| p.node as usize);
+        let about = selected.and_then(|n| scene.nodes.get(n)?.bbox.as_ref());
+        self.section.across_axis(along, about, scene, &self.shown);
+        self.open_cut();
     }
 
     /// The user just chose a cut: let them see into it.

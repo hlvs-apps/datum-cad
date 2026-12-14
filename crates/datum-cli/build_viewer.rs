@@ -15,6 +15,8 @@ use std::process::{Command, Stdio};
 
 use sha2::{Digest, Sha256};
 
+use crate::build_once::make_once;
+
 const TARGET: &str = "wasm32-unknown-unknown";
 
 /// The release profile of the wasm build. The root manifest's profiles stay what the
@@ -176,23 +178,16 @@ fn bindgen(wasm: &Path, version: &str, out: &Path) -> Result<(), String> {
         version.as_bytes(),
         &module,
     ];
-    let source = hash(source);
-    let stamp = out.with_extension("stamp");
-    if std::fs::read_to_string(&stamp).is_ok_and(|made_from| made_from == source) {
-        return Ok(());
-    }
-    if out.exists() {
-        std::fs::remove_dir_all(out).map_err(|e| failed("clear", out, &e))?;
-    }
-    wasm_bindgen_cli_support::Bindgen::new()
-        .input_path(wasm)
-        // The script fetches the module from beside itself.
-        .omit_default_module_path(false)
-        .typescript(false)
-        .web(true)
-        .and_then(|bindgen| bindgen.generate(out))
-        .map_err(|e| format!("viewer: wasm-bindgen: {e:#}"))?;
-    std::fs::write(&stamp, source).map_err(|e| failed("write", &stamp, &e))
+    make_once(out, &hash(source), |out| {
+        wasm_bindgen_cli_support::Bindgen::new()
+            .input_path(wasm)
+            // The script fetches the module from beside itself.
+            .omit_default_module_path(false)
+            .typescript(false)
+            .web(true)
+            .and_then(|bindgen| bindgen.generate(out))
+            .map_err(|e| format!("viewer: wasm-bindgen: {e:#}"))
+    })
 }
 
 /// Each part goes in with its length, so no two lists of parts read the same.

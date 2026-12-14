@@ -8,7 +8,7 @@ use datum_view_proto::{NodeRole, Scene, Target};
 
 use super::args::{parse_point, TargetArg};
 use super::text;
-use crate::serve;
+use crate::serve::{self, Id, IdKind};
 
 /// What a word stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,30 +86,67 @@ fn point(at: [f64; 3]) -> Result<Resolved, String> {
 
 /// `face:12@3`; `None` when `word` does not look like an id at all.
 fn parse_id(word: &str) -> Option<Result<Resolved, String>> {
-    let (kind, rest) = word.split_once(':')?;
-    if !matches!(kind, "face" | "edge" | "node") {
-        return None;
+    let id = Id::parse(word)?;
+    if id.generation.is_none() {
+        return Some(Err(without_build(word)));
     }
-    let (number, build) = match rest.split_once('@') {
-        Some((n, b)) => (n, Some(b)),
-        None => (rest, None),
-    };
-    let number: u32 = number.parse().ok()?;
-    let Some(generation) = build.and_then(|b| b.parse().ok()) else {
-        return Some(Err(format!(
-            "`{word}` lacks the build it comes from: write it as the answer gave it, like \
-             {kind}:{number}@3. The numbers change with every build"
-        )));
-    };
-    let target = match kind {
-        "face" => Target::Face { face: number },
-        "edge" => Target::Edge { edge: number },
-        _ => Target::Node { node: number },
+    let target = match id.kind {
+        IdKind::Face => Target::Face { face: id.number },
+        IdKind::Edge => Target::Edge { edge: id.number },
+        IdKind::Node => Target::Node { node: id.number },
     };
     Some(Ok(Resolved {
         target,
-        generation: Some(generation),
+        generation: id.generation,
     }))
+}
+
+fn without_build(id: &str) -> String {
+    let bare = id.split('@').next().unwrap_or(id);
+    format!(
+        "`{id}` lacks the build it comes from: write it as the answer gave it, like {bare}@3. The \
+         numbers change with every build"
+    )
+}
+
+/// An id of another build than the one on screen.
+pub fn stale_id(built: u64, current: u64) -> String {
+    format!(
+        "that id is from build {built}, the scene is now build {current}, and ids change with \
+         every build. Get a new one with lookup, or use a name or a source line"
+    )
+}
+
+/// An id of this build that stands for nothing.
+pub fn no_such_id(scene: &Scene, id: Id) -> Option<String> {
+    let (what, count) = match id.kind {
+        IdKind::Face => ("face", scene.faces.len()),
+        IdKind::Edge => ("edge", scene.edges.len()),
+        IdKind::Node => ("node", scene.nodes.len()),
+    };
+    (id.number as usize >= count).then(|| {
+        format!(
+            "there is no {what} {} in build {}, which has {count}. Take ids from an answer",
+            id.number, scene.generation
+        )
+    })
+}
+
+/// What a layout does for `word`: an id says nothing by itself, and one of a face means more
+/// than the face.
+pub fn shown(scene: &Scene, word: &str) -> String {
+    let Some(id) = Id::parse(word) else {
+        return word.to_string();
+    };
+    let names: Vec<&str> = find(scene, word)
+        .into_iter()
+        .filter_map(|n| scene.nodes.get(n as usize))
+        .map(|n| n.name.as_str())
+        .collect();
+    match id.kind {
+        IdKind::Node => format!("{word} ({})", names.join(", ")),
+        _ => format!("{word} (the whole of {})", names.join(", ")),
+    }
 }
 
 /// The nodes `word` names, by the same rule as in a layout.
@@ -183,8 +220,17 @@ pub fn closest(scene: &Scene, word: &str) -> Vec<String> {
     names
 }
 
-/// What to try instead of a name that does not exist.
+/// What to try instead of a name that does not exist, or an id a layout cannot use.
 pub fn hint(scene: &Scene, word: &str) -> String {
+    if let Some(id) = Id::parse(word) {
+        return match id.generation {
+            None => without_build(word),
+            Some(built) if built != scene.generation => stale_id(built, scene.generation),
+            Some(_) => no_such_id(scene, id).unwrap_or_else(|| {
+                "an edge belongs to the faces beside it: name one of those, or a step".to_string()
+            }),
+        };
+    }
     let near = closest(scene, word);
     if !near.is_empty() {
         return format!("Closest: {}", near.join(", "));
@@ -233,7 +279,7 @@ pub fn others(scene: &Scene, only: &[String]) -> (Vec<u32>, Vec<String>) {
 }
 
 /// The names that stand for `parts`. A name stands for every copy of a part, so one that some
-/// other part has too is left out.
+/// other part has too is replaced by the id.
 pub fn names_of(scene: &Scene, parts: &[u32]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for part in parts {
@@ -241,7 +287,9 @@ pub fn names_of(scene: &Scene, parts: &[u32]) -> Vec<String> {
         let shared = (0u32..)
             .zip(&scene.nodes)
             .any(|(i, n)| n.role == NodeRole::Part && n.name == *name && !parts.contains(&i));
-        if !shared && !names.contains(name) {
+        if shared {
+            names.push(node_id(*part, scene.generation));
+        } else if !names.contains(name) {
             names.push(name.clone());
         }
     }
@@ -300,6 +348,27 @@ mod tests {
                 .generation,
             Some(3)
         );
+    }
+
+    #[test]
+    fn an_id_of_this_build_names_its_step_and_any_other_says_what_is_wrong() {
+        let scene = sample::scene();
+        assert_eq!(find(&scene, "node:4@5"), [4]);
+        // The wall of the second bore: a layout marks the bore.
+        assert_eq!(find(&scene, "face:1@5"), [4]);
+        assert_eq!(
+            shown(&scene, "face:1@5"),
+            "face:1@5 (the whole of bore_hole)"
+        );
+        for (id, why) in [
+            ("node:4@4", "from build 4, the scene is now build 5"),
+            ("node:99@5", "no node 99 in build 5"),
+            ("node:4", "lacks the build"),
+            ("edge:0@5", "the faces beside it"),
+        ] {
+            assert!(find(&scene, id).is_empty(), "{id}");
+            assert!(hint(&scene, id).contains(why), "{id}: {}", hint(&scene, id));
+        }
     }
 
     #[test]

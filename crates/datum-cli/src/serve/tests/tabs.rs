@@ -119,6 +119,7 @@ async fn a_new_tab_and_a_reconnected_one_get_the_whole_state() {
     // What it missed.
     bench.show().await;
     bench.send("a", 1).await;
+    bench.session.inbox(Duration::ZERO).await.unwrap().confirm();
     bench.session.reply(1, "done".into()).await.unwrap();
     let hide = LayoutRequest {
         hide: vec!["plate".into()],
@@ -169,7 +170,8 @@ async fn two_tabs_send_at_once() {
         got.extend(
             soon(bench.session.inbox(Duration::from_secs(60)))
                 .await
-                .unwrap(),
+                .unwrap()
+                .confirm(),
         );
     }
     let mut ids: Vec<_> = got
@@ -215,7 +217,7 @@ async fn a_tab_hears_every_state_of_its_message_once_and_in_order() {
 
     let send = ClientMsg::Send(message("a", 0));
     tab.say(&send).await;
-    assert_eq!(soon(inbox).await.unwrap().unwrap().len(), 1);
+    assert_eq!(soon(inbox).await.unwrap().unwrap().confirm().len(), 1);
     // Sent again after a lost connection: the tab must hear that it had arrived.
     tab.say(&send).await;
     tab.say(&ClientMsg::SaveParams).await;
@@ -355,6 +357,46 @@ async fn the_end_of_the_session_is_the_last_thing_a_tab_hears() {
         other => panic!("{other:?}"),
     }
     assert!(tab.next().await.is_none());
+}
+
+/// An id is good for one build, the layout for all that follow: the thing stays hidden when its
+/// number has changed, and another thing does not take its place.
+#[tokio::test]
+async fn what_an_id_named_stays_hidden_in_later_builds() {
+    let bench = Bench::new().await;
+    let parts = |names: &[&str]| {
+        let mut scene = scene("parts");
+        for name in names {
+            scene.nodes.push(node(None, NodeRole::Part, name, 5));
+        }
+        encode_scene(&scene).unwrap()
+    };
+    let hide = |id: &str| LayoutRequest {
+        hide: vec![id.into()],
+        ..LayoutRequest::default()
+    };
+    bench.put("scene.bin", &parts(&["lid", "box"]));
+    bench.show().await;
+    let result = bench.session.set_layout(hide("node:1@1")).await.unwrap();
+    assert_eq!(result.layout.unwrap().hidden, [1]);
+    assert!(result.unknown.is_empty());
+
+    bench.put("scene.bin", &parts(&["box", "foot", "lid"]));
+    assert!(bench.show().await.unknown.is_empty());
+    let mut tab = Browser::connect(&bench).await;
+    let layout = tab.until(|msg| match msg {
+        ServerMsg::Layout(layout) => Some(layout),
+        _ => None,
+    });
+    assert_eq!(layout.await.hidden, [3]);
+
+    // The thing is gone, so its id stands for nothing; and an old id never did.
+    bench.put("scene.bin", &parts(&["box"]));
+    assert_eq!(bench.show().await.unknown, ["node:1@1"]);
+    for old in ["node:1@1", "node:1@7", "node:9@3", "edge:0@3"] {
+        let result = bench.session.set_layout(hide(old)).await.unwrap();
+        assert_eq!(result.unknown, [old]);
+    }
 }
 
 #[tokio::test]

@@ -1208,8 +1208,8 @@ fn run_configure(
     // Default: the viewer with a parameter panel. It starts from the pins of an existing
     // wrapper at `-o`, the only record of an earlier session, overlaid with any `--set`.
     if !headless {
-        if let Err(fail) = configure::existing_pins(output, &target.model) {
-            return fail.print();
+        if let Err(theirs) = configure::earlier(output, &target.model) {
+            return theirs.fail().print();
         }
         let typed = sets.iter().filter_map(|spec| spec.split_once('='));
         let panel = serve::Panel {
@@ -1223,7 +1223,7 @@ fn run_configure(
     match configure::write_wrapper(file, output, &target, &set_pins) {
         Ok(written) => {
             println!("{}", written.line);
-            if let Some(note) = written.note {
+            for note in written.notes {
                 eprintln!("{note}");
             }
             ExitCode::SUCCESS

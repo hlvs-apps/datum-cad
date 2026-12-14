@@ -109,12 +109,17 @@ impl<'a> Places<'a> {
     }
 
     pub(crate) fn diagnostic(&mut self, d: &datum_core::Diagnostic) -> Diagnostic {
+        let mut rendered = without_colors(&render_all_mapped(std::slice::from_ref(d), self.map));
+        // About the whole design: the caret would point at whatever stands at its start.
+        if d.span == Span::new(0, 0) && d.labels.is_empty() {
+            rendered.truncate(rendered.find('\n').map_or(rendered.len(), |end| end + 1));
+        }
         Diagnostic {
             code: d.code.clone(),
             error: d.severity == Severity::Error,
             message: d.message.clone(),
             source: self.at(d.span),
-            rendered: without_colors(&render_all_mapped(std::slice::from_ref(d), self.map)),
+            rendered,
         }
     }
 
@@ -127,7 +132,7 @@ impl<'a> Places<'a> {
 }
 
 /// `path` without `.` and with `a/..` folded, so `examples/../lib` reads `lib`.
-fn clean(path: &Path) -> PathBuf {
+pub(crate) fn clean(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

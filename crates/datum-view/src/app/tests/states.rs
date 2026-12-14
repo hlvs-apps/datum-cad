@@ -61,6 +61,43 @@ fn the_first_build_says_how_long_it_runs() {
     rig.must_say(&format!("Building… {time:.0} s", time = time.floor()));
 }
 
+/// The user moves a parameter twice: the seconds are those of the build that runs now.
+#[test]
+fn a_build_that_replaces_a_running_one_counts_from_zero() {
+    let mut rig = state(running(), None);
+    let says = |rig: &Rig, s: f64| rig.must_say(&format!("Building… {s:.0} s"));
+    let wait = |rig: &mut Rig| (0..20).for_each(|_| rig.h.step());
+    let runs = |generation| BuildStatus {
+        generation,
+        state: running(),
+        shown: None,
+        finished: None,
+    };
+    wait(&mut rig);
+    // The same build told again goes on counting.
+    let since = rig.app().build_since;
+    rig.server.get().status(runs(1));
+    rig.settle();
+    assert_eq!(rig.app().build_since, since);
+
+    let before = rig.app().now;
+    rig.server.get().status(runs(2));
+    rig.settle();
+    assert!(rig.app().build_since >= before);
+    let time = rig.app().now - rig.app().build_since;
+    says(&rig, time.floor());
+}
+
+/// A page opened while the source is being repaired: the model is from before the mistake.
+#[test]
+fn a_page_opened_during_the_next_build_knows_that_the_last_one_failed() {
+    let mut server = FakeServer::state(running(), old());
+    server.build.finished = Some(13);
+    server.build.generation = 14;
+    let rig = Rig::new(server);
+    assert!(rig.view.get().look.stale);
+}
+
 #[test]
 fn a_rebuild_leaves_the_old_model_in_use() {
     let mut rig = state(running(), old());
@@ -91,6 +128,7 @@ fn errors_are_listed_with_their_place_and_the_old_model_turns_grey() {
         generation: 14,
         state: running(),
         shown: Some(12),
+        finished: Some(13),
     });
     rig.settle();
     assert!(rig.view.get().look.stale);

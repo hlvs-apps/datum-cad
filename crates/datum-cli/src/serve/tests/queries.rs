@@ -30,6 +30,29 @@ async fn one_child_answers_all_questions_of_a_generation() {
     assert!(!alive(first));
 }
 
+/// The child has the shapes loaded, so a question given up before its turn must not cost it.
+#[tokio::test]
+async fn a_question_given_up_while_it_waits_is_skipped() {
+    let bench = Bench::new().await;
+    bench.show().await;
+    let gate = bench.pause_point("gate");
+    bench.query("answer meet gate");
+    let ask = || tokio::spawn(bench.session.query(Some(1), measure()));
+    let child = |answered: Result<Answered, QueryError>| match answered.unwrap().answer {
+        Answer::Measure(m) => m.distance,
+        other => panic!("{other:?}"),
+    };
+    let (working, waiting) = (ask(), ask());
+    let held = gate.reached().await;
+    waiting.abort();
+    assert!(soon(waiting).await.is_err());
+    held.release();
+    let first = child(soon(working).await.unwrap());
+    let next = ask();
+    gate.reached().await.release();
+    assert_eq!(child(soon(next).await.unwrap()), first);
+}
+
 /// The child answers for build 0; a tab must hear which build it really is about.
 #[tokio::test]
 async fn a_looked_up_pick_names_the_build_on_screen() {
@@ -55,14 +78,28 @@ async fn a_looked_up_pick_names_the_build_on_screen() {
     }
 }
 
+/// A question whose asker has gone (a cancelled call) must not hold up the next ones, neither
+/// while the kernel works on it nor while it waits.
 #[tokio::test]
-async fn an_answer_about_an_outdated_scene_says_so() {
+async fn an_abandoned_question_does_not_hold_up_the_next() {
     let bench = Bench::new().await;
     bench.show().await;
-    bench.build("exit 2");
-    soon(bench.session.show()).await.unwrap();
-    let answered = soon(bench.session.query(Some(1), measure())).await.unwrap();
-    assert_eq!((answered.generation, answered.stale), (1, true));
+    let gate = bench.pause_point("gate");
+    bench.query("echo \"$$\" > \"$here/asked\"; answer meet gate");
+    let working = tokio::spawn(bench.session.query(Some(1), measure()));
+    let waiting = tokio::spawn(bench.session.query(Some(1), measure()));
+    let held = gate.reached().await;
+    let child: i32 = bench.read("asked").trim().parse().unwrap();
+    bench.query("read -r line; echo \"$line\" >> \"$here/heard\"; \
+                 echo '{\"request\":1,\"result\":{\"Ok\":{\"answer\":\"measure\",\"distance\":7}}}'; \
+                 cat > /dev/null");
+    working.abort();
+    waiting.abort();
+    // The first child is never let go, and still the next question is answered.
+    assert_eq!(ask(&bench, Some(1)).await, Ok(7));
+    assert!(!alive(child));
+    assert_eq!(bench.read("heard").lines().count(), 1);
+    drop(held);
 }
 
 #[tokio::test]

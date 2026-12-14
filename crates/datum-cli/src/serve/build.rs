@@ -4,26 +4,43 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Bytes;
 use datum_view_proto::{decode_scene, encode_scene, Diagnostic, Scene};
 use tokio::sync::oneshot;
 
 use super::child::{self, End, Spawner};
+use super::sources::Sources;
 use super::workdir::GenDir;
-use crate::display::protocol::{Summary, DIAGNOSTICS_FILE, SCENE_FILE, SUMMARY_FILE};
+use crate::display::protocol::{Summary, DIAGNOSTICS_FILE, SCENE_FILE, SOURCES_FILE, SUMMARY_FILE};
 
 /// What to build and how.
 pub(super) struct Job {
     pub exe: PathBuf,
     pub design: PathBuf,
     pub deflection: Option<f64>,
-    /// The part function and its pins, with a parameter panel.
-    pub function: Option<(String, Vec<(String, String)>)>,
+    /// With a parameter panel: the part alone.
+    pub part: Option<Part>,
     pub timeout: Duration,
     pub generation: u64,
+    /// Before anything of the design was read.
+    pub started: SystemTime,
     pub dir: GenDir,
+}
+
+/// A part function with its pins.
+pub(super) struct Part {
+    pub function: String,
+    /// Where the panel saves; an earlier wrapper there is no part of the design.
+    pub wrapper: PathBuf,
+    pub pins: Vec<(String, String)>,
+}
+
+/// A build that came to an end.
+pub(super) struct Finished {
+    pub outcome: Outcome,
+    pub sources: Sources,
 }
 
 /// How a build ended. Matched once, in the session.
@@ -50,39 +67,57 @@ pub(super) async fn run(
     spawner: &Spawner,
     job: Job,
     cancel: &mut oneshot::Receiver<()>,
-) -> Option<Outcome> {
-    let started = Instant::now();
+) -> Option<Finished> {
+    let begun = Instant::now();
+    // Until the child has said what it read.
+    let of_design = Sources {
+        started: job.started,
+        files: vec![job.design.clone()],
+    };
+    let failed = |outcome, sources| Some(Finished { outcome, sources });
     let command = match command(&job) {
         Ok(command) => command,
-        Err(e) => return Some(not_started(&job.exe, &e)),
+        Err(e) => return failed(not_started(&job.exe, &e), of_design),
     };
     // Not cancellable: it takes no time, and a child nobody holds could not be waited for.
     let child = match spawner.spawn(command).await {
         Ok(child) => child,
-        Err(e) => return Some(not_started(&job.exe, &e)),
+        Err(e) => return failed(not_started(&job.exe, &e), of_design),
     };
     let cancelled = async {
         let _ = (&mut *cancel).await;
     };
-    let status = match child::watch(child, job.timeout, cancelled).await {
-        End::Ended(status) => status,
-        End::TimedOut => return Some(Outcome::TimedOut),
+    let ended = match child::watch(child, job.timeout, cancelled).await {
+        End::Ended(status) => Some(status),
+        End::TimedOut => None,
         End::Cancelled => return None,
     };
+    let mut sources = of_design.clone();
     // The files are big: read them off the async threads.
-    let read = tokio::task::spawn_blocking(move || match status {
-        Ok(status) => read(job, status, started),
-        Err(e) => Outcome::Crashed {
-            status: format!("it cannot be watched: {e}"),
-            stderr_tail: child::stderr_tail(&job.dir.build_log()),
-        },
+    let read = tokio::task::spawn_blocking(move || {
+        match read_json(&job.dir.out().join(SOURCES_FILE)) {
+            Ok(files) => sources.files = files,
+            Err(why) => tracing::warn!(why, "the build did not say what it read"),
+        }
+        let outcome = match ended {
+            None => Outcome::TimedOut,
+            Some(Ok(status)) => read(job, status, begun),
+            Some(Err(e)) => Outcome::Crashed {
+                status: format!("it cannot be watched: {e}"),
+                stderr_tail: child::stderr_tail(&job.dir.build_log()),
+            },
+        };
+        Finished { outcome, sources }
     });
     tokio::select! {
         biased;
         _ = &mut *cancel => None,
-        outcome = read => Some(outcome.unwrap_or_else(|e| Outcome::Crashed {
-            status: format!("reading its result failed: {e}"),
-            stderr_tail: String::new(),
+        finished = read => Some(finished.unwrap_or_else(|e| Finished {
+            outcome: Outcome::Crashed {
+                status: format!("reading its result failed: {e}"),
+                stderr_tail: String::new(),
+            },
+            sources: of_design,
         })),
     }
 }
@@ -97,9 +132,10 @@ fn command(job: &Job) -> io::Result<Command> {
     if let Some(mm) = job.deflection {
         c.arg("--deflection").arg(mm.to_string());
     }
-    if let Some((function, pins)) = &job.function {
-        c.arg("--fn").arg(function);
-        for (name, value) in pins {
+    if let Some(part) = &job.part {
+        c.arg("--wrapper").arg(&part.wrapper);
+        c.arg("--fn").arg(&part.function);
+        for (name, value) in &part.pins {
             c.arg("--set").arg(format!("{name}={value}"));
         }
     }
@@ -117,7 +153,7 @@ fn not_started(exe: &Path, e: &io::Error) -> Outcome {
 }
 
 /// What the ended child left behind (`display/protocol.rs` has the table).
-fn read(job: Job, status: std::process::ExitStatus, started: Instant) -> Outcome {
+fn read(job: Job, status: std::process::ExitStatus, begun: Instant) -> Outcome {
     let out = job.dir.out();
     let crashed = |what: String| Outcome::Crashed {
         status: what,
@@ -129,7 +165,7 @@ fn read(job: Job, status: std::process::ExitStatus, started: Instant) -> Outcome
                 scene: Arc::new(scene),
                 frame,
                 summary,
-                seconds: started.elapsed().as_secs_f64(),
+                seconds: begun.elapsed().as_secs_f64(),
                 dir: Arc::new(job.dir),
             })),
             Err(why) => crashed(format!("it ended well but its result is unreadable: {why}")),

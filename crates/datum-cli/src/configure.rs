@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use datum_core::ast::Program;
+use datum_core::ast::{Expr, Item, Program, Stmt};
 use datum_core::configure::{
     discover_args, parse_generated_wrapper, parse_value, render_wrapper, resolve_target, ArgModel,
     GENERATED_HEADER,
 };
 use datum_core::diag::{render_all_mapped, SourceMap};
+use datum_core::module::LoadedModule;
 use datum_core::units::Quantity;
 use datum_core::Diagnostic;
 
@@ -49,25 +50,25 @@ pub(crate) struct Target {
     pub model: ArgModel,
 }
 
+/// The module loader: every `import` resolved, imported names mangled, cross-module paths
+/// rewritten, so the flat program `build` would evaluate. A PREVIOUS generated `wrapper` (a
+/// sibling inside the entry module) is left out, so a stale one (its `import` no longer
+/// resolves, say) can always be regenerated and never stops a build of the part itself.
+pub(crate) fn load_without(file: &Path, wrapper: &Path) -> LoadedModule {
+    let generated = std::fs::read_to_string(wrapper).is_ok_and(|t| t.contains(GENERATED_HEADER));
+    if generated && !same_file(wrapper, file) {
+        datum_core::module::load_with_sibling(file, wrapper, "")
+    } else {
+        datum_core::module::load(file)
+    }
+}
+
 /// Load `file` the way `build` does and find the part function: `fn_name` (`part` or
 /// `alias::part`), else what `fn main` emits first.
 pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<Target, Fail> {
     let filename = file.display().to_string();
 
-    // The module loader: every `import` resolved, imported names mangled, cross-module
-    // paths rewritten — the flat program `build` would evaluate. A PREVIOUS generated
-    // wrapper at `-o` (a sibling inside the entry module) is left out of this load, so
-    // a stale one (e.g. its `import` no longer resolves) can always be regenerated.
-    let stale_wrapper = std::fs::read_to_string(output)
-        .ok()
-        .filter(|t| t.contains(GENERATED_HEADER))
-        .is_some()
-        && !same_file(output, file);
-    let loaded = if stale_wrapper {
-        datum_core::module::load_with_sibling(file, output, "")
-    } else {
-        datum_core::module::load(file)
-    };
+    let loaded = load_without(file, output);
     let sources = SourceMap::new(
         filename.clone(),
         loaded.source.clone(),
@@ -142,25 +143,172 @@ pub(crate) fn parse_pin(model: &ArgModel, name: &str, value: &str) -> Result<Qua
     parse_value(name, value, row.dim)
 }
 
-/// The pins the wrapper at `output` holds: the only record of an earlier session. `None`
-/// without a file; a file that is not one of our wrappers is refused (E0479), because saving
-/// would destroy it.
-pub(crate) fn existing_pins(
-    output: &Path,
-    model: &ArgModel,
-) -> Result<Option<BTreeMap<String, Quantity>>, Fail> {
-    let Ok(existing) = std::fs::read_to_string(output) else {
-        return Ok(None);
-    };
-    match parse_generated_wrapper(&existing, model) {
-        Some(pins) => Ok(Some(pins)),
-        None => Err(Fail::usage(format!(
+/// What an earlier wrapper holds for the part function as it is now.
+#[derive(Debug, Default)]
+pub(crate) struct Earlier {
+    pub pins: BTreeMap<String, Quantity>,
+    /// Values the function has no parameter for any more, `w = 50mm`.
+    dropped: Vec<String>,
+    /// It is the wrapper of this function instead, so none of its values count.
+    other: Option<String>,
+}
+
+impl Earlier {
+    /// What was not taken over, for whoever opens the panel.
+    pub(crate) fn lost(&self, output: &Path) -> Option<String> {
+        let file = output.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(other) = &self.other {
+            return Some(format!(
+                "`{file}` holds the values of another function, `{other}`; Save replaces them"
+            ));
+        }
+        (!self.dropped.is_empty()).then(|| {
+            format!(
+                "`{file}` holds values the part has no parameter for any more; they were \
+                 dropped: {}",
+                self.dropped.join(", ")
+            )
+        })
+    }
+}
+
+/// The file a wrapper would go to is no wrapper: saving would destroy somebody's work.
+#[derive(Debug)]
+pub(crate) struct HandWritten<'a>(&'a Path);
+
+impl HandWritten<'_> {
+    /// For the command line.
+    pub(crate) fn fail(&self) -> Fail {
+        Fail::usage(format!(
             "[E0479] `{}` already exists and is not a `datum configure` \
              generated wrapper — refusing to overwrite a hand-written file; \
              choose a different `-o`",
-            output.display()
-        ))),
+            self.0.display()
+        ))
     }
+}
+
+/// For the panel, where nobody typed a `-o`.
+impl std::fmt::Display for HandWritten<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "[E0479] Save would write `{}`, but that file exists and was not made by datum. \
+             Rename or move it first",
+            self.0.display()
+        )
+    }
+}
+
+/// Read the wrapper at `output`, the only record of an earlier session. The source may have
+/// moved on since: what still fits is taken over, the rest is reported, and either way the
+/// file is ours to write again.
+pub(crate) fn earlier<'a>(output: &'a Path, model: &ArgModel) -> Result<Earlier, HandWritten<'a>> {
+    let text = match std::fs::read_to_string(output) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Earlier::default()),
+        // Whatever is there, it is not text of ours.
+        Err(_) => return Err(HandWritten(output)),
+    };
+    // First, because the strict reading below overlooks what somebody has added to the file.
+    let (callee, values) = generated_call(&text).ok_or(HandWritten(output))?;
+    let mut earlier = Earlier::default();
+    if let Some(pins) = parse_generated_wrapper(&text, model) {
+        earlier.pins = pins;
+        return Ok(earlier);
+    }
+    if callee != model.callee {
+        earlier.other = Some(callee);
+        return Ok(earlier);
+    }
+    for given in values {
+        // Each value on its own, by the same rules as a whole wrapper.
+        let alone = format!(
+            "{GENERATED_HEADER}\nfn {}_configured() {{ return {callee}({}); }}",
+            model.fn_name, given.source
+        );
+        match parse_generated_wrapper(&alone, model) {
+            Some(fits) => earlier.pins.extend(fits),
+            None => earlier
+                .dropped
+                .push(format!("{} = {}", given.name, given.value)),
+        }
+    }
+    Ok(earlier)
+}
+
+/// One value of a generated wrapper: `c.tb`, `4mm`, and the argument that says only this,
+/// `c: cfg(tb: 4mm)`.
+struct Given {
+    name: String,
+    value: String,
+    source: String,
+}
+
+/// The call in a file that [`render_wrapper`] wrote, whatever the function: what it calls, and
+/// every value. `None` for any other file, also for a wrapper somebody has added something to.
+fn generated_call(text: &str) -> Option<(String, Vec<Given>)> {
+    if !text.trim_start().starts_with(GENERATED_HEADER) {
+        return None;
+    }
+    let parsed = datum_core::parser::parse_source(text);
+    if !parsed.errors.is_empty() {
+        return None;
+    }
+    let mut functions = Vec::new();
+    for item in &parsed.program {
+        match item {
+            Item::Import(_) => {}
+            Item::Fn(f) => functions.push(f),
+            _ => return None,
+        }
+    }
+    let [wrapper] = functions[..] else {
+        return None;
+    };
+    if !wrapper.name.node.ends_with("_configured") {
+        return None;
+    }
+    let call = match &wrapper.body.stmts[..] {
+        [Stmt::Return { value, .. }] => value,
+        [Stmt::Expr { expr, .. }] => expr,
+        _ => return None,
+    };
+    let Expr::Call { callee, args, .. } = call else {
+        return None;
+    };
+    let written = |e: &Expr| text.get(e.span().start..e.span().end).map(str::to_string);
+    let mut values = Vec::new();
+    for arg in args {
+        let name = &arg.name.as_ref()?.node;
+        match &arg.value {
+            // A struct parameter: its constructor's arguments are the values.
+            Expr::Call {
+                callee,
+                args: fields,
+                ..
+            } if fields.iter().all(|f| f.name.is_some()) => {
+                let constructor = written(callee)?;
+                for field in fields {
+                    let (of, value) = (&field.name.as_ref()?.node, written(&field.value)?);
+                    values.push(Given {
+                        name: format!("{name}.{of}"),
+                        source: format!("{name}: {constructor}({of}: {value})"),
+                        value,
+                    });
+                }
+            }
+            value => {
+                let value = written(value)?;
+                values.push(Given {
+                    name: name.clone(),
+                    source: format!("{name}: {value}"),
+                    value,
+                });
+            }
+        }
+    }
+    Some((written(callee)?, values))
 }
 
 /// A wrapper that was written.
@@ -168,8 +316,8 @@ pub(crate) fn existing_pins(
 pub(crate) struct Written {
     /// `OK: wrote …`
     pub line: String,
-    /// Set when the file lies where its own call cannot resolve.
-    pub note: Option<String>,
+    /// The file lies where its own call cannot resolve; it replaced another one.
+    pub notes: Vec<String>,
 }
 
 /// Check and write the wrapper: the free rows at their defaults, overridden by `sets`.
@@ -223,7 +371,7 @@ pub(crate) fn write_wrapper(
     // Never destroy a hand-written file (or the input source itself — `configure
     // part.datum -o part.datum`). Checked BEFORE the compile-check, which would
     // otherwise judge the wrapper standing in for that very file.
-    existing_pins(output, model)?;
+    let replaced = earlier(output, model).map_err(|e| e.fail())?.other;
 
     // Compile-check the wrapper as a SIBLING file of the entry module (the Go-style
     // folder, through the same module loader): its call resolves the part and its
@@ -252,16 +400,23 @@ pub(crate) fn write_wrapper(
     } else {
         folder_of(file)
     };
-    let note = match (module_dir, folder_of(output)) {
-        (Some(module), Some(out)) if !same_file(&module, &out) => Some(format!(
+    let mut notes = Vec::new();
+    if let Some(other) = replaced {
+        notes.push(format!(
+            "note: `{}` held the wrapper of another function, `{other}`; it is replaced",
+            output.display()
+        ));
+    }
+    match (module_dir, folder_of(output)) {
+        (Some(module), Some(out)) if !same_file(&module, &out) => notes.push(format!(
             "note: `{}` is not in the entry module's folder `{}`: the wrapper is a Go-style \
              sibling — move it there for `{}_configured()` (and its import) to resolve",
             output.display(),
             module.display(),
             model.fn_name
         )),
-        _ => None,
-    };
+        _ => {}
+    }
     Ok(Written {
         line: format!(
             "OK: wrote {} — fn {}_configured() pins {} argument(s)",
@@ -269,7 +424,7 @@ pub(crate) fn write_wrapper(
             model.fn_name,
             pinned.len()
         ),
-        note,
+        notes,
     })
 }
 

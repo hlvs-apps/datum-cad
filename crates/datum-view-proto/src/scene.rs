@@ -3,6 +3,8 @@
 //! Faces, edges and nodes are referred to by INDEX into their list, valid for one
 //! generation only: ids shift when the source changes, so nothing keeps one across builds.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// One successful display build.
@@ -34,6 +36,12 @@ pub struct SourceRef {
     pub end_column: u32,
     /// The source text of the span, shortened to one readable line.
     pub excerpt: String,
+}
+
+/// Whether a node of this [`Node::kind`] is a body read from a file (a STEP or STL). datum did
+/// not build it, so no source line belongs to one of its faces, only to the whole body.
+pub fn read_from_file(kind: &str) -> bool {
+    matches!(kind, "import_geometry" | "import_assembly")
 }
 
 /// What a node stands for in the pick hierarchy.
@@ -196,6 +204,24 @@ pub struct Mesh {
 }
 
 impl Scene {
+    /// A name for every node that means the same thing in the next build, where its index may
+    /// be another: the names down to it, counting equal ones.
+    pub fn keys(&self) -> Vec<String> {
+        let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+        let mut out: Vec<String> = Vec::with_capacity(self.nodes.len());
+        for n in &self.nodes {
+            let above = n
+                .parent
+                .and_then(|p| out.get(p as usize))
+                .map_or("", |s| s.as_str());
+            let name = format!("{above}/{}", n.name);
+            let nth = seen.entry(name.clone()).or_default();
+            out.push(format!("{name}#{nth}"));
+            *nth += 1;
+        }
+        out
+    }
+
     /// The chain of nodes from the root down to `node`, itself included; what a breadcrumb
     /// shows. Empty for an index out of range.
     pub fn path(&self, node: u32) -> Vec<u32> {
@@ -211,6 +237,18 @@ impl Scene {
         }
         path.reverse();
         path
+    }
+
+    /// How many faces have no exact origin, as (of bodies read from a file, of bodies an
+    /// operation without face history made).
+    pub fn vague_faces(&self) -> (u64, u64) {
+        let vague = self.faces.iter().filter(|f| !f.exact);
+        let of_file = |f: &&Face| {
+            let node = self.nodes.get(f.node as usize);
+            node.is_some_and(|n| read_from_file(&n.kind))
+        };
+        let (read, rest): (Vec<&Face>, Vec<&Face>) = vague.partition(of_file);
+        (read.len() as u64, rest.len() as u64)
     }
 
     /// The part `node` belongs to (itself when it is one).

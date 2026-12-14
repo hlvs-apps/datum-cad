@@ -170,6 +170,30 @@ fn empty_and_oversized_messages_stay_here() {
 }
 
 #[test]
+fn the_conversation_takes_the_room_it_needs_and_more_on_demand() {
+    let mut rig = Rig::ready();
+    // Where the 3D view ends, the conversation begins.
+    let top = |rig: &Rig| rig.app().view_rect.max.y;
+    let mut last = top(&rig);
+    for k in 1..=4 {
+        rig.type_message(&format!("message {k}"));
+        rig.key(egui::Key::Enter);
+        assert!(top(&rig) < last, "no room for message {k}");
+        last = top(&rig);
+    }
+    for k in 5..=12 {
+        rig.type_message(&format!("message {k}"));
+        rig.key(egui::Key::Enter);
+    }
+    let most = top(&rig);
+    assert!(most > 0.6 * 800.0, "the model has too little room: {most}");
+    rig.click("Show more of the conversation");
+    assert!(top(&rig) < most - 100.0);
+    rig.click("Show less of the conversation");
+    assert_eq!(top(&rig), most);
+}
+
+#[test]
 fn every_state_of_a_message_is_said_in_words() {
     let mut server = FakeServer::with(demo::scene(12));
     server.messages = conversation();

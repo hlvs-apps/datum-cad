@@ -223,14 +223,17 @@ names and source lines; sizes and gaps are not to be read off it.
 
 Name things by part (`cover`), construction step (`blank`), source line (`plates.datum:16`) or id.
 An id carries its build: `face:7@1` is face 7 of build 1. Ids change with every build and an old
-one is refused, so get a new one with `lookup`.
+one is refused, so get a new one with `lookup`. In a `layout` a face stands for the whole step that
+made it, and what an id named stays hidden or marked over rebuilds.
 
-An answer that starts with `STALE` is about older source: you edited a file after the last build,
-or the last build failed. Call `show` first if that matters.
+An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
+file and `datum.toml` count too) was changed after the last build, or the last build failed. Call
+`show` first if that matters.
 
 `open(design, function)` shows one part function alone and gives the user a panel to try its
-parameters. Save there writes `<function>.gen.datum` next to the design; take the values over
-into the source.
+parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for
+`alias::part`); take the values over into the source. An earlier file of that kind gives the panel
+its values back; those the part has no parameter for any more are dropped, and the answer says which.
 
 ### How messages reach you
 
@@ -254,12 +257,14 @@ arrive, and from then on every message comes in full by itself.
 
 | What you see | What to do |
 | --- | --- |
+| "message 3 has not been read yet" | `reply` before `inbox`. Read it first; it is still in the queue. |
 | `CRASHED` | A bug in datum or the kernel, not in your source. The answer and the log have the last lines it wrote. Run `datum build <PATH>`: if that fails too, undo or simplify the last change. |
 | `TIMED OUT` | The build took longer than 300 s. Show one part with `open(design, function)`, or register the server with `--build-timeout 900`. |
 | The user wrote, the agent got nothing | The page says "Agent is not listening": the message waits, tell the agent to call `inbox`. `claude mcp list` must say `Connected`. For push, the session must have been started with the flag above. |
 | "This page is out of date" | The page is from another version of datum than the server. Reload it. |
 | "Connection lost", "datum does not answer" | The agent's session has ended and the server with it. `open` in a new session gives a new link. |
 | "cannot listen on …" | Another viewer has that `--bind` port. Take another one, or leave `--bind` out: it then takes a free port. |
+| "cannot make a folder for the builds' files" | `$TMPDIR` (or `/tmp`) is missing, full or not writable. |
 | You built datum again | A running server stays the old version. Start a new session. |
 
 The log is `~/.local/state/datum/mcp-<pid>.log` (`$XDG_STATE_HOME/datum/` when that is set);

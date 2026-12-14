@@ -11,10 +11,9 @@
 //! dropped.
 
 use std::collections::BTreeMap;
-use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
 use datum_view_proto::{
@@ -24,7 +23,7 @@ use datum_view_proto::{
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use super::build::{self, Outcome};
+use super::build::{self, Finished, Outcome};
 use super::child::Spawner;
 use super::handle::{
     Answered, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus, Shown, Unread,
@@ -36,8 +35,9 @@ use super::outbox::Outbox;
 use super::panel::{PanelState, Reading};
 use super::query::{Desk, Question, Setup};
 use super::render;
+use super::sources::Sources;
 use super::workdir::{GenDir, Workdir};
-use super::SessionConfig;
+use super::{SessionConfig, StartError};
 use crate::display::protocol::RenderSpec;
 
 type Reply<T> = oneshot::Sender<T>;
@@ -78,6 +78,10 @@ pub(super) enum Cmd {
     },
     /// The claimed messages did not arrive: queue them again.
     Unclaim {
+        ids: Vec<u64>,
+    },
+    /// Delivered messages whose answer nobody read: queue them again.
+    Requeue {
         ids: Vec<u64>,
     },
     SetAgentPush {
@@ -139,7 +143,7 @@ pub(super) enum Cmd {
 /// A build's result.
 pub(super) struct Ended {
     pub generation: u64,
-    pub outcome: Outcome,
+    pub finished: Finished,
     /// The parameters the build was made with.
     pub reading: Option<Reading>,
 }
@@ -158,15 +162,25 @@ impl Drop for Tab {
 }
 
 /// Messages on their way to the agent. They count as delivered only once [`Claim::confirm`]
-/// is called; dropped before that, they go back into the queue. So a caller that vanishes
-/// between asking and receiving loses nothing, and nobody else can get them meanwhile.
-pub(super) struct Claim {
+/// is called, which belongs at the last step before they go out; dropped before that, they go
+/// back into the queue. So a caller that vanishes between asking and receiving loses nothing,
+/// and nobody else can get them meanwhile.
+pub struct Claim {
     pub records: Vec<MessageRecord>,
     cmds: mpsc::UnboundedSender<Cmd>,
     open: bool,
 }
 
 impl Claim {
+    pub(super) fn new(records: Vec<MessageRecord>, cmds: mpsc::UnboundedSender<Cmd>) -> Self {
+        Claim {
+            // Nothing to give back from an empty one.
+            open: !records.is_empty(),
+            records,
+            cmds,
+        }
+    }
+
     pub fn confirm(mut self) -> Vec<MessageRecord> {
         self.open = false;
         let records = std::mem::take(&mut self.records);
@@ -192,6 +206,7 @@ struct Shows {
     generation: u64,
     scene: Arc<Scene>,
     frame: Bytes,
+    sources: Arc<Sources>,
     dir: Arc<GenDir>,
     desk: Option<Desk>,
 }
@@ -203,6 +218,8 @@ struct Running {
 
 struct Wanted {
     request: LayoutRequest,
+    /// What the ids in it stand for in later builds.
+    ids: layout::Ids,
     /// The tabs did not get its camera yet.
     camera_due: bool,
 }
@@ -216,6 +233,8 @@ pub(super) struct Session {
     design: Option<PathBuf>,
     panel: Option<Box<PanelState>>,
     status: BuildStatus,
+    /// What the last finished build was made from, good or not.
+    finished_from: Option<Arc<Sources>>,
     shows: Option<Shows>,
     running: Option<Running>,
     /// `show` calls waiting for the running build, with the generation each asked for.
@@ -240,7 +259,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub fn new(cfg: SessionConfig, cmds: mpsc::UnboundedSender<Cmd>) -> io::Result<Self> {
+    pub fn new(cfg: SessionConfig, cmds: mpsc::UnboundedSender<Cmd>) -> Result<Self, StartError> {
         Ok(Session {
             link: if cfg.agent {
                 AgentLink::NotListening
@@ -250,15 +269,17 @@ impl Session {
             unread: watch::Sender::default(),
             cfg,
             cmds,
-            spawner: Spawner::start()?,
-            workdir: Workdir::create()?,
+            spawner: Spawner::start().map_err(StartError::Other)?,
+            workdir: Workdir::create().map_err(StartError::Files)?,
             design: None,
             panel: None,
             status: BuildStatus {
                 generation: 0,
                 state: BuildState::Idle,
                 shown: None,
+                finished: None,
             },
+            finished_from: None,
             shows: None,
             running: None,
             waiting: Vec::new(),
@@ -318,7 +339,9 @@ impl Session {
                 let _ = reply.send(self.build(Trigger::Reload));
             }
             Cmd::SetLayout { request, reply } => {
+                let shown = self.shows.as_ref().map(|s| &*s.scene);
                 self.layout = Some(Wanted {
+                    ids: shown.map_or_else(Default::default, |s| layout::ids(&request, s)),
                     request,
                     camera_due: true,
                 });
@@ -355,6 +378,14 @@ impl Session {
                 self.deliver();
                 self.refresh_link();
             }
+            Cmd::Requeue { ids } => {
+                for record in self.messages.requeue(&ids) {
+                    tracing::info!(message = record.id, "its answer was ignored, queued again");
+                    self.tell(&ServerMsg::Message(record));
+                }
+                self.deliver();
+                self.refresh_link();
+            }
             Cmd::SetAgentPush { on, reply } => {
                 self.push = on;
                 self.deliver();
@@ -363,11 +394,11 @@ impl Session {
             }
             Cmd::Reply { id, text, reply } => {
                 let record = self.messages.reply(id, text);
-                if let Some(record) = &record {
+                if let Ok(record) = &record {
                     tracing::info!(message = id, "answered");
                     self.tell(&ServerMsg::Message(record.clone()));
                 }
-                let _ = reply.send(record.ok_or(SessionError::NoSuchMessage(id)));
+                let _ = reply.send(record);
             }
             Cmd::Query {
                 generation,
@@ -381,6 +412,8 @@ impl Session {
             Cmd::Status { reply } => {
                 let _ = reply.send(SessionStatus {
                     build: self.status.clone(),
+                    shown_from: self.shows.as_ref().map(|s| s.sources.clone()),
+                    finished_from: self.finished_from.clone(),
                     link: self.link,
                     viewers: self.tabs.len(),
                     queued: self.messages.queued(),
@@ -443,6 +476,8 @@ impl Session {
             self.drop_scene(QueryError::NoScene);
             self.layout = None;
             self.status.state = BuildState::Idle;
+            self.status.finished = None;
+            self.finished_from = None;
         }
         let hello = self.hello();
         let status = self.status.clone();
@@ -457,18 +492,27 @@ impl Session {
             });
         }
         self.send_params();
+        if let Some(why) = self.panel.as_ref().and_then(|p| p.lost.clone()) {
+            let what = "wrapper".into();
+            self.tell(&ServerMsg::Failed { what, why });
+        }
     }
 
     /// Start building the design as it is now; whatever was building is replaced.
     fn build(&mut self, trigger: Trigger) -> Result<u64, SessionError> {
+        let started = SystemTime::now();
         let design = self.design.clone().ok_or(SessionError::NoDesign)?;
         let replaced = self.stop_build();
         self.status.generation += 1;
         let generation = self.status.generation;
         tracing::info!(generation, ?trigger, replaced, "build started");
+        let of_design = || Sources {
+            started,
+            files: vec![design.clone()],
+        };
         if !design.exists() {
             let path = design.display().to_string();
-            self.finish(BuildState::SourceMissing { path });
+            self.finish(BuildState::SourceMissing { path }, of_design().into());
             return Ok(generation);
         }
         let dir = match self.workdir.generation(generation) {
@@ -476,10 +520,11 @@ impl Session {
             Err(e) => {
                 let folder = self.workdir.path().display();
                 let status = format!("it has no folder to write to in `{folder}`: {e}");
-                self.finish(BuildState::Crashed {
+                let state = BuildState::Crashed {
                     status,
                     stderr_tail: String::new(),
-                });
+                };
+                self.finish(state, of_design().into());
                 return Ok(generation);
             }
         };
@@ -488,9 +533,10 @@ impl Session {
             exe: self.cfg.datum_exe.clone(),
             design: design.clone(),
             deflection: self.cfg.deflection,
-            function: None,
+            part: None,
             timeout: self.cfg.build_timeout,
             generation,
+            started,
             dir,
         };
         let panel = self.panel.as_ref().map(|p| p.job(&design));
@@ -516,12 +562,16 @@ impl Session {
                     }
                     None => panel.pins(),
                 };
-                job.function = Some((panel.function, pins));
+                job.part = Some(build::Part {
+                    function: panel.function,
+                    wrapper: panel.output,
+                    pins,
+                });
             }
-            if let Some(outcome) = build::run(&spawner, job, &mut cancelled).await {
+            if let Some(finished) = build::run(&spawner, job, &mut cancelled).await {
                 let _ = cmds.send(Cmd::Ended(Box::new(Ended {
                     generation,
-                    outcome,
+                    finished,
                     reading,
                 })));
             }
@@ -551,7 +601,8 @@ impl Session {
             return;
         }
         self.running = None;
-        let state = match ended.outcome {
+        let sources = Arc::new(ended.finished.sources);
+        let state = match ended.finished.outcome {
             Outcome::Done(built) => {
                 self.drop_scene(QueryError::StaleRef {
                     built: self.status.shown.unwrap_or_default(),
@@ -561,6 +612,7 @@ impl Session {
                     generation: ended.generation,
                     scene: built.scene,
                     frame: built.frame,
+                    sources: sources.clone(),
                     dir: built.dir,
                     desk: None,
                 });
@@ -597,12 +649,14 @@ impl Session {
                 seconds: self.cfg.build_timeout.as_secs_f64(),
             },
         };
-        self.finish(state);
+        self.finish(state, sources);
     }
 
-    /// The build of the current generation ended like this.
-    fn finish(&mut self, state: BuildState) {
+    /// The build of the current generation, made from `sources`, ended like this.
+    fn finish(&mut self, state: BuildState, sources: Arc<Sources>) {
         let generation = self.status.generation;
+        self.status.finished = Some(generation);
+        self.finished_from = Some(sources);
         match &state {
             BuildState::Done {
                 seconds,
@@ -698,11 +752,7 @@ impl Session {
                 },
             )
         });
-        desk.ask(Question {
-            query,
-            stale: self.status.stale(),
-            reply,
-        });
+        desk.ask(Question { query, reply });
     }
 
     /// Several may be drawn at once. One goes on when the scene is replaced: it holds that
@@ -716,7 +766,6 @@ impl Session {
         let job = render::Job {
             exe: self.cfg.datum_exe.clone(),
             generation: shows.generation,
-            stale: self.status.stale(),
             dir: shows.dir.clone(),
             timeout: self.cfg.build_timeout,
             spec,
@@ -732,7 +781,7 @@ impl Session {
         let (Some(wanted), Some(shows)) = (&mut self.layout, &self.shows) else {
             return (None, Vec::new());
         };
-        let (layout, unknown) = layout::resolve(&wanted.request, &shows.scene);
+        let (layout, unknown) = layout::resolve(&wanted.request, &wanted.ids, &shows.scene);
         tracing::info!(generation = layout.generation, ?unknown, "layout");
         let mut sent = layout.clone();
         if !std::mem::take(&mut wanted.camera_due) {
@@ -808,13 +857,7 @@ impl Session {
     }
 
     fn claim(&mut self, most: usize) -> Claim {
-        let records = self.messages.claim(most);
-        Claim {
-            // Nothing to give back from an empty one.
-            open: !records.is_empty(),
-            records,
-            cmds: self.cmds.clone(),
-        }
+        Claim::new(self.messages.claim(most), self.cmds.clone())
     }
 
     fn refresh_link(&mut self) {
@@ -878,7 +921,9 @@ impl Session {
         let id = self.next_tab;
         let outbox = Arc::new(Outbox::default());
         let layout = match (&self.layout, &self.shows) {
-            (Some(wanted), Some(shows)) => Some(layout::resolve(&wanted.request, &shows.scene).0),
+            (Some(wanted), Some(shows)) => {
+                Some(layout::resolve(&wanted.request, &wanted.ids, &shows.scene).0)
+            }
             _ => None,
         };
         outbox.put(|w| {
