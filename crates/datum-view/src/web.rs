@@ -3,6 +3,8 @@
 //! Whatever goes wrong ends as text on the page, over the canvas, and in the console. A
 //! blank page would leave the user and the agent with nothing to report.
 
+mod fullscreen;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -18,6 +20,7 @@ use web_sys::{
 use crate::app::ViewerApp;
 use crate::buttons::Buttons;
 use crate::scroll::{Reader, Wheel};
+use fullscreen::FullScreen;
 
 /// Runs when the page has loaded the module.
 #[wasm_bindgen(start)]
@@ -86,10 +89,12 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
                 }
                 let buttons = Rc::default();
                 watch_buttons(&window, &buttons, &cc.egui_ctx).map_err(|e| format!("{e:?}"))?;
+                let screen = FullScreen::watch(&window, &cc.egui_ctx);
                 Ok(Box::new(Page {
                     app: ViewerApp::new(cc, server),
                     sources,
                     buttons,
+                    screen: screen.map_err(|e| format!("{e:?}"))?,
                     frames: 0,
                 }))
             }),
@@ -215,6 +220,7 @@ struct Page {
     app: ViewerApp,
     sources: Sources,
     buttons: Rc<RefCell<Buttons>>,
+    screen: FullScreen,
     /// Drawn so far, counted up to [`Page::SEEN`].
     frames: u8,
 }
@@ -230,6 +236,8 @@ impl eframe::App for Page {
     /// releases that the browser reports.
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.buttons.borrow_mut().complete(ctx, &mut input.events);
+        let (esc, news) = self.screen.report(input);
+        self.app.screen(ctx, esc, news);
         let mut noted = self.sources.borrow_mut();
         let mut noted = noted.drain(..);
         for event in &mut input.events {
@@ -259,9 +267,12 @@ impl eframe::App for Page {
         }
     }
 
+    /// eframe does not do full screen for a page.
+    ///
     /// Browsers offer the clipboard only to pages from this computer or over https. Opened
     /// from another one (over a VPN, say), the page has to go the old way.
     fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        self.screen.carry_out(output);
         if web_sys::window().is_some_and(|w| w.is_secure_context()) {
             return;
         }

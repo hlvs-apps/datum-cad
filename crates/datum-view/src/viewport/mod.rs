@@ -521,10 +521,13 @@ impl Viewport {
             .is_some_and(|size| self.goal().holds(&self.corners_shown(&[], look), size))
     }
 
-    /// The widget got another size or place in the window. The height often changes a little
-    /// without anybody asking for it, when the message grows by a line or a notice appears:
-    /// then the model stays where it is, above all under the pointer. But what was all in
-    /// the picture stays all in the picture.
+    /// The widget got another size or place in the window.
+    ///
+    /// The height often changes a little without anybody asking for it, when the message grows by
+    /// a line or a notice appears: then the model stays where it is, above all under the pointer.
+    /// Otherwise what is in the middle stays there and the model grows with the height. Either
+    /// way what was all in the picture stays all in the picture, and where it was fitted to the
+    /// widget it is again.
     fn follow(&mut self, rect: Rect, window: Rect, look: &Look) {
         let Some((old, old_window)) = self.place.replace((rect, window)) else {
             return;
@@ -537,7 +540,8 @@ impl Viewport {
         let points = self.corners_shown(&[], look);
         let held = self.goal().holds(&points, from);
         let little = (to[1] - from[1]).abs() < 0.25 * to[1].max(from[1]);
-        if window == old_window && old.x_range() == rect.x_range() && little {
+        let a_line = window == old_window && old.x_range() == rect.x_range() && little;
+        if a_line {
             let d = rect.center() - old.center();
             let stay = |view: &mut View| {
                 view.stay_put(from, to, [f64::from(d.x), f64::from(d.y)]);
@@ -550,7 +554,17 @@ impl Viewport {
             }
         }
         let mut goal = self.goal();
-        if held && !goal.holds(&points, to) {
+        let mut again = goal;
+        again.frame(&points, from, look.covered.into());
+        if !a_line && held && goal.is_about(&again) {
+            // At once: it goes along with the edges of the window.
+            goal.frame(&points, to, look.covered.into());
+            if self.motion.is_none() {
+                self.camera = goal;
+            } else {
+                self.motion = Some((Motion::new(self.camera, goal), By::App));
+            }
+        } else if held && !goal.holds(&points, to) {
             goal.frame(&points, to, look.covered.into());
             self.motion = Some((Motion::new(self.camera, goal), By::App));
         }

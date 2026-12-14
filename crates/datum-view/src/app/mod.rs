@@ -20,6 +20,7 @@ mod overlay;
 mod params;
 mod problems;
 mod remember;
+mod screen;
 mod section;
 mod selection;
 mod status;
@@ -39,13 +40,14 @@ use datum_view_proto::{
     NamedView, Params, PickContext, Scene, SectionPlane, ServerMsg, Target, Trigger, ViewState,
     ViewerMessage,
 };
-use egui::{Key, Panel, Rect, Ui};
+use egui::{Key, Modifiers, Panel, Rect, Ui};
 
 use self::link::{Link, LinkEvent, LinkState};
 use self::measure::Measure;
 use self::messages::Draft;
 use self::overlay::{Toasts, Tone};
 use self::params::ParamsPanel;
+pub use self::screen::{Esc, ScreenNews};
 use self::section::{Along, Section};
 use self::selection::{Pick, Selection};
 use self::tree::Tree;
@@ -132,6 +134,8 @@ pub struct ViewerApp {
     keys_taken: bool,
     /// When the message box last had the cursor.
     wrote: f64,
+    /// They know which key goes one step back while the browser keeps Esc.
+    told_back: bool,
 }
 
 #[derive(Default)]
@@ -263,6 +267,7 @@ impl ViewerApp {
             readout: String::new(),
             keys_taken: false,
             wrote: f64::NEG_INFINITY,
+            told_back: false,
         }
     }
 
@@ -591,6 +596,7 @@ impl ViewerApp {
             return;
         }
         let mut out = Vec::new();
+        screen::backspace_is_esc(ui.ctx());
         self.keyboard(ui, &mut out);
         self.sides(ui);
         if self.open_params && self.params.is_some() {
@@ -1018,13 +1024,13 @@ impl ViewerApp {
             self.draft.focus = true;
             return;
         }
-        let pressed = |k| ui.input(|i| i.modifiers.is_none() && i.key_pressed(k));
+        let pressed_with = |keys, k| ui.input(|i| i.modifiers == keys && i.key_pressed(k));
+        let pressed = |k| pressed_with(Modifiers::NONE, k);
         if pressed(Key::Escape) {
-            if self.measure.on {
-                out.push(Action::Measure(false));
-            } else if let Some(s) = &self.scene {
-                self.selection.up(s);
-            }
+            self.step_back();
+        }
+        if pressed_with(Modifiers::SHIFT, Key::F) {
+            screen::toggle(ui.ctx());
         }
         if self.scene.is_none() {
             return;
@@ -1051,6 +1057,19 @@ impl ViewerApp {
             if pressed(key) {
                 out.push(Action::Look(view));
             }
+        }
+    }
+
+    /// Undo the latest small thing: what Esc and Backspace do.
+    fn step_back(&mut self) {
+        if self.measure.on {
+            if self.measure.open {
+                self.measure.remove(self.measure.entries.len() - 1);
+            } else {
+                self.measure.leave();
+            }
+        } else if let Some(s) = &self.scene {
+            self.selection.up(s);
         }
     }
 

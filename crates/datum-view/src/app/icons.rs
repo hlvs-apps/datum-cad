@@ -22,6 +22,8 @@ pub enum Icon {
     Up,
     Copy,
     Zoom,
+    FullScreen,
+    LeaveFullScreen,
 }
 
 /// Paint `icon` into the middle of `rect`.
@@ -158,6 +160,20 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Zoom => {
             p.circle_stroke(at(0.42, 0.42), side * 0.3, s);
             line(&[(0.64, 0.64), (0.92, 0.92)]);
+        }
+        // Two arrows, apart and towards each other. The four corners are `Fit`.
+        Icon::FullScreen | Icon::LeaveFullScreen => {
+            for d in [-1.0, 1.0] {
+                let to = |k: f32| (0.5 - d * k, 0.5 + d * k);
+                let (tip, end) = match icon {
+                    Icon::FullScreen => (0.42, 0.1),
+                    _ => (0.1, 0.42),
+                };
+                let (x, y) = to(tip);
+                let back = 0.28 * d * (end - tip).signum();
+                line(&[to(tip), to(end)]);
+                line(&[(x - back, y), (x, y), (x, y + back)]);
+            }
         }
     }
 }

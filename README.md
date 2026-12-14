@@ -91,11 +91,19 @@ measure exactly. The viewer never changes source itself.
 | move it | drag with the middle button, or Shift and drag | two fingers |
 | zoom to the pointer | wheel | pinch |
 | move the cut (S opens one) | drag its arrow, with Shift finely | the same |
+| go one step back (deselect, stop measuring, put a dragged cut back) | Esc or Backspace | the same |
+| fill the screen | the button with the two arrows, or Shift + F | the same |
 
 Otherwise dragging with the left button alone does nothing. One finger on a touch screen turns the model.
 
 The page finds out by itself whether you scroll with a wheel or with two fingers. Where it is wrong
 (a Magic Mouse is a touchpad to macOS), say so under **View → Scrolling**.
+
+**Full screen** takes away the bars of the browser and of the system, nothing else. Browsers end it
+on Esc. Where they let the page have the key, a short Esc goes one step back and holding it leaves
+full screen: Firefox from 151, Safari from 26.4, and Chrome or Edge for pages over https or from the
+same computer. In Chrome over plain http, Esc only ends full screen, and the key for a step back is
+Backspace. The list of keys in the viewer names the one that works.
 
 The agent starts it. Register it once, then ask the agent to show you a design:
 

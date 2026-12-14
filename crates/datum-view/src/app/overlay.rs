@@ -265,8 +265,8 @@ pub fn measure_title(ui: &mut Ui, m: &Measure, out: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Measure").heading().color(t.strong));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let tip = "Stop measuring (Esc)";
-            if icons::button(ui, Icon::Close, "Stop measuring", tip, false).clicked() {
+            let tip = words::keys(ui, "Stop measuring (Esc)");
+            if icons::button(ui, Icon::Close, "Stop measuring", &tip, false).clicked() {
                 out.push(Action::Measure(false));
             }
             if m.entries.len() > 1 && ui.small_button("Clear").clicked() {

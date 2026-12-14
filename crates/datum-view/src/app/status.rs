@@ -7,7 +7,7 @@ use egui::{Color32, RichText, Ui};
 use super::icons::{self, Icon};
 use super::link::LinkState;
 use super::theme::tokens;
-use super::{overlay, words, Action, ViewerApp};
+use super::{overlay, screen, words, Action, ViewerApp};
 
 /// More than this and turning the model may stutter.
 const MANY_TRIANGLES: u64 = 5_000_000;
@@ -55,6 +55,7 @@ impl ViewerApp {
                         egui::Theme::Dark
                     });
                 }
+                screen::button(ui);
                 self.reload_button(ui, out);
                 ui.separator();
                 self.agent_chip(ui, width > 760.0);

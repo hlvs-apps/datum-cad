@@ -293,6 +293,13 @@ impl View {
         })
     }
 
+    /// Whether nobody would call the two different pictures, seen from the same direction.
+    pub fn is_about(&self, other: &View) -> bool {
+        let d = sub(self.target, other.target);
+        let aside = dot(d, self.right).hypot(dot(d, self.up));
+        aside < 0.05 * other.height && (self.height / other.height - 1.0).abs() < 0.05
+    }
+
     /// Center `points` in the picture below its upper `covered` points and fill that with them.
     pub fn frame(&mut self, points: &[Vec3], size: [f64; 2], covered: f64) {
         let free = (size[1] - covered).max(0.5 * size[1]);

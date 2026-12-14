@@ -2,6 +2,8 @@
 
 use datum_view_proto::{AgentLink, BBox, ChainStep, MessageState, NodeRole, SourceRef, Surface};
 
+use super::Esc;
+
 /// A length or other number: at least two decimals, a third only where it says something.
 pub fn num(v: f64) -> String {
     if !v.is_finite() {
@@ -31,13 +33,17 @@ pub fn deg(v: f64) -> String {
     format!("{}°", num(v))
 }
 
-/// Keys as they are printed on the keyboard of this computer: a Mac has ⌥ for Alt.
+/// Keys that work right now, as they are printed on the keyboard of this computer: a Mac has ⌥
+/// for Alt, and a browser in full screen may keep Esc for itself.
 pub fn keys(ui: &egui::Ui, text: &str) -> String {
-    if ui.ctx().os().is_mac() {
-        text.replace("Alt", "⌥")
-    } else {
-        text.to_owned()
+    let mut text = text.to_owned();
+    if Esc::now(ui.ctx()) == Esc::EndsFullScreen {
+        text = text.replace("Esc", "Backspace");
     }
+    if ui.ctx().os().is_mac() {
+        text = text.replace("Alt", "⌥").replace("Backspace", "Backspace ⌫");
+    }
+    text
 }
 
 /// Big numbers in groups of three: `1 204 553`.

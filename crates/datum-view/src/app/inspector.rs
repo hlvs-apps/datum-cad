@@ -156,7 +156,7 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
             agent,
             "one more, for “align this with that”",
         ),
-        ("Esc", true, "one level up, then nothing"),
+        ("Esc", true, "one step back"),
         ("Double-click", true, "zoom to it"),
         ("Two fingers pressed, drag", fingers, "turn"),
         ("Right button, drag", !fingers, "turn"),
@@ -170,6 +170,7 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
         ("F", true, "fit everything"),
         ("1 to 7", true, "standard views"),
         ("/", agent, "write to the agent"),
+        ("Shift + F", true, "full screen"),
     ];
     ui.spacing_mut().interact_size.y = 0.0;
     egui::Grid::new("keys")

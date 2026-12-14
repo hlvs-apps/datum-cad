@@ -24,6 +24,7 @@ struct Window {
     repaint: bool,
     /// The last one that was not the usual arrow.
     cursor: egui::CursorIcon,
+    size: [f32; 2],
     /// So much of the window's lower end is taken by something else.
     below: f32,
     /// Pixels per point.
@@ -39,6 +40,7 @@ impl Window {
             time: 0.0,
             repaint: false,
             cursor: egui::CursorIcon::Default,
+            size: SIZE,
             below: 0.0,
             ratio: 1.0,
         }
@@ -56,7 +58,7 @@ impl Window {
     fn frame(&mut self, events: Vec<Event>) -> ViewportOutput {
         self.time += 0.02;
         let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, SIZE.into())),
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size.into())),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -937,6 +939,37 @@ fn the_model_stays_put_when_the_view_gets_a_little_lower() {
     w.settle();
     let now = seen(&w);
     assert!((now.0 - before.0).abs() < 1e-9 && (now.1 - before.1).abs() < 1e-9);
+}
+
+/// Full screen, and back.
+#[test]
+fn a_larger_window_shows_the_same_larger_and_fits_again_what_was_fitted() {
+    let mut w = Window::with_cube();
+    let sizes = [[1728.0, 1117.0], [1024.0, 700.0], [700.0, 900.0], SIZE];
+    for size in sizes {
+        w.size = size;
+        w.frame(vec![]);
+        // With the edges of the window, not after them.
+        let now = w.camera();
+        assert!(!w.repaint, "it moves on at {size:?}");
+        w.view.fit(&[], &Look::default());
+        w.settle();
+        assert_eq!(now, w.camera(), "{size:?}");
+    }
+
+    let looking = Camera {
+        target: [5.0, 0.0, 8.0],
+        height: 12.0,
+        ..w.camera()
+    };
+    w.view.set_camera(looking);
+    w.settle();
+    let before = w.camera();
+    for size in sizes {
+        w.size = size;
+        w.settle();
+        assert_eq!(w.camera(), before, "{size:?}");
+    }
 }
 
 #[test]
