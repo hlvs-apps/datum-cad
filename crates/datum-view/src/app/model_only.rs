@@ -168,8 +168,13 @@ impl ViewerApp {
         if self.selection.picks.is_empty() || self.measure.on || self.right.is_out() {
             return;
         }
-        // Under the view cube.
-        let at = self.room.right_top() + vec2(-8.0, 142.0);
+        // Under the view cube, and what it says of the grid.
+        let down = if self.look.grid.is_some() {
+            164.0
+        } else {
+            142.0
+        };
+        let at = self.room.right_top() + vec2(-8.0, down);
         let (pivot, id) = (Align2::RIGHT_TOP, "selected");
         overlay::card(ui, self.room, id, "Selected", pivot, at, |ui| {
             ui.set_max_width(290.0);

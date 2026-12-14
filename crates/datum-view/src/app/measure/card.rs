@@ -118,9 +118,6 @@ fn head(ui: &mut Ui, m: &Measure, out: &mut Vec<Action>) {
             if icons::button(ui, Icon::Close, "Stop measuring", &tip, false).clicked() {
                 out.push(Action::Measure(false));
             }
-            if m.entries.len() > 1 && ui.small_button("Clear").clicked() {
-                out.push(Action::ClearMeasures);
-            }
         });
     });
     ui.add(egui::Label::new(RichText::new(hint(m)).color(t.strong)).wrap());
@@ -147,7 +144,7 @@ fn hint(m: &Measure) -> &'static str {
     }
     let clicked = m.open.as_ref().map_or(0, |r| r.points.len());
     match (m.shape, clicked) {
-        (Shape::Line, 0) => "Click a point: on the model or in empty space.",
+        (Shape::Line, 0) => "Click a point, on the model or beside it.",
         (Shape::Line, _) => "Click the second point.",
         (Shape::Path, 0) => "Click the first point of the path.",
         (Shape::Path, _) => "Click the next point. Enter ends the path.",
@@ -253,7 +250,7 @@ fn grid(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>) {
         ui.label(RichText::new("Grid").color(t.weak))
             .on_hover_text("Where nothing is under the pointer, a point lies on this plane");
         let shown = match b.choice {
-            Choice::Auto => format!("{} (automatic)", b.name()),
+            Choice::Auto => format!("{}, auto", b.name()),
             _ => b.name(),
         };
         let choose = ui.menu_button(format!("{shown} ▾"), |ui| {
@@ -312,7 +309,7 @@ pub fn results(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>)
     if let Some(run) = m.open.as_ref().filter(|r| r.shape == Shape::Path) {
         if run.points.len() > 1 {
             ui.separator();
-            number(ui, &run.shown().unwrap_or_default(), run.label());
+            ui.horizontal(|ui| number(ui, &run.shown().unwrap_or_default(), run.label()));
             rows(ui, &run.rows());
         }
     }
@@ -326,6 +323,8 @@ pub fn results(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>)
             .sense(egui::Sense::click());
         let r = ui.scope_builder(sense, |ui| {
             ui.set_min_width(ui.available_width());
+            // A click on its words is a click on the result. To copy there are buttons.
+            ui.style_mut().interaction.selectable_labels = false;
             let at_hand = chosen || m.hovered == Some(i);
             if at_hand {
                 let t = tokens(ui);
@@ -352,6 +351,12 @@ pub fn results(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>)
         }
         if r.response.on_hover_text_at_pointer(tip).clicked() {
             out.push(Action::Measuring(Act::Select(i)));
+        }
+    }
+    if m.entries.len() > 1 {
+        ui.separator();
+        if ui.small_button("Remove all").clicked() {
+            out.push(Action::ClearMeasures);
         }
     }
     hovered

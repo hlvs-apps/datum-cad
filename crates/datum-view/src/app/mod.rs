@@ -1123,7 +1123,8 @@ impl ViewerApp {
                 return;
             }
             if let Some(spot) = &click.spot {
-                self.measure.point(&scene, spot, click.command);
+                self.measure
+                    .point(&scene, spot, click.command, click.double);
             }
             return;
         }
@@ -1317,7 +1318,7 @@ impl ViewerApp {
             return;
         };
         match action {
-            Action::Pick { node, .. } if self.measure.on => {
+            Action::Pick { node, .. } if self.measure.on && self.measure.things => {
                 self.measure.pick(&scene, Target::Node { node });
             }
             Action::Pick { node, add } => {
@@ -1379,7 +1380,11 @@ impl ViewerApp {
                     if !self.draft.measured.contains(&m) {
                         self.draft.measured.push(m);
                     }
-                    self.draft.focus = true;
+                    // The words that belong to it come next.
+                    match self.only.on {
+                        true => self.write_to_agent(true),
+                        false => self.draft.focus = true,
+                    }
                 }
             }
             Action::Measuring(act) => self.measure.act(&act),

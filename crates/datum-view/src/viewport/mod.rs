@@ -545,7 +545,9 @@ impl Viewport {
         let free = pointer.filter(|_| out.label.is_none());
         self.aim(free, moving, at, size, look, keys(ui));
         out.spot = free.and_then(|_| self.aimed.as_ref()?.found.spot);
-        if look.pointing.is_some() && free.is_some() {
+        if out.label.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        } else if look.pointing.is_some() && free.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         // Looking for a point finds all there is to find.

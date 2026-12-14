@@ -25,6 +25,7 @@ pub use self::things::{target_of, Things};
 use super::geo::*;
 use super::selection::Pick;
 use super::words;
+use crate::viewport::exact;
 use crate::viewport::snap::{Aim, Line, Snaps, Spot};
 use crate::viewport::{Dimension, Marked, Pointing, Shape};
 
@@ -47,7 +48,7 @@ pub const SNAPS: [SnapKind; 9] = [
 /// A result.
 #[derive(Debug)]
 pub enum Entry {
-    Things(Things),
+    Things(Box<Things>),
     Points(Run),
 }
 
@@ -232,7 +233,11 @@ impl Measure {
         let open = self.open.as_ref().filter(|_| !asked);
         Some(Pointing {
             aim: Aim {
-                snaps: self.snaps,
+                // A face is wanted then, the one under the pointer.
+                snaps: match self.board.ask {
+                    Some(Ask::Face | Ask::FlatFace) => Snaps::NONE,
+                    _ => self.snaps,
+                },
                 from,
                 line: up.or(kept).filter(|_| !asked),
                 plane,
@@ -248,20 +253,17 @@ impl Measure {
         self.live = spot;
     }
 
-    /// A click at `spot`. `lift`: it only says from where on the plane to go up.
-    pub fn point(&mut self, scene: &Scene, spot: &Spot, lift: bool) {
+    /// A click at `spot`. `lift`: it only says from where on the plane to go up. `double`: it
+    /// came right after another one.
+    pub fn point(&mut self, scene: &Scene, spot: &Spot, lift: bool, double: bool) {
         let plane = self.board.plane();
         match self.board.ask {
             Some(Ask::Point) => {
                 self.board.through(spot.at);
                 return;
             }
-            Some(_) => {
-                let face = spot.caught.face.and_then(|f| scene.faces.get(f as usize));
-                match face.map(|f| &f.surface) {
-                    Some(Surface::Plane { normal, .. }) => self.board.on_face(*normal, spot.at),
-                    _ => self.board.ask = Some(Ask::FlatFace),
-                }
+            Some(Ask::Face | Ask::FlatFace) => {
+                self.put_on_face(scene, spot);
                 return;
             }
             None => {}
@@ -271,8 +273,13 @@ impl Measure {
             self.lift = Some(plane.point([x, y, 0.0]));
             return;
         }
-        // The same place twice measures nothing: a double click, most likely.
-        if self.from().is_some_and(|p| len(sub(p, spot.at)) < 1e-9) {
+        // The same place twice measures nothing. And the second half of a double click on the
+        // last point does not begin anew.
+        let last = match self.entries.last() {
+            Some(Entry::Points(r)) if double => r.points.last().map(|p| p.at),
+            _ => None,
+        };
+        if (self.from().or(last)).is_some_and(|p| len(sub(p, spot.at)) < 1e-9) {
             return;
         }
         let height = plane.local(spot.at)[2];
@@ -303,6 +310,33 @@ impl Measure {
         if full {
             self.finish();
         }
+    }
+
+    /// The grid goes on the face that was clicked, and begins at its nearest corner, or else in
+    /// the middle of a circle on it: there its numbers mean something.
+    fn put_on_face(&mut self, scene: &Scene, spot: &Spot) {
+        let face = spot.caught.face.filter(|_| !spot.is_cut());
+        let surface = face.and_then(|f| Some(&scene.faces.get(f as usize)?.surface));
+        let (Some(face), Some(Surface::Plane { normal, .. })) = (face, surface) else {
+            self.board.ask = Some(Ask::FlatFace);
+            return;
+        };
+        let around = || {
+            (0u32..)
+                .zip(&scene.edges)
+                .filter(|(_, e)| e.faces.contains(&face))
+        };
+        let far = |p: &V| len(sub(*p, spot.at));
+        let nearest = |a: V, b: V| if far(&b) < far(&a) { b } else { a };
+        let corners = around()
+            .filter_map(|(e, _)| exact::ends_of(scene, e))
+            .flatten();
+        let middles = around().filter_map(|(e, _)| Some(exact::circle_of(scene, e)?.center));
+        let origin = corners
+            .reduce(nearest)
+            .or_else(|| middles.reduce(nearest))
+            .unwrap_or(spot.at);
+        self.board.on_face(*normal, origin);
     }
 
     /// What is open is done: kept when it is enough for a number, else dropped.
@@ -443,7 +477,8 @@ impl Measure {
                 }
             }
             _ => {
-                self.entries.push(Entry::Things(Things::new(scene, target)));
+                let things = Things::new(scene, target);
+                self.entries.push(Entry::Things(Box::new(things)));
                 self.half = true;
             }
         }

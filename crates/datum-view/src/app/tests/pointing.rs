@@ -197,7 +197,7 @@ const BACK: V = [120.0, 80.0, 72.0];
 #[test]
 fn two_clicks_give_the_distance_and_the_third_begins_anew() {
     let mut rig = Rig::measuring();
-    rig.must_say("Click a point: on the model or in empty space.");
+    rig.must_say("Click a point, on the model or beside it.");
     rig.click(FRONT);
     rig.must_say("Click the second point.");
     assert_eq!((rig.open(), rig.runs().len()), (1, 0));
@@ -642,11 +642,12 @@ fn the_grid_is_put_through_a_point_or_on_a_face() {
     ask(&mut rig, Ask::Face);
     rig.click([15.0, 35.0, 78.0 - 2.0]);
     rig.must_say("That face is not flat. Click a flat one.");
-    let front = [60.0, 0.0, 66.0];
+    let front = [50.0, 0.0, 65.0];
     rig.click(front);
     let plane = rig.app().look.grid.as_ref().unwrap().plane;
     assert_eq!(plane.normal(), [0.0, -1.0, 0.0]);
-    assert_eq!(plane.origin[1], 0.0);
+    // It begins at the nearest corner, not just anywhere.
+    assert_eq!(plane.origin, [0.0, 0.0, 60.0]);
     // Back where it was.
     rig.h.state_mut().measure.board.home();
     rig.settle();
@@ -734,6 +735,21 @@ fn the_number_in_the_view_marks_its_result() {
     assert_eq!(rig.open(), 0);
     rig.point_at([60.0, 70.0, 72.0]);
     assert!(marked(&rig));
+    // The same from the list: a click on its number there lets go of it again.
+    let number = rig.h.get_all_by_label("120.00 mm").last().unwrap().rect();
+    rig.h.hover_at(number.center());
+    rig.settle();
+    assert_eq!(rig.app().measure.hovered, Some(0));
+    for pressed in [true, false] {
+        rig.h.input_mut().events.push(egui::Event::PointerButton {
+            pos: number.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        rig.h.step();
+    }
+    assert_eq!(rig.app().measure.selected, None);
     // Once something is begun the number is in nobody's way.
     rig.click([60.0, 70.0, 72.0]);
     rig.click([60.0, 0.0, 72.0]);
@@ -828,4 +844,40 @@ fn backspace_goes_back_as_escape_does() {
     assert!(rig.app().measure.on);
     rig.key(Key::Backspace);
     assert!(!rig.app().measure.on);
+}
+
+#[test]
+fn a_double_click_is_one_point() {
+    let mut rig = Rig::measuring();
+    let quick = |rig: &mut Rig, p: V| {
+        let at = rig.screen(p);
+        rig.h.hover_at(at);
+        rig.h.step();
+        // A step of the harness is a quarter of a second, too long between two such clicks.
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                rig.h.input_mut().events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            rig.h.step();
+        }
+        rig.wait(1.0);
+    };
+    quick(&mut rig, FRONT);
+    assert_eq!((rig.open(), rig.runs().len()), (1, 0));
+    quick(&mut rig, RIGHT);
+    assert_eq!((rig.open(), rig.runs().len()), (0, 1));
+}
+
+/// A name in the tree is no point.
+#[test]
+fn the_tree_selects_while_points_are_measured() {
+    let mut rig = Rig::measuring();
+    rig.press("M6x20_ISO4762, part");
+    assert!(rig.app().measure.entries.is_empty());
+    assert_eq!(rig.app().selection.picks.len(), 1);
 }
