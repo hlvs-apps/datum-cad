@@ -310,6 +310,7 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
                     format!("requirement does not hold: {}", r.description),
                     r.span,
                 )
+                .with_code("E0402")
             }),
     );
     match eval.root {
@@ -323,10 +324,13 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
             .iter()
             .all(|d| d.severity != Severity::Error) =>
         {
-            out.diagnostics.push(datum_core::Diagnostic::error(
-                format!("`{function}` builds no solid to show"),
-                Span::new(0, 0),
-            ));
+            out.diagnostics.push(
+                datum_core::Diagnostic::error(
+                    format!("`{function}` builds no solid to show"),
+                    Span::new(0, 0),
+                )
+                .with_code("E0400"),
+            );
         }
         None => {}
     }
@@ -602,10 +606,13 @@ impl Assembling {
                 Ok(mesh) => self.add_body(tree, body, mesh, span)?,
                 Err(e) => {
                     let name = &tree.nodes[body.node as usize].name;
-                    self.missing.push(datum_core::Diagnostic::error(
-                        format!("`{name}` cannot be shown: {}", e.message),
-                        span,
-                    ));
+                    self.missing.push(
+                        datum_core::Diagnostic::error(
+                            format!("`{name}` cannot be shown: {}", e.message),
+                            span,
+                        )
+                        .with_code("E0471"),
+                    );
                 }
             }
         }
@@ -663,7 +670,7 @@ impl Assembling {
         }
         let first_edge = self.scene.edges.len() as u32;
         self.add_mesh(&mesh, first_face)
-            .map_err(|why| vec![datum_core::Diagnostic::error(why, span)])?;
+            .map_err(|why| vec![datum_core::Diagnostic::error(why, span).with_code("E0471")])?;
         self.bodies.push(Body {
             node,
             handle,

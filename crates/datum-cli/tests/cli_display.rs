@@ -486,6 +486,7 @@ fn what_cannot_be_placed_or_drawn_is_said_and_the_rest_is_shown() {
     assert_eq!(s.summary.faces, 6);
     let why = s.summary.warnings.last().expect("why it is missing");
     assert!(why.message.contains("`fillet` cannot be shown"), "{why:?}");
+    assert_eq!(why.code.as_deref(), Some("E0471"));
     assert_eq!(why.source.as_ref().map(|s| s.excerpt.as_str()), Some(bad));
 }
 
@@ -581,10 +582,6 @@ fn main() { process fdm; emit bar(length: 99mm); }
         let r = run(&args);
         (r.status.code(), text(&r.stderr))
     };
-    // A value the part itself forbids is the design's error.
-    let (code, err) = build(&["bar", "--set", "length=0.5mm"]);
-    assert_eq!(code, Some(1), "{err}");
-
     // The panel checked the function and its pins before. What is wrong with them now is an
     // edit of the source, not a crash of ours.
     let rejected = |more: &[&str]| -> Diagnostic {
@@ -596,6 +593,10 @@ fn main() { process fdm; emit bar(length: 99mm); }
         assert_eq!(all.len(), 1, "{all:?}");
         all.remove(0)
     };
+    // A value the part itself forbids is the design's error, with the code of `datum check`.
+    let d = rejected(&["bar", "--set", "length=0.5mm"]);
+    assert_eq!(d.code.as_deref(), Some("E0402"));
+    assert_eq!(d.source.expect("the require").line, 2);
     let d = rejected(&["bar", "--set", "length=3kg"]);
     assert_eq!(d.code.as_deref(), Some("E0477"));
     assert_eq!(d.source.expect("the function").line, 1);
@@ -608,6 +609,12 @@ fn main() { process fdm; emit bar(length: 99mm); }
         d.rendered
     );
     let edited = std::fs::read_to_string(&path).expect("the source");
+    dir.write(
+        "bar.datum",
+        &format!("{edited}fn bought() -> StandardPart {{ return cap_screw(M8, 20); }}\n"),
+    );
+    let d = rejected(&["bought"]);
+    assert_eq!(d.code.as_deref(), Some("E0400"));
     dir.write(
         "bar.datum",
         &edited.replace("width: Length = length / 2", "solid: Solid"),

@@ -455,6 +455,7 @@ pub(crate) fn render(
                     format!("requirement does not hold: {}", r.description),
                     r.span,
                 )
+                .with_code("E0402")
             }),
     );
     if !errors.is_empty() {
