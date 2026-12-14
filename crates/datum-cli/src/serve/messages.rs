@@ -2,8 +2,9 @@
 //!
 //! ```text
 //!  QUEUED ──claim──► (claimed) ──settle──► DELIVERED ──reply──► ANSWERED
-//!     ▲                  │
-//!     └─────unclaim──────┘   the transport or the caller was gone
+//!     ▲                  │                      │
+//!     ├─────unclaim──────┘                      │   the transport or the caller was gone
+//!     └─────requeue────────────────────────────-┘   the caller cancelled: it ignores the answer
 //! ```
 //!
 //! Pushing and the inbox both go through `claim`, and only an unclaimed queued message can be
@@ -13,7 +14,7 @@ use std::collections::BTreeMap;
 
 use datum_view_proto::{MessageRecord, MessageState, ViewerMessage, MAX_MESSAGE_TEXT};
 
-use super::handle::Unread;
+use super::handle::{SessionError, Unread};
 
 #[derive(Default)]
 pub(super) struct Messages {
@@ -114,12 +115,32 @@ impl Messages {
         }
     }
 
-    /// `None` for an id that was never given out.
-    pub fn reply(&mut self, id: u64, text: String) -> Option<MessageRecord> {
-        let entry = self.find_mut(id)?;
+    /// The answer these went out with is ignored: they wait again. Returns those that changed.
+    pub fn requeue(&mut self, ids: &[u64]) -> Vec<MessageRecord> {
+        let mut changed = Vec::new();
+        for id in ids {
+            let Some(entry) = self.find_mut(*id) else {
+                continue;
+            };
+            // An answered one did arrive.
+            if entry.record.state == MessageState::Delivered {
+                entry.record.state = MessageState::Queued;
+                changed.push(entry.record.clone());
+            }
+        }
+        changed
+    }
+
+    /// One that nobody has read cannot be answered: that would take it out of the queue unseen.
+    /// A claimed one is on its way, so whoever answers it has it.
+    pub fn reply(&mut self, id: u64, text: String) -> Result<MessageRecord, SessionError> {
+        let entry = self.find_mut(id).ok_or(SessionError::NoSuchMessage(id))?;
+        if entry.record.state == MessageState::Queued && !entry.claimed {
+            return Err(SessionError::Unread(id));
+        }
         entry.record.replies.push(text);
         entry.record.state = MessageState::Answered;
-        Some(entry.record.clone())
+        Ok(entry.record.clone())
     }
 
     pub fn all(&self) -> Vec<MessageRecord> {

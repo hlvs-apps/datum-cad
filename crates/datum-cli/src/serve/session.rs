@@ -81,6 +81,10 @@ pub(super) enum Cmd {
     Unclaim {
         ids: Vec<u64>,
     },
+    /// Delivered messages whose answer nobody read: queue them again.
+    Requeue {
+        ids: Vec<u64>,
+    },
     SetAgentPush {
         on: bool,
         reply: Reply<()>,
@@ -159,15 +163,25 @@ impl Drop for Tab {
 }
 
 /// Messages on their way to the agent. They count as delivered only once [`Claim::confirm`]
-/// is called; dropped before that, they go back into the queue. So a caller that vanishes
-/// between asking and receiving loses nothing, and nobody else can get them meanwhile.
-pub(super) struct Claim {
+/// is called, which belongs at the last step before they go out; dropped before that, they go
+/// back into the queue. So a caller that vanishes between asking and receiving loses nothing,
+/// and nobody else can get them meanwhile.
+pub struct Claim {
     pub records: Vec<MessageRecord>,
     cmds: mpsc::UnboundedSender<Cmd>,
     open: bool,
 }
 
 impl Claim {
+    pub(super) fn new(records: Vec<MessageRecord>, cmds: mpsc::UnboundedSender<Cmd>) -> Self {
+        Claim {
+            // Nothing to give back from an empty one.
+            open: !records.is_empty(),
+            records,
+            cmds,
+        }
+    }
+
     pub fn confirm(mut self) -> Vec<MessageRecord> {
         self.open = false;
         let records = std::mem::take(&mut self.records);
@@ -361,6 +375,14 @@ impl Session {
                 self.deliver();
                 self.refresh_link();
             }
+            Cmd::Requeue { ids } => {
+                for record in self.messages.requeue(&ids) {
+                    tracing::info!(message = record.id, "its answer was ignored, queued again");
+                    self.tell(&ServerMsg::Message(record));
+                }
+                self.deliver();
+                self.refresh_link();
+            }
             Cmd::SetAgentPush { on, reply } => {
                 self.push = on;
                 self.deliver();
@@ -369,11 +391,11 @@ impl Session {
             }
             Cmd::Reply { id, text, reply } => {
                 let record = self.messages.reply(id, text);
-                if let Some(record) = &record {
+                if let Ok(record) = &record {
                     tracing::info!(message = id, "answered");
                     self.tell(&ServerMsg::Message(record.clone()));
                 }
-                let _ = reply.send(record.ok_or(SessionError::NoSuchMessage(id)));
+                let _ = reply.send(record);
             }
             Cmd::Query {
                 generation,
@@ -828,13 +850,7 @@ impl Session {
     }
 
     fn claim(&mut self, most: usize) -> Claim {
-        let records = self.messages.claim(most);
-        Claim {
-            // Nothing to give back from an empty one.
-            open: !records.is_empty(),
-            records,
-            cmds: self.cmds.clone(),
-        }
+        Claim::new(self.messages.claim(most), self.cmds.clone())
     }
 
     fn refresh_link(&mut self) {

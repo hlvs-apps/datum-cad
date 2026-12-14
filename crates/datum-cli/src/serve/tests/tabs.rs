@@ -119,6 +119,7 @@ async fn a_new_tab_and_a_reconnected_one_get_the_whole_state() {
     // What it missed.
     bench.show().await;
     bench.send("a", 1).await;
+    bench.session.inbox(Duration::ZERO).await.unwrap().confirm();
     bench.session.reply(1, "done".into()).await.unwrap();
     let hide = LayoutRequest {
         hide: vec!["plate".into()],
@@ -169,7 +170,8 @@ async fn two_tabs_send_at_once() {
         got.extend(
             soon(bench.session.inbox(Duration::from_secs(60)))
                 .await
-                .unwrap(),
+                .unwrap()
+                .confirm(),
         );
     }
     let mut ids: Vec<_> = got
@@ -215,7 +217,7 @@ async fn a_tab_hears_every_state_of_its_message_once_and_in_order() {
 
     let send = ClientMsg::Send(message("a", 0));
     tab.say(&send).await;
-    assert_eq!(soon(inbox).await.unwrap().unwrap().len(), 1);
+    assert_eq!(soon(inbox).await.unwrap().unwrap().confirm().len(), 1);
     // Sent again after a lost connection: the tab must hear that it had arrived.
     tab.say(&send).await;
     tab.say(&ClientMsg::SaveParams).await;

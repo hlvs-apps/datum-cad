@@ -909,6 +909,64 @@ async fn a_cancelled_or_replaced_wait_swallows_no_message() {
     agent.close().await;
 }
 
+/// The same in the moment the message arrives: it is in an answer that is being written, or
+/// already on its way, and the client ignores an answer it has cancelled the call of.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_in_an_answer_that_was_cancelled_comes_again() {
+    let agent = Agent::new().await;
+    let (mut tab, _) = agent.open().await;
+    let peer = agent.service.peer();
+    for n in 0..60u64 {
+        let wait = params("inbox", json!({"wait_seconds": 1000}));
+        let cancelled = peer
+            .send_cancellable_request(
+                ClientRequest::CallToolRequest(CallToolRequest::new(wait)),
+                PeerRequestOptions::no_options(),
+            )
+            .await
+            .unwrap();
+        tab.link(AgentLink::Polling).await;
+        tab.send(&format!("c{n}"), &format!("words {n}."), vec![])
+            .await;
+        // From long before the answer to just after it.
+        let until = std::time::Instant::now() + Duration::from_micros(n * 25);
+        while std::time::Instant::now() < until {
+            std::hint::spin_loop();
+        }
+        cancelled.cancel(None).await.unwrap();
+        // The cancelled call may still be told that this one takes over, or the other way round.
+        let got = async {
+            loop {
+                let (said, data) = agent.ok("inbox", json!({"wait_seconds": 1})).await;
+                if data["messages"] != json!([]) {
+                    break (said, data);
+                }
+            }
+        };
+        let got = tokio::time::timeout(Duration::from_secs(10), got).await;
+        let (said, data) = got.unwrap_or_else(|_| panic!("message {n} is lost"));
+        assert!(said.contains(&format!("words {n}.")), "{said}");
+        assert_eq!(data["messages"].as_array().unwrap().len(), 1, "{said}");
+    }
+    agent.close().await;
+}
+
+/// `reply` without `inbox` ended a message that nobody had read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_read_before_it_is_answered() {
+    let agent = Agent::new().await;
+    let (mut tab, _) = agent.open().await;
+    tab.send("a", "rounder", vec![]).await;
+    tab.message(MessageState::Queued).await;
+    let answer = json!({"message_id": 1, "text": "done"});
+    let why = agent.refused("reply", answer.clone()).await;
+    assert!(why.contains("call inbox first"), "{why}");
+    let (said, _) = agent.ok("inbox", json!({"wait_seconds": 0})).await;
+    assert!(said.contains("rounder"), "{said}");
+    agent.ok("reply", answer).await;
+    agent.close().await;
+}
+
 /// The session ends with the client, also in the middle of a wait: nothing stays behind.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_that_leaves_during_a_call_ends_the_server_at_once() {

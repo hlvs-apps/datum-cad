@@ -255,6 +255,7 @@ arrive, and from then on every message comes in full by itself.
 
 | What you see | What to do |
 | --- | --- |
+| "message 3 has not been read yet" | `reply` before `inbox`. Read it first; it is still in the queue. |
 | `CRASHED` | A bug in datum or the kernel, not in your source. The answer and the log have the last lines it wrote. Run `datum build <PATH>`: if that fails too, undo or simplify the last change. |
 | `TIMED OUT` | The build took longer than 300 s. Show one part with `open(design, function)`, or register the server with `--build-timeout 900`. |
 | The user wrote, the agent got nothing | The page says "Agent is not listening": the message waits, tell the agent to call `inbox`. `claude mcp list` must say `Connected`. For push, the session must have been started with the flag above. |

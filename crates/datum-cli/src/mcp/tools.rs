@@ -3,14 +3,14 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use datum_view_proto::{
     Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, MessageRecord,
     MessageState, NodeRole, Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
 };
-use rmcp::model::ClientCapabilities;
+use rmcp::model::{ClientCapabilities, RequestId};
 use rmcp::service::{Peer, RoleServer};
 use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex};
@@ -21,7 +21,7 @@ use super::push::{self, Push};
 use super::text::{self, indented, num, vec3};
 use crate::display::protocol::{Legend, RenderSpec};
 use crate::serve::{
-    self, Answered, CameraRequest, LayoutRequest, Open, Panel, SessionConfig, SessionError,
+    self, Answered, CameraRequest, Claim, LayoutRequest, Open, Panel, SessionConfig, SessionError,
     SessionHandle, Sources,
 };
 
@@ -38,6 +38,8 @@ pub struct Reply {
     pub failed: bool,
     /// A PNG.
     pub picture: Option<Vec<u8>>,
+    /// The messages it carries: delivered only when it goes out ([`Tools::hand_over`]).
+    messages: Option<Claim>,
 }
 
 impl Reply {
@@ -47,6 +49,7 @@ impl Reply {
             data,
             failed: false,
             picture: None,
+            messages: None,
         }
     }
 }
@@ -70,6 +73,17 @@ pub struct Tools {
     push: Arc<Push>,
     /// Counts the calls of `inbox`: a newer one ends an older one that still waits.
     inbox_calls: watch::Sender<u64>,
+    calls: StdMutex<Calls>,
+}
+
+/// What became of the calls that can carry messages. Grows with the messages and with what the
+/// user cancels, so by hand.
+#[derive(Default)]
+struct Calls {
+    /// The messages an answered call took with it.
+    answered: Vec<(RequestId, Vec<u64>)>,
+    /// Cancelled before they were answered.
+    cancelled: Vec<RequestId>,
 }
 
 #[derive(Clone)]
@@ -86,6 +100,7 @@ impl Tools {
             session: Mutex::new(None),
             push: Arc::new(Push::new()),
             inbox_calls: watch::Sender::new(0),
+            calls: StdMutex::default(),
         }
     }
 
@@ -98,6 +113,51 @@ impl Tools {
     pub async fn shutdown(&self) {
         if let Some(session) = self.session.lock().await.take() {
             session.handle.shutdown().await;
+        }
+    }
+
+    /// The answer of `call` goes out now, and its messages count as delivered from here on.
+    /// `None` when the client has cancelled the call: it would ignore the answer, so they stay
+    /// in the queue.
+    ///
+    /// A cancellation and an answer can cross at any point, on the wire too. Whichever comes
+    /// second finds the other one here, so no message is lost between them.
+    pub fn hand_over(
+        &self,
+        call: &RequestId,
+        reply: Result<Reply, Refused>,
+    ) -> Option<Result<Reply, Refused>> {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = calls.cancelled.iter().position(|id| id == call) {
+            calls.cancelled.swap_remove(i);
+            return None;
+        }
+        Some(reply.map(|mut reply| {
+            if let Some(claim) = reply.messages.take() {
+                let ids: Vec<u64> = claim.confirm().iter().map(|r| r.id).collect();
+                if !ids.is_empty() {
+                    calls.answered.push((call.clone(), ids));
+                }
+            }
+            reply
+        }))
+    }
+
+    /// The client has cancelled `call`. If its answer is out already, the messages in it are
+    /// queued again.
+    pub async fn call_cancelled(&self, call: &RequestId) {
+        let ids = {
+            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            match calls.answered.iter().position(|(id, _)| id == call) {
+                Some(i) => calls.answered.swap_remove(i).1,
+                None => {
+                    calls.cancelled.push(call.clone());
+                    return;
+                }
+            }
+        };
+        if let Ok(session) = self.session().await {
+            session.handle.requeue(ids);
         }
     }
 
@@ -327,6 +387,7 @@ impl Tools {
             data,
             failed: !ok,
             picture: None,
+            messages: None,
         })
     }
 
@@ -374,7 +435,7 @@ impl Tools {
         } else {
             Duration::from_secs_f64(wait)
         };
-        let records = tokio::select! {
+        let claim = tokio::select! {
             got = handle.inbox(wait) => got.map_err(|e| ended(&e))?,
             _ = calls.wait_for(|n| *n != mine) => {
                 return Ok(Reply::ok(
@@ -390,6 +451,7 @@ impl Tools {
         let scene = handle.scene().await;
         let now = scene.as_ref().map(|s| s.generation);
 
+        let records = &claim.records;
         let mut said = Vec::new();
         if records.is_empty() {
             said.push(if wait.is_zero() {
@@ -417,7 +479,7 @@ impl Tools {
                     records.len()
                 ));
             }
-            for record in &records {
+            for record in records {
                 said.push(message_text(record, now));
             }
             if let Some(built) = now {
@@ -428,14 +490,16 @@ impl Tools {
             notes.push(self.arrival().0);
         }
         said.append(&mut notes);
-        Ok(Reply::ok(
-            said.join("\n\n"),
-            json!({
-                "messages": records.iter().map(|r| message_json(r, now)).collect::<Vec<_>>(),
-                "messages_arrive": self.arrival().1,
-                "viewers": status.viewers,
-            }),
-        ))
+        let data = json!({
+            "messages": records.iter().map(|r| message_json(r, now)).collect::<Vec<_>>(),
+            "messages_arrive": self.arrival().1,
+            "viewers": status.viewers,
+        });
+        // Not delivered before the answer goes out: the call can still be cancelled.
+        Ok(Reply {
+            messages: Some(claim),
+            ..Reply::ok(said.join("\n\n"), data)
+        })
     }
 
     pub async fn reply(&self, args: ReplyArgs) -> Result<Reply, Refused> {
@@ -835,6 +899,7 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
         data: json!({"build": n, "state": state, "on_screen": status.shown}),
         failed: true,
         picture: None,
+        messages: None,
     };
     match &status.state {
         BuildState::Done {

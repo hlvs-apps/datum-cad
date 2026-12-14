@@ -43,6 +43,7 @@ use std::time::Duration;
 pub use handle::{
     Answered, CameraRequest, LayoutRequest, Open, Panel, SessionError, SessionHandle,
 };
+pub use session::Claim;
 
 #[cfg_attr(not(feature = "occt"), allow(unused_imports))]
 pub use host::host_configure;

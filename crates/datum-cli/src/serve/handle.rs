@@ -132,6 +132,8 @@ pub enum SessionError {
     NoDesign,
     /// `reply` to an id that was never given out.
     NoSuchMessage(u64),
+    /// `reply` to a message the agent never got.
+    Unread(u64),
     Refused(String),
     Ended,
 }
@@ -141,6 +143,9 @@ impl std::fmt::Display for SessionError {
         match self {
             SessionError::NoDesign => write!(f, "no design is open: call open first"),
             SessionError::NoSuchMessage(id) => write!(f, "there is no message {id}"),
+            SessionError::Unread(id) => {
+                write!(f, "message {id} has not been read yet: call inbox first")
+            }
             SessionError::Refused(why) => write!(f, "{why}"),
             SessionError::Ended => write!(f, "the viewer session has ended"),
         }
@@ -270,29 +275,32 @@ impl SessionHandle {
         self.ask(|reply| Cmd::SetLayout { request, reply }).await
     }
 
-    /// The messages no agent has seen, now delivered. With none there, waits up to `wait` for
-    /// one; an empty list is the normal end of a wait.
-    pub async fn inbox(&self, wait: Duration) -> Result<Vec<MessageRecord>, SessionError> {
+    /// The messages no agent has seen. With none there, waits up to `wait` for one; an empty
+    /// list is the normal end of a wait. They are only claimed: call [`Claim::confirm`] when
+    /// they go out, so that a call given up in between loses none.
+    pub async fn inbox(&self, wait: Duration) -> Result<Claim, SessionError> {
         let mut waiting = Waiting::start(self, |reply| Cmd::Inbox {
             wait: !wait.is_zero(),
             reply,
         })?;
         if wait.is_zero() {
-            let claim = (&mut waiting.claim).await;
-            return Ok(claim.map_err(|_| SessionError::Ended)?.confirm());
+            return (&mut waiting.claim).await.map_err(|_| SessionError::Ended);
         }
-        let claim = match tokio::time::timeout(wait, &mut waiting.claim).await {
-            Ok(claim) => claim.ok(),
-            // Handed over in the moment the time ran out: still ours.
+        match tokio::time::timeout(wait, &mut waiting.claim).await {
+            Ok(claim) => claim.map_err(|_| SessionError::Ended),
             Err(_) => {
                 waiting.claim.close();
-                match waiting.claim.try_recv() {
-                    Ok(claim) => Some(claim),
-                    Err(_) => return Ok(Vec::new()),
-                }
+                // Handed over in the moment the time ran out: still ours.
+                let late = waiting.claim.try_recv();
+                Ok(late.unwrap_or_else(|_| Claim::new(Vec::new(), self.cmds.clone())))
             }
-        };
-        Ok(claim.ok_or(SessionError::Ended)?.confirm())
+        }
+    }
+
+    /// These messages were delivered with an answer that nobody reads: the caller cancelled
+    /// before it had arrived. They are queued again, in their old place.
+    pub fn requeue(&self, ids: Vec<u64>) {
+        let _ = self.cmds.send(Cmd::Requeue { ids });
     }
 
     /// For the side that pushes: wait for the next message, take it out of the queue. Gives
