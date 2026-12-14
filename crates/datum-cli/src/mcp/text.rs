@@ -2,8 +2,9 @@
 //! every answer must be enough to act on by itself.
 
 use datum_view_proto::{
-    read_from_file, BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, Measurement, NodeRole,
-    PickContext, PickScope, PickedNode, Scene, SectionPlane, SourceRef, Surface, ViewState,
+    read_from_file, BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, FreePlane, MeasureContext,
+    MeasureKind, MeasuredEnd, Measurement, NodeRole, PickContext, PickScope, PickedNode, Scene,
+    SectionPlane, SnapKind, SourceRef, Surface, ViewState,
 };
 use serde_json::{json, Value};
 
@@ -483,9 +484,124 @@ pub fn measurement(m: &Measurement) -> String {
     }
 }
 
+/// What a point of a measurement was caught by.
+fn snapped(kind: SnapKind) -> &'static str {
+    match kind {
+        SnapKind::End => "at a corner",
+        SnapKind::Intersection => "where two edges, or an edge and the cut, meet",
+        SnapKind::Mid => "at the middle of an edge",
+        SnapKind::Quad => "at the outermost point of a circle",
+        SnapKind::Center => "at the centre of a circle",
+        SnapKind::Perpendicular => "square from the point before",
+        SnapKind::Tangent => "where a line from the point before touches a circle",
+        SnapKind::Edge => "anywhere on an edge",
+        SnapKind::Face => "anywhere on a face",
+        SnapKind::Cut => "anywhere on a cut surface",
+        SnapKind::Grid => "at a crossing of the user's grid",
+        SnapKind::Free => "where the user pointed",
+    }
+}
+
+fn free_plane(p: &FreePlane) -> String {
+    let above = match p.height.abs() < 1e-6 {
+        true => "on".to_string(),
+        false => format!("{} mm above", num(p.height)),
+    };
+    format!(
+        "{above} the construction plane \"{}\" through {}, normal {}",
+        p.name,
+        vec3(p.origin),
+        axis_name(p.normal).map_or_else(|| vec3(p.normal), str::to_string)
+    )
+}
+
+/// One end of a measurement, a line per fact.
+fn measured_end(e: &MeasuredEnd) -> String {
+    let mut first = e.name.clone();
+    if let Some(at) = e.at {
+        first.push_str(&format!(" at {}", vec3(at)));
+    }
+    if let Some(plane) = &e.plane {
+        return format!("in {first}, {}", free_plane(plane));
+    }
+    if let Some(kind) = e.snap {
+        first.push_str(&format!(", {}", snapped(kind)));
+    }
+    let mut lines = vec![first];
+    if let Some(on) = &e.on {
+        lines.push(indented(&what(on, "its face").join("\n"), "  "));
+    }
+    lines.join("\n")
+}
+
+/// Of its number: between two things the headline can be an angle, of one it can be an area.
+fn unit(d: &MeasureContext) -> &'static str {
+    [" mm²", "°"]
+        .into_iter()
+        .find(|u| d.shown.ends_with(u))
+        .unwrap_or(" mm")
+}
+
+/// A measurement the user attached. The first line has the number.
+pub fn measured(d: &MeasureContext, now: Option<u64>) -> String {
+    let how = match d.kind {
+        MeasureKind::Distance => "from point to point",
+        MeasureKind::Path => "along the points below, added up",
+        MeasureKind::Angle => "the angle at the second point",
+        MeasureKind::Things => "of the things below",
+    };
+    let sure = match d.exact {
+        true => "exact",
+        false => "not exact: from the mesh, or pointed at by eye",
+    };
+    let mut lines = vec![format!("{}{}, {how} ({sure})", num(d.value), unit(d))];
+    match d.kind {
+        MeasureKind::Distance => {
+            if let Some(delta) = d.numbers.delta {
+                lines.push(format!("dx dy dz = {} along X, Y, Z", vec3(delta)));
+            }
+        }
+        MeasureKind::Things => lines.push(measurement(&d.numbers)),
+        MeasureKind::Path | MeasureKind::Angle => {}
+    }
+    let all = d.ends.len();
+    for (i, e) in d.ends.iter().enumerate() {
+        let which = match (d.kind, i) {
+            (MeasureKind::Angle, 1) => "corner".to_string(),
+            (MeasureKind::Angle | MeasureKind::Path, _) => format!("point {}", i + 1),
+            _ if all == 1 => "what".to_string(),
+            (_, 0) => "from".to_string(),
+            _ => "to".to_string(),
+        };
+        lines.push(format!("{which}: {}", measured_end(e)));
+    }
+    lines.push(format!("build: {}", build_age(d.generation, now)));
+    lines.join("\n")
+}
+
 // ---------------------------------------------------------------------------
 // The same facts as data
 // ---------------------------------------------------------------------------
+
+pub fn measured_json(d: &MeasureContext, now: Option<u64>) -> Value {
+    json!({
+        "kind": d.kind,
+        "value": d.value,
+        "unit": unit(d).trim(),
+        "exact": d.exact,
+        "delta": d.numbers.delta,
+        "numbers": d.numbers,
+        "ends": d.ends.iter().map(|e| json!({
+            "name": e.name,
+            "snap": e.snap,
+            "at": e.at,
+            "on": e.on.as_ref().map(|p| pick_json(p, now)),
+            "free_space_plane": e.plane,
+        })).collect::<Vec<_>>(),
+        "build": d.generation,
+        "stale": now != Some(d.generation),
+    })
+}
 
 pub fn source_json(s: &SourceRef) -> Value {
     json!({"file": s.file, "line": s.line, "column": s.column, "excerpt": s.excerpt})
@@ -638,6 +754,79 @@ mod tests {
             said.contains("datum did not build this body") && !said.contains("approximate"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_measurement_names_both_places_and_what_they_lie_on() {
+        let end = |name: &str, snap, at, plane| MeasuredEnd {
+            name: name.into(),
+            snap: Some(snap),
+            at: Some(at),
+            on: match plane {
+                Some(_) => None,
+                None => Some(PickContext {
+                    point: None,
+                    ..sample::pick()
+                }),
+            },
+            plane,
+        };
+        let top = FreePlane {
+            name: "Top".into(),
+            origin: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            height: 8.0,
+        };
+        let mut d = MeasureContext {
+            generation: 5,
+            kind: MeasureKind::Distance,
+            shown: "25.00 mm".into(),
+            value: 25.0,
+            exact: true,
+            ends: vec![
+                end(
+                    "center of bore_hole",
+                    SnapKind::Center,
+                    [20.0, 0.0, 8.0],
+                    None,
+                ),
+                end("free space", SnapKind::Grid, [35.0, 20.0, 8.0], Some(top)),
+            ],
+            numbers: Measurement {
+                distance: Some(25.0),
+                delta: Some([15.0, 20.0, 0.0]),
+                ..Measurement::default()
+            },
+        };
+        assert_eq!(
+            measured(&d, Some(5)),
+            "25 mm, from point to point (exact)\n\
+             dx dy dz = (15, 20, 0) along X, Y, Z\n\
+             from: center of bore_hole at (20, 0, 8), at the centre of a circle\n  \
+             construction step bore_hole, in part plate\n  \
+             breadcrumb: tower > plate > plate > bore_hole\n  \
+             source: plate.datum:42:12  `bore_hole(body, 6mm, axis)`\n  \
+             made by: bolt_hole, called from plate.datum:88, pass i = 1 of the loop at plate.datum:87\n  \
+             size: 6 x 6 x 8 mm, from (17, -3, 0) to (23, 3, 8)\n  \
+             its face: bore wall Ø6 mm, axis along Z through (20, 0, 0), area 150.7964 mm², centre (20, 0, 4)\n\
+             to: in free space at (35, 20, 8), 8 mm above the construction plane \"Top\" through (0, 0, 0), normal +Z\n\
+             build: 5 (the one on screen)"
+        );
+        let data = measured_json(&d, Some(6));
+        assert_eq!(data["ends"][0]["on"]["source"]["line"], 42);
+        assert_eq!(data["ends"][1]["free_space_plane"]["height"], 8.0);
+        assert_eq!(
+            (&data["unit"], &data["stale"]),
+            (&json!("mm"), &json!(true))
+        );
+        d.kind = MeasureKind::Angle;
+        (d.shown, d.value, d.exact) = ("53.13°".into(), 53.1301, false);
+        let said = measured(&d, Some(5));
+        assert!(
+            said.starts_with("53.1301°, the angle at the second point (not exact"),
+            "{said}"
+        );
+        assert!(said.contains("\ncorner: in free space"), "{said}");
     }
 
     #[test]

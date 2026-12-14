@@ -656,6 +656,48 @@ fn a_message_about_nothing_shows_the_view_at_send() {
 }
 
 /// The 3D view may have had no room in the window, and a number that is not there finds nothing.
+/// What the user measured is in the picture as they saw it, over everything; what they measured on
+/// another build is not.
+#[test]
+fn a_measurement_is_drawn_where_it_was_taken() {
+    use datum_view_proto::{MeasureContext, MeasureKind, MeasuredEnd, Measurement, SnapKind};
+    let scene = Arc::new(demo::machine());
+    let (a, b) = ([-60.0, -40.0, 12.0], [60.0, 40.0, 12.0]);
+    let end = |at| MeasuredEnd {
+        name: "corner of plate".into(),
+        snap: Some(SnapKind::End),
+        at: Some(at),
+        on: None,
+        plane: None,
+    };
+    let measured = |generation| MeasureContext {
+        generation,
+        kind: MeasureKind::Distance,
+        shown: "144.22 mm".into(),
+        value: 144.22,
+        exact: true,
+        ends: vec![end(a), end(b)],
+        numbers: Measurement::default(),
+    };
+    let state = view(&scene, [0.0, 0.0, 1.0], [600.0, 400.0], false);
+    let mut m = message(vec![], state.clone());
+    let plain = pictures(&m, &[&scene], false).remove(0);
+    assert!(plain.measured.is_empty());
+    m.measurements = vec![measured(scene.generation + 1), measured(scene.generation)];
+    let seen = pictures(&m, &[&scene], false).remove(0);
+    assert_eq!(seen.measured, [1]);
+    let pixels = [seen.canvas.width, seen.canvas.height].map(|s| s as usize);
+    let eye = raster::View::new(&state.camera.unwrap(), pixels);
+    for share in [0.0, 0.25, 0.4, 1.0] {
+        let p = std::array::from_fn(|k| a[k] + share * (b[k] - a[k]));
+        let [x, y] = eye.pixel(p).expect("in the picture");
+        assert_eq!(seen.canvas.hex_at(x, y), "#000000", "{share}");
+        // The rim, across the line.
+        let rim = (1..8).any(|d| seen.canvas.hex_at(x + d, y + d) == "#ffffff");
+        assert!(rim, "{share}");
+    }
+}
+
 #[test]
 fn a_view_of_nothing_and_a_pick_of_nothing_are_survived() {
     let scene = covered_plate(1);

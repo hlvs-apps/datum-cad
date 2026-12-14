@@ -1325,6 +1325,16 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
             }
         }
     }
+    for (i, d) in m.measurements.iter().enumerate() {
+        let which = match m.measurements.len() {
+            1 => "Measured".to_string(),
+            n => format!("Measurement {} of {n}", i + 1),
+        };
+        let said = text::measured(d, now);
+        let (first, rest) = said.split_once('\n').unwrap_or((&said, ""));
+        lines.push(format!("{which}: {first}"));
+        lines.push(indented(rest, "  "));
+    }
     lines.push(format!("The user's view: {}", text::view(&m.view)));
     lines.push(format!(
         "To see {}: user_view(message_id = {}).",
@@ -1344,11 +1354,14 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
 
 fn message_json(record: &MessageRecord, now: Option<u64>) -> Value {
     let m = &record.message;
-    let stale = m.picks.iter().any(|p| now != Some(p.generation));
+    let measured = m.measurements.iter().map(|d| d.generation);
+    let mut builds = m.picks.iter().map(|p| p.generation).chain(measured);
+    let stale = builds.any(|b| now != Some(b));
     json!({
         "message_id": record.id,
         "text": m.text,
         "picks": m.picks.iter().map(|p| text::pick_json(p, now)).collect::<Vec<_>>(),
+        "measurements": m.measurements.iter().map(|d| text::measured_json(d, now)).collect::<Vec<_>>(),
         "view": text::view_json(&m.view),
         "stale": stale,
     })

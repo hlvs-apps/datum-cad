@@ -9,7 +9,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use datum_view_proto::{
-    ColorBy, Face, NodeRole, PickContext, PickScope, Scene, SectionPlane, ViewState, ViewerMessage,
+    ColorBy, Face, MeasureContext, NodeRole, PickContext, PickScope, Scene, SectionPlane,
+    ViewState, ViewerMessage,
 };
 
 use super::paint::{hex, Canvas, Rgb, LINE, NOTHING, PALETTE};
@@ -91,6 +92,8 @@ pub(crate) struct Seen {
     pub missing: Vec<(usize, Why)>,
     /// Picks that are in the picture, but the user could not see them.
     pub uncovered: Vec<(usize, Why)>,
+    /// The measurements of the message whose line is in the picture, from 0.
+    pub measured: Vec<usize>,
 }
 
 pub(crate) struct Entry {
@@ -223,7 +226,7 @@ pub(crate) fn draw(
 
     let colors = Colors::new(shots.iter().flatten(), picks.is_empty());
     let pictures = (shots.into_iter().zip(which))
-        .map(|(shot, i)| shot.map(|s| s.paint(&colors, picks.get(i))))
+        .map(|(shot, i)| shot.map(|s| s.paint(&colors, picks.get(i), &message.measurements)))
         .collect();
     Drawn {
         pictures,
@@ -537,7 +540,12 @@ impl<'a> Shot<'a> {
         (wide, thin)
     }
 
-    fn paint(self, colors: &Colors, pick: Option<&PickContext>) -> Seen {
+    fn paint(
+        self,
+        colors: &Colors,
+        pick: Option<&PickContext>,
+        measurements: &[MeasureContext],
+    ) -> Seen {
         let [width, height] = self.view.size;
         let (wide, thin) = self.widened();
         let mut canvas = Canvas::new(width as u32, height as u32);
@@ -545,6 +553,10 @@ impl<'a> Shot<'a> {
         let owner = |f: u32| self.owner.get(f as usize).copied();
         let picked = |o| matches!(o, Owner::Pick(_));
         let painted = canvas.faces([0, 0, width, height], &wide, owner, color, picked);
+        let measured = (0..measurements.len())
+            .filter(|i| measurements[*i].generation == self.scene.generation)
+            .filter(|i| self.measure(&mut canvas, &measurements[*i]))
+            .collect();
         let clicked = pick.and_then(|p| p.point).and_then(|p| self.view.pixel(p));
         if let Some(at) = clicked {
             mark(&mut canvas, at);
@@ -608,7 +620,36 @@ impl<'a> Shot<'a> {
             legend,
             missing: self.missing,
             uncovered: self.uncovered,
+            measured,
         }
+    }
+
+    /// The line of a measurement, black with a white rim, over everything as in the viewer.
+    /// Whether any of it is in the picture.
+    fn measure(&self, canvas: &mut Canvas, m: &MeasureContext) -> bool {
+        // Enough that no pixel of the widest picture is left out.
+        const STEPS: usize = 4000;
+        let clicked: Vec<[f64; 3]> = m.ends.iter().filter_map(|e| e.at).collect();
+        // Between whole things it is where they are nearest to each other.
+        let points = match m.numbers.points {
+            Some(nearest) if clicked.is_empty() => nearest.to_vec(),
+            _ => clicked,
+        };
+        let mut line: Vec<[usize; 2]> = Vec::new();
+        for w in points.windows(2) {
+            for k in 0..=STEPS {
+                let t = k as f64 / STEPS as f64;
+                let p = std::array::from_fn(|i| w[0][i] + t * (w[1][i] - w[0][i]));
+                line.extend(self.view.pixel(p));
+            }
+        }
+        line.dedup();
+        let ends: Vec<[usize; 2]> = points.iter().filter_map(|p| self.view.pixel(*p)).collect();
+        for (color, thin, thick) in [(super::paint::BACKGROUND, 3, 8), (LINE, 1, 5)] {
+            line.iter().for_each(|at| dot(canvas, *at, thin, color));
+            ends.iter().for_each(|at| dot(canvas, *at, thick, color));
+        }
+        !line.is_empty()
     }
 }
 
@@ -676,6 +717,21 @@ fn size([width, height]: [f64; 2]) -> Option<[usize; 2]> {
     let long = width.max(height);
     (width >= 1.0 && height >= 1.0)
         .then(|| [width, height].map(|s| ((s * LONG / long).round() as usize).max(1)))
+}
+
+fn dot(canvas: &mut Canvas, [x, y]: [usize; 2], radius: usize, color: Rgb) {
+    for dy in 0..=2 * radius {
+        for dx in 0..=2 * radius {
+            let (Some(px), Some(py)) = ((x + dx).checked_sub(radius), (y + dy).checked_sub(radius))
+            else {
+                continue;
+            };
+            let off = px.abs_diff(x).pow(2) + py.abs_diff(y).pow(2);
+            if off <= radius * radius {
+                canvas.put(px, py, color);
+            }
+        }
+    }
 }
 
 /// A ring with a cross, black with a white rim so it shows on every colour. Its middle stays

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use datum_view_proto::{MessageRecord, NodeRole, PickContext, PickScope, Scene};
+use datum_view_proto::{MessageRecord, NodeRole, PickContext, PickScope, Scene, ViewerMessage};
 use serde_json::{json, Value};
 
 use super::names::{face_id, node_id};
@@ -93,7 +93,7 @@ pub fn reply(
     for (i, drawn) in which.zip(drawn) {
         let (said, facts) = match &drawn {
             Ok(seen) => (
-                picture_text(&m.picks, i, count, seen, now, &mut told),
+                picture_text(m, i, count, seen, now, &mut told),
                 picture_json(i, seen, now),
             ),
             Err(why) => (
@@ -254,13 +254,14 @@ fn picked(scene: &Scene, p: &PickContext) -> String {
 /// Everything there is to say about picture `i`. `told`: the nodes of which builds an earlier
 /// picture has explained; a call chain of a big machine is long.
 fn picture_text(
-    picks: &[PickContext],
+    message: &ViewerMessage,
     i: usize,
     count: usize,
     seen: &Seen,
     now: Option<u64>,
     told: &mut BTreeSet<(u64, u32)>,
 ) -> String {
+    let picks = &message.picks[..];
     let scene = &*seen.scene;
     let build = scene.generation;
     let mut lines = Vec::new();
@@ -309,6 +310,16 @@ fn picture_text(
     };
     if let Some(view) = view {
         lines.push(format!("The user's view then: {}.", text::view(view)));
+    }
+    let lengths = seen.measured.iter().map(|i| (i, &message.measurements[*i]));
+    let lengths: Vec<String> = lengths
+        .map(|(i, m)| format!("{} (measurement {})", m.shown, i + 1))
+        .collect();
+    if !lengths.is_empty() {
+        lines.push(format!(
+            "Black with a white rim and a dot at each point is what they measured: {}.",
+            listed(lengths)
+        ));
     }
     for (j, why) in &seen.missing {
         lines.push(format!(
