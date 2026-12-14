@@ -399,6 +399,20 @@ fn corners_win_over_edges_and_edges_over_the_face() {
     assert_eq!(hit.snap, Snap::Face(hit.face));
 }
 
+/// It goes to the kernel to be measured from, and the drawn line has only 32 bits for it.
+#[test]
+fn a_corner_is_where_the_curve_ends_not_where_the_drawn_line_does() {
+    let mut s = Builder::default();
+    let corner = [2000.1, 1000.7, 15.3];
+    s.block("far", [1995.0, 995.0, 5.0], corner);
+    let b = Bench::new(s.finish(""), Z);
+    assert_ne!(corner.map(|x| f64::from(x as f32)), corner);
+    assert_eq!(
+        b.at(corner, [-2.0, 2.0]).unwrap().snap,
+        Snap::Corner(corner)
+    );
+}
+
 #[test]
 fn just_beside_the_silhouette_the_edge_is_still_there() {
     let b = Bench::new(two_blocks(), Z);
