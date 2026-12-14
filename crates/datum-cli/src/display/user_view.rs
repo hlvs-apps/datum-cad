@@ -285,7 +285,9 @@ impl<'a> Shot<'a> {
         // The pick a node belongs to: of one in the other the inner one, of equal ones the first.
         let mut picked: Vec<Option<usize>> = Vec::with_capacity(nodes);
         for (n, i) in scene.nodes.iter().zip(0u32..) {
-            let own = (picks.iter().flatten()).position(|p| p.face.is_none() && p.node == i);
+            let is_it =
+                |p: &Result<Place, Why>| matches!(p, Ok(p) if p.face.is_none() && p.node == i);
+            let own = picks.iter().position(is_it);
             picked.push(own.or(n.parent.and_then(|p| picked[p as usize])));
         }
         // Everything below a picked group, or the part a pick is in.
