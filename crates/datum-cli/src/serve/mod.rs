@@ -121,7 +121,7 @@ pub async fn start(cfg: SessionConfig) -> Result<SessionHandle, StartError> {
     let address = listener.local_addr().map_err(listen)?;
     let (cmds, queue) = tokio::sync::mpsc::unbounded_channel();
     let session = session::Session::new(cfg, cmds.clone())?;
-    let handle = SessionHandle::new(address, cmds, session.unread());
+    let handle = SessionHandle::new(address, cmds, session.unread(), session.compiler());
     let http = http::HttpServer::start(listener, handle.clone());
     tokio::spawn(session.run(queue, http));
     tracing::info!(url = handle.url(), "serving");

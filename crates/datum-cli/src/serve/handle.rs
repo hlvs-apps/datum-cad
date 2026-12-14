@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::display::protocol::{Legend, RenderSpec};
 
 use super::build;
-use super::panel::PanelState;
+use super::panel::{Compiler, PanelState};
 use super::session::{Claim, Cmd, Kept, Tab};
 use super::sources::Sources;
 
@@ -203,6 +203,7 @@ pub struct SessionHandle {
     address: SocketAddr,
     cmds: mpsc::UnboundedSender<Cmd>,
     unread: watch::Receiver<Unread>,
+    compiler: Compiler,
 }
 
 impl SessionHandle {
@@ -210,11 +211,13 @@ impl SessionHandle {
         address: SocketAddr,
         cmds: mpsc::UnboundedSender<Cmd>,
         unread: watch::Receiver<Unread>,
+        compiler: Compiler,
     ) -> Self {
         SessionHandle {
             address,
             cmds,
             unread,
+            compiler,
         }
     }
 
@@ -249,7 +252,7 @@ impl SessionHandle {
         let panel = match open.panel {
             None => None,
             Some(panel) => Some(Box::new(
-                PanelState::open(&design, panel)
+                PanelState::open(&self.compiler, &design, panel)
                     .await
                     .map_err(SessionError::Refused)?,
             )),

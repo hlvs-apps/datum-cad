@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Bytes;
 use datum_view_proto::{
@@ -33,7 +33,7 @@ use super::layout;
 use super::messages::{Accepted, Messages};
 use super::numbers::{self, Counts};
 use super::outbox::Outbox;
-use super::panel::{PanelState, Reading};
+use super::panel::{Compiler, PanelState, Reading};
 use super::query::{Desk, Question, Setup};
 use super::render;
 use super::sources::Sources;
@@ -265,6 +265,7 @@ pub(super) struct Session {
     cfg: SessionConfig,
     cmds: mpsc::UnboundedSender<Cmd>,
     spawner: Spawner,
+    compiler: Compiler,
     workdir: Workdir,
 
     design: Option<PathBuf>,
@@ -314,6 +315,7 @@ impl Session {
             cfg,
             cmds,
             spawner: Spawner::start().map_err(StartError::Other)?,
+            compiler: Compiler::default(),
             workdir: Workdir::create().map_err(StartError::Files)?,
             design: None,
             panel: None,
@@ -344,6 +346,10 @@ impl Session {
 
     pub fn unread(&self) -> watch::Receiver<Unread> {
         self.unread.subscribe()
+    }
+
+    pub fn compiler(&self) -> Compiler {
+        self.compiler.clone()
     }
 
     pub async fn run(mut self, mut queue: mpsc::UnboundedReceiver<Cmd>, http: HttpServer) {
@@ -595,6 +601,7 @@ impl Session {
             design: design.clone(),
             deflection: self.cfg.deflection,
             part: None,
+            begun: Instant::now(),
             timeout: self.cfg.build_timeout,
             generation,
             sources,
@@ -602,6 +609,7 @@ impl Session {
         };
         let panel = self.panel.as_ref().map(|p| p.job(&design));
         let spawner = self.spawner.clone();
+        let compiler = self.compiler.clone();
         let cmds = self.cmds.clone();
         let before = std::mem::take(&mut self.reaping);
         let (cancel, mut cancelled) = oneshot::channel();
@@ -610,18 +618,30 @@ impl Session {
                 let _ = task.await;
             }
             let mut reading = None;
+            let ended = |finished, reading| {
+                let _ = cmds.send(Cmd::Ended(Box::new(Ended {
+                    generation,
+                    finished,
+                    reading,
+                })));
+            };
             if let Some(panel) = panel {
                 let read = tokio::select! {
                     biased;
                     _ = &mut cancelled => return,
-                    read = panel.read() => read,
+                    read = tokio::time::timeout(job.left(), panel.read(&compiler)) => read,
                 };
                 let pins = match read {
-                    Some((r, pins)) => {
+                    Ok(Some((r, pins))) => {
                         reading = Some(r);
                         pins
                     }
-                    None => panel.pins(),
+                    Ok(None) => panel.pins(),
+                    Err(_) => {
+                        let outcome = Outcome::TimedOut;
+                        let sources = job.sources;
+                        return ended(Finished { outcome, sources }, None);
+                    }
                 };
                 job.part = Some(build::Part {
                     function: panel.function,
@@ -630,11 +650,7 @@ impl Session {
                 });
             }
             if let Some(finished) = build::run(&spawner, job, &mut cancelled).await {
-                let _ = cmds.send(Cmd::Ended(Box::new(Ended {
-                    generation,
-                    finished,
-                    reading,
-                })));
+                ended(finished, reading);
             }
         });
         self.running = Some(Running { cancel, task });
@@ -983,11 +999,12 @@ impl Session {
             return;
         }
         let job = panel.job(design);
+        let compiler = self.compiler.clone();
         let cmds = self.cmds.clone();
         let saving = self.saving.clone();
         tokio::spawn(async move {
             let _one_at_a_time = saving.lock().await;
-            let saved = job.save().await;
+            let saved = job.save(&compiler).await;
             match &saved {
                 Ok(path) => {
                     tracing::info!(path = %path.display(), "wrapper saved");
