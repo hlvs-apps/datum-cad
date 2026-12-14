@@ -43,9 +43,13 @@ async fn host(design: &Path, panel: Panel, bind: SocketAddr) -> Result<(), Strin
         design: design.to_path_buf(),
         panel: Some(panel),
     };
-    if let Err(e) = session.open(open).await {
-        session.shutdown().await;
-        return Err(e.to_string());
+    match session.open(open).await {
+        Ok(None) => {}
+        Ok(Some(lost)) => eprintln!("note: {lost}"),
+        Err(e) => {
+            session.shutdown().await;
+            return Err(e.to_string());
+        }
     }
     // The tabs show how it ends; a tab that comes late gets the result.
     let _ = session.reload().await;

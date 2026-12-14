@@ -230,8 +230,9 @@ file and `datum.toml` count too) was changed after the last build, or the last b
 `show` first if that matters.
 
 `open(design, function)` shows one part function alone and gives the user a panel to try its
-parameters. Save there writes `<function>.gen.datum` next to the design; take the values over
-into the source.
+parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for
+`alias::part`); take the values over into the source. An earlier file of that kind gives the panel
+its values back; those the part has no parameter for any more are dropped, and the answer says which.
 
 ### How messages reach you
 

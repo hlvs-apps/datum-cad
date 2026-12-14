@@ -184,7 +184,7 @@ impl Tools {
         });
         let wrapper = panel.as_ref().map(|p| p.output.clone());
         let handle = self.start(peer, &design).await?;
-        handle
+        let lost = handle
             .open(Open {
                 design: design.clone(),
                 panel,
@@ -197,10 +197,27 @@ impl Tools {
         let mut reply = self.build(&handle, &design).await?;
         let mut notes = Vec::new();
         if let Some(layout) = &args.layout {
-            let (said, data, ok) = apply_layout(&handle, layout).await?;
-            notes.push(said);
-            reply.data["layout"] = data;
-            reply.failed |= !ok;
+            // The design is open and the user needs the link, whatever became of the layout.
+            match apply_layout(&handle, layout).await {
+                Ok((said, data, all_found)) => {
+                    notes.push(if all_found {
+                        said
+                    } else {
+                        format!("About the layout: {said}")
+                    });
+                    reply.data["layout"] = data;
+                }
+                Err(why) => {
+                    notes.push(format!("The layout was not applied: {why}."));
+                    reply.data["layout"] = json!({"applied": false, "why": why});
+                }
+            }
+        }
+        if let Some(lost) = lost {
+            notes.push(format!(
+                "The earlier wrapper does not fit any more: {lost}."
+            ));
+            reply.data["wrapper_lost"] = json!(lost);
         }
         if let Some(path) = wrapper {
             notes.push(format!(
@@ -821,9 +838,11 @@ fn find_design(given: &str) -> Result<PathBuf, Refused> {
     ))
 }
 
-/// Where the parameter panel saves: next to the design, named after the part.
+/// Where the parameter panel saves: next to the design, named after the part. `a::bracket` and
+/// `b::bracket` are two parts, so the alias is in the name, joined by a sign that no function
+/// name has.
 fn wrapper_path(design: &Path, function: &str) -> PathBuf {
-    let part = function.rsplit("::").next().unwrap_or(function);
+    let part = function.trim().replace("::", "-");
     folder(design).join(format!("{part}.gen.datum"))
 }
 
@@ -1120,7 +1139,7 @@ async fn apply_layout(
         let Some(scene) = &scene else {
             return Err(
                 "`only` needs a scene to know what the other parts are, and no build has \
-                 succeeded yet. Call layout again after a good show"
+                 succeeded yet. Call layout after a good show"
                     .to_string(),
             );
         };

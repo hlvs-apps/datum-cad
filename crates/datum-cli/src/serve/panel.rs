@@ -25,6 +25,8 @@ pub(super) struct PanelState {
     refused: Option<(Pins, BTreeMap<String, String>)>,
     /// Every parameter's value in the build on screen.
     values: BTreeMap<String, Quantity>,
+    /// What an earlier wrapper held and could not be taken over.
+    pub lost: Option<String>,
 }
 
 /// The part function as the source has it at one moment.
@@ -49,9 +51,9 @@ impl PanelState {
         on_compile_stack(move || {
             let target = configure::load(&design, panel.function.as_deref(), &panel.output)
                 .map_err(|fail| plain(&fail))?;
-            let existing = configure::existing_pins(&panel.output, &target.model)
-                .map_err(|fail| plain(&fail))?;
-            let mut pins = existing.map_or_else(Pins::new, |q| adopt(&target.model, &q));
+            let earlier =
+                configure::earlier(&panel.output, &target.model).map_err(|e| e.to_string())?;
+            let mut pins = adopt(&target.model, &earlier.pins);
             pins.extend(panel.pins);
             check(&target.model, &pins).map_err(|errors| {
                 let all: Vec<String> = errors.into_values().collect();
@@ -59,6 +61,7 @@ impl PanelState {
             })?;
             Ok(PanelState {
                 function: target.model.callee.clone(),
+                lost: earlier.lost(&panel.output),
                 output: panel.output,
                 values: evaluate(&target, &pins),
                 model: target.model,
@@ -188,6 +191,7 @@ impl PanelJob {
                 .map_err(|fail| plain(&fail))?;
             let pins = quantities(&target.model, &self.pins)
                 .map_err(|errors| errors.into_values().collect::<Vec<_>>().join("; "))?;
+            configure::earlier(&self.output, &target.model).map_err(|e| e.to_string())?;
             configure::write_wrapper(&self.design, &self.output, &target, &pins)
                 .map_err(|fail| plain(&fail))?;
             Ok(self.output)

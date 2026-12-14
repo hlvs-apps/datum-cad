@@ -233,8 +233,9 @@ impl SessionHandle {
 
     /// Choose the design. Builds nothing: call [`Self::show`] next. Opening ANOTHER design
     /// drops the scene and the layout of the one before; the messages stay. With a panel, the
-    /// part function and the pins are checked here, so a wrong name is an error at once.
-    pub async fn open(&self, open: Open) -> Result<(), SessionError> {
+    /// part function and the pins are checked here, so a wrong name is an error at once. Returns
+    /// what the panel could not take over from an earlier wrapper, if anything.
+    pub async fn open(&self, open: Open) -> Result<Option<String>, SessionError> {
         let design = std::path::absolute(&open.design)
             .map_err(|e| SessionError::Refused(format!("`{}`: {e}", open.design.display())))?;
         if !design.exists() {
@@ -251,12 +252,14 @@ impl SessionHandle {
                     .map_err(SessionError::Refused)?,
             )),
         };
+        let lost = panel.as_ref().and_then(|p| p.lost.clone());
         self.ask(|reply| Cmd::Open {
             design,
             panel,
             reply,
         })
-        .await?
+        .await??;
+        Ok(lost)
     }
 
     /// Build the design as it is on disk now and wait for the end. Whatever was building is

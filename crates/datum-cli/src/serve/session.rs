@@ -489,6 +489,10 @@ impl Session {
             });
         }
         self.send_params();
+        if let Some(why) = self.panel.as_ref().and_then(|p| p.lost.clone()) {
+            let what = "wrapper".into();
+            self.tell(&ServerMsg::Failed { what, why });
+        }
     }
 
     /// Start building the design as it is now; whatever was building is replaced.
