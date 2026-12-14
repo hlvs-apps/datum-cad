@@ -1729,6 +1729,20 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// One exact point of an edge or a face `on`: the one of those `rule` allows that is
+    /// nearest to `near`, which need not lie on it exactly (a point of the mesh). The default
+    /// errors.
+    fn point_on(
+        &mut self,
+        _on: display::SubShape,
+        _rule: display::PointRule,
+        _near: [f64; 3],
+    ) -> GeometryResult<[f64; 3]> {
+        Err(GeometryError::new(
+            "this backend gives no points of sub-shapes (point_on unimplemented)",
+        ))
+    }
+
     /// Write shape `h` exactly (no mesh) to `path`, so another process can measure it.
     /// [`load_shape`](Self::load_shape) gives the same faces and edges under the same
     /// ordinals. The default errors.

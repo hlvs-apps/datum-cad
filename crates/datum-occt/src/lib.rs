@@ -4530,6 +4530,15 @@ impl GeometryBackend for OcctBackend {
         viewer::closest_points(&self.ctx, a, b)
     }
 
+    fn point_on(
+        &mut self,
+        on: datum_core::geom::display::SubShape,
+        rule: datum_core::geom::display::PointRule,
+        near: [f64; 3],
+    ) -> GeometryResult<[f64; 3]> {
+        viewer::point_on(&self.ctx, on, rule, near)
+    }
+
     /// The exact bytes of the geometry cache (they read back to a shape with the same bytes,
     /// or are refused), sealed with a checksum.
     fn save_shape(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {

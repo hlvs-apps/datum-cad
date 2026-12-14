@@ -277,6 +277,8 @@ EdgeRaw edge_facts(const Tessellation& t, int k) {
     out.radius = circle.Radius();
     out.full = last - first > 2.0 * M_PI - 1e-9;
   }
+  out.first = put(c.Value(first).XYZ());
+  out.last = put(c.Value(last).XYZ());
   out.length = GCPnts_AbscissaPoint::Length(c, first, last);
   if (!std::isfinite(out.length)) {
     fail_at("edge", k, "could not be measured");

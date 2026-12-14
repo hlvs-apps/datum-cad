@@ -82,6 +82,9 @@ pub struct DisplayEdge {
     pub curve: EdgeCurve,
     /// Exact length, mm.
     pub length: f64,
+    /// Where the curve begins and ends, exactly. An arc runs counter-clockwise about its
+    /// circle's axis from the first to the second.
+    pub ends: [[f64; 3]; 2],
     /// The polyline that draws it; it lies on the mesh of the faces it bounds.
     pub points: Vec<[f64; 3]>,
     /// The ordinals of the faces that meet here (one for a free edge).
@@ -126,6 +129,27 @@ pub struct ClosestPoints {
     pub distance: f64,
     pub a: [f64; 3],
     pub b: [f64; 3],
+}
+
+/// Which exact point of an edge or a face is wanted ([`super::GeometryBackend::point_on`]).
+/// Of several the one nearest to a given point is meant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointRule {
+    /// Half way along an edge.
+    Middle,
+    /// Where an edge goes through the plane `normal · p = offset`, or the nearest place of the
+    /// line along which the plane cuts a face.
+    OnPlane { normal: [f64; 3], offset: f64 },
+    /// The foot of a perpendicular from `from` on an edge or a face.
+    Foot { from: [f64; 3] },
+    /// The foot of one on the line along which the plane cuts a face.
+    FootOnPlane {
+        from: [f64; 3],
+        normal: [f64; 3],
+        offset: f64,
+    },
+    /// Where an edge meets another one.
+    Crossing(SubShape),
 }
 
 /// A shape to draw in [`super::GeometryBackend::render_ids`], with one colour per face

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::geom::display::{
-    DisplayMesh, EdgeCurve, FaceSurface, IdColored, RenderView, SubShape,
+    DisplayMesh, EdgeCurve, FaceSurface, IdColored, PointRule, RenderView, SubShape,
 };
 use datum_core::geom::{GeometryBackend, Handle, ProfileAxis};
 use datum_occt::OcctBackend;
@@ -918,4 +918,214 @@ fn sub_shapes_are_measured_by_their_numbers() {
         .closest_points(SubShape::Face(cube, 0), SubShape::Whole(inner))
         .expect("measured");
     assert!(c.distance > 2.9, "{c:?}");
+}
+
+/// Every edge of a turned and moved body begins and ends where its curve does, and an arc runs
+/// counter-clockwise about its axis: half its length from the first end is its middle.
+#[test]
+fn edges_know_their_exact_ends() {
+    let mut b = OcctBackend::new();
+    let plate = plate_with_bore(&mut b);
+    let wedge = b.cylinder(20.0, 5.0).expect("disc");
+    let corner = b.box3(30.0, 30.0, 30.0).expect("box");
+    let wedge = b.intersect(wedge, corner).expect("a quarter of the disc");
+    for shape in [plate, wedge] {
+        let turned = b.rotate(shape, 0.3, -0.5, 0.8, 0.45).expect("turned");
+        let placed = b.translate(turned, 1000.0, -300.0, 70.0).expect("placed");
+        let m = b.display_mesh(placed, 0.1).expect("mesh");
+        let mut arcs = 0;
+        for (k, e) in m.edges.iter().enumerate() {
+            if e.points.is_empty() {
+                continue;
+            }
+            for (end, drawn) in e.ends.iter().zip([e.points.first(), e.points.last()]) {
+                let drawn = *drawn.expect("a point");
+                // The polyline may run the other way round.
+                let other = if close(*end, e.ends[0], 0.0) {
+                    e.ends[1]
+                } else {
+                    e.ends[0]
+                };
+                assert!(
+                    close(*end, drawn, 1e-7) || close(other, drawn, 1e-7),
+                    "edge {k}"
+                );
+            }
+            let middle = b
+                .point_on(
+                    SubShape::Edge(placed, k as u32),
+                    PointRule::Middle,
+                    e.ends[0],
+                )
+                .expect("a middle");
+            let want = match &e.curve {
+                EdgeCurve::Line { .. } => {
+                    std::array::from_fn(|i| 0.5 * (e.ends[0][i] + e.ends[1][i]))
+                }
+                EdgeCurve::Circle {
+                    center,
+                    axis,
+                    radius,
+                    ..
+                } => {
+                    arcs += 1;
+                    let out = sub(e.ends[0], *center);
+                    let side = cross(*axis, out);
+                    let (s, c) = (0.5 * e.length / radius).sin_cos();
+                    std::array::from_fn(|i| center[i] + out[i] * c + side[i] * s)
+                }
+                EdgeCurve::Other { kind } => panic!("{kind}"),
+            };
+            assert!(
+                close(middle, want, 1e-9),
+                "edge {k}: {middle:?}, not {want:?}"
+            );
+        }
+        assert!(arcs >= 2);
+    }
+}
+
+/// On the flank of a real thread, which has no formula: every answer lies on the surface (or the
+/// edge), keeps its other condition, and is the one near the point that was asked with.
+#[test]
+fn points_of_free_form_faces_and_edges_are_exact() {
+    let mut b = OcctBackend::new();
+    let thread = threaded(&mut b);
+    let m = b.display_mesh(thread, 0.05).expect("mesh");
+    let (normal, offset) = ([0.6, 0.8, 0.0], 0.25);
+    let from = [9.0, 11.0, 4.3];
+    let mut seen = [0; 6];
+    for (k, e) in m.edges.iter().enumerate() {
+        if !matches!(e.curve, EdgeCurve::Other { .. }) || e.points.len() < 3 {
+            continue;
+        }
+        let on = SubShape::Edge(thread, k as u32);
+        let off = |b: &mut OcctBackend, p: V3| {
+            let c = b.closest_points(on, SubShape::Point(p)).expect("measured");
+            c.distance
+        };
+        let middle = b
+            .point_on(on, PointRule::Middle, [0.0; 3])
+            .expect("a middle");
+        assert!(off(&mut b, middle) < 1e-9);
+        // Each crossing of the polyline with the plane stands for one of the curve.
+        for w in e.points.windows(2) {
+            let h = [0, 1].map(|i| dot(w[i], normal) - offset);
+            if h[0] * h[1] >= 0.0 {
+                continue;
+            }
+            let t = h[0] / (h[0] - h[1]);
+            let near: V3 = std::array::from_fn(|i| w[0][i] + t * (w[1][i] - w[0][i]));
+            let rule = PointRule::OnPlane { normal, offset };
+            let p = b.point_on(on, rule, near).expect("a crossing");
+            assert!(
+                close(p, near, 0.2) && off(&mut b, p) < 1e-9,
+                "{p:?} near {near:?}"
+            );
+            assert!((dot(p, normal) - offset).abs() < 1e-9);
+            seen[0] += 1;
+        }
+        // The nearest point of all is the foot of a perpendicular, unless it is an end.
+        let found = b
+            .closest_points(on, SubShape::Point(from))
+            .expect("measured");
+        if !e.ends.iter().any(|end| close(*end, found.a, 1e-6)) {
+            let p = (b.point_on(on, PointRule::Foot { from }, found.a)).expect("a foot");
+            assert!(close(p, found.a, 1e-6), "{p:?}, not {:?}", found.a);
+            seen[1] += 1;
+        }
+    }
+    for (k, f) in m.faces.iter().enumerate() {
+        if !matches!(f.surface, FaceSurface::Other { .. }) {
+            continue;
+        }
+        let on = SubShape::Face(thread, k as u32);
+        for (t, _) in m
+            .tris
+            .iter()
+            .zip(&m.tri_face)
+            .filter(|(_, f)| **f == k as u32)
+            .step_by(40)
+        {
+            let c = t.map(|v| m.positions[v as usize]);
+            let mid: V3 = std::array::from_fn(|i| (c[0][i] + c[1][i] + c[2][i]) / 3.0);
+            // A plane through the middle of the triangle cuts the face there.
+            let offset = dot(mid, normal);
+            let p = b
+                .point_on(on, PointRule::OnPlane { normal, offset }, mid)
+                .expect("a point of the cut");
+            let d = b
+                .closest_points(on, SubShape::Point(p))
+                .expect("measured")
+                .distance;
+            assert!(d < 1e-8 && (dot(p, normal) - offset).abs() < 1e-9, "{d}");
+            assert!(close(p, mid, 0.1), "{p:?} near {mid:?}");
+            seen[2] += 1;
+            // Seen from straight above a place of the face, the foot is that place.
+            let up = b
+                .closest_points(on, SubShape::Point(mid))
+                .expect("measured")
+                .a;
+            let n = m.normals[t[0] as usize];
+            let off: V3 = std::array::from_fn(|i| up[i] + 0.05 * n[i]);
+            let foot = b
+                .closest_points(on, SubShape::Point(off))
+                .expect("measured");
+            if let Ok(p) = b.point_on(on, PointRule::Foot { from: off }, foot.a) {
+                assert!(close(p, foot.a, 1e-7), "{p:?}, not {:?}", foot.a);
+                seen[3] += 1;
+            }
+            let rule = PointRule::FootOnPlane {
+                from,
+                normal,
+                offset,
+            };
+            if let Ok(p) = b.point_on(on, rule, mid) {
+                let d = b
+                    .closest_points(on, SubShape::Point(p))
+                    .expect("measured")
+                    .distance;
+                assert!(d < 1e-8 && (dot(p, normal) - offset).abs() < 1e-9);
+                seen[4] += 1;
+            }
+            let e = b
+                .point_on(on, PointRule::Middle, mid)
+                .expect_err("a face has no middle");
+            assert!(e.message.contains("no such point"), "{}", e.message);
+            seen[5] += 1;
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+#[test]
+fn crossing_edges_meet_where_they_cross() {
+    let mut b = OcctBackend::new();
+    // The rim of a disc on a plate runs over two of the plate's edges.
+    let plate = b.box3(20.0, 20.0, 4.0).expect("plate");
+    let disc = b.cylinder(20.0, 2.0).expect("disc");
+    let disc = b.translate(disc, 20.0, 8.0, 4.0).expect("placed");
+    let (mp, md) = (
+        b.display_mesh(plate, 0.1).expect("mesh"),
+        b.display_mesh(disc, 0.1).expect("mesh"),
+    );
+    let edge = |m: &DisplayMesh, at: &dyn Fn(V3) -> bool| {
+        let all = |e: &datum_core::geom::display::DisplayEdge| {
+            !e.points.is_empty() && e.points.iter().all(|p| at(*p))
+        };
+        m.edges.iter().position(all).expect("the edge") as u32
+    };
+    let side = edge(&mp, &|p| {
+        (p[0] - 20.0).abs() < 1e-9 && (p[2] - 4.0).abs() < 1e-9
+    });
+    let rim = edge(&md, &|p| (p[2] - 4.0).abs() < 1e-9);
+    let top = edge(&md, &|p| (p[2] - 6.0).abs() < 1e-9);
+    let mut cross = |other: u32, near: V3| {
+        let rule = PointRule::Crossing(SubShape::Edge(disc, other));
+        b.point_on(SubShape::Edge(plate, side), rule, near)
+    };
+    let p = cross(rim, [19.9, 17.9, 4.02]).expect("they cross");
+    assert!(close(p, [20.0, 18.0, 4.0], 1e-9), "{p:?}");
+    let e = cross(top, [19.9, 17.9, 5.0]).expect_err("2 mm apart");
+    assert!(e.message.contains("pass each other"), "{}", e.message);
 }

@@ -195,6 +195,7 @@ const SHIM_SOURCES: &[&str] = &[
     "src/viewer.rs",
     "src/viewer_closest.cpp",
     "src/viewer_mesh.cpp",
+    "src/viewer_point.cpp",
     "src/viewer_render.cpp",
 ];
 
@@ -229,6 +230,7 @@ fn main() {
         .file("src/shim.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_mesh.cpp")
+        .file("src/viewer_point.cpp")
         .file("src/viewer_render.cpp")
         .std("c++17")
         .include(&include)

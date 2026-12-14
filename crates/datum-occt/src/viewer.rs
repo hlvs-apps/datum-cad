@@ -1,7 +1,7 @@
 //! What the viewer asks of the kernel, for [`OcctBackend`](crate::OcctBackend): a mesh tagged
 //! with face ordinals plus exact face and edge facts ([`display_meshes`]), exact distances
-//! between sub-shapes ([`closest_points`]) and pictures with a colour per face
-//! ([`render_ids`]). The C++ side is `viewer.h`, with a bridge of its own so that it stays
+//! between sub-shapes ([`closest_points`]), exact points of them ([`point_on`]) and pictures with
+//! a colour per face ([`render_ids`]). The C++ side is `viewer.h`, with a bridge of its own so that it stays
 //! apart from the modelling operations in `shim.cpp`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use datum_core::geom::display::{
     ClosestPoints, DisplayEdge, DisplayFace, DisplayMesh, EdgeCurve, FaceSurface, IdColored,
-    RenderView, SubShape,
+    PointRule, RenderView, SubShape,
 };
 use datum_core::geom::{GeometryError, GeometryResult, Handle};
 
@@ -43,6 +43,9 @@ mod bridge {
         center: [f64; 3],
         radius: f64,
         full: bool,
+        /// Where the curve begins and ends.
+        first: [f64; 3],
+        last: [f64; 3],
         length: f64,
         /// How many entries of `edge_points` / `edge_faces` are this edge's, in edge order.
         points: u32,
@@ -82,6 +85,27 @@ mod bridge {
         b: [f64; 3],
     }
 
+    enum PointKindRaw {
+        Middle,
+        Plane,
+        Foot,
+        FootOnPlane,
+        Crossing,
+    }
+
+    /// Only the fields its kind is about are read.
+    struct PointRuleRaw {
+        kind: PointKindRaw,
+        from: [f64; 3],
+        normal: [f64; 3],
+        offset: f64,
+        other: SubShapeRaw,
+    }
+
+    struct PointRaw {
+        at: [f64; 3],
+    }
+
     struct RenderViewRaw {
         direction: [f64; 3],
         up: [f64; 3],
@@ -101,6 +125,12 @@ mod bridge {
 
         fn display_mesh(ctx: &OcctCtx, h: usize, deflection: f64) -> Result<MeshRaw>;
         fn closest_points(ctx: &OcctCtx, a: &SubShapeRaw, b: &SubShapeRaw) -> Result<ClosestRaw>;
+        fn point_on(
+            ctx: &OcctCtx,
+            on: &SubShapeRaw,
+            rule: &PointRuleRaw,
+            near: &[f64; 3],
+        ) -> Result<PointRaw>;
         type PictureMeshes;
         fn new_picture_meshes() -> UniquePtr<PictureMeshes>;
         fn picture_deflection(
@@ -134,7 +164,7 @@ mod bridge {
 }
 
 pub(crate) use bridge::{new_picture_meshes, PictureMeshes};
-use bridge::{OcctCtx, SubKindRaw, SubShapeRaw};
+use bridge::{OcctCtx, PointKindRaw, PointRuleRaw, SubKindRaw, SubShapeRaw};
 
 /// OCCT's `GeomAbs_SurfaceType` / `GeomAbs_CurveType` from the first kind without a variant
 /// of its own.
@@ -243,6 +273,7 @@ pub(crate) fn display_mesh(
         .map(|e| DisplayEdge {
             curve: curve(e),
             length: e.length,
+            ends: [e.first, e.last],
             points: points.by_ref().take(e.points as usize).collect(),
             faces: around.by_ref().take(e.faces as usize).collect(),
             smooth: e.smooth,
@@ -333,26 +364,57 @@ pub(crate) fn closest_points(
     a: SubShape,
     b: SubShape,
 ) -> GeometryResult<ClosestPoints> {
-    let raw = |s: SubShape| {
-        let (kind, handle, ordinal, point) = match s {
-            SubShape::Whole(h) => (SubKindRaw::Whole, h.0, 0, [0.0; 3]),
-            SubShape::Face(h, k) => (SubKindRaw::Face, h.0, k, [0.0; 3]),
-            SubShape::Edge(h, k) => (SubKindRaw::Edge, h.0, k, [0.0; 3]),
-            SubShape::Point(p) => (SubKindRaw::Point, 0, 0, p),
-        };
-        SubShapeRaw {
-            kind,
-            handle,
-            ordinal,
-            point,
-        }
-    };
     let found = bridge::closest_points(ctx, &raw(a), &raw(b)).map_err(err)?;
     Ok(ClosestPoints {
         distance: found.distance,
         a: found.a,
         b: found.b,
     })
+}
+
+fn raw(s: SubShape) -> SubShapeRaw {
+    let (kind, handle, ordinal, point) = match s {
+        SubShape::Whole(h) => (SubKindRaw::Whole, h.0, 0, [0.0; 3]),
+        SubShape::Face(h, k) => (SubKindRaw::Face, h.0, k, [0.0; 3]),
+        SubShape::Edge(h, k) => (SubKindRaw::Edge, h.0, k, [0.0; 3]),
+        SubShape::Point(p) => (SubKindRaw::Point, 0, 0, p),
+    };
+    SubShapeRaw {
+        kind,
+        handle,
+        ordinal,
+        point,
+    }
+}
+
+/// `GeometryBackend::point_on`.
+pub(crate) fn point_on(
+    ctx: &OcctCtx,
+    on: SubShape,
+    rule: PointRule,
+    near: [f64; 3],
+) -> GeometryResult<[f64; 3]> {
+    let nothing = [0.0; 3];
+    let (kind, from, normal, offset, other) = match rule {
+        PointRule::Middle => (PointKindRaw::Middle, nothing, nothing, 0.0, on),
+        PointRule::OnPlane { normal, offset } => (PointKindRaw::Plane, nothing, normal, offset, on),
+        PointRule::Foot { from } => (PointKindRaw::Foot, from, nothing, 0.0, on),
+        PointRule::FootOnPlane {
+            from,
+            normal,
+            offset,
+        } => (PointKindRaw::FootOnPlane, from, normal, offset, on),
+        PointRule::Crossing(other) => (PointKindRaw::Crossing, nothing, nothing, 0.0, other),
+    };
+    let rule = PointRuleRaw {
+        kind,
+        from,
+        normal,
+        offset,
+        other: raw(other),
+    };
+    let found = bridge::point_on(ctx, &raw(on), &rule, &near).map_err(err)?;
+    Ok(found.at)
 }
 
 /// `GeometryBackend::render_ids`.

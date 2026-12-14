@@ -1,7 +1,7 @@
 // What the viewer asks of the kernel: a mesh that knows its faces, exact distances between
-// sub-shapes, and pictures. Declared for the bridge in `viewer.rs`; defined in
-// `viewer_mesh.cpp`, `viewer_closest.cpp` and `viewer_render.cpp`, apart from the modelling
-// operations in `shim.cpp`.
+// sub-shapes, exact points of them, and pictures. Declared for the bridge in `viewer.rs`; defined
+// in `viewer_mesh.cpp`, `viewer_closest.cpp`, `viewer_point.cpp` and `viewer_render.cpp`, apart
+// from the modelling operations in `shim.cpp`.
 #pragma once
 
 #include <array>
@@ -32,10 +32,14 @@ namespace datum_occt {
 struct MeshRaw;
 struct SubShapeRaw;
 struct ClosestRaw;
+struct PointRuleRaw;
+struct PointRaw;
 struct RenderViewRaw;
 
 MeshRaw display_mesh(const OcctCtx& ctx, std::size_t h, double deflection);
 ClosestRaw closest_points(const OcctCtx& ctx, const SubShapeRaw& a, const SubShapeRaw& b);
+PointRaw point_on(const OcctCtx& ctx, const SubShapeRaw& on, const PointRuleRaw& rule,
+                  const std::array<double, 3>& near);
 
 // The meshes pictures are drawn from, kept while the same shapes are drawn again from other
 // sides: a big machine takes many seconds to mesh and a moment to draw. A handle never names
@@ -69,6 +73,9 @@ struct Tessellation {
   std::vector<std::vector<gp_XYZ>> edge_points;
   std::vector<std::vector<std::uint32_t>> edge_faces;
 };
+
+// What `s` names: a whole shape, one of its faces or edges by ordinal, or a point as a vertex.
+TopoDS_Shape sub_shape(const OcctCtx& ctx, const SubShapeRaw& s);
 
 // Mesh `shape` to `deflection` mm. A private copy is meshed, so what an export writes later
 // never depends on what was displayed before. A face that does not mesh throws.

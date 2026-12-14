@@ -45,6 +45,33 @@
 
 namespace datum_occt {
 
+TopoDS_Shape sub_shape(const OcctCtx& ctx, const SubShapeRaw& s) {
+  if (s.kind == SubKindRaw::Point) {
+    for (double v : s.point) {
+      if (!std::isfinite(v)) {
+        throw std::runtime_error("the point is not finite");
+      }
+    }
+    return BRepBuilderAPI_MakeVertex(gp_Pnt(s.point[0], s.point[1], s.point[2])).Vertex();
+  }
+  const TopoDS_Shape& shape = ctx.at(s.handle);
+  if (shape.IsNull()) {
+    throw std::runtime_error("the shape is null");
+  }
+  if (s.kind == SubKindRaw::Whole) {
+    return shape;
+  }
+  const bool face = s.kind == SubKindRaw::Face;
+  TopTools_IndexedMapOfShape map;
+  TopExp::MapShapes(shape, face ? TopAbs_FACE : TopAbs_EDGE, map);
+  if (s.ordinal >= static_cast<std::uint32_t>(map.Extent())) {
+    throw std::runtime_error("the shape has " + std::to_string(map.Extent()) +
+                             (face ? " faces" : " edges") + ", none with number " +
+                             std::to_string(s.ordinal));
+  }
+  return map(static_cast<int>(s.ordinal) + 1);
+}
+
 namespace {
 
 // A sub-shape's vertices, edges and faces, each with a box that encloses it.
@@ -86,33 +113,6 @@ double size_of(const Atoms& a, const std::vector<bool>& in_reach) {
     }
   }
   return box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent());
-}
-
-TopoDS_Shape resolve(const OcctCtx& ctx, const SubShapeRaw& s) {
-  if (s.kind == SubKindRaw::Point) {
-    for (double v : s.point) {
-      if (!std::isfinite(v)) {
-        throw std::runtime_error("the point is not finite");
-      }
-    }
-    return BRepBuilderAPI_MakeVertex(gp_Pnt(s.point[0], s.point[1], s.point[2])).Vertex();
-  }
-  const TopoDS_Shape& shape = ctx.at(s.handle);
-  if (shape.IsNull()) {
-    throw std::runtime_error("the shape is null");
-  }
-  if (s.kind == SubKindRaw::Whole) {
-    return shape;
-  }
-  const bool face = s.kind == SubKindRaw::Face;
-  TopTools_IndexedMapOfShape map;
-  TopExp::MapShapes(shape, face ? TopAbs_FACE : TopAbs_EDGE, map);
-  if (s.ordinal >= static_cast<std::uint32_t>(map.Extent())) {
-    throw std::runtime_error("the shape has " + std::to_string(map.Extent()) +
-                             (face ? " faces" : " edges") + ", none with number " +
-                             std::to_string(s.ordinal));
-  }
-  return map(static_cast<int>(s.ordinal) + 1);
 }
 
 // ---- what a piece of exact geometry can do between its corners -------------------------
@@ -1299,7 +1299,7 @@ bool point_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner, gp_Pnt& 
 // close places the same one is named.
 ClosestRaw closest_points(const OcctCtx& ctx, const SubShapeRaw& a, const SubShapeRaw& b) {
   try {
-    const TopoDS_Shape sa = resolve(ctx, a), sb = resolve(ctx, b);
+    const TopoDS_Shape sa = sub_shape(ctx, a), sb = sub_shape(ctx, b);
     const Atoms as(sa), bs(sb);
     double distance = std::numeric_limits<double>::infinity();
     gp_Pnt pa, pb;
