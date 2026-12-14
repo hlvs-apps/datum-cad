@@ -2033,36 +2033,54 @@ struct BooleanOperand {
     return on ? TopAbs_ON : TopAbs_OUT;
   }
 
-  // Whether `side(p) == state` holds beyond doubt. The surface has to be further from `p` than
-  // BOOLEAN_SIDE_TOL. Every point nearer to `p` than the surface lies on the same side, so the
-  // kernel's classifier is asked for eight of them, and most have to agree: it misjudges a
-  // point whose ray meets an edge, and all points behind that edge with it.
+  // Whether `side(p) == state` holds beyond doubt. The surface of every solid has to be further
+  // from `p` than BOOLEAN_SIDE_TOL, and two witnesses have to agree about each:
+  //
+  //  * The kernel's classifier, asked for eight points around `p` that are nearer to it than the
+  //    surface and so on the same side. It misjudges a point whose ray meets an edge, and all
+  //    points behind that edge with it, so six of the eight decide.
+  //  * The outward normal at the nearest point of the surface, when that lies within a face. Rays
+  //    skip a face by its box, and the kernel's box of a revolved or extruded spline can end
+  //    short of the surface: then every ray misses the bulge, and only the normal knows.
   bool certain(const gp_Pnt& p, TopAbs_State state) {
     const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(p).Vertex();
-    double room = std::numeric_limits<double>::infinity();
-    for (const Solid& s : solids) {
+    bool inside = false;
+    for (Solid& s : solids) {
+      double room = std::numeric_limits<double>::infinity();
+      double outward = 0.0;  // > 0: `p` lies in front of the nearest face, < 0: behind it
       for (TopExp_Explorer ex(s.shape, TopAbs_SHELL); ex.More(); ex.Next()) {
         BRepExtrema_DistShapeShape distance(v, ex.Current());
-        if (!distance.IsDone()) {
+        if (!distance.IsDone() || distance.NbSolution() < 1) {
           return false;
         }
-        room = std::min(room, distance.Value());
+        if (distance.Value() >= room) {
+          continue;
+        }
+        room = distance.Value();
+        outward = 0.0;
+        if (distance.SupportTypeShape2(1) == BRepExtrema_IsInFace) {
+          double a = 0.0, b = 0.0;
+          distance.ParOnFaceS2(1, a, b);
+          gp_Pnt foot;
+          gp_Vec normal;
+          BRepGProp_Face(TopoDS::Face(distance.SupportOnShape2(1))).Normal(a, b, foot, normal);
+          outward = gp_Vec(foot, p).Dot(normal);
+        }
       }
-    }
-    if (!(room > BOOLEAN_SIDE_TOL)) {
-      return false;
-    }
-    int agree = 0;
-    for (int k = 0; k < 8; ++k) {
-      const gp_Vec d((k & 1) ? 0.53 : -0.47, (k & 2) ? 0.31 : -0.37, (k & 4) ? 0.71 : -0.67);
-      const gp_Pnt q = p.Translated(d.Normalized() * (0.9 * room));
-      bool in = false;
-      for (Solid& s : solids) {
-        in = in || classified(s, q) == TopAbs_IN;
+      if (!(room > BOOLEAN_SIDE_TOL)) {
+        return false;
       }
-      agree += in == (state == TopAbs_IN) ? 1 : 0;
+      int in = 0;
+      for (int k = 0; k < 8; ++k) {
+        const gp_Vec d((k & 1) ? 0.53 : -0.47, (k & 2) ? 0.31 : -0.37, (k & 4) ? 0.71 : -0.67);
+        in += classified(s, p.Translated(d.Normalized() * (0.9 * room))) == TopAbs_IN ? 1 : 0;
+      }
+      if ((in > 2 && in < 6) || (outward > 0.0 && in >= 6) || (outward < 0.0 && in <= 2)) {
+        return false;
+      }
+      inside = inside || in >= 6;
     }
-    return agree >= 6;
+    return inside == (state == TopAbs_IN);
   }
 };
 
@@ -2138,8 +2156,10 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
     if (kept == wanted(inside_any, inside_all)) {
       return;
     }
-    for (std::size_t n = 0; n < near.size(); ++n) {
-      if (!operands[near[n]].certain(p, sides[n])) {
+    for (std::size_t j = 0; j < operands.size(); ++j) {
+      const auto at = std::find(near.begin(), near.end(), j);
+      const TopAbs_State state = at == near.end() ? TopAbs_OUT : sides[at - near.begin()];
+      if (j != k && !operands[j].certain(p, state)) {
         return;
       }
     }
