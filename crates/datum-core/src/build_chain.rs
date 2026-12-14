@@ -50,6 +50,14 @@ impl Design {
             .map(Chain::steps)
             .unwrap_or_default()
     }
+
+    /// Whether [`Design::build_chain`] is the same for `a` and `b`, without writing either
+    /// out: shapes of one pass share their chain, and a chain can have many thousand steps.
+    pub fn same_build_chain(&self, a: ShapeId, b: ShapeId) -> bool {
+        let none = Chain::default();
+        let chain = |s: ShapeId| self.build_chains.of_shape.get(s.0).unwrap_or(&none);
+        chain(a).same_steps(chain(b))
+    }
 }
 
 /// The steps running at one moment, innermost first. Every shape built in the same pass
@@ -59,6 +67,8 @@ pub(crate) struct Chain(Option<Arc<Node>>);
 
 struct Node {
     step: Step,
+    /// How many steps the chain has up to here.
+    length: usize,
     outer: Chain,
 }
 
@@ -106,8 +116,29 @@ impl Chain {
     pub(crate) fn with(&self, step: Step) -> Chain {
         Chain(Some(Arc::new(Node {
             step,
+            length: self.0.as_ref().map_or(0, |n| n.length) + 1,
             outer: self.clone(),
         })))
+    }
+
+    /// Ends where the two meet in a shared node, which for equal ones is nearly always the
+    /// first.
+    fn same_steps(&self, other: &Chain) -> bool {
+        let (mut a, mut b) = (self, other);
+        loop {
+            let (x, y) = match (&a.0, &b.0) {
+                (None, None) => return true,
+                (Some(x), Some(y)) => (x, y),
+                _ => return false,
+            };
+            if Arc::ptr_eq(x, y) {
+                return true;
+            }
+            if x.length != y.length || x.step != y.step {
+                return false;
+            }
+            (a, b) = (&x.outer, &y.outer);
+        }
     }
 
     fn steps(&self) -> Vec<BuildStep> {

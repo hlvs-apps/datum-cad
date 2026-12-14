@@ -56,7 +56,17 @@ fn text(source: &str, span: Span) -> String {
 
 fn accepted(r: CompileResult) -> Design {
     assert!(r.accepted(), "{:?}", r.diagnostics);
-    r.design.expect("an accepted design")
+    let design = r.design.expect("an accepted design");
+    // Asking whether two chains are the same is comparing them, without writing them out.
+    let written: Vec<_> = (design.shapes.iter())
+        .map(|s| (s.id, design.build_chain(s.id)))
+        .collect();
+    for (a, of_a) in &written {
+        for (b, of_b) in &written {
+            assert_eq!(design.same_build_chain(*a, *b), of_a == of_b, "{a:?} {b:?}");
+        }
+    }
+    design
 }
 
 fn chains(src: &str) -> Vec<(f64, Vec<String>)> {
