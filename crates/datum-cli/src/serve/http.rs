@@ -28,7 +28,7 @@ use crate::web_assets;
 
 /// Frames above this end the connection: they are not even read. Between
 /// [`MAX_CLIENT_FRAME`] and this one, the tab is told and stays connected.
-const HARD_LIMIT: usize = 4 * MAX_CLIENT_FRAME;
+pub(super) const HARD_LIMIT: usize = 4 * MAX_CLIENT_FRAME;
 
 /// How many exact questions of one tab may be open. Far more than a user measures, since the
 /// viewer asks for all of it at once when it connects again.

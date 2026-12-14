@@ -3,7 +3,8 @@
 
 use super::*;
 use datum_view_proto::{
-    AgentLink, Camera, MessageState, SectionPlane, MAX_MESSAGE_TEXT, MAX_PICKS,
+    AgentLink, Camera, MeasureContext, MeasureKind, MeasuredEnd, Measurement, MessageState,
+    SectionPlane, MAX_MEASUREMENTS, MAX_MESSAGE_TEXT, MAX_PICKS,
 };
 use std::task::Poll;
 
@@ -303,10 +304,27 @@ async fn a_message_with_impossible_numbers_is_refused() {
     let good = || {
         let mut m = message("good", 1);
         m.picks[0].view = Some(view.clone());
+        m.measurements = vec![MeasureContext {
+            generation: 1,
+            kind: MeasureKind::Distance,
+            shown: "2 mm".into(),
+            value: 2.0,
+            exact: true,
+            ends: vec![MeasuredEnd {
+                name: "plate".into(),
+                snap: None,
+                at: Some([0.0; 3]),
+                on: None,
+                plane: None,
+            }],
+            line: vec![[0.0; 3], [2.0, 0.0, 0.0]],
+            numbers: Measurement::default(),
+            view: Some(view.clone()),
+        }];
         m
     };
     type Spoil = fn(&mut ViewerMessage);
-    let spoilt: [(&str, Spoil); 15] = [
+    let spoilt: [(&str, Spoil); 25] = [
         ("size", |m| m.view.size = [1e308, 1e308]),
         ("size", |m| {
             m.picks[0].view.as_mut().unwrap().size = [1e6, 700.0]
@@ -346,6 +364,34 @@ async fn a_message_with_impossible_numbers_is_refused() {
         ("not in build 1", |m| m.picks[0].node = 1),
         ("not in build 1", |m| m.picks[0].face_index = Some(0)),
         ("no build 7", |m| m.picks[0].generation = 7),
+        ("click on build 1 is too far", |m| {
+            m.picks[0].point = Some([0.0, 1e13, 0.0])
+        }),
+        ("click on build 1 in a view of build 0", |m| {
+            m.picks[0].view.as_mut().unwrap().generation = 0
+        }),
+        ("at most 100", |m| {
+            m.measurements = vec![m.measurements[0].clone(); MAX_MEASUREMENTS + 1]
+        }),
+        ("no build 7", |m| m.measurements[0].generation = 7),
+        ("measured on build 1 in a view of build 0", |m| {
+            m.measurements[0].view.as_mut().unwrap().generation = 0
+        }),
+        ("size", |m| {
+            m.measurements[0].view.as_mut().unwrap().size = [1e308, 1.0]
+        }),
+        ("more than 1000 points", |m| {
+            m.measurements[0].line = vec![[0.0; 3]; 1001]
+        }),
+        ("more than 1000 points", |m| {
+            m.measurements[0].ends = vec![m.measurements[0].ends[0].clone(); 1001]
+        }),
+        ("a measurement is too far away", |m| {
+            m.measurements[0].line[1] = [0.0, 0.0, -1e13]
+        }),
+        ("a measurement is too far away", |m| {
+            m.measurements[0].ends[0].at = Some([1e13, 0.0, 0.0])
+        }),
     ];
     fn camera(m: &mut ViewerMessage) -> &mut Camera {
         m.picks[0].view.as_mut().unwrap().camera.as_mut().unwrap()
@@ -363,6 +409,7 @@ async fn a_message_with_impossible_numbers_is_refused() {
     let refused = bench.session.send_message(many.clone()).await;
     assert!(matches!(refused, Err(SessionError::Refused(why)) if why.contains("at most 100")));
     many.picks.pop();
+    many.measurements = vec![many.measurements[0].clone(); MAX_MEASUREMENTS];
     bench.session.send_message(many).await.unwrap();
 
     // A build that is gone cannot be asked, and nothing is looked up in it either.

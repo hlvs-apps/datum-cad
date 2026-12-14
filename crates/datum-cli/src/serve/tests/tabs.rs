@@ -394,6 +394,68 @@ async fn a_tab_is_told_about_frames_that_cannot_be_taken() {
     .await;
 }
 
+/// The page's button that takes every parameter back to its default.
+#[tokio::test]
+async fn a_tab_resets_the_parameters() {
+    let bench = Bench::new().await;
+    bench.open_panel(pins(&[("w", "30mm")])).await.unwrap();
+    let mut tab = Browser::connect(&bench).await;
+    let pinned = |count: usize| {
+        move |msg| match msg {
+            ServerMsg::Params { params: Some(p) } => {
+                (p.rows.iter().filter(|r| r.pin.is_some()).count() == count).then_some(())
+            }
+            _ => None,
+        }
+    };
+    tab.until(pinned(1)).await;
+    tab.say(&ClientMsg::ResetParams).await;
+    tab.until(pinned(0)).await;
+    tab.until_scene().await;
+    assert!(
+        bench.last_call().ends_with("--fn plate"),
+        "{}",
+        bench.last_call()
+    );
+
+    // Without a panel there is nothing to reset, and the tab hears that.
+    bench.session.open(bench.plain()).await.unwrap();
+    tab.say(&ClientMsg::ResetParams).await;
+    assert_eq!(tab.until(failed).await.0, "parameters");
+}
+
+/// A first frame that is no hello, and one too big to be read: the tab hears why and is hung up
+/// on. A binary one is only not understood.
+#[tokio::test]
+async fn a_tab_that_does_not_speak_the_protocol_is_told_why_it_ends() {
+    use crate::serve::http::HARD_LIMIT;
+    let bench = Bench::new().await;
+    let mut tab = Browser::silent(&bench).await;
+    tab.say(&ClientMsg::Reload).await;
+    match tab.next().await {
+        Some(Got::Msg(ServerMsg::Hello { proto, .. })) => assert_eq!(proto, PROTO_VERSION),
+        other => panic!("{other:?}"),
+    }
+    let (what, why) = tab.until(failed).await;
+    assert_eq!(what, "connection");
+    assert!(why.contains("must be a hello"), "{why}");
+    assert!(tab.next().await.is_none());
+
+    let mut tab = Browser::connect(&bench).await;
+    tab.0.send(Message::binary(vec![1, 2, 3])).await.unwrap();
+    let (_, why) = tab.until(failed).await;
+    assert!(why.contains("binary"), "{why}");
+    // It is refused by its length, and the server stops reading there.
+    let _ = tab.0.send(Message::text("x".repeat(HARD_LIMIT + 1))).await;
+    let (what, _) = tab.until(failed).await;
+    assert_eq!(what, "frame");
+    assert!(tab.next().await.is_none());
+    assert!(
+        matches!(bench.state().await, BuildState::Done { .. }),
+        "nobody else is harmed"
+    );
+}
+
 /// What a closed tab had asked must not stand before the questions of the others, and one tab
 /// cannot fill the queue without end.
 #[tokio::test]

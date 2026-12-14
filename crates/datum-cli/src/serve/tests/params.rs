@@ -4,7 +4,10 @@ use super::*;
 use datum_view_proto::{ParamRow, Params};
 
 impl Bench {
-    async fn open_panel(&self, pins: BTreeMap<String, String>) -> Result<(), SessionError> {
+    pub(super) async fn open_panel(
+        &self,
+        pins: BTreeMap<String, String>,
+    ) -> Result<(), SessionError> {
         let panel = Panel {
             function: None,
             output: self.path("tuned.gen.datum"),
@@ -26,7 +29,7 @@ impl Bench {
         params.rows.into_iter().find(|r| r.name == name).unwrap()
     }
 
-    fn last_call(&self) -> String {
+    pub(super) fn last_call(&self) -> String {
         self.read("calls").lines().last().unwrap().to_string()
     }
 }

@@ -231,6 +231,29 @@ async fn a_part_is_tuned_in_the_viewer() {
     assert_eq!(saved, std::fs::read_to_string(&wrapper).unwrap());
 }
 
+/// `--bind` on a port that something else has.
+#[test]
+fn a_taken_address_ends_configure_with_exit_2() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("tmp")).unwrap();
+    let design = dir.path().join("plate.datum");
+    std::fs::write(&design, DESIGN).unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+    let ended = datum(dir.path())
+        .args(["configure", "--bind", &address, "-o"])
+        .args([&dir.path().join("tuned.gen.datum"), &design])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(ended.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains(&format!("cannot listen on {address}")),
+        "{said}"
+    );
+    assert!(ended.stdout.is_empty());
+}
+
 /// Ctrl+C in the terminal: a clean exit, the tab knows, no file is left but the log.
 #[tokio::test]
 async fn ctrl_c_ends_the_viewer() {
