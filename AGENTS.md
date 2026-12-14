@@ -225,6 +225,8 @@ names and source lines; sizes and gaps are not to be read off it.
 A build can warn that a part cannot be shown (`E0471`), or that an assembly is shown without its
 bolts, nuts and springs. `measure` then refuses that part and every group it belongs to and names
 what is missing, because the numbers would be those of the rest. Measure the other parts one by one.
+`lookup` and `section` answer about the rest and start with `Without …`, which names what is missing: it
+may lie right there.
 
 `user_view(message_id)` gives one picture per thing the user selected, in the order of the clicks,
 each from their camera at that click and with their cut; for a message without a selection one
@@ -252,16 +254,19 @@ level with. `user_view` draws the line black with a white rim.
 
 An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
 file and `datum.toml` count too) is not the one the last build read, also when an older version was
-put back, a `.datum` file was added to a module folder, or the last build failed. Call `show` first
-if that matters.
+put back, a `.datum` file was added to a module folder, or the last build failed. A file that was only
+touched or saved again as it was is no change, nor is a new design with a `fn main` of its own beside a
+design that is one file. Call `show` first if that matters.
 
 `open(design, function)` shows one part function alone and gives the user a panel to try its
 parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for
 `alias::part`, and `<file>.<function>.gen.datum` in a folder of designs with a `fn main` each, where
 another one can have a part of that name); the answer says which file. Take the values over into the
-source. An earlier file of that kind gives the panel its values back; those the part has no parameter
+source. If a second design with such a part came later, the values in `<function>.gen.datum` are not taken
+over, since they may be of either, and the answer says so. An earlier file of that kind gives the panel its values back; those the part has no parameter
 for any more are dropped, and the answer says which. Save never replaces a file that somebody has
-changed by hand, nor the values of another part that is still there.
+changed by hand, nor the values of another part that is still there, or may be: a design beside the file
+has errors, for example.
 
 ### How messages reach you
 

@@ -891,6 +891,15 @@ async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
     );
     // Now it could be of either.
     agent.put("other.datum", source);
+    // So its values are not taken over, and the panel says where they are.
+    let open = json!({"design": there("plate.datum"), "function": "plate"});
+    let (said, data) = agent.ok("open", open.clone()).await;
+    for said in [&said, data["wrapper_lost"].as_str().unwrap()] {
+        assert!(
+            said.contains("`plate.gen.datum`") && said.contains("not taken over"),
+            "{said}"
+        );
+    }
     assert_eq!(
         save("other.datum", None).await,
         is("other.plate.gen.datum", "20mm")
@@ -903,6 +912,9 @@ async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
         save("other.datum", None).await,
         is("other.plate.gen.datum", "20mm")
     );
+    // Once a design has a file of its own there is nothing to say.
+    let (_, data) = agent.ok("open", open).await;
+    assert_eq!(data["wrapper_lost"], Value::Null);
     assert_eq!(
         save("plate.datum", None).await,
         is("plate.plate.gen.datum", "31mm")
@@ -1462,7 +1474,7 @@ async fn a_rejected_source_is_an_error_with_the_diagnostics_and_the_old_scene_st
         "query.sh",
         r#"while read -r line; do
             request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
-            echo "{\"request\":$request,\"result\":{\"Ok\":{\"answer\":\"measure\",\"diameter\":6.0}}}"
+            echo "{\"request\":$request,\"missing\":[],\"result\":{\"Ok\":{\"answer\":\"measure\",\"diameter\":6.0}}}"
         done"#,
     );
     agent.build(
@@ -1553,7 +1565,7 @@ async fn lookup_and_section_answer_in_words_with_ids() {
         r#"while read -r line; do
             request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
             case "$line" in *lookup*) result=$(cat "$here/found") ;; *) result=$(cat "$here/cut") ;; esac
-            echo "{\"request\":$request,\"result\":$result}"
+            echo "{\"request\":$request,\"missing\":[],\"result\":$result}"
         done"#,
     );
     let (said, data) = agent.ok("lookup", json!({"point": "20, 0, 4"})).await;
@@ -1592,14 +1604,17 @@ async fn an_answer_about_source_edited_since_says_so() {
     agent.put("query.sh", "answer");
     let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
     assert_eq!(data["stale"], false, "{said}");
-    // Newer than the build, however coarse the file system's clock is.
-    let edited = std::fs::File::options()
+    // Only touched: another time, the same source.
+    let touched = std::fs::File::options()
         .write(true)
         .open(agent.design())
         .unwrap();
-    edited
+    touched
         .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
         .unwrap();
+    let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
+    assert_eq!(data["stale"], false, "{said}");
+    agent.put("plate.datum", "fn mine() {}\n");
     let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
     assert!(
         said.starts_with("STALE: plate.datum was changed after build 1"),
@@ -1707,6 +1722,15 @@ async fn an_answer_is_old_after_a_backup_is_put_back_or_a_file_is_added() {
 
     agent.ok("show", json!({})).await;
     assert!(!agent.stale().await.0);
+    // A design of its own is loaded alone, and so is this one then, as before.
+    agent.put("own.datum", source("5mm"));
+    assert!(!agent.stale().await.0);
+    // Without its `fn main` it belongs to this one.
+    agent.put("own.datum", "fn own() {}\n");
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: own.datum was changed"), "{said}");
+    std::fs::remove_file(there("own.datum")).unwrap();
+    assert!(!agent.stale().await.0);
     agent.put("more.datum", "fn more() {}\n");
     let (_, said) = agent.stale().await;
     assert!(said.starts_with("STALE: more.datum was changed"), "{said}");
@@ -1731,6 +1755,19 @@ async fn an_answer_is_old_after_a_backup_is_put_back_or_a_file_is_added() {
     agent.ok("open", json!({"design": agent.design()})).await;
     agent.put("third.datum", source("6mm"));
     assert!(!agent.stale().await.0);
+    // Until this is the only one left: then the file without a `fn main` is a part of it.
+    for gone in ["other.datum", "third.datum"] {
+        std::fs::remove_file(there(gone)).unwrap();
+    }
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: more.datum was changed"), "{said}");
+
+    // And one that was read with it is not any more, once a second design is there.
+    agent.ok("show", json!({})).await;
+    assert!(!agent.stale().await.0);
+    agent.put("other.datum", source("5mm"));
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: other.datum was changed"), "{said}");
     agent.close().await;
 }
 
@@ -1747,7 +1784,7 @@ async fn an_answer_never_mixes_the_ids_of_two_builds() {
         "query.sh",
         r#"result=$(cat "$here/cut"); n=0
         while read -r line; do
-            n=$((n + 1)); echo "{\"request\":$n,\"result\":$result}"
+            n=$((n + 1)); echo "{\"request\":$n,\"missing\":[],\"result\":$result}"
         done"#,
     );
     let (mut tab, _) = agent.open().await;
@@ -2433,12 +2470,56 @@ async fn an_imported_body_is_said_to_come_from_a_file() {
         seen.said
     );
 
-    // The file is a source like any other.
+    // The file is a source like any other: the same bytes again are no change, others are.
     let step = agent.dir.path().join("cube.step");
-    let text = std::fs::read(&step).unwrap();
+    let mut text = std::fs::read(&step).unwrap();
+    std::fs::write(&step, &text).unwrap();
+    let (_, data) = agent.ok("lookup", json!({"point": [10, 10, 20]})).await;
+    assert_eq!(data["stale"], false);
+    text.push(b'\n');
     std::fs::write(&step, text).unwrap();
     let (said, _) = agent.ok("lookup", json!({"point": [10, 10, 20]})).await;
     assert!(said.starts_with("STALE: cube.step was changed"), "{said}");
+    agent.close().await;
+}
+
+/// What could not be meshed may lie right where the question points, so the answer says that it
+/// was not looked at.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_says_which_part_it_could_not_look_at() {
+    let agent = Agent::with(false, false).await;
+    let source = |bad: &str| {
+        format!(
+            "fn pair() -> Solid {{\n    let post = box(9mm, 9mm, 9mm);\n    \
+             let bad = move({bad}, 30mm, 0mm, 0mm);\n    return union(post, bad);\n}}\n\
+             fn main() {{ process fdm; emit pair(); }}\n"
+        )
+    };
+    agent.put("plate.datum", source("fillet(box(20mm, 20mm, 5mm), 4mm)"));
+    agent.ok("open", json!({"design": agent.design()})).await;
+    let questions = [
+        ("section", json!({"plane": "x=40"}), "cuts nothing"),
+        ("section", json!({"plane": "z=2"}), "cuts 1 part"),
+        (
+            "lookup",
+            json!({"point": [40, 10, 5]}),
+            "mm away from the nearest face",
+        ),
+    ];
+    let without = "Without `bad`, which was built but could not be meshed";
+    for (tool, args, says) in &questions {
+        let (said, data) = agent.ok(tool, args.clone()).await;
+        assert!(said.starts_with(without) && said.contains(says), "{said}");
+        assert_eq!(data["without"].as_array().unwrap().len(), 1, "{data}");
+    }
+    agent.put("plate.datum", source("box(20mm, 20mm, 5mm)"));
+    agent.ok("show", json!({})).await;
+    for (tool, args, _) in &questions {
+        let (said, data) = agent.ok(tool, args.clone()).await;
+        assert!(!said.contains("Without"), "{said}");
+        assert_eq!(data["without"], json!([]));
+    }
     agent.close().await;
 }
 

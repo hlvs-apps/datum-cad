@@ -1089,6 +1089,15 @@ fn lookup_prints_the_part_the_step_and_the_line() {
     let said = ok(&["lookup", &taper.to_string_lossy(), "--at", "2.75,0,6"]);
     assert!(said.contains("cone, half angle 11.7683°"), "{said}");
 
+    // A recursion: most of a long way there is left out, and that is said.
+    let deep = dir.write(
+        "deep.datum",
+        "fn deep(k: Count) -> Solid {\n    if k == 0 { return box(9mm, 9mm, 9mm); }\n    \
+         return deep(k - 1);\n}\nfn main() { process fdm; emit deep(99); }\n",
+    );
+    let said = ok(&["lookup", &deep.to_string_lossy(), "--at", "3,3,9"]);
+    assert!(said.contains("\n           … 68 more steps\n"), "{said}");
+    assert_eq!(said.matches("called ").count(), 32, "{said}");
     let inside = ok(&["lookup", &path, "--at", "20,10,2"]);
     assert!(inside.contains("in the material of `plate`"), "{inside}");
 

@@ -12,7 +12,7 @@ use datum_core::configure::{
     GENERATED_HEADER,
 };
 use datum_core::diag::{render_all_mapped, SourceMap};
-use datum_core::module::{EntryImport, LoadedModule};
+use datum_core::module::{resolve_entry, EntryImport, LoadedModule};
 use datum_core::units::Quantity;
 use datum_core::Diagnostic;
 
@@ -142,18 +142,60 @@ fn other_designs(file: &Path, loaded: &SourceMap) -> Vec<PathBuf> {
     others
 }
 
-/// Whether one of these designs has the function `callee`.
-fn any_has(designs: &[PathBuf], callee: &str) -> bool {
-    designs.iter().any(|design| {
-        let loaded = datum_core::module::load(design);
-        has_function(&loaded.program, &loaded.entry_imports, callee)
-    })
+/// What a search for a function in some designs came to.
+enum Found {
+    Here,
+    /// It is in none that could be read, but this file has errors.
+    Unread(String),
+    Nowhere,
+}
+
+/// Look for the function `callee` in these designs, without the wrapper at `wrapper`.
+fn look_for(callee: &str, designs: &BTreeSet<PathBuf>, wrapper: &Path) -> Found {
+    let mut found = Found::Nowhere;
+    for design in designs {
+        let loaded = load_without(design, wrapper);
+        if has_function(&loaded.program, &loaded.entry_imports, callee) {
+            return Found::Here;
+        }
+        let is_error = |d: &&Diagnostic| d.severity == datum_core::Severity::Error;
+        let error = loaded.diagnostics.iter().find(is_error);
+        if let (Some(error), Found::Nowhere) = (error, &found) {
+            let name = design.display().to_string();
+            let sources = SourceMap::new(name, loaded.source.clone(), loaded.files.clone());
+            let file = Path::new(sources.locate(error.span).0);
+            let file = file.file_name().unwrap_or(file.as_os_str());
+            found = Found::Unread(file.to_string_lossy().into_owned());
+        }
+    }
+    found
+}
+
+/// The designs of a folder, each as the loader takes it: one for a folder that is a module, else
+/// one for every file.
+fn designs_in(folder: &Path) -> BTreeSet<PathBuf> {
+    let files = datum_files(folder).into_iter();
+    files
+        .filter(|file| wrapped(file).is_none())
+        .map(|file| resolve_entry(&file))
+        .collect()
 }
 
 /// The function a generated wrapper calls; `None` for any other file.
 fn wrapped(file: &Path) -> Option<String> {
     let text = std::fs::read_to_string(file).ok()?;
-    generated_call(&text).map(|(callee, _)| callee)
+    generated_call(&text).map(|(called, _)| called.callee)
+}
+
+/// The two names [`default_output`] chooses from: after the part alone, and after the design too.
+fn default_names(design: &Path, function: &str) -> (PathBuf, PathBuf) {
+    let folder = module_folder(design).unwrap_or_default();
+    let part = function.replace("::", "-");
+    let stem = design.file_stem().unwrap_or_default().to_string_lossy();
+    (
+        folder.join(format!("{part}.gen.datum")),
+        folder.join(format!("{stem}.{part}.gen.datum")),
+    )
 }
 
 /// Where the viewer saves the values of `function` when nobody names a file: next to the design,
@@ -161,12 +203,7 @@ fn wrapped(file: &Path) -> Option<String> {
 /// name, joined by a sign that no function name has. So is the design's own name in a folder
 /// where another design can have a `bracket` too.
 pub(crate) fn default_output(design: &Path, function: &str) -> PathBuf {
-    let folder = match design.is_dir() {
-        true => design.to_path_buf(),
-        false => folder_of(design).unwrap_or_default(),
-    };
-    let part = function.replace("::", "-");
-    let plain = folder.join(format!("{part}.gen.datum"));
+    let (plain, own) = default_names(design, function);
     let holds_it = |file: &PathBuf| wrapped(file).as_deref() == Some(function);
 
     let loaded = datum_core::module::load(design);
@@ -175,28 +212,66 @@ pub(crate) fn default_output(design: &Path, function: &str) -> PathBuf {
     if others.is_empty() {
         // One module: a second wrapper would declare the same function again (E0383), so the one
         // that is there stays the one, whatever its name.
+        let folder = module_folder(design).unwrap_or_default();
         let found = datum_files(&folder).into_iter().find(holds_it);
         return found.unwrap_or(plain);
     }
-    let stem = design.file_stem().unwrap_or_default().to_string_lossy();
-    let own = folder.join(format!("{stem}.{part}.gen.datum"));
     // From before the design was in the name, or before there was a second one: it is of this
-    // design when no other one has the function.
-    if !own.exists() && holds_it(&plain) && !any_has(&others, function) {
+    // design when no other one has the function. [`passed_over`] says so when it is not.
+    let others = others.into_iter().collect();
+    let only_ours = || matches!(look_for(function, &others, &plain), Found::Nowhere);
+    if !own.exists() && holds_it(&plain) && only_ours() {
         return plain;
     }
     own
 }
 
+/// The wrapper of `function` that [`default_output`] did not take, because another design of the
+/// folder can have made it. Nothing once `output` is there: then it has this design's values.
+fn passed_over(design: &Path, function: &str, output: &Path) -> Option<PathBuf> {
+    let (plain, own) = default_names(design, function);
+    let chosen = output.file_name() == own.file_name()
+        && same_file(&folder_of(output)?, &folder_of(&own)?)
+        && !output.exists();
+    (chosen && wrapped(&plain).as_deref() == Some(function)).then_some(plain)
+}
+
 impl Target {
-    /// Whether `callee` is still a part that somebody can tune: in this design, or in another one
-    /// of the same folder.
-    fn still_there(&self, callee: &str) -> bool {
-        has_function(&self.program, &self.imports, callee)
-            || any_has(
-                &other_designs(Path::new(&self.filename), &self.sources),
-                callee,
-            )
+    /// Why the wrapper of `other` at `output` must stay: its function is still a part that somebody
+    /// can tune, in this design, in one beside it or in one beside the wrapper, or it may be.
+    /// `None`: it is gone.
+    fn still_there(&self, other: &Called, output: &Path) -> Option<String> {
+        let there = || Some("which is still there".to_string());
+        if has_function(&self.program, &self.imports, &other.callee) {
+            return there();
+        }
+        let here = module_folder(Path::new(&self.filename)).unwrap_or_default();
+        let beside = folder_of(output).unwrap_or_default();
+        let mut designs = designs_in(&here);
+        let mut unknown = None;
+        if !same_file(&here, &beside) {
+            let there = designs_in(&beside);
+            if there.is_empty() {
+                // Made from a design somewhere else, and the file does not say which.
+                unknown = Some("no design lies beside the file".to_string());
+            }
+            designs.extend(there);
+        }
+        let mut searches = vec![(other.callee.as_str(), designs)];
+        // The wrapper has its own `import`, so it works without a design that has one.
+        if let (Some((_, part)), Some(import)) = (other.callee.split_once("::"), &other.import) {
+            let modules = [here, beside].map(|folder| folder.join(import));
+            let modules = modules.into_iter().filter(|module| module.exists());
+            searches.push((part, modules.collect()));
+        }
+        for (callee, designs) in searches {
+            match look_for(callee, &designs, output) {
+                Found::Here => return there(),
+                Found::Unread(file) => unknown = Some(format!("`{file}` has errors")),
+                Found::Nowhere => {}
+            }
+        }
+        unknown.map(|why| format!("which may still be there ({why})"))
     }
 
     /// The part's source does not evaluate with these pins.
@@ -241,7 +316,7 @@ pub(crate) struct Earlier {
     /// Values the function has no parameter for any more, `w = 50mm`.
     dropped: Vec<String>,
     /// It is the wrapper of this function instead, so none of its values count.
-    other: Option<String>,
+    other: Option<Called>,
 }
 
 impl Earlier {
@@ -249,14 +324,24 @@ impl Earlier {
     pub(crate) fn lost(&self, output: &Path, target: &Target) -> Option<String> {
         let file = output.file_name().unwrap_or_default().to_string_lossy();
         if let Some(other) = &self.other {
-            let save = match target.still_there(other) {
-                true => {
-                    "which is still there, so Save is refused until you rename or move the file"
+            let save = match target.still_there(other, output) {
+                Some(why) => {
+                    format!("{why}, so Save is refused until you rename or move the file")
                 }
-                false => "which is gone; Save replaces them",
+                None => "which is gone; Save replaces them".to_string(),
             };
             return Some(format!(
-                "`{file}` holds the values of another function, `{other}`, {save}"
+                "`{file}` holds the values of another function, `{}`, {save}",
+                other.callee
+            ));
+        }
+        let function = &target.model.callee;
+        if let Some(plain) = passed_over(Path::new(&target.filename), function, output) {
+            return Some(format!(
+                "`{}` holds values for `{function}` that were not taken over, because another \
+                 design in this folder has a part of that name too, or may have one; Save writes \
+                 `{file}` and leaves them where they are",
+                plain.file_name().unwrap_or_default().to_string_lossy()
             ));
         }
         (!self.dropped.is_empty()).then(|| {
@@ -273,8 +358,8 @@ impl Earlier {
 #[derive(Debug)]
 pub(crate) enum NotOurs<'a> {
     HandWritten(&'a Path),
-    /// The wrapper of this function, which is still there: the only record of its values.
-    OtherPart(&'a Path, String),
+    /// The wrapper of this function, the only record of its values, and why it must stay.
+    OtherPart(&'a Path, String, String),
 }
 
 impl NotOurs<'_> {
@@ -287,9 +372,9 @@ impl NotOurs<'_> {
                  choose a different `-o`",
                 file.display()
             ),
-            NotOurs::OtherPart(file, part) => format!(
-                "[E0479] `{}` holds the values of another function, `{part}`, which is still \
-                 there — refusing to overwrite them; choose a different `-o`",
+            NotOurs::OtherPart(file, part, why) => format!(
+                "[E0479] `{}` holds the values of another function, `{part}`, {why} — refusing \
+                 to overwrite them; choose a different `-o`",
                 file.display()
             ),
         })
@@ -304,9 +389,9 @@ impl std::fmt::Display for NotOurs<'_> {
                 file,
                 "that file exists and was not made by datum, or was changed by hand".to_string(),
             ),
-            NotOurs::OtherPart(file, part) => (
+            NotOurs::OtherPart(file, part, why) => (
                 file,
-                format!("that file holds the values of another function, `{part}`, which is still there"),
+                format!("that file holds the values of another function, `{part}`, {why}"),
             ),
         };
         let file = file.display();
@@ -323,9 +408,12 @@ pub(crate) fn replaceable<'a>(
     output: &'a Path,
     target: &Target,
 ) -> Result<Option<String>, NotOurs<'a>> {
-    match earlier(output, &target.model)?.other {
-        Some(other) if target.still_there(&other) => Err(NotOurs::OtherPart(output, other)),
-        other => Ok(other),
+    let Some(other) = earlier(output, &target.model)?.other else {
+        return Ok(None);
+    };
+    match target.still_there(&other, output) {
+        Some(why) => Err(NotOurs::OtherPart(output, other.callee, why)),
+        None => Ok(Some(other.callee)),
     }
 }
 
@@ -340,16 +428,17 @@ pub(crate) fn earlier<'a>(output: &'a Path, model: &ArgModel) -> Result<Earlier,
         Err(_) => return Err(NotOurs::HandWritten(output)),
     };
     // First, because the strict reading below overlooks what somebody has added to the file.
-    let (callee, values) = generated_call(&text).ok_or(NotOurs::HandWritten(output))?;
+    let (called, values) = generated_call(&text).ok_or(NotOurs::HandWritten(output))?;
     let mut earlier = Earlier::default();
     if let Some(pins) = parse_generated_wrapper(&text, model) {
         earlier.pins = pins;
         return Ok(earlier);
     }
-    if callee != model.callee {
-        earlier.other = Some(callee);
+    if called.callee != model.callee {
+        earlier.other = Some(called);
         return Ok(earlier);
     }
+    let callee = called.callee;
     for given in values {
         // Each value on its own, by the same rules as a whole wrapper.
         let alone = format!(
@@ -374,6 +463,13 @@ struct Given {
     source: String,
 }
 
+/// What a generated wrapper calls: `part`, or `alias::part` of the module at `import`.
+#[derive(Debug)]
+struct Called {
+    callee: String,
+    import: Option<String>,
+}
+
 /// The first line of every wrapper.
 const FIRST_LINE: &str = "// GENERATED by `datum configure` — do not edit by hand.";
 
@@ -381,7 +477,7 @@ const FIRST_LINE: &str = "// GENERATED by `datum configure` — do not edit by h
 /// every value. `None` for any other file, also for a wrapper somebody has added something to: a
 /// parameter, a comment, a formula. Only another number is as good as ours, since it is taken
 /// over; and how the lines are broken does not matter.
-fn generated_call(text: &str) -> Option<(String, Vec<Given>)> {
+fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
     let parsed = datum_core::parser::parse_source(text);
     if !parsed.errors.is_empty() {
         return None;
@@ -461,7 +557,11 @@ fn generated_call(text: &str) -> Option<(String, Vec<Given>)> {
             }
         }
     }
-    Some((written(callee)?, values))
+    let called = Called {
+        callee: written(callee)?,
+        import: import.map(|i| i.path.node.clone()),
+    };
+    Some((called, values))
 }
 
 /// Whether a value is a number, however it is spelled (`0.002 * (9806.65N / standard_gravity())`)
@@ -565,11 +665,7 @@ pub(crate) fn write_wrapper(
 
     // The wrapper is a Go-style SIBLING: its call (and its `import`, written relative
     // to the entry module's directory) resolve only when it is saved in that folder.
-    let module_dir = if file.is_dir() {
-        Some(file.to_path_buf())
-    } else {
-        folder_of(file)
-    };
+    let module_dir = module_folder(file);
     let mut notes = Vec::new();
     if let Some(other) = replaced {
         notes.push(format!(
@@ -676,6 +772,14 @@ pub(crate) fn render(
             Ok(path)
         })
         .collect()
+}
+
+/// The folder of a design: itself, or the one its file lies in.
+fn module_folder(design: &Path) -> Option<PathBuf> {
+    match design.is_dir() {
+        true => Some(design.to_path_buf()),
+        false => folder_of(design),
+    }
 }
 
 /// The folder a file lies in, `.` for a bare name.

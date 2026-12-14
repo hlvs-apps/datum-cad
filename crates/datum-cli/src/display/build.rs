@@ -235,19 +235,15 @@ pub(crate) struct Compiled {
 
 impl Compiled {
     /// Every file the build depends on, absolute: what the loader read, and the STEP and STL
-    /// files the kernel will. Ask before the kernel runs. `beside`: the `.datum` files that lay
-    /// beside the design before it was read.
-    pub(crate) fn sources(
-        &self,
-        design: &Path,
-        beside: &[PathBuf],
-        wrapper: Option<&Path>,
-    ) -> Sources {
+    /// files the kernel will. Ask before the kernel runs.
+    pub(crate) fn sources(&self, design: &Path, wrapper: Option<&Path>) -> Sources {
         let absolute = |path: &Path| std::path::absolute(path).ok().map(|p| clean(&p));
         let mut files = Vec::new();
         // The `.datum` files by folder, and the folders that are modules.
         let mut read: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
         let mut modules = BTreeSet::new();
+        // The files that are modules of their own, because somebody imports them.
+        let mut imported_files = BTreeSet::new();
         if design.is_dir() {
             modules.extend(absolute(design));
         }
@@ -265,8 +261,11 @@ impl Compiled {
                 // A folder that is imported is read whole.
                 for item in &datum_core::parser::parse_source(text).program {
                     if let Item::Import(import) = item {
-                        let imported = absolute(&folder.join(&import.path.node));
-                        modules.extend(imported.filter(|path| path.is_dir()));
+                        match absolute(&folder.join(&import.path.node)) {
+                            Some(path) if path.is_dir() => modules.insert(path),
+                            Some(path) => imported_files.insert(path),
+                            None => false,
+                        };
                     }
                 }
             }
@@ -284,22 +283,32 @@ impl Compiled {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         files.dedup_by(|a, b| a.path == b.path);
 
+        // The loader took the files beside a design that is one file, or it did not.
+        let design = absolute(design).filter(|design| !design.is_dir());
+        let beside = design.as_deref().and_then(Path::parent);
+        let mut alone = false;
+        if let (Some(design), Some(folder)) = (&design, beside) {
+            let joined = |file: &String| {
+                let file = folder.join(file);
+                file != *design && !imported_files.contains(&file)
+            };
+            alone = !read
+                .get(folder)
+                .is_some_and(|known| known.iter().any(joined));
+            modules.insert(folder.to_path_buf());
+        }
         // What the panel saves is no part of the design.
         if let Some(wrapper) = wrapper.and_then(absolute) {
             if let Some(known) = wrapper.parent().and_then(|folder| read.get_mut(folder)) {
                 known.push(name(&wrapper));
             }
         }
-        // A design that is one file was read as a module when all files beside it were.
-        if let Some(folder) = absolute(design).as_deref().and_then(Path::parent) {
-            let known = read.get(folder);
-            let whole = |known: &Vec<String>| beside.iter().all(|f| known.contains(&name(f)));
-            if !design.is_dir() && known.is_some_and(whole) {
-                modules.insert(folder.to_path_buf());
-            }
-        }
         read.retain(|folder, _| modules.contains(folder));
-        let folder = |(path, known)| Folder { path, known };
+        let folder = |(path, known): (PathBuf, _)| Folder {
+            alone: (design.clone()).filter(|_| alone && beside == Some(path.as_path())),
+            path,
+            known,
+        };
         Sources {
             files,
             folders: read.into_iter().map(folder).collect(),

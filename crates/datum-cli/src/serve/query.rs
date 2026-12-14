@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use super::child::{self, Child, Spawner};
 use super::handle::Answered;
 use super::workdir::GenDir;
-use crate::display::protocol::{Ask, Reply};
+use crate::display::protocol::{Ask, Missing, Reply};
 
 pub(super) struct Question {
     pub query: Query,
@@ -112,7 +112,7 @@ async fn serve(
         };
         tracing::info!(generation = setup.generation, ok = result.is_ok(),
             error = ?result.as_ref().err(), "query");
-        let _ = reply.send(result.map(|mut answer| {
+        let _ = reply.send(result.map(|(mut answer, missing)| {
             // The child does not know which build it answers for.
             if let Answer::Lookup(found) = &mut answer {
                 found.pick.generation = setup.generation;
@@ -120,6 +120,7 @@ async fn serve(
             Answered {
                 generation: setup.generation,
                 answer,
+                missing,
             }
         }));
     };
@@ -147,7 +148,7 @@ async fn answer(
     setup: &Setup,
     slot: &mut Option<Line>,
     query: Query,
-) -> Result<Answer, QueryError> {
+) -> Result<(Answer, Vec<Missing>), QueryError> {
     // One that died while idle is not this question's fault: replace it first.
     if let Some(status) = slot.as_mut().and_then(|line| line.child.ended()) {
         tracing::warn!(
@@ -209,8 +210,11 @@ async fn start(spawner: &Spawner, setup: &Setup) -> io::Result<Line> {
     })
 }
 
-/// One question, one answer. `Err`: the child is no longer usable.
-async fn exchange(line: &mut Line, query: Query) -> io::Result<Result<Answer, QueryError>> {
+/// One question, one answer, with what it is without. `Err`: the child is no longer usable.
+async fn exchange(
+    line: &mut Line,
+    query: Query,
+) -> io::Result<Result<(Answer, Vec<Missing>), QueryError>> {
     line.asked += 1;
     let ask = Ask {
         request: line.asked,
@@ -228,5 +232,5 @@ async fn exchange(line: &mut Line, query: Query) -> io::Result<Result<Answer, Qu
     if reply.request != ask.request {
         return Err(io::Error::other("it answered another question"));
     }
-    Ok(reply.result)
+    Ok(reply.result.map(|answer| (answer, reply.missing)))
 }

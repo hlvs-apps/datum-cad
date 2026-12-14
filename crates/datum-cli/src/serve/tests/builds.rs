@@ -264,6 +264,8 @@ fn a_change_of_a_source_is_seen_whatever_its_time_says() {
         file.set_modified(hour_ago).unwrap();
     };
     put("a.datum", "w = 77mm");
+    put("same.bak", "w = 77mm");
+    aged("same.bak");
     put("a.bak", "w = 10mm");
     aged("a.bak");
     let read = || Sources {
@@ -271,6 +273,7 @@ fn a_change_of_a_source_is_seen_whatever_its_time_says() {
         folders: vec![Folder {
             path: dir.path().to_path_buf(),
             known: vec!["a.datum".into(), "tuned.gen.datum".into()],
+            alone: None,
         }],
     };
     let built = read();
@@ -283,6 +286,11 @@ fn a_change_of_a_source_is_seen_whatever_its_time_says() {
     assert_eq!(built.changed(), Some(file("b.datum")));
     std::fs::remove_file(file("b.datum")).unwrap();
 
+    // Touched, or saved again without a change: another time, another file, the same source.
+    aged("a.datum");
+    assert_eq!(built.changed(), None);
+    std::fs::rename(file("same.bak"), file("a.datum")).unwrap();
+    assert_eq!(built.changed(), None);
     std::fs::rename(file("a.bak"), file("a.datum")).unwrap();
     assert_eq!(built.changed(), Some(file("a.datum")));
     // Put back while the build was still reading: what it lists is not what it has read.

@@ -5,6 +5,7 @@ use datum_view_proto::{read_from_file, ChainStep, Face, Found, NodeRole, SourceR
 use serde::Serialize;
 
 use super::query::Exact;
+use super::source::LEFT_OUT;
 use crate::inspect::{f4, p3};
 
 /// A point closer to a face than this (mm) is on it.
@@ -123,6 +124,9 @@ fn step(line: &mut impl FnMut(&str, &str), f: &Found) {
         .rev()
     {
         match step {
+            ChainStep::Call { function, .. } if function.starts_with(LEFT_OUT) => {
+                line("", function);
+            }
             ChainStep::Call { at, .. } => line("called", &format!("{}  {}", place(at), at.excerpt)),
             ChainStep::Loop {
                 var,

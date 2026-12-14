@@ -24,6 +24,14 @@ use datum_view_proto::{ChainStep, Diagnostic, SourceRef};
 /// The longest excerpt, in characters.
 const EXCERPT: usize = 120;
 
+/// The most steps of a build chain that are written out: the outermost and the innermost half.
+/// Each has its own place and excerpt, and a recursion of a few lines makes thousands of them for
+/// every node.
+const STEPS: usize = 32;
+
+/// How the step that stands for the rest of them begins. No function has such a name.
+pub(crate) const LEFT_OUT: &str = "… ";
+
 /// Spans to places in the files as the user knows them.
 pub(crate) struct Places<'a> {
     map: &'a SourceMap,
@@ -84,8 +92,30 @@ impl<'a> Places<'a> {
             .to_string()
     }
 
-    /// The build chain of a shape, outermost step first.
+    /// The build chain of a shape, outermost step first. In the middle of a very long one a step
+    /// says how many are left out: as a call, because the viewer knows calls and passes only, from
+    /// where the first call among them stands.
     pub(crate) fn chain(&mut self, steps: &[BuildStep]) -> Vec<ChainStep> {
+        // One left out would save nothing.
+        if steps.len() <= STEPS + 1 {
+            return self.steps(steps);
+        }
+        let (outer, rest) = steps.split_at(STEPS / 2);
+        let (middle, inner) = rest.split_at(rest.len() - STEPS / 2);
+        let call = (middle.iter()).find(|step| matches!(step, BuildStep::Call { .. }));
+        let first = call.or(middle.first()).map(|step| match step {
+            BuildStep::Call { span, .. } | BuildStep::Loop { span, .. } => *span,
+        });
+        let mut out = self.steps(outer);
+        out.push(ChainStep::Call {
+            function: format!("{LEFT_OUT}{} more steps", middle.len()),
+            at: first.and_then(|span| self.at(span)).unwrap_or_default(),
+        });
+        out.extend(self.steps(inner));
+        out
+    }
+
+    fn steps(&mut self, steps: &[BuildStep]) -> Vec<ChainStep> {
         steps
             .iter()
             .map(|step| match step {

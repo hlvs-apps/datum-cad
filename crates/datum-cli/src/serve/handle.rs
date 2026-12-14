@@ -15,7 +15,7 @@ use datum_view_proto::{
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::configure;
-use crate::display::protocol::{Legend, RenderSpec};
+use crate::display::protocol::{Legend, Missing, RenderSpec};
 
 use super::build;
 use super::panel::{Compiler, PanelState};
@@ -93,6 +93,8 @@ pub struct LayoutResult {
 pub struct Answered {
     pub generation: u64,
     pub answer: Answer,
+    /// What the design has and the answer does not know of.
+    pub missing: Vec<Missing>,
 }
 
 /// A picture of the scene on screen.
