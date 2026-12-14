@@ -81,6 +81,10 @@ impl Rig {
         self.h.state()
     }
 
+    fn app_mut(&mut self) -> &mut ViewerApp {
+        self.h.state_mut()
+    }
+
     fn click(&mut self, label: &str) {
         self.h.get_by_label(label).click();
         self.settle();

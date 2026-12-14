@@ -93,6 +93,9 @@ pub struct ViewerApp {
     session: Option<u64>,
     title: String,
     scene: Option<Arc<Scene>>,
+    /// The scene is still the one of an earlier server, until this one has sent its own. This one
+    /// may have a build of that number too.
+    outlived: bool,
     build: Option<BuildStatus>,
     /// When the running build was first heard of.
     build_since: f64,
@@ -285,6 +288,7 @@ impl ViewerApp {
             session: None,
             title: String::new(),
             scene: None,
+            outlived: false,
             build: None,
             build_since: 0.0,
             tuned: false,
@@ -378,6 +382,7 @@ impl ViewerApp {
         let before = self.session.replace(session);
         if before.is_some_and(|old| old != session) {
             self.read.clear();
+            self.outlived = self.scene.is_some();
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             self.draft.kept.iter_mut().for_each(of_earlier_session);
@@ -393,6 +398,16 @@ impl ViewerApp {
             for m in &self.outbox {
                 self.link.send(&ClientMsg::Send(m.clone()));
             }
+        }
+    }
+
+    /// Say of what was picked and measured on a scene of an earlier server that it is of one.
+    fn date_back(&mut self) {
+        if self.outlived {
+            let picked = self.selection.picks.iter_mut().map(|p| &mut p.context);
+            let kept = self.draft.kept.iter_mut();
+            picked.chain(kept).for_each(of_earlier_session);
+            self.draft.measured.iter_mut().for_each(measured_earlier);
         }
     }
 
@@ -530,6 +545,8 @@ impl ViewerApp {
 
     fn drop_scene(&mut self) {
         if self.scene.is_some() {
+            self.date_back();
+            self.outlived = false;
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             // A cut or a measurement of the old design says nothing about the next one.
@@ -549,11 +566,14 @@ impl ViewerApp {
     fn new_scene(&mut self, scene: Scene) {
         // The same build again, after the connection came back: nothing changed.
         if self.scene.as_deref() == Some(&scene) {
+            self.outlived = false;
             return;
         }
         if self.scene.as_ref().is_some_and(|s| s.title != scene.title) {
             self.drop_scene();
         }
+        self.date_back();
+        self.outlived = false;
         let old = self.scene.take();
         self.draft.keep(&self.selection);
         let cleared = !self.selection.picks.is_empty();
@@ -615,7 +635,8 @@ impl ViewerApp {
 
     /// The agent arranged the view.
     fn new_layout(&mut self, l: Layout) {
-        let Some(scene) = self.scene.clone().filter(|s| s.generation >= l.generation) else {
+        let arrived = |s: &Arc<Scene>| s.generation >= l.generation && !self.outlived;
+        let Some(scene) = self.scene.clone().filter(arrived) else {
             self.layout = Some(l);
             return;
         };
@@ -801,6 +822,9 @@ impl ViewerApp {
 
     /// Say which builds the server must keep, when they are others than before.
     fn refer(&mut self) {
+        if self.outlived {
+            return;
+        }
         let shown = self.scene.iter().map(|s| s.generation);
         let kept = self.draft.kept.iter().map(|p| p.generation);
         let measured = self.draft.measured.iter().map(|m| m.generation);
@@ -823,7 +847,7 @@ impl ViewerApp {
     }
 
     fn measure_queries(&mut self) -> Vec<(u64, datum_view_proto::Query)> {
-        if self.link.online() {
+        if self.link.online() && !self.outlived {
             self.measure.queries()
         } else {
             vec![]
@@ -1564,13 +1588,17 @@ impl ViewerApp {
         if text.is_empty() {
             return;
         }
+        self.date_back();
         self.sent += 1;
         let msg = ViewerMessage {
             client_id: format!("{}-{}", self.instance, self.sent),
             text,
             picks: self.draft.picks(&self.selection),
             measurements: self.draft.measured.clone(),
-            view: self.view_state(),
+            view: match self.outlived {
+                true => ViewState::default(),
+                false => self.view_state(),
+            },
         };
         // The server would not say which message it was that it could not read.
         self.toasts.forget(TOO_LARGE);

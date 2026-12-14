@@ -1,7 +1,9 @@
 //! The bar on top, the strip under it when something about the connection matters, and the
 //! middle of the window while there is no model to show.
 
-use datum_view_proto::{AgentLink, BuildState, BuildStatus, Trigger};
+use std::sync::Arc;
+
+use datum_view_proto::{AgentLink, BuildState, BuildStatus, Scene, Trigger};
 use egui::{Color32, RichText, Ui};
 
 use super::icons::{self, Icon};
@@ -257,11 +259,8 @@ impl ViewerApp {
                 let r = ui.colored_label(t.ok, format!("Build {n}"));
                 r.on_hover_text(format!("{} triangles", words::count(*triangles)));
                 ui.weak(words::seconds(*seconds));
-                if self
-                    .scene
-                    .as_ref()
-                    .is_none_or(|s| Some(s.generation) != build.shown)
-                {
+                let here = |s: &Arc<Scene>| Some(s.generation) == build.shown && !self.outlived;
+                if !self.scene.as_ref().is_some_and(here) {
                     ui.add(egui::Spinner::new().size(13.0));
                     ui.weak("receiving the model");
                 }
