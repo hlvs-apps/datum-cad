@@ -23,7 +23,9 @@ pub struct Toast {
     pub text: String,
     pub tone: Tone,
     came: f64,
-    /// How long it stays after it came. The pointer on it holds it.
+    /// When it was drawn first: it may have come while the tab was hidden.
+    drawn: Option<f64>,
+    /// How long it stays after that. The pointer on it holds it.
     stays: f64,
 }
 
@@ -69,6 +71,7 @@ impl Toasts {
             text,
             tone,
             came: now,
+            drawn: None,
         };
         self.shown.retain(|t| t.text != note.text);
         // What the agent said is in the conversation.
@@ -103,9 +106,12 @@ impl Toasts {
         if !all_go {
             self.shown.splice(0..0, self.missed.drain(..));
         }
+        for note in &mut self.shown {
+            note.drawn.get_or_insert(now);
+        }
         let left = |n: &Toast| match n.tone {
             Tone::Bad if !all_go => f64::INFINITY,
-            _ => n.came + n.stays - now,
+            _ => n.drawn.unwrap_or(now) + n.stays - now,
         };
         let before = self.shown.len();
         let gone = self.shown.extract_if(.., |n| left(n) <= 0.0);
@@ -149,7 +155,7 @@ impl Toasts {
         if area.response.contains_pointer() {
             // Who reads it must not have it taken away.
             for n in &mut self.shown {
-                n.stays = n.stays.max(now - n.came + 2.0);
+                n.stays = n.stays.max(now - n.drawn.unwrap_or(now) + 2.0);
             }
         }
         let (i, what) = done?;

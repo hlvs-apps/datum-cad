@@ -84,10 +84,14 @@ const HABITS: [&str; 4] = [
 /// The grid stays also while nothing is measured.
 const KEPT: &str = "kept";
 
+/// Seconds since some moment. Not egui's time: that stands still while the tab is hidden.
+type Clock = Box<dyn Fn(&egui::Context) -> f64>;
+
 /// The app, the same in the browser and natively.
 pub struct ViewerApp {
     link: Link,
     view: Box<dyn View3d>,
+    clock: Clock,
 
     // What the server says.
     session: Option<u64>,
@@ -246,7 +250,8 @@ impl ViewerApp {
         if let Some(gpu) = &cc.wgpu_render_state {
             view.attach_gpu(gpu.clone());
         }
-        let mut app = Self::with(Link::new(server, link::dial()), Box::new(view), instance());
+        let link = Link::new(server, link::dial());
+        let mut app = Self::with(link, Box::new(view), clock(), instance());
         let [scrolling, panels, snaps, grid] = HABITS.map(|name| remember::get(cc, name));
         for (how, name, _) in overlay::SCROLLING {
             if scrolling.as_deref() == Some(name) {
@@ -282,10 +287,11 @@ impl ViewerApp {
         self.view.set_scrolling(how);
     }
 
-    fn with(link: Link, view: Box<dyn View3d>, instance: String) -> Self {
+    fn with(link: Link, view: Box<dyn View3d>, clock: Clock, instance: String) -> Self {
         ViewerApp {
             link,
             view,
+            clock,
             session: None,
             title: String::new(),
             scene: None,
@@ -350,7 +356,7 @@ impl ViewerApp {
     // ---- what the server says ------------------------------------------------------------
 
     fn listen(&mut self, ctx: &egui::Context) {
-        self.now = ctx.input(|i| i.time);
+        self.now = (self.clock)(ctx);
         for event in self.link.poll(ctx, self.now) {
             match event {
                 LinkEvent::Online => self.resync(),
@@ -1647,6 +1653,17 @@ fn measured_earlier(m: &mut MeasureContext) {
     m.view = None;
     let on = m.ends.iter_mut().filter_map(|e| e.on.as_mut());
     on.for_each(of_earlier_session);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn clock() -> Clock {
+    Box::new(|_| eframe::web::now_sec())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clock() -> Clock {
+    let start = std::time::Instant::now();
+    Box::new(move |_| start.elapsed().as_secs_f64())
 }
 
 /// Different for every page load, or the server would take a new message for a repeat.

@@ -374,6 +374,24 @@ fn an_unread_reply_is_never_missed() {
     assert_eq!(unread(&rig), 0);
 }
 
+/// The time a note stays begins when it can be read.
+#[test]
+fn an_answer_that_came_while_the_tab_was_hidden_is_shown() {
+    let mut server = FakeServer::with(demo::scene(12));
+    server.messages = messaging::conversation();
+    let mut rig = Rig::only(server);
+    let mut record = messaging::conversation().remove(1);
+    record.replies.push("Yes, 20 mm are enough.".into());
+    rig.server.get().say(ServerMsg::Message(record));
+    rig.hide(600);
+    rig.settle();
+    rig.must_say("Yes, 20 mm are enough.");
+    rig.wait(10.0);
+    rig.must_say("Yes, 20 mm are enough.");
+    rig.wait(30.0);
+    assert!(!rig.says("Yes, 20 mm are enough."));
+}
+
 #[test]
 fn a_failure_goes_by_itself_but_is_not_forgotten() {
     let mut rig = Rig::model();

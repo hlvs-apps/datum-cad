@@ -32,6 +32,26 @@ fn a_server_that_is_not_there_is_tried_again_ever_more_slowly() {
 }
 
 #[test]
+fn a_hidden_tab_connects_again_and_counts_the_seconds() {
+    let mut rig = Rig::ready();
+    rig.server.get().hang_up();
+    rig.hide(3);
+    assert_eq!(rig.server.get().dials, 2);
+
+    rig.server.get().status(BuildStatus {
+        generation: 13,
+        state: BuildState::Running {
+            trigger: Trigger::Agent,
+        },
+        shown: Some(12),
+        finished: Some(12),
+    });
+    rig.hide(30);
+    rig.settle();
+    rig.must_say("Building… 30 s");
+}
+
+#[test]
 fn a_dropped_connection_costs_nothing_when_nothing_changed() {
     let mut rig = Rig::ready();
     rig.hit("bore_hole", 2, "");

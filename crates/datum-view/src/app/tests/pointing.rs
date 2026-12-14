@@ -25,6 +25,7 @@ impl Rig {
         let app = ViewerApp::with(
             Link::new("ws://test/ws".into(), server.dial()),
             Box::new(Viewport::new()),
+            Box::new(|ctx| ctx.input(|i| i.time)),
             "tab".into(),
         );
         let h = Harness::builder()
